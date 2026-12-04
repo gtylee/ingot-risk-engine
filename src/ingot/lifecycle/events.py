@@ -1,0 +1,194 @@
+"""Compile exact lifecycle events from INGOT's existing trade contracts."""
+from __future__ import annotations
+
+from datetime import date, datetime
+from functools import lru_cache
+from math import isfinite
+from pathlib import Path
+from typing import Iterable, Mapping
+
+from ingot.capfloor import CapFloorContract
+from ingot.domain import (CapFloorTrade, CashflowSpec, FXForward, RunRequest,
+                          Swap, Trade, ValuationContext)
+from ingot.market import compile_capfloor_contracts, compile_cashflow_specs
+from ingot.lifecycle.types import (
+    CashflowId,
+    EventKind,
+    FixingKey,
+    FixingRequirement,
+    LifecycleError,
+    LifecycleEvent,
+    LifecyclePlan,
+    MissingFixingError,
+    MissingTodayFixing,
+    OffGridEventError,
+    OffGridPolicy,
+    UnsupportedLifecycleError,
+)
+
+
+def _date(value: date, field: str) -> None:
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValueError(f"{field} must be a calendar date")
+
+
+def _normalize_fixings(values: Mapping[FixingKey | tuple[str, date], float] | None,
+                       field: str) -> dict[FixingKey, float]:
+    result: dict[FixingKey, float] = {}
+    for raw_key, value in (values or {}).items():
+        key = raw_key if isinstance(raw_key, FixingKey) else FixingKey(*raw_key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{field} values must be finite numbers")
+        if not isfinite(value):
+            raise ValueError(f"{field} values must be finite numbers")
+        if key in result:
+            raise ValueError(f"duplicate {field} for {key.index} on {key.fixing_date}")
+        result[key] = float(value)
+    return result
+
+
+@lru_cache(maxsize=128)
+def _compile_contracts(trades: tuple[Trade, ...]) -> tuple[tuple[CashflowSpec, ...], tuple[CapFloorContract, ...]]:
+    """Cache schedule compilation by immutable trade and convention content."""
+    context = ValuationContext(date(2000, 1, 1), "EUR")
+    request = RunRequest(context, trades, Path("."), Path("."), Path("."), None,
+                         Path("."), Path("."), Path("."), "lifecycle", {})
+    cashflows = compile_cashflow_specs(request)
+    capfloors = compile_capfloor_contracts(
+        context, tuple(trade for trade in trades if isinstance(trade, CapFloorTrade)))
+    return cashflows, capfloors
+
+
+def compile_lifecycle(
+    trades: Iterable[Trade],
+    asof: date,
+    *,
+    historical_fixings: Mapping[FixingKey | tuple[str, date], float] | None = None,
+    projected_fixings: Mapping[FixingKey | tuple[str, date], float] | None = None,
+    missing_today_fixing: MissingTodayFixing | str = MissingTodayFixing.REQUIRE,
+    observation_dates: Iterable[date] | None = None,
+    off_grid_policy: OffGridPolicy | str = OffGridPolicy.REJECT,
+) -> LifecyclePlan:
+    """Compile event dates and fixing requirements without repricing the market.
+
+    ``observation_dates`` is an explicit scenario grid. Event dates outside it
+    fail under ``reject`` or are inserted into the returned grid under the
+    explicitly selected ``insert`` policy. No date interpolation is performed.
+    """
+    _date(asof, "asof")
+    trade_tuple = tuple(trades)
+    if any(not isinstance(trade, (Swap, FXForward, CapFloorTrade)) for trade in trade_tuple):
+        raise UnsupportedLifecycleError("only Swap, FXForward and CapFloorTrade lifecycle events are supported")
+    ids = [trade.trade_id for trade in trade_tuple]
+    if len(ids) != len(set(ids)):
+        raise LifecycleError("trade_id values must be unique in a lifecycle plan")
+    try:
+        today_policy = MissingTodayFixing(missing_today_fixing)
+        grid_policy = OffGridPolicy(off_grid_policy)
+    except ValueError as exc:
+        raise ValueError("invalid missing-today or off-grid policy") from exc
+
+    history = _normalize_fixings(historical_fixings, "historical fixing")
+    projections = _normalize_fixings(projected_fixings, "projected fixing")
+    if any(key.fixing_date > asof for key in history):
+        raise ValueError("historical_fixings cannot contain dates after asof")
+    if any(key.fixing_date < asof for key in projections):
+        raise ValueError("projected_fixings cannot contain dates before asof")
+
+    cashflows, capfloors = _compile_contracts(trade_tuple)
+    events: list[LifecycleEvent] = []
+    requirements: list[FixingRequirement] = []
+    requirements_by_key: dict[FixingKey, list[CashflowId]] = {}
+
+    for spec in cashflows:
+        cashflow_id = CashflowId(spec.trade_id, spec.leg_no, spec.cashflow_no)
+        events.append(LifecycleEvent(
+            f"PAYMENT|{spec.trade_id}|{spec.leg_no}|{spec.cashflow_no}", spec.pay_date,
+            EventKind.PAYMENT, spec.trade_id, (cashflow_id,)))
+        if spec.index is not None:
+            assert spec.fixing_date is not None
+            key = FixingKey(spec.index, spec.fixing_date)
+            requirements.append(FixingRequirement(key, cashflow_id))
+            requirements_by_key.setdefault(key, []).append(cashflow_id)
+
+    trade_by_id = {trade.trade_id: trade for trade in trade_tuple}
+    for contract in capfloors:
+        trade = trade_by_id[contract.trade_id]
+        assert isinstance(trade, CapFloorTrade)
+        events.append(LifecycleEvent(
+            f"EXPIRY|{trade.trade_id}", trade.end, EventKind.EXPIRY, trade.trade_id))
+        for number, row in enumerate(contract.optionlets, start=1):
+            cashflow_id = CashflowId(contract.trade_id, 0, number)
+            key = FixingKey(contract.index, row.fixing_date)
+            requirements.append(FixingRequirement(key, cashflow_id))
+            requirements_by_key.setdefault(key, []).append(cashflow_id)
+            events.append(LifecycleEvent(
+                f"PAYMENT|{cashflow_id.trade_id}|{cashflow_id.leg_no}|{cashflow_id.cashflow_no}",
+                row.pay_date, EventKind.PAYMENT, contract.trade_id, (cashflow_id,)))
+
+    for trade in trade_tuple:
+        if isinstance(trade, FXForward):
+            bought_id = CashflowId(trade.trade_id, 0, 0)
+            sold_id = CashflowId(trade.trade_id, 1, 0)
+            events.append(LifecycleEvent(
+                f"MATURITY|{trade.trade_id}", trade.maturity, EventKind.MATURITY, trade.trade_id))
+            events.append(LifecycleEvent(
+                f"SETTLEMENT|{trade.trade_id}", trade.maturity, EventKind.SETTLEMENT,
+                trade.trade_id, (bought_id, sold_id)))
+
+    for key, linked_ids in requirements_by_key.items():
+        events.append(LifecycleEvent(
+            f"FIXING|{key.index}|{key.fixing_date:%Y%m%d}", key.fixing_date,
+            EventKind.FIXING, linked_ids[0].trade_id, tuple(sorted(set(linked_ids))), key))
+
+    # Historical fixings must be present even when their associated coupons
+    # have already paid; initial paid ledger amounts are reconstructed from them.
+    required_history = {r.key for r in requirements if r.key.fixing_date < asof}
+    missing_history = sorted(required_history - history.keys())
+    if missing_history:
+        key = missing_history[0]
+        raise MissingFixingError(
+            f"missing historical fixing {key.index} for {key.fixing_date.isoformat()}")
+    today_keys = {r.key for r in requirements if r.key.fixing_date == asof}
+    missing_today = sorted(today_keys - history.keys())
+    if missing_today and today_policy == MissingTodayFixing.REQUIRE:
+        key = missing_today[0]
+        raise MissingFixingError(
+            f"missing asof fixing {key.index} for {key.fixing_date.isoformat()}; "
+            "select missing_today_fixing='project' to allow an explicit projection")
+
+    # Keep historical events out of replay; their state is carried in fixing
+    # history and the initial paid ledger instead.
+    events = [event for event in events if event.event_date >= asof]
+    phase = {EventKind.FIXING: 0, EventKind.EXPIRY: 1, EventKind.MATURITY: 2,
+             EventKind.SETTLEMENT: 3, EventKind.PAYMENT: 4}
+    events.sort(key=lambda e: (e.event_date, phase[e.kind], e.event_id))
+    requirements.sort(key=lambda r: (r.key.fixing_date, r.key.index, r.cashflow_id))
+
+    event_dates = {event.event_date for event in events}
+    if observation_dates is None:
+        grid = tuple(sorted({asof, *event_dates}))
+    else:
+        supplied = tuple(observation_dates)
+        for value in supplied:
+            _date(value, "observation_dates item")
+        if len(set(supplied)) != len(supplied):
+            raise ValueError("observation_dates cannot contain duplicates")
+        grid = tuple(sorted(supplied))
+    if any(value < asof for value in grid):
+        raise ValueError("observation_dates cannot precede asof")
+    required_dates = event_dates | {asof}
+    missing_grid_dates = required_dates - set(grid)
+    if missing_grid_dates and grid_policy == OffGridPolicy.REJECT:
+        first = min(missing_grid_dates)
+        raise OffGridEventError(
+            f"lifecycle event on {first.isoformat()} is off the observation grid")
+    if missing_grid_dates:
+        grid = tuple(sorted(set(grid) | required_dates))
+
+    return LifecyclePlan(
+        asof, trade_tuple, cashflows, tuple(capfloors), tuple(events), tuple(requirements),
+        history, projections, today_policy, grid_policy, grid)
+
+
+__all__ = ["compile_lifecycle"]
