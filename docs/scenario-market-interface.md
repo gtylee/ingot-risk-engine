@@ -18,11 +18,9 @@ results (`CurrencyLgmConfig`, `LgmCalibrationConfig`, `LgmMarketInputs`,
 (`MultiCcyLgmParams`, `LgmFxHybrid`). These modules are architectural references
 only; INGOT must implement its own types and behavior.
 
-The local read-only PythonORE checkout is currently at `e0a4845`; the requested
-`e2dff507c` object is not present there. The names above come from the requested
-source contract and should be checked against that pin when it becomes
-available. The current checkout has refactored equivalents, so this note makes
-no claim of exact revision-level parity.
+The read-only PythonORE checkout at `/private/tmp/pythonorerunner-input-only-fx`
+is pinned to `e2dff507ce68d30a8f23aa067f4a7112270bf635`. It is a formula and
+test reference only; native ORE remains the acceptance oracle.
 
 ## Data flow
 
@@ -157,3 +155,40 @@ state reconstruction at selected dates, one IR-only scenario valuation, and
 one cross-currency case with explicit FX carry. Each comparison must report
 schemas, keys, all numeric fields, tolerances, and provenance. Until those cases
 pass, scenario generation, exposure, and XVA remain unsupported.
+
+## Shared contract and first acceptance gate
+
+Valuation carries explicit base currency, pricing measure, valuation date, model
+clock reference date and day counter. Calendar dates and model times are distinct
+coordinates; convert between them explicitly. The first point is valuation date
+at model time zero. NumPy is a declared runtime dependency because the public
+simulation API uses its arrays and random generators.
+
+Simulation arrays use `[date, path]`; exposure marks use `[trade, path, date]`;
+numeraires use `[path, date]`. An adapter validates date order, path count,
+trade order and stable path identities before transposing. Currency and measure
+labels travel with market values. Start with single-currency LGM under the
+currency's domestic discount-bond numeraire. The numeraire is normalized to
+`N(0)=1`; raw base-currency marks are divided by it exactly once. Deflated marks
+remain in those units through exposure and CVA/DVA integration, without another
+discount factor. Cross-currency dynamics require a separately validated
+measure and FX drift derived from the chosen numeraire and rates.
+
+Fixings are projected before fixing, taken from observed history on and after
+the fixing date, and retained after fixing. As-of synthesis requires an
+explicitly enabled rule. Paid coupons leave remaining value. Compile schedules
+once and reuse them across deterministic and scenario valuation; scenario
+market states supply payment-date discount factors and fixing-date forwards
+without reopening files.
+
+The next acceptance case is one uncollateralized EUR fixed/6M-floating swap,
+non-flat discount and projection curves, and a grid containing every fixing and
+payment date. First require zero-volatility curve reconstruction, then
+nonzero single-currency LGM paths. Check time-zero NPV at the existing native
+tolerance, exact schedules and fixing identities, `P(t,t)=1`, positive
+normalized numeraires, coupon lifecycle and zero value after maturity. Compare
+keyed path marks, numeraires, deflated marks and exposure rows to native only
+after RNG order and grids align. Before then, report Monte Carlo error in
+standard errors and grid bias separately; that is statistical evidence, not
+pathwise parity. Finish with deterministic CVA/DVA from the accepted deflated
+cube.

@@ -671,8 +671,8 @@ def evaluate_cashflows(
     built_market: BuiltMarket | None = None,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Apply the selected immutable market state to contractual schedules."""
-    snapshot = load_market_snapshot(request)
-    market = built_market or build_market(request, snapshot)
+    snapshot = None if built_market is not None else load_market_snapshot(request)
+    market = built_market if built_market is not None else build_market(request, snapshot)
     if market.asof != request.context.asof:
         raise ValueError("built market asof does not match valuation context")
     settings = ql.Settings.instance()
@@ -680,7 +680,11 @@ def evaluate_cashflows(
     settings.evaluationDate = _date(request.context.asof)
     try:
         config = request.market_configuration
-        discounts = snapshot.currency_discount_curves
+        discounts = (snapshot.currency_discount_curves if snapshot is not None else {
+            key.split(":", 1)[1]: str(info["curve_id"])
+            for key, info in market.provenance.items()
+            if key.startswith("discount:") and "curve_id" in info
+        })
         fx_spots_asof = market.fx_spots_asof
         specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
         for spec in specs:
