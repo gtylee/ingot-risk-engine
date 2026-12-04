@@ -14,6 +14,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg, Trade, ValuationContext
+from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
 
 
 class UnsupportedInputError(ValueError):
@@ -65,6 +66,10 @@ def _active(node: ET.Element) -> bool:
 
 
 def _parse_leg(node: ET.Element) -> SwapLeg:
+    try:
+        validate_leg(node)
+    except UnsupportedTradeTerm as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     kind = _single_text(node, "./LegType", "leg type").lower()
     if kind not in {"fixed", "floating"}:
         raise UnsupportedInputError(f"unsupported swap leg type {kind!r}")
@@ -141,6 +146,10 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
     leg = data.find("./LegData")
     if leg is None or _single_text(leg, "./LegType", "cap/floor leg type").lower() != "floating":
         raise UnsupportedInputError("only single floating-leg caps and floors are supported")
+    try:
+        validate_leg(leg, capfloor=True)
+    except UnsupportedTradeTerm as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     currency = _single_text(leg, "./Currency", "currency").upper()
     if currency != "EUR":
         raise UnsupportedInputError(f"cap/floor support is currently validated only for EUR, got {currency}")
@@ -218,6 +227,10 @@ def _parse_portfolio(path: Path) -> tuple[Trade, ...]:
             data = trade.find("./FxForwardData")
             if data is None:
                 raise ValueError("FxForward trade is missing FxForwardData")
+            try:
+                validate_fx_forward(data)
+            except UnsupportedTradeTerm as exc:
+                raise UnsupportedInputError(str(exc)) from exc
             trades.append(FXForward(
                 trade_id, cp, ns,
                 _date_ore(_single_text(data, "./ValueDate", "FX forward value date"), "FX forward value"),

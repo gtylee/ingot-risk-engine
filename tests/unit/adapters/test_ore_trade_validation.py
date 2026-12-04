@@ -1,0 +1,86 @@
+from pathlib import Path
+import shutil
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from ingot.adapters.ore_input import UnsupportedInputError, read_request
+
+
+ROOT = Path(__file__).resolve().parents[2] / "fixtures"
+
+
+def _mutated(tmp_path, fixture, edit):
+    input_dir = tmp_path / "Input"
+    shutil.copytree(ROOT / fixture / "Input", input_dir)
+    portfolio = input_dir / "portfolio_swap.xml"
+    tree = ET.parse(portfolio)
+    edit(tree.getroot())
+    tree.write(portfolio)
+    return input_dir / "ore.xml"
+
+
+@pytest.mark.parametrize("fixture", ["minimal_eur_swap", "eur_cap_floor", "fx_gbp_usd"])
+def test_supported_raw_fixtures_still_parse(fixture):
+    read_request(ROOT / fixture / "Input" / "ore.xml")
+
+
+@pytest.mark.parametrize("path,value,match", [
+    ("./SwapData/LegData[2]/FloatingLegData/Gearings/Gearing", "2", "floating gearing"),
+    ("./SwapData/LegData[2]/PaymentLag", "5", "PaymentLag"),
+    ("./SwapData/LegData[1]/Notionals/Exchanges/NotionalInitialExchange", "true", "notional exchanges"),
+    ("./SwapData/LegData[2]/FloatingLegData/Caps/Cap", "0.05", "floating leg caps"),
+])
+def test_economic_swap_terms_fail_closed(tmp_path, path, value, match):
+    def edit(root):
+        trade = root.find("./Trade")
+        assert trade is not None
+        parent_path, tag = path.rsplit("/", 1)
+        parent = trade.find(parent_path)
+        if parent is None:
+            parts = parent_path.split("/")
+            parent = trade
+            for part in parts[1:]:
+                child = parent.find(part)
+                if child is None:
+                    child = ET.SubElement(parent, part)
+                parent = child
+        ET.SubElement(parent, tag).text = value
+    with pytest.raises(UnsupportedInputError, match=match):
+        read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
+
+
+def test_cash_settled_fx_with_settlement_terms_fails_closed(tmp_path):
+    def edit(root):
+        data = root.find("./Trade/FxForwardData")
+        assert data is not None
+        ET.SubElement(data, "Settlement").text = "Cash"
+        terms = ET.SubElement(data, "SettlementData")
+        ET.SubElement(terms, "Currency").text = "USD"
+        ET.SubElement(terms, "FXIndex").text = "GBP-USD"
+    with pytest.raises(UnsupportedInputError, match="FX Settlement"):
+        read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
+
+
+def test_dated_notional_and_rate_fail_closed(tmp_path):
+    def edit(root):
+        first = root.find("./Trade/SwapData/LegData[1]")
+        assert first is not None
+        first.find("./Notionals/Notional").set("startDate", "20160205")
+    with pytest.raises(UnsupportedInputError, match="dated or varying notionals"):
+        read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
+
+
+def test_explicit_physical_fx_and_zero_payment_lag_are_accepted(tmp_path):
+    def edit(root):
+        trade = root.find("./Trade")
+        assert trade is not None
+        for leg in trade.findall("./SwapData/LegData"):
+            ET.SubElement(leg, "PaymentLag").text = "0"
+    read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
+
+    def fx_edit(root):
+        data = root.find("./Trade/FxForwardData")
+        assert data is not None
+        ET.SubElement(data, "Settlement").text = "Physical"
+    read_request(_mutated(tmp_path / "fx", "fx_gbp_usd", fx_edit))
