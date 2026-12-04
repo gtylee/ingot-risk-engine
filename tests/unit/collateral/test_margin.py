@@ -45,6 +45,22 @@ def test_no_initial_call_and_default_cancels_pending_and_freezes_balance():
     assert out.raw_exposure == ((217,),)
 
 
+def test_initial_vm_is_carried_at_t0_without_an_initial_call():
+    dates = (D(1), D(2), D(3))
+    schedule = MarginEventSchedule(dates, (D(2),))
+    result = collateral_paths(dates, ((100,), (100,), (100,)), schedule,
+                              CsaTerms(currency="EUR"), initial_vm=40)
+    assert result.settled == ((40,), (100,), (100,))
+    assert result.pending == ((0,), (0,), (0,))
+
+
+def test_value_grid_horizon_does_not_infer_csa_account_closure():
+    dates = (D(1), D(2), D(3))
+    schedule = MarginEventSchedule(dates, (D(2),))
+    result = collateral_paths(dates, ((0,), (10,), (10,)), schedule, CsaTerms(currency="EUR"))
+    assert result.settled[-1] == (10,)
+
+
 def test_due_settlement_precedes_default_and_gap_cash_is_added():
     dates = (D(1), D(2), D(3))
     schedule = MarginEventSchedule(dates, (D(2),))

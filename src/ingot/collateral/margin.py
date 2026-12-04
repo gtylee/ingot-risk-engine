@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import math
 from .types import CsaTerms, MarginEventSchedule, CollateralStatePaths, _matrix
 
 
@@ -11,7 +12,7 @@ def target_collateral(value: float, terms: CsaTerms) -> float:
 
 
 def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTerms,
-                     *, frozen_dates=()) -> CollateralStatePaths:
+                     *, frozen_dates=(), initial_vm: float = 0.0) -> CollateralStatePaths:
     """Run margin calls on a [date, path] value grid; dates are exact event dates."""
     dates = tuple(dates)
     if dates != schedule.dates:
@@ -23,7 +24,10 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
     index = {d: i for i, d in enumerate(dates)}
     calls = set(schedule.call_dates)
     paths = len(vals[0])
-    settled = [0.0] * paths
+    initial_vm = float(initial_vm)
+    if not math.isfinite(initial_vm):
+        raise ValueError("initial_vm must be finite")
+    settled = [initial_vm] * paths
     pending = []  # (due date, per-path signed amount)
     prev = dates[0]
     s_rows, p_rows, t_rows = [], [], []

@@ -6,7 +6,8 @@ from .margin import collateral_paths
 
 
 def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSchedule,
-                                  closeout_schedule: CloseoutSchedule, terms: CsaTerms) -> CollateralizedCloseoutPaths:
+                                  closeout_schedule: CloseoutSchedule, terms: CsaTerms,
+                                  *, initial_vm: float = 0.0) -> CollateralizedCloseoutPaths:
     """Compute un-deflated closeout exposure, preserving default and closeout dates."""
     dates = tuple(dates)
     if dates != margin_schedule.dates:
@@ -19,7 +20,7 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
     if len(closeout_schedule.gap_cashflows[0]) != len(vals[0]):
         raise ValueError("gap cashflow path dimension does not match values")
     states = collateral_paths(dates, vals, margin_schedule, terms,
-                              frozen_dates=closeout_schedule.default_dates)
+                              frozen_dates=closeout_schedule.default_dates, initial_vm=initial_vm)
     exposures, frozen_rows = [], []
     for event, (default, closeout) in enumerate(zip(closeout_schedule.default_dates, closeout_schedule.closeout_dates)):
         di, ci = index[default], index[closeout]

@@ -16,7 +16,8 @@ pending transfers. A transfer is initiated when its absolute amount is at least
 the minimum transfer amount. Settled balances accrue at the CSA remuneration
 rate using simple Actual/365 between supplied dates. Due transfers settle before
 the day's call. A zero-day transfer settles on the call date. There is no initial
-call at the first grid date.
+call at the first grid date. An optional existing initial VM balance is carried
+from that first date and accrues under the same rule.
 
 At default, due settlements are first applied; that day's new call is suppressed.
 Unsettled transfers are cancelled and calls stop. The settled balance accrues to
@@ -32,9 +33,12 @@ The accepted CSA is cash VM in one currency with scalar received/posted
 thresholds, MTA, calendar-day settlement lag and scalar remuneration rate.
 Initial margin, independent amounts, haircuts, cross-currency collateral,
 unsupported rounding, and an absent exact event date are rejected or outside the
-input model. This module does not bridge to the existing direct CVA integration.
-It returns raw exposures only; probability indexing and discounting remain the
-caller’s responsibility.
+input model. CSA account closure after portfolio maturity is not inferred; the
+caller must provide any account-close event policy explicitly. Collateral is
+carried through the final supplied grid date unless a caller applies such a
+policy. This module does
+not bridge to the existing direct CVA integration. It returns raw exposures
+only; probability indexing and discounting remain the caller’s responsibility.
 
 ## Independent reference status
 
