@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-04T19:18:24.911542+00:00",
+  "created_utc": "2026-12-04T19:20:27.102631+00:00",
   "status": "PASS",
   "fixture": "multi_swap",
   "input_sha256": {
@@ -22,7 +22,7 @@
     "/private/tmp/pythonore-venv/bin/python",
     "-m",
     "ingot",
-    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-vm5z1kt3/ingot/Input/ore.xml"
+    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-qts8aa97/ingot/Input/ore.xml"
   ],
   "ingot_cwd": "separate temporary raw-only fixture copy",
   "tolerances": {
@@ -109,8 +109,8 @@
   },
   "comparisons": [
     {
-      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-vm5z1kt3/native/Output/npv.csv",
-      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-vm5z1kt3/ingot/Output/npv.csv",
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-qts8aa97/native/Output/npv.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-qts8aa97/ingot/Output/npv.csv",
       "row_count": 3,
       "key_columns": [
         "#TradeId"
@@ -157,14 +157,14 @@
   ],
   "generated_report_sha256": {
     "native": {
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-vm5z1kt3/native/Output/npv.csv": "009eece4b898d9556ea36a3353ff0c5bd64c2a99a11ff2638011fbd1e3b4bf4d"
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-qts8aa97/native/Output/npv.csv": "009eece4b898d9556ea36a3353ff0c5bd64c2a99a11ff2638011fbd1e3b4bf4d"
     },
     "ingot": {
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-vm5z1kt3/ingot/Output/npv.csv": "bd8d3bf59f2e60eea0f63f11336d890a947aa408b78dc2e2eef35892370a4dc5"
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-qts8aa97/ingot/Output/npv.csv": "bd8d3bf59f2e60eea0f63f11336d890a947aa408b78dc2e2eef35892370a4dc5"
     }
   },
   "logs_tail": {
-    "native": "Loading inputs                                    OK\nRequested analytics                               NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.060000 sec\nORE done.\n",
+    "native": "Loading inputs                                    OK\nRequested analytics                               NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.050000 sec\nORE done.\n",
     "ingot": "Priced 3 trade(s); wrote requested reports.\n"
   }
 }

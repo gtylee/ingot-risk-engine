@@ -92,11 +92,17 @@ def _day_counter(name: str) -> ql.DayCounter:
 
 def _fx_adjusted_value_date(request: RunRequest, trade: FXForward) -> date:
     """Apply the pair's declared FX spot-day calendar to its trade value date."""
+    spot_days, calendar = _fx_spot_convention(request, (trade.bought_currency, trade.sold_currency))
+    adjusted = calendar.advance(_date(trade.maturity), spot_days, ql.Days, ql.Following)
+    return _pydate(adjusted)
+
+
+def _fx_spot_convention(request: RunRequest, pair: tuple[str, str]) -> tuple[int, ql.Calendar]:
     conventions = ET.parse(request.conventions_file).getroot()
     for node in conventions.findall("./FX"):
         source = (node.findtext("./SourceCurrency") or "").strip().upper()
         target = (node.findtext("./TargetCurrency") or "").strip().upper()
-        if {source, target} != {trade.bought_currency, trade.sold_currency}:
+        if {source, target} != set(pair):
             continue
         spot_days = int((node.findtext("./SpotDays") or "0").strip())
         names = [name.strip() for name in (node.findtext("./AdvanceCalendar") or "TARGET").split(",")]
@@ -104,9 +110,8 @@ def _fx_adjusted_value_date(request: RunRequest, trade: FXForward) -> date:
         calendar = calendars[0]
         for other in calendars[1:]:
             calendar = ql.JointCalendar(calendar, other, ql.JoinHolidays)
-        adjusted = calendar.advance(_date(trade.maturity), spot_days, ql.Days, ql.Following)
-        return _pydate(adjusted)
-    raise UnsupportedInputError(f"no explicit FX convention for {trade.bought_currency}/{trade.sold_currency}")
+        return spot_days, calendar
+    raise UnsupportedInputError(f"no explicit FX convention for {pair[0]}/{pair[1]}")
 
 
 def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple[tuple[str, float], ...]], curve_quotes: dict[str, tuple[float, ...]]) -> ql.YieldTermStructure:
@@ -358,6 +363,17 @@ def evaluate_cashflows(
     try:
         config = request.market_configuration
         discounts = snapshot.currency_discount_curves
+        fx_spots_asof: dict[tuple[str, str], float] = {}
+        for pair, market_spot in snapshot.fx_spots.items():
+            spot_days, calendar = _fx_spot_convention(request, pair)
+            spot_date = calendar.advance(_date(request.context.asof), spot_days, ql.Days, ql.Following)
+            curve_from = discounts.get(pair[0])
+            curve_to = discounts.get(pair[1])
+            if not curve_from or not curve_to or curve_from not in built or curve_to not in built:
+                raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
+            # ORE spot quotes are settlement-date quotes. Convert the quoted
+            # CCY2-per-CCY1 rate to today's value using the two discount curves.
+            fx_spots_asof[pair] = market_spot * built[curve_to].discount(spot_date) / built[curve_from].discount(spot_date)
         specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
         for spec in specs:
             specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
@@ -373,10 +389,10 @@ def evaluate_cashflows(
                         return 1.0
                     pair = (request.context.base_currency, ccy)
                     reverse = (ccy, request.context.base_currency)
-                    if pair in snapshot.fx_spots:
-                        return 1.0 / snapshot.fx_spots[pair]
-                    if reverse in snapshot.fx_spots:
-                        return snapshot.fx_spots[reverse]
+                    if pair in fx_spots_asof:
+                        return 1.0 / fx_spots_asof[pair]
+                    if reverse in fx_spots_asof:
+                        return fx_spots_asof[reverse]
                     raise UnsupportedInputError(f"no explicit FX spot from {ccy} to base {request.context.base_currency}")
                 factors: dict[str, float] = {}
                 for ccy in (trade.bought_currency, trade.sold_currency):

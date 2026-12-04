@@ -20,11 +20,11 @@ largest NPV difference is 2.30e-7.
 
 `tests/fixtures/fx_gbp_usd` contains six NPV-only trades, both buy/sell
 directions at 1Y, 2Y and 5Y, with synthetic direct-zero USD inputs and explicit
-EUR/GBP/USD spots. Native ORE prices all six. The INGOT comparison currently
-fails: the 1Y NPV differs by 0.40471 USD (candidate 37.333997, native 36.929287)
-against a 5e-7 tolerance. The FX result is therefore not accepted. The raw
-inputs, convention configuration and report conventions are retained so this
-mismatch can be diagnosed against reproducible fresh runs.
+EUR/GBP/USD spots. Fresh native ORE 1.8.15 and INGOT report comparisons pass all
+six rows, exact fields and numeric tolerances. Maximum absolute differences
+were 4.04e-7 for NPV, 3.49e-7 for NPV(Base), and 4.61e-5 for Notional(Base).
+The market compiler now rolls settlement-date FX spots back to the valuation
+date using the selected currency discount curves.
 
 `compile_cashflow_specs()` now builds contractual schedules without reading
 market quotes. `evaluate_cashflows()` applies fixings, forward and discount

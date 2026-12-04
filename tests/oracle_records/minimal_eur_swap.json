@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-04T19:18:24.667320+00:00",
+  "created_utc": "2026-12-04T19:20:26.857899+00:00",
   "status": "PASS",
   "fixture": "minimal_eur_swap",
   "input_sha256": {
@@ -22,7 +22,7 @@
     "/private/tmp/pythonore-venv/bin/python",
     "-m",
     "ingot",
-    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/ingot/Input/ore.xml"
+    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/ingot/Input/ore.xml"
   ],
   "ingot_cwd": "separate temporary raw-only fixture copy",
   "tolerances": {
@@ -109,8 +109,8 @@
   },
   "comparisons": [
     {
-      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/native/Output/npv.csv",
-      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/ingot/Output/npv.csv",
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/native/Output/npv.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/ingot/Output/npv.csv",
       "row_count": 1,
       "key_columns": [
         "#TradeId"
@@ -155,8 +155,8 @@
       }
     },
     {
-      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/native/Output/flows.csv",
-      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/ingot/Output/flows.csv",
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/native/Output/flows.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/ingot/Output/flows.csv",
       "row_count": 60,
       "key_columns": [
         "#TradeId",
@@ -259,16 +259,16 @@
   ],
   "generated_report_sha256": {
     "native": {
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/native/Output/npv.csv": "b6ba105ad5c25c7053e204bab10b45fdfb897af38a1b3c813065c926f9a35e16",
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/native/Output/flows.csv": "be72671575e80cf705dc782f0608639f3ed345948d4117b60cc4f957e643af43"
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/native/Output/npv.csv": "b6ba105ad5c25c7053e204bab10b45fdfb897af38a1b3c813065c926f9a35e16",
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/native/Output/flows.csv": "be72671575e80cf705dc782f0608639f3ed345948d4117b60cc4f957e643af43"
     },
     "ingot": {
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/ingot/Output/npv.csv": "87036ebc8d58d85e0200021a25d747fe6af7a6e0d0c982429e28c8e9023b7b1b",
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-7k081wpu/ingot/Output/flows.csv": "23e361aafb90dc2049cf85deb29a01d3342fe5ee7c4a459f7e179ae612e0ab89"
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/ingot/Output/npv.csv": "87036ebc8d58d85e0200021a25d747fe6af7a6e0d0c982429e28c8e9023b7b1b",
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-2qnfn1cf/ingot/Output/flows.csv": "23e361aafb90dc2049cf85deb29a01d3342fe5ee7c4a459f7e179ae612e0ab89"
     }
   },
   "logs_tail": {
-    "native": "Loading inputs                                    OK\nRequested analytics                               CASHFLOW,NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: Cashflow Report                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.050000 sec\nORE done.\n",
+    "native": "Loading inputs                                    OK\nRequested analytics                               CASHFLOW,NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: Cashflow Report                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.060000 sec\nORE done.\n",
     "ingot": "Priced 1 trade(s); wrote requested reports.\n"
   }
 }

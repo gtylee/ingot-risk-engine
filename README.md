@@ -20,9 +20,9 @@ INGOT only supports explicitly implemented configurations. Unsupported trade,
 analytics or convention inputs should fail closed rather than emit partial or
 misleading reports. Deterministic EUR fixed/float swap pricing remains the only
 end-to-end native-verified instrument. The current second-slice code adds typed
-multi-trade and FX-forward valuation paths. The multi-swap NPV fixture passes
-native comparison; the GBP/USD matrix remains under review because its NPVs do
-not yet match native ORE. Current status and differences are in
+multi-trade and FX-forward valuation paths. Both the multi-swap NPV fixture and
+the six-case GBP/USD forward matrix pass fresh native comparisons. Current
+status and tolerances are in
 [`docs/acceptance.md`](docs/acceptance.md).
 
 ## Validation against native ORE
