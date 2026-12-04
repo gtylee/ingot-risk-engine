@@ -15,7 +15,34 @@ Dependency direction: CLI -> engine -> adapter/market/pricing/reports; pricing d
 
 ## Second slice: multi-trade rates and FX pricing (shared implementation contract)
 
-Preserve initial CLI and tests. Introduce `FXForward(trade_id, counterparty, netting_set, maturity: date, bought_currency: str, bought_amount: float, sold_currency: str, sold_amount: float)` and `Trade = Swap | FXForward`; RunRequest and PricingResult portfolios use Trade. FX is deliverable, constant two amounts, future value date. For now reject cashflow analytic when any FXForward is present (until native FX flow reporting verified); use NPV-only FX fixture. Swaps retain supported EUR fixed/float cashflows, expand multi-trade payer/receiver, spread, varied tenors.
+Preserve initial CLI and tests. Introduce `FXForward(trade_id, counterparty, netting_set, maturity: date, bought_currency: str, bought_amount: float, sold_currency: str, sold_amount: float)` and `Trade = Swap | FXForward` for the second slice; the later cap/floor slice extends Trade with `CapFloorTrade`. RunRequest and PricingResult portfolios use Trade. FX is deliverable, constant two amounts, future value date. For now reject cashflow analytic when any FXForward is present (until native FX flow reporting verified); use NPV-only FX fixture. Swaps retain supported EUR fixed/float cashflows, expand multi-trade payer/receiver, spread, varied tenors.
 - `CashflowSpec` contains all contractual fields of CompiledCashflow except coupon, discount_factor and fixing_value; include fixed_rate/index/spread and fixing_date. Separate market schedule compilation from evaluation; keep CompiledCashflow existing constructor and add optional `fx_to_base: float = 1.0` for compatibility; build it from evaluated specs (do not duplicate convention arithmetic).
 - `EvaluatedFXForward(trade_id: str, bought_discount_factor: float, sold_discount_factor: float, bought_fx_to_base: float, sold_fx_to_base: float, npv_currency: str, notional_currency: str, notional: float)`; valuation = bought_amount*DF_bought*FX_bought_to_base - sold_amount*DF_sold*FX_sold_to_base. NPV local currency = base NPV / FX_to_base for npv_currency; notional currency/amount from verified native report conventions (market and report workers coordinate). `compile_cashflows(request)` returns tuple of CompiledCashflow | EvaluatedFXForward; price consumes union. Keep result.npvs base values for existing tests; add `TradeValuation(trade_id, npv_local, npv_currency, npv_base, notional, notional_currency, notional_base, maturity: date)` and PricingResult `valuations: tuple[TradeValuation,...]=()`; add PricedCashflow.present_value_base optional/default as compatibility. Reports consume valuations for NPV, old fallback only for legacy unit fixtures; no mixed-currency guessing.
 - Typed immutable MarketSnapshot, separate parsing/strict selected configuration, date/duplicate quote validation, explicit FX spot orientation, discount curves. Restore QuantLib global date after compile. Build only supported market/curve types; no reference output dependencies. Market worker owns market.py and market-only submodules; adapter worker owns ore_input.py and tests/fixtures including multi_swap and fx_forward; coordinate fixture config/spec with market worker. Report/validation worker owns ore_csv.py, comparator/tests/integration, report tests, README. Domain worker owns domain.py/pricing.py/domain tests. Coordinator integrates, runs fresh native cases in separate temp directories and checks exact schema, key multiplicity, all fields and tolerances. Unsupported FX cashflow fails before output. No simulator/XVA, no remote push.
+
+## Calibrated market and cap/floor slice
+
+`MarketSnapshot` retains selected raw quote values and configuration mappings.
+`build_market(request, snapshot)` creates an immutable `BuiltMarket` containing
+discount and forwarding curves, oriented as-of FX spots, fixings, and selected
+quote/configuration/source hashes. Runtime pricing receives explicit
+`ValuationContext`, typed trades/schedules, and the built snapshot; price
+functions do not reopen files. Contract schedules are compiled independently
+from quote and curve evaluation. Floating index accrual and paid coupon accrual
+remain separate quantities.
+
+The currently validated bootstrap recipes are configured direct zero quotes
+and overnight deposit/OIS helpers for EUR EONIA/ESTR, USD SOFR, and GBP SONIA.
+Unsupported helper segments fail closed. As-of fixing synthesis is allowed
+only when ORE's `implyTodaysFixings` input explicitly requests it, and the
+result is marked as implied in market provenance. Normal cap/floor inputs are
+stripped into a typed optionlet surface with quote provenance; optionlet
+valuation uses an analytic normal payoff and rejects out-of-domain volatility
+queries. See `docs/acceptance.md` for the fixture-by-fixture native results.
+
+## Scenario and XVA boundary
+
+The proposed scenario model, generation, measure, and cube interfaces are
+documented in [`scenario-market-interface.md`](scenario-market-interface.md).
+That note is design only: scenario generation, calibrated LGM models, exposure,
+and XVA remain unsupported until separate native acceptance cases pass.

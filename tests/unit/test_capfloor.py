@@ -1,0 +1,187 @@
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+import QuantLib as ql
+
+from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.capfloor import (
+    CapFloorCalibrationSpec,
+    CapFloorMarket,
+    CapFloorContract,
+    CapFloorOptionlet,
+    NormalOptionletSurface,
+    _normal_option_rate,
+    price_capfloor,
+    strip_normal_optionlets,
+)
+
+
+def test_normal_option_rate_matches_intrinsic_at_zero_volatility():
+    assert _normal_option_rate(0.03, 0.02, 0.0, True) == pytest.approx(0.01)
+    assert _normal_option_rate(0.01, 0.02, 0.0, True) == pytest.approx(0.0)
+    assert _normal_option_rate(0.01, 0.02, 0.0, False) == pytest.approx(0.01)
+
+
+def test_normal_option_rate_is_symmetric_at_the_money():
+    call = _normal_option_rate(0.02, 0.02, 0.01, True)
+    floor = _normal_option_rate(0.02, 0.02, 0.01, False)
+    assert call == pytest.approx(floor)
+    assert call > 0.0
+
+
+def test_optionlet_surface_rejects_expiry_or_strike_extrapolation():
+    class Adapter:
+        def volatility(self, fixing_date, strike):
+            return 0.01
+
+    surface = NormalOptionletSurface(
+        "EUR-EURIBOR-6M",
+        (date(2027, 1, 1), date(2027, 7, 1), date(2028, 1, 1)),
+        (0.0, 0.5, 1.0),
+        ((0.01, 0.02, 0.03),) * 3,
+        ((0.01, 0.01, 0.01),) * 3,
+        (("q1", "q2", "q3"),) * 3,
+        (date(2027, 1, 1),),
+        (((0.01, "q1"), (0.02, "q2"), (0.03, "q3")),),
+        "test quotes",
+        Adapter(),
+    )
+    assert surface.volatility(date(2027, 4, 1), 0.02) == pytest.approx(0.01)
+    with pytest.raises(UnsupportedInputError, match="outside calibrated optionlet dates"):
+        surface.volatility(date(2026, 12, 31), 0.02)
+    with pytest.raises(UnsupportedInputError, match="outside calibrated optionlet range"):
+        surface.volatility(date(2027, 1, 1), 0.031)
+
+
+def test_capfloor_contract_requires_optionlet_rows():
+    with pytest.raises(ValueError, match="at least one"):
+        CapFloorContract("cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0, (), "A360", "A360", "6M")
+
+
+def test_capfloor_optionlet_requires_distinct_positive_accruals():
+    with pytest.raises(ValueError, match="index_accrual"):
+        CapFloorOptionlet(
+            date(2027, 1, 1), date(2027, 7, 1), date(2027, 1, 1), date(2027, 7, 1),
+            0.0, 0.5, 1_000_000, 0.02,
+        )
+
+
+def test_price_capfloor_uses_distinct_accruals_and_returns_local_and_base_values():
+    asof = date(2026, 12, 4)
+    fixing = date(2027, 6, 2)
+    pay = date(2027, 12, 2)
+    qlasof = ql.Date(asof.day, asof.month, asof.year)
+    curve = ql.FlatForward(qlasof, 0.02, ql.Actual365Fixed())
+
+    class Adapter:
+        def volatility(self, fixing_date, strike):
+            return 0.01
+
+    fixing_dates = (date(2027, 1, 1), fixing, date(2028, 1, 1))
+    surface = NormalOptionletSurface(
+        "EUR-EURIBOR-6M", fixing_dates, (0.08, 0.5, 1.08), ((0.01, 0.02, 0.03),) * 3,
+        ((0.01, 0.01, 0.01),) * 3, (("vol-q1", "vol-q2", "vol-q3"),) * 3, (date(2027, 6, 4),),
+        (((0.01, "vol-q1"), (0.03, "vol-q2")),), "vol-q1;vol-q2", Adapter(),
+    )
+    market = SimpleNamespace(
+        asof=asof, discount_curves={"EUR": curve},
+        forwarding_curves={"EUR-EURIBOR-6M": curve}, fx_spots_asof={("EUR", "USD"): 1.1}, fixings={},
+    )
+    contract = CapFloorContract(
+        "cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0,
+        (CapFloorOptionlet(fixing, pay, date(2027, 6, 2), date(2027, 12, 2),
+                           0.5, 0.49, 1_000_000, 0.02, quote_ids=("schedule-q",)),),
+        "A360", "A365F", "6M",
+    )
+    result = price_capfloor(SimpleNamespace(asof=asof, base_currency="USD"), contract,
+                            market, CapFloorMarket({"EUR-EURIBOR-6M": surface}, {}))
+    assert result.npv_base == pytest.approx(result.npv_local * 1.1)
+    assert result.optionlets[0].volatility == pytest.approx(0.01)
+    assert result.optionlets[0].quote_ids == ("schedule-q", "vol-q1", "vol-q2")
+    flow = result.optionlets[0]
+    assert (flow.optionlet_no, flow.position, flow.pay_date) == (1, 1.0, pay)
+    assert (flow.coupon_start, flow.coupon_end) == (date(2027, 6, 2), date(2027, 12, 2))
+    assert (flow.coupon_accrual, flow.index_accrual, flow.notional, flow.strike) == (0.49, 0.5, 1_000_000, 0.02)
+
+
+def test_asof_fixing_requires_explicit_fixing_value():
+    asof = date(2026, 12, 4)
+    qlasof = ql.Date(asof.day, asof.month, asof.year)
+    curve = ql.FlatForward(qlasof, 0.02, ql.Actual365Fixed())
+    market = SimpleNamespace(asof=asof, discount_curves={"EUR": curve},
+        forwarding_curves={"EUR-EURIBOR-6M": curve}, fx_spots_asof={}, fixings={})
+    contract = CapFloorContract("cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0,
+        (CapFloorOptionlet(asof, date(2027, 6, 4), asof, date(2027, 6, 4),
+                           0.5, 0.5, 1_000_000, 0.02),), "A360", "A360", "6M")
+    class Adapter:
+        def volatility(self, fixing_date, strike):
+            return 0.01
+    surface = NormalOptionletSurface("EUR-EURIBOR-6M", (date(2027, 1, 1),), (1.0,),
+        ((0.01, 0.03),), ((0.01, 0.01),), (("q1", "q2"),), (date(2027, 1, 1),),
+        (((0.01, "q1"), (0.03, "q2")),), "q1;q2", Adapter())
+    with pytest.raises(UnsupportedInputError, match="on or before valuation date"):
+        price_capfloor(SimpleNamespace(asof=asof, base_currency="EUR"), contract, market,
+                       CapFloorMarket({"EUR-EURIBOR-6M": surface}, {}))
+
+
+def test_historical_fixing_is_market_sourced_and_explicit_value_is_checked():
+    asof = date(2026, 12, 4)
+    fixing = date(2026, 12, 3)
+    curve = ql.FlatForward(ql.Date(asof.day, asof.month, asof.year), 0.02, ql.Actual365Fixed())
+    market = SimpleNamespace(asof=asof, discount_curves={"EUR": curve},
+        forwarding_curves={"EUR-EURIBOR-6M": curve}, fx_spots_asof={},
+        fixings={("EUR-EURIBOR-6M", fixing): 0.025})
+    contract = CapFloorContract("cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0,
+        (CapFloorOptionlet(fixing, date(2027, 6, 4), date(2026, 12, 4), date(2027, 6, 4),
+                           0.5, 0.5, 1_000_000, 0.02, fixing_value=0.025),),
+        "A360", "A360", "6M")
+    class Adapter:
+        def volatility(self, fixing_date, strike):
+            return 0.01
+    surface = NormalOptionletSurface("EUR-EURIBOR-6M", (date(2027, 1, 1),), (1.0,),
+        ((0.01, 0.03),), ((0.01, 0.01),), (("q1", "q2"),), (date(2027, 1, 1),),
+        (((0.01, "q1"), (0.03, "q2")),), "q1;q2", Adapter())
+    result = price_capfloor(SimpleNamespace(asof=asof, base_currency="EUR"), contract, market,
+        CapFloorMarket({"EUR-EURIBOR-6M": surface}, {}))
+    assert result.optionlets[0].fixing_value == 0.025
+    mismatched = CapFloorContract("cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0,
+        (CapFloorOptionlet(fixing, date(2027, 6, 4), date(2026, 12, 4), date(2027, 6, 4),
+                           0.5, 0.5, 1_000_000, 0.02, fixing_value=0.024),),
+        "A360", "A360", "6M")
+    with pytest.raises(ValueError, match="disagrees with built-market fixing"):
+        price_capfloor(SimpleNamespace(asof=asof, base_currency="EUR"), mismatched, market,
+            CapFloorMarket({"EUR-EURIBOR-6M": surface}, {}))
+
+
+def test_capfloor_pricing_scopes_quantlib_evaluation_date_to_asof():
+    asof = date(2016, 2, 5)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    ql.Settings.instance().evaluationDate = ql.Date(4, 12, 2026)
+    curve = ql.FlatForward(ql_asof, 0.01, ql.Actual365Fixed())
+    curve.enableExtrapolation()
+    quotes = {
+        f"CAPFLOOR/RATE_NVOL/EUR/{expiry}/6M/0/0/{strike}": vol
+        for expiry in ("1Y", "2Y", "3Y")
+        for strike, vol in ((0.01, 0.01), (0.02, 0.012), (0.03, 0.016))
+    }
+    snapshot = SimpleNamespace(asof=asof, quote_values=quotes)
+    market = SimpleNamespace(asof=asof, discount_curves={"EUR": curve},
+        forwarding_curves={"EUR-EURIBOR-6M": curve}, fx_spots_asof={}, fixings={})
+    capfloor_market = strip_normal_optionlets(snapshot, market,
+        CapFloorCalibrationSpec("EUR-EURIBOR-6M", "EUR_CF_N", "6M", "TARGET", "Following", "A365F"))
+    surface = capfloor_market.surface("EUR-EURIBOR-6M")
+    fixing = surface.fixing_dates[1]
+    strike = surface.strikes[1][1]
+    start = fixing
+    end_ql = ql.TARGET().advance(ql.Date(fixing.day, fixing.month, fixing.year), ql.Period(6, ql.Months))
+    end = date(end_ql.year(), end_ql.month(), end_ql.dayOfMonth())
+    pay = end
+    contract = CapFloorContract("cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0,
+        (CapFloorOptionlet(fixing, pay, start, end, 0.5, 0.5, 1_000_000, strike),),
+        "A360", "A360", "6M")
+    previous = ql.Settings.instance().evaluationDate
+    result = price_capfloor(SimpleNamespace(asof=asof, base_currency="EUR"), contract,
+        market, capfloor_market)
+    assert result.optionlets[0].volatility >= 0.0
+    assert ql.Settings.instance().evaluationDate == previous

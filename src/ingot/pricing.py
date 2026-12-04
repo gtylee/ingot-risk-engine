@@ -13,6 +13,7 @@ from ingot.domain import (
     RunRequest,
     Swap,
     TradeValuation,
+    ValuationContext,
 )
 
 
@@ -21,8 +22,10 @@ class UnsupportedConfiguration(ValueError):
 
 
 def price(
-    request: RunRequest,
-    flows: tuple[CompiledCashflow | EvaluatedFXForward, ...],
+    context: ValuationContext | RunRequest,
+    trades_or_flows: tuple | list,
+    flows: tuple[CompiledCashflow | EvaluatedFXForward, ...] | None = None,
+    built_market: object | None = None,
 ) -> PricingResult:
     """Price evaluated instruments, with all ``npvs`` expressed in base CCY.
 
@@ -32,13 +35,23 @@ def price(
     deliverable two-currency exchanges, valued by discounting each leg and
     translating each present value into the base currency.
     """
-    if not isinstance(request, RunRequest):
-        raise TypeError("request must be a RunRequest")
+    # Compatibility facade for the original API; new engine calls pass only
+    # explicit typed valuation inputs and a built market snapshot.
+    if isinstance(context, RunRequest):
+        request = context
+        context, portfolio, evaluated_flows = request.context, request.portfolio, tuple(trades_or_flows)
+    else:
+        if not isinstance(context, ValuationContext):
+            raise TypeError("context must be a ValuationContext")
+        portfolio, evaluated_flows = tuple(trades_or_flows), tuple(flows or ())
+        if built_market is None or getattr(built_market, "asof", None) != context.asof:
+            raise ValueError("explicit BuiltMarket with a matching as-of date is required")
+    flows = evaluated_flows
     flows = tuple(flows)
     if any(not isinstance(flow, (CompiledCashflow, EvaluatedFXForward)) for flow in flows):
         raise TypeError("flows must contain CompiledCashflow or EvaluatedFXForward values")
 
-    trades_by_id = {trade.trade_id: trade for trade in request.portfolio}
+    trades_by_id = {trade.trade_id: trade for trade in portfolio}
     npvs = {trade_id: 0.0 for trade_id in trades_by_id}
     local_npvs = {trade_id: 0.0 for trade_id in trades_by_id}
     valuation_ccy: dict[str, str] = {}
@@ -103,12 +116,12 @@ def price(
         leg = trade.legs[flow.leg_no]
         if flow.payer != leg.payer or flow.currency != leg.currency:
             raise ValueError(f"cashflow payer/currency does not match leg {flow.leg_no} on {flow.trade_id!r}")
-        if flow.currency != request.context.base_currency:
+        if flow.currency != context.base_currency:
             raise UnsupportedConfiguration(
-                f"rates cashflow currency {flow.currency} differs from base {request.context.base_currency}; "
+                f"rates cashflow currency {flow.currency} differs from base {context.base_currency}; "
                 "cross-currency swap cashflows are not implemented"
             )
-        if flow.pay_date <= request.context.asof:
+        if flow.pay_date <= context.asof:
             raise UnsupportedConfiguration(
                 f"cashflow {key!r} is due on or before valuation date; settled/accrued cashflow treatment is not implemented"
             )
@@ -129,12 +142,12 @@ def price(
             raise UnsupportedConfiguration("a swap with mixed leg currencies is not supported")
 
     valuations: list[TradeValuation] = []
-    for trade in request.portfolio:
+    for trade in portfolio:
         if isinstance(trade, FXForward):
             if trade.trade_id not in fx_valuations:
                 raise ValueError(f"missing evaluated FX valuation for {trade.trade_id!r}")
             valuations.append(fx_valuations[trade.trade_id])
-        else:
+        elif isinstance(trade, Swap):
             currency = valuation_ccy.get(trade.trade_id, trade.legs[0].currency)
             if any(leg.currency != currency for leg in trade.legs):
                 raise UnsupportedConfiguration("a swap with mixed leg currencies is not supported")
@@ -153,4 +166,4 @@ def price(
                              default=max(leg.end for leg in trade.legs)),
             ))
 
-    return PricingResult(request.context, request.portfolio, tuple(priced), npvs, tuple(valuations))
+    return PricingResult(context, tuple(portfolio), tuple(priced), npvs, tuple(valuations))

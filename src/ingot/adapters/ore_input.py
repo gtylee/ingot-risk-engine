@@ -12,7 +12,7 @@ from datetime import date, datetime
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ingot.domain import FXForward, RunRequest, Swap, SwapLeg, Trade, ValuationContext
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg, Trade, ValuationContext
 
 
 class UnsupportedInputError(ValueError):
@@ -130,7 +130,69 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
                    fixing_days=fixing_days)
 
 
-def _parse_portfolio(path: Path) -> tuple[Swap, ...]:
+def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFloorTrade:
+    data = trade.find("./CapFloorData")
+    if data is None:
+        raise ValueError("CapFloor trade is missing CapFloorData")
+    long_short = _single_text(data, "./LongShort", "cap/floor position").lower()
+    if long_short not in {"long", "short"}:
+        raise UnsupportedInputError(f"unsupported cap/floor position {long_short!r}")
+    leg = data.find("./LegData")
+    if leg is None or _single_text(leg, "./LegType", "cap/floor leg type").lower() != "floating":
+        raise UnsupportedInputError("only single floating-leg caps and floors are supported")
+    currency = _single_text(leg, "./Currency", "currency").upper()
+    if currency != "EUR":
+        raise UnsupportedInputError(f"cap/floor support is currently validated only for EUR, got {currency}")
+    if (leg.findtext("./FloatingLegData/IsInArrears") or "false").strip().lower() not in {"false", "n", "0"}:
+        raise UnsupportedInputError("in-arrears cap/floor coupons are not supported")
+    caps = data.findall("./Caps/Cap")
+    floors = data.findall("./Floors/Floor")
+    if bool(caps) == bool(floors) or len(caps) + len(floors) != 1:
+        raise UnsupportedInputError("a cap/floor trade must contain exactly one cap or floor strike")
+    option_node = caps[0] if caps else floors[0]
+    if not option_node.text:
+        raise ValueError("cap/floor strike is empty")
+    notional_nodes = leg.findall("./Notionals/Notional")
+    if len(notional_nodes) != 1 or not notional_nodes[0].text:
+        raise UnsupportedInputError("only a single constant cap/floor notional is supported")
+    schedule = leg.find("./ScheduleData/Rules")
+    if schedule is None:
+        raise UnsupportedInputError("cap/floor schedules must use explicit rule-based dates")
+    if _single_text(schedule, "./Rule", "schedule rule").lower() != "forward":
+        raise UnsupportedInputError("only forward cap/floor schedules are supported")
+    if any((schedule.findtext(f"./{name}") or "").strip() for name in ("FirstDate", "LastDate")):
+        raise UnsupportedInputError("cap/floor stub dates are not supported")
+    if (schedule.findtext("./EndOfMonth") or "false").strip().lower() in {"true", "y", "1"}:
+        raise UnsupportedInputError("end-of-month cap/floor schedules are not supported")
+    convention = _single_text(schedule, "./Convention", "schedule convention")
+    if _single_text(leg, "./PaymentConvention", "payment convention").upper() != convention.upper():
+        raise UnsupportedInputError("separate cap/floor payment convention is not supported")
+    floating = leg.find("./FloatingLegData")
+    assert floating is not None
+    spreads = floating.findall("./Spreads/Spread")
+    if len(spreads) > 1:
+        raise UnsupportedInputError("only a single constant cap/floor spread is supported")
+    gearing_nodes = floating.findall("./Gearings/Gearing")
+    if len(gearing_nodes) > 1:
+        raise UnsupportedInputError("only a single constant cap/floor gearing is supported")
+    return CapFloorTrade(
+        trade_id, cp, ns, currency, _single_text(floating, "./Index", "floating index"),
+        "cap" if caps else "floor", 1.0 if long_short == "long" else -1.0,
+        float(notional_nodes[0].text), float(option_node.text),
+        float(spreads[0].text) if spreads and spreads[0].text else 0.0,
+        float(gearing_nodes[0].text) if gearing_nodes and gearing_nodes[0].text else 1.0,
+        _date_ore(_single_text(schedule, "./StartDate", "schedule start"), "schedule start"),
+        _date_ore(_single_text(schedule, "./EndDate", "schedule end"), "schedule end"),
+        _single_text(schedule, "./Tenor", "schedule tenor"),
+        _single_text(schedule, "./Calendar", "schedule calendar"), convention,
+        _single_text(schedule, "./TermConvention", "term convention"),
+        _single_text(leg, "./DayCounter", "coupon day counter"),
+        _single_text(leg, "./DayCounter", "index day counter"),
+        int(_single_text(floating, "./FixingDays", "fixing days")) if floating.find("./FixingDays") is not None else 2,
+    )
+
+
+def _parse_portfolio(path: Path) -> tuple[Trade, ...]:
     root = _xml(path)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
@@ -163,8 +225,10 @@ def _parse_portfolio(path: Path) -> tuple[Swap, ...]:
                 _single_text(data, "./SoldCurrency", "sold currency"),
                 float(_single_text(data, "./SoldAmount", "sold amount")),
             ))
+        elif kind == "capfloor":
+            trades.append(_parse_capfloor(trade, trade_id, cp, ns))
         else:
-            raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap and FxForward")
+            raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward and CapFloor")
     return tuple(trades)
 
 
@@ -232,7 +296,11 @@ def read_request(ore_xml: Path) -> RunRequest:
         raise UnsupportedInputError(f"selected pricing market configuration {configured_market!r} is not defined")
     market_configuration = configured_market
 
+    imply_today_text = _param(setup, "implyTodaysFixings", "N").strip().upper()
+    if imply_today_text not in {"Y", "N"}:
+        raise ValueError("implyTodaysFixings must be Y or N")
     return RunRequest(ValuationContext(asof, base_currency),
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
-                      market_config, market_configuration, reports)
+                      market_config, market_configuration, reports,
+                      imply_today_text == "Y")

@@ -1,0 +1,159 @@
+# Scenario-market interface (design only)
+
+**Status:** Future-work design. This note defines interfaces and boundaries;
+it does not claim that INGOT generates scenarios, calibrates an LGM model, or
+prices XVA. It adds no runtime code and does not make PythonORE or native ORE a
+runtime dependency.
+
+## Source reference
+
+The requested architectural reference pin is PythonORE `e2dff507c`, in
+`pythonore/compute/lgm.py`, `pythonore/compute/lgm_calibration.py`, and
+`pythonore/compute/lgm_fx_hybrid.py`. In particular, the reference separates
+piecewise LGM parameters and simulation (`LGMParams`, `LGM1F`,
+`simulate_lgm_measure`, `simulate_ba_measure`), currency calibration inputs and
+results (`CurrencyLgmConfig`, `LgmCalibrationConfig`, `LgmMarketInputs`,
+`LgmCalibrationResult`, `calibrate_lgm_currency`,
+`calibrate_lgm_batch`), and the multi-currency IR/FX factor set
+(`MultiCcyLgmParams`, `LgmFxHybrid`). These modules are architectural references
+only; INGOT must implement its own types and behavior.
+
+The local read-only PythonORE checkout is currently at `e0a4845`; the requested
+`e2dff507c` object is not present there. The names above come from the requested
+source contract and should be checked against that pin when it becomes
+available. The current checkout has refactored equivalents, so this note makes
+no claim of exact revision-level parity.
+
+## Data flow
+
+The intended dependency direction is:
+
+```text
+ORE files -> parsed market/model specs -> BuiltMarket -> calibrated scenario model
+                                               \                         /
+                                                -> ScenarioMarketCube <-
+                                                            |
+                                          scenario valuation / exposure
+```
+
+File parsing ends before calibration or valuation. The valuation functions
+receive typed values and an explicit valuation context; they do not receive file
+paths, XML nodes, or mutable QuantLib handles. The deterministic `BuiltMarket`
+is the common input to both ordinary valuation and future scenario generation.
+Scenario generation creates new states; it never mutates `BuiltMarket`.
+
+## Core types
+
+The following are proposed contracts, not implemented Python declarations.
+
+### Context, grid, and provenance
+
+- `ValuationContext`: `asof: date`, `base_currency: CurrencyCode`, and an
+  explicit `PricingMeasure`. A future risk request can carry collateral or
+  reporting currency separately; these concepts must not be inferred from the
+  base currency.
+- `ScenarioGrid`: a strictly increasing tuple of calendar dates with the
+  valuation date identified explicitly. Model time coordinates must be derived
+  using a named day counter and reference date, not treated as calendar dates.
+- `MarketProvenance`: as-of date, selected market configuration, source quote
+  identifiers and values (or stable hashes), curve/convention identifiers,
+  calibration inputs, and validation diagnostics. It records where the built
+  state came from without keeping paths open or reading reference outputs.
+
+### Deterministic built market
+
+`BuiltMarket` is an immutable, calibrated snapshot with the valuation date and
+base currency, selected discount curves by currency, forwarding curves by
+index, FX spots keyed by an oriented `(base_currency, quote_currency)` pair,
+fixings, conventions, and `MarketProvenance`. Curve views expose explicit
+calendar, day-count, interpolation, reference-date, and extrapolation semantics.
+Quote orientation and spot-versus-settlement-date semantics are part of the
+typed data. A valuation function may query curve views for factors; it must not
+re-parse market files or infer a missing curve or FX orientation.
+
+Conceptually, deterministic valuation becomes:
+
+```text
+price(context: ValuationContext, trades: tuple[Trade, ...], market: BuiltMarket)
+    -> PricingResult
+```
+
+Contractual schedule generation remains independent of the deterministic or
+scenario market state.
+
+### Scenario specification and calibration
+
+- `ScenarioModelSpec`: model choices and calibration controls parsed from
+  supported inputs. It contains per-currency piecewise volatility/reversion
+  parameter blocks, parameter transformations, calibration baskets, FX pairs
+  and volatility inputs, and a fully labelled factor-correlation specification.
+- `CalibratedScenarioModel`: immutable per-currency LGM parameters and any
+  supported FX model parameters, with the exact factor ordering, selected
+  measure, calibration reference date, and calibration results. Results include
+  the calibration points and residuals/RMSE; a failed or unsupported
+  calibration is explicit and cannot silently fall back to a proxy.
+- `calibrate_scenario_model(context, market: BuiltMarket, spec:
+  ScenarioModelSpec) -> CalibratedScenarioModel`: consumes the built market and
+  typed spec only. It does not perform XML or filesystem access.
+
+The calibrated model records its measure because LGM state interpretation and
+discount-factor reconstruction depend on it. Parameter grids are expressed in
+model time from a named reference date, with finite, ordered breakpoints and
+validated values.
+
+### Scenario generation and cube
+
+`ScenarioGenerator.generate(context, market, calibrated_model, grid,
+path_count, rng) -> ScenarioMarketCube` takes an explicit random stream and
+returns a cube with labelled date and path axes. The cube carries the context,
+grid, measure, factor labels, calibration/market provenance, and generated
+market states. `state_at(date_index, path_index)` returns an immutable
+`ScenarioMarketState` containing:
+
+- currency discount-curve views usable at every contractual payment date;
+- index-forward views and fixing values usable at every accrual/fixing date;
+- FX spots with explicit pair orientation; and
+- valuation date, base currency, measure, and market/model provenance.
+
+States must be sufficient for the same schedule/evaluation path used by
+deterministic valuation. A cube containing only LGM factors or FX spots is not a
+pricing market unless a separately specified adapter can reconstruct all
+required curves and fixings without hidden state.
+
+## FX carry and measure requirements
+
+FX dynamics must state which currency is the base and quote for each pair, the
+pricing measure, and how its drift follows from the corresponding currency
+curves and any collateral/numeraire choice. Carry is not an untyped scalar with
+an implied convention.
+
+PythonORE's current `LgmFxHybrid.simulate_paths` accepts `rd_minus_rf` from the
+caller and uses it as a simplified log-spot drift. That convenience input is a
+proxy, not INGOT's FX-carry contract. INGOT must require an explicit typed
+`FxCarrySpec` (or a model implementation that derives carry under the selected
+measure from `BuiltMarket`) and validate the inputs. If a supported measure and
+carry cannot be constructed, scenario pricing fails closed. No silent use of
+zero drift, a flat-rate shortcut, or an unspecified collateral curve is
+allowed.
+
+Factor labels and order are deterministic, for example `IR:EUR`, `IR:USD`,
+`FX:EUR/USD`. Correlation inputs must be finite, symmetric, unit-diagonal, and
+positive semidefinite within a documented numerical tolerance. Any permitted
+regularization must be recorded in calibration provenance; material invalidity
+must fail rather than be hidden by eigenvalue clipping.
+
+## Boundaries and future acceptance
+
+ORE adapters parse the raw inputs into `ScenarioModelSpec` and market snapshot
+types. Market construction produces `BuiltMarket`; calibration and generation
+consume it. Scenario valuation consumes a `ScenarioMarketState` through the
+same contractual schedules and typed trade valuation interface. The comparator
+remains an external validation tool and must run fresh native ORE and INGOT
+processes on independent raw-only copies.
+
+Before claiming scenario or XVA support, acceptance must cover at least one
+non-flat calibrated curve setup, model calibration residuals, deterministic
+state reconstruction at selected dates, one IR-only scenario valuation, and
+one cross-currency case with explicit FX carry. Each comparison must report
+schemas, keys, all numeric fields, tolerances, and provenance. Until those cases
+pass, scenario generation, exposure, and XVA remain unsupported.

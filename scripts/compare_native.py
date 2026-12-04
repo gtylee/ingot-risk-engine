@@ -38,6 +38,7 @@ TOLERANCES = {
         "fixingValue": (5e-11, 0), "FXRate(Local-Base)": (5e-11, 0),
         "FloorStrike": (5e-11, 0), "CapStrike": (5e-11, 0),
         "FloorVolatility": (5e-11, 0), "CapVolatility": (5e-11, 0),
+        "EffectiveFloorVolatility": (5e-11, 0), "EffectiveCapVolatility": (5e-11, 0),
     },
 }
 DEFAULT_KEYS = {"npv.csv": ("#TradeId",),
@@ -123,17 +124,21 @@ def main() -> int:
             tolerance_key = {"npv": "npv.csv", "cashflow": "flows.csv"}.get(report_type)
             if tolerance_key is None:
                 raise RuntimeError(f"no comparator tolerances declared for active report {report_type!r}")
-            numeric = tuple(c for c in TOLERANCES[tolerance_key] if c in _header(ref))
+            keys = DEFAULT_KEYS[tolerance_key]
+            # Select every genuinely numeric report column, including fields
+            # added by later supported products (for example optionlet
+            # volatility and PV). Text sentinels remain exact textual fields.
+            numeric = _numeric_columns(ref, keys)
             if not numeric:
                 raise RuntimeError(f"no explicitly tolerated numeric fields found in {ref}")
-            keys = DEFAULT_KEYS[tolerance_key]
             # cashflow serializers may expose the pay date, but the identity
             # must remain a trade+leg+flow key when available.
             if name == "flows.csv" and not set(keys).issubset(_header(ref)):
                 keys = ("TradeId", "PayDate")
-            per_column = {col: TOLERANCES[tolerance_key][col] for col in numeric}
-            # Global values are strict fallback only; every expected numeric
-            # field is covered by the explicit per-field table above.
+            per_column = {col: TOLERANCES[tolerance_key].get(col, (1e-8, 0))
+                          for col in numeric}
+            # Keep an explicit per-field tolerance for every selected numeric
+            # cell; default is tight native serialization-scale absolute error.
             atol, rtol = 0.0, 0.0
             try:
                 comparison = compare_csv(ref, got, key_columns=keys,
@@ -180,6 +185,32 @@ def _header(path: Path) -> tuple[str, ...]:
     import csv
     with path.open(newline="", encoding="utf-8-sig") as f:
         return tuple(next(csv.reader(f)))
+
+
+def _numeric_columns(path: Path, key_columns: tuple[str, ...]) -> tuple[str, ...]:
+    """Return every column containing numeric values, preserving file order."""
+    import csv
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+    numeric = []
+    for column in reader.fieldnames or ():
+        if column in key_columns:
+            continue
+        has_number = False
+        for row in rows:
+            value = (row[column] or "").strip()
+            if not value or value.startswith("#"):
+                continue
+            try:
+                float(value)
+            except ValueError:
+                continue
+            has_number = True
+            break
+        if has_number:
+            numeric.append(column)
+    return tuple(numeric)
 
 
 if __name__ == "__main__":

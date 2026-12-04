@@ -1,0 +1,44 @@
+<?xml version='1.0' encoding='utf-8'?>
+<CurveConfiguration>
+  <YieldCurves>
+    <YieldCurve>
+      <CurveId>EUR1D</CurveId>
+      <CurveDescription>EUR discount curve bootstrapped from EONIA swap rates</CurveDescription>
+      <Currency>EUR</Currency>
+      <DiscountCurve />
+      <Segments>
+        <Direct>
+          <Type>Zero</Type>
+          <Quotes>
+            <Quote>ZERO/RATE/EUR/EUR1D/A360/1Y</Quote>
+            
+          </Quotes>
+          <Conventions>EUR-ZERO-CONVENTIONS-TENOR-BASED</Conventions>
+        </Direct>
+      </Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A360</YieldCurveDayCounter>
+      <Tolerance>0.000000000001</Tolerance>
+    </YieldCurve>
+    <YieldCurve>
+      <CurveId>EUR6M</CurveId>
+      <CurveDescription />
+      <Currency>EUR</Currency>
+      <DiscountCurve />
+      <Segments>
+        <Direct>
+          <Type>Zero</Type>
+          <Quotes>
+            <Quote>ZERO/RATE/EUR/EUR6M/A360/1Y</Quote>
+            
+          </Quotes>
+          <Conventions>EUR-ZERO-CONVENTIONS-TENOR-BASED</Conventions>
+        </Direct>
+      </Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A360</YieldCurveDayCounter>
+    </YieldCurve>
+    </YieldCurves>
+<CapFloorVolatilities><CapFloorVolatility><CurveId>EUR_CF_N</CurveId><CurveDescription>Synthetic EUR normal cap/floor term volatility surface</CurveDescription><VolatilityType>Normal</VolatilityType><Extrapolation>Flat</Extrapolation><InterpolationMethod>Bilinear</InterpolationMethod><InterpolateOn>OptionletVolatilities</InterpolateOn><TimeInterpolation>Linear</TimeInterpolation><StrikeInterpolation>Linear</StrikeInterpolation><IncludeAtm>FALSE</IncludeAtm><DayCounter>Actual/365 (Fixed)</DayCounter><Calendar>TARGET</Calendar><BusinessDayConvention>Following</BusinessDayConvention><Tenors>1Y,2Y,5Y</Tenors><Strikes>0.01,0.02,0.03</Strikes><IborIndex>EUR-EURIBOR-6M</IborIndex><DiscountCurve>Yield/EUR/EUR1D</DiscountCurve></CapFloorVolatility></CapFloorVolatilities></CurveConfiguration>

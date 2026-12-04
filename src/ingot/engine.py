@@ -2,7 +2,11 @@
 from pathlib import Path
 
 from ingot.adapters.ore_input import read_request
-from ingot.market import compile_cashflows
+from ingot.capfloor import CapFloorMarket, price_capfloor, strip_normal_optionlets
+from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
+from ingot.market import (build_market, capfloor_calibration_specs,
+                           compile_capfloor_contracts, compile_cashflow_specs,
+                           evaluate_cashflows, load_market_snapshot)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
 
@@ -14,7 +18,45 @@ def run(ore_xml: Path):
     unsupported or invalid request cannot leave misleading partial outputs.
     """
     request = read_request(Path(ore_xml))
-    flows = compile_cashflows(request)
-    result = price(request, flows)
+    snapshot = load_market_snapshot(request)
+    built_market = build_market(request, snapshot)
+    specs = compile_cashflow_specs(request)
+    flows = evaluate_cashflows(request, specs, built_market)
+    linear_trades = tuple(t for t in request.portfolio if not isinstance(t, CapFloorTrade))
+    linear_result = price(request.context, linear_trades, flows, built_market)
+
+    capfloor_trades = tuple(t for t in request.portfolio if isinstance(t, CapFloorTrade))
+    capfloor_values = ()
+    if capfloor_trades:
+        calibration_specs = capfloor_calibration_specs(request)
+        surfaces = {}
+        provenance = {}
+        for index, spec in calibration_specs.items():
+            market = strip_normal_optionlets(snapshot, built_market, spec)
+            surfaces.update(market.surfaces)
+            provenance.update(market.provenance)
+        capfloor_market = CapFloorMarket(surfaces, provenance)
+        contracts = compile_capfloor_contracts(request.context, capfloor_trades)
+        capfloor_values = tuple(price_capfloor(request.context, contract, built_market, capfloor_market)
+                                for contract in contracts)
+
+    npvs = dict(linear_result.npvs)
+    valuations = list(linear_result.valuations)
+    for trade, value in zip(capfloor_trades, capfloor_values):
+        npvs[trade.trade_id] = value.npv_base
+        notional_fx = 1.0 if trade.currency == request.context.base_currency else built_market.fx_spots_asof.get((trade.currency, request.context.base_currency))
+        if notional_fx is None:
+            inverse = built_market.fx_spots_asof.get((request.context.base_currency, trade.currency))
+            notional_fx = (1.0 / inverse) if inverse is not None else None
+        if notional_fx is None:
+            raise ValueError(f"missing as-of FX spot {trade.currency}/{request.context.base_currency}")
+        contract = next(c for c in contracts if c.trade_id == trade.trade_id)
+        valuations.append(TradeValuation(
+            trade.trade_id, value.npv_local, value.currency, value.npv_base,
+            trade.notional, trade.currency, trade.notional * notional_fx,
+            max(row.pay_date for row in contract.optionlets),
+        ))
+    result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
+                           npvs, tuple(valuations), tuple(capfloor_values))
     write_reports(result, request.output_dir, request.reports)
     return result

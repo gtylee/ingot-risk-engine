@@ -1,0 +1,258 @@
+{
+  "created_utc": "2026-12-04T19:57:16.868921+00:00",
+  "status": "PASS",
+  "fixture": "eur_ois_bootstrap",
+  "input_sha256": {
+    "Input/conventions.xml": "36d9cc33fc91f65495061d486a30b5c4de3c2ec34c616f2abcc53a216ece419d",
+    "Input/curveconfig.xml": "f55e9390d94370b5a816973ef20f103476bbbc308c4f62907a802c57169a35b4",
+    "Input/fixings_20160205.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "Input/market_20160205_flat.txt": "4ed7fdff0433f1265be809700a52d9c3486da5dc10ae53fb9f82252cae6f1613",
+    "Input/ore.xml": "435c2dc1f266bb1d67f14c8f5e3cf145cfabb737c819e85b2e9b982d7b578070",
+    "Input/portfolio_swap.xml": "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e",
+    "Input/pricingengine.xml": "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba",
+    "Input/todaysmarket.xml": "4182615a043f2ebf3d19a333ef1c32e0e2fe408371112483aa9c1b4ffe38bdec"
+  },
+  "native_executable": "/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore",
+  "native_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "native_command": [
+    "/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore",
+    "Input/ore.xml"
+  ],
+  "ingot_command": [
+    "/private/tmp/pythonore-venv/bin/python",
+    "-m",
+    "ingot",
+    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/ingot/Input/ore.xml"
+  ],
+  "ingot_cwd": "separate temporary raw-only fixture copy",
+  "tolerances": {
+    "npv.csv": {
+      "MaturityTime": {
+        "atol": 5e-07,
+        "rtol": 0
+      },
+      "NPV": {
+        "atol": 5e-07,
+        "rtol": 0
+      },
+      "NPV(Base)": {
+        "atol": 5e-07,
+        "rtol": 0
+      },
+      "Notional": {
+        "atol": 0.005,
+        "rtol": 0
+      },
+      "Notional(Base)": {
+        "atol": 0.005,
+        "rtol": 0
+      }
+    },
+    "flows.csv": {
+      "Amount": {
+        "atol": 5e-05,
+        "rtol": 0
+      },
+      "PresentValue": {
+        "atol": 1e-08,
+        "rtol": 0
+      },
+      "PresentValue(Base)": {
+        "atol": 1e-08,
+        "rtol": 0
+      },
+      "DiscountFactor": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "Accrual": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "AccruedAmount": {
+        "atol": 5e-05,
+        "rtol": 0
+      },
+      "Notional": {
+        "atol": 5e-05,
+        "rtol": 0
+      },
+      "Coupon": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "fixingValue": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "FXRate(Local-Base)": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "FloorStrike": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "CapStrike": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "FloorVolatility": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "CapVolatility": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "EffectiveFloorVolatility": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "EffectiveCapVolatility": {
+        "atol": 5e-11,
+        "rtol": 0
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/native/Output/npv.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/ingot/Output/npv.csv",
+      "row_count": 1,
+      "key_columns": [
+        "#TradeId"
+      ],
+      "numeric_columns": [
+        "MaturityTime",
+        "NPV",
+        "NPV(Base)",
+        "Notional",
+        "Notional(Base)"
+      ],
+      "atol": 0.0,
+      "rtol": 0.0,
+      "column_tolerances": {
+        "MaturityTime": [
+          5e-07,
+          0
+        ],
+        "NPV": [
+          5e-07,
+          0
+        ],
+        "NPV(Base)": [
+          5e-07,
+          0
+        ],
+        "Notional": [
+          0.005,
+          0
+        ],
+        "Notional(Base)": [
+          0.005,
+          0
+        ]
+      },
+      "max_absolute_error": {
+        "MaturityTime": 0.0,
+        "NPV": 3.017303242813796e-07,
+        "NPV(Base)": 3.017303242813796e-07,
+        "Notional": 0.0,
+        "Notional(Base)": 0.0
+      }
+    },
+    {
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/native/Output/flows.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/ingot/Output/flows.csv",
+      "row_count": 60,
+      "key_columns": [
+        "#TradeId",
+        "LegNo",
+        "CashflowNo"
+      ],
+      "numeric_columns": [
+        "Amount",
+        "Coupon",
+        "Accrual",
+        "AccruedAmount",
+        "fixingValue",
+        "Notional",
+        "DiscountFactor",
+        "PresentValue",
+        "FXRate(Local-Base)",
+        "PresentValue(Base)"
+      ],
+      "atol": 0.0,
+      "rtol": 0.0,
+      "column_tolerances": {
+        "Amount": [
+          5e-05,
+          0
+        ],
+        "Coupon": [
+          5e-11,
+          0
+        ],
+        "Accrual": [
+          5e-11,
+          0
+        ],
+        "AccruedAmount": [
+          5e-05,
+          0
+        ],
+        "fixingValue": [
+          5e-11,
+          0
+        ],
+        "Notional": [
+          5e-05,
+          0
+        ],
+        "DiscountFactor": [
+          5e-11,
+          0
+        ],
+        "PresentValue": [
+          1e-08,
+          0
+        ],
+        "FXRate(Local-Base)": [
+          5e-11,
+          0
+        ],
+        "PresentValue(Base)": [
+          1e-08,
+          0
+        ]
+      },
+      "max_absolute_error": {
+        "Amount": 0.0,
+        "Coupon": 2.917470084962126e-11,
+        "Accrual": 4.4444004032584417e-11,
+        "AccruedAmount": 0.0,
+        "fixingValue": 2.917470084962126e-11,
+        "Notional": 0.0,
+        "DiscountFactor": 4.9430015636175995e-11,
+        "PresentValue": 1.1059455573558807e-09,
+        "FXRate(Local-Base)": 0.0,
+        "PresentValue(Base)": 1.1059455573558807e-09
+      }
+    }
+  ],
+  "generated_report_sha256": {
+    "native": {
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/native/Output/npv.csv": "64b4da729755d5507a0104e057f5b7d61398c33fd217852808d792b41447c89a",
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/native/Output/flows.csv": "70b32077cc7a6c70db2e0b7670a32fab1bde45f484bb6a3038aadd4ea1b460e7"
+    },
+    "ingot": {
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/ingot/Output/npv.csv": "3c3a74670e19ed11aec71a41ae277c6c83ac079ff266fcd9f6fd5e191e0b2c6c",
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-1ezhcmkl/ingot/Output/flows.csv": "62efe0b397969bdeec3483ded7fd7173344eb90fa306fdf73a03f8da18312265"
+    }
+  },
+  "logs_tail": {
+    "native": "Loading inputs                                    OK\nRequested analytics                               CASHFLOW,NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: Cashflow Report                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.040000 sec\nORE done.\n",
+    "ingot": "Priced 1 trade(s); wrote requested reports.\n"
+  }
+}

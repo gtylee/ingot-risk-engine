@@ -146,7 +146,61 @@ class FXForward:
             _positive(getattr(self, name), name)
 
 
-Trade = Swap | FXForward
+@dataclass(frozen=True, slots=True)
+class CapFloorTrade:
+    """Raw contractual terms for one vanilla single-strike cap or floor.
+
+    The schedule is compiled separately by the market layer. ``index_day_count``
+    governs the projected index coupon while ``coupon_day_count`` governs the
+    paid coupon amount.
+    """
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    currency: str
+    index: str
+    option_type: str
+    position: float
+    notional: float
+    strike: float
+    spread: float
+    gearing: float
+    start: date
+    end: date
+    index_period: str
+    calendar: str
+    convention: str
+    term_convention: str
+    coupon_day_count: str
+    index_day_count: str
+    fixing_days: int = 2
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set", "index", "index_period",
+                     "calendar", "convention", "term_convention", "coupon_day_count", "index_day_count"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        object.__setattr__(self, "currency", _currency(self.currency, "currency"))
+        kind = _text(self.option_type, "option_type").lower()
+        if kind not in {"cap", "floor"}:
+            raise ValueError("option_type must be cap or floor")
+        object.__setattr__(self, "option_type", kind)
+        for name in ("position", "notional", "strike", "spread", "gearing"):
+            _finite(getattr(self, name), name)
+        if self.position not in {-1.0, 1.0}:
+            raise ValueError("position must be -1 or 1")
+        if self.notional <= 0:
+            raise ValueError("notional must be positive")
+        if self.gearing == 0:
+            raise ValueError("gearing must be non-zero")
+        _date(self.start, "start")
+        _date(self.end, "end")
+        if self.end <= self.start:
+            raise ValueError("end must be after start")
+        if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
+            raise ValueError("fixing_days must be a non-negative integer")
+
+
+Trade = Swap | FXForward | CapFloorTrade
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,12 +216,13 @@ class RunRequest:
     market_config_file: Path
     market_configuration: str
     reports: dict[str, str]
+    imply_todays_fixings: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
             raise ValueError("context must be a ValuationContext")
         portfolio = tuple(self.portfolio)
-        if any(not isinstance(trade, (Swap, FXForward)) for trade in portfolio):
+        if any(not isinstance(trade, (Swap, FXForward, CapFloorTrade)) for trade in portfolio):
             raise ValueError("portfolio must contain supported Trade values")
         ids = [trade.trade_id for trade in portfolio]
         if len(ids) != len(set(ids)):
@@ -183,6 +238,8 @@ class RunRequest:
         if not isinstance(self.reports, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.reports.items()):
             raise ValueError("reports must map string report names to string output paths")
         object.__setattr__(self, "reports", dict(self.reports))
+        if not isinstance(self.imply_todays_fixings, bool):
+            raise ValueError("imply_todays_fixings must be bool")
         if any(isinstance(trade, FXForward) for trade in portfolio) and any(
             "cashflow" in name.lower() or "cashflow" in path.lower()
             for name, path in self.reports.items()
@@ -345,12 +402,13 @@ class PricingResult:
     cashflows: tuple[PricedCashflow, ...]
     npvs: dict[str, float]
     valuations: tuple[TradeValuation, ...] = ()
+    capfloor_valuations: tuple[object, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
             raise ValueError("context must be a ValuationContext")
         trades, flows = tuple(self.trades), tuple(self.cashflows)
-        if any(not isinstance(t, (Swap, FXForward)) for t in trades):
+        if any(not isinstance(t, (Swap, FXForward, CapFloorTrade)) for t in trades):
             raise ValueError("trades must contain supported Trade values")
         if any(not isinstance(f, PricedCashflow) for f in flows):
             raise ValueError("cashflows must contain PricedCashflow values")
@@ -370,3 +428,10 @@ class PricingResult:
         if len({v.trade_id for v in valuations}) != len(valuations):
             raise ValueError("duplicate trade valuation")
         object.__setattr__(self, "valuations", valuations)
+        capfloor_valuations = tuple(self.capfloor_valuations)
+        trade_ids = {t.trade_id for t in trades}
+        if any(getattr(v, "trade_id", None) not in trade_ids for v in capfloor_valuations):
+            raise ValueError("cap/floor valuation refers to unknown trade")
+        if len({v.trade_id for v in capfloor_valuations}) != len(capfloor_valuations):
+            raise ValueError("duplicate cap/floor valuation")
+        object.__setattr__(self, "capfloor_valuations", capfloor_valuations)

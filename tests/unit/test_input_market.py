@@ -81,6 +81,27 @@ def test_raw_only_multi_swap_and_fx_fixtures_parse_and_evaluate():
     assert not (fixture_root / "fx_gbp_usd" / "Output").exists()
 
 
+def test_bootstrap_and_capfloor_fixtures_are_raw_only():
+    fixture_root = FIXTURE.parents[2]
+    for name in ("eur_ois_bootstrap", "gbp_usd_ois_bootstrap", "eur_cap_floor"):
+        fixture = fixture_root / name
+        assert (fixture / "Input" / "ore.xml").is_file()
+        assert not (fixture / "Output").exists()
+        assert not (fixture / "ExpectedOutput").exists()
+    market = (fixture_root / "eur_ois_bootstrap" / "Input" / "market_20160205_flat.txt").read_text()
+    assert "IR_SWAP/RATE/EUR/2D/1D/1M" in market
+    assert "IR_SWAP/RATE/EUR/2D/1D/10Y" in market
+    fx_market = (fixture_root / "gbp_usd_ois_bootstrap" / "Input" / "market_20160205_flat.txt").read_text()
+    assert "IR_SWAP/RATE/GBP/0D/1D/10Y" in fx_market
+    assert "IR_SWAP/RATE/USD/2D/1D/10Y" in fx_market
+    capfloor = fixture_root / "eur_cap_floor" / "Input"
+    portfolio = ET.parse(capfloor / "portfolio_swap.xml").getroot()
+    assert [t.attrib["id"] for t in portfolio.findall("./Trade")] == ["EUR_CAP_3Y", "EUR_FLOOR_3Y"]
+    market = (capfloor / "market_20160205_flat.txt").read_text()
+    assert "CAPFLOOR/RATE_NVOL/EUR/1Y/6M/0/0/0.01" in market
+    assert "CAPFLOOR/RATE_NVOL/EUR/5Y/6M/0/0/0.03" in market
+
+
 def test_rejects_active_simulation_before_writing_or_parsing_market(tmp_path):
     ore_xml = _copy_case(tmp_path)
     root = ET.parse(ore_xml).getroot()
@@ -97,7 +118,7 @@ def test_rejects_non_swap_trade_before_market_compilation(tmp_path):
     root = ET.parse(portfolio).getroot()
     root.find("./Trade/TradeType").text = "Swaption"
     ET.ElementTree(root).write(portfolio)
-    with pytest.raises(UnsupportedInputError, match="supported types are Swap and FxForward"):
+    with pytest.raises(UnsupportedInputError, match="supported types are Swap, FxForward and CapFloor"):
         read_request(ore_xml)
 
 

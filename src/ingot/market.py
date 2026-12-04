@@ -6,12 +6,11 @@ domain data; pricing and report code do not depend on QuantLib.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, datetime
-from math import exp
-from types import MappingProxyType
-from typing import Mapping
+from hashlib import sha256
 from pathlib import Path
+from math import exp
+from typing import Mapping
 import re
 import xml.etree.ElementTree as ET
 
@@ -22,26 +21,9 @@ except ImportError as exc:  # fail clearly when optional runtime dep is missing
 
 from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
-                          FXForward, RunRequest, Swap, SwapLeg)
-
-
-@dataclass(frozen=True, slots=True)
-class MarketSnapshot:
-    """Immutable raw market/configuration snapshot selected for one valuation."""
-    asof: date
-    base_currency: str
-    quote_values: Mapping[str, float]
-    curve_quotes: Mapping[str, tuple[tuple[str, float], ...]]
-    currency_discount_curves: Mapping[str, str]
-    index_forward_curves: Mapping[str, str]
-    fx_spots: Mapping[tuple[str, str], float]
-
-    def __post_init__(self) -> None:
-        if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
-            raise ValueError("snapshot asof must be a date")
-        for field in ("quote_values", "curve_quotes", "currency_discount_curves",
-                      "index_forward_curves", "fx_spots"):
-            object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
+                          CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
+                          ValuationContext)
+from ingot.market_types import BuiltMarket, MarketSnapshot
 
 
 def _date(value: date) -> ql.Date:
@@ -114,7 +96,116 @@ def _fx_spot_convention(request: RunRequest, pair: tuple[str, str]) -> tuple[int
     raise UnsupportedInputError(f"no explicit FX convention for {pair[0]}/{pair[1]}")
 
 
-def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple[tuple[str, float], ...]], curve_quotes: dict[str, tuple[float, ...]]) -> ql.YieldTermStructure:
+def _overnight_index(index_name: str) -> ql.OvernightIndex:
+    key = index_name.strip().upper()
+    factories = {
+        "EUR-EONIA": lambda: ql.Eonia(),
+        "EUR-ESTER": lambda: ql.Estr(),
+        "EUR-ESTR": lambda: ql.Estr(),
+        "GBP-SONIA": lambda: ql.Sonia(),
+        "USD-SOFR": lambda: ql.Sofr(),
+        "USD-FEDFUNDS": lambda: ql.FedFunds(),
+    }
+    try:
+        return factories[key]()
+    except KeyError as exc:
+        raise UnsupportedInputError(f"unsupported overnight index {index_name!r}") from exc
+
+
+def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
+                       quote_cfg: tuple[tuple[str, str, bool], ...],
+                       quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
+    """Bootstrap the explicitly configured OIS and overnight deposit helpers."""
+    curve_id = (curve_node.findtext("./CurveId") or "").strip()
+    interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
+    variable = (curve_node.findtext("./InterpolationVariable") or "Discount").strip()
+    if interpolation.lower() != "loglinear" or variable.lower() != "discount":
+        raise UnsupportedInputError(f"curve {curve_id} requires unsupported {variable}/{interpolation} interpolation")
+    conventions = ET.parse(request.conventions_file).getroot()
+    configured = {qid: (segment, segment.findtext("./Type"),
+                        (segment.findtext("./Conventions") or "").strip())
+                  for segment in curve_node.findall("./Segments/Simple")
+                  for qid_node in segment.findall("./Quotes/Quote")
+                  if (qid := (qid_node.text or "").strip())}
+    helpers = []
+    index_cache: dict[str, ql.OvernightIndex] = {}
+    asof = _date(request.context.asof)
+    settings = ql.Settings.instance()
+    old_date = settings.evaluationDate
+    settings.evaluationDate = asof
+    try:
+        for quote_id, _tenor, _optional in quote_cfg:
+            if quote_id not in quote_values:
+                continue
+            if quote_id not in configured:
+                raise UnsupportedInputError(f"quote {quote_id!r} has no supported Simple segment")
+            segment, segment_type, convention_id = configured[quote_id]
+            if segment_type not in {"OIS", "Deposit"}:
+                raise UnsupportedInputError(f"unsupported helper segment {segment_type!r} in {curve_id}")
+            quote = ql.QuoteHandle(ql.SimpleQuote(float(quote_values[quote_id])))
+            parts = quote_id.split("/")
+            currency = parts[2].upper() if len(parts) > 2 else ""
+            if segment_type == "Deposit":
+                conv = next((n for n in conventions.findall("./Deposit")
+                             if (n.findtext("./Id") or "").strip() == convention_id), None)
+                if conv is None:
+                    raise UnsupportedInputError(f"missing deposit convention {convention_id!r}")
+                index_name = (conv.findtext("./Index") or "").strip()
+                index = index_cache.setdefault(index_name, _overnight_index(index_name))
+                tenor = parts[-1]
+                fixing_days = int(re.match(r"(\d+)D$", parts[-2].upper()).group(1)) if len(parts) >= 6 and re.match(r"(\d+)D$", parts[-2].upper()) else 0
+                helpers.append(ql.DepositRateHelper(quote, _period(tenor), fixing_days,
+                    index.fixingCalendar(), index.businessDayConvention(), index.endOfMonth(), index.dayCounter()))
+            else:
+                conv = next((n for n in conventions.findall("./OIS")
+                             if (n.findtext("./Id") or "").strip() == convention_id), None)
+                if conv is None:
+                    raise UnsupportedInputError(f"missing OIS convention {convention_id!r}")
+                index_name = (conv.findtext("./Index") or "").strip()
+                if index_name:
+                    index = index_cache.setdefault(index_name, _overnight_index(index_name))
+                else:
+                    # Older market identifiers omit the index; currency-to-index mapping
+                    # is deliberately limited to the standard overnight families.
+                    index = _overnight_index({"EUR": "EUR-EONIA", "GBP": "GBP-SONIA", "USD": "USD-SOFR"}.get(currency, ""))
+                spot_lag_text = conv.findtext("./SpotLag")
+                spot_lag = int(spot_lag_text) if spot_lag_text else (2 if currency == "EUR" else 0)
+                payment_lag_text = conv.findtext("./PaymentLag")
+                payment_lag = int(payment_lag_text) if payment_lag_text else 0
+                frequency_name = (conv.findtext("./FixedFrequency") or "Annual").strip().lower()
+                frequency = {"annual": ql.Annual, "semiannual": ql.Semiannual,
+                             "quarterly": ql.Quarterly, "monthly": ql.Monthly}.get(frequency_name)
+                if frequency is None:
+                    raise UnsupportedInputError(f"unsupported OIS payment frequency {frequency_name!r}")
+                payment_conv = _bday((conv.findtext("./FixedPaymentConvention") or "Following").strip())
+                fixed_conv = _bday((conv.findtext("./FixedConvention") or "ModifiedFollowing").strip())
+                fixed_dc = _day_counter((conv.findtext("./FixedDayCounter") or "A360").strip())
+                fixed_calendar = index.fixingCalendar()
+                rule_name = (conv.findtext("./Rule") or "Backward").strip().lower()
+                rule = {"backward": ql.DateGeneration.Backward,
+                        "forward": ql.DateGeneration.Forward}.get(rule_name)
+                if rule is None:
+                    raise UnsupportedInputError(f"unsupported OIS schedule rule {rule_name!r}")
+                eom_text = (conv.findtext("./EOM") or "false").strip().lower()
+                eom = eom_text in {"true", "1", "yes"}
+                helpers.append(ql.OISRateHelper(spot_lag, _period(parts[-1]), quote, index,
+                    paymentLag=payment_lag, paymentConvention=payment_conv,
+                    paymentFrequency=frequency, paymentCalendar=index.fixingCalendar(),
+                    endOfMonth=eom, fixedCalendar=fixed_calendar,
+                    convention=fixed_conv, fixedDayCount=fixed_dc, rule=rule))
+        if not helpers:
+            raise UnsupportedInputError(f"curve {curve_id} has no available supported bootstrap quotes")
+        dc = _day_counter((curve_node.findtext("./YieldCurveDayCounter") or "A365F").strip())
+        curve = ql.PiecewiseLogLinearDiscount(asof, helpers, dc)
+        curve.enableExtrapolation()
+        # Force lazy bootstrap here so errors surface at the curve-build boundary.
+        curve.discount(curve.maxDate())
+        return curve
+    finally:
+        settings.evaluationDate = old_date
+
+
+def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple[tuple[str, str, bool], ...]], quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
     config = ET.parse(request.curve_config_file).getroot()
     curve_node = config.find(f"./YieldCurves/YieldCurve[CurveId='{curve_id}']")
     if curve_node is None:
@@ -122,8 +213,8 @@ def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple
     dc_name = (curve_node.findtext("./YieldCurveDayCounter") or "A365F").strip()
     dc = _day_counter(dc_name)
     quote_cfg = quote_lines[curve_id]
-    if len(quote_cfg) != len(curve_quotes[curve_id]):
-        raise ValueError(f"curve quote configuration mismatch for {curve_id}")
+    if any(not qid.upper().startswith("ZERO/") for qid, _, _ in quote_cfg):
+        return _make_helper_curve(request, curve_node, quote_cfg, quote_values)
     interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
     variable = (curve_node.findtext("./InterpolationVariable") or "Discount").strip()
     if interpolation.lower() != "loglinear" or variable.lower() != "discount":
@@ -134,7 +225,10 @@ def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple
     anchor = _date(request.context.asof)
     dates = [anchor]
     discounts = [1.0]
-    for (quote_id, tenor), quote in zip(quote_cfg, curve_quotes[curve_id]):
+    for quote_id, tenor, _optional in quote_cfg:
+        if quote_id not in quote_values:
+            raise ValueError(f"missing raw quote {quote_id!r} required by curve {curve_id}")
+        quote = quote_values[quote_id]
         parts = quote_id.split("/")
         conv_id = None
         # Convention ID generally derives from the rate currency (e.g. EUR-ZERO-CONVENTIONS-TENOR-BASED).
@@ -177,7 +271,7 @@ def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple
     return curve
 
 
-def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str], ...]]:
+def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str, bool], ...]]:
     root = ET.parse(request.curve_config_file).getroot()
     mapping = {}
     for node in root.findall("./YieldCurves/YieldCurve"):
@@ -187,12 +281,12 @@ def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str], ..
         if curve_id in mapping:
             raise ValueError(f"duplicate curve identifier {curve_id!r}")
         qids = []
-        for quote in node.findall("./Segments/Direct/Quotes/Quote"):
+        for quote in node.findall("./Segments/Direct/Quotes/Quote") + node.findall("./Segments/Simple/Quotes/Quote"):
             qid = (quote.text or "").strip()
             if qid:
-                qids.append((qid, qid.split("/")[-1]))
+                qids.append((qid, qid.split("/")[-1], quote.attrib.get("optional", "false").lower() == "true"))
         if not qids:
-            raise UnsupportedInputError(f"yield curve {curve_id} has no supported direct zero quotes")
+            raise UnsupportedInputError(f"yield curve {curve_id} has no supported quote helpers")
         mapping[curve_id] = tuple(qids)
     return mapping
 
@@ -266,16 +360,29 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
     parsed_curves: dict[str, tuple[tuple[str, float], ...]] = {}
     for curve, specs in curve_specs.items():
         entries = []
-        for qid, tenor in specs:
+        for qid, tenor, optional in specs:
             parts = qid.split("/")
-            if len(parts) != 6 or parts[0].upper() != "ZERO":
-                raise UnsupportedInputError(f"unsupported direct-curve quote identifier {qid!r}")
+            supported = ((parts[0].upper() == "ZERO" and len(parts) == 6)
+                         or (parts[0].upper() == "MM" and len(parts) in (5, 6))
+                         or (parts[0].upper() == "IR_SWAP" and len(parts) in (6, 7)))
+            if not supported:
+                raise UnsupportedInputError(f"unsupported curve quote identifier {qid!r}")
             if qid not in raw:
+                if optional:
+                    continue
                 raise ValueError(f"missing raw quote {qid!r} required by curve {curve}")
-            entries.append((tenor, raw[qid]))
+            entries.append((qid, raw[qid]))
         parsed_curves[curve] = tuple(entries)
     spots: dict[tuple[str, str], float] = {}
-    required_spots = spot_refs.items() if any(isinstance(t, FXForward) for t in request.portfolio) else ()
+    required_pairs = set()
+    for trade in request.portfolio:
+        if isinstance(trade, FXForward):
+            for currency in (trade.bought_currency, trade.sold_currency):
+                if currency != request.context.base_currency:
+                    required_pairs.add((request.context.base_currency, currency))
+                    required_pairs.add((currency, request.context.base_currency))
+    required_spots = ((pair, qid) for pair, qid in spot_refs.items()
+                      if pair in required_pairs)
     for pair, qid in required_spots:
         # ORE's FxSpot configuration refers to the internal FX/CCY1/CCY2
         # object, while raw market files carry the corresponding FX/RATE key.
@@ -290,20 +397,155 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
                           parsed_curves, discounts, forwards, spots)
 
 
-def _fixing_lookup(request: RunRequest, index: str, fixing_date: date) -> float | None:
+
+def _project_asof_fixing(index_name: str, asof: date,
+                         forwarding_curve: ql.YieldTermStructure) -> float:
+    """Project an as-of fixing from an explicitly supported index and curve."""
+    handle = ql.YieldTermStructureHandle(forwarding_curve)
+    key = index_name.upper()
+    if key == "EUR-EURIBOR-3M":
+        index = ql.Euribor3M(handle)
+    elif key == "EUR-EURIBOR-6M":
+        index = ql.Euribor6M(handle)
+    elif key in {"USD-LIBOR-3M", "USD-LIBOR-6M"}:
+        period = _period(key.rsplit("-", 1)[-1])
+        index = ql.USDLibor(period, handle)
+    elif key in {"GBP-LIBOR-3M", "GBP-LIBOR-6M"}:
+        period = _period(key.rsplit("-", 1)[-1])
+        index = ql.GBPLibor(period, handle)
+    elif key in {"EUR-EONIA", "EUR-ESTER", "EUR-ESTR", "GBP-SONIA", "USD-SOFR", "USD-FEDFUNDS"}:
+        index = _overnight_index(key)
+    else:
+        raise UnsupportedInputError(f"cannot imply as-of fixing for unsupported index {index_name!r}")
+    fixing_date = _date(asof)
+    value_date = index.valueDate(fixing_date)
+    maturity_date = index.maturityDate(value_date)
+    accrual = index.dayCounter().yearFraction(value_date, maturity_date)
+    if accrual <= 0:
+        raise UnsupportedInputError(f"invalid index accrual for implied fixing {index_name} on {asof}")
+    return (forwarding_curve.discount(value_date) /
+            forwarding_curve.discount(maturity_date) - 1.0) / accrual
+
+
+def _read_fixings(request: RunRequest) -> dict[tuple[str, date], float]:
     if request.fixing_data_file is None or not request.fixing_data_file.exists():
-        return None
-    for line in request.fixing_data_file.read_text(encoding="utf-8").splitlines():
+        return {}
+    result: dict[tuple[str, date], float] = {}
+    for line_no, line in enumerate(request.fixing_data_file.read_text(encoding="utf-8").splitlines(), 1):
         line = line.partition("#")[0].strip()
         if not line:
             continue
         fields = line.split()
-        if len(fields) >= 3 and fields[1] == index and fields[0] == fixing_date.strftime("%Y%m%d"):
-            try:
-                return float(fields[2])
-            except ValueError as exc:
-                raise ValueError(f"invalid fixing record {line!r}") from exc
-    return None
+        if len(fields) != 3:
+            raise ValueError(f"invalid fixing record on line {line_no}")
+        try:
+            fixing_date = datetime.strptime(fields[0], "%Y%m%d").date()
+            value = float(fields[2])
+        except ValueError as exc:
+            raise ValueError(f"invalid fixing record on line {line_no}: {line!r}") from exc
+        key = (fields[1], fixing_date)
+        if key in result:
+            raise ValueError(f"duplicate fixing for {key[0]} on {key[1]}")
+        if not (-float("inf") < value < float("inf")):
+            raise ValueError(f"non-finite fixing on line {line_no}")
+        result[key] = value
+    return result
+
+
+def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
+    """Build selected discount/forward curves and as-of FX spots.
+
+    Supports configured direct zeros and simple overnight deposit/OIS helpers.
+    Other instrument helper segments fail closed instead of being represented
+    by an interpolated proxy.
+    """
+    if snapshot.asof != request.context.asof:
+        raise ValueError("market snapshot asof does not match valuation context")
+    if snapshot.base_currency != request.context.base_currency:
+        raise ValueError("market snapshot base currency does not match valuation context")
+    curve_cfg = _curve_quote_ids(request)
+    curve_names = dict(snapshot.index_forward_curves)
+    curve_names.update(snapshot.currency_discount_curves)
+    curve_ids = set(curve_names.values())
+    curves = {curve_id: _make_curve(request, curve_id, curve_cfg, snapshot.quote_values)
+              for curve_id in curve_ids}
+    discounts: dict[str, ql.YieldTermStructure] = {}
+    forwards: dict[str, ql.YieldTermStructure] = {}
+    curve_config_digest = sha256(request.curve_config_file.read_bytes()).hexdigest()
+    conventions_digest = sha256(request.conventions_file.read_bytes()).hexdigest()
+    source_digest = sha256(Path(__file__).read_bytes()).hexdigest()
+    provenance: dict[str, dict[str, object]] = {}
+    for currency, curve_id in snapshot.currency_discount_curves.items():
+        if curve_id not in curves:
+            raise UnsupportedInputError(f"missing raw discount curve {curve_id}")
+        discounts[currency] = curves[curve_id]
+        used_quote_ids = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ()) if qid in snapshot.quote_values)
+        provenance[f"discount:{currency}"] = {
+            "curve_id": curve_id, "quote_ids": used_quote_ids,
+            "curve_config_sha256": curve_config_digest,
+            "conventions_sha256": conventions_digest,
+            "compiler_source_sha256": source_digest,
+            "recipe": "direct-zero" if all(qid.upper().startswith("ZERO/") for qid in used_quote_ids) else "simple-overnight-deposit-ois",
+        }
+    for index, curve_id in snapshot.index_forward_curves.items():
+        if curve_id not in curves:
+            raise UnsupportedInputError(f"missing raw forwarding curve {curve_id}")
+        forwards[index] = curves[curve_id]
+        used_quote_ids = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ()) if qid in snapshot.quote_values)
+        provenance[f"forward:{index}"] = {
+            "curve_id": curve_id, "quote_ids": used_quote_ids,
+            "curve_config_sha256": curve_config_digest,
+            "conventions_sha256": conventions_digest,
+            "compiler_source_sha256": source_digest,
+            "recipe": "direct-zero" if all(qid.upper().startswith("ZERO/") for qid in used_quote_ids) else "simple-overnight-deposit-ois",
+        }
+    fx_asof: dict[tuple[str, str], float] = {}
+    fixings = _read_fixings(request)
+    requested_indexes = set()
+    if request.imply_todays_fixings:
+        for trade in request.portfolio:
+            if isinstance(trade, CapFloorTrade):
+                requested_indexes.add(trade.index)
+            elif isinstance(trade, Swap):
+                requested_indexes.update(leg.index for leg in trade.legs
+                                         if leg.leg_type == "float" and leg.index)
+        for index in requested_indexes:
+            key = (index, request.context.asof)
+            if key in fixings:
+                continue
+            curve = forwards.get(index)
+            if curve is None:
+                raise UnsupportedInputError(f"cannot imply as-of fixing for {index}: no forwarding curve")
+            fixings[key] = _project_asof_fixing(index, request.context.asof, curve)
+            curve_id = snapshot.index_forward_curves[index]
+            used_quotes = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ())
+                                if qid in snapshot.quote_values)
+            provenance[f"fixing:{index}:{request.context.asof.isoformat()}"] = {
+                "origin": "implied-from-forward-curve", "curve_id": curve_id,
+                "quote_ids": used_quotes, "curve_config_sha256": curve_config_digest,
+                "conventions_sha256": conventions_digest,
+                "compiler_source_sha256": source_digest,
+            }
+    for pair, market_spot in snapshot.fx_spots.items():
+        spot_days, calendar = _fx_spot_convention(request, pair)
+        spot_date = calendar.advance(_date(request.context.asof), spot_days, ql.Days, ql.Following)
+        if pair[0] not in discounts or pair[1] not in discounts:
+            raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
+        # Raw ORE quotes are CCY2 per CCY1 for the pair's spot settlement date.
+        fx_asof[pair] = market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
+    return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
+                       fx_asof, fixings, provenance)
+
+
+def build_market(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
+    """Build market state with all helper and spot calculations at valuation date."""
+    settings = ql.Settings.instance()
+    old_date = settings.evaluationDate
+    settings.evaluationDate = _date(request.context.asof)
+    try:
+        return _build_market_at_asof(request, snapshot)
+    finally:
+        settings.evaluationDate = old_date
 
 
 def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar]:
@@ -344,41 +586,109 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
     return tuple(specs)
 
 
+def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloorTrade, ...]):
+    """Compile only contractual optionlet schedules; no quotes or curves read."""
+    from ingot.capfloor import CapFloorContract, CapFloorOptionlet
+
+    contracts = []
+    supported_index = {"EUR-EURIBOR-6M": (ql.Euribor6M, ql.Actual360)}
+    for trade in trades:
+        try:
+            index_factory, index_dc_factory = supported_index[trade.index.upper()]
+        except KeyError as exc:
+            raise UnsupportedInputError(f"unsupported cap/floor index {trade.index!r}") from exc
+        calendar = _calendar(trade.calendar)
+        schedule = ql.Schedule(_date(trade.start), _date(trade.end), _period(trade.index_period),
+            calendar, _bday(trade.convention), _bday(trade.term_convention),
+            ql.DateGeneration.Forward, False)
+        dates = [_pydate(d) for d in schedule]
+        index = index_factory()
+        index_dc = index_dc_factory()
+        coupon_dc = _day_counter(trade.coupon_day_count)
+        rows = []
+        for start, end in zip(dates, dates[1:]):
+            fixing = _pydate(index.fixingDate(_date(start)))
+            pay = _pydate(calendar.adjust(_date(end), _bday(trade.convention)))
+            rows.append(CapFloorOptionlet(
+                fixing, pay, start, end,
+                index_dc.yearFraction(_date(start), _date(end)),
+                coupon_dc.yearFraction(_date(start), _date(end)),
+                trade.notional, trade.strike, trade.gearing, trade.spread,
+            ))
+        contracts.append(CapFloorContract(
+            trade.trade_id, trade.currency, trade.index, trade.option_type,
+            trade.position, tuple(rows), trade.index_day_count,
+            trade.coupon_day_count, trade.index_period,
+        ))
+    return tuple(contracts)
+
+
+def capfloor_calibration_specs(request: RunRequest):
+    """Read explicit supported cap/floor surface settings from curve config."""
+    from ingot.capfloor import CapFloorCalibrationSpec
+
+    root = ET.parse(request.curve_config_file).getroot()
+    supported = {trade.index.upper() for trade in request.portfolio if isinstance(trade, CapFloorTrade)}
+    result = {}
+    for node in root.findall("./CapFloorVolatilities/CapFloorVolatility"):
+        index = (node.findtext("./IborIndex") or "").strip().upper()
+        if index not in supported:
+            continue
+        curve_id = (node.findtext("./CurveId") or "").strip()
+        if not curve_id:
+            raise ValueError("cap/floor volatility configuration is missing CurveId")
+        volatility_type = (node.findtext("./VolatilityType") or "Normal").strip()
+        calendar = (node.findtext("./Calendar") or "").strip()
+        bdc = (node.findtext("./BusinessDayConvention") or "").strip()
+        dc = (node.findtext("./DayCounter") or "").strip()
+        include_atm = (node.findtext("./IncludeAtm") or "false").strip().lower() in {"true", "y", "1"}
+        period = index.rsplit("-", 1)[-1]
+        interpolate_on = (node.findtext("./InterpolateOn") or "TermVolatilities").strip()
+        time_interpolation = (node.findtext("./TimeInterpolation") or "LinearFlat").strip()
+        strike_interpolation = (node.findtext("./StrikeInterpolation") or "LinearFlat").strip()
+        if interpolate_on.lower() not in {"optionletvolatilities", "optionlet"}:
+            raise UnsupportedInputError("cap/floor config must explicitly select OptionletVolatilities")
+        if time_interpolation.lower() not in {"linear", "linearflat"} or strike_interpolation.lower() not in {"linear", "linearflat"}:
+            raise UnsupportedInputError("only linear cap/floor optionlet time/strike interpolation is supported")
+        if (node.findtext("./VolatilityType") or "Normal").strip().lower() != "normal":
+            raise UnsupportedInputError("only normal cap/floor volatility is supported")
+        result[index] = CapFloorCalibrationSpec(
+            index, curve_id, period, calendar, bdc, dc,
+            input_type="TermVolatilities", volatility_type=volatility_type,
+            interpolate_on=interpolate_on, include_atm=include_atm,
+            settlement_days=int((node.findtext("./SettlementDays") or "0").strip()),
+            quote_currency=(node.findtext("./Currency") or index[:3]).strip(),
+        )
+    missing = supported - set(result)
+    if missing:
+        raise UnsupportedInputError(f"missing explicit cap/floor volatility settings for {', '.join(sorted(missing))}")
+    return result
+
+
 def evaluate_cashflows(
     request: RunRequest,
     specs: tuple[CashflowSpec, ...],
+    built_market: BuiltMarket | None = None,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Apply the selected immutable market state to contractual schedules."""
     snapshot = load_market_snapshot(request)
-    curve_cfg = _curve_quote_ids(request)
-    curve_quotes = {curve: tuple(value for _, value in entries)
-                    for curve, entries in snapshot.curve_quotes.items()}
-    curve_names = dict(snapshot.index_forward_curves)
-    curve_names.update(snapshot.currency_discount_curves)
-    built = {curve_id: _make_curve(request, curve_id, curve_cfg, curve_quotes)
-             for curve_id in set(curve_names.values())}
+    market = built_market or build_market(request, snapshot)
+    if market.asof != request.context.asof:
+        raise ValueError("built market asof does not match valuation context")
     settings = ql.Settings.instance()
     old_evaluation_date = settings.evaluationDate
     settings.evaluationDate = _date(request.context.asof)
     try:
         config = request.market_configuration
         discounts = snapshot.currency_discount_curves
-        fx_spots_asof: dict[tuple[str, str], float] = {}
-        for pair, market_spot in snapshot.fx_spots.items():
-            spot_days, calendar = _fx_spot_convention(request, pair)
-            spot_date = calendar.advance(_date(request.context.asof), spot_days, ql.Days, ql.Following)
-            curve_from = discounts.get(pair[0])
-            curve_to = discounts.get(pair[1])
-            if not curve_from or not curve_to or curve_from not in built or curve_to not in built:
-                raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
-            # ORE spot quotes are settlement-date quotes. Convert the quoted
-            # CCY2-per-CCY1 rate to today's value using the two discount curves.
-            fx_spots_asof[pair] = market_spot * built[curve_to].discount(spot_date) / built[curve_from].discount(spot_date)
+        fx_spots_asof = market.fx_spots_asof
         specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
         for spec in specs:
             specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
         flows: list[CompiledCashflow | EvaluatedFXForward] = []
         for trade in request.portfolio:
+            if isinstance(trade, CapFloorTrade):
+                continue
             if isinstance(trade, FXForward):
                 value_date = _fx_adjusted_value_date(request, trade)
                 maturity = _date(value_date)
@@ -397,9 +707,9 @@ def evaluate_cashflows(
                 factors: dict[str, float] = {}
                 for ccy in (trade.bought_currency, trade.sold_currency):
                     curve_id = discounts.get(ccy)
-                    if not curve_id or curve_id not in built:
+                    if not curve_id or ccy not in market.discount_curves:
                         raise UnsupportedInputError(f"no supported discount curve for FX currency {ccy}")
-                    factors[ccy] = built[curve_id].discount(maturity)
+                    factors[ccy] = market.discount_curves[ccy].discount(maturity)
                 notional_currency = min(trade.bought_currency, trade.sold_currency)
                 notional = trade.bought_amount if trade.bought_currency == notional_currency else trade.sold_amount
                 flows.append(EvaluatedFXForward(
@@ -412,22 +722,21 @@ def evaluate_cashflows(
                 if leg.currency not in discounts:
                     raise ValueError(f"no discounting curve for {leg.currency} in market config {config}")
                 disc_id = discounts[leg.currency]
-                if disc_id not in built:
+                if leg.currency not in market.discount_curves:
                     raise ValueError(f"missing raw discount curve {disc_id}")
-                discount_curve = built[disc_id]
+                discount_curve = market.discount_curves[leg.currency]
                 forward_curve = None
                 if leg.leg_type == "float":
-                    fwd_id = curve_names.get(leg.index or "")
-                    if fwd_id is None or fwd_id not in built:
+                    if leg.index not in market.forwarding_curves:
                         raise ValueError(f"no supported forwarding curve configured for index {leg.index!r}")
-                    forward_curve = built[fwd_id]
+                    forward_curve = market.forwarding_curves[leg.index]
                 for spec in specs_by_trade_leg.get((trade.trade_id, leg_no), []):
                     coupon = spec.fixed_rate
                     fixing_value = None
                     if spec.index is not None:
                         fixing_date = spec.fixing_date
                         assert fixing_date is not None and forward_curve is not None
-                        fixing_value = _fixing_lookup(request, spec.index, fixing_date)
+                        fixing_value = market.fixings.get((spec.index, fixing_date))
                         if fixing_date < request.context.asof and fixing_value is None:
                             raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
                         if fixing_value is None:

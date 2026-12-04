@@ -14,7 +14,7 @@ from datetime import date
 from calendar import isleap
 
 from ingot.domain import PricingResult
-from ingot.domain import FXForward, Swap
+from ingot.domain import CapFloorTrade, FXForward, Swap
 
 NPV_COLUMNS = (
     "#TradeId", "TradeType", "Maturity", "MaturityTime", "NPV",
@@ -91,7 +91,7 @@ def _render_npv(result: PricingResult) -> str:
             notional_base = notional if same_base else None
         rows.append({
             "#TradeId": trade.trade_id,
-            "TradeType": "Swap" if isinstance(trade, Swap) else "FxForward",
+            "TradeType": "Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxForward",
             "Maturity": maturity.isoformat(),
             "MaturityTime": format(_maturity_time(result.context.asof, maturity), ".6f"),
             "NPV": _num(npv), "NpvCurrency": currency,
@@ -138,6 +138,38 @@ def _render_flows(result: PricingResult) -> str:
             "FloorStrike": NA, "CapStrike": NA, "FloorVolatility": NA, "CapVolatility": NA,
             "EffectiveFloorVolatility": NA, "EffectiveCapVolatility": NA,
         })
+    for valuation in result.capfloor_valuations:
+        trade = trades_by_id[valuation.trade_id]
+        for optionlet in valuation.optionlets:
+            fixing_date = optionlet.fixing_date
+            projected = fixing_date > result.context.asof
+            is_cap = trade.option_type == "cap"
+            rows.append({
+                "#TradeId": trade.trade_id, "Type": "CapFloor",
+                "CashflowNo": optionlet.optionlet_no, "LegNo": 0,
+                "PayDate": optionlet.pay_date.isoformat(),
+                "FlowType": "InterestProjected" if projected else "Interest",
+                "Amount": format(optionlet.amount, ".4f"), "Currency": trade.currency,
+                "Coupon": _num(optionlet.option_rate),
+                "Accrual": _num(optionlet.coupon_accrual),
+                "AccrualStartDate": optionlet.coupon_start.isoformat(),
+                "AccrualEndDate": optionlet.coupon_end.isoformat(),
+                "AccruedAmount": "0", "fixingDate": fixing_date.isoformat(),
+                "fixingValue": _num(optionlet.fixing_value) if optionlet.fixing_value is not None else NA,
+                "Notional": _num(optionlet.notional),
+                "DiscountFactor": _num(optionlet.discount_factor),
+                "PresentValue": _num(optionlet.present_value),
+                "FXRate(Local-Base)": "1" if trade.currency == result.context.base_currency else NA,
+                "PresentValue(Base)": _num(optionlet.present_value) if trade.currency == result.context.base_currency else NA,
+                "BaseCurrency": result.context.base_currency,
+                "FloorStrike": _num(optionlet.strike) if not is_cap else NA,
+                "CapStrike": _num(optionlet.strike) if is_cap else NA,
+                "FloorVolatility": _num(optionlet.volatility) if projected and not is_cap else NA,
+                "CapVolatility": _num(optionlet.volatility) if projected and is_cap else NA,
+                "EffectiveFloorVolatility": NA, "EffectiveCapVolatility": NA,
+            })
+    order = {trade.trade_id: i for i, trade in enumerate(result.trades)}
+    rows.sort(key=lambda row: (order.get(str(row["#TradeId"]), 0), int(row["CashflowNo"])))
     return _csv(FLOW_COLUMNS, rows)
 
 

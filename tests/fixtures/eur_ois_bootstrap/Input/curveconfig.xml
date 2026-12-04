@@ -1,0 +1,29 @@
+<?xml version='1.0' encoding='utf-8'?>
+<CurveConfiguration>
+  <YieldCurves>
+    <YieldCurve>
+      <CurveId>EUR1D</CurveId>
+      <CurveDescription>EUR discount curve bootstrapped from EONIA swap rates</CurveDescription>
+      <Currency>EUR</Currency>
+      <DiscountCurve>EUR1D</DiscountCurve><Segments><Simple><Type>Deposit</Type><Quotes><Quote>MM/RATE/EUR/0D/1D</Quote></Quotes><Conventions>EUR-EONIA-CONVENTIONS</Conventions></Simple><Simple><Type>OIS</Type><Quotes><Quote>IR_SWAP/RATE/EUR/2D/1D/1M</Quote><Quote>IR_SWAP/RATE/EUR/2D/1D/6M</Quote><Quote>IR_SWAP/RATE/EUR/2D/1D/1Y</Quote><Quote>IR_SWAP/RATE/EUR/2D/1D/2Y</Quote><Quote>IR_SWAP/RATE/EUR/2D/1D/5Y</Quote><Quote>IR_SWAP/RATE/EUR/2D/1D/10Y</Quote></Quotes><Conventions>EUR-OIS-CONVENTIONS</Conventions></Simple></Segments><InterpolationVariable>Discount</InterpolationVariable><InterpolationMethod>LogLinear</InterpolationMethod><YieldCurveDayCounter>A365</YieldCurveDayCounter><Tolerance>1e-12</Tolerance></YieldCurve>
+    <YieldCurve>
+      <CurveId>EUR6M</CurveId>
+      <CurveDescription />
+      <Currency>EUR</Currency>
+      <DiscountCurve />
+      <Segments>
+        <Direct>
+          <Type>Zero</Type>
+          <Quotes>
+            <Quote>ZERO/RATE/EUR/EUR6M/A360/1Y</Quote>
+            
+          </Quotes>
+          <Conventions>EUR-ZERO-CONVENTIONS-TENOR-BASED</Conventions>
+        </Direct>
+      </Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A360</YieldCurveDayCounter>
+    </YieldCurve>
+    </YieldCurves>
+</CurveConfiguration>
