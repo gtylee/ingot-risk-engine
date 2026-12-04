@@ -267,3 +267,28 @@ covered by a raw-input acceptance case. The date separation follows ORE's
 `ored/portfolio/legdata.cpp` Ibor leg construction and
 `ored/portfolio/makenonstandardlegs.cpp` date-array checks; it must not be
 replaced with a currency-specific shortcut.
+
+## Raw calibrated EUR swap to closeout credit
+
+`price_raw_calibrated_eur_swap_xva` accepts one raw single-curve EUR swap,
+its ORE-format normal-volatility quote file beside `ore.xml`, explicit quote
+specifications and swaption convention, and separately supplied **synthetic**
+credit survival/recovery inputs. The included `scenario_eur_swap` normal quote
+is a synthetic test quote, not a native ORE calibration result. Calibration
+uses the exact ACT/365F model-clock view used by simulation; the underlying
+ACT/360 source curve and its dated discounts remain available separately.
+The existing calibration adapter binds the fitted model to the full model-view
+digest, quote digest, as-of date and model clock. A source-clock curve or a
+changed source curve fails binding.
+
+The scenario grid unions observation, future swap fixing/accrual/payment,
+default, closeout and margin observation dates. This slice has no active CSA
+calls. One raw swap belongs to its declared netting set. The path pricer
+preserves signed per-coupon paid amounts and checks their sum against the
+ex-dividend date ledger. For each alternative default `t` and closeout `tau`,
+only payments in `(t, tau]` enter the gap; each uses the explicit LGM numeraire
+ratio `N(tau)/N(payment)`. Raw closeout is `V(tau) + gap` with zero collateral.
+The credit bridge divides by `N(tau)` once and multiplies positive/negative
+path means by exact synthetic survival decrements and loss-given-default.
+No funding value adjustment is calculated. The quote and credit inputs are
+not a full native ORE XVA parity case.

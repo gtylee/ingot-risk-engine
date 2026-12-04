@@ -29,6 +29,7 @@ class SwapPathValues:
     trade_id: str
     rate_projection_convention: str | None
     index_period_mismatches: tuple[tuple[FixingKey, date, date], ...]
+    paid_coupon_cashflows: tuple[tuple[FixingKey, tuple[float, ...]], ...] = ()
 
     def __post_init__(self):
         dates = tuple(self.dates)
@@ -51,6 +52,13 @@ class SwapPathValues:
         if mismatches and self.rate_projection_convention != CONTRACTUAL_PERIOD_FORWARD:
             raise ValueError("irregular index periods require the contractual-period forward convention")
         object.__setattr__(self, "index_period_mismatches", mismatches)
+        detail = tuple((tuple(key), tuple(float(x) for x in amounts))
+                       for key, amounts in self.paid_coupon_cashflows)
+        if len({key for key, _ in detail}) != len(detail) or any(
+                len(amounts) != shape[1] or not np.isfinite(amounts).all()
+                for _, amounts in detail):
+            raise ValueError("paid coupon details require unique IDs and one finite amount per path")
+        object.__setattr__(self, "paid_coupon_cashflows", detail)
 
 def _fixing_key(spec: CashflowSpec) -> FixingKey:
     return (spec.trade_id, spec.leg_no, spec.cashflow_no)

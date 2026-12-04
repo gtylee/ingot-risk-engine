@@ -101,6 +101,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
     model = LGM1F(params)
     values = np.zeros((len(grid), npath), dtype=float)
     paid = np.zeros_like(values)
+    paid_detail: dict[FixingKey, tuple[float, ...]] = {}
 
     for di, value_date in enumerate(grid):
         t = paths.grid.model_times[di]
@@ -137,6 +138,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
             if row.pay_date == value_date:
                 # Preserve realized cash separately from the remaining mark.
                 paid[di] += amount
+                paid_detail[_fixing_key(row)] = tuple(float(x) for x in amount)
                 continue
             pay_time = paths.grid.model_times[date_index[row.pay_date]]
             bond = model.conditional_bond(t, pay_time, x, curve)
@@ -145,7 +147,8 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
     values.setflags(write=False)
     paid.setflags(write=False)
     return SwapPathValues(grid, values, paid, paths.identity, trade_id,
-                          rate_projection_convention, index_period_mismatches)
+                          rate_projection_convention, index_period_mismatches,
+                          tuple(paid_detail.items()))
 
 
 def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "EUR") -> TradeMarkCube:
