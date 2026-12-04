@@ -72,6 +72,10 @@ def test_zero_vol_fx_carry_uses_explicit_forwards():
     paths = simulate(params, {"EUR": FlatCurve(.02), "USD": FlatCurve(.05)}, {"EUR/USD": 1.1}, grid(), SimulationConfig(3, 1, "USD", "USD", "QUOTE_CURRENCY"))
     expected = 1.1*np.exp((.05-.02)*np.asarray(grid().model_times))
     np.testing.assert_allclose(paths.fx_spots["EUR/USD"][:, 0], expected)
+    with pytest.raises(ValueError, match="positive initial spot"):
+        simulate(params, {"EUR": FlatCurve(.02), "USD": FlatCurve(.05)},
+                 {"EUR/USD": 0.0}, grid(),
+                 SimulationConfig(3, 1, "USD", "USD", "QUOTE_CURRENCY"))
 
 
 def test_invalid_correlation_fails_closed():

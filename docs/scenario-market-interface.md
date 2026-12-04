@@ -1,9 +1,11 @@
 # Scenario-market interface (design only)
 
-**Status:** Future-work design. This note defines interfaces and boundaries;
-it does not claim that INGOT generates scenarios, calibrates an LGM model, or
-prices XVA. It adds no runtime code and does not make PythonORE or native ORE a
-runtime dependency.
+**Status:** Partial implementation. INGOT now has scenario identities,
+continuous source-curve views, a one-factor LGM simulator, a raw single-curve
+EUR swap scenario adapter, and exposure/CVA/DVA bridge types. This note defines
+the future calibrated-market boundary; INGOT does not yet calibrate LGM from
+market instruments or generate calibrated scenario-market cubes. PythonORE and
+native ORE remain references/oracles, not runtime dependencies.
 
 ## Source reference
 
@@ -42,7 +44,9 @@ Scenario generation creates new states; it never mutates `BuiltMarket`.
 
 ## Core types
 
-The following are proposed contracts, not implemented Python declarations.
+The following are proposed contracts for the calibrated-model extension. The
+implemented manual LGM and raw EUR path APIs are narrower and are described in
+the runtime modules; they must not be treated as calibrated-model support.
 
 ### Context, grid, and provenance
 
@@ -97,7 +101,22 @@ scenario market state.
 The calibrated model records its measure because LGM state interpretation and
 discount-factor reconstruction depend on it. Parameter grids are expressed in
 model time from a named reference date, with finite, ordered breakpoints and
-validated values.
+validated values. INGOT's `LGMParams` bind calibrated values to both a model
+reference date and a canonical day-counter name; simulation rejects a mismatch
+with the scenario grid. Manually specified parameters remain explicitly marked
+as manual, and their values/provenance are fingerprinted into the generated
+paths. Day-counter aliases such as `Actual/360` and `ACT/360` normalize to the
+same canonical clock without converting time coordinates.
+
+The first raw EUR swap scenario slice projects floating coupons with the
+contractual-accrual-period forward `((P(t,start)/P(t,end))-1)/accrual`. It does
+not claim that an irregular accrual end is the standard EURIBOR-6M index
+maturity. Compiled schedules retain that index maturity date, and output labels
+the projection convention and any coupon periods where the dates differ.
+Credit survival inputs also require non-empty source provenance and must match
+the exposure profile's exact date grid and canonical clock. Fresh scenario
+generation requires zero initial LGM states, normalized `P(0)=1` curves and
+`N(0)=1` numeraires; FX inputs, when present, require an explicit positive `S0`.
 
 ### Scenario generation and cube
 

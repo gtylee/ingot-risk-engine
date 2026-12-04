@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 import math
 from typing import Sequence
-from ingot.scenario_identity import ScenarioIdentity
+from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 
 
 def _dates(values: Sequence[date]) -> tuple[date, ...]:
@@ -52,6 +52,7 @@ class TradeMarkCube:
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
         _identity_dates(dates, self.identity)
+        object.__setattr__(self, "clock_id", canonical_day_counter(self.clock_id))
         if not ids or any(not x for x in ids) or len(set(ids)) != len(ids):
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
@@ -79,6 +80,7 @@ class NumerairePaths:
     def __post_init__(self):
         dates = _dates(self.dates)
         _identity_dates(dates, self.identity)
+        object.__setattr__(self, "clock_id", canonical_day_counter(self.clock_id))
         vals = _matrix(self.values, len(dates), "numeraire values")
         if any(v <= 0 for row in vals for v in row):
             raise ValueError("numeraire values must be positive")
@@ -125,6 +127,7 @@ class DiscountedMarkCube:
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
         _identity_dates(dates, self.identity)
+        object.__setattr__(self, "clock_id", canonical_day_counter(self.clock_id))
         if not ids or any(not x for x in ids) or len(set(ids)) != len(ids):
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
@@ -167,6 +170,7 @@ class ExposureProfiles:
     def __post_init__(self):
         dates = _dates(self.dates)
         _identity_dates(dates, self.identity)
+        object.__setattr__(self, "clock_id", canonical_day_counter(self.clock_id))
         object.__setattr__(self, "dates", dates)
         paths = tuple(self.path_ids)
         if not self.currency or not self.clock_id or paths != self.identity.path_ids:
@@ -197,7 +201,7 @@ class DeflatedExposureProfiles:
     def __post_init__(self):
         raw = ExposureProfiles(self.dates, self.epe, self.ene, self.pfe,
                                self.currency, self.clock_id, self.path_ids, self.identity)
-        for key in ("dates", "epe", "ene", "pfe", "path_ids"):
+        for key in ("dates", "epe", "ene", "pfe", "path_ids", "clock_id"):
             object.__setattr__(self, key, getattr(raw, key))
         if not self.currency or not self.clock_id:
             raise ValueError("currency and clock_id are required")
@@ -215,11 +219,15 @@ class CreditInputs:
     counterparty_recovery: float
     own_recovery: float
     clock_id: str
+    provenance: str
 
     def __post_init__(self):
         dates = _dates(self.dates)
         if not self.clock_id:
             raise ValueError("clock_id is required")
+        object.__setattr__(self, "clock_id", canonical_day_counter(self.clock_id))
+        if not isinstance(self.provenance, str) or not self.provenance.strip():
+            raise ValueError("credit curve provenance must be non-empty")
         object.__setattr__(self, "dates", dates)
         for key in ("counterparty_survival", "own_survival"):
             vals = tuple(float(x) for x in getattr(self, key))

@@ -1,6 +1,31 @@
 """Immutable identity shared by scenario paths and exposure values."""
 from dataclasses import dataclass
 from datetime import date, datetime
+import re
+
+
+def canonical_day_counter(value: str) -> str:
+    """Normalize common aliases without merging distinct day-count rules."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("day_counter must be a non-empty string")
+    token = re.sub(r"\s+", "", value).upper()
+    aliases = {
+        "ACT/360": "ACT/360",
+        "ACTUAL/360": "ACT/360",
+        "A360": "ACT/360",
+        "ACT360": "ACT/360",
+        "ACT/365": "ACT/365F",
+        "ACT/365F": "ACT/365F",
+        "ACTUAL/365": "ACT/365F",
+        "ACTUAL/365(FIXED)": "ACT/365F",
+        "ACT/365(FIXED)": "ACT/365F",
+        "A365": "ACT/365F",
+        "A365F": "ACT/365F",
+        "ACT365F": "ACT/365F",
+        "30/360(US)": "30/360-US",
+        "30/360US": "30/360-US",
+    }
+    return aliases.get(token, value.strip())
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +48,7 @@ class ScenarioIdentity:
             object.__setattr__(self, name, value)
         if not self.measure.strip() or not self.day_counter.strip():
             raise ValueError("measure and day_counter must be non-empty")
+        object.__setattr__(self, "day_counter", canonical_day_counter(self.day_counter))
         if isinstance(self.clock_reference_date, datetime) or not isinstance(self.clock_reference_date, date):
             raise ValueError("clock_reference_date must be a date")
         ids = tuple(self.path_ids)

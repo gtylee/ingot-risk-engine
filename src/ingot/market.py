@@ -6,6 +6,8 @@ domain data; pricing and report code do not depend on QuantLib.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+from calendar import monthrange
 from datetime import date, datetime
 from hashlib import sha256
 from math import exp, isfinite, log
@@ -25,6 +27,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.scenario_identity import canonical_day_counter
 
 
 def _date(value: date) -> ql.Date:
@@ -33,6 +36,34 @@ def _date(value: date) -> ql.Date:
 
 def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
+
+
+def _continuous_day_count_time(reference_date: date, value_date: date,
+                               day_counter_name: str) -> float:
+    """Convert a calendar date using the explicitly named supported curve clock."""
+    if value_date < reference_date:
+        raise ValueError("scenario curve mapping cannot precede as-of")
+    calendar_days = (value_date - reference_date).days
+    day_counter_name = canonical_day_counter(day_counter_name)
+    if day_counter_name == "ACT/360":
+        return calendar_days / 360.0
+    if day_counter_name == "ACT/365F":
+        return calendar_days / 365.0
+    if day_counter_name == "30/360-US":
+        d1, d2 = reference_date.day, value_date.day
+        last_feb1 = reference_date.month == 2 and d1 == monthrange(reference_date.year, 2)[1]
+        last_feb2 = value_date.month == 2 and d2 == monthrange(value_date.year, 2)[1]
+        if d1 == 31 or last_feb1:
+            d1 = 30
+        if d2 == 31 and d1 >= 30:
+            d2 = 30
+        if last_feb1 and last_feb2:
+            d2 = 30
+        return (360 * (value_date.year - reference_date.year)
+                + 30 * (value_date.month - reference_date.month) + d2 - d1) / 360.0
+    raise UnsupportedInputError(
+        f"scenario date mapping does not support source day counter {day_counter_name!r}"
+    )
 
 
 def _period(text: str) -> ql.Period:
@@ -557,9 +588,10 @@ def build_continuous_curve_view(
 ) -> ContinuousCurveView:
     """Expose an explicitly shared discount/projection curve on continuous time.
 
-    The market curve is sampled at the exact union grid and then represented by
-    log-linear discount interpolation in its declared day-count clock. Path
-    valuation never calls back into QuantLib or changes its global date.
+    The original QuantLib interpolation knots and their log-linear discount
+    interpolation are retained in a pure continuous-time view. The event grid
+    is only a set of observations; it never becomes a new set of curve knots.
+    The returned view holds no QuantLib handle and does not change the global date.
     """
     currency = currency.upper()
     if currency not in market.discount_curves or index not in market.forwarding_curves:
@@ -584,14 +616,13 @@ def build_continuous_curve_view(
     if not dates or dates[0] != market.asof or any(b <= a for a, b in zip(dates, dates[1:])):
         raise ValueError("scenario curve dates must increase from the market as-of date")
     day_counter = curve.dayCounter()
-    anchor = _date(market.asof)
+    day_counter_name = canonical_day_counter(day_counter.name())
+    asof = market.asof
 
     def time_from_date(value_date: date) -> float:
         if isinstance(value_date, datetime) or not isinstance(value_date, date):
             raise ValueError("scenario curve mapping requires calendar dates")
-        if value_date < market.asof:
-            raise ValueError("scenario curve mapping cannot precede as-of")
-        result = float(day_counter.yearFraction(anchor, _date(value_date)))
+        result = _continuous_day_count_time(asof, value_date, day_counter_name)
         if not isfinite(result) or result < 0:
             raise ValueError("market curve day counter returned an invalid scenario time")
         return result
@@ -599,27 +630,52 @@ def build_continuous_curve_view(
     times = tuple(time_from_date(value_date) for value_date in dates)
     if any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("scenario dates must map to strictly increasing market curve times")
-    discounts = tuple(float(curve.discount(_date(value_date))) for value_date in dates)
-    if any(not isfinite(value) or value <= 0 for value in discounts) or abs(discounts[0] - 1.0) > 1e-12:
-        raise ValueError("built market curve must have positive discounts and satisfy P(0)=1")
-    log_discounts = tuple(log(value) for value in discounts)
+    horizon = float(curve.maxTime())
+    if not isfinite(horizon) or horizon <= 0 or times[-1] > horizon + 1e-12:
+        raise ValueError("scenario grid exceeds the explicit source-curve horizon")
+    nodes = tuple(curve.nodes())
+    node_times = tuple(float(t) for t in curve.times())
+    if len(nodes) != len(node_times) or not nodes:
+        raise ValueError("source curve must expose matching interpolation nodes and times")
+    interpolation_knots = tuple((time, float(node[1]))
+                                for time, node in zip(node_times, nodes))
+    if (abs(interpolation_knots[0][0]) > 1e-14
+            or abs(interpolation_knots[0][1] - 1.0) > 1e-12
+            or interpolation_knots[-1][0] > horizon + 1e-12
+            or any(not isfinite(t) or not isfinite(df) or df <= 0
+                   for t, df in interpolation_knots)):
+        raise ValueError("source curve interpolation nodes must be finite, positive, and start at P(0)=1")
+    for node, (node_time, _discount) in zip(nodes, interpolation_knots):
+        if abs(time_from_date(_pydate(node[0])) - node_time) > 1e-12:
+            raise ValueError("source curve node date/time differs from its canonical day-counter mapping")
+    if abs(interpolation_knots[-1][0] - horizon) > 1e-12:
+        raise ValueError("source curve horizon must equal its final interpolation knot")
+    node_times = tuple(time for time, _ in interpolation_knots)
+    node_log_discounts = tuple(log(discount) for _, discount in interpolation_knots)
 
     def discount_time(time: float) -> float:
         time = float(time)
-        if not isfinite(time) or time < times[0] or time > times[-1]:
-            raise ValueError("scenario discount request is outside the sampled event-grid horizon")
-        hi = next((i for i, node in enumerate(times) if node >= time), len(times) - 1)
-        if time == times[hi] or hi == 0:
-            return discounts[hi]
-        lo = hi - 1
-        weight = (time - times[lo]) / (times[hi] - times[lo])
-        return exp(log_discounts[lo] + weight * (log_discounts[hi] - log_discounts[lo]))
+        if not isfinite(time) or time < 0 or time > horizon:
+            raise ValueError("scenario discount request is outside the explicit source-curve horizon")
+        upper = bisect_left(node_times, time)
+        if upper < len(node_times) and node_times[upper] == time:
+            return interpolation_knots[upper][1]
+        if upper == 0 or upper >= len(node_times):
+            raise ValueError("scenario discount request is outside the source interpolation nodes")
+        lower = upper - 1
+        weight = (time - node_times[lower]) / (node_times[upper] - node_times[lower])
+        return exp(node_log_discounts[lower]
+                   + weight * (node_log_discounts[upper] - node_log_discounts[lower]))
 
     provenance_payload = repr((discount_id, tuple(discount_provenance.items()),
-                               tuple(forward_provenance.items()), dates, times, discounts))
+                               tuple(forward_provenance.items()), day_counter.name(),
+                               "LogLinearDiscount", horizon,
+                               tuple((_pydate(node[0]), t, df)
+                                     for node, (t, df) in zip(nodes, interpolation_knots))))
     curve_provenance = f"market:{discount_id}:{sha256(provenance_payload.encode()).hexdigest()}"
-    return ContinuousCurveView(market.asof, day_counter.name(), "log-linear-discount",
-                               times[-1], curve_provenance, time_from_date, discount_time)
+    return ContinuousCurveView(asof, day_counter.name(), "LogLinearDiscount",
+                               horizon, curve_provenance, time_from_date, discount_time,
+                               interpolation_knots)
 
 
 def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar]:
@@ -648,14 +704,20 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
             for cashflow_no, (start, end, pay) in enumerate(periods, start=1):
                 accrual = dc.yearFraction(_date(start), _date(end))
                 fixing_date = None
+                index_maturity_date = None
                 if leg.leg_type == "float":
                     fixing_date = _pydate(calendar.advance(_date(start), -leg.fixing_days,
                                                           ql.Days, ql.Preceding))
+                    if leg.index.upper() == "EUR-EURIBOR-6M":
+                        index = ql.Euribor6M()
+                        value_date = index.valueDate(_date(fixing_date))
+                        index_maturity_date = _pydate(index.maturityDate(value_date))
                 specs.append(CashflowSpec(
                     trade.trade_id, leg_no, cashflow_no, pay, start, end,
                     accrual, leg.notional, leg.payer, leg.currency,
                     fixed_rate=leg.fixed_rate, index=leg.index,
                     spread=leg.spread, fixing_date=fixing_date,
+                    index_maturity_date=index_maturity_date,
                 ))
     return tuple(specs)
 

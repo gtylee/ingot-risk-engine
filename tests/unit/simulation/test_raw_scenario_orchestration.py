@@ -9,6 +9,8 @@ from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
                             aggregate_exposures, compute_cva_dva, deflate_marks,
                             numeraire_paths_from_scenario)
+from ingot.market import _continuous_day_count_time, build_continuous_curve_view
+from ingot.scenario_pricing import CONTRACTUAL_PERIOD_FORWARD
 from ingot.scenario_pricing.orchestration import price_raw_eur_swap_scenarios
 from ingot.simulation import LGM1F, LGMParams
 
@@ -54,6 +56,10 @@ def test_raw_adapter_unions_events_and_uses_raw_historical_today_fixings():
     assert result.observed_fixings[("scenario_eur_swap", 1, 1)] == pytest.approx(.018)
     assert result.observed_fixings[("scenario_eur_swap", 1, 2)] == pytest.approx(.019)
     assert len(result.observed_fixings) == 2
+    assert result.values.rate_projection_convention == CONTRACTUAL_PERIOD_FORWARD
+    assert result.values.index_period_mismatches
+    assert all(contract_end != index_maturity
+               for _, contract_end, index_maturity in result.values.index_period_mismatches)
     assert not (RAW_SINGLE_CURVE.parents[1] / "Output").exists()
 
 
@@ -83,6 +89,49 @@ def test_zero_vol_t0_price_matches_independent_raw_curve_cashflow_sum():
     two_year_forward = (curve_view.discount_date(date(2027, 1, 7))
                         / curve_view.discount_date(date(2028, 1, 7)) - 1.0)
     assert abs(one_year_forward - two_year_forward) > 1e-4
+
+
+def test_continuous_curve_view_preserves_original_knots_and_is_grid_invariant():
+    result = run()
+    source = result.built_market.discount_curves["EUR"]
+    view = result.curves["EUR"]
+    alternate = build_continuous_curve_view(
+        result.built_market, "EUR", "EUR-EURIBOR-6M",
+        (ASOF, date(2026, 6, 5), date(2029, 6, 5)),
+    )
+    assert view.horizon == pytest.approx(source.maxTime(), abs=0.0)
+    assert view.interpolation == "LogLinearDiscount"
+    assert view.interpolation_knots == alternate.interpolation_knots
+    assert view.provenance == alternate.provenance
+    assert len(view.interpolation_knots) == len(source.nodes())
+    for (node_date, source_df), (node_time, view_df) in zip(source.nodes(), view.interpolation_knots):
+        assert node_time == pytest.approx(source.dayCounter().yearFraction(
+            _ql_date(ASOF), node_date), abs=1e-14)
+        assert view_df == pytest.approx(source_df, abs=1e-14)
+        assert view.discount_time(node_time) == pytest.approx(source.discount(node_time, False), abs=1e-12)
+    probes = (0.0, .37, .91, 1.4, 2.3, 3.75, view.horizon)
+    for time in probes:
+        expected = source.discount(time, False)
+        assert view.discount_time(time) == pytest.approx(expected, abs=1e-12)
+        assert alternate.discount_time(time) == pytest.approx(expected, abs=1e-12)
+    for value_date in (date(2027, 4, 3), date(2028, 1, 6), date(2028, 1, 7)):
+        expected = source.discount(_ql_date(value_date), False)
+        assert view.discount_date(value_date) == pytest.approx(expected, abs=1e-12)
+        assert alternate.discount_date(value_date) == pytest.approx(expected, abs=1e-12)
+
+
+def test_pure_scenario_date_clock_matches_supported_quantlib_day_counters():
+    cases = (
+        (date(2025, 1, 5), date(2028, 2, 29), ql.Actual360(), "Actual/360"),
+        (date(2025, 1, 5), date(2028, 2, 29), ql.Actual365Fixed(), "ACT/365F"),
+        (date(2025, 2, 28), date(2025, 3, 1),
+         ql.Thirty360(ql.Thirty360.USA), "30/360 (US)"),
+        (date(2024, 8, 31), date(2025, 2, 28),
+         ql.Thirty360(ql.Thirty360.USA), "30/360 (US)"),
+    )
+    for reference, value_date, day_counter, name in cases:
+        expected = day_counter.yearFraction(_ql_date(reference), _ql_date(value_date))
+        assert _continuous_day_count_time(reference, value_date, name) == pytest.approx(expected, abs=1e-14)
 
 
 def test_pathwise_bond_over_numeraire_and_cum_dividend_gain_are_martingales():
@@ -131,7 +180,7 @@ def test_same_array_exposure_and_exact_cva_dva_endpoint_sum():
     cpty_survival = np.exp(-.025 * times)
     own_survival = np.exp(-.018 * times)
     credit = CreditInputs(paths.grid.calendar_dates, tuple(cpty_survival), tuple(own_survival),
-                          .4, .35, paths.grid.model_clock)
+                          .4, .35, paths.grid.model_clock, "synthetic-exponential-hazards")
     xva = compute_cva_dva(profiles, credit)
     expected_cva = sum(.6 * expected_epe[i] * (cpty_survival[i-1] - cpty_survival[i])
                        for i in range(1, len(times)))
@@ -141,11 +190,11 @@ def test_same_array_exposure_and_exact_cva_dva_endpoint_sum():
     assert xva.dva == pytest.approx(expected_dva, abs=1e-10)
 
     no_hazard = CreditInputs(paths.grid.calendar_dates, (1.0,) * len(times), (1.0,) * len(times),
-                             .4, .35, paths.grid.model_clock)
+                             .4, .35, paths.grid.model_clock, "synthetic-exponential-hazards")
     assert compute_cva_dva(profiles, no_hazard).cva == 0.0
     assert compute_cva_dva(profiles, no_hazard).dva == 0.0
     full_recovery = CreditInputs(paths.grid.calendar_dates, tuple(cpty_survival), tuple(own_survival),
-                                 1.0, 1.0, paths.grid.model_clock)
+                                 1.0, 1.0, paths.grid.model_clock, "synthetic-full-recovery-hazards")
     assert compute_cva_dva(profiles, full_recovery).cva == 0.0
     assert compute_cva_dva(profiles, full_recovery).dva == 0.0
 

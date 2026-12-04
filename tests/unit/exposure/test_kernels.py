@@ -25,7 +25,7 @@ def nums(values):
 
 
 def credit(cpty=(1, .8), own=(1, .5), rc=.4, ro=.25):
-    return CreditInputs(D, cpty, own, rc, ro, CLOCK)
+    return CreditInputs(D, cpty, own, rc, ro, CLOCK, "synthetic-survival-curves")
 
 
 def test_net_before_positive_negative_expectation_and_pfe():
@@ -120,9 +120,26 @@ def test_continuous_curve_view_checks_dates_time_horizon_and_positive_df():
     assert view.instantaneous_forward_time(.5) == pytest.approx(.02, abs=1e-8)
     assert view.discount(0.0) == pytest.approx(1.0)
     assert view.instantaneous_forward(0.0) == pytest.approx(.02, abs=1e-8)
+    assert view.instantaneous_forward_time(1e-10) == pytest.approx(.02, abs=1e-8)
     assert view.instantaneous_forward(view.horizon) == pytest.approx(.02, abs=1e-8)
     with pytest.raises(ValueError, match="horizon"):
         view.discount_time(3.0)
+
+
+def test_scenario_clock_aliases_are_canonical_and_credit_requires_provenance():
+    from ingot.scenario_identity import canonical_day_counter
+    assert canonical_day_counter("Actual/360") == canonical_day_counter("ACT/360") == "ACT/360"
+    assert canonical_day_counter("Actual/365 (Fixed)") == canonical_day_counter("ACT/365F") == "ACT/365F"
+    identity = ScenarioIdentity("clock-test", "USD", "USD", "LGM", D[0],
+                                "Actual/365 (Fixed)", PATHS)
+    assert identity.day_counter == "ACT/365F"
+    profile = DeflatedExposureProfiles(D, (0, 1), (0, 0), (0, 0), "USD",
+                                       "ACT/365F", PATHS, identity)
+    matching_credit = CreditInputs(D, (1, .9), (1, .9), .4, .4,
+                                   "Actual/365 (Fixed)", "independent-credit-source")
+    assert compute_cva_dva(profile, matching_credit).cva >= 0
+    with pytest.raises(ValueError, match="provenance"):
+        CreditInputs(D, (1, .9), (1, .9), .4, .4, "ACT/365F", "")
 
 
 @pytest.mark.parametrize("build", [

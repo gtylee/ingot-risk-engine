@@ -263,6 +263,7 @@ class CashflowSpec:
     index: str | None = None
     spread: float = 0.0
     fixing_date: date | None = None
+    index_maturity_date: date | None = None
 
     def __post_init__(self) -> None:
         # Validate structural fields using the identical evaluated cashflow contract.
@@ -281,6 +282,10 @@ class CashflowSpec:
             object.__setattr__(self, "index", _text(self.index, "index"))
             if self.fixing_date is None:
                 raise ValueError("floating cashflow spec requires fixing_date")
+        if self.index_maturity_date is not None:
+            _date(self.index_maturity_date, "index_maturity_date")
+            if self.index is None:
+                raise ValueError("index_maturity_date requires a floating cashflow")
         _finite(self.spread, "spread")
 
 

@@ -15,6 +15,7 @@ from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths
 
 
 FixingKey = tuple[str, int, int]
+CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +25,8 @@ class SwapPathValues:
     paid_cashflows: np.ndarray         # [date, path], signed at payment dates
     identity: ScenarioIdentity
     trade_id: str
+    rate_projection_convention: str | None
+    index_period_mismatches: tuple[tuple[FixingKey, date, date], ...]
 
     def __post_init__(self):
         dates = tuple(self.dates)
@@ -40,6 +43,12 @@ class SwapPathValues:
         object.__setattr__(self, "dates", dates)
         object.__setattr__(self, "values", values)
         object.__setattr__(self, "paid_cashflows", paid)
+        mismatches = tuple(self.index_period_mismatches)
+        if self.rate_projection_convention not in {None, CONTRACTUAL_PERIOD_FORWARD}:
+            raise ValueError("unsupported floating-rate projection convention")
+        if mismatches and self.rate_projection_convention != CONTRACTUAL_PERIOD_FORWARD:
+            raise ValueError("irregular index periods require the contractual-period forward convention")
+        object.__setattr__(self, "index_period_mismatches", mismatches)
 
 
 def _fixing_key(spec: CashflowSpec) -> FixingKey:
@@ -71,7 +80,9 @@ def _check_specifications(specs: Sequence[CashflowSpec], asof: date) -> tuple[Ca
     coupon_ids = [(row.trade_id, row.leg_no, row.cashflow_no) for row in rows]
     if len(coupon_ids) != len(set(coupon_ids)):
         raise ValueError("cashflow identities must be unique within the trade")
-    active = tuple(row for row in rows if row.pay_date >= asof)
+    # Valuation is ex-dividend at as-of: cashflows due on or before that date
+    # are settled and are not part of either the mark or its future paid ledger.
+    active = tuple(row for row in rows if row.pay_date > asof)
     if any(row.pay_date != row.accrual_end for row in active):
         raise ValueError("delayed payment dates are unsupported in the first scenario pricing slice")
     floating = tuple(row for row in active if row.index is not None)
@@ -90,12 +101,15 @@ def _check_specifications(specs: Sequence[CashflowSpec], asof: date) -> tuple[Ca
 
 def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
                      curves: Mapping[str, ContinuousCurveView], params: LGMParams,
-                     *, observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None) -> SwapPathValues:
+                     *, observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None,
+                     rate_projection_convention: str | None = None) -> SwapPathValues:
     """Price one EUR fixed/6M float trade on bound paths and a continuous EUR curve.
 
     Observed fixings are raw index rates, before contractual spread. Dates before
-    as-of are allowed for already-started unpaid coupons and already-paid flows;
-    only active future event dates must appear on the scenario calendar grid.
+    as-of are allowed for already-started unpaid coupons. Payments due on or
+    before as-of are settled and excluded. Floating rates use the explicitly
+    labelled contractual-accrual-period forward, which can differ from a
+    standard Euribor 6M rate when a contractual coupon end is irregular.
     """
     if paths.measure != "LGM" or paths.base_currency != "EUR" or paths.measure_currency != "EUR":
         raise ValueError("swap path valuation requires EUR LGM measure")
@@ -125,6 +139,18 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
     specifications = tuple(specs)
     rows = _check_specifications(specifications, asof)
     trade_id = specifications[0].trade_id
+    floating_rows = tuple(row for row in rows if row.index is not None)
+    if floating_rows and rate_projection_convention != CONTRACTUAL_PERIOD_FORWARD:
+        raise ValueError(
+            "floating-rate valuation requires explicit contractual-accrual-period-forward convention"
+        )
+    if not floating_rows and rate_projection_convention is not None:
+        raise ValueError("fixed-only swap cannot declare a floating-rate projection convention")
+    index_period_mismatches = tuple(
+        (_fixing_key(row), row.accrual_end, row.index_maturity_date)
+        for row in floating_rows
+        if row.index_maturity_date is not None and row.index_maturity_date != row.accrual_end
+    )
     grid = paths.grid.calendar_dates
     npath = len(paths.identity.path_ids)
     supplied = dict(observed_fixings or {})
@@ -192,7 +218,8 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
 
     values.setflags(write=False)
     paid.setflags(write=False)
-    return SwapPathValues(grid, values, paid, paths.identity, trade_id)
+    return SwapPathValues(grid, values, paid, paths.identity, trade_id,
+                          rate_projection_convention, index_period_mismatches)
 
 
 def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "EUR") -> TradeMarkCube:
@@ -205,4 +232,5 @@ def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "E
                          result.identity.path_ids, result.identity)
 
 
-__all__ = ["FixingKey", "SwapPathValues", "price_swap_paths", "to_trade_mark_cube"]
+__all__ = ["FixingKey", "CONTRACTUAL_PERIOD_FORWARD", "SwapPathValues",
+           "price_swap_paths", "to_trade_mark_cube"]

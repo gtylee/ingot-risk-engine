@@ -10,7 +10,8 @@ from ingot.domain import CashflowSpec, Swap
 from ingot.market import (build_continuous_curve_view, build_market,
                           compile_cashflow_specs, load_market_snapshot)
 from ingot.market_types import BuiltMarket, MarketSnapshot
-from ingot.scenario_pricing import FixingKey, SwapPathValues, price_swap_paths
+from ingot.scenario_pricing import (CONTRACTUAL_PERIOD_FORWARD, FixingKey,
+                                    SwapPathValues, price_swap_paths)
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, ScenarioPaths,
                               SimulationConfig, SimulationGrid, simulate)
 
@@ -86,7 +87,7 @@ def price_raw_eur_swap_scenarios(
 
     specs = compile_cashflow_specs(request)
     asof = request.context.asof
-    active = tuple(spec for spec in specs if spec.pay_date >= asof)
+    active = tuple(spec for spec in specs if spec.pay_date > asof)
     if not active:
         raise UnsupportedInputError("raw scenario swap has no unpaid cashflows")
     if any(spec.pay_date != spec.accrual_end for spec in active):
@@ -128,7 +129,10 @@ def price_raw_eur_swap_scenarios(
     config = SimulationConfig(path_count, seed, "EUR", "EUR", "LGM", antithetic=antithetic, run_id=run_id)
     model = MultiCcyLgmParams({"EUR": model_params}, {}, ((1.0,),))
     paths = simulate(model, {"EUR": curve}, {}, grid, config)
-    values = price_swap_paths(active, paths, {"EUR": curve}, model_params, observed_fixings=observed)
+    values = price_swap_paths(
+        active, paths, {"EUR": curve}, model_params, observed_fixings=observed,
+        rate_projection_convention=CONTRACTUAL_PERIOD_FORWARD,
+    )
     return RawScenarioSwapRun(snapshot, market, active, observed, {"EUR": curve}, paths, values)
 
 

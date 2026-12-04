@@ -5,6 +5,8 @@ from hashlib import sha256
 from math import isfinite, log
 from typing import Callable
 
+from ingot.scenario_identity import canonical_day_counter
+
 
 @dataclass(frozen=True, slots=True)
 class ContinuousCurveView:
@@ -15,6 +17,7 @@ class ContinuousCurveView:
     provenance: str
     time_from_date: Callable[[date], float]
     _discount_time: Callable[[float], float]
+    interpolation_knots: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self):
         if isinstance(self.reference_date, datetime) or not isinstance(self.reference_date, date):
@@ -29,10 +32,22 @@ class ContinuousCurveView:
         if not callable(self.time_from_date) or not callable(self._discount_time):
             raise ValueError("curve date clock and discount function must be callable")
         object.__setattr__(self, "horizon", horizon)
+        object.__setattr__(self, "day_counter", canonical_day_counter(self.day_counter))
+        knots = tuple((float(t), float(df)) for t, df in self.interpolation_knots)
+        if any(not isfinite(t) or not isfinite(df) or df <= 0 for t, df in knots):
+            raise ValueError("curve interpolation knots must have finite times and positive discounts")
+        if any(b[0] <= a[0] for a, b in zip(knots, knots[1:])):
+            raise ValueError("curve interpolation knot times must strictly increase")
+        if knots and (abs(knots[0][0]) > 1e-14 or abs(knots[0][1] - 1.0) > 1e-12
+                      or knots[-1][0] > horizon + 1e-12):
+            raise ValueError("curve interpolation knots must begin at P(0)=1 and lie within the horizon")
+        object.__setattr__(self, "interpolation_knots", knots)
         if self._date_time(self.reference_date) != 0.0:
             raise ValueError("curve date clock must map reference_date to zero")
         if not abs(self.discount_time(0.0) - 1.0) <= 1e-12:
             raise ValueError("curve must satisfy P(0)=1")
+        if any(abs(self.discount_time(time) - discount) > 1e-12 for time, discount in knots):
+            raise ValueError("curve discount function must recover every declared interpolation knot")
 
     def _date_time(self, value_date: date) -> float:
         if isinstance(value_date, datetime) or not isinstance(value_date, date):
@@ -74,14 +89,24 @@ class ContinuousCurveView:
         t = self._time(time)
         if t > self.horizon:
             raise ValueError("forward time must be inside the curve horizon")
-        # Use a centered stencil when possible, otherwise a one-sided stencil.
+        # Use a centered stencil away from the boundaries and a second-order
+        # one-sided stencil near zero or the declared horizon.
         h = min(1e-5, self.horizon / 4)
-        if t == 0.0:
-            h = min(h, self.horizon - t)
-            derivative = (log(self.discount_time(t + h)) - log(self.discount_time(t))) / h
-        elif t == self.horizon:
-            h = min(h, t)
-            derivative = (log(self.discount_time(t)) - log(self.discount_time(t - h))) / h
+        knot = any(abs(t - knot_time) <= 1e-12 for knot_time, _ in self.interpolation_knots[1:])
+        if t < h or (knot and t < self.horizon):
+            h = min(h, (self.horizon - t) / 2)
+            if h <= 0:
+                raise ValueError("curve horizon is too short for a forward stencil")
+            derivative = (-3 * log(self.discount_time(t))
+                          + 4 * log(self.discount_time(t + h))
+                          - log(self.discount_time(t + 2 * h))) / (2 * h)
+        elif self.horizon - t < h or t == self.horizon:
+            h = min(h, t / 2)
+            if h <= 0:
+                raise ValueError("curve horizon is too short for a backward stencil")
+            derivative = (3 * log(self.discount_time(t))
+                          - 4 * log(self.discount_time(t - h))
+                          + log(self.discount_time(t - 2 * h))) / (2 * h)
         elif t + h <= self.horizon:
             derivative = (log(self.discount_time(t + h)) - log(self.discount_time(t - h))) / (2 * h)
         else:
@@ -136,7 +161,8 @@ def curve_fingerprint(curve, dates, times) -> str:
     sampled = tuple((t, float(curve.discount(t)), float(curve.instantaneous_forward(t))) for t in times)
     if any(not isfinite(df) or df <= 0 or not isfinite(fwd) for _, df, fwd in sampled):
         raise ValueError("scenario curve values must be finite with positive discount factors")
+    knots = tuple(getattr(curve, "interpolation_knots", ()))
     payload = repr((type(curve).__module__, type(curve).__qualname__, curve.reference_date,
                     curve.day_counter, curve.interpolation, horizon, curve.provenance,
-                    dates, times, date_mapping, sampled))
+                    knots, dates, times, date_mapping, sampled))
     return sha256(payload.encode("utf-8")).hexdigest()

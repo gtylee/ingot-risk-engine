@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import numpy as np
 from ingot.curve_views import curve_fingerprint
-from ingot.scenario_identity import ScenarioIdentity
+from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 
 
 class DiscountCurve(Protocol):
@@ -36,13 +36,22 @@ def _piecewise(times: tuple[float, ...], values: tuple[float, ...], t: float) ->
 
 @dataclass(frozen=True, slots=True)
 class LGMParams:
-    """Piecewise constant volatility and mean reversion in model time."""
+    """Piecewise LGM schedule plus optional calibration clock binding.
+
+    Parameters marked as calibrated must carry a reference date and canonical
+    day counter. Simulation checks those against the grid; all parameter
+    values and provenance are then fingerprinted into the generated paths.
+    Manual schedules are explicitly identified by their ``manual-`` provenance.
+    """
     alpha_times: tuple[float, ...]
     alpha_values: tuple[float, ...]
     kappa_times: tuple[float, ...]
     kappa_values: tuple[float, ...]
     shift: float = 0.0
     scaling: float = 1.0
+    model_reference_date: date | None = None
+    model_day_counter: str | None = None
+    provenance: str = "manual-explicit"
 
     def __post_init__(self):
         for name in ("alpha_times", "alpha_values", "kappa_times", "kappa_values"):
@@ -54,10 +63,25 @@ class LGMParams:
                 raise ValueError(f"{name} knots must be strictly increasing and positive")
         if any(x < 0 for x in self.alpha_values) or not isfinite(self.shift) or not isfinite(self.scaling) or self.scaling <= 0:
             raise ValueError("alpha must be non-negative; shift finite and scaling positive")
+        if not isinstance(self.provenance, str) or not self.provenance.strip():
+            raise ValueError("LGM parameter provenance must be non-empty")
+        if self.model_reference_date is not None:
+            if isinstance(self.model_reference_date, datetime) or not isinstance(self.model_reference_date, date):
+                raise ValueError("model_reference_date must be a calendar date")
+        if self.model_day_counter is not None:
+            object.__setattr__(self, "model_day_counter", canonical_day_counter(self.model_day_counter))
+        if (self.model_reference_date is None) != (self.model_day_counter is None):
+            raise ValueError("model_reference_date and model_day_counter must be bound together")
+        if not self.provenance.startswith("manual-") and self.model_reference_date is None:
+            raise ValueError("calibrated LGM parameters require a reference date and day counter")
 
     @classmethod
-    def constant(cls, alpha: float, kappa: float, shift: float = 0, scaling: float = 1):
-        return cls((), (float(alpha),), (), (float(kappa),), float(shift), float(scaling))
+    def constant(cls, alpha: float, kappa: float, shift: float = 0, scaling: float = 1, *,
+                 model_reference_date: date | None = None,
+                 model_day_counter: str | None = None,
+                 provenance: str = "manual-explicit"):
+        return cls((), (float(alpha),), (), (float(kappa),), float(shift), float(scaling),
+                   model_reference_date, model_day_counter, provenance)
 
 
 class LGM1F:
@@ -115,6 +139,7 @@ class SimulationGrid:
         object.__setattr__(self, "calendar_dates", tuple(self.calendar_dates))
         object.__setattr__(self, "model_times", tuple(float(t) for t in self.model_times))
         if not self.model_clock or not self.model_clock.strip(): raise ValueError("model_clock must be named explicitly")
+        object.__setattr__(self, "model_clock", canonical_day_counter(self.model_clock))
         if not self.calendar_dates or len(self.calendar_dates) != len(self.model_times): raise ValueError("calendar_dates and model_times must be non-empty and equal length")
         if any(isinstance(d, datetime) or not isinstance(d, date) for d in self.calendar_dates): raise ValueError("grid calendar entries must be dates")
         if any(b <= a for a,b in zip(self.calendar_dates, self.calendar_dates[1:])): raise ValueError("calendar dates must strictly increase")
@@ -308,6 +333,16 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
         raise ValueError("stochastic multi-currency IR/FX dynamics are unsupported; FX requires deterministic rate factors")
     if set(curves) < set(ir):
         raise ValueError("explicit discount and instantaneous-forward curves are required for every rate currency")
+    for currency in ir:
+        model_params = params.ir_params[currency]
+        if (model_params.model_reference_date is not None
+                and model_params.model_reference_date != grid.calendar_dates[0]):
+            raise ValueError(f"LGM model reference date for {currency} must match the scenario grid")
+        if (model_params.model_day_counter is not None
+                and model_params.model_day_counter != grid.model_clock):
+            raise ValueError(f"LGM model day counter for {currency} must match the scenario grid clock")
+        if not model_params.provenance.strip():
+            raise ValueError(f"LGM parameter provenance for {currency} must be non-empty")
     if fx:
         base, quote = fx[0].split("/")
         if set(ir) != {base, quote} or not {base, quote}.issubset(curves):
@@ -332,7 +367,7 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
         raise ValueError("curve currency keys must be unique ignoring case")
     curve_fingerprints = {}
     for currency, curve in normalized_curves.items():
-        if curve.day_counter != grid.model_clock:
+        if canonical_day_counter(curve.day_counter) != grid.model_clock:
             raise ValueError(f"curve day counter for {currency} must match the scenario grid clock")
         curve_fingerprints[currency] = curve_fingerprint(curve, grid.calendar_dates, grid.model_times)
 
