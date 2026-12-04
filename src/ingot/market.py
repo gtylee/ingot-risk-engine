@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from hashlib import sha256
+from math import exp, isfinite, log
 from pathlib import Path
-from math import exp
-from typing import Mapping
+from typing import Mapping, Sequence
 import re
 import xml.etree.ElementTree as ET
 
@@ -20,6 +20,7 @@ except ImportError as exc:  # fail clearly when optional runtime dep is missing
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 
 from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
@@ -546,6 +547,79 @@ def build_market(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
         return _build_market_at_asof(request, snapshot)
     finally:
         settings.evaluationDate = old_date
+
+
+def build_continuous_curve_view(
+    market: BuiltMarket,
+    currency: str,
+    index: str,
+    dates: Sequence[date],
+) -> ContinuousCurveView:
+    """Expose an explicitly shared discount/projection curve on continuous time.
+
+    The market curve is sampled at the exact union grid and then represented by
+    log-linear discount interpolation in its declared day-count clock. Path
+    valuation never calls back into QuantLib or changes its global date.
+    """
+    currency = currency.upper()
+    if currency not in market.discount_curves or index not in market.forwarding_curves:
+        raise UnsupportedInputError(f"missing discount or forwarding curve for {currency}/{index}")
+    discount_provenance = market.provenance.get(f"discount:{currency}")
+    forward_provenance = market.provenance.get(f"forward:{index}")
+    if not discount_provenance or not forward_provenance:
+        raise UnsupportedInputError("continuous scenario curve requires explicit raw curve provenance")
+    discount_id = discount_provenance.get("curve_id")
+    forward_id = forward_provenance.get("curve_id")
+    if not discount_id or discount_id != forward_id:
+        raise UnsupportedInputError("single-curve scenario requires matching discount and forwarding CurveId values")
+    curve = market.discount_curves[currency]
+    if curve is not market.forwarding_curves[index]:
+        raise UnsupportedInputError("discount and forwarding curves must be the same built market object")
+    if curve.referenceDate() != _date(market.asof):
+        raise ValueError("built curve reference date does not match market asof")
+    recipes = {discount_provenance.get("recipe"), forward_provenance.get("recipe")}
+    if not recipes.issubset({"direct-zero", "simple-overnight-deposit-ois"}):
+        raise UnsupportedInputError("continuous scenario adapter supports only log-linear discount curves")
+    dates = tuple(dates)
+    if not dates or dates[0] != market.asof or any(b <= a for a, b in zip(dates, dates[1:])):
+        raise ValueError("scenario curve dates must increase from the market as-of date")
+    day_counter = curve.dayCounter()
+    anchor = _date(market.asof)
+
+    def time_from_date(value_date: date) -> float:
+        if isinstance(value_date, datetime) or not isinstance(value_date, date):
+            raise ValueError("scenario curve mapping requires calendar dates")
+        if value_date < market.asof:
+            raise ValueError("scenario curve mapping cannot precede as-of")
+        result = float(day_counter.yearFraction(anchor, _date(value_date)))
+        if not isfinite(result) or result < 0:
+            raise ValueError("market curve day counter returned an invalid scenario time")
+        return result
+
+    times = tuple(time_from_date(value_date) for value_date in dates)
+    if any(b <= a for a, b in zip(times, times[1:])):
+        raise ValueError("scenario dates must map to strictly increasing market curve times")
+    discounts = tuple(float(curve.discount(_date(value_date))) for value_date in dates)
+    if any(not isfinite(value) or value <= 0 for value in discounts) or abs(discounts[0] - 1.0) > 1e-12:
+        raise ValueError("built market curve must have positive discounts and satisfy P(0)=1")
+    log_discounts = tuple(log(value) for value in discounts)
+
+    def discount_time(time: float) -> float:
+        time = float(time)
+        if not isfinite(time) or time < times[0] or time > times[-1]:
+            raise ValueError("scenario discount request is outside the sampled event-grid horizon")
+        hi = next((i for i, node in enumerate(times) if node >= time), len(times) - 1)
+        if time == times[hi] or hi == 0:
+            return discounts[hi]
+        lo = hi - 1
+        weight = (time - times[lo]) / (times[hi] - times[lo])
+        return exp(log_discounts[lo] + weight * (log_discounts[hi] - log_discounts[lo]))
+
+    provenance_payload = repr((discount_id, tuple(discount_provenance.items()),
+                               tuple(forward_provenance.items()), dates, times, discounts))
+    curve_provenance = f"market:{discount_id}:{sha256(provenance_payload.encode()).hexdigest()}"
+    return ContinuousCurveView(market.asof, day_counter.name(), "log-linear-discount",
+                               times[-1], curve_provenance, time_from_date, discount_time)
 
 
 def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar]:

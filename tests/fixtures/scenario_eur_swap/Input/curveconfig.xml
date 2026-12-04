@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<CurveConfiguration>
+  <YieldCurves>
+    <YieldCurve>
+      <CurveId>EUR6M</CurveId>
+      <CurveDescription>Single EUR discount and EURIBOR-6M curve</CurveDescription>
+      <Currency>EUR</Currency>
+      <DiscountCurve/>
+      <Segments><Direct>
+        <Type>Zero</Type>
+        <Quotes>
+          <Quote>ZERO/RATE/EUR/EUR6M/A360/1Y</Quote>
+          <Quote>ZERO/RATE/EUR/EUR6M/A360/2Y</Quote>
+          <Quote>ZERO/RATE/EUR/EUR6M/A360/5Y</Quote>
+          <Quote>ZERO/RATE/EUR/EUR6M/A360/10Y</Quote>
+        </Quotes>
+        <Conventions>EUR-ZERO-CONVENTIONS-TENOR-BASED</Conventions>
+      </Direct></Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A360</YieldCurveDayCounter>
+    </YieldCurve>
+  </YieldCurves>
+</CurveConfiguration>

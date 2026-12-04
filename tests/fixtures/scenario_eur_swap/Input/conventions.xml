@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<Conventions>
+  <Zero>
+    <Id>EUR-ZERO-CONVENTIONS-TENOR-BASED</Id>
+    <TenorBased>true</TenorBased>
+    <DayCounter>A360</DayCounter>
+    <Compounding>Simple</Compounding>
+    <TenorCalendar>TARGET</TenorCalendar>
+    <SpotLag>2</SpotLag>
+    <SpotCalendar>TARGET</SpotCalendar>
+    <EOM>false</EOM>
+  </Zero>
+</Conventions>

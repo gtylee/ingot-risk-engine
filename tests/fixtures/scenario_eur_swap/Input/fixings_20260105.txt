@@ -1,0 +1,3 @@
+# One unpaid coupon already fixed and one coupon fixing today.
+20250703 EUR-EURIBOR-6M 0.018
+20260105 EUR-EURIBOR-6M 0.019
