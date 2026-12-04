@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Run a raw-input fixture independently through native ORE and INGOT.
-
-The only data available to INGOT is its isolated copy of the raw input fixture.
-Native outputs are read only after both fresh processes have exited.
-"""
+"""Compare native ORE, PythonORE, and INGOT using isolated raw-input runs."""
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -14,216 +11,435 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
-import xml.etree.ElementTree as ET
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
-from ingot.validation.compare import compare_csv  # noqa: E402
+from ingot.validation.compare import ComparisonError, compare_csv  # noqa: E402
 
-# These are the only numeric fields in the first native EUR swap reports. Each
-# has a deliberately explicit absolute/relative tolerance in valuation units.
-TOLERANCES = {
-    "npv.csv": {"MaturityTime": (5e-7, 0),
-                "NPV": (5e-7, 0), "NPV(Base)": (5e-7, 0),
-                "Notional": (5e-3, 0), "Notional(Base)": (5e-3, 0)},
-    "flows.csv": {
-        # Per-column absolute tolerances align with observed native ORE CSV
-        # serialization precision, not an economically broad percentage band.
-        "Amount": (5e-5, 0), "PresentValue": (1e-8, 0),
-        "PresentValue(Base)": (1e-8, 0), "DiscountFactor": (5e-11, 0),
-        "Accrual": (5e-11, 0), "AccruedAmount": (5e-5, 0),
-        "Notional": (5e-5, 0), "Coupon": (5e-11, 0),
-        "fixingValue": (5e-11, 0), "FXRate(Local-Base)": (5e-11, 0),
-        "FloorStrike": (5e-11, 0), "CapStrike": (5e-11, 0),
-        "FloorVolatility": (5e-11, 0), "CapVolatility": (5e-11, 0),
-        "EffectiveFloorVolatility": (5e-11, 0), "EffectiveCapVolatility": (5e-11, 0),
+DEFAULT_TOLERANCE = (1e-8, 0.0)
+REPORTS = {
+    "npv": {
+        "keys": ("#TradeId",),
+        "tolerances": {
+            "MaturityTime": (5e-7, 0.0),
+            "NPV": (5e-7, 0.0),
+            "NPV(Base)": (5e-7, 0.0),
+            "Notional": (5e-3, 0.0),
+            "Notional(Base)": (5e-3, 0.0),
+        },
+    },
+    "cashflow": {
+        "keys": ("#TradeId", "LegNo", "CashflowNo"),
+        "tolerances": {
+            "Amount": (5e-5, 0.0),
+            "PresentValue": (1e-8, 0.0),
+            "PresentValue(Base)": (1e-8, 0.0),
+            "DiscountFactor": (5e-11, 0.0),
+            "Accrual": (5e-11, 0.0),
+            "AccruedAmount": (5e-5, 0.0),
+            "Notional": (5e-5, 0.0),
+            "Coupon": (5e-11, 0.0),
+            "fixingValue": (5e-11, 0.0),
+            "FXRate(Local-Base)": (5e-11, 0.0),
+            "FloorStrike": (5e-11, 0.0),
+            "CapStrike": (5e-11, 0.0),
+            "FloorVolatility": (5e-11, 0.0),
+            "CapVolatility": (5e-11, 0.0),
+            "EffectiveFloorVolatility": (5e-11, 0.0),
+            "EffectiveCapVolatility": (5e-11, 0.0),
+        },
     },
 }
-DEFAULT_KEYS = {"npv.csv": ("#TradeId",),
-                "flows.csv": ("#TradeId", "LegNo", "CashflowNo")}
 
 
-def digest(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
-def copy_raw_fixture(fixture: Path, destination: Path) -> dict[str, str]:
-    """Copy only the Input subtree and hash its files; exclude all outputs."""
-    input_dir = fixture / "Input"
-    if not input_dir.is_dir() or not (input_dir / "ore.xml").is_file():
-        raise SystemExit(f"fixture must contain Input/ore.xml: {fixture}")
-    dest_input = destination / "Input"
-    shutil.copytree(input_dir, dest_input,
-                    ignore=shutil.ignore_patterns("Output", "ExpectedOutput"))
-    return {p.relative_to(destination).as_posix(): digest(p)
-            for p in sorted(dest_input.rglob("*")) if p.is_file()}
+def raw_fixture_copy(fixture: Path, destination: Path) -> dict[str, str]:
+    """Copy and hash only Input; stale Output/ExpectedOutput never enter a run."""
+    source = fixture / "Input"
+    if not (source / "ore.xml").is_file():
+        raise ValueError(f"fixture must contain Input/ore.xml: {fixture}")
+    target = destination / "Input"
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns("Output", "ExpectedOutput"))
+    return {
+        path.relative_to(destination).as_posix(): sha256(path)
+        for path in sorted(target.rglob("*"))
+        if path.is_file()
+    }
 
 
-def find_report(root: Path, name: str) -> Path:
-    matches = [p for p in root.rglob(name) if p.is_file()]
+def active_manifest(ore_xml: Path) -> list[dict[str, str]]:
+    root = ET.parse(ore_xml).getroot()
+    manifest = []
+    for analytic in root.findall("./Analytics/Analytic"):
+        params = {
+            parameter.get("name"): (parameter.text or "").strip()
+            for parameter in analytic.findall("./Parameter")
+        }
+        if params.get("active", "").upper() != "Y":
+            continue
+        output_name = params.get("outputFileName")
+        analytic_type = analytic.get("type", "")
+        if not output_name:
+            raise ValueError(f"active analytic {analytic_type!r} has no outputFileName")
+        manifest.append({"type": analytic_type, "file": output_name})
+    if not manifest:
+        raise ValueError("raw Input/ore.xml has no active Analytics; refusing vacuous acceptance")
+    return manifest
+
+
+def find_generated(root: Path, filename: str) -> Path:
+    matches = [
+        path for path in root.rglob(filename)
+        if path.is_file() and "ExpectedOutput" not in path.parts
+    ]
     if len(matches) != 1:
-        raise RuntimeError(f"expected exactly one generated {name} under {root}; found {matches}")
+        raise FileNotFoundError(
+            f"expected exactly one generated {filename} under {root}; found {matches}"
+        )
     return matches[0]
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--fixture", type=Path, default=REPO / "tests/fixtures/minimal_eur_swap")
-    ap.add_argument("--native-ore", type=Path,
-                    default=Path.home() / "Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore")
-    ap.add_argument("--provenance-output", type=Path,
-                    help="write comparison evidence here instead of ./native-comparison.json")
-    args = ap.parse_args()
-    fixture, ore = args.fixture.resolve(), args.native_ore.resolve()
-    if not ore.is_file():
-        raise SystemExit(f"native ORE executable not found: {ore}")
-    with tempfile.TemporaryDirectory(prefix="ingot-oracle-") as td:
-        root = Path(td)
-        native_dir, ingot_dir = root / "native", root / "ingot"
-        native_dir.mkdir(); ingot_dir.mkdir()
-        hashes_native = copy_raw_fixture(fixture, native_dir)
-        hashes_ingot = copy_raw_fixture(fixture, ingot_dir)
-        if hashes_native != hashes_ingot:
-            raise RuntimeError("raw fixture copies differ")
-
-        native_cmd = [str(ore), "Input/ore.xml"]
-        native = subprocess.run(native_cmd, cwd=native_dir, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        (native_dir / "native.log").write_text(native.stdout, encoding="utf-8")
-        if native.returncode:
-            raise RuntimeError(f"native ORE exited {native.returncode}; see {native_dir}/native.log\n{native.stdout[-3000:]}")
-
-        env = os.environ.copy()
-        env["PYTHONPATH"] = str(REPO / "src") + os.pathsep + env.get("PYTHONPATH", "")
-        ingot_cmd = [sys.executable, "-m", "ingot", str(ingot_dir / "Input/ore.xml")]
-        result = subprocess.run(ingot_cmd, cwd=ingot_dir, env=env, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        (ingot_dir / "ingot.log").write_text(result.stdout, encoding="utf-8")
-        if result.returncode:
-            raise RuntimeError(f"INGOT exited {result.returncode}; see {ingot_dir}/ingot.log\n{result.stdout[-3000:]}")
-
-        # Both processes have completed; only now access oracle output.
-        comparisons = []
-        failures = []
-        analytics = ET.parse(ingot_dir / "Input/ore.xml").getroot().find("./Analytics")
-        requested_reports = []
-        for analytic in analytics.findall("./Analytic") if analytics is not None else ():
-            active = analytic.find("./Parameter[@name='active']")
-            filename = analytic.find("./Parameter[@name='outputFileName']")
-            if active is not None and (active.text or "").strip().upper() == "Y" and filename is not None:
-                requested_reports.append((analytic.attrib.get("type", ""), filename.text.strip()))
-        for report_type, name in requested_reports:
-            ref, got = find_report(native_dir, name), find_report(ingot_dir, name)
-            # Numeric fields are selected only from the explicit allow-list.
-            tolerance_key = {"npv": "npv.csv", "cashflow": "flows.csv"}.get(report_type)
-            if tolerance_key is None:
-                raise RuntimeError(f"no comparator tolerances declared for active report {report_type!r}")
-            keys = DEFAULT_KEYS[tolerance_key]
-            # Select every genuinely numeric report column, including fields
-            # added by later supported products (for example optionlet
-            # volatility and PV). Text sentinels remain exact textual fields.
-            numeric = _numeric_columns(ref, keys)
-            if not numeric:
-                raise RuntimeError(f"no explicitly tolerated numeric fields found in {ref}")
-            # cashflow serializers may expose the pay date, but the identity
-            # must remain a trade+leg+flow key when available.
-            if name == "flows.csv" and not set(keys).issubset(_header(ref)):
-                keys = ("TradeId", "PayDate")
-            configured_tolerances = dict(TOLERANCES[tolerance_key])
-            if fixture.name == "eur_cap_floor" and name == "flows.csv":
-                # Native ORE is built with QuantLib 1.41 while the approved
-                # local runtime is 1.44. With identical reported cash amounts,
-                # the measured Bachelier PV residual peaks at 1.80e-7. Keep
-                # this evidence-based allowance scoped to this fixture/fields.
-                configured_tolerances["PresentValue"] = (2e-7, 0)
-                configured_tolerances["PresentValue(Base)"] = (2e-7, 0)
-            per_column = {col: configured_tolerances.get(col, (1e-8, 0))
-                          for col in numeric}
-            # Keep an explicit per-field tolerance for every selected numeric
-            # cell; default is tight native serialization-scale absolute error.
-            atol, rtol = 0.0, 0.0
-            try:
-                comparison = compare_csv(ref, got, key_columns=keys,
-                                         numeric_columns=numeric, atol=atol, rtol=rtol,
-                                         tolerances=per_column)
-                comparisons.append(comparison.__dict__)
-            except AssertionError as exc:
-                failures.append(f"{name}: {exc}")
-                comparisons.append({"report": name, "reference": str(ref),
-                                    "candidate": str(got), "key_columns": keys,
-                                    "numeric_columns": numeric,
-                                    "column_tolerances": per_column, "error": str(exc)})
-        provenance = {
-            "created_utc": datetime.now(timezone.utc).isoformat(),
-            "status": "FAIL" if failures else "PASS",
-            "fixture": fixture.name,
-            "input_sha256": hashes_native,
-            "native_executable": str(ore),
-            "native_executable_sha256": digest(ore),
-            "native_command": native_cmd,
-            "ingot_command": ingot_cmd,
-            "ingot_cwd": "separate temporary raw-only fixture copy",
-            "tolerances": {k: {n: {"atol": v[0], "rtol": v[1]} for n, v in val.items()}
-                           for k, val in TOLERANCES.items()},
-            "comparisons": comparisons,
-            "generated_report_sha256": {
-                "native": {c["reference"]: digest(Path(c["reference"])) for c in comparisons},
-                "ingot": {c["candidate"]: digest(Path(c["candidate"])) for c in comparisons},
-            },
-            "logs_tail": {"native": native.stdout[-2000:], "ingot": result.stdout[-2000:]},
-        }
-        # Persist evidence outside the input fixture; never copied into INGOT's run.
-        out = (args.provenance_output or (Path.cwd() / "native-comparison.json")).resolve()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(provenance, indent=2), encoding="utf-8")
-        print(json.dumps({"status": provenance["status"], "failures": failures,
-                          "provenance": str(out),
-                          "reports": [{"rows": c["row_count"], "errors": c["max_absolute_error"]}
-                                      for c in comparisons if "row_count" in c]}, indent=2))
-        return 1 if failures else 0
+def run_command(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=600,
+        )
+        return {"command": command, "cwd": str(cwd), "exit_code": result.returncode,
+                "output": result.stdout}
+    except Exception as exc:  # includes timeouts and unavailable executables
+        return {"command": command, "cwd": str(cwd), "exit_code": None,
+                "error": f"{type(exc).__name__}: {exc}"}
 
 
-def _header(path: Path) -> tuple[str, ...]:
-    import csv
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        return tuple(next(csv.reader(f)))
+def source_provenance(repo: Path) -> dict[str, Any]:
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True, capture_output=True,
+    )
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, text=True, capture_output=True,
+    )
+    files = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard", "src"],
+        cwd=repo, text=True, capture_output=True,
+    )
+    source_hash = hashlib.sha256()
+    source_entries = {}
+    for relative in sorted(files.stdout.splitlines()):
+        path = repo / relative
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+            source_entries[relative] = sha256(path)
+            source_hash.update(relative.encode())
+            source_hash.update(bytes.fromhex(source_entries[relative]))
+    return {
+        "commit": commit.stdout.strip() if commit.returncode == 0 else None,
+        "dirty": bool(status.stdout.strip()),
+        "status_porcelain": status.stdout.splitlines(),
+        "source_tree_sha256": source_hash.hexdigest(),
+        "source_file_sha256": source_entries,
+    }
 
 
-def _numeric_columns(path: Path, key_columns: tuple[str, ...]) -> tuple[str, ...]:
-    """Return every column containing numeric values, preserving file order."""
-    import csv
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        rows = list(reader)
+def runtime_versions(python: str, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
+    probe = (
+        "import importlib.metadata as m, json, sys; "
+        "get=lambda n: (m.version(n) if any(d.metadata['Name'].lower()==n.lower() for d in m.distributions()) else None); "
+        "print(json.dumps({'python':sys.version,'QuantLib':get('QuantLib'),'numpy':get('numpy')}))"
+    )
+    return run_command([python, "-c", probe], cwd, env)
+
+
+def effective_tolerances(
+    report_type: str, filename: str, header: list[str], rows: list[dict[str, str]], fixture: str,
+) -> tuple[tuple[str, ...], dict[str, tuple[float, float]], list[str]]:
+    spec = REPORTS[report_type]
+    keys = tuple(spec["keys"])
     numeric = []
-    for column in reader.fieldnames or ():
-        if column in key_columns:
+    text = []
+    tolerances = {}
+    fixture_overrides: dict[str, tuple[float, float]] = {}
+    if fixture == "eur_cap_floor" and filename in {"npv.csv", "flows.csv"}:
+        fixture_overrides = {
+            "NPV": (5e-7, 0.0),
+            "NPV(Base)": (5e-7, 0.0),
+            "PresentValue": (2e-7, 0.0),
+            "PresentValue(Base)": (2e-7, 0.0),
+        }
+    for column in header:
+        if column in keys:
             continue
-        has_number = False
+        is_numeric = False
         for row in rows:
-            value = (row[column] or "").strip()
+            value = (row.get(column) or "").strip()
             if not value or value.startswith("#"):
                 continue
             try:
                 float(value)
+                is_numeric = True
+                break
             except ValueError:
                 continue
-            has_number = True
-            break
-        if has_number:
+        if is_numeric:
             numeric.append(column)
-    return tuple(numeric)
+            tolerances[column] = fixture_overrides.get(
+                column, spec["tolerances"].get(column, DEFAULT_TOLERANCE)
+            )
+        else:
+            text.append(column)
+    return keys, tolerances, text
+
+
+def compare_pair(
+    left: Path, right: Path, report_type: str, filename: str, fixture: str,
+) -> dict[str, Any]:
+    with left.open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        header = list(reader.fieldnames or [])
+        rows = list(reader)
+    if not header:
+        raise ComparisonError(f"{left}: missing CSV header")
+    keys, tolerances, text_columns = effective_tolerances(report_type, filename, header, rows, fixture)
+    comparison = compare_csv(
+        left, right, key_columns=keys, numeric_columns=tuple(tolerances),
+        tolerances=tolerances,
+    )
+    return {
+        **comparison.__dict__,
+        "ordered_schema": header,
+        "exact_text_columns": text_columns,
+        "effective_tolerances": {
+            column: {"atol": pair[0], "rtol": pair[1]}
+            for column, pair in tolerances.items()
+        },
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", type=Path, default=REPO / "tests/fixtures/minimal_eur_swap")
+    parser.add_argument("--native-ore", type=Path,
+                        default=Path.home() / "Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore")
+    parser.add_argument("--pythonore-python", default="/private/tmp/pythonore-venv/bin/python")
+    parser.add_argument("--pythonore-root", type=Path, default=Path("/private/tmp/pythonore-e2dff507c"))
+    parser.add_argument("--provenance-output", type=Path, default=Path("native-comparison.json"))
+    args = parser.parse_args()
+    fixture = args.fixture.resolve()
+    native_exe = args.native_ore.resolve()
+    pythonore_root = args.pythonore_root.resolve()
+    try:
+        pythonore_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=pythonore_root,
+            text=True, capture_output=True,
+        )
+    except OSError:
+        pythonore_head = None
+    provenance: dict[str, Any] = {
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "fixture": fixture.name,
+        "ingot_source": source_provenance(REPO),
+        "pythonore_commit_pinned": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
+        "pythonore_source_commit": (
+            pythonore_head.stdout.strip()
+            if pythonore_head is not None and pythonore_head.returncode == 0 else None
+        ),
+        "pythonore_source_path": str(pythonore_root),
+        "pythonore_source_references": [
+            "scripts/validation/native_example_coverage.py",
+            "tests/test_closeout_coupon_trace_diagnostic.py",
+        ],
+        "engines": {},
+        "native_gate": {"status": "EXECUTION_FAILURE", "comparisons": []},
+        "pythonore_comparisons": [],
+    }
+    pythonore_available = (
+        (pythonore_root / "src/pythonore/apps/ore_snapshot_cli.py").is_file()
+        and provenance["pythonore_source_commit"] == provenance["pythonore_commit_pinned"]
+        and Path(args.pythonore_python).is_file()
+    )
+    if not pythonore_available:
+        provenance["pythonore_status"] = "UNSUPPORTED"
+        provenance["pythonore_reason"] = "pinned PythonORE source or configured interpreter unavailable"
+    if not native_exe.is_file():
+        provenance["native_gate"] = {
+            "status": "EXECUTION_FAILURE",
+            "reason": "native ORE executable unavailable",
+            "comparisons": [],
+        }
+        provenance["pythonore_status"] = "UNSUPPORTED"
+    else:
+        with tempfile.TemporaryDirectory(prefix="ingot-three-engine-") as temporary:
+            root = Path(temporary)
+            run_dirs = {name: root / name for name in ("native", "pythonore", "ingot")}
+            for path in run_dirs.values():
+                path.mkdir()
+            input_hashes = [raw_fixture_copy(fixture, path) for path in run_dirs.values()]
+            if not (input_hashes[0] == input_hashes[1] == input_hashes[2]):
+                raise RuntimeError("raw fixture copies do not match")
+            provenance["input_sha256"] = input_hashes[0]
+            manifest = active_manifest(run_dirs["ingot"] / "Input/ore.xml")
+            provenance["analytics_manifest"] = manifest
+
+            native_command = [str(native_exe), "Input/ore.xml"]
+            pythonore_command = [
+                args.pythonore_python, "-m", "pythonore.apps.ore_snapshot_cli",
+                str(run_dirs["pythonore"] / "Input/ore.xml"), "--engine", "python", "--price",
+                "--output-root", str(root / "pythonore-artifacts"),
+            ]
+            ingot_command = [
+                sys.executable, "-m", "ingot", str(run_dirs["ingot"] / "Input/ore.xml"),
+            ]
+            env_pythonore = os.environ.copy()
+            env_pythonore["PYTHONPATH"] = str(pythonore_root / "src")
+            env_ingot = os.environ.copy()
+            env_ingot["PYTHONPATH"] = str(REPO / "src")
+
+            provenance["engines"]["native"] = run_command(native_command, run_dirs["native"])
+            if pythonore_available:
+                provenance["engines"]["pythonore"] = run_command(
+                    pythonore_command, run_dirs["pythonore"], env_pythonore,
+                )
+            else:
+                provenance["engines"]["pythonore"] = {
+                    "command": pythonore_command,
+                    "exit_code": None,
+                    "status": "UNSUPPORTED",
+                    "reason": provenance["pythonore_reason"],
+                }
+            provenance["engines"]["ingot"] = run_command(
+                ingot_command, run_dirs["ingot"], env_ingot,
+            )
+            for engine, executable in (
+                ("native", native_exe),
+                ("pythonore", Path(args.pythonore_python)),
+                ("ingot", Path(sys.executable)),
+            ):
+                provenance["engines"][engine]["binary"] = str(executable.resolve())
+                provenance["engines"][engine]["binary_sha256"] = (
+                    sha256(executable.resolve()) if executable.is_file() else None
+                )
+            provenance["engines"]["native"]["version_probe"] = run_command(
+                [str(native_exe), "--version"], run_dirs["native"],
+            )
+            if pythonore_available:
+                provenance["engines"]["pythonore"]["runtime_versions"] = runtime_versions(
+                    args.pythonore_python, run_dirs["pythonore"], env_pythonore,
+                )
+            provenance["engines"]["ingot"]["runtime_versions"] = runtime_versions(
+                sys.executable, run_dirs["ingot"], env_ingot,
+            )
+            provenance["engines"]["pythonore"]["source_version"] = provenance["pythonore_commit_pinned"]
+            provenance["engines"]["ingot"]["source_version"] = provenance["ingot_source"]["commit"]
+
+            native_gate = provenance["native_gate"]
+            if not manifest:
+                native_gate.update(status="UNSUPPORTED", reason="empty analytics manifest")
+            elif (provenance["engines"]["native"].get("exit_code") != 0
+                    or provenance["engines"]["ingot"].get("exit_code") != 0):
+                native_gate.update(status="EXECUTION_FAILURE", reason="native ORE or INGOT process failed")
+            else:
+                native_gate["status"] = "ACCEPTED"
+                native_outputs = run_dirs["native"]
+                ingot_outputs = run_dirs["ingot"]
+                for analytic in manifest:
+                    report_type, filename = analytic["type"], analytic["file"]
+                    if report_type not in REPORTS:
+                        native_gate["comparisons"].append({
+                            "file": filename, "status": "UNSUPPORTED",
+                            "reason": f"no report contract declared for analytic {report_type!r}",
+                        })
+                        native_gate["status"] = "UNSUPPORTED"
+                        continue
+                    try:
+                        result = compare_pair(
+                            find_generated(native_outputs, filename),
+                            find_generated(ingot_outputs, filename),
+                            report_type, filename, fixture.name,
+                        )
+                        native_gate["comparisons"].append({
+                            "file": filename, "analytic": report_type, "status": "ACCEPTED", **result,
+                        })
+                    except Exception as exc:
+                        native_gate["comparisons"].append({
+                            "file": filename, "analytic": report_type,
+                            "status": "DIAGNOSTIC_ONLY", "error": f"{type(exc).__name__}: {exc}",
+                        })
+                        native_gate["status"] = "DIAGNOSTIC_ONLY"
+
+            pythonore = provenance["engines"]["pythonore"]
+            if pythonore.get("exit_code") == 0:
+                provenance["pythonore_status"] = "ACCEPTED"
+                py_outputs = root / "pythonore-artifacts"
+                for analytic in manifest:
+                    report_type, filename = analytic["type"], analytic["file"]
+                    if report_type not in REPORTS:
+                        provenance["pythonore_status"] = "UNSUPPORTED"
+                        provenance["pythonore_comparisons"].append({
+                            "file": filename, "status": "UNSUPPORTED",
+                            "reason": f"no report contract declared for analytic {report_type!r}",
+                        })
+                        continue
+                    for engine_name, output_root in (("native", run_dirs["native"]), ("ingot", run_dirs["ingot"])):
+                        try:
+                            result = compare_pair(
+                                find_generated(output_root, filename),
+                                find_generated(py_outputs, filename),
+                                report_type, filename, fixture.name,
+                            )
+                            provenance["pythonore_comparisons"].append({
+                                "file": filename, "engines": [engine_name, "pythonore"],
+                                "status": "ACCEPTED", **result,
+                            })
+                        except Exception as exc:
+                            provenance["pythonore_comparisons"].append({
+                                "file": filename, "engines": [engine_name, "pythonore"],
+                                "status": "DIAGNOSTIC_ONLY", "error": f"{type(exc).__name__}: {exc}",
+                            })
+                            provenance["pythonore_status"] = "DIAGNOSTIC_ONLY"
+            else:
+                output = pythonore.get("output", "")
+                unsupported = pythonore.get("status") == "UNSUPPORTED" or "NotImplemented" in output
+                provenance["pythonore_status"] = "UNSUPPORTED" if unsupported else "EXECUTION_FAILURE"
+                pythonore["status"] = provenance["pythonore_status"]
+                pythonore["reason"] = output.splitlines()[-1] if output else pythonore.get("error")
+                for analytic in manifest:
+                    provenance["pythonore_comparisons"].append({
+                        "file": analytic["file"], "status": provenance["pythonore_status"],
+                        "reason": pythonore.get("reason"),
+                    })
+
+            for name, path in run_dirs.items():
+                provenance.setdefault("generated_sha256", {})[name] = {
+                    item.relative_to(path).as_posix(): sha256(item)
+                    for item in path.rglob("*") if item.is_file() and "Output" in item.parts
+                }
+            artifact_root = root / "pythonore-artifacts"
+            provenance["pythonore_artifact_sha256"] = {
+                item.relative_to(artifact_root).as_posix(): sha256(item)
+                for item in artifact_root.rglob("*") if item.is_file()
+            } if artifact_root.exists() else {}
+
+    provenance["status"] = provenance["native_gate"]["status"]
+    output_path = args.provenance_output.resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(provenance, indent=2, default=str) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "native_gate": provenance["native_gate"]["status"],
+        "pythonore": provenance.get("pythonore_status", "UNSUPPORTED"),
+        "provenance": str(output_path),
+    }, indent=2))
+    return 0 if provenance["native_gate"]["status"] == "ACCEPTED" else 1
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except Exception as exc:
-        print(f"oracle comparison failed: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+    raise SystemExit(main())

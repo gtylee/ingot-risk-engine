@@ -32,6 +32,27 @@ def test_preserves_duplicate_key_multiplicity(tmp_path):
                     numeric_columns=("Amount",))
 
 
+def test_rejects_missing_and_extra_keys(tmp_path):
+    ref = csv(tmp_path / "ref.csv", "TradeId,NPV\nT1,10\nT2,20\n")
+    got = csv(tmp_path / "got.csv", "TradeId,NPV\nT1,10\nT3,20\n")
+    with pytest.raises(ComparisonError, match="row-key mismatch"):
+        compare_csv(ref, got, key_columns=("TradeId",), numeric_columns=("NPV",))
+
+
+def test_rejects_duplicate_identity_even_when_values_match(tmp_path):
+    ref = csv(tmp_path / "ref.csv", "TradeId,NPV\nT1,10\nT1,10\n")
+    got = csv(tmp_path / "got.csv", "TradeId,NPV\nT1,10\nT1,10\n")
+    with pytest.raises(ComparisonError, match="duplicate row key"):
+        compare_csv(ref, got, key_columns=("TradeId",), numeric_columns=("NPV",))
+
+
+def test_checks_every_numeric_and_exact_text_field(tmp_path):
+    ref = csv(tmp_path / "ref.csv", "TradeId,NPV,Currency\nT1,10,EUR\n")
+    got = csv(tmp_path / "got.csv", "TradeId,NPV,Currency\nT1,10.1,USD\n")
+    with pytest.raises(ComparisonError, match="exact field mismatch"):
+        compare_csv(ref, got, key_columns=("TradeId",), numeric_columns=("NPV",), atol=1)
+
+
 def test_non_numeric_sentinel_must_match_exactly(tmp_path):
     ref = csv(tmp_path / "ref.csv", "TradeId,FixingValue\nT1,#N/A\n")
     got = csv(tmp_path / "got.csv", "TradeId,FixingValue\nT1,0\n")

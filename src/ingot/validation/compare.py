@@ -82,6 +82,10 @@ def compare_csv(reference: str | Path, candidate: str | Path, *,
             out[key].append(row)
         return out
     rg, cg = group(ref_rows, "reference"), group(got_rows, "candidate")
+    duplicate_ref = [key for key, rows in rg.items() if len(rows) != 1]
+    duplicate_got = [key for key, rows in cg.items() if len(rows) != 1]
+    if duplicate_ref or duplicate_got:
+        raise ComparisonError(f"duplicate row key/multiplicity mismatch: reference={duplicate_ref[:5]!r}; candidate={duplicate_got[:5]!r}")
     if set(rg) != set(cg):
         raise ComparisonError(f"row-key mismatch: missing={sorted(set(rg)-set(cg))[:5]!r}; "
                               f"extra={sorted(set(cg)-set(rg))[:5]!r}")
