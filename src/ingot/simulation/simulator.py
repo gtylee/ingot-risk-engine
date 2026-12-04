@@ -53,6 +53,18 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
             raise ValueError(f"LGM model day counter for {currency} must match the scenario grid clock")
         if not model_params.provenance.strip():
             raise ValueError(f"LGM parameter provenance for {currency} must be non-empty")
+        if model_params.provenance.startswith("calibrated-lgm:v1;"):
+            fields = {}
+            for part in model_params.provenance.split(";")[1:]:
+                if "=" in part:
+                    key, value = part.split("=", 1)
+                    fields[key] = value
+            required = ("source_curve_sha256", "quote_sha256", "calibration_sha256")
+            if any(len(fields.get(key, "")) != 64 or any(c not in "0123456789abcdef" for c in fields[key]) for key in required):
+                raise ValueError(f"calibrated LGM provenance for {currency} is incomplete")
+            source_digest = curve_fingerprint(curves[currency], (grid.calendar_dates[0],), (0.0,))
+            if source_digest != fields["source_curve_sha256"]:
+                raise ValueError(f"simulation source curve digest for {currency} differs from the calibration curve")
     if fx:
         base, quote = fx[0].split("/")
         if set(ir) != {base, quote} or not {base, quote}.issubset(curves):

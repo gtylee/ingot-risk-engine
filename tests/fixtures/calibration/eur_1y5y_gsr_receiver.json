@@ -1,0 +1,70 @@
+{
+  "reference": {
+    "source": "PythonORE compute/lgm_calibration.py basket and QuantLib GSR Gaussian1dSwaptionEngine",
+    "commit": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
+    "source_blob": "7e7cfc9271911027726947de6f7211b012b65fe3",
+    "quantlib": "1.44",
+    "integration_points": 12288,
+    "high_order_price": 0.014728216236633847,
+    "high_order_price_role": "fixed-alpha GSR engine-convention diagnostic; not the contract-parity target",
+    "contract_convention_price_at_fixed_alpha": 0.0147282160410532,
+    "contract_vs_gsr_engine_difference": -0.000000000195580647,
+    "previous_default_order": 64,
+    "previous_default_order_price": 0.014732382849623471
+  },
+  "market": {
+    "asof": "2026-03-11",
+    "flat_continuous_rate": 0.02,
+    "currency": "EUR",
+    "expiry": "2027-03-11",
+    "swap_start": "2027-03-15",
+    "swap_end": "2032-03-15",
+    "direction": "receiver",
+    "strike": 0.020223709354577575,
+    "normal_volatility": 0.008,
+    "market_price": 0.01473250697559266
+  },
+  "convention": {
+    "currency": "EUR",
+    "fixed_frequency": "1Y",
+    "calendar": "TARGET",
+    "business_day_convention": "ModifiedFollowing",
+    "fixed_day_count": "30/360 BOND BASIS",
+    "model_day_count": "ACT/365F",
+    "settlement": "physical",
+    "smile_policy": "flat_normal",
+    "floating_frequency": "6M",
+    "floating_business_day_convention": "ModifiedFollowing",
+    "floating_payment_convention": "ModifiedFollowing",
+    "floating_day_count": "ACT/360",
+    "floating_fixing_days": 2
+  },
+  "model": {
+    "kappa": 0.03,
+    "reported_constant_alpha": 0.00868339594152366,
+    "expiry_variance": 0.00007540136507726955
+  },
+  "basket": {
+    "forward": 0.020223709354577575,
+    "annuity": 4.616114817652424,
+    "fixed_payment_dates": [
+      "2028-03-15",
+      "2029-03-15",
+      "2030-03-15",
+      "2031-03-17",
+      "2032-03-15"
+    ],
+    "floating_coupons": [
+      {"accrual_start": "2027-03-15", "accrual_end": "2027-09-15", "fixing_date": "2027-03-11", "value_date": "2027-03-15", "index_maturity_date": "2027-09-15", "payment_date": "2027-09-15", "coupon_accrual": 0.5111111111111111, "index_accrual": 0.5111111111111111},
+      {"accrual_start": "2027-09-15", "accrual_end": "2028-03-15", "fixing_date": "2027-09-13", "value_date": "2027-09-15", "index_maturity_date": "2028-03-15", "payment_date": "2028-03-15", "coupon_accrual": 0.5055555555555555, "index_accrual": 0.5055555555555555},
+      {"accrual_start": "2028-03-15", "accrual_end": "2028-09-15", "fixing_date": "2028-03-13", "value_date": "2028-03-15", "index_maturity_date": "2028-09-15", "payment_date": "2028-09-15", "coupon_accrual": 0.5111111111111111, "index_accrual": 0.5111111111111111},
+      {"accrual_start": "2028-09-15", "accrual_end": "2029-03-15", "fixing_date": "2028-09-13", "value_date": "2028-09-15", "index_maturity_date": "2029-03-15", "payment_date": "2029-03-15", "coupon_accrual": 0.5027777777777778, "index_accrual": 0.5027777777777778},
+      {"accrual_start": "2029-03-15", "accrual_end": "2029-09-17", "fixing_date": "2029-03-13", "value_date": "2029-03-15", "index_maturity_date": "2029-09-17", "payment_date": "2029-09-17", "coupon_accrual": 0.5166666666666667, "index_accrual": 0.5166666666666667},
+      {"accrual_start": "2029-09-17", "accrual_end": "2030-03-15", "fixing_date": "2029-09-13", "value_date": "2029-09-17", "index_maturity_date": "2030-03-18", "payment_date": "2030-03-15", "coupon_accrual": 0.49722222222222223, "index_accrual": 0.5055555555555555},
+      {"accrual_start": "2030-03-15", "accrual_end": "2030-09-16", "fixing_date": "2030-03-13", "value_date": "2030-03-15", "index_maturity_date": "2030-09-16", "payment_date": "2030-09-16", "coupon_accrual": 0.5138888888888888, "index_accrual": 0.5138888888888888},
+      {"accrual_start": "2030-09-16", "accrual_end": "2031-03-17", "fixing_date": "2030-09-12", "value_date": "2030-09-16", "index_maturity_date": "2031-03-17", "payment_date": "2031-03-17", "coupon_accrual": 0.5055555555555555, "index_accrual": 0.5055555555555555},
+      {"accrual_start": "2031-03-17", "accrual_end": "2031-09-15", "fixing_date": "2031-03-13", "value_date": "2031-03-17", "index_maturity_date": "2031-09-17", "payment_date": "2031-09-15", "coupon_accrual": 0.5055555555555555, "index_accrual": 0.5111111111111111},
+      {"accrual_start": "2031-09-15", "accrual_end": "2032-03-15", "fixing_date": "2031-09-11", "value_date": "2031-09-15", "index_maturity_date": "2032-03-15", "payment_date": "2032-03-15", "coupon_accrual": 0.5055555555555555, "index_accrual": 0.5055555555555555}
+    ]
+  }
+}
