@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import platform
-import subprocess
 import statistics
 import subprocess
 import sys
@@ -15,7 +14,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
-from ingot.validation.fast import Status, TimingResult, seeded_lgm_paths, record_dict
+from ingot.simulation import LGM1F, LGMParams
+from ingot.validation.fast import Status, TimingResult, record_dict, source_hash
 
 
 def samples(fn, n: int = 5):
@@ -35,31 +35,29 @@ def samples(fn, n: int = 5):
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--paths", type=int, nargs="+", default=[1000, 10000, 100000])
-    p.add_argument("--dates", type=int, nargs="+", default=[12, 60])
-    p.add_argument("--trades", type=int, nargs="+", default=[1, 10, 100])
+    p.add_argument("--zeta-evaluations", type=int, nargs="+", default=[1000, 10000, 100000])
     p.add_argument("--output", type=Path, default=Path("pythonore-benchmark.json"))
     args = p.parse_args()
     out = {"schema_version": 1, "status": Status.DIAGNOSTIC_ONLY.value,
            "note": "INGOT analytic kernel only; PythonORE workload parity must be established before speed claims",
            "provenance": {"commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO,
                                       capture_output=True, text=True).stdout.strip(),
-                          "dirty_source_sha256": __import__("ingot.validation.fast", fromlist=["source_hash"]).source_hash(REPO),
-                          "command": sys.argv, "input_sha256": {}, "seed": 741},
+                          "dirty_source_sha256": source_hash(REPO, ("src/ingot", "scripts/benchmark_pythonore.py")),
+                          "command": sys.argv, "input_sha256": {}, "model": "INGOT LGM1F"},
            "environment": {"python": sys.version, "platform": platform.platform(), "cpu_count": __import__('os').cpu_count(),
                            "thread_settings": {k:v for k,v in __import__('os').environ.items() if "THREAD" in k.upper()}},
            "results": []}
     # Cold subprocess measurement is deliberately separate from in-process compute.
-    for npath in args.paths:
-        for ndate in args.dates:
-            for ntrade in args.trades:
-                t, peak = samples(lambda: seeded_lgm_paths(paths=npath, dates=ndate, seed=741,
-                                                           mean_reversion=.03, sigma=.01, dt=.25))
-                out["results"].append(record_dict(TimingResult(
-                    "compute", Status.DIAGNOSTIC_ONLY, tuple(t), statistics.median(t),
-                    (min(t), max(t)), peak, {"paths": npath, "dates": ndate, "trades": ntrade,
-                                             "seed": 741, "kernel": "seeded_lgm_paths"},
-                    out["environment"])))
+    model = LGM1F(LGMParams((1., 5.), (.2, .15, .1), (), (.03,)))
+    for count in args.zeta_evaluations:
+        times = [10. * i / max(count - 1, 1) for i in range(count)]
+        t, peak = samples(lambda: [float(model.zeta(time)) for time in times])
+        out["results"].append(record_dict(TimingResult(
+            "compute", Status.DIAGNOSTIC_ONLY, tuple(t), statistics.median(t),
+            (min(t), max(t)), peak,
+            {"kernel": "LGM1F.zeta", "evaluation_count": count, "time_min_years": 0.,
+             "time_max_years": 10., "alpha_times_years": [1., 5.],
+             "alpha_values": [.2, .15, .1], "scaling": 1.}, out["environment"])))
     cold, peak = samples(lambda: subprocess.run([sys.executable, "-c", "pass"], capture_output=True, check=True))
     out["cold_subprocess"] = record_dict(TimingResult("cold_subprocess", Status.DIAGNOSTIC_ONLY,
         tuple(cold), statistics.median(cold), (min(cold), max(cold)), peak,

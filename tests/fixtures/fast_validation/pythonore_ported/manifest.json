@@ -1,51 +1,773 @@
 {
   "schema_version": 1,
-  "source_repository": "PythonOreRunner",
+  "source_repository": "PythonOreRunner case inputs, compared to Open Source Risk Engine fixtures",
   "source_commit": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
   "source_checkout": "/private/tmp/pythonore-e2dff507c",
-  "license_status": "No license file or SPDX declaration found in the pinned source checkout; retain as internal review fixtures pending licensing review.",
+  "license_status": "No license file or SPDX declaration is present in the PythonORE source checkout. The 46 source-exact ORE files are attributed under the ORE license in this repository; the seven modified/custom files remain LOCAL_ONLY pending redistribution review. No PythonORE implementation code was copied.",
   "cases": [
     {
       "case_id": "eur_swap",
       "original_path": "Examples/MinimalSetup/Input",
-      "coverage": ["one EUR fixed-vs-EURIBOR-6M swap", "NPV", "cashflows"],
+      "coverage": [
+        "one EUR fixed-vs-EURIBOR-6M swap",
+        "NPV",
+        "cashflows"
+      ],
       "ingot_state": "supported",
-      "reason": "Existing fast runner can price the corresponding single-swap raw ORE case; this port is an additional future acceptance seed."
+      "reason": "Existing fast runner can price the corresponding single-swap raw ORE case; this port is an additional future acceptance seed.",
+      "entrypoint": "Input/Run/ore.xml",
+      "classification": "imported_seed",
+      "runnable_in_fast_harness": false,
+      "dependency_closed": true
     },
     {
       "case_id": "eur_swaption",
       "original_path": "Examples/MinimalSetup/Input/ore_swaption.xml and portfolio_swaptions.xml",
-      "coverage": ["EUR swaption", "NPV", "cashflows"],
+      "coverage": [
+        "EUR swaption",
+        "NPV",
+        "cashflows"
+      ],
       "ingot_state": "unsupported",
-      "reason": "Swaption pricing is outside the current INGOT instrument set; retained as an explicit unsupported-product acceptance seed."
+      "reason": "Swaption pricing is outside the current INGOT instrument set; retained as an explicit unsupported-product acceptance seed.",
+      "entrypoint": "Input/ore_swaption.xml",
+      "classification": "imported_seed",
+      "runnable_in_fast_harness": false,
+      "dependency_closed": true
     },
     {
       "case_id": "gbpusd_fxforward",
       "original_path": "Examples/InputOnlyFx/{Input,SharedInput}",
-      "coverage": ["GBP/USD FX forwards", "six direction and tenor combinations", "NPV"],
+      "coverage": [
+        "GBP/USD FX forwards",
+        "six direction and tenor combinations",
+        "NPV"
+      ],
       "ingot_state": "supported_narrowly",
-      "reason": "GBP/USD forward valuation exists; ORE shared-input path layout is not yet integrated into the fast staged runner."
+      "reason": "GBP/USD forward valuation exists; ORE shared-input path layout is not yet integrated into the fast staged runner.",
+      "entrypoint": "Input/ore.xml",
+      "classification": "imported_seed",
+      "runnable_in_fast_harness": false,
+      "dependency_closed": true
     },
     {
       "case_id": "capfloor_collar",
       "original_path": "Examples/Exposure/Input/ore_capfloor.xml and its declared raw dependencies",
-      "coverage": ["cap", "floor", "collar", "NPV", "cashflow", "simulation", "XVA"],
+      "coverage": [
+        "cap",
+        "floor",
+        "collar",
+        "NPV",
+        "cashflow",
+        "simulation",
+        "XVA"
+      ],
       "ingot_state": "unsupported",
-      "reason": "The full ORE market configuration and pathwise option/exposure workflow are outside current INGOT input pricing."
+      "reason": "The full ORE market configuration and pathwise option/exposure workflow are outside current INGOT input pricing.",
+      "entrypoint": "Input/case_capfloor/ore_capfloor.xml",
+      "classification": "imported_seed",
+      "runnable_in_fast_harness": false,
+      "dependency_closed": true
     },
     {
       "case_id": "mixed_rates_fx_no_csa",
       "original_path": "Examples/ExposureWithCollateral/Input (minimal declared files)",
-      "coverage": ["three swaps plus GBP/USD forward", "no active CSA", "NPV and exposure"],
+      "coverage": [
+        "three swaps plus GBP/USD forward",
+        "no active CSA",
+        "NPV and exposure"
+      ],
       "ingot_state": "unsupported",
-      "reason": "Current input-only rates and FX pricing do not support this mixed multi-trade portfolio or exposure analytics."
+      "reason": "Current input-only rates and FX pricing do not support this mixed multi-trade portfolio or exposure analytics.",
+      "entrypoint": "Input/NoCSA/ore.xml",
+      "classification": "imported_seed",
+      "runnable_in_fast_harness": false,
+      "dependency_closed": true
     },
     {
       "case_id": "active_csa_mpor",
       "original_path": "Examples/ExposureWithCollateral/Input/FirstMpor",
-      "coverage": ["active CSA", "sticky-date 2W MPOR", "simulation", "XVA"],
+      "coverage": [
+        "active CSA",
+        "sticky-date 2W MPOR",
+        "simulation",
+        "XVA"
+      ],
       "ingot_state": "future_gated",
-      "reason": "CSA, MPOR closeout simulation, and integrated XVA are future acceptance gates; fixture is not a pricing parity claim."
+      "reason": "CSA, MPOR closeout simulation, and integrated XVA are future acceptance gates; fixture is not a pricing parity claim.",
+      "entrypoint": "Input/ore.xml",
+      "classification": "imported_seed",
+      "runnable_in_fast_harness": false,
+      "dependency_closed": true
+    }
+  ],
+  "upstream_ore_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "ore_license": {
+    "license_file": "docs/third-party/ORE-LICENSE.txt",
+    "copyright": [
+      "Quaternion Risk Management Ltd. (2016-2020)",
+      "Acadia Inc. (2021)"
+    ],
+    "terms": "ORE-source-exact fixtures are attributed under the included ORE license text."
+  },
+  "pythonore_import_file_count": 53,
+  "pythonore_import_ore_exact_count": 46,
+  "dependency_closure_extra_file_count": 14,
+  "unresolved_redistribution_policy": "LOCAL_ONLY: do not publish the seven modified/custom PythonORE files until redistribution rights are resolved.",
+  "runnable_matrix": {
+    "classification": "runnable_validation_cases",
+    "reference_lane": "current",
+    "pythonore_commit": "79525e96ba022b4a15893132bcf72ef634cf1c9d",
+    "case_ids": [
+      "minimal_eur_swap",
+      "eur_ois_bootstrap",
+      "swap_2y_payer",
+      "swap_5y_receiver_spread",
+      "swap_10y_payer_spread",
+      "swap_30y_receiver"
+    ]
+  },
+  "fixture_file_count_total": 67,
+  "files": [
+    {
+      "path": "active_csa_mpor/Input/collateralbalances.xml",
+      "sha256": "e81f7dc1ec64c27f5fb41cca0d5a868b9e4dec45fb254be3245599dc1ad8baf1",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/collateralbalances.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/collateralbalances.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/conventions.xml",
+      "sha256": "5379d62699db36ba359ea50322f0453a6a5089415f5722fa3d471b4578590f90",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/conventions.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/conventions.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/curveconfig.xml",
+      "sha256": "631c3e71e188768a29a44ccf90eeabe6594c665bb70f881986bb5fcf2a05f18b",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/curveconfig.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/curveconfig.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/fixings.csv",
+      "sha256": "67a021d7d5524a62bbe72d9aacdf5c9236f1195310f61cbf80dce2d0f693eb2e",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/fixings.csv",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/fixings.csv",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/marketdata.csv",
+      "sha256": "b24d807942ced7a11b190987e1231edc9d02304d86bfcdc5c62bd0d8a436c82e",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/marketdata.csv",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/marketdata.csv",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/netting.xml",
+      "sha256": "c7622e5337207240b9892f45d1bd3a5e8ad7d7c93b4ef8df9bd776c1b9a74d7f",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/netting.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/netting.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/ore.xml",
+      "sha256": "7bbd6f43bba460093f5961117f66ad0e771584c5c9299590c9508a4bc33821fb",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/ore.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/ore.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/portfolio.xml",
+      "sha256": "6efa16f7dcb1c0c5ef474baa4bd9b0b1652871de7084ba078b0147e52f486546",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/portfolio.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/portfolio.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/pricingengine.xml",
+      "sha256": "a989db8a16efac0265a2925def4090f8dedd00802a390a17ebb1f1f703a57581",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/pricingengine_amc.xml",
+      "sha256": "98bfbb0153edec856ae5e20fdfeb7e9fb421b53bd8c7db8ed17d1f3bfa7d84a9",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine_amc.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine_amc.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/simulation_xva.xml",
+      "sha256": "2d57b0d685983cba0ce492127c28d261088cc3993267a267cceaaf476a470f59",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/simulation_xva.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/simulation_xva.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "active_csa_mpor/Input/todaysmarket.xml",
+      "sha256": "a2b0c316f23a139b93907e2a8eb33e4b7a6584c42cedad3b5fcffcd97f169cfb",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/todaysmarket.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/todaysmarket.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/calendaradjustment.xml",
+      "sha256": "8d5c294b08b95f3c0e43fbcd887b34bcb27da31006f6e4d79a7e27d21913ea5c",
+      "pythonore_path": "Examples/Input/calendaradjustment.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/calendaradjustment.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/case_capfloor/ore_capfloor.xml",
+      "sha256": "e906bfdb16c73b4de14d1032aa42d5a9aa4a9ccb6f7a9b97bb1bca440ccd4882",
+      "pythonore_path": "Examples/Input/ore_capfloor.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Exposure/Input/ore_capfloor.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/case_capfloor/portfolio_capfloor.xml",
+      "sha256": "1e4c7fd6a11e9ea024f0639a7c213ce1a7ad20fb4dd0a3a91a0bf3ed234756a6",
+      "pythonore_path": "Examples/Input/portfolio_capfloor.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Exposure/Input/portfolio_capfloor.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/conventions.xml",
+      "sha256": "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef",
+      "pythonore_path": "Examples/Input/conventions.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/conventions.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/currencies.xml",
+      "sha256": "7faf3f5a7a812133acf95c5c24a926c81f87684ab8c49223a9f59673fdfa548e",
+      "pythonore_path": "Examples/Input/currencies.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/currencies.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/curveconfig.xml",
+      "sha256": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f",
+      "pythonore_path": "Examples/Input/curveconfig.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/curveconfig.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/fixings_20160205.txt",
+      "sha256": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7",
+      "pythonore_path": "Examples/Input/fixings_20160205.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/fixings_20160205.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/market_20160205.txt",
+      "sha256": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
+      "pythonore_path": "Examples/Input/market_20160205.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/market_20160205.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/market_20160205_flat.txt",
+      "sha256": "ecd91be457db230064d0e575ee4f1c0f2289f90d5aa066871a96fef7dfa59af6",
+      "pythonore_path": "Examples/Input/market_20160205_flat.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/market_20160205_flat.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/netting.xml",
+      "sha256": "1e695a84a3a63ff39ff7995e94f3bb030844529aec8f45e4a1cd2a95f338999e",
+      "pythonore_path": "Examples/Exposure/Input/netting.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Exposure/Input/netting.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/portfolio_capfloor.xml",
+      "sha256": "1e4c7fd6a11e9ea024f0639a7c213ce1a7ad20fb4dd0a3a91a0bf3ed234756a6",
+      "pythonore_path": "Examples/Input/portfolio_capfloor.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Exposure/Input/portfolio_capfloor.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/pricingengine.xml",
+      "sha256": "7f7d0cdd8075f306cccf7ba96aa282ce8f65efa94418c58c0def06d399da86ae",
+      "pythonore_path": "Examples/Exposure/Input/pricingengine.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Exposure/Input/pricingengine.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/simulation.xml",
+      "sha256": "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22",
+      "pythonore_path": "Examples/Exposure/Input/simulation.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Exposure/Input/simulation.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "capfloor_collar/Input/todaysmarket.xml",
+      "sha256": "efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433",
+      "pythonore_path": "Examples/Input/todaysmarket.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/todaysmarket.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/Run/ore.xml",
+      "sha256": "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98",
+      "pythonore_path": "Examples/MinimalSetup/Input/ore.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "eur_swap/Input/conventions.xml",
+      "sha256": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
+      "pythonore_path": "Examples/MinimalSetup/Input/conventions.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/conventions.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/curveconfig.xml",
+      "sha256": "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022",
+      "pythonore_path": "Examples/MinimalSetup/Input/curveconfig.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/curveconfig.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/fixings_20160205.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "pythonore_path": "Examples/MinimalSetup/Input/fixings_20160205.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Academy/FC003_Reporting_Currency/Input/fixings.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/market_20160205_flat.txt",
+      "sha256": "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a",
+      "pythonore_path": "Examples/MinimalSetup/Input/market_20160205_flat.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/market_20160205_flat.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/netting.xml",
+      "sha256": "d9d417a2fdde485d22c31a255225b885bbc6e20d8a4043c2e623f99f1a761c34",
+      "pythonore_path": "Examples/MinimalSetup/Input/netting.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Legacy/Example_21/Input/netting.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/portfolio_swap.xml",
+      "sha256": "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e",
+      "pythonore_path": "Examples/MinimalSetup/Input/portfolio_swap.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/portfolio_swap.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/pricingengine.xml",
+      "sha256": "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba",
+      "pythonore_path": "Examples/MinimalSetup/Input/pricingengine.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/pricingengine.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/simulation.xml",
+      "sha256": "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c",
+      "pythonore_path": "Examples/MinimalSetup/Input/simulation.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Legacy/Example_21/Input/simulation.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swap/Input/todaysmarket.xml",
+      "sha256": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",
+      "pythonore_path": "Examples/MinimalSetup/Input/todaysmarket.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/todaysmarket.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/conventions.xml",
+      "sha256": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
+      "pythonore_path": "Examples/MinimalSetup/Input/conventions.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/conventions.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/curveconfig.xml",
+      "sha256": "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022",
+      "pythonore_path": "Examples/MinimalSetup/Input/curveconfig.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/curveconfig.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/fixings_20160205.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "pythonore_path": "Examples/MinimalSetup/Input/fixings_20160205.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Academy/FC003_Reporting_Currency/Input/fixings.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/market_20160205_flat.txt",
+      "sha256": "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a",
+      "pythonore_path": "Examples/MinimalSetup/Input/market_20160205_flat.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/market_20160205_flat.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/ore_swaption.xml",
+      "sha256": "0f546c80f09d95a50b35ed21cf231c90aee578bf83b5968dc73d356dfd6862fd",
+      "pythonore_path": "Examples/MinimalSetup/Input/ore_swaption.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/ore_swaption.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/portfolio_swaptions.xml",
+      "sha256": "8243c35850470348fde36827b085ae6795525d1fd8b64bf52fd9a3f832cae39c",
+      "pythonore_path": "Examples/MinimalSetup/Input/portfolio_swaptions.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/portfolio_swaptions.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/pricingengine.xml",
+      "sha256": "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba",
+      "pythonore_path": "Examples/MinimalSetup/Input/pricingengine.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/pricingengine.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "eur_swaption/Input/todaysmarket.xml",
+      "sha256": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",
+      "pythonore_path": "Examples/MinimalSetup/Input/todaysmarket.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/MinimalSetup/Input/todaysmarket.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "gbpusd_fxforward/Input/ore.xml",
+      "sha256": "b2c35ca0ee697c14dd5450712d9f6f8b34801205f293dcc9a921a929627fc120",
+      "pythonore_path": "Examples/InputOnlyFx/Input/ore.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "gbpusd_fxforward/Input/portfolio.xml",
+      "sha256": "84e011b38e082386893b986e180668869cbdb701d83f0c619845bc60cf400bc5",
+      "pythonore_path": "Examples/InputOnlyFx/Input/portfolio.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/conventions.xml",
+      "sha256": "da435bf6b6cbdf5e4bb87555f42ee04ab5653d6b38dd521fdff53e4cb06ec31a",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/conventions.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/curveconfig.xml",
+      "sha256": "905f348064fba6ef98604f3d48b1420e037a319c535bca1f3ccaa9bf76c2399e",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/curveconfig.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/fixings_20160205.txt",
+      "sha256": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/fixings_20160205.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/fixings_20160205.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/market_20160205.txt",
+      "sha256": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/market_20160205.txt",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/Input/market_20160205.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/pricingengine.xml",
+      "sha256": "15d9c7f3ac5d550b7c65a10b94fbc180e3fdcd583f923a10e8038b0d6772d420",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/pricingengine.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/todaysmarket.xml",
+      "sha256": "c6d1146cbc4a07b90913efa5a0c9705ff065e54ac6b501ec9df32ae6bcf1b68e",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/todaysmarket.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": null,
+      "upstream_ore_match": false,
+      "redistribution": "UNRESOLVED_LOCAL_ONLY"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/NoCSA/ore.xml",
+      "sha256": "71ee72dd2238d4128ccd5bf624f9fabe4e53027dd030af892efebafd7cfca429",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/ore.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/ore.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/collateralbalances.xml",
+      "sha256": "e81f7dc1ec64c27f5fb41cca0d5a868b9e4dec45fb254be3245599dc1ad8baf1",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/collateralbalances.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/collateralbalances.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/conventions.xml",
+      "sha256": "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/conventions.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Input/conventions.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/curveconfig.xml",
+      "sha256": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/curveconfig.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Input/curveconfig.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/fixings.csv",
+      "sha256": "67a021d7d5524a62bbe72d9aacdf5c9236f1195310f61cbf80dce2d0f693eb2e",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/fixings.csv",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/fixings.csv",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/fixings_20160205.txt",
+      "sha256": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7",
+      "pythonore_path": "Examples/Input/fixings_20160205.txt",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Input/fixings_20160205.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/market_20160205.txt",
+      "sha256": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
+      "pythonore_path": "Examples/Input/market_20160205.txt",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Input/market_20160205.txt",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/marketdata.csv",
+      "sha256": "b24d807942ced7a11b190987e1231edc9d02304d86bfcdc5c62bd0d8a436c82e",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/marketdata.csv",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/marketdata.csv",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/netting.xml",
+      "sha256": "cbc9debd6596c162b09ca7b2290cb8f05e607b949c409136f840c96f7afe5dbd",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/netting.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/netting.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/portfolio.xml",
+      "sha256": "50788b781312362f244313463e93ee4a146b6ed44e96b018054d533323714978",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/portfolio.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/portfolio.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/pricingengine.xml",
+      "sha256": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Input/pricingengine.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/pricingengine_amc.xml",
+      "sha256": "98bfbb0153edec856ae5e20fdfeb7e9fb421b53bd8c7db8ed17d1f3bfa7d84a9",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine_amc.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine_amc.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/simulation.xml",
+      "sha256": "cd3fc29197bb369da8ec659cd6555bff0870ce73fd6896da3e8cd5f531778ae0",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/simulation.xml",
+      "source_class": "pythonore_import",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/simulation.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/simulation_xva.xml",
+      "sha256": "2d57b0d685983cba0ce492127c28d261088cc3993267a267cceaaf476a470f59",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/simulation_xva.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/simulation_xva.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    },
+    {
+      "path": "mixed_rates_fx_no_csa/Input/todaysmarket.xml",
+      "sha256": "efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433",
+      "pythonore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/todaysmarket.xml",
+      "source_class": "dependency_closure",
+      "upstream_ore_path": "Examples/Input/todaysmarket.xml",
+      "upstream_ore_match": true,
+      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+    }
+  ],
+  "unresolved_modified_files": [
+    {
+      "path": "eur_swap/Input/Run/ore.xml",
+      "sha256": "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98",
+      "pythonore_path": "Examples/MinimalSetup/Input/ore.xml"
+    },
+    {
+      "path": "gbpusd_fxforward/Input/ore.xml",
+      "sha256": "b2c35ca0ee697c14dd5450712d9f6f8b34801205f293dcc9a921a929627fc120",
+      "pythonore_path": "Examples/InputOnlyFx/Input/ore.xml"
+    },
+    {
+      "path": "gbpusd_fxforward/Input/portfolio.xml",
+      "sha256": "84e011b38e082386893b986e180668869cbdb701d83f0c619845bc60cf400bc5",
+      "pythonore_path": "Examples/InputOnlyFx/Input/portfolio.xml"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/conventions.xml",
+      "sha256": "da435bf6b6cbdf5e4bb87555f42ee04ab5653d6b38dd521fdff53e4cb06ec31a",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/conventions.xml"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/curveconfig.xml",
+      "sha256": "905f348064fba6ef98604f3d48b1420e037a319c535bca1f3ccaa9bf76c2399e",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/curveconfig.xml"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/pricingengine.xml",
+      "sha256": "15d9c7f3ac5d550b7c65a10b94fbc180e3fdcd583f923a10e8038b0d6772d420",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/pricingengine.xml"
+    },
+    {
+      "path": "gbpusd_fxforward/SharedInput/todaysmarket.xml",
+      "sha256": "c6d1146cbc4a07b90913efa5a0c9705ff065e54ac6b501ec9df32ae6bcf1b68e",
+      "pythonore_path": "Examples/InputOnlyFx/SharedInput/todaysmarket.xml"
     }
   ]
 }

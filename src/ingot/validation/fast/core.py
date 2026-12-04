@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import random
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -130,12 +129,11 @@ def h_function(t: float) -> float:
     return -math.expm1(-t)
 
 
-def zeta_function(a: float, sigma: float, t: float) -> float:
-    """Integrated one-factor LGM variance: sigma^2 * integral exp(-2*a*u)du."""
-    if t < 0 or sigma < 0 or not all(map(math.isfinite, (a, sigma, t))):
-        raise ValueError("a, sigma, and t must be finite; t and sigma non-negative")
-    integral = t if abs(a) < 1e-14 else -math.expm1(-2 * a * t) / (2 * a)
-    return sigma * sigma * integral
+def zeta_function(alpha: float, t: float, scaling: float = 1.0) -> float:
+    """INGOT LGM variance clock for constant alpha: zeta(t)=alpha^2*t/scaling^2."""
+    if t < 0 or alpha < 0 or scaling <= 0 or not all(map(math.isfinite, (alpha, t, scaling))):
+        raise ValueError("alpha and t must be non-negative and scaling positive")
+    return alpha * alpha * t / (scaling * scaling)
 
 
 def bond_price(discount: float, h: float, x: float, zeta: float) -> float:
@@ -157,21 +155,6 @@ def fx_forward(spot: float, domestic_discount: float, foreign_discount: float) -
     return spot * foreign_discount / domestic_discount
 
 
-def seeded_lgm_paths(*, paths: int, dates: int, seed: int, mean_reversion: float,
-                     sigma: float, dt: float) -> list[list[float]]:
-    """Small Euler OU sampler, seeded and parameter-explicit for kernel tests."""
-    if paths <= 0 or dates < 2 or dt <= 0 or sigma < 0:
-        raise ValueError("invalid simulation dimensions or parameters")
-    rng = random.Random(seed)
-    result = [[0.0] * dates for _ in range(paths)]
-    drift = math.exp(-mean_reversion * dt)
-    vol = sigma * math.sqrt(dt)
-    for row in result:
-        for j in range(1, dates):
-            row[j] = drift * row[j-1] + vol * rng.gauss(0.0, 1.0)
-    return result
-
-
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -180,11 +163,23 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def source_hash(root: Path) -> str:
+def source_manifest(root: Path, include: tuple[str, ...] = ("src",)) -> dict[str, str]:
+    """Hash all effective Python sources, including untracked importable files."""
+    paths: set[Path] = set()
+    for entry in include:
+        target = root / entry
+        if target.is_file() and target.suffix == ".py":
+            paths.add(target)
+        elif target.is_dir():
+            paths.update(p for p in target.rglob("*.py") if p.is_file())
+    return {p.relative_to(root).as_posix(): sha256_file(p) for p in sorted(paths)}
+
+
+def source_hash(root: Path, include: tuple[str, ...] = ("src",)) -> str:
     digest = hashlib.sha256()
-    for path in sorted((root / "src").rglob("*.py")):
-        digest.update(path.relative_to(root).as_posix().encode())
-        digest.update(bytes.fromhex(sha256_file(path)))
+    for relative, sha in source_manifest(root, include).items():
+        digest.update(relative.encode())
+        digest.update(bytes.fromhex(sha))
     return digest.hexdigest()
 
 
