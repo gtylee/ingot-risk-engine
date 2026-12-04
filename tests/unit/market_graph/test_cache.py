@@ -11,7 +11,10 @@ from ingot.market_graph import (
     DependencyNode,
     MarketBuildCache,
     MarketDependencyGraph,
+    build_eur_discount_snapshot,
+    runtime_eur_discount_curve,
 )
+from ingot.risk_factors import RiskFactorKey
 
 
 def graph() -> MarketDependencyGraph:
@@ -206,3 +209,62 @@ def test_outputs_are_snapshotted_and_opaque_handles_are_rejected_even_with_finge
     callbacks["EUR-OIS"] = lambda _context: BuildArtifact(OpaqueHandle(), "claimed-fingerprint")
     with pytest.raises(CacheInputError, match="live handles"):
         MarketBuildCache().build(graph().build_plan(date(2026, 12, 4)), values, callbacks)
+
+
+def test_set_and_tuple_inputs_have_distinct_cache_keys() -> None:
+    node = DependencyNode("X", "cfg", "1", "builder", input_keys=("shape",))
+    plan = MarketDependencyGraph((node,)).build_plan(date(2026, 12, 4))
+    cache = MarketBuildCache()
+    builder = {"X": lambda context: {"shape": tuple(sorted(context.inputs["shape"]))}}
+    tuple_result = cache.build(plan, {"shape": (1, 2)}, builder)
+    warm = cache.build(plan, {"shape": frozenset({1, 2})}, builder)
+    fresh = MarketBuildCache().build(plan, {"shape": frozenset({1, 2})}, builder)
+    assert warm.rebuilt_count == 1
+    assert warm.values == fresh.values
+    assert warm.semantic_fingerprint == fresh.semantic_fingerprint
+    assert warm.record("X").content_key != tuple_result.record("X").content_key
+
+
+def test_eur_curve_snapshot_invalidation_and_disposable_runtime_curve() -> None:
+    eur = DependencyNode("EUR-CURVE", "eur-v1", "1", "curve-v1",
+                         input_keys=("eur_quotes", "eur_convention"))
+    fix = DependencyNode("EUR-FIX", "fix-v1", "1", "fix-v1", input_keys=("eur_fixing",))
+    market = DependencyNode("EUR-MARKET", "market-v1", "1", "market-v1")
+    usd = DependencyNode("USD-CURVE", "usd-v1", "1", "usd-v1", input_keys=("usd_quote",))
+    plan = MarketDependencyGraph((eur, fix, market, usd),
+                                 (DependencyEdge("EUR-CURVE", "EUR-MARKET"),
+                                  DependencyEdge("EUR-FIX", "EUR-MARKET"))).build_plan(date(2026, 12, 4))
+    builders = {
+        "EUR-CURVE": build_eur_discount_snapshot,
+        "EUR-FIX": lambda ctx: {"fixing": ctx.inputs["eur_fixing"]},
+        "EUR-MARKET": lambda ctx: {"curve": ctx.prerequisites["EUR-CURVE"],
+                                   "fixing": ctx.prerequisites["EUR-FIX"]},
+        "USD-CURVE": lambda ctx: {"quote": ctx.inputs["usd_quote"]},
+    }
+    factors = {RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "1Y"}): 0.02,
+               RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"}): 0.025}
+    values = {"eur_quotes": factors, "eur_convention": "A365F",
+              "eur_fixing": 0.019, "usd_quote": 0.04}
+    cache = MarketBuildCache()
+    first = cache.build(plan, values, builders)
+    first_curve = runtime_eur_discount_curve(first.values["EUR-CURVE"])
+    assert 0 < first_curve.discount(first_curve.maxDate()) < 1
+    assert runtime_eur_discount_curve(first.values["EUR-CURVE"]) is not first_curve
+
+    changed = dict(values, eur_quotes={**factors,
+                RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "1Y"}): 0.03})
+    incremental = cache.build(plan, changed, builders)
+    assert {r.node_key for r in incremental.records if not r.reused} == {"EUR-CURVE", "EUR-MARKET"}
+    assert incremental.reused_count == 2
+    clean = MarketBuildCache().build(plan, changed, builders)
+    assert incremental.values == clean.values
+    assert incremental.semantic_fingerprint == clean.semantic_fingerprint
+    first_pillar = first_curve.dates()[1]
+    assert runtime_eur_discount_curve(incremental.values["EUR-CURVE"]).discount(first_pillar) != first_curve.discount(first_pillar)
+
+    fixing = cache.build(plan, dict(changed, eur_fixing=0.021), builders)
+    assert {r.node_key for r in fixing.records if not r.reused} == {"EUR-FIX", "EUR-MARKET"}
+    convention = cache.build(plan, dict(changed, eur_convention="A360"), builders)
+    assert {r.node_key for r in convention.records if not r.reused} == {"EUR-CURVE", "EUR-MARKET"}
+    with pytest.raises(CacheInputError, match="A365F or A360"):
+        MarketBuildCache().build(plan, dict(changed, eur_convention="BAD"), builders)

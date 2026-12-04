@@ -86,6 +86,12 @@ content key includes:
 - content keys for all direct prerequisites (which already include their own
   ancestors and inputs).
 
+Content encoding preserves container type. A tuple and a frozenset with the
+same elements have different keys. Cached curve outputs are immutable data;
+`build_eur_discount_snapshot` consumes EUR pillar `RiskFactorKey` values and
+continuous zero quotes, and `runtime_eur_discount_curve` constructs a fresh
+QuantLib curve from the saved dates and discount factors when one is needed.
+
 Builders receive a read-only `BuildContext` with their selected inputs and
 prerequisite outputs. Outputs are copied into recursively immutable snapshots:
 mappings become read-only mappings, sequences become tuples, and sets become
