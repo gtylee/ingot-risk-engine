@@ -1,0 +1,33 @@
+"""Immutable identity shared by scenario paths and exposure values."""
+from dataclasses import dataclass
+from datetime import date, datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioIdentity:
+    run_id: str
+    base_currency: str
+    measure_currency: str
+    measure: str
+    clock_reference_date: date
+    day_counter: str
+    path_ids: tuple[int | str, ...]
+
+    def __post_init__(self) -> None:
+        if not self.run_id.strip():
+            raise ValueError("scenario run_id must be non-empty")
+        for name in ("base_currency", "measure_currency"):
+            value = getattr(self, name).upper()
+            if len(value) != 3 or not value.isascii() or not value.isalpha():
+                raise ValueError(f"{name} must be a three-letter currency code")
+            object.__setattr__(self, name, value)
+        if not self.measure.strip() or not self.day_counter.strip():
+            raise ValueError("measure and day_counter must be non-empty")
+        if isinstance(self.clock_reference_date, datetime) or not isinstance(self.clock_reference_date, date):
+            raise ValueError("clock_reference_date must be a date")
+        ids = tuple(self.path_ids)
+        if not ids or len(set(ids)) != len(ids) or any(isinstance(i, bool) for i in ids):
+            raise ValueError("path_ids must be non-empty and unique")
+        if any(not isinstance(i, (int, str)) or (isinstance(i, str) and not i) for i in ids):
+            raise ValueError("path_ids must be non-empty strings or integers")
+        object.__setattr__(self, "path_ids", ids)

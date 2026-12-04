@@ -110,8 +110,23 @@ def test_fx_volatility_knots_are_split_and_measure_metadata_is_explicit():
 def test_numeraires_are_pathwise_normalized_at_time_zero():
     params = MultiCcyLgmParams({"USD": LGMParams.constant(.2, .01, shift=.3)}, {}, ((1.,),))
     result = simulate(params, {"USD": FlatCurve(.02)}, {}, grid(),
-                      SimulationConfig(4, 3, "USD", "USD", "LGM"), {"USD": .5})
+                      SimulationConfig(4, 3, "USD", "USD", "LGM"))
     np.testing.assert_array_equal(result.numeraires["USD"][0], np.ones(4))
+    np.testing.assert_allclose([result.rate_states["USD"][0, 0]], [0.0])
+    assert result.identity.path_ids == tuple(range(4))
+    with pytest.raises(ValueError, match="zero initial"):
+        simulate(params, {"USD": FlatCurve(.02)}, {}, grid(),
+                 SimulationConfig(4, 3, "USD", "USD", "LGM"), {"USD": .5})
+
+
+def test_fresh_simulation_requires_normalized_initial_curve():
+    class BadCurve(FlatCurve):
+        def discount(self, t):
+            return 1.01*np.exp(-self.rate*t)
+    params = MultiCcyLgmParams({"USD": LGMParams.constant(.2, .01)}, {}, ((1.,),))
+    with pytest.raises(ValueError, match="P0\(0\)=1"):
+        simulate(params, {"USD": BadCurve(.02)}, {}, grid(),
+                 SimulationConfig(4, 3, "USD", "USD", "LGM"))
 
 
 def test_grid_clocks_are_independent_and_validated():

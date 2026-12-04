@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 import math
 from typing import Sequence
+from ingot.scenario_identity import ScenarioIdentity
 
 
 def _dates(values: Sequence[date]) -> tuple[date, ...]:
@@ -40,7 +41,8 @@ class TradeMarkCube:
     marks: tuple[tuple[tuple[float, ...], ...], ...]
     currency: str
     clock_id: str
-    path_ids: tuple[str, ...]
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
 
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
@@ -50,8 +52,12 @@ class TradeMarkCube:
         object.__setattr__(self, "dates", dates)
         values = _cube(self.marks, len(ids), len(dates), "marks")
         paths = tuple(self.path_ids)
-        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or len(set(paths)) != len(paths) or any(not p for p in paths):
+        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or paths != self.identity.path_ids:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
+        if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
+            raise ValueError("mark currency/clock must match scenario identity")
+        if self.currency.upper() != self.identity.base_currency:
+            raise ValueError("mark currency must match scenario base currency")
         object.__setattr__(self, "marks", values)
         object.__setattr__(self, "path_ids", paths)
 
@@ -62,7 +68,8 @@ class NumerairePaths:
     dates: tuple[date, ...]
     values: tuple[tuple[float, ...], ...]
     clock_id: str
-    path_ids: tuple[str, ...]
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
 
     def __post_init__(self):
         dates = _dates(self.dates)
@@ -70,8 +77,10 @@ class NumerairePaths:
         if any(v <= 0 for row in vals for v in row):
             raise ValueError("numeraire values must be positive")
         paths = tuple(self.path_ids)
-        if not self.clock_id or len(paths) != len(vals) or len(set(paths)) != len(paths) or any(not p for p in paths):
+        if not self.clock_id or len(paths) != len(vals) or paths != self.identity.path_ids:
             raise ValueError("clock_id and one unique path_id per path are required")
+        if self.clock_id != self.identity.day_counter:
+            raise ValueError("numeraire clock must match scenario identity")
         if any(not math.isclose(row[0], 1.0, rel_tol=0.0, abs_tol=1e-12) for row in vals):
             raise ValueError("numeraire paths must be normalized to N(0)=1")
         object.__setattr__(self, "dates", dates)
@@ -80,12 +89,27 @@ class NumerairePaths:
 
 
 def numeraire_paths_from_date_path(dates: Sequence[date], values: Sequence[Sequence[float]],
-                                  *, clock_id: str, path_ids: Sequence[str]) -> NumerairePaths:
+                                  *, clock_id: str, identity: ScenarioIdentity) -> NumerairePaths:
     """Adapt simulator layout [date, path] to the canonical [path, date] layout."""
     rows = tuple(tuple(row) for row in values)
-    if len(rows) != len(dates) or not rows or any(len(row) != len(path_ids) for row in rows):
+    if len(rows) != len(dates) or not rows or any(len(row) != len(identity.path_ids) for row in rows):
         raise ValueError("simulator numeraire input must have [date, path] dimensions")
-    return NumerairePaths(tuple(dates), tuple(zip(*rows)), clock_id, tuple(path_ids))
+    return NumerairePaths(tuple(dates), tuple(zip(*rows)), clock_id, identity.path_ids, identity)
+
+
+def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
+    if currency.upper() != paths.identity.measure_currency:
+        raise ValueError("numeraire currency must match scenario measure currency")
+    return numeraire_paths_from_date_path(paths.grid.calendar_dates, paths.numeraires[currency.upper()],
+                                          clock_id=paths.grid.model_clock, identity=paths.identity)
+
+
+def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
+    """Adapt actual ScenarioPaths [date,path] numeraires into exposure layout."""
+    if currency.upper() != paths.identity.measure_currency:
+        raise ValueError("requested numeraire currency must match scenario measure currency")
+    return numeraire_paths_from_date_path(paths.grid.calendar_dates, paths.numeraires[currency.upper()],
+                                          clock_id=paths.grid.model_clock, identity=paths.identity)
 
 
 @dataclass(frozen=True)
@@ -96,7 +120,8 @@ class DiscountedMarkCube:
     values: tuple[tuple[tuple[float, ...], ...], ...]
     currency: str
     clock_id: str
-    path_ids: tuple[str, ...]
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
 
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
@@ -106,8 +131,10 @@ class DiscountedMarkCube:
         object.__setattr__(self, "dates", dates)
         values = _cube(self.values, len(ids), len(dates), "discounted marks")
         paths = tuple(self.path_ids)
-        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or len(set(paths)) != len(paths) or any(not p for p in paths):
+        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or paths != self.identity.path_ids:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
+        if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
+            raise ValueError("discounted mark currency/clock must match scenario identity")
         object.__setattr__(self, "values", values)
         object.__setattr__(self, "path_ids", paths)
 
@@ -134,13 +161,14 @@ class ExposureProfiles:
     pfe: tuple[float, ...]
     currency: str
     clock_id: str
-    path_ids: tuple[str, ...]
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
 
     def __post_init__(self):
         dates = _dates(self.dates)
         object.__setattr__(self, "dates", dates)
         paths = tuple(self.path_ids)
-        if not self.currency or not self.clock_id or not paths or len(set(paths)) != len(paths):
+        if not self.currency or not self.clock_id or paths != self.identity.path_ids:
             raise ValueError("currency, clock_id, and unique path_ids are required")
         object.__setattr__(self, "path_ids", paths)
         for key in ("epe", "ene", "pfe"):
@@ -159,11 +187,12 @@ class DeflatedExposureProfiles:
     pfe: tuple[float, ...]
     currency: str
     clock_id: str
-    path_ids: tuple[str, ...]
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
 
     def __post_init__(self):
         raw = ExposureProfiles(self.dates, self.epe, self.ene, self.pfe,
-                               self.currency, self.clock_id, self.path_ids)
+                               self.currency, self.clock_id, self.path_ids, self.identity)
         for key in ("dates", "epe", "ene", "pfe", "path_ids"):
             object.__setattr__(self, key, getattr(raw, key))
         if not self.currency or not self.clock_id:
@@ -209,12 +238,14 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
     """Divide raw marks by the matching path numeraire exactly once."""
     if cube.dates != numeraires.dates or cube.clock_id != numeraires.clock_id:
         raise ValueError("mark and numeraire date/clock grids must match")
-    if cube.path_ids != numeraires.path_ids:
+    if cube.identity != numeraires.identity:
         raise ValueError("mark and numeraire path identities must match in order")
+    if cube.currency.upper() != numeraires.identity.measure_currency:
+        raise ValueError("mark currency must match scenario measure currency")
     return DiscountedMarkCube(cube.trade_ids, cube.dates, tuple(
         tuple(tuple(v / numeraires.values[p][d] for d, v in enumerate(path))
               for p, path in enumerate(trade)) for trade in cube.marks),
-        cube.currency, cube.clock_id, cube.path_ids)
+        cube.currency, cube.clock_id, cube.path_ids, cube.identity)
 
 
 def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
@@ -240,7 +271,7 @@ def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignment
             idx = int(math.floor(quantile * (npaths - 1) + 0.5))
             pfe.append(max(sorted(marks)[idx], 0.0))
         result[ns] = DeflatedExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
-                                                cube.currency, cube.clock_id, cube.path_ids)
+                                                cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return result
 
 

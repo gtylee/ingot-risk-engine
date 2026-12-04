@@ -168,7 +168,7 @@ Simulation arrays use `[date, path]`; exposure marks use `[trade, path, date]`;
 numeraires use `[path, date]`. An adapter validates date order, path count,
 trade order and stable path identities before transposing. Currency and measure
 labels travel with market values. Start with single-currency LGM under the
-currency's domestic discount-bond numeraire. The numeraire is normalized to
+currency's domestic LGM numeraire. The numeraire is normalized to
 `N(0)=1`; raw base-currency marks are divided by it exactly once. Deflated marks
 remain in those units through exposure and CVA/DVA integration, without another
 discount factor. Cross-currency dynamics require a separately validated

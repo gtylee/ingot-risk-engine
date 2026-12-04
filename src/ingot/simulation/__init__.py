@@ -10,8 +10,10 @@ from datetime import date, datetime
 from math import exp, isfinite, sqrt
 from types import MappingProxyType
 from typing import Mapping, Protocol
+from uuid import uuid4
 
 import numpy as np
+from ingot.scenario_identity import ScenarioIdentity
 
 
 class DiscountCurve(Protocol):
@@ -122,10 +124,13 @@ class SimulationConfig:
     measure: str
     rng: str = "PCG64"
     antithetic: bool = False
+    run_id: str = ""
 
     def __post_init__(self):
         if not isinstance(self.paths, int) or self.paths <= 0: raise ValueError("paths must be a positive integer")
         if not isinstance(self.seed, int) or self.seed < 0: raise ValueError("seed must be a non-negative integer")
+        if not self.run_id:
+            object.__setattr__(self, "run_id", uuid4().hex)
         if len(self.base_currency) != 3 or len(self.measure_currency) != 3: raise ValueError("base_currency and measure_currency must be three-letter codes")
         if self.measure not in {"LGM", "QUOTE_CURRENCY"}: raise ValueError("supported measures are LGM and QUOTE_CURRENCY")
         if self.rng.upper() not in {"PCG64", "MT19937"}: raise ValueError("supported RNGs are PCG64 and MT19937")
@@ -167,6 +172,7 @@ class ScenarioPaths:
     base_currency: str
     measure_currency: str
     measure: str
+    identity: ScenarioIdentity
 
 
 def build_process_time_grid(mandatory_times, steps_per_year: int = 0) -> np.ndarray:
@@ -234,6 +240,11 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
         raise ValueError("positive initial spot required for every configured FX pair")
     if any(not isfinite(float(v)) for v in (initial_rate_states or {}).values()):
         raise ValueError("initial rate states must be finite")
+    if any(float(v) != 0.0 for v in (initial_rate_states or {}).values()):
+        raise ValueError("fresh simulations require zero initial LGM states")
+    for ccy in ir:
+        if not np.isclose(curves[ccy].discount(0.0), 1.0, rtol=0.0, atol=1e-12):
+            raise ValueError(f"initial discount curve for {ccy} must satisfy P0(0)=1")
 
     # Split at every volatility breakpoint so no bucket is sampled by midpoint
     # across a parameter discontinuity. Output remains [date, path].
@@ -279,8 +290,11 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
     # Normalize pathwise at the initial state, so every reported N(0) is one.
     for c in ir: nums[c] /= nums[c][0].copy()
     for arr in (*rate_out.values(), *fx_out.values(), *nums.values()): arr.setflags(write=False)
+    path_ids = tuple(range(paths))
+    identity = ScenarioIdentity(config.run_id, config.base_currency, config.measure_currency,
+                                config.measure, grid.calendar_dates[0], grid.model_clock, path_ids)
     return ScenarioPaths(MappingProxyType(rate_out), MappingProxyType(fx_out), MappingProxyType(nums), grid,
-                         tuple(range(paths)), config.base_currency.upper(), config.measure_currency.upper(), config.measure)
+                         path_ids, config.base_currency.upper(), config.measure_currency.upper(), config.measure, identity)
 
 
-__all__=["DiscountCurve","LGMParams","LGM1F","MultiCcyLgmParams","SimulationGrid","SimulationConfig","ScenarioPaths","build_process_time_grid","simulate"]
+__all__=["DiscountCurve","LGMParams","LGM1F","MultiCcyLgmParams","SimulationGrid","SimulationConfig","ScenarioPaths","ScenarioIdentity","build_process_time_grid","simulate"]
