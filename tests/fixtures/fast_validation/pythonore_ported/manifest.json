@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "source_repository": "PythonOreRunner",
+  "source_commit": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
+  "source_checkout": "/private/tmp/pythonore-e2dff507c",
+  "license_status": "No license file or SPDX declaration found in the pinned source checkout; retain as internal review fixtures pending licensing review.",
+  "cases": [
+    {
+      "case_id": "eur_swap",
+      "original_path": "Examples/MinimalSetup/Input",
+      "coverage": ["one EUR fixed-vs-EURIBOR-6M swap", "NPV", "cashflows"],
+      "ingot_state": "supported",
+      "reason": "Existing fast runner can price the corresponding single-swap raw ORE case; this port is an additional future acceptance seed."
+    },
+    {
+      "case_id": "eur_swaption",
+      "original_path": "Examples/MinimalSetup/Input/ore_swaption.xml and portfolio_swaptions.xml",
+      "coverage": ["EUR swaption", "NPV", "cashflows"],
+      "ingot_state": "unsupported",
+      "reason": "Swaption pricing is outside the current INGOT instrument set; retained as an explicit unsupported-product acceptance seed."
+    },
+    {
+      "case_id": "gbpusd_fxforward",
+      "original_path": "Examples/InputOnlyFx/{Input,SharedInput}",
+      "coverage": ["GBP/USD FX forwards", "six direction and tenor combinations", "NPV"],
+      "ingot_state": "supported_narrowly",
+      "reason": "GBP/USD forward valuation exists; ORE shared-input path layout is not yet integrated into the fast staged runner."
+    },
+    {
+      "case_id": "capfloor_collar",
+      "original_path": "Examples/Exposure/Input/ore_capfloor.xml and its declared raw dependencies",
+      "coverage": ["cap", "floor", "collar", "NPV", "cashflow", "simulation", "XVA"],
+      "ingot_state": "unsupported",
+      "reason": "The full ORE market configuration and pathwise option/exposure workflow are outside current INGOT input pricing."
+    },
+    {
+      "case_id": "mixed_rates_fx_no_csa",
+      "original_path": "Examples/ExposureWithCollateral/Input (minimal declared files)",
+      "coverage": ["three swaps plus GBP/USD forward", "no active CSA", "NPV and exposure"],
+      "ingot_state": "unsupported",
+      "reason": "Current input-only rates and FX pricing do not support this mixed multi-trade portfolio or exposure analytics."
+    },
+    {
+      "case_id": "active_csa_mpor",
+      "original_path": "Examples/ExposureWithCollateral/Input/FirstMpor",
+      "coverage": ["active CSA", "sticky-date 2W MPOR", "simulation", "XVA"],
+      "ingot_state": "future_gated",
+      "reason": "CSA, MPOR closeout simulation, and integrated XVA are future acceptance gates; fixture is not a pricing parity claim."
+    }
+  ]
+}

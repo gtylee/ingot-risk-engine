@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case_id": "analytic-smoke",
+  "capabilities": ["h_function", "zeta_function", "bond_price", "numeraire", "fx_forward", "seeded_lgm_paths"],
+  "seed": 741,
+  "parameters": {
+    "a": 0.03,
+    "sigma": 0.01,
+    "dt": 0.25,
+    "spot": 1.25,
+    "domestic_discount": 0.97,
+    "foreign_discount": 0.98
+  }
+}
