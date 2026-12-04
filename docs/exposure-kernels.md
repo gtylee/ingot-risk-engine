@@ -1,14 +1,19 @@
 # Exposure kernels
 
 The `ingot.exposure` package contains pure numerical operations on immutable,
-typed tuples. It neither prices trades nor generates scenarios. Matrices in
-`TradeMarkCube` and `DiscountedMarkCube` use `[trade, path, date]`; numeraire
-paths use `[path, date]`. All marks are synthetic base-currency values.
+typed tuples. It neither prices trades nor generates scenarios. The canonical
+cube layout is `[trade, path, date]`; numeraire paths use `[path, date]`.
+`numeraire_paths_from_date_path` adapts a simulator matrix in `[date, path]`
+layout. Each object carries a currency, clock identifier, and ordered path IDs;
+operations reject mismatched identities and grids.
 
-`deflate_marks` is the only conversion from `TradeMarkCube` to
-`DiscountedMarkCube`: it divides each mark by the corresponding positive
-numeraire exactly once. The distinct types keep callers from accidentally
-passing already-deflated values through that conversion again.
+`TradeMarkCube` contains raw base-currency marks. `deflate_marks` is the only
+conversion to `DiscountedMarkCube`: it divides each mark by the matching
+numeraire exactly once. Numeraire paths must satisfy `N(0)=1` within `1e-12`;
+non-normalized inputs are rejected and must be explicitly normalized by their
+producer. Raw `ExposureProfiles` and `DeflatedExposureProfiles` are distinct
+types. CVA/DVA accepts only deflated profiles and does not take or apply a
+second discount factor.
 
 `aggregate_exposures` first sums each path's marks within its assigned netting
 set, then computes EPE = mean(max(V, 0)), ENE = mean(max(-V, 0)) (positive
@@ -16,19 +21,25 @@ magnitude), and PFE = max(0, sorted_marks[floor(q*(n-1)+0.5)]). Quantile `q`
 must be in [0, 1]. At time zero the same supplied mark distribution and
 quantile rule are used; no closeout mark substitution is performed.
 
-`compute_cva_dva` uses right-endpoint integration. For interval i-1 to i,
-CVA adds `(1-R_cpty) * DF[i] * EPE[i] * (S_cpty[i-1]-S_cpty[i])`; DVA applies
-the analogous own survival change, recovery, and ENE. The first date is a
-valuation anchor and contributes no default interval. Dates must match exactly;
-survival must be in [0,1] and non-increasing.
+`compute_cva_dva` integrates numeraire-deflated exposures directly. For interval
+i-1 to i, CVA adds `(1-R_cpty) * EPE_deflated[i] * (S_cpty[i-1]-S_cpty[i])`;
+DVA applies own recovery, deflated ENE, and own survival decrement. The first
+date is a valuation anchor and contributes no default interval. Dates and clock
+must match; survival must be in [0,1] and non-increasing.
 
 ## Mathematical provenance
 
 The positive-part exposure definitions and survival-increment endpoint sum are
-ported as small mathematical conventions from the pinned PythonORE revision
+ported as small mathematical conventions from pinned PythonORE revision
 `e2dff507c`: `src/pythonore/compute/irs_xva_utils.py`, functions
 `aggregate_exposure_profile_from_npv_paths` and
-`compute_xva_from_exposure_profile`. The rounded order-statistic PFE index is
-from `src/pythonore/runtime/exposure_profiles.py`, `ore_pfe_quantile`.
-These references describe provenance only; this package has no PythonORE
-runtime imports, copied engine integration, or ORE compatibility claim.
+`compute_xva_from_exposure_profile` (especially lines 2814-2828, where
+`numeraire_deflated` sets the extra discount weight to one). The rounded
+order-statistic PFE index is from `src/pythonore/runtime/exposure_profiles.py`,
+`ore_pfe_quantile`.
+
+Native ORE's `OREAnalytics/orea/aggregation/staticcreditxvacalculator.cpp`
+(lines 56-77) also multiplies endpoint exposure directly by recovery loss and
+survival decrement, with no separate discount factor in that increment. These
+references describe provenance only; this package has no PythonORE runtime
+imports, simulation integration, or ORE compatibility claim.

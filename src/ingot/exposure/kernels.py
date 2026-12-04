@@ -38,6 +38,9 @@ class TradeMarkCube:
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
     marks: tuple[tuple[tuple[float, ...], ...], ...]
+    currency: str
+    clock_id: str
+    path_ids: tuple[str, ...]
 
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
@@ -45,7 +48,12 @@ class TradeMarkCube:
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
         object.__setattr__(self, "dates", dates)
-        object.__setattr__(self, "marks", _cube(self.marks, len(ids), len(dates), "marks"))
+        values = _cube(self.marks, len(ids), len(dates), "marks")
+        paths = tuple(self.path_ids)
+        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or len(set(paths)) != len(paths) or any(not p for p in paths):
+            raise ValueError("currency, clock_id, and one unique path_id per path are required")
+        object.__setattr__(self, "marks", values)
+        object.__setattr__(self, "path_ids", paths)
 
 
 @dataclass(frozen=True)
@@ -53,14 +61,31 @@ class NumerairePaths:
     """Positive simulation numeraires indexed [path, date]."""
     dates: tuple[date, ...]
     values: tuple[tuple[float, ...], ...]
+    clock_id: str
+    path_ids: tuple[str, ...]
 
     def __post_init__(self):
         dates = _dates(self.dates)
         vals = _matrix(self.values, len(dates), "numeraire values")
         if any(v <= 0 for row in vals for v in row):
             raise ValueError("numeraire values must be positive")
+        paths = tuple(self.path_ids)
+        if not self.clock_id or len(paths) != len(vals) or len(set(paths)) != len(paths) or any(not p for p in paths):
+            raise ValueError("clock_id and one unique path_id per path are required")
+        if any(not math.isclose(row[0], 1.0, rel_tol=0.0, abs_tol=1e-12) for row in vals):
+            raise ValueError("numeraire paths must be normalized to N(0)=1")
         object.__setattr__(self, "dates", dates)
         object.__setattr__(self, "values", vals)
+        object.__setattr__(self, "path_ids", paths)
+
+
+def numeraire_paths_from_date_path(dates: Sequence[date], values: Sequence[Sequence[float]],
+                                  *, clock_id: str, path_ids: Sequence[str]) -> NumerairePaths:
+    """Adapt simulator layout [date, path] to the canonical [path, date] layout."""
+    rows = tuple(tuple(row) for row in values)
+    if len(rows) != len(dates) or not rows or any(len(row) != len(path_ids) for row in rows):
+        raise ValueError("simulator numeraire input must have [date, path] dimensions")
+    return NumerairePaths(tuple(dates), tuple(zip(*rows)), clock_id, tuple(path_ids))
 
 
 @dataclass(frozen=True)
@@ -69,6 +94,9 @@ class DiscountedMarkCube:
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
     values: tuple[tuple[tuple[float, ...], ...], ...]
+    currency: str
+    clock_id: str
+    path_ids: tuple[str, ...]
 
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
@@ -76,7 +104,12 @@ class DiscountedMarkCube:
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
         object.__setattr__(self, "dates", dates)
-        object.__setattr__(self, "values", _cube(self.values, len(ids), len(dates), "discounted marks"))
+        values = _cube(self.values, len(ids), len(dates), "discounted marks")
+        paths = tuple(self.path_ids)
+        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or len(set(paths)) != len(paths) or any(not p for p in paths):
+            raise ValueError("currency, clock_id, and one unique path_id per path are required")
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "path_ids", paths)
 
 
 @dataclass(frozen=True)
@@ -94,19 +127,47 @@ class NettingAssignments:
 
 @dataclass(frozen=True)
 class ExposureProfiles:
+    """Raw currency exposure profile; cannot be passed to CVA/DVA integration."""
     dates: tuple[date, ...]
     epe: tuple[float, ...]
     ene: tuple[float, ...]
     pfe: tuple[float, ...]
+    currency: str
+    clock_id: str
+    path_ids: tuple[str, ...]
 
     def __post_init__(self):
         dates = _dates(self.dates)
         object.__setattr__(self, "dates", dates)
+        paths = tuple(self.path_ids)
+        if not self.currency or not self.clock_id or not paths or len(set(paths)) != len(paths):
+            raise ValueError("currency, clock_id, and unique path_ids are required")
+        object.__setattr__(self, "path_ids", paths)
         for key in ("epe", "ene", "pfe"):
             vals = tuple(float(x) for x in getattr(self, key))
             if len(vals) != len(dates) or any(not math.isfinite(x) or x < 0 for x in vals):
                 raise ValueError(f"{key} must match dates and be finite and non-negative")
             object.__setattr__(self, key, vals)
+
+
+@dataclass(frozen=True)
+class DeflatedExposureProfiles:
+    """Numeraire-deflated exposure profile in base currency per numeraire."""
+    dates: tuple[date, ...]
+    epe: tuple[float, ...]
+    ene: tuple[float, ...]
+    pfe: tuple[float, ...]
+    currency: str
+    clock_id: str
+    path_ids: tuple[str, ...]
+
+    def __post_init__(self):
+        raw = ExposureProfiles(self.dates, self.epe, self.ene, self.pfe,
+                               self.currency, self.clock_id, self.path_ids)
+        for key in ("dates", "epe", "ene", "pfe", "path_ids"):
+            object.__setattr__(self, key, getattr(raw, key))
+        if not self.currency or not self.clock_id:
+            raise ValueError("currency and clock_id are required")
 
 
 @dataclass(frozen=True)
@@ -117,9 +178,12 @@ class CreditInputs:
     own_survival: tuple[float, ...]
     counterparty_recovery: float
     own_recovery: float
+    clock_id: str
 
     def __post_init__(self):
         dates = _dates(self.dates)
+        if not self.clock_id:
+            raise ValueError("clock_id is required")
         object.__setattr__(self, "dates", dates)
         for key in ("counterparty_survival", "own_survival"):
             vals = tuple(float(x) for x in getattr(self, key))
@@ -143,17 +207,18 @@ class XvaResult:
 
 def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> DiscountedMarkCube:
     """Divide raw marks by the matching path numeraire exactly once."""
-    if cube.dates != numeraires.dates:
-        raise ValueError("mark and numeraire dates must match")
-    if len(cube.marks[0]) != len(numeraires.values):
-        raise ValueError("numeraire and mark path counts must match")
+    if cube.dates != numeraires.dates or cube.clock_id != numeraires.clock_id:
+        raise ValueError("mark and numeraire date/clock grids must match")
+    if cube.path_ids != numeraires.path_ids:
+        raise ValueError("mark and numeraire path identities must match in order")
     return DiscountedMarkCube(cube.trade_ids, cube.dates, tuple(
         tuple(tuple(v / numeraires.values[p][d] for d, v in enumerate(path))
-              for p, path in enumerate(trade)) for trade in cube.marks))
+              for p, path in enumerate(trade)) for trade in cube.marks),
+        cube.currency, cube.clock_id, cube.path_ids)
 
 
 def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
-                        *, quantile: float = 0.95) -> dict[str, ExposureProfiles]:
+                        *, quantile: float = 0.95) -> dict[str, DeflatedExposureProfiles]:
     """Net marks by set/path before expectation. PFE uses rounded order-statistic index.
 
     PFE at the first date is calculated from the supplied first-date marks using
@@ -174,20 +239,19 @@ def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignment
             ene.append(sum(max(-v, 0.0) for v in marks) / npaths)
             idx = int(math.floor(quantile * (npaths - 1) + 0.5))
             pfe.append(max(sorted(marks)[idx], 0.0))
-        result[ns] = ExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe))
+        result[ns] = DeflatedExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
+                                                cube.currency, cube.clock_id, cube.path_ids)
     return result
 
 
-def compute_cva_dva(profiles: ExposureProfiles, credit: CreditInputs,
-                    discount_factors: Sequence[float]) -> XvaResult:
-    """Right-endpoint integration: right-date exposure/discount times interval Δsurvival."""
-    if profiles.dates != credit.dates:
-        raise ValueError("exposure and credit dates must match")
-    dfs = tuple(float(x) for x in discount_factors)
-    if len(dfs) != len(profiles.dates) or any(not math.isfinite(x) or x < 0 for x in dfs):
-        raise ValueError("discount factors must match dates and be finite and non-negative")
+def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) -> XvaResult:
+    """Integrate deflated exposures directly; no second discount factor is applied."""
+    if not isinstance(profiles, DeflatedExposureProfiles):
+        raise TypeError("CVA/DVA requires numeraire-deflated exposure profiles")
+    if profiles.dates != credit.dates or profiles.clock_id != credit.clock_id:
+        raise ValueError("exposure and credit date/clock grids must match")
     cva = dva = 0.0
     for i in range(1, len(profiles.dates)):
-        cva += (1 - credit.counterparty_recovery) * dfs[i] * profiles.epe[i] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
-        dva += (1 - credit.own_recovery) * dfs[i] * profiles.ene[i] * (credit.own_survival[i-1] - credit.own_survival[i])
+        cva += (1 - credit.counterparty_recovery) * profiles.epe[i] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
+        dva += (1 - credit.own_recovery) * profiles.ene[i] * (credit.own_survival[i-1] - credit.own_survival[i])
     return XvaResult(cva, dva)
