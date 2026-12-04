@@ -1,7 +1,7 @@
 """Typed, engine-independent risk-factor identities and definitions."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from math import isfinite
@@ -14,23 +14,32 @@ def _text(value: object, label: str) -> str:
     return value.strip()
 
 
-def _coordinate_value(value: object) -> str:
+def _number_text(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _coordinate_value(value: object) -> tuple[str, str]:
     if isinstance(value, bool):
         raise ValueError("risk-factor coordinate values cannot be booleans")
     if isinstance(value, datetime):
-        return value.isoformat()
+        return "datetime", value.isoformat()
     if isinstance(value, date):
-        return value.isoformat()
+        return "date", value.isoformat()
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("risk-factor coordinate values must be finite")
-        return format(value.normalize(), "f")
+        return "number", _number_text(value)
     if isinstance(value, float):
         if not isfinite(value):
             raise ValueError("risk-factor coordinate values must be finite")
-        return repr(value)
-    if isinstance(value, (str, int)):
-        return str(value).strip()
+        return "number", _number_text(Decimal(str(value)))
+    if isinstance(value, int):
+        return "number", str(value)
+    if isinstance(value, str):
+        return "text", value.strip()
     raise ValueError(f"unsupported risk-factor coordinate value: {type(value).__name__}")
 
 
@@ -55,7 +64,8 @@ class RiskFactorKey:
 
     ``coordinate`` is a labelled set such as ``{"expiry": "10Y",
     "tenor": "5Y", "strike": 0.02}``. Coordinate labels are case-folded
-    and sorted; values retain their market labels. FX spot qualifiers are
+    and sorted; numeric values normalize across integer, float, and Decimal
+    inputs while text values retain their labels. FX spot qualifiers are
     oriented ``BASE/QUOTE`` pairs, with rates expressed as quote currency per
     unit of base currency.
     """
@@ -63,6 +73,7 @@ class RiskFactorKey:
     kind: str
     qualifier: str
     coordinate: tuple[tuple[str, str], ...] | Mapping[str, object] = ()
+    _coordinate_types: tuple[tuple[str, str], ...] = field(default=(), init=False, repr=False)
 
     def __post_init__(self) -> None:
         kind = _text(self.kind, "risk-factor kind").upper().replace("-", "_").replace(" ", "_")
@@ -71,7 +82,7 @@ class RiskFactorKey:
             qualifier = _fx_pair(qualifier)
         raw: Iterable[tuple[object, object]]
         raw = self.coordinate.items() if isinstance(self.coordinate, Mapping) else self.coordinate
-        coordinates: dict[str, str] = {}
+        coordinates: dict[str, tuple[str, str]] = {}
         try:
             pairs = tuple(raw)
         except TypeError as exc:
@@ -82,20 +93,31 @@ class RiskFactorKey:
             label = _text(pair[0], "coordinate label").casefold()
             if label in coordinates:
                 raise ValueError(f"duplicate risk-factor coordinate {label!r}")
-            value = _coordinate_value(pair[1])
+            value_type, value = _coordinate_value(pair[1])
             if not value:
                 raise ValueError(f"coordinate {label!r} must have a value")
-            coordinates[label] = value
+            coordinates[label] = (value_type, value)
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "qualifier", qualifier)
-        object.__setattr__(self, "coordinate", tuple(sorted(coordinates.items())))
+        object.__setattr__(self, "coordinate", tuple(sorted(
+            (label, value) for label, (_value_type, value) in coordinates.items())))
+        object.__setattr__(self, "_coordinate_types", tuple(sorted(
+            (label, value_type) for label, (value_type, _value) in coordinates.items())))
 
     @property
     def sort_key(self) -> tuple[object, ...]:
-        return self.kind, self.qualifier, self.coordinate
+        return self.kind, self.qualifier, self.coordinate_types, self.coordinate
+
+    @property
+    def coordinate_types(self) -> tuple[tuple[str, str], ...]:
+        """Declared coordinate value kinds, e.g. numeric strike vs text tenor."""
+        return self._coordinate_types
 
     def coordinate_value(self, label: str) -> str | None:
         return dict(self.coordinate).get(label.casefold())
+
+    def coordinate_type(self, label: str) -> str | None:
+        return dict(self.coordinate_types).get(label.casefold())
 
 
 @dataclass(frozen=True, slots=True)

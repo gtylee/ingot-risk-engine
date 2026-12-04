@@ -5,6 +5,7 @@ from datetime import date
 import pytest
 
 from ingot.market_graph import (
+    BuildArtifact,
     CacheInputError,
     DependencyEdge,
     DependencyNode,
@@ -88,6 +89,7 @@ def test_eur_quote_change_rebuilds_descendants_and_reuses_unrelated_market() -> 
 
     clean = build(MarketBuildCache(), changed)
     assert dict(incremental.values) == dict(clean.values)
+    assert incremental.semantic_fingerprint == clean.semantic_fingerprint
 
 
 def test_convention_fixing_and_mapping_changes_invalidate_only_their_dependents() -> None:
@@ -160,3 +162,47 @@ def test_builder_context_protects_nested_mapping_inputs() -> None:
     MarketBuildCache().build(graph().build_plan(date(2026, 12, 4)), values, callbacks)
     assert values["convention:EUR"] == {"day_counter": "A365F", "spot_lag": 2}
     assert seen[0]["spot_lag"] == 2
+
+
+def test_cached_outputs_are_recursively_immutable_and_semantic_fingerprints_ignore_hits() -> None:
+    cache = MarketBuildCache()
+    values = inputs()
+    cold = build(cache, values)
+    warm = build(cache, values)
+    assert cold.rebuilt_count == 7 and warm.reused_count == 7
+    assert cold.semantic_fingerprint == warm.semantic_fingerprint
+    assert [record.content_key for record in cold.records] == [record.content_key for record in warm.records]
+    assert [record.output_hash for record in cold.records] == [record.output_hash for record in warm.records]
+    with pytest.raises(TypeError):
+        warm.values["EUR-OIS"]["inputs"]["quote:EUR:1Y"] = 0.50
+
+    again = build(cache, values)
+    assert again.reused_count == 7
+    assert again.values["EUR-OIS"]["inputs"]["quote:EUR:1Y"] == 0.02
+    assert again.semantic_fingerprint == cold.semantic_fingerprint
+
+
+def test_outputs_are_snapshotted_and_opaque_handles_are_rejected_even_with_fingerprint() -> None:
+    values = inputs()
+    mutable_source = {"items": [0.98]}
+    callbacks = builders()
+    callbacks["EUR-OIS"] = lambda _context: mutable_source
+    cache = MarketBuildCache()
+    first = cache.build(graph().build_plan(date(2026, 12, 4)), values, callbacks)
+    first_hash = first.record("EUR-OIS").output_hash
+    mutable_source["items"][0] = 0.5
+    assert first.values["EUR-OIS"]["items"] == (0.98,)
+    again = cache.build(graph().build_plan(date(2026, 12, 4)), values, callbacks)
+    assert again.values["EUR-OIS"]["items"] == (0.98,)
+    assert again.record("EUR-OIS").output_hash == first_hash
+    assert again.record("EUR-OIS").reused
+
+    class OpaqueHandle:
+        pass
+
+    callbacks["EUR-OIS"] = lambda _context: OpaqueHandle()
+    with pytest.raises(CacheInputError, match="live handles"):
+        MarketBuildCache().build(graph().build_plan(date(2026, 12, 4)), values, callbacks)
+    callbacks["EUR-OIS"] = lambda _context: BuildArtifact(OpaqueHandle(), "claimed-fingerprint")
+    with pytest.raises(CacheInputError, match="live handles"):
+        MarketBuildCache().build(graph().build_plan(date(2026, 12, 4)), values, callbacks)

@@ -15,7 +15,9 @@ also remain outside the registry.
 `RiskFactorKey(kind, qualifier, coordinate)` identifies a financial factor by
 meaning. Coordinates are named values, sorted for canonical equality, so a
 swaption volatility can carry expiry, tenor, and strike without relying on a
-flattened array position. Qualifiers preserve complete identifiers such as
+flattened array position. Equivalent integer, float, and decimal coordinates
+normalize to the same numeric value, while text coordinates remain distinct.
+Qualifiers preserve complete identifiers such as
 `EUR-EURIBOR-6M`. An FX spot qualifier preserves orientation as `BASE/QUOTE`; its
 rate means quote currency per unit of base currency, so `EUR/USD` and `USD/EUR`
 remain separate factors.
@@ -85,11 +87,18 @@ content key includes:
   ancestors and inputs).
 
 Builders receive a read-only `BuildContext` with their selected inputs and
-prerequisite outputs. Plain JSON-safe values are fingerprinted automatically.
-For opaque objects, a builder can return `BuildArtifact(value, fingerprint)`;
-the fingerprint must be stable for the value's material content. The caller is
-responsible for changing a configuration key or input value whenever a
-construction convention changes.
+prerequisite outputs. Outputs are copied into recursively immutable snapshots:
+mappings become read-only mappings, sequences become tuples, and sets become
+frozensets. Opaque handles, mutable dataclasses, and other unsupported outputs
+fail closed. `BuildArtifact(value, fingerprint)` can provide an explicit
+semantic output fingerprint, but `value` must still be snapshot-safe; it does
+not allow live QuantLib handles into the cache. The caller is responsible for
+changing a configuration key or input value whenever a construction convention
+changes.
+
+`BuildResult.semantic_fingerprint` combines node content and output hashes. It
+excludes cache hit/miss state, so cold and warm builds over the same inputs have
+the same semantic fingerprint.
 
 The synthetic EUR example in `tests/unit/market_graph/test_cache.py` has a
 dependency path:

@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from copy import deepcopy
-from dataclasses import fields, is_dataclass
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -20,8 +19,20 @@ class CacheInputError(ValueError):
     """A build input is missing or cannot be represented deterministically."""
 
 
+def _decimal_text(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 class BuildArtifact:
-    """Builder result with an explicit stable fingerprint for opaque values."""
+    """Immutable cacheable value with an explicit semantic output fingerprint.
+
+    The value must still be composed of supported immutable snapshots. A
+    fingerprint does not make a live handle or other opaque mutable object safe
+    to retain.
+    """
 
     __slots__ = ("value", "fingerprint")
 
@@ -63,6 +74,12 @@ class BuildResult:
     @property
     def reused_count(self) -> int:
         return sum(record.reused for record in self.records)
+
+    @property
+    def semantic_fingerprint(self) -> str:
+        """Fingerprint outputs and content keys, excluding hits and run facts."""
+        return stable_digest(tuple((record.node_key, record.content_key, record.output_hash)
+                                   for record in self.records))
 
     def record(self, node_key: str) -> BuildRecord:
         for record in self.records:
@@ -125,9 +142,9 @@ class MarketBuildCache:
                                        {key: values[key] for key in prereq_keys})
                 built = builders[node_key](context)
                 if isinstance(built, BuildArtifact):
-                    value, output_hash = built.value, built.fingerprint
+                    value, output_hash = _immutable_snapshot(built.value), built.fingerprint
                 else:
-                    value = built
+                    value = _immutable_snapshot(built)
                     output_hash = stable_digest(value)
                 self._entries[content_key] = (value, output_hash)
                 self.misses += 1
@@ -170,7 +187,9 @@ def _canonical(value: Any) -> Any:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise CacheInputError("cache values cannot contain non-finite decimals")
-        return {"$decimal": format(value.normalize(), "f")}
+        return {"$decimal": _decimal_text(value)}
+    if isinstance(value, bytes):
+        return {"$bytes": value.hex()}
     if isinstance(value, datetime):
         return {"$datetime": value.isoformat()}
     if isinstance(value, date):
@@ -192,7 +211,7 @@ def _canonical(value: Any) -> Any:
         canonical = [_canonical(item) for item in value]
         return sorted(canonical, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":"),
                                                             ensure_ascii=False))
-    raise CacheInputError(f"unsupported cache value {type(value).__name__}; return BuildArtifact with a fingerprint")
+    raise CacheInputError(f"unsupported cache value {type(value).__name__}; opaque objects cannot be content-keyed")
 
 
 def _readonly_mapping(values: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -207,3 +226,34 @@ def _readonly_value(value: Any) -> Any:
     if isinstance(value, (set, frozenset)):
         return frozenset(_readonly_value(item) for item in value)
     return deepcopy(value)
+
+
+def _immutable_snapshot(value: Any) -> Any:
+    """Copy supported output data into recursively immutable containers."""
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise CacheInputError("build outputs cannot contain non-finite decimals")
+    if value is None or isinstance(value, (str, bytes, bool, int, Decimal, date, datetime)):
+        return value
+    if isinstance(value, float):
+        if not isfinite(value):
+            raise CacheInputError("build outputs cannot contain non-finite floats")
+        return value
+    if isinstance(value, Mapping):
+        snapshot = {}
+        for key, item in value.items():
+            frozen_key = _immutable_snapshot(key)
+            frozen_item = _immutable_snapshot(item)
+            try:
+                snapshot[frozen_key] = frozen_item
+            except TypeError as exc:
+                raise CacheInputError("build output mapping keys must remain immutable and hashable") from exc
+        return MappingProxyType(snapshot)
+    if isinstance(value, (tuple, list)):
+        return tuple(_immutable_snapshot(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        try:
+            return frozenset(_immutable_snapshot(item) for item in value)
+        except TypeError as exc:
+            raise CacheInputError("build output set values must remain immutable and hashable") from exc
+    raise CacheInputError(
+        f"unsupported build output {type(value).__name__}; cache only immutable data snapshots, not live handles")

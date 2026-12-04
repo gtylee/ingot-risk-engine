@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from ingot.risk_factors import (
@@ -29,9 +31,36 @@ def test_key_canonicalizes_coordinates_and_preserves_fx_orientation() -> None:
                            (("strike", 0.02), ("expiry", "10Y"), ("tenor", "5Y")))
     assert first == second
     assert first.coordinate == (("expiry", "10Y"), ("strike", "0.02"), ("tenor", "5Y"))
+    assert first.coordinate_type("strike") == "number"
     assert RiskFactorKey("FX_SPOT", "EURUSD") == RiskFactorKey("FX_SPOT", "EUR/USD")
     assert RiskFactorKey("FX_SPOT", "EUR/USD") != RiskFactorKey("FX_SPOT", "USD/EUR")
     assert QuoteKey("EUR/market") != BuiltNodeKey("EUR/market")
+
+
+def test_numeric_coordinates_normalize_by_type_and_coordinate_only_resolution_filters() -> None:
+    integer = RiskFactorKey("SWAPTION_VOLATILITY", "EUR-EURIBOR-6M", {"strike": 2})
+    floating = RiskFactorKey("SWAPTION_VOLATILITY", "EUR-EURIBOR-6M", {"strike": 2.0})
+    decimal = RiskFactorKey("SWAPTION_VOLATILITY", "EUR-EURIBOR-6M", {"strike": Decimal("2.000")})
+    text = RiskFactorKey("SWAPTION_VOLATILITY", "EUR-EURIBOR-6M", {"strike": "2"})
+    assert integer == floating == decimal
+    assert integer != text
+    assert integer.coordinate_type("strike") == "number"
+    assert text.coordinate_type("strike") == "text"
+    typed_registry = RiskFactorRegistry([definition(integer), definition(text)])
+    assert typed_registry.resolve("SWAPTION_VOLATILITY", coordinate={"strike": 2.0}).key == integer
+    assert typed_registry.resolve("SWAPTION_VOLATILITY", coordinate={"strike": "2"}).key == text
+
+    ten_year = RiskFactorKey("SWAPTION_VOLATILITY", "EUR-EURIBOR-6M",
+                             {"expiry": "10Y", "tenor": "5Y"})
+    five_year = RiskFactorKey("SWAPTION_VOLATILITY", "USD-SOFR-3M",
+                              {"expiry": "5Y", "tenor": "5Y"})
+    registry = RiskFactorRegistry([definition(ten_year), definition(five_year)])
+    assert registry.resolve("SWAPTION_VOLATILITY", coordinate={"expiry": "10Y"}).key == ten_year
+    another_ten_year = RiskFactorKey("SWAPTION_VOLATILITY", "GBP-SONIA-1M",
+                                     {"expiry": "10Y", "tenor": "10Y"})
+    ambiguous_registry = RiskFactorRegistry([definition(ten_year), definition(another_ten_year)])
+    with pytest.raises(AmbiguousRiskFactorError):
+        ambiguous_registry.resolve("SWAPTION_VOLATILITY", coordinate={"expiry": "10Y"})
 
 
 def test_registry_order_digest_and_ore_round_trip_are_deterministic() -> None:

@@ -95,7 +95,7 @@ class RiskFactorRegistry:
     def resolve(self, key_or_kind: RiskFactorKey | str, qualifier: str | None = None,
                 coordinate: Mapping[str, object] | Iterable[tuple[str, object]] | None = None
                 ) -> RiskFactorDefinition:
-        """Resolve exact keys, or a partial kind/qualifier only when unique."""
+        """Resolve exact keys or partial kind, qualifier, and coordinates uniquely."""
         if isinstance(key_or_kind, RiskFactorKey):
             key = key_or_kind
             try:
@@ -106,17 +106,26 @@ class RiskFactorRegistry:
             raise ValueError("risk-factor kind must be non-empty")
         kind = key_or_kind.strip().upper().replace("-", "_").replace(" ", "_")
         matches = [key for key in self.keys if key.kind == kind]
+        coordinate_query = None
+        if coordinate is not None:
+            placeholder = qualifier or ("XXX/YYY" if kind == "FX_SPOT" else "__coordinate_query__")
+            coordinate_query = RiskFactorKey(kind, placeholder, coordinate)
         if qualifier is not None:
-            partial = RiskFactorKey(kind, qualifier, () if coordinate is None else coordinate)
-            matches = [key for key in matches if key.qualifier == partial.qualifier]
-            if coordinate is not None:
-                matches = [key for key in matches if key.coordinate == partial.coordinate]
+            qualifier_query = RiskFactorKey(kind, qualifier).qualifier
+            matches = [key for key in matches if key.qualifier == qualifier_query]
+        if coordinate_query is not None:
+            query_coordinates = dict(coordinate_query.coordinate)
+            query_types = dict(coordinate_query.coordinate_types)
+            matches = [key for key in matches
+                       if all(dict(key.coordinate).get(label) == value
+                              and dict(key.coordinate_types).get(label) == query_types[label]
+                              for label, value in query_coordinates.items())]
         if not matches:
             query = (kind, qualifier, coordinate)
             raise UnknownRiskFactorError(f"unknown risk factor: {query!r}")
         if len(matches) > 1:
             raise AmbiguousRiskFactorError(
-                f"risk-factor query {(kind, qualifier)!r} matches {len(matches)} keys; provide coordinates")
+                f"risk-factor query {(kind, qualifier, coordinate)!r} matches {len(matches)} keys; refine the query")
         return self._definitions[matches[0]]
 
     def encode(self, key: RiskFactorKey, layout_version: str | None = None) -> OREFactorLabel:
@@ -163,4 +172,5 @@ class RiskFactorRegistry:
 
 
 def _key_record(key: RiskFactorKey) -> dict[str, object]:
-    return {"kind": key.kind, "qualifier": key.qualifier, "coordinate": list(key.coordinate)}
+    return {"kind": key.kind, "qualifier": key.qualifier, "coordinate": list(key.coordinate),
+            "coordinate_types": list(key.coordinate_types)}
