@@ -58,12 +58,12 @@ On macOS 26.5 arm64 with Python 3.12.13, NumPy 2.5.5, and QuantLib 1.44, the fou
 
 | Paths | Dates including t=0 | Conditional bond queries | INGOT median (s) | PythonORE median (s) | PythonORE / INGOT | Peak RSS INGOT / PythonORE (MiB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 12 | 1 | 0.000834 | 0.000374 | 0.449 | 38.4 / 37.7 |
-| 10,000 | 60 | 10 | 0.040400 | 0.035939 | 0.890 | 107.6 / 98.3 |
-| 100,000 | 60 | 1 | 0.104170 | 0.080934 | 0.777 | 287.7 / 228.1 |
-| 1,000 | 60 | 100 | 0.098414 | 0.086946 | 0.883 | 86.4 / 85.1 |
+| 1,000 | 12 | 1 | 0.000814 | 0.000368 | 0.452 | 38.4 / 37.7 |
+| 10,000 | 60 | 10 | 0.040539 | 0.036673 | 0.905 | 109.4 / 97.0 |
+| 100,000 | 60 | 1 | 0.104672 | 0.082264 | 0.786 | 303.2 / 223.4 |
+| 1,000 | 60 | 100 | 0.100986 | 0.089335 | 0.885 | 86.3 / 86.0 |
 
-Across the four runs, state paths matched exactly. The largest absolute numerical residual was `0.0654296875` in the numeraire arrays; the maximum error across all checked arrays used `0.03093%` of its declared tolerance. Cold import medians were 0.07597 s for INGOT and 0.07247 s for PythonORE. Peak RSS is from each separate memory worker, including its interpreter, warm-up, and profiled compute. These are workload-specific Python kernel measurements, not XML end-to-end or native ORE speed claims.
+Across the four runs, state paths matched exactly. The largest absolute numerical residual was `0.0654296875` in the numeraire arrays; the maximum error across all checked arrays used `0.03093%` of its declared tolerance. Cold import medians were 0.07901 s for INGOT and 0.07590 s for PythonORE. Peak RSS is from each separate memory worker, including its interpreter, warm-up, and profiled compute. These are workload-specific Python kernel measurements, not XML end-to-end or native ORE speed claims.
 
 The seven unresolved imported files are each marked `export-ignore` in `.gitattributes` and exactly excluded in `MANIFEST.in`. Git archive verification omits all seven while retaining source-exact fixtures. A Python source distribution build could not be run because setuptools and `build` are not installed in the selected Python environment; the exact `MANIFEST.in` exclusions are present for setuptools builds.
 
