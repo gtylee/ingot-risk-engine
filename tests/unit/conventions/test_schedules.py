@@ -60,6 +60,28 @@ def test_explicit_short_or_long_stub_keeps_unadjusted_dates(first, last):
     assert all(r.coupon_accrual > 0 for r in rows)
 
 
+@pytest.mark.parametrize("input_rule,canonical,ql_rule", [
+    (" Forward ", "Forward", ql.DateGeneration.Forward),
+    (" bAcKwArD ", "Backward", ql.DateGeneration.Backward),
+])
+def test_rule_normalization_preserves_irregular_stub_dates(input_rule, canonical, ql_rule):
+    spec = terms(start=date(2025, 1, 10), end=date(2026, 2, 17),
+                 tenor="6M", rule=input_rule, payment_lag=0,
+                 payment_calendar="TARGET")
+    assert spec.rule == canonical
+    rows = compile_schedule(spec)
+    reference = ql.Schedule(ql.Date(10, 1, 2025), ql.Date(17, 2, 2026),
+                            ql.Period("6M"), ql.NullCalendar(), ql.Unadjusted,
+                            ql.Unadjusted, ql_rule, False)
+    reference_dates = [date(d.year(), d.month(), d.dayOfMonth()) for d in reference]
+    assert [rows[0].unadjusted_start] + [r.unadjusted_end for r in rows] == reference_dates
+
+
+def test_invalid_schedule_rule_fails_at_construction():
+    with pytest.raises(ValueError, match="forward and backward"):
+        terms(rule="Twentieth")
+
+
 def test_eom_and_payment_calendar_are_distinct_from_schedule_dates():
     rows = compile_schedule(terms(start=date(2025, 1, 31), end=date(2025, 7, 31),
                                   tenor="3M", end_of_month=True, payment_lag=0,

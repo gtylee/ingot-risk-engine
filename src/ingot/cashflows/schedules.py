@@ -76,8 +76,9 @@ class ScheduleTerms:
             raise ValueError("invalid payer or notional")
         if not isfinite(self.spread) or (self.fixed_rate is not None and not isfinite(self.fixed_rate)):
             raise ValueError("rate and spread must be finite")
-        if self.rule.strip().upper() not in {"FORWARD", "BACKWARD"}:
+        if not isinstance(self.rule, str) or self.rule.strip().upper() not in {"FORWARD", "BACKWARD"}:
             raise ValueError("only forward and backward schedules are supported")
+        object.__setattr__(self, "rule", self.rule.strip().upper().title())
         for value in (self.first_date, self.next_to_last_date):
             if value is not None and not self.start < value < self.end:
                 raise ValueError("stub date must be strictly inside schedule")
@@ -132,7 +133,7 @@ def compile_schedule(terms: ScheduleTerms, *, dated_notionals: object = None,
         raise ValueError(f"unsupported tenor {terms.tenor!r}") from exc
     if tenor.length() <= 0:
         raise ValueError("tenor must be positive")
-    rule = ql.DateGeneration.Forward if terms.rule.upper() == "FORWARD" else ql.DateGeneration.Backward
+    rule = ql.DateGeneration.Forward if terms.rule == "Forward" else ql.DateGeneration.Backward
     first = _ql_date(terms.first_date) if terms.first_date else ql.Date()
     penultimate = _ql_date(terms.next_to_last_date) if terms.next_to_last_date else ql.Date()
     args = (_ql_date(terms.start), _ql_date(terms.end), tenor, calendar,
