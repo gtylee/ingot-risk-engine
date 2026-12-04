@@ -45,11 +45,12 @@ def compare_report(left: Path, right: Path, report_type: str) -> dict[str, Any]:
         reader = csv.DictReader(f); header = list(reader.fieldnames or []); rows = list(reader)
     if not header:
         raise ComparisonError(f"{left}: missing CSV header")
-    keys_by_type = {"NPV": ("#TradeId",), "Cashflow": ("#TradeId", "LegNo", "CashflowNo"),
-                    "Cashflows": ("#TradeId", "LegNo", "CashflowNo")}
-    if report_type not in keys_by_type:
+    keys_by_type = {"npv": ("#TradeId",), "cashflow": ("#TradeId", "LegNo", "CashflowNo"),
+                    "cashflows": ("#TradeId", "LegNo", "CashflowNo")}
+    contract = keys_by_type.get(report_type.casefold())
+    if contract is None:
         raise NotImplementedError(f"no declared report identity contract for {report_type}")
-    keys = keys_by_type[report_type]
+    keys = contract
     absent = set(keys) - set(header)
     if absent:
         raise ComparisonError(f"missing identity columns: {sorted(absent)}")

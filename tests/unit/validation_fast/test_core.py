@@ -60,6 +60,7 @@ def test_csv_contract_rejects_missing_duplicate_value_and_schema_mutations(tmp_p
     ref.write_text("#TradeId,Currency,NPV\nT1,EUR,1.0\nT2,USD,2.0\n")
     got.write_text("#TradeId,Currency,NPV\nT1,EUR,1.0\nT2,USD,2.0\n")
     compare_report(ref, got, "NPV")
+    compare_report(ref, got, "npv")
     for candidate in (
         "#TradeId,Currency,NPV\nT1,EUR,1.0\n",
         "#TradeId,Currency,NPV\nT1,EUR,1.0\nT1,EUR,1.0\nT2,USD,2.0\n",
