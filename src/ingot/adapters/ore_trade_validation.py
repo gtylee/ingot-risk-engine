@@ -25,13 +25,34 @@ def _plain_single(container: ET.Element | None, tag: str, label: str) -> None:
         _unsupported(label)
 
 
+def _fields(node: ET.Element, allowed: set[str], label: str) -> None:
+    """A parser may read one child while silently losing another or a duplicate."""
+    seen: set[str] = set()
+    for child in node:
+        if child.tag not in allowed or child.tag in seen or child.attrib:
+            _unsupported(f"{label} field {child.tag}")
+        seen.add(child.tag)
+
+
+def _false_default(node: ET.Element, tag: str) -> None:
+    child = node.find(tag)
+    if child is not None and (list(child) or child.attrib or
+                              (child.text or "").strip().lower() not in {"false", "n", "0"}):
+        _unsupported(tag)
+
+
 def validate_leg(node: ET.Element, *, capfloor: bool = False) -> None:
     """Check fields whose omission would change coupon dates or amounts."""
+    _fields(node, {"LegType", "Payer", "Currency", "Notionals", "DayCounter",
+                   "PaymentConvention", "PaymentLag", "NotionalPaymentLag",
+                   "PaymentCalendar", "PaymentDates", "PaymentSchedule",
+                   "Amortizations", "SettlementData", "ScheduleData",
+                   "FixedLegData", "FloatingLegData"}, "LegData")
     for tag in ("PaymentLag", "NotionalPaymentLag"):
         value = node.findtext(tag)
         if value is not None and value.strip() not in {"", "0", "0D"}:
             _unsupported(tag)
-    for tag in ("PaymentCalendar", "PaymentDates", "Amortizations", "SettlementData"):
+    for tag in ("PaymentCalendar", "PaymentDates", "PaymentSchedule", "Amortizations", "SettlementData"):
         if node.find(tag) is not None:
             _unsupported(tag)
     notionals = node.find("Notionals")
@@ -39,12 +60,34 @@ def validate_leg(node: ET.Element, *, capfloor: bool = False) -> None:
         _unsupported("notional exchanges or FX reset")
     _plain_single(notionals, "Notional", "dated or varying notionals")
     kind = (node.findtext("LegType") or "").strip().lower()
+    if kind == "fixed" and node.find("FloatingLegData") is not None:
+        _unsupported("FloatingLegData on fixed leg")
+    if kind == "floating" and node.find("FixedLegData") is not None:
+        _unsupported("FixedLegData on floating leg")
+    schedule = node.find("ScheduleData")
+    if schedule is not None:
+        _fields(schedule, {"Rules"}, "ScheduleData")
+        rules = schedule.find("Rules")
+        if rules is not None:
+            _fields(rules, {"StartDate", "EndDate", "Tenor", "Calendar", "Convention",
+                            "TermConvention", "Rule", "EndOfMonth", "FirstDate", "LastDate"},
+                    "ScheduleData Rules")
     if kind == "fixed":
+        fixed = node.find("FixedLegData")
+        if fixed is not None:
+            _fields(fixed, {"Rates"}, "FixedLegData")
         _plain_single(node.find("./FixedLegData/Rates"), "Rate", "dated or varying fixed rates")
     if kind == "floating":
         data = node.find("FloatingLegData")
         if data is None:
             _unsupported("missing FloatingLegData")
+        _fields(data, {"Index", "Spreads", "IsInArrears", "FixingDays", "Gearings",
+                       "Caps", "Floors", "IsAveraged", "HasSubPeriods", "IncludeSpread"},
+                "FloatingLegData")
+        # ORE legdata.cpp defaults these switches to false. Explicit false is
+        # equivalent; any other reset, fixing, or observation policy is rejected.
+        for tag in ("IsAveraged", "HasSubPeriods", "IncludeSpread"):
+            _false_default(data, tag)
         for tag in ("Gearings", "Caps", "Floors", "Spreads"):
             group = data.find(tag)
             if group is None:

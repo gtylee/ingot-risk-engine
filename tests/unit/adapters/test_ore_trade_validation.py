@@ -33,6 +33,18 @@ def test_supported_raw_fixtures_still_parse(fixture):
     ("./SwapData/LegData[2]/FloatingLegData/Floors/Floor", "0.01", "floating leg floors"),
     ("./SwapData/LegData[1]/PaymentCalendar", "TARGET", "PaymentCalendar"),
     ("./SwapData/LegData[1]/NotionalPaymentLag", "2", "NotionalPaymentLag"),
+    ("./SwapData/LegData[2]/FloatingLegData/HasSubPeriods", "true", "HasSubPeriods"),
+    ("./SwapData/LegData[2]/FloatingLegData/IsAveraged", "true", "IsAveraged"),
+    ("./SwapData/LegData[2]/FloatingLegData/IncludeSpread", "true", "IncludeSpread"),
+    ("./SwapData/LegData[2]/PaymentSchedule/Rules/Tenor", "1M", "PaymentSchedule"),
+    ("./SwapData/LegData[2]/FloatingLegData/FixingSchedule/Rules/Tenor", "1M", "FixingSchedule"),
+    ("./SwapData/LegData[2]/FloatingLegData/ResetSchedule/Rules/Tenor", "1M", "ResetSchedule"),
+    ("./SwapData/LegData[2]/FloatingLegData/HistoricalFixings/Fixing", "0.01", "HistoricalFixings"),
+    ("./SwapData/LegData[2]/FloatingLegData/Lookback", "2D", "Lookback"),
+    ("./SwapData/LegData[2]/FloatingLegData/RateCutoff", "2", "RateCutoff"),
+    ("./SwapData/LegData[2]/FloatingLegData/LastRecentPeriod", "1M", "LastRecentPeriod"),
+    ("./SwapData/LegData[2]/FloatingLegData/NakedOption", "true", "NakedOption"),
+    ("./SwapData/LegData[2]/Indexings/Indexing/Index", "EUR-EURIBOR-6M", "Indexings"),
 ])
 def test_economic_swap_terms_fail_closed(tmp_path, path, value, match):
     def edit(root):
@@ -101,3 +113,12 @@ def test_explicit_physical_fx_and_zero_payment_lag_are_accepted(tmp_path):
         assert data is not None
         ET.SubElement(data, "Settlement").text = "Physical"
     read_request(_mutated(tmp_path / "fx", "fx_gbp_usd", fx_edit))
+
+
+def test_explicit_false_floating_defaults_are_accepted(tmp_path):
+    def edit(root):
+        floating = root.find("./Trade/SwapData/LegData[2]/FloatingLegData")
+        assert floating is not None
+        for tag in ("HasSubPeriods", "IsAveraged", "IncludeSpread"):
+            ET.SubElement(floating, tag).text = "false"
+    read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
