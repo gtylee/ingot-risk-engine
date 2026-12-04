@@ -2,9 +2,9 @@
 
 Four executed walkthroughs of current public APIs, with mathematical steps, engine conventions, intermediate tables, plots, and explicit limits:
 
-1. **Raw ORE pricing** — isolated raw-input swap/FX/cap-floor runs, cashflow schedule/fixing table, leg signs, explicit PV sums, and a historical ten-case comparison matrix.
-2. **Curves and optionlets** — raw quote lineage, OIS discount factors/zero yields, EURIBOR projection forwards, term-vol quote IDs, stripped knots, and quote-repricing checks.
-3. **LGM simulation** — exact H(t)/zeta(t), a ContinuousCurveView, ScenarioIdentity, seeded paths, a Bonferroni family-level moment gate, conditional bonds, and normalized numeraires.
+1. **Raw ORE pricing** — isolated raw-input swap/FX/cap-floor runs, cashflow schedule/fixing table, leg signs, explicit PV sums, a raw EUR scenario-adapter run, and a historical ten-case comparison matrix.
+2. **Curves and optionlets** — raw quote lineage, OIS discount factors/zero yields, EURIBOR projection forwards, term-vol quote IDs, stripped knots, quote-repricing checks, and source-knot invariance across observation grids.
+3. **LGM simulation** — exact H(t)/zeta(t), a metadata-bearing ContinuousCurveView, explicitly bound model clock, ScenarioIdentity, seeded paths, a Bonferroni family-level moment gate, conditional bonds, and normalized numeraires.
 4. **Synthetic exposure/XVA** — real simulation path IDs and ScenarioIdentity, the numeraire_paths_from_scenario bridge, synthetic marks, gross versus net exposure, one-time deflation, EPE/ENE/PFE, CVA/DVA contributions, and a double-discount check.
 
 ## Reproduce notebooks
