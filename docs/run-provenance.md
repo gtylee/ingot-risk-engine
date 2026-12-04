@@ -45,12 +45,19 @@ schema version, optional shape and axis names, and completeness flag. Set
 callbacks, filesystem paths, and reserved serialization keys are rejected by
 the canonical serializer.
 
+`RunSpecification` recursively snapshots maps, sequences, dataclasses, and enum
+values at construction. Its canonical JSON is published in the manifest beside
+the specification digest, and verification recomputes the digest from that
+published specification. Opaque values, cycles, callbacks, and paths are
+rejected instead of being retained by reference.
+
 The semantic fingerprint covers the specification, implementation,
 `ScenarioIdentity`, graph records, numeric settings, and output artifact
 digests/contracts. It excludes the execution attempt ID, timestamps, elapsed
-time, status, and output location. Re-running identical semantics in a
-different directory therefore yields the same semantic fingerprint while the
-manifest still records separate execution attempts.
+time, cache-hit metadata, status, and output location. Re-running identical
+semantics in a different directory therefore yields the same semantic
+fingerprint while the manifest records separate execution attempts and cache
+reuse separately.
 
 ## Local publication
 

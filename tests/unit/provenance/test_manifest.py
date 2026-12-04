@@ -1,10 +1,25 @@
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 
 import pytest
 
 from ingot.provenance import ExecutionAttempt, canonical_digest
+from ingot.domain import ValuationContext
 from ingot.provenance.types import RunSpecification
 from helpers import sample_identity, sample_implementation, sample_manifest, sample_settings, sample_spec
+
+
+@dataclass
+class NestedContext:
+    values: dict
+    labels: list
+
+
+@dataclass
+class MutableContext:
+    asof: date
+    nested: NestedContext
+    config: dict
 
 
 def test_input_mapping_order_and_source_relocation_leave_specification_digest_stable(tmp_path):
@@ -12,6 +27,46 @@ def test_input_mapping_order_and_source_relocation_leave_specification_digest_st
     second = sample_spec(tmp_path / "location-b", policies={"beta": {"x": 1, "y": 2}, "alpha": 1})
     assert first.digest == second.digest
     assert first.input_digest == second.input_digest
+
+
+def test_specification_recursively_snapshots_mutable_context_and_dataclasses():
+    nested_values = {"curve": {"quote": 0.025}, "ids": ["EUR-OIS-1Y"]}
+    nested = NestedContext(nested_values, ["fixed"])
+    context = MutableContext(date(2026, 12, 4), nested, {"nested": nested_values})
+    specification = RunSpecification(context, ("NPV",), {"policy": nested},
+                                     canonical_digest({"registry": "test"}))
+    original_digest = specification.digest
+    original_json = specification.canonical_specification
+
+    nested_values["curve"]["quote"] = 0.99
+    nested_values["ids"].append("USD-SOFR-1Y")
+    nested.labels.append("mutated")
+    context.config["new"] = True
+
+    assert specification.digest == original_digest
+    assert specification.canonical_specification == original_json
+    assert '"quote":0.025' in original_json
+    with pytest.raises(TypeError):
+        specification.context.values["config"]["new"] = True
+
+
+def test_specification_rejects_opaque_and_cyclic_context_values():
+    class Opaque:
+        pass
+
+    with pytest.raises(ValueError, match="unsupported canonical value type"):
+        RunSpecification({"opaque": Opaque()}, ("NPV",), {}, canonical_digest("registry"))
+    cycle = {}
+    cycle["self"] = cycle
+    with pytest.raises(ValueError, match="cyclic values"):
+        RunSpecification(cycle, ("NPV",), {}, canonical_digest("registry"))
+
+
+def test_frozen_context_dataclasses_keep_their_type_with_frozen_nested_values():
+    context = ValuationContext(date(2026, 12, 4), "EUR")
+    specification = RunSpecification(context, ("NPV",), {}, canonical_digest("registry"))
+    assert isinstance(specification.context, ValuationContext)
+    assert specification.context == context
 
 
 @pytest.mark.parametrize(
@@ -57,8 +112,13 @@ def test_execution_attempt_metadata_is_separate_from_semantic_fingerprint(tmp_pa
                               datetime(2026, 12, 5, 11, 0, 8, tzinfo=timezone.utc), 8.0)
     one = sample_manifest(specification, attempt=first)
     two = sample_manifest(specification, attempt=second)
+    cached = sample_manifest(specification, attempt=ExecutionAttempt(
+        "cache-hit", datetime(2026, 12, 6, 11, tzinfo=timezone.utc), cache_hit=True,
+        cache_source_attempt_id="attempt-1"))
     assert one.semantic_fingerprint == two.semantic_fingerprint
+    assert one.semantic_fingerprint == cached.semantic_fingerprint
     assert one.to_dict()["execution_attempt"] != two.to_dict()["execution_attempt"]
+    assert cached.to_dict()["execution_attempt"]["fields"]["cache_hit"] is True
 
 
 def test_specification_and_manifest_reject_callbacks_and_nonfinite_values(tmp_path):

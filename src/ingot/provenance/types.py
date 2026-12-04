@@ -12,7 +12,8 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from ingot.provenance.canonical import canonical_digest, canonical_tree, validate_logical_path
+from ingot.provenance.canonical import (canonical_digest, canonical_json as serialize_canonical_json,
+                                        canonical_snapshot, canonical_tree, validate_logical_path)
 from ingot.scenario_identity import ScenarioIdentity
 
 
@@ -32,12 +33,7 @@ def _text(value: str, name: str) -> str:
 
 
 def _freeze(value: Any) -> Any:
-    canonical_tree(value)
-    if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, (tuple, list)):
-        return tuple(_freeze(item) for item in value)
-    return value
+    return canonical_snapshot(value)
 
 
 def _freeze_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -132,7 +128,7 @@ class RunSpecification:
         for name, digest in self.parsed_input_digests.items():
             parsed[_text(name, "parsed input name")] = _digest(digest, f"parsed input {name!r} digest")
         object.__setattr__(self, "parsed_input_digests", MappingProxyType(dict(sorted(parsed.items()))))
-        canonical_tree(self.context)
+        object.__setattr__(self, "context", _freeze(self.context))
         canonical_tree(self)
 
     @property
@@ -142,6 +138,11 @@ class RunSpecification:
     @property
     def digest(self) -> str:
         return canonical_digest(self)
+
+    @property
+    def canonical_specification(self) -> str:
+        """Complete canonical JSON representation, suitable for a manifest."""
+        return serialize_canonical_json(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,12 +195,14 @@ class ArtifactRecord:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionAttempt:
-    """Timing and attempt identity kept outside semantic fingerprints."""
+    """Timing, cache-hit, and attempt identity outside semantic fingerprints."""
 
     attempt_id: str = field(default_factory=lambda: uuid4().hex)
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     completed_at: datetime | None = None
     duration_seconds: float | None = None
+    cache_hit: bool = False
+    cache_source_attempt_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "attempt_id", _text(self.attempt_id, "attempt_id"))
@@ -207,6 +210,11 @@ class ExecutionAttempt:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None):
                 raise ValueError(f"{name} must be a timezone-aware datetime")
+        if not isinstance(self.cache_hit, bool):
+            raise ValueError("cache_hit must be a bool")
+        if self.cache_source_attempt_id is not None:
+            object.__setattr__(self, "cache_source_attempt_id",
+                               _text(self.cache_source_attempt_id, "cache_source_attempt_id"))
         if self.duration_seconds is not None:
             if isinstance(self.duration_seconds, bool):
                 raise ValueError("duration_seconds must be numeric, not bool")
@@ -216,7 +224,10 @@ class ExecutionAttempt:
             object.__setattr__(self, "duration_seconds", duration)
 
     def completed(self, duration_seconds: float) -> "ExecutionAttempt":
-        return ExecutionAttempt(self.attempt_id, self.started_at, datetime.now(timezone.utc), duration_seconds)
+        return ExecutionAttempt(attempt_id=self.attempt_id, started_at=self.started_at,
+                                completed_at=datetime.now(timezone.utc), duration_seconds=duration_seconds,
+                                cache_hit=self.cache_hit,
+                                cache_source_attempt_id=self.cache_source_attempt_id)
 
 
 def semantic_digest(value: Any) -> str:

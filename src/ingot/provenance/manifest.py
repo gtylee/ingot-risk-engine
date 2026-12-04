@@ -16,8 +16,8 @@ from ingot.provenance.types import ArtifactRecord, ExecutionAttempt, Implementat
 from ingot.scenario_identity import ScenarioIdentity
 
 
-_FORMAT = "ingot-run-manifest/v1"
-_SEMANTIC_FIELDS = ("specification_digest", "implementation", "scenario_identity",
+_FORMAT = "ingot-run-manifest/v2"
+_SEMANTIC_FIELDS = ("specification_digest", "specification", "implementation", "scenario_identity",
                     "graph_records", "numeric_settings", "artifacts")
 
 
@@ -26,6 +26,7 @@ class RunManifest:
     """Semantic provenance and one separate execution-attempt record."""
 
     specification_digest: str
+    canonical_specification: str
     implementation: ImplementationIdentity
     scenario_identity: ScenarioIdentity | None
     graph_records: tuple[Mapping[str, Any], ...]
@@ -36,6 +37,18 @@ class RunManifest:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "specification_digest", _digest(self.specification_digest, "specification_digest"))
+        if not isinstance(self.canonical_specification, str):
+            raise ValueError("canonical_specification must be canonical JSON text")
+        try:
+            specification_tree = json.loads(self.canonical_specification)
+            normalized_specification = json.dumps(specification_tree, ensure_ascii=False, sort_keys=True,
+                                                 separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"canonical_specification is invalid JSON: {exc}") from exc
+        if normalized_specification != self.canonical_specification:
+            raise ValueError("canonical_specification must use canonical JSON encoding")
+        if canonical_digest_tree(specification_tree) != self.specification_digest:
+            raise ValueError("canonical specification does not match specification_digest")
         if not isinstance(self.implementation, ImplementationIdentity):
             raise ValueError("implementation must be an ImplementationIdentity")
         if self.scenario_identity is not None and not isinstance(self.scenario_identity, ScenarioIdentity):
@@ -67,7 +80,8 @@ class RunManifest:
                 execution_attempt: ExecutionAttempt | None = None) -> "RunManifest":
         if not isinstance(specification, RunSpecification):
             raise ValueError("specification must be a RunSpecification")
-        return cls(specification.digest, implementation, scenario_identity, tuple(graph_records),
+        return cls(specification.digest, specification.canonical_specification, implementation,
+                   scenario_identity, tuple(graph_records),
                    numeric_settings, tuple(artifacts), status,
                    execution_attempt or ExecutionAttempt())
 
@@ -75,6 +89,7 @@ class RunManifest:
         """Fields that define the run, excluding status and attempt metadata."""
         return {
             "specification_digest": self.specification_digest,
+            "specification": json.loads(self.canonical_specification),
             "implementation": canonical_tree(self.implementation),
             "scenario_identity": canonical_tree(self.scenario_identity),
             "graph_records": canonical_tree(self.graph_records),
@@ -177,6 +192,8 @@ def verify_published_run(run_directory: str | Path) -> str:
     if value.get("semantic_fingerprint") != fingerprint:
         raise ValueError("run manifest semantic fingerprint does not match its contents")
     _digest(payload["specification_digest"], "specification_digest")
+    if canonical_digest_tree(payload["specification"]) != payload["specification_digest"]:
+        raise ValueError("canonical specification does not match specification_digest")
     records = _artifact_records(payload["artifacts"])
     expected_files = {"manifest.json"}
     expected_directories: set[str] = set()

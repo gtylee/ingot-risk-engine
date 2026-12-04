@@ -3,7 +3,8 @@ import json
 import pytest
 
 import ingot.provenance.artifacts as artifacts_module
-from ingot.provenance import ArtifactSource, publish_run, verify_published_run
+from ingot.provenance import (ArtifactSource, canonical_digest_tree, publish_run,
+                              verify_published_run)
 from helpers import sample_identity, sample_implementation, sample_settings, sample_spec
 
 
@@ -28,10 +29,34 @@ def test_relocated_identical_runs_keep_the_same_semantic_fingerprint(tmp_path):
                          numeric_settings=sample_settings())
     first_manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
     second_manifest = json.loads((second / "manifest.json").read_text(encoding="utf-8"))
+    assert first_manifest["specification_digest"] == specification.digest
+    assert canonical_digest_tree(first_manifest["specification"]) == specification.digest
+    assert first_manifest["artifacts"][0]["schema"] == "json-v1"
+    assert first_manifest["artifacts"][0]["shape"] == [1]
+    assert first_manifest["artifacts"][0]["axes"] == ["trade"]
+    assert first_manifest["artifacts"][0]["complete"] is True
     assert first_manifest["semantic_fingerprint"] == second_manifest["semantic_fingerprint"]
     assert first_manifest["execution_attempt"] != second_manifest["execution_attempt"]
     assert verify_published_run(first) == first_manifest["semantic_fingerprint"]
     assert verify_published_run(second) == second_manifest["semantic_fingerprint"]
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [({"schema": ""}, "schema must be non-empty"), ({"shape": [1, 2]}, "shape must match its axes")],
+)
+def test_manifest_verifies_artifact_schema_and_shape_contracts(tmp_path, change, message):
+    published = publish_run(tmp_path / "out", "contract-check", sample_spec(tmp_path / "inputs"),
+                            sample_implementation(), (_source(tmp_path / "source" / "npv.json"),))
+    manifest_path = published / "manifest.json"
+    value = json.loads(manifest_path.read_text(encoding="utf-8"))
+    value["artifacts"][0].update(change)
+    semantic_fields = ("specification_digest", "specification", "implementation", "scenario_identity",
+                       "graph_records", "numeric_settings", "artifacts")
+    value["semantic_fingerprint"] = canonical_digest_tree({key: value[key] for key in semantic_fields})
+    manifest_path.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        verify_published_run(published)
 
 
 def test_tampered_or_missing_artifacts_are_rejected(tmp_path):
@@ -56,6 +81,20 @@ def test_manifest_tampering_is_rejected(tmp_path):
     value["semantic_fingerprint"] = "0" * 64
     path.write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises(ValueError, match="semantic fingerprint"):
+        verify_published_run(published)
+
+
+def test_manifest_canonical_specification_is_checked_against_its_digest(tmp_path):
+    published = publish_run(tmp_path / "out", "spec-check", sample_spec(tmp_path / "inputs"),
+                            sample_implementation(), (_source(tmp_path / "source" / "npv.json"),))
+    path = published / "manifest.json"
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["specification"]["fields"]["context"]["base_currency"] = "USD"
+    semantic_fields = ("specification_digest", "specification", "implementation", "scenario_identity",
+                       "graph_records", "numeric_settings", "artifacts")
+    value["semantic_fingerprint"] = canonical_digest_tree({key: value[key] for key in semantic_fields})
+    path.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(ValueError, match="canonical specification does not match"):
         verify_published_run(published)
 
 
@@ -117,6 +156,10 @@ def test_run_names_artifact_paths_and_symlink_roots_are_rejected(tmp_path):
     source = _source(tmp_path / "source" / "npv.json")
     with pytest.raises(ValueError, match="logical_path"):
         ArtifactSource("../escape.json", source.source_path, "json-v1")
+    with pytest.raises(ValueError, match="schema"):
+        ArtifactSource("reports/empty.json", source.source_path, "")
+    with pytest.raises(ValueError, match="shape and axes"):
+        ArtifactSource("reports/bad.json", source.source_path, "json-v1", (1, 2), ("trade",))
     with pytest.raises(ValueError, match="run_name"):
         publish_run(tmp_path / "out", "../escape", sample_spec(tmp_path / "inputs"),
                     sample_implementation(), (source,))

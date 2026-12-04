@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
 from hashlib import sha256
@@ -12,11 +12,28 @@ import os
 from numbers import Integral, Real
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from collections.abc import Mapping
+from types import MappingProxyType
 import stat
 from typing import Any
 
 
 _RESERVED_PREFIX = "$ingot_"
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenCanonicalRecord:
+    """Immutable snapshot retaining an original dataclass's canonical type."""
+
+    class_name: str
+    values: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenCanonicalEnum:
+    """Immutable snapshot retaining an original enum's canonical type."""
+
+    class_name: str
+    value: Any
 
 
 def validate_logical_path(value: str, field: str = "logical path") -> str:
@@ -57,6 +74,9 @@ def _json_value(value: Any) -> Any:
         return {"$ingot_type": "datetime", "value": normalized}
     if isinstance(value, date):
         return {"$ingot_type": "date", "value": value.isoformat()}
+    if isinstance(value, FrozenCanonicalEnum):
+        return {"$ingot_type": "enum", "class": value.class_name,
+                "value": _json_value(value.value)}
     if isinstance(value, Enum):
         return {"$ingot_type": "enum", "class": f"{type(value).__module__}.{type(value).__qualname__}",
                 "value": _json_value(value.value)}
@@ -69,6 +89,9 @@ def _json_value(value: Any) -> Any:
         return 0.0 if number == 0.0 else number
     if callable(value):
         raise ValueError("callbacks and callable values cannot be serialized")
+    if isinstance(value, FrozenCanonicalRecord):
+        return {"$ingot_type": "dataclass", "class": value.class_name,
+                "fields": {name: _json_value(item) for name, item in value.values.items()}}
     if is_dataclass(value) and not isinstance(value, type):
         return {
             "$ingot_type": "dataclass",
@@ -93,6 +116,85 @@ def _json_value(value: Any) -> Any:
 def canonical_tree(value: Any) -> Any:
     """Return a JSON-compatible, deterministic representation of ``value``."""
     return _json_value(value)
+
+
+def canonical_snapshot(value: Any) -> Any:
+    """Recursively snapshot supported values into immutable canonical values.
+
+    Dataclasses and enums retain their original type tags without retaining
+    mutable instances. Cycles and opaque values are rejected.
+    """
+    active: set[int] = set()
+
+    def visit(item: Any) -> Any:
+        if callable(item):
+            raise ValueError("callbacks and callable values cannot be snapshotted")
+        if isinstance(item, FrozenCanonicalRecord):
+            return FrozenCanonicalRecord(item.class_name,
+                                         MappingProxyType({name: visit(field_value)
+                                                           for name, field_value in item.values.items()}))
+        if isinstance(item, FrozenCanonicalEnum):
+            return FrozenCanonicalEnum(item.class_name, visit(item.value))
+        if isinstance(item, Enum):
+            return FrozenCanonicalEnum(f"{type(item).__module__}.{type(item).__qualname__}", visit(item.value))
+        if is_dataclass(item) and not isinstance(item, type):
+            marker = id(item)
+            if marker in active:
+                raise ValueError("cyclic values cannot be snapshotted")
+            active.add(marker)
+            try:
+                declared_fields = fields(item)
+                declared_names = {field.name for field in declared_fields}
+                try:
+                    extra_state = set(vars(item)) - declared_names
+                except TypeError:
+                    extra_state = set()
+                if extra_state:
+                    raise ValueError("dataclasses with non-field state cannot be snapshotted")
+                all_values = {field.name: visit(getattr(item, field.name)) for field in declared_fields}
+                if getattr(type(item), "__dataclass_params__").frozen:
+                    try:
+                        snapshot = object.__new__(type(item))
+                        for name, field_value in all_values.items():
+                            object.__setattr__(snapshot, name, field_value)
+                        return snapshot
+                    except (AttributeError, TypeError):
+                        pass
+                values = {name: field_value for name, field_value in all_values.items()
+                          if not name.startswith("_")}
+                return FrozenCanonicalRecord(f"{type(item).__module__}.{type(item).__qualname__}",
+                                             MappingProxyType(values))
+            finally:
+                active.remove(marker)
+        if isinstance(item, Mapping):
+            marker = id(item)
+            if marker in active:
+                raise ValueError("cyclic values cannot be snapshotted")
+            active.add(marker)
+            try:
+                result: dict[str, Any] = {}
+                for key, field_value in item.items():
+                    if not isinstance(key, str) or not key:
+                        raise ValueError("mapping keys must be non-empty strings")
+                    if key.startswith(_RESERVED_PREFIX):
+                        raise ValueError(f"mapping key {key!r} uses the reserved {_RESERVED_PREFIX!r} prefix")
+                    result[key] = visit(field_value)
+                return MappingProxyType(result)
+            finally:
+                active.remove(marker)
+        if isinstance(item, (tuple, list)):
+            marker = id(item)
+            if marker in active:
+                raise ValueError("cyclic values cannot be snapshotted")
+            active.add(marker)
+            try:
+                return tuple(visit(child) for child in item)
+            finally:
+                active.remove(marker)
+        canonical_tree(item)
+        return item
+
+    return visit(value)
 
 
 def canonical_json(value: Any) -> str:
