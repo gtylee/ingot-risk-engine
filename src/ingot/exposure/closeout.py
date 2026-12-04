@@ -140,6 +140,7 @@ class CloseoutCreditAdjustment:
     gap_source_payment_ids: tuple[str, ...]
     gap_accumulation_policy_id: str
     gap_included_payment_ids: tuple[tuple[str, ...], ...]
+    credit_provenance: str | None = None
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -185,6 +186,9 @@ class CloseoutCreditAdjustment:
             raise ValueError("closeout credit payment provenance must match event axes")
         if defaults[0] < self.identity.clock_reference_date:
             raise ValueError("closeout credit dates precede scenario reference date")
+        if self.credit_provenance is not None and (not isinstance(self.credit_provenance, str)
+                                                   or not self.credit_provenance.strip()):
+            raise ValueError("credit provenance must be a non-empty string when supplied")
         object.__setattr__(self, "cva_by_default", cva_terms)
         object.__setattr__(self, "dva_by_default", dva_terms)
         object.__setattr__(self, "cva", cva)
