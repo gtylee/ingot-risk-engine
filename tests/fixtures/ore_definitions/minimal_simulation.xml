@@ -1,0 +1,86 @@
+<Simulation>
+  <Parameters>
+    <Calendar>TARGET</Calendar>
+    <Grid>1M,6M,12M</Grid>
+    <Sequence>MersenneTwister</Sequence>
+    <Seed>17</Seed>
+    <Samples>128</Samples>
+    <Discretization>Exact</Discretization>
+  </Parameters>
+  <CrossAssetModel>
+    <DomesticCcy>EUR</DomesticCcy>
+    <Currencies>
+      <Currency>EUR</Currency>
+      <Currency>USD</Currency>
+    </Currencies>
+    <BootstrapTolerance>0.0001</BootstrapTolerance>
+    <Measure>LGM</Measure>
+    <Discretization>Exact</Discretization>
+    <InterestRateModels>
+      <LGM qualifier="default">
+        <CalibrationType>None</CalibrationType>
+        <Volatility>
+          <Calibrate>false</Calibrate>
+          <VolatilityType>Hagan</VolatilityType>
+          <ParamType>Constant</ParamType>
+          <InitialValue>0.01</InitialValue>
+        </Volatility>
+        <Reversion>
+          <Calibrate>false</Calibrate>
+          <ReversionType>Hagan</ReversionType>
+          <ParamType>Constant</ParamType>
+          <InitialValue>0.03</InitialValue>
+        </Reversion>
+        <ParameterTransformation>
+          <ShiftHorizon>0</ShiftHorizon>
+          <Scaling>1</Scaling>
+        </ParameterTransformation>
+      </LGM>
+      <LGM>
+        <Qualifier>EUR</Qualifier>
+        <CalibrationType>None</CalibrationType>
+        <Volatility>
+          <Calibrate>false</Calibrate>
+          <VolatilityType>Hagan</VolatilityType>
+          <ParamType>Constant</ParamType>
+          <InitialValue>0.015</InitialValue>
+        </Volatility>
+        <Reversion>
+          <Calibrate>false</Calibrate>
+          <ReversionType>Hagan</ReversionType>
+          <ParamType>Constant</ParamType>
+          <InitialValue>0.02</InitialValue>
+        </Reversion>
+      </LGM>
+    </InterestRateModels>
+    <InstantaneousCorrelations>
+      <Correlation factor1="IR:EUR" factor2="IR:USD">0.25</Correlation>
+    </InstantaneousCorrelations>
+  </CrossAssetModel>
+  <Market>
+    <BaseCurrency>EUR</BaseCurrency>
+    <Currencies>
+      <Currency>EUR</Currency>
+      <Currency>USD</Currency>
+    </Currencies>
+    <YieldCurves>
+      <Configuration>
+        <Tenors>1M,3M,6M,1Y</Tenors>
+        <Interpolation>LogLinear</Interpolation>
+        <Extrapolation>FlatFwd</Extrapolation>
+      </Configuration>
+      <Configuration curve="USD">
+        <Tenors>1Y,2Y</Tenors>
+      </Configuration>
+    </YieldCurves>
+    <Indices>
+      <Index>EUR-EURIBOR-6M</Index>
+    </Indices>
+    <SwaptionVolatilities>
+      <Simulate>false</Simulate>
+      <ReactionToTimeDecay>ForwardVariance</ReactionToTimeDecay>
+      <Expiries key="EUR">1Y,2Y</Expiries>
+      <Terms key="EUR">1Y,5Y</Terms>
+    </SwaptionVolatilities>
+  </Market>
+</Simulation>
