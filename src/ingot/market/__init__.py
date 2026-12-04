@@ -4,8 +4,8 @@ from .curves import _make_helper_curve, _make_curve, _curve_quote_ids
 from .snapshot import _selected_mappings, load_market_snapshot
 from .fixings import _project_asof_fixing, _read_fixings
 from .build import _build_market_at_asof, build_market
-from .views import build_continuous_curve_view
+from .views import build_continuous_curve_view, build_model_clock_discount_views
 from .contracts import _schedules, compile_cashflow_specs, compile_capfloor_contracts, capfloor_calibration_specs
 from .evaluation import evaluate_cashflows, compile_cashflows
 
-__all__ = ['load_market_snapshot', 'build_market', 'build_continuous_curve_view', 'compile_cashflow_specs', 'compile_capfloor_contracts', 'capfloor_calibration_specs', 'evaluate_cashflows', 'compile_cashflows']
+__all__ = ['load_market_snapshot', 'build_market', 'build_continuous_curve_view', 'build_model_clock_discount_views', 'compile_cashflow_specs', 'compile_capfloor_contracts', 'capfloor_calibration_specs', 'evaluate_cashflows', 'compile_cashflows']

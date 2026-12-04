@@ -14,7 +14,7 @@ try:
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 from ingot.adapters.ore_input import UnsupportedInputError
-from ingot.curve_views import ContinuousCurveView
+from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
@@ -23,11 +23,11 @@ from ingot.scenario_identity import canonical_day_counter
 from .conventions import _continuous_day_count_time, _date, _pydate
 
 
-def build_continuous_curve_view(
+def _build_source_discount_curve_view(
     market: BuiltMarket,
     currency: str,
-    index: str,
     dates: Sequence[date],
+    index: str | None = None,
 ) -> ContinuousCurveView:
     """Expose an explicitly shared discount/projection curve on continuous time.
 
@@ -37,22 +37,27 @@ def build_continuous_curve_view(
     The returned view holds no QuantLib handle and does not change the global date.
     """
     currency = currency.upper()
-    if currency not in market.discount_curves or index not in market.forwarding_curves:
-        raise UnsupportedInputError(f"missing discount or forwarding curve for {currency}/{index}")
+    if currency not in market.discount_curves:
+        raise UnsupportedInputError(f"missing discount curve for {currency}")
     discount_provenance = market.provenance.get(f"discount:{currency}")
-    forward_provenance = market.provenance.get(f"forward:{index}")
-    if not discount_provenance or not forward_provenance:
+    if not discount_provenance:
         raise UnsupportedInputError("continuous scenario curve requires explicit raw curve provenance")
     discount_id = discount_provenance.get("curve_id")
-    forward_id = forward_provenance.get("curve_id")
-    if not discount_id or discount_id != forward_id:
-        raise UnsupportedInputError("single-curve scenario requires matching discount and forwarding CurveId values")
+    forward_provenance = None
+    if index is not None:
+        if index not in market.forwarding_curves:
+            raise UnsupportedInputError(f"missing forwarding curve for {index}")
+        forward_provenance = market.provenance.get(f"forward:{index}")
+        if not forward_provenance or discount_id != forward_provenance.get("curve_id"):
+            raise UnsupportedInputError("single-curve scenario requires matching discount and forwarding CurveId values")
     curve = market.discount_curves[currency]
-    if curve is not market.forwarding_curves[index]:
+    if index is not None and curve is not market.forwarding_curves[index]:
         raise UnsupportedInputError("discount and forwarding curves must be the same built market object")
     if curve.referenceDate() != _date(market.asof):
         raise ValueError("built curve reference date does not match market asof")
-    recipes = {discount_provenance.get("recipe"), forward_provenance.get("recipe")}
+    recipes = {discount_provenance.get("recipe")}
+    if forward_provenance is not None:
+        recipes.add(forward_provenance.get("recipe"))
     if not recipes.issubset({"direct-zero", "simple-overnight-deposit-ois"}):
         raise UnsupportedInputError("continuous scenario adapter supports only log-linear discount curves")
     dates = tuple(dates)
@@ -111,7 +116,7 @@ def build_continuous_curve_view(
                    + weight * (node_log_discounts[upper] - node_log_discounts[lower]))
 
     provenance_payload = repr((discount_id, tuple(discount_provenance.items()),
-                               tuple(forward_provenance.items()), day_counter.name(),
+                               tuple(forward_provenance.items()) if forward_provenance else None, day_counter.name(),
                                "LogLinearDiscount", horizon,
                                tuple((_pydate(node[0]), t, df)
                                      for node, (t, df) in zip(nodes, interpolation_knots))))
@@ -119,3 +124,40 @@ def build_continuous_curve_view(
     return ContinuousCurveView(asof, day_counter.name(), "LogLinearDiscount",
                                horizon, curve_provenance, time_from_date, discount_time,
                                interpolation_knots)
+
+
+def build_continuous_curve_view(
+    market: BuiltMarket, currency: str, index: str, dates: Sequence[date]
+) -> ContinuousCurveView:
+    """Keep the existing single-curve source-clock scenario adapter."""
+    return _build_source_discount_curve_view(market, currency, dates, index)
+
+
+def build_model_clock_discount_views(
+    market: BuiltMarket, currencies: Sequence[str], dates: Sequence[date],
+    *, model_day_counter: str = "ACT/365F",
+) -> dict[str, ModelClockCurveView]:
+    """Expose raw discount curves on one ACT/365F model clock.
+
+    Source curve dates, original day counters, interpolation and provenance
+    remain attached to each view. A curve's own quoted knot is never moved to
+    a nearby model-grid date.
+    """
+    if canonical_day_counter(model_day_counter) != "ACT/365F":
+        raise UnsupportedInputError("shared model curve clock must be ACT/365F")
+    dates = tuple(dates)
+    names = tuple(str(currency).upper() for currency in currencies)
+    if not names or len(set(names)) != len(names):
+        raise ValueError("model-clock currencies must be nonempty and unique")
+    result = {}
+    for currency in names:
+        source = _build_source_discount_curve_view(market, currency, dates)
+        raw_curve = market.discount_curves[currency]
+        dated_knots = tuple((_pydate(node_date), float(df))
+                            for node_date, df in raw_curve.nodes())
+        result[currency] = ModelClockCurveView(source, dated_knots, model_day_counter)
+        for value_date in dates:
+            if abs(result[currency].discount_date(value_date)
+                   - raw_curve.discount(_date(value_date), False)) > 1e-12:
+                raise ValueError("model-clock date mapping fails to recover source curve")
+    return result

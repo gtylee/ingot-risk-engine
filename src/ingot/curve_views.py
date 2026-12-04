@@ -142,6 +142,107 @@ class ContinuousCurveView:
         return self.instantaneous_forward_time(self._time(self._date_time(value_date)))
 
 
+@dataclass(frozen=True, slots=True)
+class ModelClockCurveView:
+    """A source discount curve on a common ACT/365F simulation clock.
+
+    The source curve retains its own clock and dated interpolation knots. Only
+    the time coordinate changes; no discount factor is recalibrated or sampled
+    onto the scenario observation grid.
+    """
+    source: ContinuousCurveView
+    dated_knots: tuple[tuple[date, float], ...]
+    day_counter: str = "ACT/365F"
+
+    def __post_init__(self):
+        if canonical_day_counter(self.day_counter) != "ACT/365F":
+            raise ValueError("shared model curve clock must be ACT/365F")
+        if self.source.day_counter not in {"ACT/360", "ACT/365F"}:
+            raise ValueError("model-clock conversion supports ACT/360 and ACT/365F source curves")
+        knots = tuple((d, float(df)) for d, df in self.dated_knots)
+        if len(knots) != len(self.source.interpolation_knots):
+            raise ValueError("dated source knots must match source interpolation knots")
+        for (knot_date, df), (source_time, source_df) in zip(knots, self.source.interpolation_knots):
+            if (not isinstance(knot_date, date) or isinstance(knot_date, datetime)
+                    or abs(self.source.time_from_date(knot_date) - source_time) > 1e-12
+                    or abs(df - source_df) > 1e-12):
+                raise ValueError("dated source knot differs from its source-curve clock or discount")
+        object.__setattr__(self, "dated_knots", knots)
+        object.__setattr__(self, "day_counter", "ACT/365F")
+        if abs(self.discount_time(0.0) - 1.0) > 1e-12:
+            raise ValueError("model-clock curve must satisfy P(0)=1")
+
+    @property
+    def reference_date(self) -> date:
+        return self.source.reference_date
+
+    @property
+    def source_day_counter(self) -> str:
+        return self.source.day_counter
+
+    @property
+    def source_identity(self) -> str:
+        return self.source.provenance
+
+    @property
+    def model_identity(self) -> str:
+        payload = repr((self.source_identity, self.day_counter, self.dated_knots))
+        return sha256(payload.encode("utf-8")).hexdigest()
+
+    @property
+    def provenance(self) -> str:
+        return f"model-clock:{self.model_identity}"
+
+    @property
+    def interpolation(self) -> str:
+        return self.source.interpolation
+
+    @property
+    def _source_per_model_year(self) -> float:
+        return 365.0 / 360.0 if self.source.day_counter == "ACT/360" else 1.0
+
+    @property
+    def horizon(self) -> float:
+        return self.source.horizon / self._source_per_model_year
+
+    @property
+    def interpolation_knots(self) -> tuple[tuple[float, float], ...]:
+        return tuple((self.time_from_date(knot_date), df) for knot_date, df in self.dated_knots)
+
+    def time_from_date(self, value_date: date) -> float:
+        if not isinstance(value_date, date) or isinstance(value_date, datetime):
+            raise ValueError("model-clock query requires a calendar date")
+        if value_date < self.reference_date:
+            raise ValueError("model-clock date precedes the source reference date")
+        return (value_date - self.reference_date).days / 365.0
+
+    def discount_time(self, time: float) -> float:
+        time = float(time)
+        if not isfinite(time) or time < 0 or time > self.horizon:
+            raise ValueError("model-clock time exceeds the source curve horizon")
+        return self.source.discount_time(time * self._source_per_model_year)
+
+    def discount(self, time: float) -> float:
+        return self.discount_time(time)
+
+    def discount_date(self, value_date: date) -> float:
+        self.time_from_date(value_date)
+        return self.source.discount_date(value_date)
+
+    def instantaneous_forward_time(self, time: float) -> float:
+        time = float(time)
+        if not isfinite(time) or time < 0 or time > self.horizon:
+            raise ValueError("model-clock forward time exceeds the source curve horizon")
+        return (self._source_per_model_year
+                * self.source.instantaneous_forward_time(time * self._source_per_model_year))
+
+    def instantaneous_forward(self, time: float) -> float:
+        return self.instantaneous_forward_time(time)
+
+    def instantaneous_forward_date(self, value_date: date) -> float:
+        return self.instantaneous_forward_time(self.time_from_date(value_date))
+
+
 def curve_fingerprint(curve, dates, times) -> str:
     """Bind scenario paths to curve provenance, metadata, clock and grid values.
 

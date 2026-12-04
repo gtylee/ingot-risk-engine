@@ -232,3 +232,38 @@ after RNG order and grids align. Before then, report Monte Carlo error in
 standard errors and grid bias separately; that is statistical evidence, not
 pathwise parity. Finish with deterministic CVA/DVA from the accepted deflated
 cube.
+
+## Shared model clock over raw discount curves
+
+`build_model_clock_discount_views` exposes each built currency discount curve on a
+common ACT/365F simulation clock. The view retains its source curve, native
+ACT/360 or ACT/365F clock, dated interpolation knots, source provenance, and
+separate model-view identity. The transformation is exact for these two day
+counters: a model time `t` maps to source time `365t/360` for ACT/360 and to
+`t` for ACT/365F. Discount factors at source knot dates and off-knot dates are
+unchanged. Observation dates are never inserted as interpolation knots, and
+queries after a source horizon fail. This changes neither quote clocks nor
+calibrated model parameter clocks.
+
+The raw GBP/USD pricing fixture has EUR, GBP, and USD discount curves with
+mixed day counters; they now share a model grid for dates within all three
+source horizons. The fixture's longest FX settlements extend beyond those
+horizons, so full raw path valuation still requires longer quoted curves. The
+adapter does not extrapolate them.
+
+## Next DCF slice
+
+Keep each raw currency discount curve and each raw index projection curve as
+separate typed roles, even if a fixture maps both to one curve ID. Compile
+contract dates before valuation: accrual start/end, index value/maturity and
+fixing dates, and payment date remain distinct. For a floating coupon, use the
+index's own accrual day counter for its projected fixing, then apply gearing
+and spread once; use the leg's coupon accrual fraction for the signed payment
+amount. Discount on the payment date with the leg currency's discount curve.
+Observed fixings remain locked after their fixing date, while paid flows leave
+ex-dividend marks and enter the paid ledger. Reject unsupported payment lags,
+index conventions, or missing historical fixings explicitly until each is
+covered by a raw-input acceptance case. The date separation follows ORE's
+`ored/portfolio/legdata.cpp` Ibor leg construction and
+`ored/portfolio/makenonstandardlegs.cpp` date-array checks; it must not be
+replaced with a currency-specific shortcut.
