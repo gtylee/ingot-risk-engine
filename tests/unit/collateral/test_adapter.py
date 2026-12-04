@@ -28,10 +28,13 @@ def raw_marks(identity=IDENTITY):
 
 
 def gap_paths(defaults, closes, amounts, identity=IDENTITY, currency="EUR",
-              path_ids=None, convention="accumulated_to_closeout", deflation_status="raw"):
+              path_ids=None, convention="accumulated_to_closeout", deflation_status="raw",
+              netting_set="ns-a"):
+    included = tuple(("manual-gap",) if any(value != 0 for value in row) else () for row in amounts)
     return GapCashflowPaths(defaults, closes, amounts, currency,
                             identity.path_ids if path_ids is None else path_ids,
-                            identity, convention, deflation_status)
+                            identity, convention, deflation_status, netting_set,
+                            "test-ledger", ("manual-gap",), "manual-policy", included)
 
 
 def test_raw_marks_adapter_aggregates_netting_set_and_preserves_identity():
@@ -137,6 +140,12 @@ def test_closeout_rejects_gap_identity_mismatch_and_output_types_validate_axes()
             raw_marks(), ASSIGNMENTS, "ns-a", SCHEDULE, schedule, gap,
             CsaTerms(currency="EUR"), expected_identity=IDENTITY,
         )
+    wrong_netting = gap_paths(schedule.default_dates, schedule.closeout_dates, ((0, 0),), netting_set="ns-b")
+    with pytest.raises(ValueError, match="netting set"):
+        collateralized_closeout_from_raw_marks(
+            raw_marks(), ASSIGNMENTS, "ns-a", SCHEDULE, schedule, wrong_netting,
+            CsaTerms(currency="EUR"), expected_identity=IDENTITY,
+        )
     wrong_dates = gap_paths((D(2),), (D(2),), ((0, 0),))
     with pytest.raises(ValueError, match="axes must exactly match"):
         collateralized_closeout_from_raw_marks(
@@ -147,7 +156,7 @@ def test_closeout_rejects_gap_identity_mismatch_and_output_types_validate_axes()
         CollateralStatePaths(DATES, ((1, 2),), ((0, 0),), ((1, 2),), "EUR", IDENTITY)
     with pytest.raises(ValueError, match="finite"):
         CollateralizedCloseoutPaths((D(2),), (D(3),), ((float("inf"), 0),),
-                                    ((0, 0),), "EUR", IDENTITY)
+                                    ((0, 0),), "EUR", IDENTITY, "ns-a")
     with pytest.raises(ValueError, match="base and measure currencies"):
         CollateralizedCloseoutPaths((D(2),), (D(3),), ((0, 0),),
-                                    ((0, 0),), "USD", IDENTITY)
+                                    ((0, 0),), "USD", IDENTITY, "ns-a")

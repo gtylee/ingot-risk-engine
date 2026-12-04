@@ -17,8 +17,10 @@ def scenario_identity(asof, npaths=1, currency="EUR"):
 
 
 def gap_paths(defaults, closes, amounts, identity):
+    included = tuple(("manual-gap",) if any(value != 0 for value in row) else () for row in amounts)
     return GapCashflowPaths(defaults, closes, amounts, identity.base_currency,
-                            identity.path_ids, identity, "accumulated_to_closeout", "raw")
+                            identity.path_ids, identity, "accumulated_to_closeout", "raw",
+                            "ns-test", "ledger-test", ("manual-gap",), "manual-policy", included)
 
 
 def test_signed_threshold_targets():
@@ -57,7 +59,8 @@ def test_no_initial_call_and_default_cancels_pending_and_freezes_balance():
     identity = scenario_identity(D(1))
     gap = gap_paths(closeout.default_dates, closeout.closeout_dates, ((7,),), identity)
     out = collateralized_closeout_paths(dates, ((50,), (100,), (200,), (210,)), schedule,
-                                        closeout, csa, gap_cashflows=gap, identity=identity)
+                                        closeout, csa, gap_cashflows=gap, identity=identity,
+                                        netting_set="ns-test")
     assert out.frozen_collateral == ((0,),)  # call from day 2 is still pending and cancelled
     assert out.raw_exposure == ((217,),)
 
@@ -86,7 +89,8 @@ def test_due_settlement_precedes_default_and_gap_cash_is_added():
     identity = scenario_identity(D(1))
     gap = gap_paths(closeout.default_dates, closeout.closeout_dates, ((5,),), identity)
     out = collateralized_closeout_paths(dates, ((0,), (100,), (110,)), schedule,
-                                        closeout, csa, gap_cashflows=gap, identity=identity)
+                                        closeout, csa, gap_cashflows=gap, identity=identity,
+                                        netting_set="ns-test")
     assert out.frozen_collateral == ((100,),)
     assert out.raw_exposure == ((15,),)
 
@@ -99,7 +103,8 @@ def test_frozen_balance_accrues_to_closeout_and_gap_uses_closeout_value():
     identity = scenario_identity(D(1))
     gap = gap_paths(closeout.default_dates, closeout.closeout_dates, ((5,),), identity)
     out = collateralized_closeout_paths(dates, ((0,), (100,), (110,), (120,)), schedule,
-                                        closeout, csa, gap_cashflows=gap, identity=identity)
+                                        closeout, csa, gap_cashflows=gap, identity=identity,
+                                        netting_set="ns-test")
     accrued = 100 * (1 + .365) ** (1 / 365)
     assert out.frozen_collateral[0] == pytest.approx((accrued,))
     assert out.raw_exposure[0] == pytest.approx((125 - accrued,))
@@ -114,15 +119,18 @@ def test_hypothetical_defaults_preserve_earlier_survival_calls():
     identity = scenario_identity(D(1))
     batched_gap = gap_paths(batched.default_dates, batched.closeout_dates, ((0,), (0,)), identity)
     out = collateralized_closeout_paths(dates, values, schedule, batched, csa,
-                                        gap_cashflows=batched_gap, identity=identity)
+                                        gap_cashflows=batched_gap, identity=identity,
+                                        netting_set="ns-test")
     first_schedule = CloseoutSchedule((D(2),), (D(2),))
     first_gap = gap_paths(first_schedule.default_dates, first_schedule.closeout_dates, ((0,),), identity)
     first = collateralized_closeout_paths(
-        dates, values, schedule, first_schedule, csa, gap_cashflows=first_gap, identity=identity)
+        dates, values, schedule, first_schedule, csa, gap_cashflows=first_gap, identity=identity,
+        netting_set="ns-test")
     second_schedule = CloseoutSchedule((D(3),), (D(3),))
     second_gap = gap_paths(second_schedule.default_dates, second_schedule.closeout_dates, ((0,),), identity)
     second = collateralized_closeout_paths(
-        dates, values, schedule, second_schedule, csa, gap_cashflows=second_gap, identity=identity)
+        dates, values, schedule, second_schedule, csa, gap_cashflows=second_gap, identity=identity,
+        netting_set="ns-test")
     assert out.frozen_collateral == ((0,), (100,))
     assert out.raw_exposure == ((100,), (0,))
     assert out.frozen_collateral == first.frozen_collateral + second.frozen_collateral
@@ -137,7 +145,8 @@ def test_calls_after_default_are_frozen_without_future_settlement_requirements()
     gap = gap_paths(closeout.default_dates, closeout.closeout_dates, ((0,),), identity)
     out = collateralized_closeout_paths(
         dates, ((0,), (10,), (20,)), schedule, closeout,
-        CsaTerms(settlement_lag_days=2, currency="EUR"), gap_cashflows=gap, identity=identity)
+        CsaTerms(settlement_lag_days=2, currency="EUR"), gap_cashflows=gap,
+        identity=identity, netting_set="ns-test")
     assert out.frozen_collateral == ((0,),)
     assert out.raw_exposure == ((20,),)
 
@@ -171,4 +180,4 @@ def test_rejects_missing_exact_settlement_and_closeout_dates():
     gap = gap_paths(bad.default_dates, bad.closeout_dates, ((0,),), identity)
     with pytest.raises(ValueError, match="exact value grid"):
         collateralized_closeout_paths(dates, ((0,), (1,), (1,)), schedule, bad, CsaTerms(currency="EUR"),
-                                      gap_cashflows=gap, identity=identity)
+                                      gap_cashflows=gap, identity=identity, netting_set="ns-test")

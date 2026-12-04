@@ -123,6 +123,92 @@ def _validate_identity_currency(identity: ScenarioIdentity, currency: str):
 
 
 @dataclass(frozen=True)
+class PaidCashflowLedger:
+    """Signed paid cashflows [payment, path] from one identified netting set."""
+    ledger_id: str
+    netting_set: str
+    payment_ids: tuple[str, ...]
+    payment_dates: tuple[date, ...]
+    amounts: tuple[tuple[float, ...], ...]
+    currency: str
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
+
+    def __post_init__(self):
+        if not isinstance(self.identity, ScenarioIdentity):
+            raise ValueError("payment ledger requires ScenarioIdentity")
+        ids = tuple(self.payment_ids)
+        dates = tuple(self.payment_dates)
+        paths = tuple(self.path_ids)
+        amounts = tuple(tuple(float(x) for x in row) for row in self.amounts)
+        if (not isinstance(self.ledger_id, str) or not self.ledger_id.strip()
+                or not isinstance(self.netting_set, str) or not self.netting_set.strip()):
+            raise ValueError("ledger_id and netting_set are required")
+        if not ids or len(set(ids)) != len(ids) or any(not isinstance(x, str) or not x for x in ids):
+            raise ValueError("payment_ids must be non-empty, unique strings")
+        if len(dates) != len(ids) or any(type(d) is not date for d in dates) or any(a > b for a, b in zip(dates, dates[1:])):
+            raise ValueError("payment dates must match payment ids and be non-decreasing")
+        if not paths or paths != self.identity.path_ids or len(amounts) != len(ids):
+            raise ValueError("payment ledger axes must match scenario identity")
+        if any(len(row) != len(paths) for row in amounts) or any(not math.isfinite(x) for row in amounts for x in row):
+            raise ValueError("payment amounts must be finite with [payment, path] dimensions")
+        _validate_identity_currency(self.identity, self.currency)
+        object.__setattr__(self, "payment_ids", ids)
+        object.__setattr__(self, "payment_dates", dates)
+        object.__setattr__(self, "amounts", amounts)
+        object.__setattr__(self, "path_ids", paths)
+        object.__setattr__(self, "currency", self.currency.upper())
+
+
+@dataclass(frozen=True)
+class GapCashflowAccumulationFactors:
+    """Explicit positive accumulation factors [default, payment, path]."""
+    ledger_id: str
+    policy_id: str
+    payment_ids: tuple[str, ...]
+    default_dates: tuple[date, ...]
+    closeout_dates: tuple[date, ...]
+    factors: tuple[tuple[tuple[float, ...], ...], ...]
+    currency: str
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
+
+    def __post_init__(self):
+        if not isinstance(self.identity, ScenarioIdentity):
+            raise ValueError("accumulation factors require ScenarioIdentity")
+        defaults = _ordered_dates(self.default_dates, "default_dates")
+        closes = _ordered_dates(self.closeout_dates, "closeout_dates")
+        payment_ids, paths = tuple(self.payment_ids), tuple(self.path_ids)
+        factors = tuple(tuple(tuple(float(x) for x in path_row) for path_row in event_row)
+                        for event_row in self.factors)
+        if (not isinstance(self.ledger_id, str) or not self.ledger_id.strip()
+                or not isinstance(self.policy_id, str) or not self.policy_id.strip()):
+            raise ValueError("ledger_id and explicit accumulation policy_id are required")
+        if len(defaults) != len(closes) or any(d > c for d, c in zip(defaults, closes)):
+            raise ValueError("accumulation default and closeout axes must match")
+        if (not payment_ids or len(set(payment_ids)) != len(payment_ids)
+                or any(not isinstance(x, str) or not x for x in payment_ids)):
+            raise ValueError("accumulation payment_ids must be non-empty and unique")
+        if paths != self.identity.path_ids or len(factors) != len(defaults):
+            raise ValueError("accumulation factor event/path axes must match identity")
+        if any(len(event) != len(payment_ids) for event in factors) or any(
+            len(row) != len(paths) for event in factors for row in event
+        ):
+            raise ValueError("accumulation factors must have [default, payment, path] dimensions")
+        if any(not math.isfinite(x) or x <= 0 for event in factors for row in event for x in row):
+            raise ValueError("accumulation factors must be finite and positive")
+        _validate_identity_currency(self.identity, self.currency)
+        if defaults[0] < self.identity.clock_reference_date:
+            raise ValueError("accumulation dates precede scenario reference date")
+        object.__setattr__(self, "default_dates", defaults)
+        object.__setattr__(self, "closeout_dates", closes)
+        object.__setattr__(self, "payment_ids", payment_ids)
+        object.__setattr__(self, "factors", factors)
+        object.__setattr__(self, "path_ids", paths)
+        object.__setattr__(self, "currency", self.currency.upper())
+
+
+@dataclass(frozen=True)
 class GapCashflowPaths:
     """Raw net gap cashflows accumulated to closeout, indexed [default event, path]."""
     default_dates: tuple[date, ...]
@@ -133,6 +219,11 @@ class GapCashflowPaths:
     identity: ScenarioIdentity
     convention: str
     deflation_status: str
+    netting_set: str
+    source_ledger_id: str
+    source_payment_ids: tuple[str, ...]
+    accumulation_policy_id: str
+    included_payment_ids: tuple[tuple[str, ...], ...]
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -141,6 +232,8 @@ class GapCashflowPaths:
             raise ValueError("gap cashflow default and closeout axes must match and closeout cannot precede default")
         amounts = tuple(tuple(float(x) for x in row) for row in self.amounts)
         paths = tuple(self.path_ids)
+        source_ids = tuple(self.source_payment_ids)
+        included = tuple(tuple(row) for row in self.included_payment_ids)
         if not amounts or len(amounts) != len(defaults) or not paths or any(len(row) != len(paths) for row in amounts):
             raise ValueError("gap cashflow amounts must have [default event, path] dimensions")
         if any(not math.isfinite(x) for row in amounts for x in row):
@@ -149,6 +242,19 @@ class GapCashflowPaths:
             raise ValueError("gap cashflow convention must be accumulated_to_closeout")
         if self.deflation_status != "raw":
             raise ValueError("gap cashflows must be raw and not numeraire-deflated")
+        if (not isinstance(self.netting_set, str) or not self.netting_set.strip()
+                or not isinstance(self.source_ledger_id, str) or not self.source_ledger_id.strip()
+                or not isinstance(self.accumulation_policy_id, str) or not self.accumulation_policy_id.strip()
+                or not source_ids or len(set(source_ids)) != len(source_ids)
+                or any(not isinstance(x, str) or not x for x in source_ids)):
+            raise ValueError("netting set, source ledger and explicit accumulation policy are required")
+        if len(included) != len(defaults) or any(
+            len(row) != len(set(row)) or any(not isinstance(x, str) or not x for x in row)
+            for row in included
+        ):
+            raise ValueError("included payment IDs must be unique and match default event axes")
+        if any(payment_id not in source_ids for row in included for payment_id in row):
+            raise ValueError("included payment IDs must belong to the originating payment ledger")
         _validate_identity_currency(self.identity, self.currency)
         if paths != self.identity.path_ids or defaults[0] < self.identity.clock_reference_date:
             raise ValueError("gap cashflow axes must match scenario path order and reference date")
@@ -157,6 +263,8 @@ class GapCashflowPaths:
         object.__setattr__(self, "amounts", amounts)
         object.__setattr__(self, "path_ids", paths)
         object.__setattr__(self, "currency", self.currency.upper())
+        object.__setattr__(self, "source_payment_ids", source_ids)
+        object.__setattr__(self, "included_payment_ids", included)
 
 
 @dataclass(frozen=True)
@@ -167,6 +275,7 @@ class CollateralizedCloseoutPaths:
     frozen_collateral: tuple[tuple[float, ...], ...]
     currency: str
     identity: ScenarioIdentity
+    netting_set: str
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -180,6 +289,8 @@ class CollateralizedCloseoutPaths:
             raise ValueError("closeout outputs must have matching [default event, path] dimensions")
         if any(not math.isfinite(x) for row in exposure + frozen for x in row):
             raise ValueError("closeout outputs must be finite")
+        if not isinstance(self.netting_set, str) or not self.netting_set.strip():
+            raise ValueError("closeout output netting_set is required")
         _validate_identity_currency(self.identity, self.currency)
         if len(exposure[0]) != len(self.identity.path_ids) or defaults[0] < self.identity.clock_reference_date:
             raise ValueError("closeout output axes must match scenario identity")

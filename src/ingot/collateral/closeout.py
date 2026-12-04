@@ -11,6 +11,7 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
                                   closeout_schedule: CloseoutSchedule, terms: CsaTerms,
                                   *, gap_cashflows: GapCashflowPaths,
                                   identity: ScenarioIdentity,
+                                  netting_set: str,
                                   initial_vm: float = 0.0) -> CollateralizedCloseoutPaths:
     """Compute un-deflated closeout exposure, preserving default and closeout dates."""
     dates = tuple(dates)
@@ -28,6 +29,8 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         raise TypeError("typed GapCashflowPaths are required for closeout")
     if gap_cashflows.identity != identity:
         raise ValueError("gap cashflow scenario identity does not match raw value identity")
+    if gap_cashflows.netting_set != netting_set:
+        raise ValueError("gap cashflow netting set does not match raw value netting set")
     if gap_cashflows.currency.upper() != terms.currency.upper() or gap_cashflows.path_ids != identity.path_ids:
         raise ValueError("gap cashflow currency and path ordering must match collateral identity")
     if (gap_cashflows.default_dates != closeout_schedule.default_dates
@@ -49,4 +52,4 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         exposures.append(tuple(vals[ci][p] + gap_cashflows.amounts[event][p] - collateral_at_close[p]
                                for p in range(len(vals[ci]))))
     return CollateralizedCloseoutPaths(closeout_schedule.default_dates, closeout_schedule.closeout_dates,
-                                       tuple(exposures), tuple(frozen_rows), terms.currency, identity)
+                                       tuple(exposures), tuple(frozen_rows), terms.currency, identity, netting_set)

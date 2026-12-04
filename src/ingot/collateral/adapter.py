@@ -78,5 +78,6 @@ def collateralized_closeout_from_raw_marks(
                                  terms, expected_identity)
     result = collateralized_closeout_paths(marks.dates, values, margin_schedule,
                                             closeout_schedule, terms, gap_cashflows=gap_cashflows,
-                                            identity=expected_identity, initial_vm=initial_vm)
+                                            identity=expected_identity, netting_set=netting_set,
+                                            initial_vm=initial_vm)
     return replace(result, identity=expected_identity)
