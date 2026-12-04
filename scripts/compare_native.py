@@ -7,6 +7,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -121,6 +122,18 @@ def run_command(command: list[str], cwd: Path, env: dict[str, str] | None = None
     except Exception as exc:  # includes timeouts and unavailable executables
         return {"command": command, "cwd": str(cwd), "exit_code": None,
                 "error": f"{type(exc).__name__}: {exc}"}
+
+
+_EXCEPTION_LINE = re.compile(r"^[\w.]+(?:Error|Exception):\s*.+$")
+
+
+def extract_exception(output: str) -> str:
+    """Return the exception line from a traceback, even if run logs follow it."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    for line in reversed(lines):
+        if _EXCEPTION_LINE.match(line):
+            return line
+    return lines[-1] if lines else "PythonORE exited without diagnostic output"
 
 
 def source_provenance(repo: Path) -> dict[str, Any]:
@@ -411,7 +424,7 @@ def main() -> int:
                 unsupported = pythonore.get("status") == "UNSUPPORTED" or "NotImplemented" in output
                 provenance["pythonore_status"] = "UNSUPPORTED" if unsupported else "EXECUTION_FAILURE"
                 pythonore["status"] = provenance["pythonore_status"]
-                pythonore["reason"] = output.splitlines()[-1] if output else pythonore.get("error")
+                pythonore["reason"] = extract_exception(output) if output else pythonore.get("error")
                 for analytic in manifest:
                     provenance["pythonore_comparisons"].append({
                         "file": analytic["file"], "status": provenance["pythonore_status"],
