@@ -19,6 +19,10 @@ from ingot.ore_definitions.types import (
     YieldCurveConfiguration,
 )
 from ingot.ore_definitions.xml_reader import SimulationXmlError, parse_period, parse_simulation_xml
+from ingot.ore_definitions.sensitivity import (
+    RiskDefinitionError, SensitivityDefinitions, SourceShift, parse_sensitivity_xml,
+)
+from ingot.ore_definitions.stress import StressCase, StressDefinitions, StressShift, parse_stress_xml
 
 __all__ = [
     "CloseOutGrid",
@@ -40,4 +44,12 @@ __all__ = [
     "YieldCurveConfiguration",
     "parse_period",
     "parse_simulation_xml",
+    "RiskDefinitionError",
+    "SensitivityDefinitions",
+    "SourceShift",
+    "StressCase",
+    "StressDefinitions",
+    "StressShift",
+    "parse_sensitivity_xml",
+    "parse_stress_xml",
 ]
