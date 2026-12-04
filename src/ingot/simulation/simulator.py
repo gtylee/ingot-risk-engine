@@ -1,7 +1,7 @@
 """Seeded LGM and deterministic-rate FX path generation."""
 from __future__ import annotations
 
-from math import isfinite, sqrt
+from math import isfinite, log, sqrt
 from types import MappingProxyType
 from typing import Mapping
 
@@ -13,6 +13,13 @@ from .grid import SimulationConfig, SimulationGrid
 from .lgm import DiscountCurve, LGM1F, parameter_fingerprint
 from .multicurrency import MultiCcyLgmParams, _piecewise, model_spec_fingerprint
 from .paths import ScenarioPaths, _grid_fingerprint
+
+
+def _integrated_fx_variance(knots: tuple[float, ...], vols: tuple[float, ...],
+                            start: float, end: float) -> float:
+    edges = sorted({start, end, *(t for t in knots if start < t < end)})
+    return sum(_piecewise(knots, vols, left) ** 2 * (right - left)
+               for left, right in zip(edges, edges[1:]))
 
 
 def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spots: Mapping[str, float], grid: SimulationGrid, config: SimulationConfig, initial_rate_states: Mapping[str, float] | None = None) -> ScenarioPaths:
@@ -74,15 +81,7 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
             raise ValueError(f"curve day counter for {currency} must match the scenario grid clock")
         curve_fingerprints[currency] = curve_fingerprint(curve, grid.calendar_dates, grid.model_times)
 
-    # Split at every volatility breakpoint so no bucket is sampled by midpoint
-    # across a parameter discontinuity. Output remains [date, path].
     output_times = grid.model_times
-    # Single-factor LGM uses its exact integrated variance over each requested
-    # interval, preserving reference draw order. Only FX volatility jumps need
-    # additional stochastic transition boundaries.
-    knots = {t for p in fx for t in params.fx_vols[p][0]}
-    internal = tuple(sorted({*output_times, *(t for t in knots if 0 < t < output_times[-1])}))
-    output_index = {t: i for i, t in enumerate(internal)}
     rng = config.generator()
     paths = config.paths
     models = {c: LGM1F(params.ir_params[c]) for c in ir}
@@ -94,7 +93,7 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
     for p in fx: fx_out[p][0] = spotmap[p]
     half = (paths + 1) // 2 if config.antithetic else paths
 
-    for i, (t0, t1) in enumerate(zip(internal, internal[1:])):
+    for i, (t0, t1) in enumerate(zip(output_times, output_times[1:])):
         width = t1-t0
         draws = rng.standard_normal((len(ir) + len(fx), half))
         if config.antithetic: draws = np.concatenate((draws, -draws), axis=1)[:, :paths]
@@ -102,17 +101,17 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
             variance = models[c].zeta(t1)-models[c].zeta(t0)
             state[c] = state[c] + sqrt(max(variance, 0.0))*draws[j]
         for j, p in enumerate(fx, start=len(ir)):
-            base_ccy, quote_ccy = p.split("/")
+            foreign_ccy, domestic_ccy = p.split("/")
             knots_fx, vols = params.fx_vols[p]
-            sigma = _piecewise(knots_fx, vols, t0)
-            mid = (t0+t1)/2
-            carry = curves[quote_ccy].instantaneous_forward(mid)-curves[base_ccy].instantaneous_forward(mid)
-            log_spot[p] = log_spot[p] + (carry-.5*sigma*sigma)*width + sigma*sqrt(width)*draws[j]
-        if t1 in output_index:
-            row = output_index[t1]
-            if t1 in output_times:
-                for c in ir: rate_out[c][grid.model_times.index(t1)] = state[c]
-                for p in fx: fx_out[p][grid.model_times.index(t1)] = np.exp(log_spot[p])
+            variance = _integrated_fx_variance(knots_fx, vols, t0, t1)
+            foreign_curve, domestic_curve = curves[foreign_ccy], curves[domestic_ccy]
+            # Spot is domestic currency per foreign currency. Its exact
+            # deterministic carry is P_foreign(0,t)/P_domestic(0,t).
+            carry = (log(foreign_curve.discount(t1)) - log(foreign_curve.discount(t0))
+                     - log(domestic_curve.discount(t1)) + log(domestic_curve.discount(t0)))
+            log_spot[p] = log_spot[p] + carry - .5 * variance + sqrt(variance) * draws[j]
+        for c in ir: rate_out[c][i + 1] = state[c]
+        for p in fx: fx_out[p][i + 1] = np.exp(log_spot[p])
 
     nums = {c: np.vstack([models[c].numeraire(t, rate_out[c][i], curves[c]) for i, t in enumerate(output_times)]) for c in ir}
     # Normalize pathwise at the initial state, so every reported N(0) is one.

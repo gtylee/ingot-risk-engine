@@ -1,0 +1,151 @@
+"""Deliverable FX forward marks under a deterministic-rate domestic measure."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Mapping
+
+import numpy as np
+
+from ingot.curve_views import curve_fingerprint
+from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.scenario_identity import ScenarioIdentity
+from ingot.simulation import DiscountCurve, ScenarioPaths
+
+
+@dataclass(frozen=True, slots=True)
+class FXForwardPathValues:
+    """Domestic marks and signed settlement legs in [date, path] order."""
+
+    dates: tuple[date, ...]
+    values: np.ndarray
+    paid_cashflows: np.ndarray
+    bought_leg_cashflows: np.ndarray
+    sold_leg_cashflows: np.ndarray
+    identity: ScenarioIdentity
+    trade_id: str
+    settlement_date: date
+    domestic_currency: str
+    foreign_currency: str
+
+    def __post_init__(self):
+        dates = tuple(self.dates)
+        if (not dates or dates[0] != self.identity.clock_reference_date
+                or self.settlement_date not in dates or not self.trade_id):
+            raise ValueError("FX path result requires a trade and exact settlement grid date")
+        shape = (len(dates), len(self.identity.path_ids))
+        for name in ("values", "paid_cashflows", "bought_leg_cashflows", "sold_leg_cashflows"):
+            values = np.array(getattr(self, name), dtype=float, copy=True)
+            if values.shape != shape or not np.isfinite(values).all():
+                raise ValueError(f"{name} must be a finite [date, path] array")
+            values.setflags(write=False)
+            object.__setattr__(self, name, values)
+        if not np.array_equal(self.paid_cashflows,
+                              self.bought_leg_cashflows + self.sold_leg_cashflows):
+            raise ValueError("paid FX cashflows must equal the signed settlement legs")
+        object.__setattr__(self, "dates", dates)
+
+
+def path_fx_rate(paths: ScenarioPaths, from_currency: str, to_currency: str) -> np.ndarray:
+    """Return units of to_currency per from_currency, in [date,path] order."""
+    source, target = from_currency.upper(), to_currency.upper()
+    if len(paths.fx_spots) != 1:
+        raise ValueError("FX conversion requires exactly one oriented spot pair")
+    pair, spot = next(iter(paths.fx_spots.items()))
+    foreign, domestic = pair.split("/")
+    if source == target and source in {foreign, domestic}:
+        result = np.ones_like(spot)
+    elif (source, target) == (foreign, domestic):
+        result = np.array(spot, copy=True)
+    elif (source, target) == (domestic, foreign):
+        result = 1.0 / spot
+    else:
+        raise ValueError("requested FX conversion is outside the scenario pair")
+    result.setflags(write=False)
+    return result
+
+
+def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
+                           paths: ScenarioPaths,
+                           curves: Mapping[str, DiscountCurve]) -> FXForwardPathValues:
+    """Price both signed legs at their shared compiled settlement date.
+
+    The evaluated contract supplies the lifecycle-adjusted settlement date and
+    its t0 market factors. Its FX factors may use a third reporting currency;
+    their ratio identifies domestic per foreign spot. Payment-date marks are
+    ex-dividend under the domestic quote-currency measure.
+    """
+    if not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward):
+        raise TypeError("FX path pricing requires contractual and evaluated FX forward inputs")
+    if trade.trade_id != evaluated.trade_id or evaluated.maturity is None:
+        raise ValueError("FX contract and evaluated settlement must identify the same trade")
+    domestic = paths.identity.measure_currency
+    currencies = {trade.bought_currency, trade.sold_currency}
+    if (paths.measure != "QUOTE_CURRENCY" or paths.base_currency != domestic
+            or domestic not in currencies or len(currencies) != 2):
+        raise ValueError("FX path pricing requires the domestic quote-currency measure")
+    foreign = next(iter(currencies - {domestic}))
+    pair = f"{foreign}/{domestic}"
+    if (set(paths.fx_spots) != {pair} or set(paths.rate_states) != currencies
+            or set(paths.numeraires) != currencies or set(curves) != currencies
+            or set(paths.curve_fingerprints) != currencies):
+        raise ValueError("FX paths and curves must contain exactly the oriented currency pair")
+    if any(not hasattr(curves[currency], "time_from_date") for currency in currencies):
+        raise ValueError("FX path pricing requires explicit curve date-to-model-time mappings")
+    if any(np.any(paths.rate_states[currency] != 0.0) for currency in currencies):
+        raise ValueError("FX forward path pricing requires deterministic rate factors")
+    if any(paths.curve_fingerprints[currency] != curve_fingerprint(
+            curves[currency], paths.grid.calendar_dates, paths.grid.model_times)
+            for currency in currencies):
+        raise ValueError("FX curve provenance or values differ from simulated paths")
+    dates = paths.grid.calendar_dates
+    settlement = evaluated.maturity
+    if settlement <= dates[0] or settlement < trade.maturity or settlement not in dates:
+        raise ValueError("FX settlement must be after as-of and on the exact scenario grid")
+    if (evaluated.npv_currency != trade.sold_currency
+            or evaluated.notional_currency != min(currencies)
+            or evaluated.notional != (trade.bought_amount if trade.bought_currency == min(currencies)
+                                      else trade.sold_amount)):
+        raise ValueError("evaluated FX contract metadata differs from contractual legs")
+    maturity_index = dates.index(settlement)
+    maturity_time = paths.grid.model_times[maturity_index]
+    spot = paths.fx_spots[pair]
+    if not np.allclose(spot[0], spot[0, 0], rtol=1e-12, atol=0):
+        raise ValueError("FX paths must begin at one common observed spot")
+    initial_spot = float(spot[0, 0])
+    factors = {trade.bought_currency: evaluated.bought_fx_to_base,
+               trade.sold_currency: evaluated.sold_fx_to_base}
+    if not np.isclose(factors[foreign] / factors[domestic], initial_spot,
+                      rtol=1e-12, atol=0):
+        raise ValueError("evaluated FX cross rate differs from scenario spot orientation")
+    for currency, discount in ((trade.bought_currency, evaluated.bought_discount_factor),
+                               (trade.sold_currency, evaluated.sold_discount_factor)):
+        if not np.isclose(discount, curves[currency].discount(maturity_time),
+                          rtol=1e-12, atol=0):
+            raise ValueError("evaluated FX discount factor differs from scenario curve")
+
+    shape = spot.shape
+    values = np.zeros(shape)
+    paid = np.zeros(shape)
+    bought = np.zeros(shape)
+    sold = np.zeros(shape)
+    for i, (value_date, time) in enumerate(zip(dates, paths.grid.model_times)):
+        if value_date > settlement:
+            continue
+        foreign_to_domestic = spot[i]
+        if value_date == settlement:
+            bought[i] = trade.bought_amount * (1.0 if trade.bought_currency == domestic
+                                                else foreign_to_domestic)
+            sold[i] = -trade.sold_amount * (1.0 if trade.sold_currency == domestic
+                                             else foreign_to_domestic)
+            paid[i] = bought[i] + sold[i]
+            continue
+        domestic_bond = curves[domestic].discount(maturity_time) / curves[domestic].discount(time)
+        foreign_bond = curves[foreign].discount(maturity_time) / curves[foreign].discount(time)
+        bought_value = trade.bought_amount * (domestic_bond if trade.bought_currency == domestic
+                                               else foreign_to_domestic * foreign_bond)
+        sold_value = trade.sold_amount * (domestic_bond if trade.sold_currency == domestic
+                                           else foreign_to_domestic * foreign_bond)
+        values[i] = bought_value - sold_value
+    return FXForwardPathValues(dates, values, paid, bought, sold, paths.identity,
+                               trade.trade_id, settlement, domestic, foreign)

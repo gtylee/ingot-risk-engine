@@ -141,6 +141,21 @@ required curves and fixings without hidden state.
 
 ## FX carry and measure requirements
 
+For the implemented deterministic-rate quote-currency FX slice, a spot
+`S=domestic/foreign` carries exactly by `S(t)=S(0) P_foreign(0,t)/P_domestic(0,t)`
+when volatility is zero. Each stochastic transition uses this discount-ratio
+carry and integrates piecewise FX variance across every configured knot. The
+supported FX forward path pricer takes the contractual `FXForward` and its
+evaluated lifecycle result together; the latter supplies one adjusted settlement
+date for both signed legs. Marks are domestic, ex-dividend and zero from
+settlement onward; paid legs appear only on that date. Stochastic rate/FX
+hybrids remain unsupported.
+The raw GBP/USD acceptance fixture provides a third reporting currency and
+separate GBP/USD curve clocks. Its evaluated FX factors establish USD per GBP
+by their ratio, and its raw convention fixes the shared settlement date. Full
+raw path valuation awaits an explicit common model-clock curve adapter; this
+deterministic-rate kernel does not infer one from those unequal clocks.
+
 FX dynamics must state which currency is the base and quote for each pair, the
 pricing measure, and how its drift follows from the corresponding currency
 curves and any collateral/numeraire choice. Carry is not an untyped scalar with
