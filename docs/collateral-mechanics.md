@@ -13,15 +13,21 @@ For netting value `V`, the signed target is
 
 At each scheduled call, a transfer is the target less settled collateral and all
 pending transfers. A transfer is initiated when its absolute amount is at least
-the minimum transfer amount. Settled balances accrue at the CSA remuneration
-rate using simple Actual/365 between supplied dates. Due transfers settle before
-the day's call. A zero-day transfer settles on the call date. There is no initial
+the single symmetric minimum transfer amount. Settled balances accrue using the
+effective annual remuneration rate `r` as the cumulative factor
+`(1 + r) ** (days / 365)`. This keeps accrual unchanged when the observation grid
+is refined. Rates at or below -100% are rejected because they do not produce
+positive factors. Due transfers settle before the day's call. A zero-day transfer
+settles on the call date. There is no initial
 call at the first grid date. An optional existing initial VM balance is carried
 from that first date and accrues under the same rule.
 
-At default, due settlements are first applied; that day's new call is suppressed.
-Unsettled transfers are cancelled and calls stop. The settled balance accrues to
-the exact closeout date. Raw closeout exposure is the closeout-date value plus
+Each default date represents a separate hypothetical scenario. At that date,
+due settlements are first applied and only that date's new call is suppressed.
+Earlier survival calls still apply, including calls on prior default dates in a
+batched schedule. Unsettled transfers are cancelled and calls stop for that
+scenario. The settled balance accrues to the exact closeout date. Raw closeout
+exposure is the closeout-date value plus
 the supplied gap cashflows over `(default, closeout]`, less the accrued frozen
 balance. Default and closeout dates remain distinct in the output so callers can
 index default probabilities by default and apply any closeout-date deflation
@@ -29,16 +35,18 @@ outside this module.
 
 ## Input limits
 
-The accepted CSA is cash VM in one currency with scalar received/posted
-thresholds, MTA, calendar-day settlement lag and scalar remuneration rate.
+The kernel accepts terms for an active cash VM CSA in one currency with scalar
+received/posted thresholds, one symmetric MTA, calendar-day settlement lag and
+scalar effective annual remuneration rate. CSA active/inactive selection is
+outside this kernel; inactive CSA treatment and directional MTAs are unsupported.
 Initial margin, independent amounts, haircuts, cross-currency collateral,
 unsupported rounding, and an absent exact event date are rejected or outside the
-input model. CSA account closure after portfolio maturity is not inferred; the
+input model. CSA account closure after portfolio maturity is unsupported; the
 caller must provide any account-close event policy explicitly. Collateral is
 carried through the final supplied grid date unless a caller applies such a
-policy. This module does
-not bridge to the existing direct CVA integration. It returns raw exposures
-only; probability indexing and discounting remain the caller’s responsibility.
+policy. This module does not bridge to the existing direct CVA integration. It
+returns raw exposures only; probability indexing and discounting remain the
+caller’s responsibility.
 
 ## Independent reference status
 

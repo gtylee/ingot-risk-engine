@@ -1,4 +1,5 @@
 from datetime import date
+import math
 
 import pytest
 
@@ -32,7 +33,8 @@ def test_lag_remuneration_and_sign_reversal():
     assert result.pending[1] == (100,)
     assert result.settled[2] == (100,)
     assert result.pending[2] == (-200,)  # target reverses against settled balance
-    assert result.settled[3] == pytest.approx((-99.9,))
+    daily = (1 + .365) ** (1 / 365)
+    assert result.settled[3] == pytest.approx((100 * daily - 200,))
 
 
 def test_no_initial_call_and_default_cancels_pending_and_freezes_balance():
@@ -77,8 +79,55 @@ def test_frozen_balance_accrues_to_closeout_and_gap_uses_closeout_value():
     csa = CsaTerms(settlement_lag_days=1, remuneration_rate=.365, currency="EUR")
     closeout = CloseoutSchedule((D(3),), (D(4),), ((5,),))
     out = collateralized_closeout_paths(dates, ((0,), (100,), (110,), (120,)), schedule, closeout, csa)
-    assert out.frozen_collateral[0] == pytest.approx((100.1,))
-    assert out.raw_exposure[0] == pytest.approx((24.9,))
+    accrued = 100 * (1 + .365) ** (1 / 365)
+    assert out.frozen_collateral[0] == pytest.approx((accrued,))
+    assert out.raw_exposure[0] == pytest.approx((125 - accrued,))
+
+
+def test_hypothetical_defaults_preserve_earlier_survival_calls():
+    dates = (D(1), D(2), D(3), D(4))
+    schedule = MarginEventSchedule(dates, (D(2), D(3)))
+    values = ((0,), (100,), (100,), (100,))
+    csa = CsaTerms(currency="EUR")
+    batched = CloseoutSchedule((D(2), D(3)), (D(2), D(3)), ((0,), (0,)))
+    out = collateralized_closeout_paths(dates, values, schedule, batched, csa)
+    first = collateralized_closeout_paths(
+        dates, values, schedule, CloseoutSchedule((D(2),), (D(2),), ((0,),)), csa)
+    second = collateralized_closeout_paths(
+        dates, values, schedule, CloseoutSchedule((D(3),), (D(3),), ((0,),)), csa)
+    assert out.frozen_collateral == ((0,), (100,))
+    assert out.raw_exposure == ((100,), (0,))
+    assert out.frozen_collateral == first.frozen_collateral + second.frozen_collateral
+    assert out.raw_exposure == first.raw_exposure + second.raw_exposure
+
+
+def test_calls_after_default_are_frozen_without_future_settlement_requirements():
+    dates = (D(1), D(2), D(3))
+    schedule = MarginEventSchedule(dates, (D(3),))
+    closeout = CloseoutSchedule((D(2),), (D(3),), ((0,),))
+    out = collateralized_closeout_paths(
+        dates, ((0,), (10,), (20,)), schedule, closeout,
+        CsaTerms(settlement_lag_days=2, currency="EUR"))
+    assert out.frozen_collateral == ((0,),)
+    assert out.raw_exposure == ((20,),)
+
+
+@pytest.mark.parametrize("rate", [0.365, -0.365])
+def test_remuneration_is_grid_refinement_invariant(rate):
+    coarse_dates = (D(1), D(4))
+    fine_dates = (D(1), D(2), D(4))
+    coarse = collateral_paths(coarse_dates, ((0,), (0,)), MarginEventSchedule(coarse_dates, ()),
+                              CsaTerms(remuneration_rate=rate, currency="EUR"), initial_vm=100)
+    fine = collateral_paths(fine_dates, ((0,), (0,), (0,)), MarginEventSchedule(fine_dates, ()),
+                            CsaTerms(remuneration_rate=rate, currency="EUR"), initial_vm=100)
+    expected = 100 * (1 + rate) ** (3 / 365)
+    assert math.isclose(coarse.settled[-1][0], expected, rel_tol=1e-12, abs_tol=1e-10)
+    assert math.isclose(fine.settled[-1][0], expected, rel_tol=1e-12, abs_tol=1e-10)
+
+
+def test_remuneration_requires_positive_accrual_factor():
+    with pytest.raises(ValueError, match="greater than -1"):
+        CsaTerms(remuneration_rate=-1, currency="EUR")
 
 
 def test_rejects_missing_exact_settlement_and_closeout_dates():

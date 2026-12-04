@@ -11,8 +11,14 @@ def target_collateral(value: float, terms: CsaTerms) -> float:
     return max(value - terms.threshold_received, 0.0) - max(-value - terms.threshold_posted, 0.0)
 
 
+def remuneration_factor(rate: float, days: int) -> float:
+    """Cumulative factor for an effective annual rate, invariant to grid splits."""
+    return (1.0 + rate) ** (days / 365.0)
+
+
 def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTerms,
-                     *, frozen_dates=(), initial_vm: float = 0.0) -> CollateralStatePaths:
+                     *, frozen_dates=(), cancel_pending_dates=(), stop_after=None,
+                     initial_vm: float = 0.0) -> CollateralStatePaths:
     """Run margin calls on a [date, path] value grid; dates are exact event dates."""
     dates = tuple(dates)
     if dates != schedule.dates:
@@ -23,6 +29,8 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
         raise ValueError("minimum transfer amount must be non-negative")
     index = {d: i for i, d in enumerate(dates)}
     calls = set(schedule.call_dates)
+    frozen_dates = set(frozen_dates)
+    cancel_pending_dates = set(cancel_pending_dates)
     paths = len(vals[0])
     initial_vm = float(initial_vm)
     if not math.isfinite(initial_vm):
@@ -32,14 +40,19 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
     prev = dates[0]
     s_rows, p_rows, t_rows = [], [], []
     for i, day in enumerate(dates):
-        year_factor = (day - prev).days / 365.0
-        settled = [x * (1 + terms.remuneration_rate * year_factor) for x in settled]
+        target = [target_collateral(vals[i][p], terms) for p in range(paths)]
+        if stop_after is not None and day > stop_after:
+            s_rows.append(tuple(settled))
+            p_rows.append(tuple(0.0 for _ in range(paths)))
+            t_rows.append(tuple(target))
+            continue
+        factor = remuneration_factor(terms.remuneration_rate, (day - prev).days)
+        settled = [x * factor for x in settled]
         due = [transfer for due_date, transfer in pending if due_date == day]
         if due:
             for transfer in due:
                 settled = [x + y for x, y in zip(settled, transfer)]
             pending = [(d, a) for d, a in pending if d != day]
-        target = [target_collateral(vals[i][p], terms) for p in range(paths)]
         if day in calls and day not in frozen_dates:
             current_pending = [sum(amount[p] for _, amount in pending) for p in range(paths)]
             transfers = [target[p] - settled[p] - current_pending[p] for p in range(paths)]
@@ -52,6 +65,8 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
                     settled = [x + y for x, y in zip(settled, transfers)]
                 else:
                     pending.append((due_day, transfers))
+        if day in cancel_pending_dates:
+            pending.clear()
         s_rows.append(tuple(settled))
         p_rows.append(tuple(sum(amount[p] for _, amount in pending) for p in range(paths)))
         t_rows.append(tuple(target))
