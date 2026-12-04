@@ -7,6 +7,8 @@ from ingot.market_builders import IborQuote, build_ibor_snapshot, runtime_ibor_c
 from ingot.market_builders.ibor import SUPPORTED
 from ingot.market_graph import BuildContext, CacheInputError, DependencyNode, MarketBuildCache, MarketDependencyGraph, DependencyEdge
 from ingot.risk_factors import QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
+from ingot.conventions.daycounts import day_counter
+from ingot.conventions.indices import resolve_index_dates
 
 
 ASOF = date(2016, 2, 5)
@@ -40,8 +42,9 @@ def test_dual_curve_helpers_reprice_and_discount_is_distinct(index: str) -> None
     spec = SUPPORTED[index]
     quotes = _quotes(spec.tenor_months, index)
     registry = _registry(quotes, spec.currency)
-    node = DependencyNode("projection", "cfg", "1", "builder", input_keys=("convention", "quotes", "registry_digest"))
-    context = BuildContext(node, ASOF, {"convention": spec, "quotes": quotes, "registry_digest": registry.digest},
+    node = DependencyNode("projection", "cfg", "1", "builder", input_keys=("convention", "quotes", "registry_digest", "discount_extrapolate"))
+    context = BuildContext(node, ASOF, {"convention": spec, "quotes": quotes, "registry_digest": registry.digest,
+                                        "discount_extrapolate": False},
                            {"discount": _discount(spec.currency, 0.015)})
     snapshot = build_ibor_snapshot(context, registry)
     assert snapshot["currency"] == spec.currency
@@ -57,7 +60,7 @@ def test_dual_curve_helpers_reprice_and_discount_is_distinct(index: str) -> None
 def test_independent_discount_projection_and_fixing_shocks() -> None:
     spec = SUPPORTED["EUR-EURIBOR-6M"]
     discount_node = DependencyNode("discount", "d", "1", "d", input_keys=("discount_rate",))
-    projection_node = DependencyNode("projection", "p", "1", "p", input_keys=("convention", "quotes", "registry_digest"))
+    projection_node = DependencyNode("projection", "p", "1", "p", input_keys=("convention", "quotes", "registry_digest", "discount_extrapolate"))
     fixing_node = DependencyNode("fixings", "f", "1", "f", input_keys=("fixing",))
     market_node = DependencyNode("market", "m", "1", "m")
     graph = MarketDependencyGraph((discount_node, projection_node, fixing_node, market_node),
@@ -73,7 +76,7 @@ def test_independent_discount_projection_and_fixing_shocks() -> None:
                 "market": lambda ctx: {"projection": ctx.prerequisites["projection"],
                                        "fixings": ctx.prerequisites["fixings"]}}
     values = {"discount_rate": 0.015, "convention": spec,
-              "quotes": quotes, "registry_digest": registry.digest, "fixing": 0.019}
+              "quotes": quotes, "registry_digest": registry.digest, "discount_extrapolate": False, "fixing": 0.019}
     cache = MarketBuildCache()
     first = cache.build(plan, values, builders)
     projection_shock = cache.build(plan, dict(values, quotes=(_quote(spec.index_name, "D", "deposit", "6M", 0.021),
@@ -104,7 +107,8 @@ def test_hand_deposit_forward_from_bootstrapped_projection_factors() -> None:
     quotes = _quotes(6, spec.index_name)
     registry = _registry(quotes, "EUR")
     snapshot = build_ibor_snapshot(BuildContext(node, ASOF,
-        {"convention": spec, "quotes": quotes, "registry_digest": registry.digest},
+        {"convention": spec, "quotes": quotes, "registry_digest": registry.digest,
+         "discount_extrapolate": False},
         {"discount": _discount("EUR", 0.015)}), registry)
     curve = runtime_ibor_curve(snapshot)
     calendar = ql.TARGET()
@@ -125,14 +129,94 @@ def test_optional_missing_duplicate_pillar_and_unresolved_convention_fail() -> N
     duplicate_registry = _registry(duplicates, "EUR")
     with pytest.raises(CacheInputError, match="duplicate IBOR pillar"):
         build_ibor_snapshot(BuildContext(node, ASOF, {"convention": spec,
-            "quotes": duplicates, "registry_digest": duplicate_registry.digest}, discount), duplicate_registry)
+            "quotes": duplicates, "registry_digest": duplicate_registry.digest,
+            "discount_extrapolate": False}, discount), duplicate_registry)
     with pytest.raises(CacheInputError, match="required IBOR quote"):
         build_ibor_snapshot(BuildContext(node, ASOF, {"convention": spec,
             "quotes": (_quote(spec.index_name, "D", "deposit", "6M", None),),
-            "registry_digest": registry.digest}, discount), registry)
+            "registry_digest": registry.digest, "discount_extrapolate": False}, discount), registry)
     with pytest.raises(CacheInputError, match="unresolved"):
         build_ibor_snapshot(BuildContext(node, ASOF, {"convention": "EUR-EURIBOR-6M",
-            "quotes": quotes, "registry_digest": registry.digest}, discount), registry)
+            "quotes": quotes, "registry_digest": registry.digest,
+            "discount_extrapolate": False}, discount), registry)
     with pytest.raises(CacheInputError, match="registry digest"):
         build_ibor_snapshot(BuildContext(node, ASOF, {"convention": spec,
-            "quotes": quotes, "registry_digest": "wrong"}, discount), registry)
+            "quotes": quotes, "registry_digest": "wrong",
+            "discount_extrapolate": False}, discount), registry)
+
+
+def test_named_euribor_february_end_and_holiday_dates_with_independent_instruments() -> None:
+    import QuantLib as ql
+
+    asof = date(2025, 2, 26)
+    spec = SUPPORTED["EUR-EURIBOR-6M"]
+    quotes = _quotes(6, spec.index_name)
+    registry = _registry(quotes, "EUR")
+    discount = {"asof": asof, "currency": "EUR", "day_counter": "A365F",
+                "knots": ((asof, 1.0), (date(2026, 2, 26), exp(-0.015)),
+                          (date(2029, 2, 26), exp(-0.06)))}
+    node = DependencyNode("projection", "cfg", "1", "builder")
+    snapshot = build_ibor_snapshot(BuildContext(node, asof,
+        {"convention": spec, "quotes": quotes, "registry_digest": registry.digest,
+         "discount_extrapolate": False}, {"discount": discount}), registry)
+    named_dates = resolve_index_dates(spec.index_name, asof)
+    assert named_dates.value_date == date(2025, 2, 28)
+    assert named_dates.maturity_date == date(2025, 8, 29)
+    assert snapshot["diagnostics"][0]["pillar_date"] == named_dates.maturity_date
+    holiday = resolve_index_dates(spec.index_name, date(2025, 12, 23))
+    assert holiday.value_date == date(2025, 12, 29)
+
+    projection = runtime_ibor_curve(snapshot)
+    projection_handle = ql.YieldTermStructureHandle(projection)
+    index = ql.Euribor6M(projection_handle)
+    start = ql.Date(named_dates.value_date.day, named_dates.value_date.month, named_dates.value_date.year)
+    end = index.maturityDate(start)
+    deposit_rate = (projection.discount(start) / projection.discount(end) - 1) / index.dayCounter().yearFraction(start, end)
+    assert abs(deposit_rate - 0.02) <= 1e-10
+
+    fra_start = index.fixingCalendar().advance(start, ql.Period(6, ql.Months), ql.ModifiedFollowing, True)
+    fra_end = index.maturityDate(fra_start)
+    fra_rate = (projection.discount(fra_start) / projection.discount(fra_end) - 1) / index.dayCounter().yearFraction(fra_start, fra_end)
+    assert abs(fra_rate - 0.022) <= 1e-10
+
+    calendar = ql.TARGET()
+    swap_end = calendar.advance(start, ql.Period(2, ql.Years), ql.ModifiedFollowing)
+    fixed_schedule = ql.Schedule(start, swap_end, ql.Period(1, ql.Years), calendar,
+                                 ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+    floating_schedule = ql.Schedule(start, swap_end, ql.Period(6, ql.Months), calendar,
+                                    ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+    swap = ql.VanillaSwap(ql.VanillaSwap.Payer, 1.0, fixed_schedule, 0.024,
+                          day_counter("30/360"), floating_schedule, index, 0.0, index.dayCounter())
+    discount_curve = ql.DiscountCurve([ql.Date(d.day, d.month, d.year) for d, _ in discount["knots"]],
+                                      [df for _, df in discount["knots"]], ql.Actual365Fixed())
+    swap.setPricingEngine(ql.DiscountingSwapEngine(ql.YieldTermStructureHandle(discount_curve)))
+    old_date = ql.Settings.instance().evaluationDate
+    ql.Settings.instance().evaluationDate = ql.Date(25, 2, 2025)
+    try:
+        assert abs(swap.fairRate() - 0.024) <= 1e-10
+    finally:
+        ql.Settings.instance().evaluationDate = old_date
+
+
+def test_us_30_360_is_distinct_and_discount_extrapolation_is_explicit() -> None:
+    import QuantLib as ql
+
+    start, end = ql.Date(28, 2, 2025), ql.Date(31, 3, 2025)
+    us = day_counter("30/360").yearFraction(start, end)
+    bond = ql.Thirty360(ql.Thirty360.BondBasis).yearFraction(start, end)
+    european = day_counter("30E/360").yearFraction(start, end)
+    assert us != bond and us != european and bond != european
+
+    spec = SUPPORTED["EUR-EURIBOR-6M"]
+    quotes = _quotes(6, spec.index_name)
+    registry = _registry(quotes, "EUR")
+    short_discount = {"asof": ASOF, "currency": "EUR", "day_counter": "A365F",
+                      "knots": ((ASOF, 1.0), (date(2017, 2, 6), exp(-0.015)))}
+    node = DependencyNode("projection", "cfg", "1", "builder")
+    base = {"convention": spec, "quotes": quotes, "registry_digest": registry.digest}
+    with pytest.raises(CacheInputError, match="horizon"):
+        build_ibor_snapshot(BuildContext(node, ASOF, dict(base, discount_extrapolate=False),
+                                         {"discount": short_discount}), registry)
+    extended = build_ibor_snapshot(BuildContext(node, ASOF, dict(base, discount_extrapolate=True),
+                                                {"discount": short_discount}), registry)
+    assert len(extended["diagnostics"]) == 3

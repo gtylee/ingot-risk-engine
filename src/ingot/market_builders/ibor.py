@@ -9,6 +9,8 @@ from typing import Any, Mapping
 
 from ingot.market_builders.diagnostics import helper_residuals
 from ingot.market_graph import BuildContext, CacheInputError, stable_digest
+from ingot.conventions.daycounts import day_counter
+from ingot.conventions.indices import resolve_index
 from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
 
 
@@ -49,13 +51,13 @@ def _py_date(value: Any) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 
-def _discount(snapshot: Mapping[str, Any], asof: date, convention: IborConvention, ql: Any) -> Any:
+def _discount(snapshot: Mapping[str, Any], asof: date, convention: IborConvention,
+              allow_extrapolation: bool, ql: Any) -> Any:
     if (snapshot.get("asof") != asof or snapshot.get("currency") != convention.currency
             or "index_name" in snapshot):
         raise CacheInputError("discount snapshot asof/currency differs from projection convention")
     name = snapshot.get("day_counter")
-    counters = {"A365F": ql.Actual365Fixed, "A360": ql.Actual360}
-    if name not in counters:
+    if name not in {"A365F", "A360"}:
         raise CacheInputError("unsupported discount day counter")
     knots = tuple(snapshot["knots"])
     if len(knots) < 2 or knots[0] != (asof, 1.0):
@@ -64,8 +66,9 @@ def _discount(snapshot: Mapping[str, Any], asof: date, convention: IborConventio
         raise CacheInputError("discount snapshot knots must be dated positive factors")
     if any(b[0] <= a[0] for a, b in zip(knots, knots[1:])):
         raise CacheInputError("discount snapshot dates must increase")
-    curve = ql.DiscountCurve([_ql_date(d, ql) for d, _ in knots], [float(df) for _, df in knots], counters[name]())
-    curve.enableExtrapolation()
+    curve = ql.DiscountCurve([_ql_date(d, ql) for d, _ in knots], [float(df) for _, df in knots], day_counter(name))
+    if allow_extrapolation:
+        curve.enableExtrapolation()
     return curve
 
 
@@ -75,6 +78,28 @@ def _calendar(convention: IborConvention, ql: Any) -> Any:
     if convention.calendar == "UnitedKingdom":
         return ql.UnitedKingdom(ql.UnitedKingdom.Exchange)
     return ql.UnitedStates(ql.UnitedStates.Settlement)
+
+
+def _named_index(convention: IborConvention, forward: Any, ql: Any) -> Any:
+    """Use the named index's own fixing calendar, maturity and EOM rules."""
+    name = convention.index_name
+    if name.startswith(("EUR-", "GBP-")):
+        resolved = resolve_index(name, tenor=f"{convention.tenor_months}M")
+        if resolved.currency != convention.currency or resolved.fixing_days != convention.fixing_days:
+            raise CacheInputError("named index differs from declared IBOR convention")
+    if name == "EUR-EURIBOR-3M":
+        index = ql.Euribor3M(forward)
+    elif name == "EUR-EURIBOR-6M":
+        index = ql.Euribor6M(forward)
+    elif name == "GBP-LIBOR-3M":
+        index = ql.GBPLibor(ql.Period(3, ql.Months), forward)
+    elif name == "USD-LIBOR-3M":
+        index = ql.USDLibor(ql.Period(3, ql.Months), forward)
+    else:
+        raise CacheInputError("unsupported named IBOR index")
+    if index.fixingDays() != convention.fixing_days:
+        raise CacheInputError("named index fixing lag differs from declared convention")
+    return index
 
 
 def build_ibor_snapshot(context: BuildContext, registry: RiskFactorRegistry) -> dict[str, Any]:
@@ -96,20 +121,20 @@ def build_ibor_snapshot(context: BuildContext, registry: RiskFactorRegistry) -> 
     if len(context.prerequisites) != 1:
         raise CacheInputError("projection curve requires one distinct discount prerequisite")
     discount_snapshot = next(iter(context.prerequisites.values()))
-    discount = _discount(discount_snapshot, context.asof, convention, ql)
+    allow_extrapolation = context.inputs.get("discount_extrapolate")
+    if not isinstance(allow_extrapolation, bool):
+        raise CacheInputError("discount_extrapolate must be an explicit boolean")
+    discount = _discount(discount_snapshot, context.asof, convention, allow_extrapolation, ql)
     quotes = tuple(context.inputs["quotes"])
     calendar = _calendar(convention, ql)
-    currency = {"EUR": ql.EURCurrency, "GBP": ql.GBPCurrency, "USD": ql.USDCurrency}[convention.currency]()
-    day_count = ql.Actual360() if convention.currency != "GBP" else ql.Actual365Fixed()
-    fixed_count = ql.Thirty360(ql.Thirty360.BondBasis) if convention.fixed_day_count == "30/360" else ql.Actual365Fixed()
+    fixed_count = day_counter(convention.fixed_day_count)
     frequency = ql.Annual if convention.fixed_frequency == "Annual" else ql.Semiannual
     old_date = ql.Settings.instance().evaluationDate
     ql.Settings.instance().evaluationDate = _ql_date(context.asof, ql)
     try:
         forward = ql.RelinkableYieldTermStructureHandle()
-        index = ql.IborIndex(convention.index_name, ql.Period(convention.tenor_months, ql.Months),
-                             convention.fixing_days, currency, calendar, ql.ModifiedFollowing,
-                             False, day_count, forward)
+        index = _named_index(convention, forward, ql)
+        day_count = index.dayCounter()
         discount_handle = ql.YieldTermStructureHandle(discount)
         helpers = []
         seen_ids: set[str] = set()
@@ -155,6 +180,8 @@ def build_ibor_snapshot(context: BuildContext, registry: RiskFactorRegistry) -> 
             else:
                 raise CacheInputError("unsupported quote kind or deposit tenor")
             pillar = _py_date(helper.pillarDate())
+            if quote.kind == "swap" and not allow_extrapolation and helper.latestDate() > discount.maxDate():
+                raise CacheInputError("discount curve horizon is shorter than swap helper")
             if pillar in seen_pillars:
                 raise CacheInputError(f"duplicate IBOR pillar {pillar}")
             seen_pillars.add(pillar)
@@ -163,7 +190,6 @@ def build_ibor_snapshot(context: BuildContext, registry: RiskFactorRegistry) -> 
         if not helpers:
             raise CacheInputError("no active IBOR helpers")
         curve = ql.PiecewiseLogLinearDiscount(_ql_date(context.asof, ql), helpers, day_count)
-        curve.enableExtrapolation()
         curve.discount(curve.maxDate())
         forward.linkTo(curve)
         diagnostics = helper_residuals(tuple({"quote_id": quote.quote_id, "kind": quote.kind,
@@ -191,8 +217,7 @@ def runtime_ibor_curve(snapshot: Mapping[str, Any]) -> Any:
     knots = tuple(snapshot["knots"])
     if len(knots) < 2 or knots[0] != (snapshot["asof"], 1.0):
         raise CacheInputError("projection snapshot requires asof and pillar")
-    counter = ql.Actual365Fixed() if snapshot["day_counter"] == "A365F" else ql.Actual360()
+    counter = day_counter(snapshot["day_counter"])
     curve = ql.DiscountCurve([_ql_date(day, ql) for day, _ in knots],
                              [float(df) for _, df in knots], counter)
-    curve.enableExtrapolation()
     return curve

@@ -12,7 +12,13 @@ The bounded conventions are EUR-EURIBOR-6M and EUR-EURIBOR-3M (TARGET, two fixin
 30/360 fixed leg), historical GBP-LIBOR-3M (UK Exchange calendar, zero fixing
 days, annual A365 fixed leg), and historical USD-LIBOR-3M (US Settlement
 calendar, two fixing days, semiannual 30/360 fixed leg). The IBOR accrual day
-count is A360 except GBP A365F. ORE Engine `bf423b2bf`
+count is A360 except GBP A365F. Fixed 30/360 resolves through the shared
+`ingot.conventions.daycounts.day_counter` mapping to US 30/360; Bond Basis and
+European 30/360 remain distinct. EUR and GBP indices are checked through the
+shared named-index resolver, then built as named QuantLib EURIBOR/GBP LIBOR
+indices so their fixing calendars, lags, and end-of-month maturity rules are
+retained. USD uses the named QuantLib USD LIBOR index while the shared resolver
+does not yet include USD. ORE Engine `bf423b2bf`
 `OREData/ored/marketdata/yieldcurve.cpp` and the pinned Academy and common
 example conventions informed these exact helper choices. This module does not
 parse ORE XML or claim current LIBOR market availability.
@@ -32,3 +38,12 @@ The tests independently recover the EUR deposit rate from projected discount
 factors and its ACT/360 accrual. They also check separate discount, projection,
 and fixing shocks through the shared cache. This builder is not integrated into
 the main raw ORE market, adapter, or engine paths.
+
+Discount extrapolation is an explicit boolean input named
+`discount_extrapolate`, included in the projection node's cache key. When false,
+a swap helper beyond the discount snapshot horizon is rejected; when true, the
+temporary discount curve may extrapolate. The stored projection curve and its
+disposable runtime reconstruction do not enable extrapolation automatically.
+The named-index tests check February end-of-month and December holiday dates,
+deposit and FRA forwards from independent projected factors, and an
+independently constructed fixed-float swap against its quoted rate.
