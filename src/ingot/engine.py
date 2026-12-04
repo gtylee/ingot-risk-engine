@@ -1,4 +1,9 @@
-"""Small orchestration boundary for the supported ORE-compatible run."""
+"""Orchestration boundary for one supported ORE-compatible request.
+
+The engine owns layer ordering and report publication, not numerical
+conventions. It completes validation and valuation before asking the report
+layer to expose generated files.
+"""
 from pathlib import Path
 
 from ingot.adapters.ore_input import read_request
@@ -16,6 +21,8 @@ def run(ore_xml: Path):
 
     Parsing/compilation/pricing complete before any report is written, so an
     unsupported or invalid request cannot leave misleading partial outputs.
+    Linear cashflows and cap/floor optionlets share the built market but use
+    separate typed valuation paths before they are combined into one result.
     """
     request = read_request(Path(ore_xml))
     snapshot = load_market_snapshot(request)

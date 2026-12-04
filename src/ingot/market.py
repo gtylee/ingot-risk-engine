@@ -1,8 +1,12 @@
-"""QuantLib-backed raw market compilation for the initial EUR swap slice.
+"""Compile raw ORE market inputs into immutable deterministic valuation state.
 
 QuantLib is intentionally confined to this module.  XML/raw quotes are parsed
 here, schedules and curves are constructed here, and the output is immutable
-domain data; pricing and report code do not depend on QuantLib.
+domain data; pricing and report code do not depend on QuantLib. The supported
+curve recipes are deliberately narrow: configured direct zero rates and
+overnight deposit/OIS helpers. Contractual schedules are compiled separately
+from market evaluation so the same dates can feed deterministic and pathwise
+valuation.
 """
 from __future__ import annotations
 
@@ -359,7 +363,12 @@ def _selected_mappings(request: RunRequest) -> tuple[dict[str, str], dict[str, s
 
 
 def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
-    """Load raw, selected market quotes and explicit curve/FX orientations."""
+    """Read only the selected configuration's raw quotes, mappings and fixings.
+
+    The snapshot is the immutable boundary between source files and curve
+    construction. Quotes for unrelated configurations are not silently mixed
+    into the selected market.
+    """
     discounts, forwards, spot_refs = _selected_mappings(request)
     curve_specs = _curve_quote_ids(request)
     raw: dict[str, float] = {}
@@ -570,7 +579,13 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
 
 
 def build_market(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
-    """Build market state with all helper and spot calculations at valuation date."""
+    """Build curves and as-of FX values while restoring QuantLib's global date.
+
+    Raw FX spots are quoted for the pair's spot settlement date. The stored
+    as-of spot rolls that value back with ``S_asof = S_spot * DF_quote / DF_base``.
+    The ``finally`` block matters because QuantLib evaluation date is process
+    global state shared by unrelated callers.
+    """
     settings = ql.Settings.instance()
     old_date = settings.evaluationDate
     settings.evaluationDate = _date(request.context.asof)
@@ -693,7 +708,13 @@ def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar
 
 
 def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
-    """Compile contractual swap schedules without reading or evaluating market quotes."""
+    """Compile swap dates and contractual amounts without market evaluation.
+
+    ``accrual`` is the paid coupon's day-count fraction. Floating-index accrual
+    is kept separate where the contract has a distinct index convention. The
+    resulting immutable specs can be evaluated against a deterministic market
+    or reused by the supported pathwise swap pricer.
+    """
     specs: list[CashflowSpec] = []
     for trade in request.portfolio:
         if not isinstance(trade, Swap):
@@ -723,7 +744,12 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
 
 
 def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloorTrade, ...]):
-    """Compile only contractual optionlet schedules; no quotes or curves read."""
+    """Compile contractual cap/floor optionlet dates without market quotes.
+
+    Each row retains both index accrual (for the forward rate) and coupon
+    accrual (for the paid amount); conflating those fractions changes the
+    payoff when the conventions differ.
+    """
     from ingot.capfloor import CapFloorContract, CapFloorOptionlet
 
     contracts = []
@@ -806,7 +832,14 @@ def evaluate_cashflows(
     specs: tuple[CashflowSpec, ...],
     built_market: BuiltMarket | None = None,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
-    """Apply the selected immutable market state to contractual schedules."""
+    """Evaluate schedules using explicit selected curves, fixings and FX spots.
+
+    A floating coupon uses an observed fixing when available. Missing past
+    fixings fail closed; otherwise the simple forward is
+    ``(DF(start) / DF(end) - 1) / index_accrual`` and the spread is added only
+    after the index rate is determined. Payment discounting uses the currency
+    discount curve and contractual pay date.
+    """
     snapshot = None if built_market is not None else load_market_snapshot(request)
     market = built_market if built_market is not None else build_market(request, snapshot)
     if market.asof != request.context.asof:

@@ -32,6 +32,7 @@ def _finite(value: float, field: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class ValuationContext:
+    """As-of date and reporting base currency shared by a valuation run."""
     asof: date
     base_currency: str
 
@@ -45,6 +46,13 @@ class ValuationContext:
 
 @dataclass(frozen=True, slots=True)
 class SwapLeg:
+    """Contractual leg terms; ``payer=True`` means the party pays this leg.
+
+    Schedule dates are compiled by the market layer. ``day_count`` applies to
+    paid coupon accrual; floating index conventions are resolved separately.
+    Rates are decimal values and notionals are positive currency amounts; the
+    payer flag carries direction rather than a negative notional.
+    """
     payer: bool
     currency: str
     notional: float
@@ -96,6 +104,7 @@ class SwapLeg:
 
 @dataclass(frozen=True, slots=True)
 class Swap:
+    """One trade with ordered contractual legs and reporting identifiers."""
     trade_id: str
     counterparty: str
     netting_set: str
@@ -125,6 +134,7 @@ def _positive(value: float, field: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class FXForward:
+    """Deliverable exchange: buy one amount/currency and sell another at date."""
     trade_id: str
     counterparty: str
     netting_set: str
@@ -205,6 +215,11 @@ Trade = Swap | FXForward | CapFloorTrade
 
 @dataclass(frozen=True, slots=True)
 class RunRequest:
+    """Resolved raw-input paths and typed portfolio for one engine invocation.
+
+    Paths are data for the adapter/market/report boundaries; pure pricing code
+    consumes the typed context and evaluated instruments instead.
+    """
     context: ValuationContext
     portfolio: tuple[Trade, ...]
     input_dir: Path
@@ -249,6 +264,12 @@ class RunRequest:
 
 @dataclass(frozen=True, slots=True)
 class CashflowSpec:
+    """Contract-only scheduled payment before coupon or discount evaluation.
+
+    Exactly one of ``fixed_rate`` and ``index`` identifies coupon construction.
+    ``accrual`` is the payment amount's year fraction, not necessarily the
+    forwarding index accrual.
+    """
     trade_id: str
     leg_no: int
     cashflow_no: int
@@ -291,6 +312,12 @@ class CashflowSpec:
 
 @dataclass(frozen=True, slots=True)
 class CompiledCashflow:
+    """Market-evaluated cashflow with coupon, fixing and payment discount.
+
+    The amount is not signed until pricing: payer direction remains an
+    explicit boolean, so the same contract schedule can be inspected without
+    confusing notional magnitude and cashflow sign.
+    """
     trade_id: str
     leg_no: int
     cashflow_no: int
@@ -341,6 +368,7 @@ class CompiledCashflow:
 
 @dataclass(frozen=True, slots=True)
 class EvaluatedFXForward:
+    """Explicit curve/FX inputs needed to value a deliverable FX forward."""
     trade_id: str
     bought_discount_factor: float
     sold_discount_factor: float
@@ -364,6 +392,7 @@ class EvaluatedFXForward:
 
 @dataclass(frozen=True, slots=True)
 class TradeValuation:
+    """Local and base-currency valuation with explicit notional and maturity."""
     trade_id: str
     npv_local: float
     npv_currency: str
@@ -386,6 +415,7 @@ class TradeValuation:
 
 @dataclass(frozen=True, slots=True)
 class PricedCashflow:
+    """Signed amount and local/base present values for one compiled coupon."""
     flow: CompiledCashflow
     amount: float
     present_value: float
@@ -402,6 +432,7 @@ class PricedCashflow:
 
 @dataclass(frozen=True, slots=True)
 class PricingResult:
+    """Immutable typed outputs before CSV formatting or external comparison."""
     context: ValuationContext
     trades: tuple[Trade, ...]
     cashflows: tuple[PricedCashflow, ...]

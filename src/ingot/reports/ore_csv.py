@@ -2,6 +2,11 @@
 
 This module deliberately formats only calculated in-memory results. It never
 opens or copies an ORE output file; ORE remains an external test oracle.
+
+Formatting is a boundary concern: typed values and explicit local/base
+currency fields are rendered here, while numerical calculations remain in
+pricing and market modules. Ordered header tuples are part of the comparison
+contract.
 """
 from __future__ import annotations
 
@@ -58,6 +63,7 @@ def _csv(columns: tuple[str, ...], rows: list[dict[str, object]]) -> str:
 
 
 def _render_npv(result: PricingResult) -> str:
+    """Render one NPV row per trade using typed local/base valuations."""
     flows_by_trade: dict[str, list] = {}
     for priced in result.cashflows:
         flows_by_trade.setdefault(priced.flow.trade_id, []).append(priced.flow)
@@ -106,6 +112,7 @@ def _render_npv(result: PricingResult) -> str:
 
 
 def _render_flows(result: PricingResult) -> str:
+    """Render evaluated signed swap flows and cap/floor optionlet rows."""
     if any(isinstance(trade, FXForward) for trade in result.trades):
         raise ValueError("cashflow report for FX forwards is not supported; request NPV only")
     rows = []
@@ -174,7 +181,12 @@ def _render_flows(result: PricingResult) -> str:
 
 
 def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str]) -> None:
-    """Render and atomically publish requested reports after validating all names."""
+    """Render then atomically publish requested reports after validating names.
+
+    Every report is rendered before any final destination is replaced. Temporary
+    files are created beside their targets so replacement is atomic on the
+    destination filesystem; failures clean up staged files.
+    """
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
     if unsupported:
         raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")

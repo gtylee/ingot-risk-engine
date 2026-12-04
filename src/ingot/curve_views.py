@@ -1,4 +1,9 @@
-"""Immutable continuous curve views with explicit clock and provenance."""
+"""Continuous discount curves with explicit date clocks and provenance.
+
+Scenario generation fingerprints the curve metadata and sampled values so a
+path set cannot be repriced against a superficially similar but different
+curve. ``time_from_date`` is explicit; date queries never infer a day count.
+"""
 from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
@@ -10,6 +15,12 @@ from ingot.scenario_identity import canonical_day_counter
 
 @dataclass(frozen=True, slots=True)
 class ContinuousCurveView:
+    """Continuous curve values bound to one reference date, clock and horizon.
+
+    Discount factors are dimensionless and ``P(0)=1`` is validated at
+    construction. The instantaneous forward is estimated from ``-log(P)``;
+    its endpoint stencils are one-sided and the horizon itself is queryable.
+    """
     reference_date: date
     day_counter: str
     interpolation: str
@@ -74,6 +85,7 @@ class ContinuousCurveView:
         return self.discount_time(time)
 
     def discount_date(self, value_date: date) -> float:
+        """Return the initial-curve discount to a date on the explicit clock."""
         if isinstance(value_date, datetime) or not isinstance(value_date, date):
             raise ValueError("curve dates must be calendar dates")
         if value_date < self.reference_date:
@@ -85,7 +97,12 @@ class ContinuousCurveView:
         return result
 
     def instantaneous_forward_time(self, time: float) -> float:
-        """Return -d(log P)/dt using one-sided limits at horizon endpoints."""
+        """Estimate ``-d log(P(0,t))/dt`` inside the horizon, including endpoints.
+
+        A centered finite difference is used when the stencil fits. At zero
+        and at the horizon the implementation uses a one-sided difference.
+        The return value is a decimal annual rate, not an index fixing.
+        """
         t = self._time(time)
         if t > self.horizon:
             raise ValueError("forward time must be inside the curve horizon")
@@ -126,7 +143,13 @@ class ContinuousCurveView:
 
 
 def curve_fingerprint(curve, dates, times) -> str:
-    """Fingerprint curve provenance, metadata, and values at the bound grid."""
+    """Bind scenario paths to curve provenance, metadata, clock and grid values.
+
+    The digest includes the curve class, explicit date mapping where present,
+    and sampled discount/forward values. It detects changed market state at
+    the paths' bound grid; it is not a global identity for all possible curve
+    queries.
+    """
     required = ("reference_date", "day_counter", "interpolation", "horizon", "provenance")
     if any(not hasattr(curve, name) for name in required):
         raise ValueError("scenario curves must expose reference date, clock, interpolation, horizon, and provenance")

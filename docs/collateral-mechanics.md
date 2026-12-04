@@ -13,6 +13,22 @@ CSA, base and measure currencies. `DiscountedMarkCube` inputs are rejected.
 The adapter aggregates only the named netting set before calling the pure ledger.
 It does not create a new scenario identity or connect to CVA/DVA.
 
+The public values divide the boundary into six contracts:
+
+| Type | Contents and axes |
+| --- | --- |
+| `CsaTerms` | Scalar active-CSA terms and one required currency. Thresholds, MTA, settlement lag and remuneration default to zero. |
+| `MarginEventSchedule` | Exact `[date]` observation grid and on-grid call dates after the opening date. |
+| `CollateralStatePaths` | Settled, pending and target currency amounts in `[date,path]`; standalone ledgers may omit identity, while the adapter attaches it. |
+| `CloseoutSchedule` | Paired ordered default and closeout dates, with closeout no earlier than default. |
+| `GapCashflowPaths` | Raw accumulated net gap amounts in `[default_event,path]`, with currency, date axes and scenario identity. |
+| `CollateralizedCloseoutPaths` | Raw closeout exposure and frozen collateral in `[default_event,path]`, retaining both date axes. |
+
+The zero `CsaTerms` defaults do not make the currency optional: an empty
+currency is rejected. The caller selects whether an active CSA applies; this
+package has no active/inactive flag. `initial_vm` is a separate optional ledger
+argument and defaults to zero.
+
 ## Accepted mechanics
 
 For netting value `V`, the signed target is
@@ -31,7 +47,8 @@ call at the first grid date. An optional existing initial VM balance is carried
 from that first date and accrues under the same rule.
 
 Each default date represents a separate hypothetical scenario. At that date,
-due settlements are first applied and only that date's new call is suppressed.
+due settlements are applied before that date's call and only that date's new
+call is suppressed.
 Earlier survival calls still apply, including calls on prior default dates in a
 batched schedule. Unsettled transfers are cancelled and calls stop for that
 scenario. The settled balance accrues to the exact closeout date. Raw closeout
@@ -59,9 +76,10 @@ unsupported rounding, and an absent exact event date are rejected or outside the
 input model. CSA account closure after portfolio maturity is unsupported; the
 caller must provide any account-close event policy explicitly. Collateral is
 carried through the final supplied grid date unless a caller applies such a
-policy. This module does not bridge to the existing direct CVA integration. It
-returns raw exposures only; probability indexing and discounting remain the
-caller’s responsibility.
+policy. This module does not bridge to the existing direct CVA integration.
+Direct `compute_cva_dva` accepts `DeflatedExposureProfiles`; collateral closeout
+returns raw exposure paths in a separate type. Probability indexing and any
+selected closeout-date deflation remain the caller’s responsibility.
 
 ## Independent reference status
 

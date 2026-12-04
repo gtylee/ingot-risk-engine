@@ -42,4 +42,11 @@ Native ORE's `OREAnalytics/orea/aggregation/staticcreditxvacalculator.cpp`
 (lines 56-77) also multiplies endpoint exposure directly by recovery loss and
 survival decrement, with no separate discount factor in that increment. These
 references describe provenance only; this package has no PythonORE runtime
-imports, simulation integration, or ORE compatibility claim.
+imports and only a narrow adapter from INGOT's LGM numeraires. The adapter does
+not imply general scenario-market or ORE exposure parity.
+
+The separate `ingot.collateral` package consumes raw, identity-matched marks
+for discrete cash VM and frozen-collateral closeout. Its closeout output stays
+raw and has no bridge into `DeflatedExposureProfiles` or `compute_cva_dva`.
+See [`collateral-mechanics.md`](collateral-mechanics.md) for the exact date,
+default and gap-cashflow conventions.

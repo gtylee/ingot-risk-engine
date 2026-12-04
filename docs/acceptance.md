@@ -58,6 +58,7 @@ the measured residual between native QuantLib 1.41 and local QuantLib 1.44.
 NPV tolerance remains 5e-7; no global tolerances changed. Provenance is at
 `tests/oracle_records/eur_cap_floor.json`.
 
-The scenario-market API remains design-only in
-[`scenario-market-interface.md`](scenario-market-interface.md); no scenario,
-LGM, exposure, or XVA behavior is claimed.
+This dated deterministic acceptance record does not cover scenario, LGM,
+exposure, or XVA behavior. The repository now has narrow factor simulation,
+single-swap path valuation and pure exposure kernels, documented separately in
+[`architecture.md`](architecture.md); they have no native pathwise parity claim.

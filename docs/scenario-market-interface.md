@@ -1,11 +1,13 @@
-# Scenario-market interface (design only)
+# Scenario-market interface (broader design)
 
-**Status:** Partial implementation. INGOT now has scenario identities,
-continuous source-curve views, a one-factor LGM simulator, a raw single-curve
-EUR swap scenario adapter, and exposure/CVA/DVA bridge types. This note defines
-the future calibrated-market boundary; INGOT does not yet calibrate LGM from
-market instruments or generate calibrated scenario-market cubes. PythonORE and
-native ORE remain references/oracles, not runtime dependencies.
+**Status:** Partial implementation. INGOT has scenario identities, continuous
+source-curve views, a one-factor LGM simulator, a raw single-curve EUR swap
+scenario adapter, and exposure/CVA/DVA bridge types. These narrow APIs do not
+form a general scenario market and do not claim calibrated scenario curves or
+full XVA parity. This note defines the future calibrated-market boundary;
+INGOT does not yet calibrate LGM from market instruments or generate calibrated
+scenario-market cubes. PythonORE and native ORE remain references/oracles, not
+runtime dependencies.
 
 ## Source reference
 
@@ -168,12 +170,16 @@ same contractual schedules and typed trade valuation interface. The comparator
 remains an external validation tool and must run fresh native ORE and INGOT
 processes on independent raw-only copies.
 
-Before claiming scenario or XVA support, acceptance must cover at least one
+Before claiming the broader calibrated scenario-market or full XVA workflow,
+acceptance must cover at least one
 non-flat calibrated curve setup, model calibration residuals, deterministic
 state reconstruction at selected dates, one IR-only scenario valuation, and
 one cross-currency case with explicit FX carry. Each comparison must report
 schemas, keys, all numeric fields, tolerances, and provenance. Until those cases
-pass, scenario generation, exposure, and XVA remain unsupported.
+pass, the broader calibrated scenario-market and full XVA workflow remain
+unaccepted. Existing narrow factor simulation, single-swap path valuation and
+pure exposure kernels have their own implementation tests but no native
+pathwise parity claim.
 
 ## Shared contract and first acceptance gate
 
@@ -200,7 +206,7 @@ once and reuse them across deterministic and scenario valuation; scenario
 market states supply payment-date discount factors and fixing-date forwards
 without reopening files.
 
-The next acceptance case is one uncollateralized EUR fixed/6M-floating swap,
+The next broader market-acceptance case is one uncollateralized EUR fixed/6M-floating swap,
 non-flat discount and projection curves, and a grid containing every fixing and
 payment date. First require zero-volatility curve reconstruction, then
 nonzero single-currency LGM paths. Check time-zero NPV at the existing native

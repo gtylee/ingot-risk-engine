@@ -1,4 +1,8 @@
-"""Scenario-identified adapters from raw exposure marks into collateral paths."""
+"""Scenario-identified adapters from raw exposure marks into collateral paths.
+
+The boundary nets one named set only after checking trade order, dates, currency,
+clock, path order and full identity. Numeraire-deflated marks are rejected.
+"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -73,7 +77,11 @@ def collateralized_closeout_from_raw_marks(
     expected_identity: ScenarioIdentity,
     initial_vm: float = 0.0,
 ) -> CollateralizedCloseoutPaths:
-    """Run exact-grid closeout from raw marks after validating scenario identity."""
+    """Net one set of raw marks, validate its gap inputs, then run closeout.
+
+    The returned closeout is still raw and is not accepted by the direct
+    ``compute_cva_dva`` exposure-profile integration.
+    """
     values = _raw_netting_values(marks, assignments, netting_set, margin_schedule,
                                  terms, expected_identity)
     result = collateralized_closeout_paths(marks.dates, values, margin_schedule,

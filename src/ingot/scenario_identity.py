@@ -1,4 +1,9 @@
-"""Immutable identity shared by scenario paths and exposure values."""
+"""Immutable identity shared by scenario paths and exposure values.
+
+Path order is part of identity: an array with the same path count but different
+path IDs or ordering is not compatible. Run ID, currencies, measure and clock
+also travel with values so joins fail closed instead of aligning by shape alone.
+"""
 from dataclasses import dataclass
 from datetime import date, datetime
 import re
@@ -30,6 +35,13 @@ def canonical_day_counter(value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ScenarioIdentity:
+    """Labels one coherent scenario run and its ordered path axis.
+
+    ``base_currency`` labels marks, ``measure_currency`` labels the numeraire,
+    and ``day_counter`` names the model clock. Equality therefore acts as a
+    strict compatibility check when adapting values between simulation,
+    valuation and exposure.
+    """
     run_id: str
     base_currency: str
     measure_currency: str

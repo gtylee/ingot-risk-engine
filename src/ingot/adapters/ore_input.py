@@ -4,7 +4,8 @@ The adapter deliberately supports a small, explicit subset: fixed/float
 vanilla swaps, deliverable FX forwards, quote-based curve files, and NPV
 analytics (plus swap cashflows). It never
 reads native ORE output and rejects unsupported active features before the
-engine can publish reports.
+engine can publish reports. It resolves XML and paths into typed domain values;
+it does not construct curves or write outputs.
 """
 from __future__ import annotations
 
@@ -233,7 +234,12 @@ def _parse_portfolio(path: Path) -> tuple[Trade, ...]:
 
 
 def read_request(ore_xml: Path) -> RunRequest:
-    """Parse an ORE XML file in the standard case-root/Input layout."""
+    """Parse raw ORE inputs and reject unsupported active features early.
+
+    The input layout is resolved relative to a case root (normally with
+    ``Input/ore.xml``). Inactive analytics are ignored; every active analytic
+    must be supported and its output name must stay inside the output folder.
+    """
     ore_xml = Path(ore_xml).resolve()
     root = _xml(ore_xml)
     if root.tag != "ORE":

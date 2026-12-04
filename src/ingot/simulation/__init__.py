@@ -1,7 +1,13 @@
-"""Independent Gaussian LGM and cross-currency scenario kernels.
+"""Independent Gaussian LGM and deterministic-rate FX scenario kernels.
 
 This module generates factor scenarios only. It does not calibrate models or
 construct scenario discount/forward curves for valuation.
+
+For the one-factor LGM, ``zeta(t) = integral_0^t alpha(s)^2/scaling^2 ds`` is
+the exact variance clock and ``H(t) = shift + scaling * integral_0^t
+exp(-integral_0^u kappa(s) ds) du`` is the bond loading. Conditional bonds are
+anchored to the initial curve. Output arrays use ``[date, path]``; exposure
+adapters explicitly transpose numeraires to ``[path, date]``.
 """
 from __future__ import annotations
 
@@ -36,12 +42,14 @@ def _piecewise(times: tuple[float, ...], values: tuple[float, ...], t: float) ->
 
 @dataclass(frozen=True, slots=True)
 class LGMParams:
-    """Piecewise LGM schedule plus optional calibration clock binding.
+    """Piecewise-constant LGM ``alpha``/``kappa`` parameters in model years.
 
-    Parameters marked as calibrated must carry a reference date and canonical
-    day counter. Simulation checks those against the grid; all parameter
-    values and provenance are then fingerprinted into the generated paths.
-    Manual schedules are explicitly identified by their ``manual-`` provenance.
+    Knot arrays mark changes after time zero; each value array has one more
+    entry than its knot array. ``scaling`` rescales both the variance clock
+    and loading as used by the implemented reference parametrization. Calibrated
+    parameters must also carry a reference date and canonical day counter, which
+    simulation checks against the grid. Values and provenance are fingerprinted
+    into paths; manually specified schedules use explicit ``manual-`` provenance.
     """
     alpha_times: tuple[float, ...]
     alpha_values: tuple[float, ...]
@@ -85,11 +93,18 @@ class LGMParams:
 
 
 class LGM1F:
-    """One-factor LGM with exact piecewise Gaussian variance and bond formulas."""
+    """One-factor LGM identities with an exact piecewise variance clock.
+
+    The simulated state is an integrated Gaussian factor with independent
+    increments of variance ``zeta(t1)-zeta(t0)``; it is not an OU state whose
+    transition mean is damped by ``kappa``. Mean reversion enters the loading
+    ``H`` used by conditional bonds.
+    """
     def __init__(self, params: LGMParams):
         self.params = params
 
     def zeta(self, t: float) -> float:
+        """Compute exact ``integral alpha(u)^2/scaling^2 du`` through ``t``."""
         if t < 0 or not isfinite(t): raise ValueError("model time must be finite and non-negative")
         knots, vals = self.params.alpha_times, self.params.alpha_values
         edges = sorted({0.0, t, *(k for k in knots if 0 < k < t)})
@@ -100,6 +115,7 @@ class LGM1F:
         return total / self.params.scaling**2
 
     def H(self, t: float) -> float:
+        """Compute the integrated mean-reversion loading ``H(t)``."""
         if t < 0 or not isfinite(t): raise ValueError("model time must be finite and non-negative")
         knots, vals = self.params.kappa_times, self.params.kappa_values
         edges = sorted({0.0, t, *(k for k in knots if 0 < k < t)})
@@ -114,6 +130,12 @@ class LGM1F:
         return self.params.shift + self.params.scaling * result
 
     def conditional_bond(self, t: float, maturity: float, x_t, curve: DiscountCurve):
+        """Return ``P(t,T)`` pathwise from the initial discount curve.
+
+        The implemented identity is ``P(0,T)/P(0,t) * exp(-(H(T)-H(t))*x
+        - 0.5*(H(T)^2-H(t)^2)*zeta(t))``. ``x_t`` may be scalar or a path
+        vector; the returned shape follows NumPy broadcasting.
+        """
         if maturity < t: raise ValueError("bond maturity must be at or after valuation time")
         if maturity == t: return np.ones_like(np.asarray(x_t, dtype=float))
         p0t, p0T = curve.discount(t), curve.discount(maturity)
@@ -122,6 +144,7 @@ class LGM1F:
         return (p0T/p0t) * np.exp(-(hT-ht)*np.asarray(x_t) - 0.5*(hT*hT-ht*ht)*zt)
 
     def numeraire(self, t: float, x_t, curve: DiscountCurve):
+        """Return the LGM numeraire ``exp(H*x + H^2*zeta/2) / P(0,t)``."""
         p = curve.discount(t)
         if p <= 0: raise ValueError("discount curve must be positive")
         h = self.H(t)
@@ -130,7 +153,12 @@ class LGM1F:
 
 @dataclass(frozen=True, slots=True)
 class SimulationGrid:
-    """Calendar observation dates and independent year-fraction model times."""
+    """Paired calendar dates and model times with an explicit named clock.
+
+    The coordinates are separate inputs: date ordering does not derive year
+    fractions implicitly. The first point is model time zero and identifies
+    the scenario identity's clock reference date.
+    """
     calendar_dates: tuple[date, ...]
     model_times: tuple[float, ...]
     model_clock: str = "ACT/365F"
@@ -149,6 +177,12 @@ class SimulationGrid:
 
 @dataclass(frozen=True, slots=True)
 class SimulationConfig:
+    """Reproducibility labels and measure restrictions for one simulation.
+
+    A fixed seed/RNG reproduces draws; supply ``run_id`` when results must
+    join through a stable identity across separately constructed objects.
+    Empty IDs are generated uniquely.
+    """
     paths: int
     seed: int
     base_currency: str
@@ -168,6 +202,7 @@ class SimulationConfig:
         if self.rng.upper() not in {"PCG64", "MT19937"}: raise ValueError("supported RNGs are PCG64 and MT19937")
 
     def generator(self):
+        """Create a fresh NumPy generator for the selected seeded bit generator."""
         bitgen = np.random.PCG64(self.seed) if self.rng.upper() == "PCG64" else np.random.MT19937(self.seed)
         return np.random.Generator(bitgen)
 
@@ -196,6 +231,11 @@ class MultiCcyLgmParams:
 
 @dataclass(frozen=True, slots=True)
 class ScenarioPaths:
+    """Factor outputs; each state and numeraire is in ``[date, path]`` order.
+
+    This object is not a set of scenario discount or forwarding curves. The
+    carried identity binds arrays to currencies, measure, clock and path order.
+    """
     rate_states: Mapping[str, np.ndarray]
     fx_spots: Mapping[str, np.ndarray]
     numeraires: Mapping[str, np.ndarray]
@@ -318,7 +358,10 @@ def _integrated_covariance(a: LGMParams, b: LGMParams, t0: float, t1: float, rho
 def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spots: Mapping[str, float], grid: SimulationGrid, config: SimulationConfig, initial_rate_states: Mapping[str, float] | None = None) -> ScenarioPaths:
     """Simulate one LGM currency, or one FX pair with deterministic rate curves.
 
-    Stochastic cross-currency IR/FX dynamics are deliberately rejected until a
+    For a single currency the LGM state uses exact integrated-variance
+    increments. For one FX pair the rate curves are deterministic and quote
+    per base spot has quote-measure drift ``f_quote - f_base`` in log space.
+    Stochastic cross-currency IR/FX dynamics are rejected until a
     domestic-measure transition has been independently verified.
     """
     ir = tuple(sorted(params.ir_params))

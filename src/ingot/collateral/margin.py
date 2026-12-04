@@ -7,19 +7,34 @@ from .types import CsaTerms, MarginEventSchedule, CollateralStatePaths, _matrix
 
 
 def target_collateral(value: float, terms: CsaTerms) -> float:
-    """Signed CSA target: received positive, posted negative."""
+    """Signed target balance: received is positive and posted is negative.
+
+    Separate received and posted thresholds leave a no-transfer band around
+    zero. The configured symmetric MTA is applied to the residual transfer,
+    not to the target itself.
+    """
     return max(value - terms.threshold_received, 0.0) - max(-value - terms.threshold_posted, 0.0)
 
 
 def remuneration_factor(rate: float, days: int) -> float:
-    """Cumulative factor for an effective annual rate, invariant to grid splits."""
+    """Accrue an effective annual rate over calendar days on a 365-day basis.
+
+    The cumulative factor ``(1+r)**(days/365)`` composes consistently when an
+    interval is split by extra observation dates.
+    """
     return (1.0 + rate) ** (days / 365.0)
 
 
 def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTerms,
                      *, frozen_dates=(), cancel_pending_dates=(), stop_after=None,
                      initial_vm: float = 0.0) -> CollateralStatePaths:
-    """Run margin calls on a [date, path] value grid; dates are exact event dates."""
+    """Run cash VM on raw ``[date,path]`` values and an exact event grid.
+
+    Due transfers settle before a call. The requested transfer is target minus
+    settled balance and all pending transfers; MTA is symmetric. A delayed
+    settlement must be present as an exact grid date. The first date is only
+    the opening balance (default zero) and does not trigger a call.
+    """
     dates = tuple(dates)
     if dates != schedule.dates:
         raise ValueError("value and margin schedule dates must match exactly; interpolation is unsupported")

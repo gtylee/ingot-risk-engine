@@ -1,10 +1,15 @@
 # INGOT
 
 INGOT is an independent Python implementation of selected linear rates/FX and
-cap/floor pricing and XVA workflows behind an ORE-compatible file boundary.
-It is deliberately separate from ORE and PythonORE: neither is imported by the
-valuation runtime. Scope and staged acceptance criteria are in
+cap/floor pricing behind an ORE-compatible file boundary. It also contains
+bounded LGM/FX factor simulation, one pathwise EUR swap slice, pure exposure
+and CVA/DVA kernels, and discrete same-currency cash collateral/closeout. These
+do not constitute a calibrated scenario market or a full production XVA
+workflow; collateral closeout has no CVA bridge. INGOT is deliberately separate from ORE and
+PythonORE: neither is imported by the valuation runtime. Scope and evidence are in
 [`docs/architecture.md`](docs/architecture.md).
+Discrete collateral mechanics and their limits are in
+[`docs/collateral-mechanics.md`](docs/collateral-mechanics.md).
 
 ## Install and run
 
@@ -18,12 +23,13 @@ ingot path/to/Input/ore.xml
 
 INGOT only supports explicitly implemented configurations. Unsupported trade,
 analytics or convention inputs should fail closed rather than emit partial or
-misleading reports. Fresh native comparisons currently pass for EUR swaps,
+misleading reports. Recorded native comparisons pass for EUR swaps,
 multi-trade portfolios, GBP/USD forwards, non-flat EUR and GBP/USD OIS curves,
 and the EUR normal cap/floor fixture. The cap/floor flow-PV tolerance is scoped
-to that fixture and documented with its QuantLib version residual. Scenario
-generation and XVA remain design-only. Current status and tolerances are in
-[`docs/acceptance.md`](docs/acceptance.md).
+to that fixture and documented with its QuantLib version residual. The
+deterministic evidence is fixture-specific. Scenario and exposure limits, plus
+current tolerances, are in [`docs/acceptance.md`](docs/acceptance.md) and
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Validation against native ORE
 

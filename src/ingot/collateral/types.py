@@ -1,4 +1,9 @@
-"""Immutable inputs and outputs for bilateral cash variation margin paths."""
+"""Typed inputs and outputs for bilateral same-currency cash collateral.
+
+Margin state uses ``[date,path]`` arrays and shares the scenario identity and
+currency of the raw marks. Closeout outputs remain raw; these types deliberately
+do not masquerade as numeraire-deflated exposure profiles for CVA/DVA.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,6 +33,13 @@ def _matrix(values, rows, cols, name):
 
 @dataclass(frozen=True)
 class CsaTerms:
+    """Scalar cash-VM terms for an already selected active CSA.
+
+    Thresholds, minimum transfer, settlement lag and remuneration default to
+    zero. Currency has no usable default and must be supplied. Inactive-CSA
+    selection, directional MTAs, independent amount, haircuts and rounding are
+    outside this value object.
+    """
     threshold_received: float = 0.0
     threshold_posted: float = 0.0
     minimum_transfer_amount: float = 0.0
@@ -53,6 +65,11 @@ class CsaTerms:
 
 @dataclass(frozen=True)
 class MarginEventSchedule:
+    """Exact observation grid and its scheduled margin-call dates.
+
+    Calls must be grid dates strictly after the first date; the first date is
+    the opening balance anchor and never creates an automatic call.
+    """
     dates: tuple[date, ...]
     call_dates: tuple[date, ...]
 
@@ -67,7 +84,11 @@ class MarginEventSchedule:
 
 @dataclass(frozen=True)
 class CollateralStatePaths:
-    """Settled balance, pending transfer and target, indexed [date, path]."""
+    """Currency amounts for settled balance, pending transfer and target.
+
+    All three matrices use ``[date,path]``. ``identity`` is optional for the
+    standalone pure ledger and is attached by the scenario-checked adapter.
+    """
     dates: tuple[date, ...]
     settled: tuple[tuple[float, ...], ...]
     pending: tuple[tuple[float, ...], ...]
@@ -96,6 +117,7 @@ class CollateralStatePaths:
 
 @dataclass(frozen=True)
 class CloseoutSchedule:
+    """Ordered alternative default events and corresponding closeout dates."""
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]
 
@@ -210,7 +232,12 @@ class GapCashflowAccumulationFactors:
 
 @dataclass(frozen=True)
 class GapCashflowPaths:
-    """Raw net gap cashflows accumulated to closeout, indexed [default event, path]."""
+    """Raw net gap cashflows, accumulated through closeout per default/path.
+
+    Shape is ``[default_event,path]``. The only accepted convention is
+    ``accumulated_to_closeout`` and deflation status must be ``raw``: closeout
+    adds each supplied amount once and does not convert or deflate it.
+    """
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]
     amounts: tuple[tuple[float, ...], ...]
@@ -269,6 +296,12 @@ class GapCashflowPaths:
 
 @dataclass(frozen=True)
 class CollateralizedCloseoutPaths:
+    """Raw closeout exposure and frozen collateral in ``[default,path]``.
+
+    Default and closeout date tuples remain separate, so callers can align
+    default probabilities to default dates and apply later discounting under
+    an explicitly chosen convention.
+    """
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]
     raw_exposure: tuple[tuple[float, ...], ...]  # [default event, path]

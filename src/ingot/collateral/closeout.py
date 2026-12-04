@@ -1,4 +1,4 @@
-"""Exact-date frozen-collateral closeout mechanics."""
+"""Exact-date frozen-collateral closeout mechanics on raw mark paths."""
 from __future__ import annotations
 
 from ingot.scenario_identity import ScenarioIdentity
@@ -13,7 +13,13 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
                                   identity: ScenarioIdentity,
                                   netting_set: str,
                                   initial_vm: float = 0.0) -> CollateralizedCloseoutPaths:
-    """Compute un-deflated closeout exposure, preserving default and closeout dates."""
+    """Compute raw closeout exposure for each alternative default event.
+
+    Earlier calls remain in each scenario; the default-date call is suppressed,
+    unsettled transfers are cancelled, and the settled balance accrues to the
+    exact closeout date. Per path the result is ``V(closeout) + gap_cashflows
+    - frozen_collateral``. No CVA bridge or numeraire deflation is applied.
+    """
     dates = tuple(dates)
     if dates != margin_schedule.dates:
         raise ValueError("value and margin dates must match exactly")

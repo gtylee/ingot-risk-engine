@@ -1,48 +1,127 @@
-# INGOT: architecture and first acceptance slice
+# INGOT architecture and supported boundaries
 
-INGOT is a clean, independent Python implementation of linear rates/FX and caps/floors pricing and XVA with an ORE-compatible file boundary. Native ORE and PythonORE are external validation oracles only, never runtime imports. Source pin for architectural reference: PythonORE ade4c29a0. Start with deterministic EUR fixed/float swap pricing; no simulation or XVA claims yet.
+INGOT is an independent Python valuation engine with an ORE-compatible raw
+input boundary. The runtime does not import ORE or PythonORE and never reads
+reference reports. Native ORE and PythonORE are separate validation tools;
+their dated results are evidence about specific fixtures and builds, not
+runtime dependencies or a general parity claim.
 
-Dependency direction: CLI -> engine -> adapter/market/pricing/reports; pricing depends on domain only, never XML, QuantLib, output files or CLI. Adapter parses configuration, market module builds calendars/curves using QuantLib and compiles cashflows, pure pricing computes signed discounted amounts. Separate future scenario-market representation, typed valuation dates/measure, netting/collateral and XVA. NumPy/Torch share schedules and explicit curve state; no duplicated economic conventions.
+## Runtime flow
 
-## Initial shared interface
-- domain.py frozen dataclasses: ValuationContext(asof: date, base_currency: str), SwapLeg(payer: bool, currency: str, notional: float, leg_type: str, start: date, end: date, tenor: str, calendar: str, convention: str, term_convention: str, day_count: str, fixed_rate: float|None=None, index: str|None=None, spread: float=0, fixing_days: int=2), Swap(trade_id: str, counterparty: str, netting_set: str, legs: tuple[SwapLeg,...]); RunRequest(context: ValuationContext, portfolio: tuple[Swap,...], input_dir: Path, output_dir: Path, market_data_file: Path, fixing_data_file: Path|None, curve_config_file: Path, conventions_file: Path, market_config_file: Path, market_configuration: str, reports: dict[str,str]).
-- CompiledCashflow(trade_id: str, leg_no: int, cashflow_no: int, pay_date: date, accrual_start: date, accrual_end: date, accrual: float, notional: float, coupon: float, payer: bool, currency: str, discount_factor: float, fixing_date: date|None=None, fixing_value: float|None=None).
-- PricingResult(context: ValuationContext, trades: tuple[Swap,...], cashflows: tuple[PricedCashflow,...], npvs: dict[str,float]); PricedCashflow(flow: CompiledCashflow, amount: float, present_value: float).
-- adapters/ore_input.py read_request(ore_xml: Path) -> RunRequest; reject unsupported active analytics/trades/leg configs, resolve paths in supported case layout; market.py compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow,...] with raw input only.
-- pricing.py price(request: RunRequest, flows: tuple[CompiledCashflow,...]) -> PricingResult (no IO); reports/ore_csv.py write_reports(result: PricingResult, output_dir: Path, reports: dict[str,str]) -> None; engine.py run(ore_xml: Path) -> PricingResult. CLI positional ore.xml, errors nonzero. No output written for unsupported/invalid request.
-- validation comparator accepts separate fresh native results, never called by runtime; exact schema and unique keyed rows including multiplicity, documented numeric tolerance and provenance. Track minimal raw-only input fixture copied from native MinimalSetup with only npv/cashflow active. No native outputs in fixture. Fresh isolated native executable invoked separately. If numerical mismatch remains, record explicitly; never falsely claim parity.
-- Stages: EUR swap pricing -> rates/FX linear -> caps/floors -> paired scenario generation -> CSA/netting exposure -> XVA -> Torch/AAD. Preserve old PythonORE and continue parity independently.
+```text
+ORE XML / raw Input files
+          |
+          v
+adapters.ore_input -> RunRequest -> market snapshot -> BuiltMarket
+                                          |                 |
+                                          +-> schedules -----+
+                                                            v
+                                      cashflow evaluation / cap-floor strip
+                                                            |
+                                                            v
+                                              pure price -> typed result
+                                                            |
+                                                            v
+                                                   ORE CSV reports
+```
 
-## Second slice: multi-trade rates and FX pricing (shared implementation contract)
+The CLI calls `engine.run`. Parsing, market construction, schedule compilation,
+instrument evaluation, and pricing finish before `reports.ore_csv` publishes
+any requested file. Unsupported active inputs fail closed. Reports are
+rendered in memory and staged before atomic replacement, so a failed request
+does not publish a partial valuation.
 
-Preserve initial CLI and tests. Introduce `FXForward(trade_id, counterparty, netting_set, maturity: date, bought_currency: str, bought_amount: float, sold_currency: str, sold_amount: float)` and `Trade = Swap | FXForward` for the second slice; the later cap/floor slice extends Trade with `CapFloorTrade`. RunRequest and PricingResult portfolios use Trade. FX is deliverable, constant two amounts, future value date. For now reject cashflow analytic when any FXForward is present (until native FX flow reporting verified); use NPV-only FX fixture. Swaps retain supported EUR fixed/float cashflows, expand multi-trade payer/receiver, spread, varied tenors.
-- `CashflowSpec` contains all contractual fields of CompiledCashflow except coupon, discount_factor and fixing_value; include fixed_rate/index/spread and fixing_date. Separate market schedule compilation from evaluation; keep CompiledCashflow existing constructor and add optional `fx_to_base: float = 1.0` for compatibility; build it from evaluated specs (do not duplicate convention arithmetic).
-- `EvaluatedFXForward(trade_id: str, bought_discount_factor: float, sold_discount_factor: float, bought_fx_to_base: float, sold_fx_to_base: float, npv_currency: str, notional_currency: str, notional: float)`; valuation = bought_amount*DF_bought*FX_bought_to_base - sold_amount*DF_sold*FX_sold_to_base. NPV local currency = base NPV / FX_to_base for npv_currency; notional currency/amount from verified native report conventions (market and report workers coordinate). `compile_cashflows(request)` returns tuple of CompiledCashflow | EvaluatedFXForward; price consumes union. Keep result.npvs base values for existing tests; add `TradeValuation(trade_id, npv_local, npv_currency, npv_base, notional, notional_currency, notional_base, maturity: date)` and PricingResult `valuations: tuple[TradeValuation,...]=()`; add PricedCashflow.present_value_base optional/default as compatibility. Reports consume valuations for NPV, old fallback only for legacy unit fixtures; no mixed-currency guessing.
-- Typed immutable MarketSnapshot, separate parsing/strict selected configuration, date/duplicate quote validation, explicit FX spot orientation, discount curves. Restore QuantLib global date after compile. Build only supported market/curve types; no reference output dependencies. Market worker owns market.py and market-only submodules; adapter worker owns ore_input.py and tests/fixtures including multi_swap and fx_forward; coordinate fixture config/spec with market worker. Report/validation worker owns ore_csv.py, comparator/tests/integration, report tests, README. Domain worker owns domain.py/pricing.py/domain tests. Coordinator integrates, runs fresh native cases in separate temp directories and checks exact schema, key multiplicity, all fields and tolerances. Unsupported FX cashflow fails before output. No simulator/XVA, no remote push.
+| Area | Main files | Responsibility |
+| --- | --- | --- |
+| Raw boundary | `src/ingot/adapters/ore_input.py`, `domain.py` | Parse the supported XML subset into frozen typed values. |
+| Market | `market_types.py`, `market.py` | Select raw quotes, construct configured curves and FX/fixing state, and compile contractual schedules. QuantLib is confined to this layer. |
+| Deterministic pricing | `pricing.py`, `capfloor.py` | Price evaluated signed cashflows, FX forwards, and normal-vol cap/floors without reopening files. |
+| Reports and command | `reports/ore_csv.py`, `engine.py`, `cli.py` | Orchestrate one request, create the supported CSV schema, and return a nonzero command status on errors. |
+| Curves and paths | `curve_views.py`, `scenario_identity.py`, `simulation/` | Expose continuous discount curves and explicitly labelled LGM/limited FX factor paths. |
+| Path valuation | `scenario_pricing/` | Value the supported single-currency EUR swap from explicit path states and curve views. |
+| Exposure kernels | `exposure/kernels.py` | Deflate marks, net by set, calculate EPE/ENE/PFE, and integrate simple CVA/DVA profiles. This is a kernel boundary, not full production XVA. |
+| Collateral | `collateral/` | Run discrete same-currency cash VM and frozen-collateral closeout on exact raw mark grids; output is not bridged into CVA/DVA. |
+| Validation | `scripts/compare_native.py`, `tests/`, `tests/oracle_records/` | Run external engines on independent raw-only copies and compare generated outputs. Never imported by valuation code. |
 
-## Calibrated market and cap/floor slice
+## Dependency and state rules
 
-`MarketSnapshot` retains selected raw quote values and configuration mappings.
-`build_market(request, snapshot)` creates an immutable `BuiltMarket` containing
-discount and forwarding curves, oriented as-of FX spots, fixings, and selected
-quote/configuration/source hashes. Runtime pricing receives explicit
-`ValuationContext`, typed trades/schedules, and the built snapshot; price
-functions do not reopen files. Contract schedules are compiled independently
-from quote and curve evaluation. Floating index accrual and paid coupon accrual
-remain separate quantities.
+- The adapter owns file paths, XML shape, and supported-input rejection. Domain
+  objects contain values and validation, not XML nodes or QuantLib handles.
+- Market compilation receives typed requests and owns QuantLib calendars,
+  schedules, helper curves, and its process-global evaluation-date changes.
+  Global dates are restored with `finally` blocks.
+- Contractual schedules are distinct from market-evaluated cashflows. This
+  allows a schedule to be reused with a different explicit curve state.
+- Pure pricing consumes evaluated values. It does not read files or call the
+  external validation harness.
+- Scenario values carry `ScenarioIdentity`: run ID, base and measure
+  currencies, measure, reference date, clock and ordered path IDs. Compatible
+  shape alone is not enough to combine arrays.
+- Raw marks and numeraire-deflated marks have distinct types. Deflation occurs
+  once, and the CVA/DVA kernel accepts only the deflated profile type.
+- Unsupported conventions, missing historical fixings, missing FX orientation,
+  out-of-horizon curve requests and identity mismatches raise errors rather
+  than silently selecting a proxy.
 
-The currently validated bootstrap recipes are configured direct zero quotes
-and overnight deposit/OIS helpers for EUR EONIA/ESTR, USD SOFR, and GBP SONIA.
-Unsupported helper segments fail closed. As-of fixing synthesis is allowed
-only when ORE's `implyTodaysFixings` input explicitly requests it, and the
-result is marked as implied in market provenance. Normal cap/floor inputs are
-stripped into a typed optionlet surface with quote provenance; optionlet
-valuation uses an analytic normal payoff and rejects out-of-domain volatility
-queries. See `docs/acceptance.md` for the fixture-by-fixture native results.
+## Current implementation scope
 
-## Scenario and XVA boundary
+Deterministic valuation covers the explicitly parsed swap, deliverable FX
+forward, and vanilla single-strike cap/floor inputs. Supported curve recipes
+are configured direct zero rates and the configured overnight deposit/OIS
+helper family. The market compiler stores explicit provenance for selected
+quotes, curve/convention inputs, FX orientation and any explicitly implied
+as-of fixing. Cap/floor term normal vols are stripped to a normal optionlet
+surface and queried without surface extrapolation.
 
-The proposed scenario model, generation, measure, and cube interfaces are
-documented in [`scenario-market-interface.md`](scenario-market-interface.md).
-That note is design only: scenario generation, calibrated LGM models, exposure,
-and XVA remain unsupported until separate native acceptance cases pass.
+Scenario support is narrower than a general scenario market. `simulation/`
+implements one-factor LGM paths and a limited quote-measure FX path with
+deterministic rate curves. It does not calibrate an LGM model or turn factors
+into scenario discount/forward curves. `scenario_pricing/` values one supported
+EUR fixed/6M-floating trade only when its curve/model fingerprints match the
+simulated run. Active future accrual, fixing and payment dates must be on-grid;
+already-started unpaid coupons require explicit historical fixings. Delayed
+payments and index/payment accrual mismatch are rejected.
+`exposure/` supplies pure array kernels that can consume adapted scenario
+values or synthetic inputs. `collateral/` adds discrete cash variation margin
+and frozen-collateral closeout from raw same-currency marks. It does not provide
+a bridge from closeout results into the separate numeraire-deflated CVA/DVA
+integration, credit-curve construction, wrong-way risk, or production XVA
+parity. The scenario design note records the larger proposed market interface.
+
+The collateral value objects are `CsaTerms`, `MarginEventSchedule`,
+`CollateralStatePaths`, `CloseoutSchedule`, `GapCashflowPaths`, and
+`CollateralizedCloseoutPaths`. `CsaTerms` defaults thresholds, MTA, settlement
+lag and remuneration to zero, but callers must provide a currency. This models
+terms for an already-selected active CSA; there is no active/inactive flag.
+`GapCashflowPaths` must carry raw amounts under the
+`accumulated_to_closeout` convention. Each default date is a separate scenario:
+due transfers settle before that date's call, that day's new call is suppressed, pending
+transfers are cancelled, and the settled amount is frozen and remunerated to
+the exact closeout date. The returned exposure is raw currency amount.
+
+## Validation evidence and its limits
+
+`docs/acceptance.md` records fixture-specific native ORE evidence for the
+deterministic pricing slices. `docs/validation-infrastructure.md` records the
+historical ten-fixture native/INGOT matrix and separate PythonORE outcomes.
+Those records identify inputs, versions, tolerances and observed residuals;
+they are not a claim that every supported-looking market configuration has
+been validated. In particular, cap/floor flow PV uses a fixture-specific
+absolute tolerance of `2e-7` and NPV `5e-7`, with the observed residual and
+QuantLib versions documented there.
+
+Simulation, pathwise valuation, exposure and collateral tests are local
+implementation evidence. Some exposure and collateral tests deliberately use
+synthetic cubes; such results must be described as synthetic kernel checks, not
+native ORE scenario parity.
+No fresh native scenario comparison is implied by deterministic acceptance
+records. Run the regular suite with:
+
+```sh
+python -m pytest -q
+```
+
+External native comparisons are opt-in and require a separate installed ORE
+executable. See [validation infrastructure](validation-infrastructure.md) for
+the raw-only process contract and [developer walkthrough](developer-walkthrough.md)
+for formulas, units, shapes and extension guidance.

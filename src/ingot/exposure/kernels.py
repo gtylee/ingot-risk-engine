@@ -1,4 +1,10 @@
-"""Pure exposure kernels over immutable synthetic path cubes."""
+"""Pure exposure kernels over explicitly labelled path cubes.
+
+Raw marks use ``[trade,path,date]`` in base-currency units, while numeraires
+use ``[path,date]`` after the explicit adapter. The collateral package consumes
+raw marks and has a separate closeout result; it does not bridge those results
+to the numeraire-deflated CVA/DVA profiles in this module.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -40,7 +46,11 @@ def _cube(values: Sequence[Sequence[Sequence[float]]], ntrades: int, ndates: int
 
 @dataclass(frozen=True)
 class TradeMarkCube:
-    """Raw base-currency marks indexed [trade, path, date]."""
+    """Raw, pre-deflation marks in ``[trade,path,date]`` order.
+
+    Entries are base-currency amounts. Dates begin at the scenario reference
+    date, and ordered path IDs must exactly match the carried identity.
+    """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
     marks: tuple[tuple[tuple[float, ...], ...], ...]
@@ -70,7 +80,11 @@ class TradeMarkCube:
 
 @dataclass(frozen=True)
 class NumerairePaths:
-    """Positive simulation numeraires indexed [path, date]."""
+    """Positive, dimensionless numeraires in ``[path,date]`` order.
+
+    Each row is one path and must start at ``N(0)=1``. The date grid begins at
+    the identity's clock reference date.
+    """
     dates: tuple[date, ...]
     values: tuple[tuple[float, ...], ...]
     clock_id: str
@@ -106,7 +120,7 @@ def numeraire_paths_from_date_path(dates: Sequence[date], values: Sequence[Seque
 
 
 def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
-    """Adapt actual ScenarioPaths [date,path] numeraires into exposure layout."""
+    """Adapt actual ``ScenarioPaths`` numeraires from ``[date,path]`` to ``[path,date]``."""
     if currency.upper() != paths.identity.measure_currency:
         raise ValueError("requested numeraire currency must match scenario measure currency")
     return numeraire_paths_from_date_path(paths.grid.calendar_dates, paths.numeraires[currency.upper()],
@@ -115,7 +129,11 @@ def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
 
 @dataclass(frozen=True)
 class DiscountedMarkCube:
-    """Marks divided by numeraire once, indexed [trade, path, date]."""
+    """Marks divided by the selected numeraire once, in ``[trade,path,date]``.
+
+    Its values remain labelled in base-currency mark units; this type records
+    that numeraire deflation has already been applied.
+    """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
     values: tuple[tuple[tuple[float, ...], ...], ...]
@@ -144,6 +162,7 @@ class DiscountedMarkCube:
 
 @dataclass(frozen=True)
 class NettingAssignments:
+    """Map each trade ID, in exact cube order, to one netting-set label."""
     trade_ids: tuple[str, ...]
     netting_sets: tuple[str, ...]
 
@@ -157,7 +176,7 @@ class NettingAssignments:
 
 @dataclass(frozen=True)
 class ExposureProfiles:
-    """Raw currency exposure profile; cannot be passed to CVA/DVA integration."""
+    """Raw currency-unit EPE/ENE/PFE without numeraire deflation."""
     dates: tuple[date, ...]
     epe: tuple[float, ...]
     ene: tuple[float, ...]
@@ -188,7 +207,11 @@ class ExposureProfiles:
 
 @dataclass(frozen=True)
 class DeflatedExposureProfiles:
-    """Numeraire-deflated exposure profile in base currency per numeraire."""
+    """Profile from marks divided once by a dimensionless selected numeraire.
+
+    The direct CVA/DVA kernel consumes this type and does not add a second
+    discount factor.
+    """
     dates: tuple[date, ...]
     epe: tuple[float, ...]
     ene: tuple[float, ...]
@@ -212,7 +235,7 @@ class DeflatedExposureProfiles:
 
 @dataclass(frozen=True)
 class CreditInputs:
-    """Counterparty/own survival curves and recoveries sampled at profile dates."""
+    """Caller-supplied counterparty/own survival probabilities and recoveries."""
     dates: tuple[date, ...]
     counterparty_survival: tuple[float, ...]
     own_survival: tuple[float, ...]
@@ -250,7 +273,11 @@ class XvaResult:
 
 
 def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> DiscountedMarkCube:
-    """Divide raw marks by the matching path numeraire exactly once."""
+    """Divide each raw mark by its matching path/date numeraire exactly once.
+
+    Full identity, ordered paths, date grid, clock and measure currency must
+    agree. Collateral calculations use the raw input type instead.
+    """
     if cube.dates != numeraires.dates or cube.clock_id != numeraires.clock_id:
         raise ValueError("mark and numeraire date/clock grids must match")
     if cube.identity != numeraires.identity:
@@ -265,10 +292,11 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
 
 def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
                         *, quantile: float = 0.95) -> dict[str, DeflatedExposureProfiles]:
-    """Net marks by set/path before expectation. PFE uses rounded order-statistic index.
+    """Net values within each set/path before calculating EPE, ENE and PFE.
 
-    PFE at the first date is calculated from the supplied first-date marks using
-    the same quantile convention; no future closeout mark is substituted.
+    EPE is ``mean(max(V,0))``, ENE is ``mean(max(-V,0))`` and PFE uses the
+    non-negative order statistic at ``floor(q*(n-1)+0.5)``. The first date uses
+    the supplied marks; no closeout value is substituted.
     """
     if cube.trade_ids != assignments.trade_ids:
         raise ValueError("assignment trade_ids must exactly match cube trade_ids and order")
@@ -291,7 +319,13 @@ def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignment
 
 
 def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) -> XvaResult:
-    """Integrate deflated exposures directly; no second discount factor is applied."""
+    """Integrate deflated exposure endpoints against survival decrements.
+
+    For each ``(t[i-1], t[i]]``, apply loss-given-default to EPE/ENE at ``t[i]``
+    times the corresponding survival decrement. No extra discount factor is
+    applied. Collateral closeout outputs are raw and have no bridge into this
+    function yet.
+    """
     if not isinstance(profiles, DeflatedExposureProfiles):
         raise TypeError("CVA/DVA requires numeraire-deflated exposure profiles")
     if profiles.dates != credit.dates or profiles.clock_id != credit.clock_id:

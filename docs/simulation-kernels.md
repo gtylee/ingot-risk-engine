@@ -33,18 +33,27 @@ at zero and are never inferred from, or snapped to, calendar dates.
 boundaries. `SimulationConfig` explicitly records base currency, measure
 currency, measure, seed, and RNG. `ScenarioPaths` repeats the base/measure
 metadata and provides stable path IDs. All path arrays use `[date, path]`
-ordering. Numeraires are normalized pathwise so `N(0) = 1`.
+ordering. Numeraires are normalized pathwise so `N(0) = 1`. Each path bundle
+also fingerprints the model specification, per-currency parameters, curve
+metadata and values on the grid, and grid coordinates. Pathwise valuation
+rejects curves or model parameters that do not match those fingerprints.
 
 The curve interface requires `discount(model_time)` and
-`instantaneous_forward(model_time)`; no finite-difference estimate or
-date-snapped derivative is used. LGM supplies its exact piecewise variance
-clock, H loading, conditional discount bond, and numeraire identities.
+`instantaneous_forward(model_time)` plus reference date, clock, interpolation,
+horizon and non-empty provenance metadata for fingerprinting. Pass a
+`ContinuousCurveView` directly when its date clock matches the grid; a wrapper
+with only the two numerical methods is not enough. `ContinuousCurveView` estimates the
+instantaneous forward with an in-horizon finite difference of `-log(P)`; the
+date clock is explicit and is not snapped to calendar dates. LGM supplies its
+exact piecewise variance clock, H loading, conditional discount bond, and
+numeraire identities.
 
 Supported RNGs are NumPy `PCG64` and `MT19937`; optional antithetic paths are
 available. The kernel does not claim parity with PythonORE's custom
 Mersenne-Twister or Sobol sequences. Factor paths are not scenario discount
-curves or a market cube, and are not wired into calibration, scenario
-valuation, exposure or XVA.
+curves or a market cube. The limited EUR swap valuation and numeraire-to-
+exposure adapter are described separately; general market calibration,
+scenario revaluation and production XVA are not implemented.
 
 ## Validation
 

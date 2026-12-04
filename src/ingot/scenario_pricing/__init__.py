@@ -1,4 +1,10 @@
-"""Path valuation for one uncollateralized EUR fixed/EURIBOR-6M swap."""
+"""Bounded path valuation for one uncollateralized EUR fixed/EURIBOR-6M swap.
+
+Paths are accepted only when their curve and model fingerprints match the
+explicit pricing inputs. Observed fixing inputs are raw index rates before
+spread; future path fixings are frozen at their fixing event. Collateral is a
+separate downstream package and does not change these ex-dividend marks.
+"""
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
@@ -20,6 +26,12 @@ CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 
 @dataclass(frozen=True, slots=True)
 class SwapPathValues:
+    """Ex-dividend swap marks and signed paid amounts in ``[date,path]`` order.
+
+    Rows begin on the scenario reference date; arrays are copied, validated and
+    made read-only. The trade ID and full scenario identity bind the result to
+    its source path run.
+    """
     dates: tuple[date, ...]
     values: np.ndarray                 # [date, path], ex-dividend
     paid_cashflows: np.ndarray         # [date, path], signed at payment dates
@@ -103,13 +115,19 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
                      curves: Mapping[str, ContinuousCurveView], params: LGMParams,
                      *, observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None,
                      rate_projection_convention: str | None = None) -> SwapPathValues:
-    """Price one EUR fixed/6M float trade on bound paths and a continuous EUR curve.
+    """Price one EUR fixed/6M float trade on paths bound to the EUR curve/model.
 
-    Observed fixings are raw index rates, before contractual spread. Dates before
-    as-of are allowed for already-started unpaid coupons. Payments due on or
-    before as-of are settled and excluded. Floating rates use the explicitly
-    labelled contractual-accrual-period forward, which can differ from a
-    standard Euribor 6M rate when a contractual coupon end is irregular.
+    Exactly one trade and the ``EUR-EURIBOR-6M`` index are supported. A fixing
+    key is ``(trade_id, leg_no, cashflow_no)``; supplied values are raw index
+    rates before spread. Historical fixings are required for active coupons
+    whose fixing date is on or before as-of. Future fixings are projected from
+    conditional bonds, then frozen on the fixing date. Delayed payments and
+    index/payment accrual mismatches are rejected. Active future accrual,
+    fixing and payment dates must be on the grid. At payment, the signed amount
+    is recorded separately and removed from the ex-dividend value. Floating
+    forwards use the explicit contractual-accrual-period convention, which can
+    differ from standard EURIBOR-6M index maturity for irregular coupon dates.
+    The optional convention is required when floating coupons are present.
     """
     if paths.measure != "LGM" or paths.base_currency != "EUR" or paths.measure_currency != "EUR":
         raise ValueError("swap path valuation requires EUR LGM measure")
@@ -153,6 +171,8 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
     )
     grid = paths.grid.calendar_dates
     npath = len(paths.identity.path_ids)
+    # Observed history is keyed by contractual coupon identity, not by fixing
+    # date alone, and stores the index rate before the leg spread is added.
     supplied = dict(observed_fixings or {})
     floating = {_fixing_key(row): row for row in rows if row.index is not None}
     raw_fixings: dict[FixingKey, np.ndarray] = {}
@@ -203,6 +223,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
                     end_bond = model.conditional_bond(t, end_time, x, curve)
                     index_rate = (start_bond / end_bond - 1.0) / row.accrual
                     if fixing_date == value_date:
+                        # Freeze the pathwise index rate only at its fixing event.
                         raw_fixings[key] = np.array(index_rate, dtype=float, copy=True)
                 coupon = index_rate + row.spread
 
@@ -210,6 +231,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
             if not np.isfinite(amount).all():
                 raise ValueError("scenario coupon amounts must be finite")
             if row.pay_date == value_date:
+                # Preserve realized cash separately from the remaining mark.
                 paid[di] += amount
                 continue
             pay_time = paths.grid.model_times[date_index[row.pay_date]]
@@ -223,6 +245,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
 
 
 def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "EUR") -> TradeMarkCube:
+    """Adapt this trade's ``[date,path]`` marks to raw exposure-cube order."""
     if trade_id != result.trade_id:
         raise ValueError("mark trade_id must match the priced swap path result")
     if currency.upper() != result.identity.base_currency:

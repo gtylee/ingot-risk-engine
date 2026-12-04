@@ -2,6 +2,12 @@
 
 The module has no filesystem access.  It consumes the selected quote snapshot
 and calibrated market curves assembled by :mod:`ingot.market`.
+
+Term normal volatilities are quote instruments, not optionlet volatilities.
+The strip builds the configured cap/floor helper schedule, solves one normal
+optionlet volatility at each helper pillar, and records the source term quotes
+used at every expiry/strike. Valuation then applies Bachelier option rates to
+the contract's index forward, coupon accrual, notional and discount factor.
 """
 from __future__ import annotations
 
@@ -293,7 +299,15 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
                          strikes: list[float], asof: ql.Date,
                          calendar: ql.Calendar, day_counter: ql.DayCounter,
                          discount_curve: ql.YieldTermStructure) -> tuple[tuple[ql.Date, ...], tuple[tuple[float, ...], ...]]:
-    """Bootstrap native helper pillars; quote targets are independently repriced flat vols."""
+    """Recover optionlet vols from configured term-vol helper prices.
+
+    For each expiry/strike the configured term quote is repriced on the helper
+    schedule with a flat normal volatility. Bisection then finds a terminal
+    optionlet volatility whose cumulative helper price matches that target;
+    the bootstrapped surface is checked by repricing the same helper. The
+    helper intentionally uses the index value date and excludes its first
+    caplet, matching the implemented ORE helper convention.
+    """
     discount_handle = ql.YieldTermStructureHandle(discount_curve)
     pillar_dates: list[ql.Date] = []
     pillar_rows: list[list[float]] = [[] for _ in strikes]
@@ -383,7 +397,12 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
 
 
 def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFloorCalibrationSpec) -> CapFloorMarket:
-    """Strip configured raw cap/floor term vols against the explicit built curves."""
+    """Strip selected normal term-vol quotes against the explicit built curve.
+
+    The returned market carries quote identifiers and refuses volatility
+    queries outside its expiry/strike domain rather than extrapolating an
+    unvalidated surface.
+    """
     if getattr(snapshot, "asof", None) != getattr(built_market, "asof", None):
         raise ValueError("snapshot and built market as-of dates differ")
     index_key = spec.index.upper()
@@ -548,6 +567,7 @@ class CapFloorValuation:
 
 
 def _normal_option_rate(forward: float, strike: float, stddev: float, is_call: bool) -> float:
+    """Return the undiscounted Bachelier rate option value for one optionlet."""
     intrinsic = max((forward - strike) if is_call else (strike - forward), 0.0)
     if stddev <= 0:
         return intrinsic
@@ -559,6 +579,13 @@ def _normal_option_rate(forward: float, strike: float, stddev: float, is_call: b
 
 def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContract, built_market: object,
                             capfloor_market: CapFloorMarket) -> CapFloorValuation:
+    """Price optionlets and sum signed, discounted coupon contributions.
+
+    ``position`` controls long/short and cap/floor controls call/put payoff.
+    The option rate is multiplied by gearing, notional and coupon accrual;
+    discounting occurs once at the pay date. Index accrual is used only for
+    projecting the forward.
+    """
     if context.asof != built_market.asof:
         raise ValueError("valuation context and built market as-of dates differ")
     try:
@@ -631,7 +658,7 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
 
 def price_capfloor(context: ValuationContext, contract: CapFloorContract, built_market: object,
                    capfloor_market: CapFloorMarket) -> CapFloorValuation:
-    """Price under the valuation date, restoring QuantLib's global date afterward."""
+    """Price without file access, restoring QuantLib's global date afterward."""
     if context.asof != built_market.asof:
         raise ValueError("valuation context and built market as-of dates differ")
     settings = ql.Settings.instance()
