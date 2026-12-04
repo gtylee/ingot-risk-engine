@@ -1,0 +1,127 @@
+"""Focused ORE market compilation and evaluation helpers."""
+from __future__ import annotations
+from bisect import bisect_left
+from calendar import monthrange
+from datetime import date, datetime
+from hashlib import sha256
+from math import exp, isfinite, log
+from pathlib import Path
+from typing import Mapping, Sequence
+import re
+import xml.etree.ElementTree as ET
+try:
+    import QuantLib as ql
+except ImportError as exc:
+    raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
+from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.curve_views import ContinuousCurveView
+from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
+                          CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
+                          ValuationContext)
+from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.scenario_identity import canonical_day_counter
+from .conventions import _date, _fx_spot_convention
+from .curves import _curve_quote_ids, _make_curve
+from .fixings import _project_asof_fixing, _read_fixings
+
+
+def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
+    """Build selected discount/forward curves and as-of FX spots.
+
+    Supports configured direct zeros and simple overnight deposit/OIS helpers.
+    Other instrument helper segments fail closed instead of being represented
+    by an interpolated proxy.
+    """
+    if snapshot.asof != request.context.asof:
+        raise ValueError("market snapshot asof does not match valuation context")
+    if snapshot.base_currency != request.context.base_currency:
+        raise ValueError("market snapshot base currency does not match valuation context")
+    curve_cfg = _curve_quote_ids(request)
+    curve_names = dict(snapshot.index_forward_curves)
+    curve_names.update(snapshot.currency_discount_curves)
+    curve_ids = set(curve_names.values())
+    curves = {curve_id: _make_curve(request, curve_id, curve_cfg, snapshot.quote_values)
+              for curve_id in curve_ids}
+    discounts: dict[str, ql.YieldTermStructure] = {}
+    forwards: dict[str, ql.YieldTermStructure] = {}
+    curve_config_digest = sha256(request.curve_config_file.read_bytes()).hexdigest()
+    conventions_digest = sha256(request.conventions_file.read_bytes()).hexdigest()
+    source_digest = sha256(Path(__file__).read_bytes()).hexdigest()
+    provenance: dict[str, dict[str, object]] = {}
+    for currency, curve_id in snapshot.currency_discount_curves.items():
+        if curve_id not in curves:
+            raise UnsupportedInputError(f"missing raw discount curve {curve_id}")
+        discounts[currency] = curves[curve_id]
+        used_quote_ids = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ()) if qid in snapshot.quote_values)
+        provenance[f"discount:{currency}"] = {
+            "curve_id": curve_id, "quote_ids": used_quote_ids,
+            "curve_config_sha256": curve_config_digest,
+            "conventions_sha256": conventions_digest,
+            "compiler_source_sha256": source_digest,
+            "recipe": "direct-zero" if all(qid.upper().startswith("ZERO/") for qid in used_quote_ids) else "simple-overnight-deposit-ois",
+        }
+    for index, curve_id in snapshot.index_forward_curves.items():
+        if curve_id not in curves:
+            raise UnsupportedInputError(f"missing raw forwarding curve {curve_id}")
+        forwards[index] = curves[curve_id]
+        used_quote_ids = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ()) if qid in snapshot.quote_values)
+        provenance[f"forward:{index}"] = {
+            "curve_id": curve_id, "quote_ids": used_quote_ids,
+            "curve_config_sha256": curve_config_digest,
+            "conventions_sha256": conventions_digest,
+            "compiler_source_sha256": source_digest,
+            "recipe": "direct-zero" if all(qid.upper().startswith("ZERO/") for qid in used_quote_ids) else "simple-overnight-deposit-ois",
+        }
+    fx_asof: dict[tuple[str, str], float] = {}
+    fixings = _read_fixings(request)
+    requested_indexes = set()
+    if request.imply_todays_fixings:
+        for trade in request.portfolio:
+            if isinstance(trade, CapFloorTrade):
+                requested_indexes.add(trade.index)
+            elif isinstance(trade, Swap):
+                requested_indexes.update(leg.index for leg in trade.legs
+                                         if leg.leg_type == "float" and leg.index)
+        for index in requested_indexes:
+            key = (index, request.context.asof)
+            if key in fixings:
+                continue
+            curve = forwards.get(index)
+            if curve is None:
+                raise UnsupportedInputError(f"cannot imply as-of fixing for {index}: no forwarding curve")
+            fixings[key] = _project_asof_fixing(index, request.context.asof, curve)
+            curve_id = snapshot.index_forward_curves[index]
+            used_quotes = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ())
+                                if qid in snapshot.quote_values)
+            provenance[f"fixing:{index}:{request.context.asof.isoformat()}"] = {
+                "origin": "implied-from-forward-curve", "curve_id": curve_id,
+                "quote_ids": used_quotes, "curve_config_sha256": curve_config_digest,
+                "conventions_sha256": conventions_digest,
+                "compiler_source_sha256": source_digest,
+            }
+    for pair, market_spot in snapshot.fx_spots.items():
+        spot_days, calendar = _fx_spot_convention(request, pair)
+        spot_date = calendar.advance(_date(request.context.asof), spot_days, ql.Days, ql.Following)
+        if pair[0] not in discounts or pair[1] not in discounts:
+            raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
+        # Raw ORE quotes are CCY2 per CCY1 for the pair's spot settlement date.
+        fx_asof[pair] = market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
+    return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
+                       fx_asof, fixings, provenance)
+
+
+def build_market(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
+    """Build curves and as-of FX values while restoring QuantLib's global date.
+
+    Raw FX spots are quoted for the pair's spot settlement date. The stored
+    as-of spot rolls that value back with ``S_asof = S_spot * DF_quote / DF_base``.
+    The ``finally`` block matters because QuantLib evaluation date is process
+    global state shared by unrelated callers.
+    """
+    settings = ql.Settings.instance()
+    old_date = settings.evaluationDate
+    settings.evaluationDate = _date(request.context.asof)
+    try:
+        return _build_market_at_asof(request, snapshot)
+    finally:
+        settings.evaluationDate = old_date
