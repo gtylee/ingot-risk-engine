@@ -10,9 +10,11 @@ from typing import Iterable, Mapping
 from ingot.capfloor import CapFloorContract
 from ingot.domain import (CapFloorTrade, CashflowSpec, FXForward, RunRequest,
                           Swap, Trade, ValuationContext)
-from ingot.market import compile_capfloor_contracts, compile_cashflow_specs
+from ingot.market import (_fx_adjusted_value_date, compile_capfloor_contracts,
+                          compile_cashflow_specs)
 from ingot.lifecycle.types import (
     CashflowId,
+    AsOfPaymentTreatment,
     EventKind,
     FixingKey,
     FixingRequirement,
@@ -65,15 +67,20 @@ def compile_lifecycle(
     *,
     historical_fixings: Mapping[FixingKey | tuple[str, date], float] | None = None,
     projected_fixings: Mapping[FixingKey | tuple[str, date], float] | None = None,
+    fx_settlement_dates: Mapping[str, date] | None = None,
+    request: RunRequest | None = None,
     missing_today_fixing: MissingTodayFixing | str = MissingTodayFixing.REQUIRE,
     observation_dates: Iterable[date] | None = None,
     off_grid_policy: OffGridPolicy | str = OffGridPolicy.REJECT,
+    asof_payment_treatment: AsOfPaymentTreatment | str = AsOfPaymentTreatment.SETTLED,
 ) -> LifecyclePlan:
     """Compile event dates and fixing requirements without repricing the market.
 
     ``observation_dates`` is an explicit scenario grid. Event dates outside it
     fail under ``reject`` or are inserted into the returned grid under the
     explicitly selected ``insert`` policy. No date interpolation is performed.
+    FX forwards require ``request`` or an explicit, already-resolved
+    ``fx_settlement_dates`` map. As-of payments default to settled at opening.
     """
     _date(asof, "asof")
     trade_tuple = tuple(trades)
@@ -85,8 +92,9 @@ def compile_lifecycle(
     try:
         today_policy = MissingTodayFixing(missing_today_fixing)
         grid_policy = OffGridPolicy(off_grid_policy)
+        payment_treatment = AsOfPaymentTreatment(asof_payment_treatment)
     except ValueError as exc:
-        raise ValueError("invalid missing-today or off-grid policy") from exc
+        raise ValueError("invalid missing-today, off-grid, or as-of payment policy") from exc
 
     history = _normalize_fixings(historical_fixings, "historical fixing")
     projections = _normalize_fixings(projected_fixings, "projected fixing")
@@ -94,6 +102,29 @@ def compile_lifecycle(
         raise ValueError("historical_fixings cannot contain dates after asof")
     if any(key.fixing_date < asof for key in projections):
         raise ValueError("projected_fixings cannot contain dates before asof")
+
+    settlement_dates = dict(fx_settlement_dates or {})
+    for trade_id, settlement_date in settlement_dates.items():
+        _date(settlement_date, f"fx_settlement_dates[{trade_id!r}]")
+    fx_trade_ids = {trade.trade_id for trade in trade_tuple if isinstance(trade, FXForward)}
+    if request is not None:
+        if request.context.asof != asof or request.portfolio != trade_tuple:
+            raise ValueError("request context and portfolio must match lifecycle asof and trades")
+        resolved = {
+            trade.trade_id: _fx_adjusted_value_date(request, trade)
+            for trade in trade_tuple if isinstance(trade, FXForward)
+        }
+        if settlement_dates and settlement_dates != resolved:
+            raise ValueError("explicit FX settlement dates disagree with convention-resolved value dates")
+        settlement_dates = resolved
+    missing_settlements = fx_trade_ids - settlement_dates.keys()
+    extra_settlements = settlement_dates.keys() - fx_trade_ids
+    if missing_settlements:
+        raise UnsupportedLifecycleError(
+            "FX lifecycle requires an explicitly resolved convention-adjusted settlement date for "
+            + ", ".join(sorted(missing_settlements)))
+    if extra_settlements:
+        raise ValueError("fx_settlement_dates contains unknown or non-FX trade IDs")
 
     cashflows, capfloors = _compile_contracts(trade_tuple)
     events: list[LifecycleEvent] = []
@@ -133,7 +164,7 @@ def compile_lifecycle(
             events.append(LifecycleEvent(
                 f"MATURITY|{trade.trade_id}", trade.maturity, EventKind.MATURITY, trade.trade_id))
             events.append(LifecycleEvent(
-                f"SETTLEMENT|{trade.trade_id}", trade.maturity, EventKind.SETTLEMENT,
+                f"SETTLEMENT|{trade.trade_id}", settlement_dates[trade.trade_id], EventKind.SETTLEMENT,
                 trade.trade_id, (bought_id, sold_id)))
 
     for key, linked_ids in requirements_by_key.items():
@@ -156,6 +187,14 @@ def compile_lifecycle(
         raise MissingFixingError(
             f"missing asof fixing {key.index} for {key.fixing_date.isoformat()}; "
             "select missing_today_fixing='project' to allow an explicit projection")
+    if today_policy == MissingTodayFixing.PROJECT and payment_treatment == AsOfPaymentTreatment.SETTLED:
+        missing_opening = sorted(today_keys - history.keys() - projections.keys())
+        if missing_opening:
+            key = missing_opening[0]
+            raise MissingFixingError(
+                f"asof-settled opening requires a historical or projected fixing for "
+                f"{key.index} on {key.fixing_date.isoformat()}; use asof_payment_treatment='pending' "
+                "to provide an actual same-day observation")
 
     # Keep historical events out of replay; their state is carried in fixing
     # history and the initial paid ledger instead.
@@ -188,7 +227,7 @@ def compile_lifecycle(
 
     return LifecyclePlan(
         asof, trade_tuple, cashflows, tuple(capfloors), tuple(events), tuple(requirements),
-        history, projections, today_policy, grid_policy, grid)
+        history, projections, settlement_dates, today_policy, grid_policy, payment_treatment, grid)
 
 
 __all__ = ["compile_lifecycle"]

@@ -12,6 +12,11 @@ after as-of must be represented by an exact grid date. The default `reject`
 policy errors on an off-grid event; `insert` explicitly adds event dates to
 the returned grid. Neither policy interpolates observations.
 
+Plans have a semantic digest over resolved trade terms, schedules, fixing
+inputs, event dates, FX settlement dates, and lifecycle policies. Each replay
+state retains that digest, and `advance` rejects a state if any of those plan
+inputs change.
+
 ## Fixing rules
 
 Fixings are keyed by the normalized raw index name and fixing date. A fixing
@@ -23,6 +28,16 @@ on their exact date. Once historical or locked, a fixing cannot be replaced
 by later path projections. Floating spread is added only when the payment
 amount is calculated.
 
+`asof_payment_treatment="settled"` is the default opening convention:
+payments dated before or on as-of are in the opening paid ledger, and only
+payments after as-of remain. As-of fixing events are resolved before any
+as-of payment is recorded. Use `"pending"` when the caller needs to supply an
+actual same-day observation first; those payments settle on the exact as-of
+replay step. A settled opening therefore needs each as-of fixing in history or
+as an explicit projection when projection is allowed. Payments in a later
+interval follow `(start, end]`, so a payment on the default/start date is
+excluded and one on the closeout/end date is included.
+
 For cap/floors, the event carries the compiled optionlet schedule. Index
 accrual determines the fixing projection, while coupon accrual determines
 the paid amount. Expiry is recorded on the contract end date; payment remains
@@ -31,8 +46,8 @@ on the optionlet payment date.
 ## EUR swap example
 
 This synthetic swap has a future floating coupon whose fixing is due on the
-as-of date. The state starts with a projection, then records the observed rate
-before any same-day payments are processed.
+as-of date. The example selects `pending` so replay can record the same-day
+observation before settlement.
 
 ```python
 from datetime import date
@@ -58,6 +73,7 @@ plan = compile_lifecycle(
     (swap,), asof,
     projected_fixings={fixing: 0.018},
     missing_today_fixing=MissingTodayFixing.PROJECT,
+    asof_payment_treatment="pending",
 )
 identity = ScenarioIdentity(
     "demo", "EUR", "EUR", "NPV", asof, "Actual/365 Fixed", (0,))
@@ -72,14 +88,23 @@ fresh `initial_state` or `reset_state` restores historical fixings and
 initially paid cashflows without retaining another path's realizations.
 Payments in `(t, t+1]` are represented by their exact payment event dates;
 each cashflow ID leaves `remaining_cashflow_ids` once and contributes one
-signed amount to the paid ledger. Payer amounts are negative and receiver
-amounts are positive.
+signed amount to the per-path ledger. Each entry retains its scenario identity,
+path ID, netting set, payment date, and currency. `aggregate_paid_ledger`
+groups those entries on the same dimensions and can select an MPOR interval.
+Payer amounts are negative and receiver amounts are positive.
 
 ## Supported scope
 
 Lifecycle compilation supports the existing fixed/floating swap, FX forward,
-and single-strike cap/floor trade types. FX forwards settle both currency
-legs on the contractual maturity date. Exercise, cancellation, and amendment
-events are unsupported and fail closed when an unsupported trade type is
-compiled. Lifecycle replay consumes path observations only; curve rebuilding
-and market repricing remain separate operations.
+and single-strike cap/floor trade types. For an FX forward, pass the matching
+`RunRequest` to resolve its settlement date from the configured spot-day
+convention and advance calendar, or pass an already-resolved
+`fx_settlement_dates` mapping keyed by trade ID. Compilation fails closed when
+the explicit settlement date is missing; it never assumes `maturity` is the
+settlement date. The plan retains contractual maturity and adjusted settlement
+as separate events, and both currency legs pay on settlement.
+
+Exercise, cancellation, and amendment events are unsupported and fail closed
+when an unsupported trade type is compiled. Lifecycle replay consumes path
+observations only; curve rebuilding and market repricing remain separate
+operations.

@@ -4,11 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
+from hashlib import sha256
 from math import isfinite
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping
 
-from ingot.domain import CashflowSpec, Trade
+from ingot.domain import CashflowSpec, FXForward, Trade
 from ingot.scenario_identity import ScenarioIdentity
 
 if TYPE_CHECKING:
@@ -62,6 +63,11 @@ class MissingTodayFixing(str, Enum):
 class OffGridPolicy(str, Enum):
     REJECT = "reject"
     INSERT = "insert"
+
+
+class AsOfPaymentTreatment(str, Enum):
+    SETTLED = "settled"
+    PENDING = "pending"
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -146,11 +152,23 @@ class LifecycleEvent:
 @dataclass(frozen=True, slots=True)
 class PaidCashflow:
     cashflow_id: CashflowId
+    identity: ScenarioIdentity
+    path_id: int | str
+    netting_set: str
     payment_date: date
     currency: str
     signed_amount: float
 
     def __post_init__(self) -> None:
+        if not isinstance(self.identity, ScenarioIdentity):
+            raise ValueError("identity must be a ScenarioIdentity")
+        if (isinstance(self.path_id, bool) or not isinstance(self.path_id, (int, str))
+                or not any(type(self.path_id) is type(value) and self.path_id == value
+                           for value in self.identity.path_ids)):
+            raise ValueError("path_id must belong to the ScenarioIdentity")
+        if not isinstance(self.netting_set, str) or not self.netting_set.strip():
+            raise ValueError("netting_set must be non-empty")
+        object.__setattr__(self, "netting_set", self.netting_set.strip())
         _calendar_date(self.payment_date, "payment_date")
         ccy = self.currency.strip().upper() if isinstance(self.currency, str) else ""
         if len(ccy) != 3 or not ccy.isascii() or not ccy.isalpha():
@@ -189,8 +207,10 @@ class LifecyclePlan:
     fixing_requirements: tuple[FixingRequirement, ...]
     historical_fixings: Mapping[FixingKey, float]
     projected_fixings: Mapping[FixingKey, float]
+    fx_settlement_dates: Mapping[str, date]
     missing_today_fixing: MissingTodayFixing
     off_grid_policy: OffGridPolicy
+    asof_payment_treatment: AsOfPaymentTreatment
     observation_dates: tuple[date, ...]
 
     def __post_init__(self) -> None:
@@ -202,8 +222,18 @@ class LifecyclePlan:
         object.__setattr__(self, "fixing_requirements", tuple(self.fixing_requirements))
         object.__setattr__(self, "historical_fixings", MappingProxyType(dict(self.historical_fixings)))
         object.__setattr__(self, "projected_fixings", MappingProxyType(dict(self.projected_fixings)))
+        settlement_dates = dict(self.fx_settlement_dates)
+        if any(not isinstance(key, str) or not key.strip() for key in settlement_dates):
+            raise ValueError("FX settlement dates must be keyed by non-empty trade IDs")
+        for key, value in settlement_dates.items():
+            _calendar_date(value, f"fx_settlement_dates[{key!r}]")
+        fx_trade_ids = {trade.trade_id for trade in self.trades if isinstance(trade, FXForward)}
+        if set(settlement_dates) != fx_trade_ids:
+            raise ValueError("each FX trade must have exactly one resolved settlement date")
+        object.__setattr__(self, "fx_settlement_dates", MappingProxyType(settlement_dates))
         object.__setattr__(self, "missing_today_fixing", MissingTodayFixing(self.missing_today_fixing))
         object.__setattr__(self, "off_grid_policy", OffGridPolicy(self.off_grid_policy))
+        object.__setattr__(self, "asof_payment_treatment", AsOfPaymentTreatment(self.asof_payment_treatment))
         dates = tuple(self.observation_dates)
         if not dates or tuple(sorted(set(dates))) != dates or self.asof not in dates:
             raise ValueError("observation_dates must be unique, increasing, and include asof")
@@ -216,6 +246,26 @@ class LifecyclePlan:
             raise ValueError("every at-or-after-asof event date must be on the observation grid")
         object.__setattr__(self, "observation_dates", dates)
 
+    @property
+    def semantic_digest(self) -> str:
+        """Digest resolved terms, policies, histories, and exact replay events."""
+        payload = (
+            self.asof,
+            self.trades,
+            self.cashflows,
+            self.capfloor_contracts,
+            self.events,
+            self.fixing_requirements,
+            tuple(sorted(self.historical_fixings.items())),
+            tuple(sorted(self.projected_fixings.items())),
+            tuple(sorted(self.fx_settlement_dates.items())),
+            self.missing_today_fixing.value,
+            self.off_grid_policy.value,
+            self.asof_payment_treatment.value,
+            self.observation_dates,
+        )
+        return sha256(repr(payload).encode("utf-8")).hexdigest()
+
 
 @dataclass(frozen=True, slots=True)
 class LifecycleState:
@@ -223,6 +273,7 @@ class LifecycleState:
     current_date: date
     identity: ScenarioIdentity
     path_id: int | str
+    plan_digest: str
     fixings: Mapping[FixingKey, FixingRecord]
     remaining_cashflow_ids: tuple[CashflowId, ...]
     paid_ledger: tuple[PaidCashflow, ...]
@@ -240,6 +291,8 @@ class LifecycleState:
                 or not any(type(self.path_id) is type(value) and self.path_id == value
                            for value in self.identity.path_ids)):
             raise ValueError("path_id must belong to the ScenarioIdentity")
+        if not isinstance(self.plan_digest, str) or len(self.plan_digest) != 64:
+            raise ValueError("plan_digest must be a SHA-256 hex digest")
         fixings = dict(self.fixings)
         if any(not isinstance(k, FixingKey) or not isinstance(v, FixingRecord) for k, v in fixings.items()):
             raise ValueError("fixings must map FixingKey to FixingRecord")
@@ -248,7 +301,12 @@ class LifecycleState:
         if len(remaining) != len(set(remaining)):
             raise ValueError("remaining cashflow IDs must be unique")
         object.__setattr__(self, "remaining_cashflow_ids", remaining)
-        object.__setattr__(self, "paid_ledger", tuple(self.paid_ledger))
+        ledger = tuple(self.paid_ledger)
+        if any(not isinstance(row, PaidCashflow) or row.identity != self.identity
+               or type(row.path_id) is not type(self.path_id) or row.path_id != self.path_id
+               for row in ledger):
+            raise ValueError("paid ledger entries must match the state's identity and path_id")
+        object.__setattr__(self, "paid_ledger", ledger)
         object.__setattr__(self, "processed_event_ids", frozenset(self.processed_event_ids))
         if not isinstance(self.started, bool):
             raise ValueError("started must be bool")

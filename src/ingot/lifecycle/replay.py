@@ -1,7 +1,7 @@
 """Deterministic lifecycle replay over exact synthetic or simulated observations."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
@@ -9,6 +9,7 @@ from ingot.capfloor import CapFloorContract, CapFloorOptionlet
 from ingot.domain import CashflowSpec, FXForward
 from ingot.lifecycle.fixings import initial_fixings, lock_fixing, update_projections
 from ingot.lifecycle.types import (
+    AsOfPaymentTreatment,
     CashflowId,
     EventKind,
     FixingKey,
@@ -26,19 +27,26 @@ from ingot.lifecycle.types import (
 from ingot.scenario_identity import ScenarioIdentity
 
 
-def _cashflow_schedule(plan: LifecyclePlan) -> dict[CashflowId, tuple[date, str, object]]:
-    schedule: dict[CashflowId, tuple[date, str, object]] = {}
+def _cashflow_schedule(plan: LifecyclePlan) -> dict[CashflowId, tuple[date, str, str, object]]:
+    schedule: dict[CashflowId, tuple[date, str, str, object]] = {}
+    trade_by_id = {trade.trade_id: trade for trade in plan.trades}
     for spec in plan.cashflows:
         cashflow_id = CashflowId(spec.trade_id, spec.leg_no, spec.cashflow_no)
-        schedule[cashflow_id] = (spec.pay_date, spec.currency, spec)
+        schedule[cashflow_id] = (spec.pay_date, spec.currency,
+                                 trade_by_id[spec.trade_id].netting_set, spec)
     for contract in plan.capfloor_contracts:
         assert isinstance(contract, CapFloorContract)
         for number, row in enumerate(contract.optionlets, start=1):
-            schedule[CashflowId(contract.trade_id, 0, number)] = (row.pay_date, contract.currency, (contract, row))
+            schedule[CashflowId(contract.trade_id, 0, number)] = (
+                row.pay_date, contract.currency, trade_by_id[contract.trade_id].netting_set,
+                (contract, row))
     for trade in plan.trades:
         if isinstance(trade, FXForward):
-            schedule[CashflowId(trade.trade_id, 0, 0)] = (trade.maturity, trade.bought_currency, (trade, 0))
-            schedule[CashflowId(trade.trade_id, 1, 0)] = (trade.maturity, trade.sold_currency, (trade, 1))
+            settlement_date = plan.fx_settlement_dates[trade.trade_id]
+            schedule[CashflowId(trade.trade_id, 0, 0)] = (
+                settlement_date, trade.bought_currency, trade.netting_set, (trade, 0))
+            schedule[CashflowId(trade.trade_id, 1, 0)] = (
+                settlement_date, trade.sold_currency, trade.netting_set, (trade, 1))
     if len(schedule) != (len(plan.cashflows)
                          + sum(len(contract.optionlets) for contract in plan.capfloor_contracts)
                          + 2 * sum(isinstance(trade, FXForward) for trade in plan.trades)):
@@ -88,7 +96,7 @@ def _signed_amount(cashflow_id: CashflowId, terms: object,
 
 def initial_state(plan: LifecyclePlan, identity: ScenarioIdentity,
                   path_id: int | str) -> LifecycleState:
-    """Create a clean path state with retained history and known paid flows."""
+    """Create an opening path state with historical and as-of-settled flows."""
     if not isinstance(plan, LifecyclePlan):
         raise TypeError("plan must be a LifecyclePlan")
     if not isinstance(identity, ScenarioIdentity):
@@ -101,19 +109,41 @@ def initial_state(plan: LifecyclePlan, identity: ScenarioIdentity,
         raise LifecycleError(f"path_id {path_id!r} is not present in ScenarioIdentity")
 
     schedule = _cashflow_schedule(plan)
-    fixing_records = initial_fixings(plan)
+    fixing_records = dict(initial_fixings(plan))
+    processed: set[str] = set()
+    if plan.asof_payment_treatment == AsOfPaymentTreatment.SETTLED:
+        for event in plan.events:
+            if event.event_date != plan.asof or event.kind != EventKind.FIXING:
+                continue
+            key = event.fixing_key
+            assert key is not None
+            previous = fixing_records.get(key)
+            if previous is not None and previous.status in {FixingStatus.HISTORICAL, FixingStatus.LOCKED}:
+                continue
+            if (previous is not None and previous.status == FixingStatus.PROJECTED
+                    and plan.missing_today_fixing.value == "project"):
+                fixing_records[key] = lock_fixing(
+                    previous.value, plan.asof, source="explicit asof projection")
+                continue
+            raise MissingFixingError(
+                f"asof-settled opening requires fixing {key.index} for {key.fixing_date.isoformat()}")
+        processed.update(event.event_id for event in plan.events if event.event_date == plan.asof)
     remaining: list[CashflowId] = []
     paid: list[PaidCashflow] = []
-    for cashflow_id, (pay_date, currency, terms) in schedule.items():
-        if pay_date < plan.asof:
+    for cashflow_id, (pay_date, currency, netting_set, terms) in schedule.items():
+        settled_at_open = (pay_date == plan.asof
+                           and plan.asof_payment_treatment == AsOfPaymentTreatment.SETTLED)
+        if pay_date < plan.asof or settled_at_open:
             amount = _signed_amount(cashflow_id, terms, fixing_records)
-            paid.append(PaidCashflow(cashflow_id, pay_date, currency, amount))
+            paid.append(PaidCashflow(cashflow_id, identity, path_id, netting_set,
+                                     pay_date, currency, amount))
         else:
             remaining.append(cashflow_id)
     remaining.sort(key=lambda value: (schedule[value][0], value))
     paid.sort(key=lambda entry: (entry.payment_date, entry.cashflow_id))
     return LifecycleState(
-        plan.asof, plan.asof, identity, path_id, fixing_records, tuple(remaining), tuple(paid))
+        plan.asof, plan.asof, identity, path_id, plan.semantic_digest, fixing_records,
+        tuple(remaining), tuple(paid), frozenset(processed))
 
 
 def reset_state(plan: LifecyclePlan, identity: ScenarioIdentity,
@@ -148,6 +178,8 @@ def advance(plan: LifecyclePlan, state: LifecycleState,
     """Apply one exact observation date, processing its events once in phase order."""
     if state.asof != plan.asof:
         raise LifecycleError("state and plan asof dates differ")
+    if state.plan_digest != plan.semantic_digest:
+        raise LifecycleError("lifecycle state semantic plan digest does not match the supplied plan")
     if not isinstance(observation, PathObservation):
         raise TypeError("observation must be a PathObservation")
     current = observation.observation_date
@@ -182,16 +214,44 @@ def advance(plan: LifecyclePlan, state: LifecycleState,
             for cashflow_id in event.cashflow_ids:
                 if cashflow_id not in remaining:
                     continue
-                pay_date, currency, terms = schedule[cashflow_id]
+                pay_date, currency, netting_set, terms = schedule[cashflow_id]
                 amount = _signed_amount(cashflow_id, terms, records)
-                paid.append(PaidCashflow(cashflow_id, pay_date, currency, amount))
+                paid.append(PaidCashflow(cashflow_id, state.identity, state.path_id,
+                                         netting_set, pay_date, currency, amount))
                 remaining.remove(cashflow_id)
         processed.add(event.event_id)
 
     remaining_ordered = tuple(sorted(remaining, key=lambda value: (schedule[value][0], value)))
     return LifecycleState(
-        plan.asof, current, state.identity, state.path_id, MappingProxyType(records),
+        plan.asof, current, state.identity, state.path_id, plan.semantic_digest,
+        MappingProxyType(records),
         remaining_ordered, tuple(paid), frozenset(processed), True)
+
+
+def aggregate_paid_ledger(
+    state: LifecycleState,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> Mapping[tuple[ScenarioIdentity, int | str, str, date, str], float]:
+    """Aggregate signed paid flows by path, netting set, date, and currency.
+
+    Supplying both boundaries selects the MPOR interval ``(start_date, end_date]``.
+    """
+    for value, name in ((start_date, "start_date"), (end_date, "end_date")):
+        if value is not None and (isinstance(value, datetime) or not isinstance(value, date)):
+            raise ValueError(f"{name} must be a calendar date")
+    if start_date is not None and end_date is not None and end_date < start_date:
+        raise ValueError("end_date must not precede start_date")
+    totals: dict[tuple[ScenarioIdentity, int | str, str, date, str], float] = {}
+    for row in state.paid_ledger:
+        if start_date is not None and row.payment_date <= start_date:
+            continue
+        if end_date is not None and row.payment_date > end_date:
+            continue
+        key = (row.identity, row.path_id, row.netting_set, row.payment_date, row.currency)
+        totals[key] = totals.get(key, 0.0) + row.signed_amount
+    return MappingProxyType(totals)
 
 
 def replay_path(plan: LifecyclePlan, identity: ScenarioIdentity, path_id: int | str,
@@ -204,4 +264,4 @@ def replay_path(plan: LifecyclePlan, identity: ScenarioIdentity, path_id: int | 
     return state
 
 
-__all__ = ["advance", "initial_state", "replay_path", "reset_state"]
+__all__ = ["advance", "aggregate_paid_ledger", "initial_state", "replay_path", "reset_state"]
