@@ -170,8 +170,8 @@ class PaidCashflowLedger:
         if (not isinstance(self.ledger_id, str) or not self.ledger_id.strip()
                 or not isinstance(self.netting_set, str) or not self.netting_set.strip()):
             raise ValueError("ledger_id and netting_set are required")
-        if not ids or len(set(ids)) != len(ids) or any(not isinstance(x, str) or not x for x in ids):
-            raise ValueError("payment_ids must be non-empty, unique strings")
+        if any(not isinstance(x, str) or not x for x in ids) or len(set(ids)) != len(ids):
+            raise ValueError("payment_ids must be unique strings")
         if len(dates) != len(ids) or any(type(d) is not date for d in dates) or any(a > b for a, b in zip(dates, dates[1:])):
             raise ValueError("payment dates must match payment ids and be non-decreasing")
         if not paths or paths != self.identity.path_ids or len(amounts) != len(ids):
@@ -217,9 +217,9 @@ class GapCashflowAccumulationFactors:
             raise ValueError("ledger_id and explicit accumulation policy_id are required")
         if len(defaults) != len(closes) or any(d > c for d, c in zip(defaults, closes)):
             raise ValueError("accumulation default and closeout axes must match")
-        if (not payment_ids or len(set(payment_ids)) != len(payment_ids)
-                or any(not isinstance(x, str) or not x for x in payment_ids)):
-            raise ValueError("accumulation payment_ids must be non-empty and unique")
+        if (any(not isinstance(x, str) or not x for x in payment_ids)
+                or len(set(payment_ids)) != len(payment_ids)):
+            raise ValueError("accumulation payment_ids must be unique strings")
         if paths != self.identity.path_ids or len(factors) != len(defaults):
             raise ValueError("accumulation factor event/path axes must match identity")
         if any(len(event) != len(payment_ids) for event in factors) or any(
@@ -283,11 +283,11 @@ class GapCashflowPaths:
         if (not isinstance(self.netting_set, str) or not self.netting_set.strip()
                 or not isinstance(self.source_ledger_id, str) or not self.source_ledger_id.strip()
                 or not isinstance(self.accumulation_policy_id, str) or not self.accumulation_policy_id.strip()
-                or not source_ids or len(set(source_ids)) != len(source_ids)
-                or any(not isinstance(x, str) or not x for x in source_ids)):
+                or any(not isinstance(x, str) or not x for x in source_ids)
+                or len(set(source_ids)) != len(source_ids)):
             raise ValueError("netting set, source ledger and explicit accumulation policy are required")
         if len(included) != len(defaults) or any(
-            len(row) != len(set(row)) or any(not isinstance(x, str) or not x for x in row)
+            any(not isinstance(x, str) or not x for x in row) or len(row) != len(set(row))
             for row in included
         ):
             raise ValueError("included payment IDs must be unique and match default event axes")
@@ -322,6 +322,10 @@ class CollateralizedCloseoutPaths:
     currency: str
     identity: ScenarioIdentity
     netting_set: str
+    gap_source_ledger_id: str
+    gap_source_payment_ids: tuple[str, ...]
+    gap_accumulation_policy_id: str
+    gap_included_payment_ids: tuple[tuple[str, ...], ...]
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -337,6 +341,18 @@ class CollateralizedCloseoutPaths:
             raise ValueError("closeout outputs must be finite")
         if not isinstance(self.netting_set, str) or not self.netting_set.strip():
             raise ValueError("closeout output netting_set is required")
+        source_ids = tuple(self.gap_source_payment_ids)
+        included_ids = tuple(tuple(row) for row in self.gap_included_payment_ids)
+        if (not isinstance(self.gap_source_ledger_id, str) or not self.gap_source_ledger_id.strip()
+                or not isinstance(self.gap_accumulation_policy_id, str) or not self.gap_accumulation_policy_id.strip()
+                or any(not isinstance(x, str) or not x for x in source_ids)
+                or len(set(source_ids)) != len(source_ids)):
+            raise ValueError("closeout output gap provenance is invalid")
+        if (len(included_ids) != len(defaults)
+                or any(any(not isinstance(x, str) or not x for x in row) or len(row) != len(set(row))
+                       or any(x not in source_ids for x in row)
+                       for row in included_ids)):
+            raise ValueError("closeout output included payment provenance must match event axes")
         _validate_identity_currency(self.identity, self.currency)
         if len(exposure[0]) != len(self.identity.path_ids) or defaults[0] < self.identity.clock_reference_date:
             raise ValueError("closeout output axes must match scenario identity")
@@ -345,3 +361,5 @@ class CollateralizedCloseoutPaths:
         object.__setattr__(self, "raw_exposure", exposure)
         object.__setattr__(self, "frozen_collateral", frozen)
         object.__setattr__(self, "currency", self.currency.upper())
+        object.__setattr__(self, "gap_source_payment_ids", source_ids)
+        object.__setattr__(self, "gap_included_payment_ids", included_ids)

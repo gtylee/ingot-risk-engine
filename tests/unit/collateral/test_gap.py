@@ -57,6 +57,23 @@ def test_cashflow_ids_cannot_repeat_in_originating_ledger():
         )
 
 
+def test_empty_signed_payment_ledger_is_a_valid_zero_gap():
+    identity, schedule, _, _ = setup_inputs()
+    ledger = PaidCashflowLedger(
+        ledger_id="empty-paid-ledger", netting_set="ns-1", payment_ids=(), payment_dates=(),
+        amounts=(), currency="EUR", path_ids=identity.path_ids, identity=identity,
+    )
+    factors = GapCashflowAccumulationFactors(
+        ledger_id=ledger.ledger_id, policy_id="empty-ledger-policy", payment_ids=(),
+        default_dates=schedule.default_dates, closeout_dates=schedule.closeout_dates,
+        factors=((), ()), currency="EUR", path_ids=identity.path_ids, identity=identity,
+    )
+    gaps = accumulate_gap_cashflows(ledger, schedule, factors)
+    assert gaps.amounts == ((0.0, 0.0), (0.0, 0.0))
+    assert gaps.included_payment_ids == ((), ())
+    assert gaps.source_payment_ids == ()
+
+
 def test_accumulation_factors_must_bind_to_exact_ledger_policy_identity_and_axes():
     identity, schedule, ledger, accumulation = setup_inputs()
     wrong_ledger = GapCashflowAccumulationFactors(

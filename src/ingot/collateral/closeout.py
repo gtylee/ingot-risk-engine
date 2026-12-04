@@ -60,4 +60,7 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         exposures.append(tuple(vals[ci][p] + gap_cashflows.amounts[event][p] - collateral_at_close[p]
                                for p in range(len(vals[ci]))))
     return CollateralizedCloseoutPaths(closeout_schedule.default_dates, closeout_schedule.closeout_dates,
-                                       tuple(exposures), tuple(frozen_rows), terms.currency, identity, netting_set)
+                                       tuple(exposures), tuple(frozen_rows), terms.currency, identity, netting_set,
+                                       gap_cashflows.source_ledger_id, gap_cashflows.source_payment_ids,
+                                       gap_cashflows.accumulation_policy_id,
+                                       gap_cashflows.included_payment_ids)

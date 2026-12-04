@@ -156,7 +156,7 @@ def test_closeout_rejects_gap_identity_mismatch_and_output_types_validate_axes()
         CollateralStatePaths(DATES, ((1, 2),), ((0, 0),), ((1, 2),), "EUR", IDENTITY)
     with pytest.raises(ValueError, match="finite"):
         CollateralizedCloseoutPaths((D(2),), (D(3),), ((float("inf"), 0),),
-                                    ((0, 0),), "EUR", IDENTITY, "ns-a")
+                                    ((0, 0),), "EUR", IDENTITY, "ns-a", "ledger", (), "policy", ((),))
     with pytest.raises(ValueError, match="base and measure currencies"):
         CollateralizedCloseoutPaths((D(2),), (D(3),), ((0, 0),),
-                                    ((0, 0),), "USD", IDENTITY, "ns-a")
+                                    ((0, 0),), "USD", IDENTITY, "ns-a", "ledger", (), "policy", ((),))
