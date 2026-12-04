@@ -1,0 +1,152 @@
+"""Write the small, native ORE CSV contract supported by the MVP.
+
+This module deliberately formats only calculated in-memory results. It never
+opens or copies an ORE output file; ORE remains an external test oracle.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import os
+from pathlib import Path
+import tempfile
+from datetime import date
+from calendar import isleap
+
+from ingot.domain import PricingResult
+
+NPV_COLUMNS = (
+    "#TradeId", "TradeType", "Maturity", "MaturityTime", "NPV",
+    "NpvCurrency", "NPV(Base)", "BaseCurrency", "Notional",
+    "NotionalCurrency", "Notional(Base)", "NettingSet", "CounterParty",
+)
+FLOW_COLUMNS = (
+    "#TradeId", "Type", "CashflowNo", "LegNo", "PayDate", "FlowType",
+    "Amount", "Currency", "Coupon", "Accrual", "AccrualStartDate",
+    "AccrualEndDate", "AccruedAmount", "fixingDate", "fixingValue",
+    "Notional", "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
+    "PresentValue(Base)", "BaseCurrency", "FloorStrike", "CapStrike",
+    "FloorVolatility", "CapVolatility",
+    "EffectiveFloorVolatility", "EffectiveCapVolatility",
+)
+NA = "#N/A"
+
+
+def _num(value: float) -> str:
+    return format(float(value), ".15g")
+
+
+def _maturity_time(start: date, end: date) -> float:
+    """Actual/Actual (ISDA) maturity coordinate used in the ORE NPV report."""
+    if end < start:
+        return -_maturity_time(end, start)
+    fraction = 0.0
+    while start.year < end.year:
+        boundary = date(start.year + 1, 1, 1)
+        fraction += (boundary - start).days / (366 if isleap(start.year) else 365)
+        start = boundary
+    return fraction + (end - start).days / (366 if isleap(start.year) else 365)
+
+
+def _csv(columns: tuple[str, ...], rows: list[dict[str, object]]) -> str:
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="raise", lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return stream.getvalue()
+
+
+def _render_npv(result: PricingResult) -> str:
+    flows_by_trade: dict[str, list] = {}
+    for priced in result.cashflows:
+        flows_by_trade.setdefault(priced.flow.trade_id, []).append(priced.flow)
+    rows = []
+    for trade in result.trades:
+        flows = flows_by_trade.get(trade.trade_id, [])
+        maturity = max((flow.pay_date for flow in flows), default=max(leg.end for leg in trade.legs))
+        currencies = {leg.currency for leg in trade.legs}
+        notionals = [abs(leg.notional) for leg in trade.legs]
+        currency = next(iter(currencies)) if len(currencies) == 1 else NA
+        npv = result.npvs[trade.trade_id]
+        same_base = currency == result.context.base_currency
+        rows.append({
+            "#TradeId": trade.trade_id,
+            "TradeType": "Swap",
+            "Maturity": maturity.isoformat(),
+            "MaturityTime": format(_maturity_time(result.context.asof, maturity), ".6f"),
+            "NPV": _num(npv), "NpvCurrency": currency,
+            "NPV(Base)": _num(npv) if same_base else NA,
+            "BaseCurrency": result.context.base_currency,
+            "Notional": _num(max(notionals, default=0.0)),
+            "NotionalCurrency": currency,
+            "Notional(Base)": _num(max(notionals, default=0.0)) if same_base else NA,
+            "NettingSet": trade.netting_set, "CounterParty": trade.counterparty,
+        })
+    return _csv(NPV_COLUMNS, rows)
+
+
+def _render_flows(result: PricingResult) -> str:
+    rows = []
+    trades_by_id = {trade.trade_id: trade for trade in result.trades}
+    for priced in result.cashflows:
+        flow = priced.flow
+        trade = trades_by_id[flow.trade_id]
+        is_projected = (trade.legs[flow.leg_no].leg_type == "float" and
+                        flow.fixing_date is not None and flow.fixing_date > result.context.asof)
+        rows.append({
+            "#TradeId": flow.trade_id,
+            "Type": "Swap",
+            "CashflowNo": flow.cashflow_no,
+            "LegNo": flow.leg_no,
+            "PayDate": flow.pay_date.isoformat(),
+            "FlowType": "InterestProjected" if is_projected else "Interest",
+            "Amount": format(priced.amount, ".4f"), "Currency": flow.currency,
+            "Coupon": _num(flow.coupon), "Accrual": _num(flow.accrual),
+            "AccrualStartDate": flow.accrual_start.isoformat(),
+            "AccrualEndDate": flow.accrual_end.isoformat(),
+            "AccruedAmount": "0",
+            "fixingDate": flow.fixing_date.isoformat() if flow.fixing_date else NA,
+            "fixingValue": _num(flow.fixing_value) if flow.fixing_value is not None else NA,
+            "Notional": _num(flow.notional),
+            "DiscountFactor": _num(flow.discount_factor),
+            "PresentValue": _num(priced.present_value),
+            "FXRate(Local-Base)": "1" if flow.currency == result.context.base_currency else NA,
+            "PresentValue(Base)": _num(priced.present_value) if flow.currency == result.context.base_currency else NA,
+            "BaseCurrency": result.context.base_currency,
+            "FloorStrike": NA, "CapStrike": NA, "FloorVolatility": NA, "CapVolatility": NA,
+            "EffectiveFloorVolatility": NA, "EffectiveCapVolatility": NA,
+        })
+    return _csv(FLOW_COLUMNS, rows)
+
+
+def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str]) -> None:
+    """Render and atomically publish requested reports after validating all names."""
+    unsupported = set(reports) - {"npv", "cashflow", "flows"}
+    if unsupported:
+        raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")
+    rendered: dict[Path, str] = {}
+    for analytic, filename in reports.items():
+        name = Path(filename)
+        if name.is_absolute() or ".." in name.parts:
+            raise ValueError(f"report filename must stay within output directory: {filename!r}")
+        path = Path(output_dir) / name
+        if path in rendered:
+            raise ValueError(f"multiple reports target the same file: {path}")
+        rendered[path] = _render_npv(result) if analytic == "npv" else _render_flows(result)
+
+    # Prepare all contents first; stage files beside destinations before exposing
+    # any final filename. This avoids partial output on request/render failures.
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for target, content in rendered.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+            temp_path = Path(temporary)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+                stream.write(content)
+            staged.append((temp_path, target))
+        for temporary, target in staged:
+            os.replace(temporary, target)
+    finally:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)

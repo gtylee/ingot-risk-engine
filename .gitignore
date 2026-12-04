@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+build/
+dist/
+*.egg-info/
+.DS_Store
+tests/fixtures/**/Output/
+tests/fixtures/**/ExpectedOutput/
+native-comparison.json

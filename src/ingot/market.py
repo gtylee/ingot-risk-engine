@@ -1,0 +1,321 @@
+"""QuantLib-backed raw market compilation for the initial EUR swap slice.
+
+QuantLib is intentionally confined to this module.  XML/raw quotes are parsed
+here, schedules and curves are constructed here, and the output is immutable
+domain data; pricing and report code do not depend on QuantLib.
+"""
+from __future__ import annotations
+
+from datetime import date
+from math import exp
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+try:
+    import QuantLib as ql
+except ImportError as exc:  # fail clearly when optional runtime dep is missing
+    raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
+
+from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.domain import CompiledCashflow, RunRequest, SwapLeg
+
+
+def _date(value: date) -> ql.Date:
+    return ql.Date(value.day, value.month, value.year)
+
+
+def _pydate(value: ql.Date) -> date:
+    return date(value.year(), value.month(), value.dayOfMonth())
+
+
+def _period(text: str) -> ql.Period:
+    match = re.fullmatch(r"\s*(\d+)\s*([DWMY])\s*", text.upper())
+    if not match:
+        raise UnsupportedInputError(f"unsupported tenor {text!r}")
+    n, unit = int(match.group(1)), match.group(2)
+    return ql.Period(n, {"D": ql.Days, "W": ql.Weeks, "M": ql.Months, "Y": ql.Years}[unit])
+
+
+def _calendar(name: str) -> ql.Calendar:
+    if name.upper() == "TARGET":
+        return ql.TARGET()
+    raise UnsupportedInputError(f"unsupported calendar {name!r}; initial slice supports TARGET only")
+
+
+def _bday(name: str) -> int:
+    table = {"F": ql.Following, "FOLLOWING": ql.Following,
+             "MF": ql.ModifiedFollowing, "MODIFIEDFOLLOWING": ql.ModifiedFollowing,
+             "P": ql.Preceding, "PRECEDING": ql.Preceding,
+             "U": ql.Unadjusted, "UNADJUSTED": ql.Unadjusted}
+    try:
+        return table[name.upper()]
+    except KeyError as exc:
+        raise UnsupportedInputError(f"unsupported business-day convention {name!r}") from exc
+
+
+def _day_counter(name: str) -> ql.DayCounter:
+    normalized = name.strip().upper().replace(" ", "")
+    if normalized in {"A360", "ACT/360", "ACTUAL/360"}:
+        return ql.Actual360()
+    if normalized in {"A365", "A365F", "ACT/365", "ACT/365F", "ACTUAL/365(FIXED)"}:
+        return ql.Actual365Fixed()
+    if normalized in {"30/360", "30U/360"}:
+        return ql.Thirty360(ql.Thirty360.USA)
+    raise UnsupportedInputError(f"unsupported day counter {name!r}")
+
+
+def _read_curve_quotes(request: RunRequest) -> tuple[dict[str, tuple[float, ...]], dict[str, float]]:
+    """Return zero-quote lines and name->yield-curve IDs from raw files."""
+    config = ET.parse(request.curve_config_file).getroot()
+    todays = ET.parse(request.market_config_file).getroot()
+    quote_specs: dict[str, list[tuple[str, str]]] = {}
+    curve_ccy: dict[str, str] = {}
+    for curve in config.findall("./YieldCurves/YieldCurve"):
+        curve_id = (curve.findtext("./CurveId") or "").strip()
+        ccy = (curve.findtext("./Currency") or "").strip().upper()
+        if not curve_id or not ccy:
+            continue
+        curve_ccy[curve_id] = ccy
+        qids: list[tuple[str, str]] = []
+        for quote in curve.findall("./Segments/Direct/Quotes/Quote"):
+            if quote.text and quote.text.strip():
+                qid = quote.text.strip()
+                # Quote ID convention: ZERO/RATE/CCY/NAME/DAYCOUNT/TENOR
+                parts = qid.split("/")
+                if len(parts) != 6 or parts[0].upper() != "ZERO":
+                    raise UnsupportedInputError(f"unsupported direct-curve quote identifier {qid!r}")
+                qids.append((qid, parts[-1]))
+        if not qids:
+            raise UnsupportedInputError(f"yield curve {curve_id} has no supported direct zero quotes")
+        quote_specs[curve_id] = qids
+
+    index_curves: dict[str, str] = {}
+    config_id = request.market_configuration
+    for section_name in ("IndexForwardingCurves", "DiscountingCurves"):
+        section = todays.find(f"./{section_name}[@id='{config_id}']")
+        if section is None:
+            continue
+        for elem in list(section):
+            key = elem.attrib.get("name") or elem.attrib.get("currency")
+            value = (elem.text or "").strip()
+            if key and value.startswith("Yield/"):
+                bits = value.split("/")
+                if len(bits) != 3:
+                    raise UnsupportedInputError(f"unsupported yield-curve reference {value!r}")
+                index_curves[key] = bits[-1]
+    if not index_curves:
+        raise ValueError(f"no yield curves found for market configuration {config_id!r}")
+
+    quotes: dict[str, tuple[float, ...]] = {}
+    raw: dict[str, float] = {}
+    for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 3:
+            continue  # unrelated quote conventions are outside this slice
+        _, qid, raw_value = parts
+        try:
+            raw[qid] = float(raw_value)
+        except ValueError as exc:
+            raise ValueError(f"invalid market quote on line {line_no}: {line!r}") from exc
+
+    curves: dict[str, tuple[float, ...]] = {}
+    for curve_id, qids in quote_specs.items():
+        entries = []
+        for qid, tenor in qids:
+            if qid not in raw:
+                raise ValueError(f"missing raw quote {qid!r} required by curve {curve_id}")
+            # The initial contract requires quote tenor-based zero rates in the
+            # quote currency. Validate rather than silently interpreting alien IDs.
+            entries.append((tenor, raw[qid]))
+        curves[curve_id] = tuple(entries)  # (tenor, raw zero rate)
+
+    return curves, index_curves
+
+
+def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple[tuple[str, float], ...]], curve_quotes: dict[str, tuple[float, ...]]) -> ql.YieldTermStructure:
+    config = ET.parse(request.curve_config_file).getroot()
+    curve_node = config.find(f"./YieldCurves/YieldCurve[CurveId='{curve_id}']")
+    if curve_node is None:
+        raise ValueError(f"curve {curve_id!r} is not declared")
+    dc_name = (curve_node.findtext("./YieldCurveDayCounter") or "A365F").strip()
+    dc = _day_counter(dc_name)
+    quote_cfg = quote_lines[curve_id]
+    if len(quote_cfg) != len(curve_quotes[curve_id]):
+        raise ValueError(f"curve quote configuration mismatch for {curve_id}")
+    interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
+    variable = (curve_node.findtext("./InterpolationVariable") or "Discount").strip()
+    if interpolation.lower() != "loglinear" or variable.lower() != "discount":
+        raise UnsupportedInputError(f"curve {curve_id} requires unsupported {variable}/{interpolation} interpolation")
+
+    conventions = ET.parse(request.conventions_file).getroot()
+    conv_ids = {node.findtext("./Id").strip(): node for node in conventions.findall("./Zero") if node.findtext("./Id")}
+    anchor = _date(request.context.asof)
+    dates = [anchor]
+    discounts = [1.0]
+    for (quote_id, tenor), (_, quote) in zip(quote_cfg, curve_quotes[curve_id]):
+        parts = quote_id.split("/")
+        conv_id = None
+        # Convention ID generally derives from the rate currency (e.g. EUR-ZERO-CONVENTIONS-TENOR-BASED).
+        ccy = parts[2].upper()
+        conv_id = f"{ccy}-ZERO-CONVENTIONS-TENOR-BASED"
+        conv = conv_ids.get(conv_id)
+        if conv is None:
+            conv = conv_ids.get(f"{ccy}-ZERO-CONVENTIONS")
+        if conv is None:
+            raise UnsupportedInputError(f"missing zero-rate convention for {ccy}")
+        cal_name = (conv.findtext("./TenorCalendar") or "TARGET").strip()
+        cal = _calendar(cal_name)
+        spot_lag = int((conv.findtext("./SpotLag") or "0").strip())
+        spot_cal = _calendar((conv.findtext("./SpotCalendar") or cal_name).strip())
+        spot = spot_cal.advance(anchor, spot_lag, ql.Days, ql.Following)
+        maturity = cal.advance(spot, _period(tenor), ql.Following)
+        quote_dc = _day_counter((parts[4] or dc_name))
+        year_fraction = quote_dc.yearFraction(anchor, maturity)
+        comp_text = (conv.findtext("./Compounding") or "Continuous").strip().lower()
+        if comp_text == "simple":
+            df = 1.0 / (1.0 + quote * year_fraction)
+        elif comp_text == "continuous":
+            df = exp(-quote * year_fraction)
+        elif comp_text in {"compounded", "compounding"}:
+            freq = (conv.findtext("./CompoundingFrequency") or "Annual").strip().lower()
+            frequency = {"annual": ql.Annual, "semiannual": ql.Semiannual,
+                         "quarterly": ql.Quarterly, "monthly": ql.Monthly}.get(freq)
+            if frequency is None:
+                raise UnsupportedInputError(f"unsupported compounding frequency {freq!r}")
+            df = (1.0 + quote / frequency) ** (-frequency * year_fraction)
+        else:
+            raise UnsupportedInputError(f"unsupported zero compounding convention {comp_text!r}")
+        dates.append(maturity)
+        discounts.append(df)
+    # DiscountCurve is log-linear in discount factors and is the declared native
+    # interpolation variable. Extrapolation is explicit because these raw test
+    # quotes may end before the final swap cashflow date.
+    curve = ql.DiscountCurve(dates, discounts, dc, ql.TARGET())
+    curve.enableExtrapolation()
+    return curve
+
+
+def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str], ...]]:
+    root = ET.parse(request.curve_config_file).getroot()
+    mapping = {}
+    for node in root.findall("./YieldCurves/YieldCurve"):
+        curve_id = (node.findtext("./CurveId") or "").strip()
+        qids = []
+        for quote in node.findall("./Segments/Direct/Quotes/Quote"):
+            qid = (quote.text or "").strip()
+            if qid:
+                qids.append((qid, qid.split("/")[-1]))
+        if curve_id:
+            mapping[curve_id] = tuple(qids)
+    return mapping
+
+
+def _fixing_lookup(request: RunRequest, index: str, fixing_date: date) -> float | None:
+    if request.fixing_data_file is None or not request.fixing_data_file.exists():
+        return None
+    for line in request.fixing_data_file.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] == index and fields[0] == fixing_date.strftime("%Y%m%d"):
+            try:
+                return float(fields[2])
+            except ValueError as exc:
+                raise ValueError(f"invalid fixing record {line!r}") from exc
+    return None
+
+
+def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar]:
+    calendar = _calendar(leg.calendar)
+    schedule = ql.Schedule(_date(leg.start), _date(leg.end), _period(leg.tenor), calendar,
+                           _bday(leg.convention), _bday(leg.term_convention),
+                           ql.DateGeneration.Forward, False)
+    dates = [_pydate(d) for d in schedule]
+    periods = []
+    payment_convention = _bday(leg.convention)
+    for start, end in zip(dates, dates[1:]):
+        pay = _pydate(calendar.adjust(_date(end), payment_convention))
+        periods.append((start, end, pay))
+    return periods, calendar
+
+
+def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow, ...]:
+    """Compile a supported EUR vanilla swap from raw ORE input files only."""
+    curve_cfg = _curve_quote_ids(request)
+    curve_quotes, curve_names = _read_curve_quotes(request)
+    # Eagerly build all referenced curves so missing raw quotes fail before
+    # producing partial analytics. For this first slice, ORE's named daily curve
+    # discounts; the named index curve forecasts floating coupons.
+    built: dict[str, ql.YieldTermStructure] = {}
+    for curve_id in set(curve_names.values()):
+        if curve_id not in built:
+            built[curve_id] = _make_curve(request, curve_id, curve_cfg, curve_quotes)
+
+    asof = _date(request.context.asof)
+    ql.Settings.instance().evaluationDate = asof
+    todays = ET.parse(request.market_config_file).getroot()
+    config = request.market_configuration
+    discounts: dict[str, str] = {}
+    disc_section = todays.find(f"./DiscountingCurves[@id='{config}']")
+    if disc_section is not None:
+        for el in disc_section.findall("./DiscountingCurve"):
+            ccy = el.attrib.get("currency", "").upper()
+            ref = (el.text or "").strip().split("/")[-1]
+            if ccy and ref:
+                discounts[ccy] = ref
+
+    flows: list[CompiledCashflow] = []
+    for trade in request.portfolio:
+        for leg_no, leg in enumerate(trade.legs):
+            periods, calendar = _schedules(leg)
+            if leg.currency not in discounts:
+                raise ValueError(f"no discounting curve for {leg.currency} in market config {config}")
+            disc_id = discounts[leg.currency]
+            if disc_id not in built:
+                raise ValueError(f"missing raw discount curve {disc_id}")
+            discount_curve = built[disc_id]
+            forward_curve = None
+            if leg.leg_type == "float":
+                index = leg.index or ""
+                fwd_id = curve_names.get(index)
+                if fwd_id is None:
+                    raise ValueError(f"no forwarding curve configured for index {index!r}")
+                if fwd_id not in built:
+                    raise ValueError(f"missing raw forward curve {fwd_id}")
+                forward_curve = built[fwd_id]
+
+            dc = _day_counter(leg.day_count)
+            for cashflow_no, (start, end, pay) in enumerate(periods, start=1):
+                ql_start, ql_end, ql_pay = _date(start), _date(end), _date(pay)
+                accrual = dc.yearFraction(ql_start, ql_end)
+                fixing_date = None
+                fixing_value = None
+                if leg.leg_type == "fixed":
+                    assert leg.fixed_rate is not None
+                    coupon = leg.fixed_rate
+                else:
+                    assert forward_curve is not None
+                    fixing_date_q = calendar.advance(ql_start, -leg.fixing_days, ql.Days, ql.Preceding)
+                    fixing_date = _pydate(fixing_date_q)
+                    fixing_value = _fixing_lookup(request, leg.index or "", fixing_date)
+                    if fixing_date < request.context.asof and fixing_value is None:
+                        raise UnsupportedInputError(
+                            f"missing historical fixing {leg.index} for {fixing_date.isoformat()}"
+                        )
+                    if fixing_value is None:
+                        df_start = forward_curve.discount(ql_start)
+                        df_end = forward_curve.discount(ql_end)
+                        fixing_value = (df_start / df_end - 1.0) / accrual
+                    coupon = fixing_value + leg.spread
+                discount_factor = discount_curve.discount(ql_pay)
+                flows.append(CompiledCashflow(
+                    trade.trade_id, leg_no, cashflow_no, pay, start, end,
+                    accrual, leg.notional, coupon, leg.payer, leg.currency,
+                    discount_factor, fixing_date, fixing_value if leg.leg_type == "float" else None,
+                ))
+    return tuple(flows)
