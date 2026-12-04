@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""Run a bounded, raw-only ORE Examples matrix through INGOT and optional PythonORE lanes."""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from collections import Counter
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[1]
+DEFAULT_ORE_ROOT = "/Users/gordonlee/Documents/Engine"
+DEFAULT_INGOT_PYTHON = "/private/tmp/pythonore-venv/bin/python"
+REFERENCE_LANES = {
+    "historical": {
+        "commit": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
+        "root": "/private/tmp/pythonore-e2dff507c",
+    },
+    "current": {
+        "commit": "79525e96ba022b4a15893132bcf72ef634cf1c9d",
+        "root": "/private/tmp/pythonore-79525e96",
+    },
+}
+DEFAULT_MATRIX = (
+    "Examples/Legacy/Example_51/Input/ore.xml",
+    "Examples/CurveBuilding/Input/ore_discountratio_eur.xml",
+    "Examples/MinimalSetup/Input/ore.xml",
+    "Examples/Exposure/Input/ore_fx.xml",
+    "Examples/Exposure/Input/ore_fra.xml",
+    "Examples/Exposure/Input/ore_capfloor.xml",
+    "Examples/Exposure/Input/ore_ccs.xml",
+    "Examples/Exposure/Input/ore_swaption.xml",
+    "Examples/ExposureWithCollateral/Input/ore_mpor.xml",
+    "Examples/CurveBuilding/Input/ore_consistency_ois.xml",
+    "Examples/MarketRisk/Input/ore_sensi.xml",
+)
+FORBIDDEN_INPUT_COMPONENTS = {"output", "expectedoutput", "reference", "references",
+                              "cache", ".cache", "generated", "results"}
+
+sys.path.insert(0, str(REPO / "scripts"))
+import ore_example_inventory as inventory  # noqa: E402
+
+sys.path.insert(0, str(REPO / "src"))
+from ingot.adapters.ore_input import UnsupportedInputError, read_request  # noqa: E402
+from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402
+from ingot.validation.compare import compare_csv  # noqa: E402
+
+
+def sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _source_provenance() -> dict[str, Any]:
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z"], cwd=REPO
+    ).decode("utf-8", errors="surrogateescape").split("\0")
+    untracked = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=REPO
+    ).decode("utf-8", errors="surrogateescape").split("\0")
+    paths = sorted({path for path in tracked + untracked
+                    if path and Path(path).suffix == ".py"})
+    file_hashes = {path: sha256_bytes((REPO / path).read_bytes()) for path in paths}
+    payload = "".join(f"{path}\0{file_hashes[path]}\n" for path in paths).encode("utf-8")
+    dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                           cwd=REPO, capture_output=True, text=True, check=True).stdout
+    return {
+        "ingot_commit": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
+        "worktree_dirty": bool(dirty),
+        "effective_python_source_sha256": sha256_bytes(payload),
+        "source_hash_scope": "all tracked and untracked nonignored Python files; includes runner, adapters, comparators and report schemas",
+        "source_file_count": len(paths),
+        "source_file_sha256": file_hashes,
+    }
+
+
+def _report_contract_manifest(cases: list[dict[str, Any]]) -> dict[str, Any]:
+    analytic_types = sorted({analytic["type"] for case in cases
+                             for analytic in case.get("active_analytics", [])})
+    result = {}
+    for analytic in analytic_types:
+        schema = REPORT_SCHEMAS.get(analytic)
+        result[analytic] = ({**schema.to_dict(), "status": "DECLARED"}
+                            if schema else {"status": "UNDECLARED"})
+    return result
+
+
+def _is_forbidden_source_path(path: str) -> bool:
+    return any(part.casefold() in FORBIDDEN_INPUT_COMPONENTS for part in PurePosixPath(path).parts)
+
+
+def stage_case(source: inventory.GitSource, case: dict[str, Any], target: Path,
+               *, derived_pricing_only: bool = False) -> dict[str, Any]:
+    """Copy only the pinned raw dependency closure under its original Examples paths."""
+    examples_root = target / "Examples"
+    examples_root.mkdir(parents=True, exist_ok=True)
+    dependencies = case.get("raw_dependency_closure", [])
+    if not dependencies or not case.get("dependency_closed"):
+        raise ValueError("raw dependency closure is incomplete")
+    file_hashes: dict[str, str] = {}
+    for item in dependencies:
+        path = item["path"]
+        if not path.startswith("Examples/") or _is_forbidden_source_path(path):
+            raise ValueError(f"refusing non-raw or out-of-root dependency: {path}")
+        raw = source.read(path)
+        actual = sha256_bytes(raw)
+        if actual != item["sha256"]:
+            raise ValueError(f"pinned input hash changed while staging: {path}")
+        destination = examples_root / PurePosixPath(path).relative_to("Examples")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+        file_hashes[path] = actual
+    entry_rel = PurePosixPath(case["entrypoint"]).relative_to(case["case_root"])
+    staged_entry = examples_root / PurePosixPath(case["case_root"]).relative_to("Examples") / entry_rel
+    original_bytes = staged_entry.read_bytes()
+    result: dict[str, Any] = {"entrypoint": case["entrypoint"], "staged_entrypoint": str(staged_entry),
+                              "source_xml_sha256": case["source_xml_sha256"],
+                              "staged_raw_file_count": len(file_hashes),
+                              "staged_input_sha256": file_hashes,
+                              "derived_pricing_only": False}
+    if derived_pricing_only:
+        root = ET.fromstring(original_bytes)
+        disabled: list[str] = []
+        portfolio_types = {item.casefold() for item in case.get("portfolio", {}).get("trade_types", [])}
+        retained_types = {"npv", "cashflow"}
+        cashflow_reason = None
+        if "fxforward" in portfolio_types:
+            retained_types.discard("cashflow")
+            cashflow_reason = "cashflow analytic is unsupported for portfolios containing FX forwards"
+        for analytic in root.findall("./Analytics/Analytic"):
+            params = {node.get("name", ""): (node.text or "").strip()
+                      for node in analytic.findall("./Parameter")}
+            if params.get("active", "N").upper() != "Y":
+                continue
+            kind = analytic.get("type", "").strip().lower()
+            if kind not in retained_types:
+                node = analytic.find("./Parameter[@name='active']")
+                if node is None:
+                    node = ET.SubElement(analytic, "Parameter", {"name": "active"})
+                node.text = "N"
+                disabled.append(kind)
+        if not any(
+            analytic.get("type", "").lower() == "npv"
+            and analytic.findtext("./Parameter[@name='active']", "N").strip().upper() == "Y"
+            for analytic in root.findall("./Analytics/Analytic")
+        ):
+            raise ValueError("pricing-only derivation requires an original active NPV analytic")
+        adapted = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        staged_entry.write_bytes(adapted)
+        result.update({"derived_pricing_only": True,
+                       "derivation": "copy of raw entrypoint retaining only analytics supported by the current pricing adapter",
+                       "retained_analytics": sorted(retained_types),
+                       "disabled_analytics": disabled,
+                       "disabled_analytic_reason": cashflow_reason,
+                       "source_xml_sha256": case["source_xml_sha256"],
+                       "effective_xml_sha256": sha256_bytes(adapted)})
+    else:
+        result["effective_xml_sha256"] = sha256_bytes(original_bytes)
+    return result
+
+
+def _analytics_from_file(path: Path) -> list[dict[str, Any]]:
+    root = ET.parse(path).getroot()
+    active: list[dict[str, Any]] = []
+    analytics = root.find("./Analytics")
+    if analytics is None:
+        return active
+    for node in analytics.findall("./Analytic"):
+        params = {p.get("name", ""): (p.text or "").strip()
+                  for p in node.findall("./Parameter")}
+        if params.get("active", "N").upper() == "Y":
+            active.append({"type": node.get("type", "").strip().lower(), "parameters": params})
+    return active
+
+
+def _output_directory(entrypoint: Path, case_root: Path, staging_root: Path) -> Path:
+    root = ET.parse(entrypoint).getroot()
+    setup = {n.get("name"): (n.text or "").strip()
+             for n in root.findall("./Setup/Parameter")}
+    value = setup.get("outputPath", "Output")
+    configured = Path(value)
+    if configured.is_absolute():
+        raise ValueError(f"absolute outputPath is blocked: {value}")
+    result = _path_inside_staging(case_root, value, staging_root, "outputPath")
+    raw_input = _validated_input_directory(entrypoint, case_root, staging_root)
+    if result == raw_input or result.is_relative_to(raw_input) or raw_input.is_relative_to(result):
+        raise ValueError("configured outputPath overlaps raw inputPath")
+    return result
+
+
+def _path_inside_staging(base: Path, value: str, staging_root: Path, label: str) -> Path:
+    configured = Path(value)
+    if configured.is_absolute():
+        raise ValueError(f"absolute {label} is blocked: {value}")
+    root = staging_root.resolve()
+    candidate = Path(os.path.abspath(base.resolve() / configured))
+    if not candidate.is_relative_to(root):
+        raise ValueError(f"{label} escapes staging root: {value}")
+    cursor = root
+    for part in candidate.relative_to(root).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f"symlink {label} is blocked: {value}")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"{label} resolves outside staging root: {value}")
+    return resolved
+
+
+def _validated_input_directory(entrypoint: Path, case_root: Path,
+                               staging_root: Path) -> Path:
+    """Validate inputPath and every consumed file using INGOT's path semantics."""
+    root = ET.parse(entrypoint).getroot()
+    setup = {n.get("name"): (n.text or "").strip()
+             for n in root.findall("./Setup/Parameter")}
+    input_value = setup.get("inputPath", "Input")
+    input_root = _path_inside_staging(case_root, input_value, staging_root, "inputPath")
+    if not input_root.is_dir():
+        raise ValueError(f"inputPath is not a staged directory: {input_value}")
+    for name, value in setup.items():
+        if not inventory._is_file_parameter(name, value) or inventory._is_output_parameter(name, value):
+            continue
+        path = _path_inside_staging(input_root, value, staging_root, f"Setup.{name}")
+        if not path.is_file():
+            raise ValueError(f"Setup.{name} is not a staged file: {value}")
+    analytics = _analytics_from_file(entrypoint)
+    for analytic in analytics:
+        for name, value in analytic["parameters"].items():
+            if not inventory._is_file_parameter(name, value) or inventory._is_output_parameter(name, value):
+                continue
+            path = _path_inside_staging(input_root, value, staging_root,
+                                        f"Analytics.{analytic['type']}.{name}")
+            if not path.is_file():
+                raise ValueError(f"Analytics.{analytic['type']}.{name} is not a staged file: {value}")
+    return input_root
+
+
+def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]]:
+    specs = []
+    for analytic in active_analytics:
+        for name, value in sorted(analytic["parameters"].items()):
+            if inventory._is_report_file_parameter(name, value):
+                specs.append({"analytic": analytic["type"], "parameter": name, "file": value})
+    return specs
+
+
+def build_report_manifest(output_root: Path, active_analytics: list[dict[str, Any]]) -> dict[str, Any]:
+    specs = _report_specs(active_analytics)
+    report_items: list[dict[str, Any]] = []
+    missing: list[dict[str, str]] = []
+    issues: list[str] = []
+    analytics_with_reports = {item["analytic"] for item in specs}
+    for analytic in sorted({item["type"] for item in active_analytics}):
+        if analytic not in analytics_with_reports:
+            issues.append(f"active analytic {analytic!r} declares no output report filename")
+    for spec in specs:
+        name = Path(spec["file"])
+        lexical_candidate = Path(os.path.abspath(output_root / name))
+        if (name.is_absolute() or ".." in name.parts
+                or not lexical_candidate.is_relative_to(output_root.resolve())):
+            issues.append(f"unsafe report path {spec['file']!r}")
+            continue
+        cursor = output_root.resolve()
+        has_symlink = False
+        for part in lexical_candidate.relative_to(output_root.resolve()).parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                has_symlink = True
+                break
+        if has_symlink:
+            issues.append(f"report path {spec['file']!r} traverses a symlink")
+            continue
+        candidate = lexical_candidate.resolve()
+        if not candidate.is_relative_to(output_root.resolve()):
+            issues.append(f"report path {spec['file']!r} resolves outside output root")
+            continue
+        if not candidate.is_file() or candidate.is_symlink():
+            missing.append(spec)
+            continue
+        raw = candidate.read_bytes()
+        item: dict[str, Any] = {
+            **spec, "path": str(candidate), "sha256": sha256_bytes(raw), "bytes": len(raw),
+            "status": "INCOMPLETE",
+        }
+        try:
+            with candidate.open("r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                columns = tuple(reader.fieldnames or ())
+                rows = list(reader)
+        except (OSError, UnicodeError, csv.Error) as exc:
+            item["parse_error"] = f"{type(exc).__name__}: {exc}"
+            issues.append(f"could not parse {spec['file']!r}")
+            report_items.append(item)
+            continue
+        item.update({"columns": list(columns), "row_count": len(rows)})
+        schema = REPORT_SCHEMAS.get(spec["analytic"])
+        if schema is None:
+            item["key_columns"] = "UNDECLARED"
+            item["key_status"] = "UNSUPPORTED_ANALYTIC_SCHEMA"
+            issues.append(f"no declared report/key contract for {spec['analytic']!r}")
+        elif columns != schema.columns:
+            item["key_columns"] = list(schema.keys)
+            item["key_status"] = "HEADER_MISMATCH"
+            issues.append(f"{spec['file']!r} header does not match schema v{schema.version}")
+        else:
+            item["key_columns"] = list(schema.keys)
+            key_rows = [tuple(row.get(key, "") for key in schema.keys) for row in rows]
+            unique = len(set(key_rows)) == len(key_rows)
+            nonempty = all(all(value.strip() for value in key) for key in key_rows)
+            item["key_status"] = "PASS" if unique and nonempty else "MISSING_OR_DUPLICATE_KEYS"
+            item["status"] = "PASS" if unique and nonempty and rows else "INCOMPLETE"
+            if item["status"] != "PASS":
+                issues.append(f"{spec['file']!r} is empty or has missing/duplicate keys")
+        report_items.append(item)
+    complete = bool(specs) and not missing and not issues and all(x["status"] == "PASS" for x in report_items)
+    return {"complete": complete, "expected_report_count": len(specs), "missing": missing,
+            "issues": issues, "reports": report_items}
+
+
+def _parse_probe(entrypoint: Path) -> dict[str, Any]:
+    try:
+        request = read_request(entrypoint)
+        return {"status": "PARSED", "active_reports": sorted(request.reports),
+                "portfolio_trade_count": len(request.portfolio)}
+    except UnsupportedInputError as exc:
+        return {"status": "PARSE_UNSUPPORTED", "error": str(exc)}
+    except Exception as exc:  # record strict parser/runtime failures distinctly from unsupported scope
+        return {"status": "EXECUTION_FAILURE", "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _run(command: list[str], cwd: Path, env: dict[str, str], timeout: int) -> dict[str, Any]:
+    start = time.perf_counter()
+    try:
+        proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
+                              timeout=timeout, check=False)
+        return {"command": command, "cwd": str(cwd), "exit_code": proc.returncode,
+                "elapsed_seconds": time.perf_counter() - start,
+                "stdout": proc.stdout[-6000:], "stderr": proc.stderr[-6000:]}
+    except subprocess.TimeoutExpired as exc:
+        return {"command": command, "cwd": str(cwd), "exit_code": None,
+                "elapsed_seconds": time.perf_counter() - start, "error": "TIMEOUT",
+                "stdout": str(exc.stdout or "")[-3000:], "stderr": str(exc.stderr or "")[-3000:]}
+    except OSError as exc:
+        return {"command": command, "cwd": str(cwd), "exit_code": None,
+                "elapsed_seconds": time.perf_counter() - start,
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Path,
+                python: Path, timeout: int, *, derived: bool) -> dict[str, Any]:
+    try:
+        staged = stage_case(source, case, lane_root, derived_pricing_only=derived)
+    except Exception as exc:
+        return {"status": "PARSE_UNSUPPORTED", "stage_error": f"{type(exc).__name__}: {exc}"}
+    examples_root = lane_root / "Examples"
+    case_rel = PurePosixPath(case["case_root"]).relative_to("Examples")
+    case_root = examples_root / case_rel
+    entry_rel = PurePosixPath(case["entrypoint"]).relative_to(case["case_root"])
+    entrypoint = case_root / entry_rel
+    active = _analytics_from_file(entrypoint)
+    try:
+        _validated_input_directory(entrypoint, case_root, examples_root)
+    except ValueError as exc:
+        return {"status": "PARSE_UNSUPPORTED", "input_path_error": str(exc),
+                "staging": staged}
+    parse = _parse_probe(entrypoint)
+    payload: dict[str, Any] = {"staging": staged, "parse": parse,
+                               "requested_scope": "PRICING_ONLY" if derived else "ORIGINAL_FULL_REQUEST",
+                               "active_analytics": [x["type"] for x in active]}
+    if parse["status"] == "PARSE_UNSUPPORTED":
+        payload["status"] = "PARSE_UNSUPPORTED"
+        return payload
+    if parse["status"] != "PARSED":
+        payload["status"] = "EXECUTION_FAILURE"
+        return payload
+    try:
+        output_root = _output_directory(entrypoint, case_root, examples_root)
+    except ValueError as exc:
+        payload.update({"status": "PARSE_UNSUPPORTED", "output_path_error": str(exc)})
+        return payload
+    env = dict(os.environ)
+    env.pop("INGOT_NATIVE_ORACLE", None)
+    env["PYTHONPATH"] = str(REPO / "src")
+    command = [str(python), "-m", "ingot", str(entry_rel)]
+    run = _run(command, case_root, env, timeout)
+    payload["execution"] = run
+    if run.get("exit_code") != 0:
+        payload["status"] = "EXECUTION_FAILURE"
+        return payload
+    manifest = build_report_manifest(output_root, active)
+    payload["report_manifest"] = manifest
+    if derived:
+        payload["status"] = "PRICING_ONLY" if manifest["complete"] else "INCOMPLETE_REPORT_MANIFEST"
+        payload["accepted_as_full_example"] = False
+        payload["derived_pricing_only_report_manifest_complete"] = manifest["complete"]
+    elif manifest["complete"]:
+        payload["status"] = "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+        payload["accepted_as_full_example"] = True
+    else:
+        payload["status"] = "INCOMPLETE_REPORT_MANIFEST"
+        payload["accepted_as_full_example"] = False
+    return payload
+
+
+def _pythonore_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Path,
+                    python: Path, pyroot: Path, expected_commit: str, timeout: int,
+                    *, derived: bool) -> dict[str, Any]:
+    try:
+        actual = subprocess.check_output(["git", "-C", str(pyroot), "rev-parse", "HEAD"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return {"status": "ENVIRONMENT_BLOCKED", "error": f"cannot probe PythonORE pin: {exc}"}
+    if actual != expected_commit:
+        return {"status": "ENVIRONMENT_BLOCKED", "expected_commit": expected_commit,
+                "actual_commit": actual}
+    dirty = subprocess.run(["git", "-C", str(pyroot), "status", "--porcelain"],
+                           capture_output=True, text=True, check=False).stdout
+    if dirty.strip():
+        return {"status": "ENVIRONMENT_BLOCKED", "reason": "pinned PythonORE checkout is dirty"}
+    try:
+        staged = stage_case(source, case, lane_root, derived_pricing_only=derived)
+    except Exception as exc:
+        return {"status": "PARSE_UNSUPPORTED", "stage_error": f"{type(exc).__name__}: {exc}"}
+    examples_root = lane_root / "Examples"
+    case_rel = PurePosixPath(case["case_root"]).relative_to("Examples")
+    case_root = examples_root / case_rel
+    entry_rel = PurePosixPath(case["entrypoint"]).relative_to(case["case_root"])
+    entrypoint = case_root / entry_rel
+    active = _analytics_from_file(entrypoint)
+    try:
+        _validated_input_directory(entrypoint, case_root, examples_root)
+    except ValueError as exc:
+        return {"status": "PARSE_UNSUPPORTED", "input_path_error": str(exc),
+                "staging": staged, "pin": expected_commit}
+    output_root = lane_root / "Generated" / "pythonore"
+    env = dict(os.environ)
+    env.pop("INGOT_NATIVE_ORACLE", None)
+    env["PYTHONPATH"] = str(pyroot / "src")
+    command = [str(python), "-m", "pythonore.apps.ore_snapshot_cli", str(entry_rel),
+               "--engine", "python", "--price", "--output-root", str(output_root)]
+    execution = _run(command, case_root, env, timeout)
+    payload: dict[str, Any] = {"staging": staged, "pin": expected_commit,
+                               "root": str(pyroot), "execution": execution,
+                               "active_analytics": [item["type"] for item in active]}
+    if execution.get("exit_code") != 0:
+        payload["status"] = "EXECUTION_FAILURE"
+        return payload
+    manifest = build_report_manifest(output_root, active)
+    payload["report_manifest"] = manifest
+    payload["status"] = "PRICING_ONLY" if derived and manifest["complete"] else (
+        "INCOMPLETE_REPORT_MANIFEST" if not manifest["complete"] else
+        "ACCEPTED_COMPLETE_REPORT_MANIFEST")
+    return payload
+
+
+def compare_manifests(ingot: dict[str, Any], reference: dict[str, Any]) -> dict[str, Any]:
+    left_manifest = ingot.get("report_manifest", {})
+    right_manifest = reference.get("report_manifest", {})
+    if not left_manifest.get("complete") or not right_manifest.get("complete"):
+        return {"status": "DIAGNOSTIC_ONLY", "reason": "complete report manifests are required"}
+    by_analytic: dict[str, dict[str, Any]] = {}
+    for item in right_manifest.get("reports", []):
+        by_analytic.setdefault(item["analytic"], {})[item["parameter"]] = item
+    comparisons = []
+    for left in left_manifest.get("reports", []):
+        right = by_analytic.get(left["analytic"], {}).get(left["parameter"])
+        if right is None:
+            return {"status": "FAIL", "reason": f"missing reference report {left['analytic']}/{left['parameter']}"}
+        schema = REPORT_SCHEMAS.get(left["analytic"])
+        if schema is None:
+            return {"status": "DIAGNOSTIC_ONLY", "reason": f"no report schema for {left['analytic']}"}
+        tolerances = {name: (field.atol, field.rtol) for name, field in schema.numeric.items()}
+        result = compare_csv(Path(left["path"]), Path(right["path"]),
+                             key_columns=schema.keys, numeric_columns=tuple(schema.numeric),
+                             tolerances=tolerances)
+        comparisons.append({"analytic": left["analytic"], "file": left["file"],
+                            "row_count": result.row_count,
+                            "max_absolute_error": result.max_absolute_error,
+                            "contract": schema.to_dict()})
+    return {"status": "PASS", "comparisons": comparisons}
+
+
+def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
+    source = inventory.GitSource(args.ore_root, args.commit)
+    inventory_report = json.loads(Path(args.inventory).read_text(encoding="utf-8")) if args.inventory else inventory.build_inventory(source)
+    if inventory_report["source"]["commit"] != source.commit:
+        raise ValueError("inventory source commit does not match requested pinned ORE tree")
+    by_path = {item["entrypoint"]: item for item in inventory_report["cases"]}
+    selected = args.case or list(DEFAULT_MATRIX)
+    missing = [path for path in selected if path not in by_path]
+    if missing:
+        raise ValueError(f"requested matrix entrypoints not in inventory: {missing}")
+    python = Path(args.python).absolute()
+    records = []
+    with tempfile.TemporaryDirectory(prefix="ore-examples-fast-") as temp:
+        temp_root = Path(temp)
+        for index, path in enumerate(selected):
+            case = by_path[path]
+            case_result: dict[str, Any] = {
+                "entrypoint": path,
+                "case_id": f"ore-example-{index + 1}",
+                "product_coverage": case.get("portfolio", {}),
+                "requested_analytics": [item["type"] for item in case.get("active_analytics", [])],
+                "inventory_dependency_closed": case.get("dependency_closed", False),
+                "sensitivity": case.get("sensitivity", {"state": "N/A"}),
+                "bermudan_exercise_review": case.get("exercise_penalty_fee_terms", []),
+                "source_commit": source.commit,
+            }
+            original_root = temp_root / f"case-{index + 1}" / "ingot-original"
+            original = _ingot_lane(source, case, original_root, python, args.timeout,
+                                   derived=False)
+            case_result["ingot_original"] = original
+            derived = None
+            if args.derive_pricing_only:
+                has_nonpricing_analytics = any(
+                    item["type"] not in {"npv", "cashflow"}
+                    for item in case.get("active_analytics", [])
+                )
+                if has_nonpricing_analytics:
+                    derived_root = temp_root / f"case-{index + 1}" / "ingot-derived-pricing"
+                    derived = _ingot_lane(source, case, derived_root, python, args.timeout,
+                                          derived=True)
+                    case_result["ingot_derived_pricing_only"] = derived
+                else:
+                    case_result["ingot_derived_pricing_only"] = {
+                        "status": "NOT_REQUIRED",
+                        "reason": "the original XML already requests only NPV/cashflow",
+                    }
+            compare_source = None
+            compare_derived = False
+            if original.get("status") == "ACCEPTED_COMPLETE_REPORT_MANIFEST":
+                compare_source = original
+            elif derived and derived.get("status") == "PRICING_ONLY":
+                compare_source = derived
+                compare_derived = True
+            if args.compare_pythonore and compare_source:
+                references = {}
+                for lane_name in args.reference_lane:
+                    lane = REFERENCE_LANES[lane_name]
+                    ref_root = temp_root / f"case-{index + 1}" / f"pythonore-{lane_name}"
+                    references[lane_name] = _pythonore_lane(
+                        source, case, ref_root, python, Path(lane["root"]), lane["commit"],
+                        args.timeout, derived=compare_derived)
+                    expected_reference_status = "PRICING_ONLY" if compare_derived else "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+                    if references[lane_name].get("status") == expected_reference_status:
+                        references[lane_name]["comparison"] = compare_manifests(
+                            compare_source, references[lane_name])
+                case_result["pythonore_reference_input_lane"] = (
+                    "DERIVED_PRICING_ONLY" if compare_derived else "ORIGINAL_RAW_XML")
+                case_result["pythonore_reference_lanes"] = references
+            else:
+                case_result["pythonore_reference_lanes"] = {
+                    "status": "NOT_RUN",
+                    "reason": "no complete original or derived INGOT pricing report manifest"}
+            records.append(case_result)
+
+    status_counts = Counter(
+        lane.get("status", "UNKNOWN")
+        for case in records for lane in
+        ([case.get("ingot_original", {})] +
+         ([case.get("ingot_derived_pricing_only", {})] if "ingot_derived_pricing_only" in case else []))
+    )
+    return {
+        "schema_version": 1,
+        "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "status": "PASS" if all(
+            lane.get("status") in {"PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST",
+                                    "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST",
+                                    "EXECUTION_FAILURE", "NOT_REQUIRED"}
+            for case in records for lane in [case.get("ingot_original", {}),
+                                             case.get("ingot_derived_pricing_only", {})]
+            if lane
+        ) else "FAIL",
+        "source": {**_source_provenance(),
+                   "ore_repository": source.repo, "ore_commit": source.commit,
+                   "working_tree_read": False, "python": sys.version,
+                   "platform": platform.platform(),
+                   "pythonore_interpreter": str(python), "QuantLib": _quantlib_version()},
+        "runner": {"path": "scripts/run_ore_examples_fast.py",
+                   "sha256": sha256_bytes(Path(__file__).read_bytes()),
+                   "command": list(sys.argv),
+                   "report_contracts": _report_contract_manifest(
+                       [by_path[path] for path in selected]),
+                   "reference_pins": {name: item["commit"]
+                                      for name, item in REFERENCE_LANES.items()}},
+        "method": {"bounded_entrypoint_count": len(records),
+                   "full_corpus_execution": False,
+                   "input_staging": "only recursively resolved raw blobs from the pinned Examples git tree; separate copy per engine/lane",
+                   "outputs_and_references_in_inputs": False,
+                   "native_ore_invoked": False,
+                   "derived_lane": "explicitly retains only active NPV/cashflow analytics; never represents full original analytics",
+                   "acceptance": "full-example acceptance requires every requested analytic output, exact header/key contract, row count and SHA-256 in a complete report manifest"},
+        "status_counts": dict(sorted(status_counts.items())),
+        "cases": records,
+    }
+
+
+def _quantlib_version() -> str | None:
+    try:
+        import QuantLib as ql
+        return ql.__version__
+    except Exception:
+        return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ore-root", default=DEFAULT_ORE_ROOT)
+    parser.add_argument("--commit", default=inventory.ORE_COMMIT)
+    parser.add_argument("--inventory", help="prebuilt inventory JSON; must use the same full source commit")
+    parser.add_argument("--python", default=DEFAULT_INGOT_PYTHON,
+                        help="Python 3.12.13 / QuantLib 1.44 interpreter")
+    parser.add_argument("--case", action="append", help="repeat for a bounded original ore*.xml entrypoint")
+    parser.add_argument("--derive-pricing-only", action="store_true",
+                        help="run a separate derived lane that explicitly disables non-NPV/cashflow analytics")
+    parser.add_argument("--compare-pythonore", action="store_true",
+                        help="compare derived pricing-only outputs with pinned PythonORE subprocess lanes")
+    parser.add_argument("--reference-lane", choices=tuple(REFERENCE_LANES), action="append",
+                        help="repeat; defaults to both pinned historical and current lanes")
+    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--output", type=Path, default=Path("ore-examples-fast.json"))
+    args = parser.parse_args()
+    if args.compare_pythonore and not args.derive_pricing_only:
+        parser.error("--compare-pythonore requires the separate --derive-pricing-only lane")
+    if not args.reference_lane:
+        args.reference_lane = ["historical", "current"]
+    report = run_matrix(args)
+    args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({"status": report["status"], "cases": len(report["cases"]),
+                      "status_counts": report["status_counts"], "output": str(args.output)},
+                     sort_keys=True))
+    return 0 if report["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

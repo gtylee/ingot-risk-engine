@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import csv
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+
+def load_script(name: str):
+    path = SCRIPTS / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+inventory = load_script("ore_example_inventory")
+runner = load_script("run_ore_examples_fast")
+
+
+class MemorySource:
+    def __init__(self, files: dict[str, bytes]):
+        self.repo = "memory"
+        self.commit = inventory.ORE_COMMIT
+        self.files = {
+            path: inventory.GitFile(path, "100644", f"blob-{index}")
+            for index, path in enumerate(files)
+        }
+        self._values = files
+
+    def read(self, path: str) -> bytes:
+        return self._values[path]
+
+
+def source_case() -> MemorySource:
+    prefix = "Examples/Acceptance/Input/"
+    files = {
+        prefix + "ore.xml": b"""<ORE>
+          <Setup>
+            <Parameter name="asofDate">2025-01-02</Parameter>
+            <Parameter name="inputPath">Input</Parameter>
+            <Parameter name="outputPath">Output</Parameter>
+            <Parameter name="marketDataFile">market.txt</Parameter>
+            <Parameter name="fixingDataFile">fixings.txt</Parameter>
+            <Parameter name="curveConfigFile">curveconfig.xml</Parameter>
+            <Parameter name="conventionsFile">conventions.xml</Parameter>
+            <Parameter name="marketConfigFile">todaysmarket.xml</Parameter>
+            <Parameter name="portfolioFile">portfolio.xml</Parameter>
+          </Setup>
+          <Markets><Parameter name="pricing">default</Parameter></Markets>
+          <Analytics>
+            <Analytic type="npv"><Parameter name="active">Y</Parameter><Parameter name="outputFileName">npv.csv</Parameter></Analytic>
+            <Analytic type="cashflow"><Parameter name="active">Y</Parameter><Parameter name="outputFileName">flows.csv</Parameter></Analytic>
+            <Analytic type="sensitivity">
+              <Parameter name="active">Y</Parameter>
+              <Parameter name="sensitivityConfigFile">sensitivity.xml</Parameter>
+              <Parameter name="marketConfigFile">simulation.xml</Parameter>
+              <Parameter name="parSensitivity">Y</Parameter>
+              <Parameter name="sensitivityOutputFile">sensitivity.csv</Parameter>
+              <Parameter name="parSensitivityOutputFile">parsensitivity.csv</Parameter>
+              <Parameter name="outputSensitivityThreshold">0.000001</Parameter>
+            </Analytic>
+          </Analytics>
+        </ORE>""",
+        prefix + "market.txt": b"EUR,2025-01-02,0.02\n",
+        prefix + "fixings.txt": b"EUR-EURIBOR-6M,2025-01-02,0.02\n",
+        prefix + "curveconfig.xml": b"<CurveConfig><CurveId>EUR6M</CurveId><DayCounter>A360</DayCounter></CurveConfig>",
+        prefix + "conventions.xml": b"<Conventions><Convention id=\"EUR-6M\"><Calendar>TARGET</Calendar></Convention></Conventions>",
+        prefix + "todaysmarket.xml": b"<TodaysMarket><Configuration id=\"default\"/><DiscountingCurves id=\"default\"><DiscountingCurve currency=\"EUR\">EUR6M</DiscountingCurve></DiscountingCurves></TodaysMarket>",
+        prefix + "portfolio.xml": b"<Portfolio><Trade id=\"swap-1\"><TradeType>Swap</TradeType><SwapData><LegType>Fixed</LegType><Currency>EUR</Currency></SwapData></Trade></Portfolio>",
+        prefix + "sensitivity.xml": b"""<SensitivityAnalysis>
+          <DiscountCurves><DiscountCurve ccy="EUR"><ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme><ShiftTenors>1Y,5Y</ShiftTenors><ParConversion><Instruments>IRS,IRS</Instruments></ParConversion></DiscountCurve></DiscountCurves>
+          <QuoteCurves><QuoteCurve id="EUR6M"><ShiftType>Relative</ShiftType><ShiftSize>0.01</ShiftSize><ShiftQuotes>DEP,IRS</ShiftQuotes></QuoteCurve></QuoteCurves>
+          <CrossGammaFilter><Filter key="IR_FD">EUR</Filter></CrossGammaFilter>
+        </SensitivityAnalysis>""",
+        prefix + "simulation.xml": b"<Simulation><Market><BaseCurrency>EUR</BaseCurrency><YieldCurves><Tenors>1Y,5Y</Tenors></YieldCurves><Indices><Index>EUR-EURIBOR-6M</Index></Indices></Market></Simulation>",
+    }
+    return MemorySource(files)
+
+
+def test_inventory_closes_raw_inputs_and_records_sensitivity_risk_dimensions():
+    source = source_case()
+    report = inventory.build_inventory(source)
+    assert report["source"]["commit"] == inventory.ORE_COMMIT
+    assert report["summary"]["entrypoint_count"] == 1
+    case = report["cases"][0]
+    assert case["dependency_closed"] is True
+    assert case["inventory_status"] == "INVENTORIED"
+    assert case["static_ingot_analytics_status"] == "REQUESTS_ANALYTICS_OUTSIDE_PRICING_SLICE"
+    assert case["requested_scope"] == "FULL_REQUESTED_ANALYTICS"
+    assert case["sensitivity"]["state"] == "ACTIVE"
+    assert case["sensitivity"]["ingot_sensitivity_executable"] is False
+    assert case["sensitivity"]["risk_factor_categories"] == ["DiscountCurves", "QuoteCurves"]
+    assert case["sensitivity"]["par_zero_quote_risk"] == {
+        "par": "DECLARED", "zero": "NOT_DECLARED", "quote": "DECLARED"
+    }
+    assert case["sensitivity"]["report_keys"].startswith("NOT_IN_INPUT_XML")
+    config = report["sensitivity_configs"]["Examples/Acceptance/Input/sensitivity.xml"]
+    assert config["risk_factor_categories"] == ["DiscountCurves", "QuoteCurves"]
+    assert config["control_sections"] == ["CrossGammaFilter"]
+    assert any(item["tag"] == "CrossGammaFilter"
+               for item in config["scheme_delta_gamma_fields"])
+    assert config["risk_dimensions"][0]["bump"] == {
+        "ShiftType": "Absolute", "ShiftSize": "0.0001",
+        "ShiftScheme": "Central", "ShiftTenors": "1Y,5Y",
+    }
+    assert case["simulation_market_nodes"][0]["tag"] == "Market"
+    assert case["bermudan_coverage"]["state"] == "N/A"
+    assert {item["path"] for item in case["raw_dependency_closure"]} == set(source.files)
+
+
+def test_file_parameter_classifier_does_not_treat_boolean_flags_as_paths():
+    assert not inventory._is_file_parameter("exposureProfiles", "Y")
+    assert not inventory._is_file_parameter("outputSensitivityThreshold", "0.000001")
+    assert inventory._is_file_parameter("sensitivityConfigFile", "sensitivity.xml")
+
+
+def test_exercise_fee_classification_excludes_unrelated_upfront_fees():
+    assert inventory._is_exercise_penalty_or_fee({"tag": "ExerciseFees"})
+    assert inventory._is_exercise_penalty_or_fee({"tag": "ExerciseFeeSettlementPeriod"})
+    assert inventory._is_exercise_penalty_or_fee({"tag": "ExercisePenalty"})
+    assert not inventory._is_exercise_penalty_or_fee({"tag": "UpfrontFee"})
+
+
+def test_derived_lane_is_separate_and_preserves_source_xml_bytes(tmp_path):
+    source = source_case()
+    case = inventory.build_inventory(source)["cases"][0]
+    raw_entry = "Examples/Acceptance/Input/ore.xml"
+    original = source.read(raw_entry)
+    staged = runner.stage_case(source, case, tmp_path / "lane", derived_pricing_only=True)
+    effective_path = Path(staged["staged_entrypoint"])
+    effective = effective_path.read_bytes()
+    assert staged["derived_pricing_only"] is True
+    assert staged["disabled_analytics"] == ["sensitivity"]
+    assert staged["source_xml_sha256"] != staged["effective_xml_sha256"]
+    assert source.read(raw_entry) == original
+    assert b"<Parameter name=\"active\">Y</Parameter>" in original
+    assert b"<Parameter name=\"active\">N</Parameter>" in effective
+    assert "Output" not in staged["staged_input_sha256"]
+    case_root = effective_path.parents[1]
+    examples_root = effective_path.parents[2]
+    assert runner._validated_input_directory(
+        effective_path, case_root, examples_root
+    ) == case_root / "Input"
+    escaped = effective.replace(
+        b'<Parameter name="inputPath">Input</Parameter>',
+        b'<Parameter name="inputPath">../../../../../../etc</Parameter>',
+        1,
+    )
+    effective_path.write_bytes(escaped)
+    with pytest.raises(ValueError, match="inputPath escapes staging root"):
+        runner._validated_input_directory(effective_path, case_root, examples_root)
+    effective_path.write_bytes(effective)
+    outside = tmp_path / "outside-market.txt"
+    outside.write_text("EUR,2025-01-02,0.02\n", encoding="utf-8")
+    staged_market = case_root / "Input" / "market.txt"
+    staged_market.unlink()
+    staged_market.symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink Setup.marketDataFile is blocked"):
+        runner._validated_input_directory(effective_path, case_root, examples_root)
+
+
+def test_report_acceptance_requires_declared_headers_and_unique_keys(tmp_path):
+    from ingot.validation.fast import REPORT_SCHEMAS
+
+    schema = REPORT_SCHEMAS["npv"]
+    output = tmp_path / "Output"
+    output.mkdir()
+    path = output / "npv.csv"
+    row = {column: "0" for column in schema.columns}
+    row["#TradeId"] = "swap-1"
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=schema.columns)
+        writer.writeheader()
+        writer.writerow(row)
+    active = [{"type": "npv", "parameters": {"outputFileName": "npv.csv"}}]
+    manifest = runner.build_report_manifest(output, active)
+    assert manifest["complete"] is True
+    assert manifest["reports"][0]["key_columns"] == ["#TradeId"]
+
+    with path.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=schema.columns)
+        writer.writerow(row)
+    duplicate = runner.build_report_manifest(output, active)
+    assert duplicate["complete"] is False
+    assert duplicate["reports"][0]["key_status"] == "MISSING_OR_DUPLICATE_KEYS"
+
+    unsupported = runner.build_report_manifest(
+        output, [{"type": "sensitivity", "parameters": {"sensitivityOutputFile": "npv.csv"}}]
+    )
+    assert unsupported["complete"] is False
+    assert any("no declared report/key contract" in issue for issue in unsupported["issues"])
+
+    outside = tmp_path / "outside.csv"
+    outside.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(outside)
+    linked = runner.build_report_manifest(output, active)
+    assert linked["complete"] is False
+    assert any("traverses a symlink" in issue for issue in linked["issues"])
+
+
+def test_runner_report_records_contract_and_effective_source_hash():
+    contracts = runner._report_contract_manifest([
+        {"active_analytics": [{"type": "npv"}, {"type": "sensitivity"}]}
+    ])
+    assert contracts["npv"]["status"] == "DECLARED"
+    assert contracts["npv"]["version"] >= 1
+    assert contracts["npv"]["keys"] == ["#TradeId"]
+    assert contracts["sensitivity"]["status"] == "UNDECLARED"
+
+    source = runner._source_provenance()
+    assert len(source["ingot_commit"]) == 40
+    assert len(source["effective_python_source_sha256"]) == 64
+    assert source["source_file_count"] > 0
+    assert "adapters" in source["source_hash_scope"]
