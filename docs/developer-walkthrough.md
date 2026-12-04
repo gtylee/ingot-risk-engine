@@ -9,7 +9,8 @@ path order, and the point at which discounting occurs.
 
 | Change | Start here | Keep the boundary |
 | --- | --- | --- |
-| Add or reject an XML feature | `src/ingot/adapters/ore_input.py` | Convert into domain values; do not price in the adapter. |
+| Add or reject a pricing XML feature | `src/ingot/adapters/ore_input.py` | Convert supported input into domain values; do not price in the adapter. |
+| Parse ORE simulation definitions | `src/ingot/ore_definitions/` | Preserve XML fields as immutable definitions and report capability blockers; do not imply parsed XML is executable. |
 | Add an immutable request/result field | `src/ingot/domain.py` | Validate units, dates and mutually exclusive contract fields. |
 | Add a market mapping or supported curve recipe | `src/ingot/market.py`, `market_types.py` | Keep QuantLib and raw-file reads in market construction; preserve quote provenance. |
 | Change deterministic signed amounts | `src/ingot/pricing.py` | Operate on evaluated flows and explicit context only. |
@@ -19,6 +20,9 @@ path order, and the point at which discounting occurs.
 | Change pathwise swap lifecycle | `src/ingot/scenario_pricing/` | Include event dates, retain fixed coupons after fixing, remove paid coupons from remaining value. |
 | Change netting or CVA/DVA kernels | `src/ingot/exposure/kernels.py` | Keep raw and deflated types separate; net before applying positive/negative parts. |
 | Change CSA margin or closeout | `src/ingot/collateral/` | Keep exact event grids, raw currency amounts, ordered path identity and default-date mechanics explicit. |
+| Accumulate paid cash through MPOR | `src/ingot/collateral/gap.py`, `types.py` | Require an identified payment ledger and explicit `[default,payment,path]` accumulation factors/policy. |
+| Deflate collateralized closeout | `src/ingot/exposure/closeout.py` | Divide raw values once by `N(tau)` on exact closeout dates; preserve default mass on `t`; do not feed this type to the general CVA kernel. |
+| Maintain fast external validation | `src/ingot/validation/fast/`, `scripts/compare_pythonore.py`, `scripts/benchmark_pythonore.py` | Keep pinned PythonORE lanes, schemas, provenance and benchmark checks outside pricing/runtime. |
 
 Normal deterministic flow is `read_request -> load_market_snapshot ->
 build_market -> compile_cashflow_specs -> evaluate_cashflows -> price ->
@@ -237,6 +241,8 @@ order. This path is separate from `deflate_marks` and the direct CVA/DVA kernel.
 | `MarginEventSchedule` | Exact observation dates and scheduled calls. Calls are on-grid and strictly after the opening date. |
 | `CollateralStatePaths` | Settled balance, pending transfer and target in `[date,path]` currency units. Identity is optional for the pure ledger and attached by the adapter. |
 | `CloseoutSchedule` | Ordered default dates paired with closeout dates, each on or after default. |
+| `PaidCashflowLedger` | Signed source payments in `[payment,path]`, named by payment ID and netting set. |
+| `GapCashflowAccumulationFactors` | Explicit positive factors in `[default,payment,path]`, tied to a ledger and policy ID. |
 | `GapCashflowPaths` | Raw net gap amounts in `[default_event,path]`, marked `accumulated_to_closeout` and `raw`. |
 | `CollateralizedCloseoutPaths` | Raw closeout exposure and frozen collateral in `[default_event,path]`; default and closeout date labels remain distinct. |
 
@@ -255,16 +261,32 @@ transfers are cancelled, and later calls stop. The settled balance is frozen
 at default and remunerated to closeout. The raw result is
 `V(closeout) + gap_cashflows - frozen_collateral`; gap amounts must already be
 accumulated through `(default, closeout]` and are added once. No interpolation,
-gap discounting, numeraire deflation, or CVA integration occurs here. The
-closeout output cannot be passed to `compute_cva_dva`; that function accepts
-only `DeflatedExposureProfiles`, and a bridge is not implemented.
+gap discounting, numeraire deflation, or CVA integration occurs in the
+collateral call.
+
+`accumulate_gap_cashflows` consumes `PaidCashflowLedger` amounts in
+`[payment,path]` order and explicit positive factors in `[default,payment,path]`
+order. The required policy ID records the caller's accumulation rule. For each
+default/closeout pair it applies factors only to payments in
+`(default,closeout]`, sums the signed amounts, and returns raw `GapCashflowPaths`
+with source-ledger, source-payment, and included-payment IDs. It does not infer
+a rate or numeraire ratio.
+
+For a separate deflation step, `exposure.closeout.deflate_closeout_paths`
+consumes raw `CollateralizedCloseoutPaths`, exact-grid `NumerairePaths`, and
+`DefaultProbabilityIncrements` keyed by default date `t`. It returns
+`DeflatedCloseoutPaths` with values `E_raw(t,tau,p) / N_p(tau)`; each division
+uses the closeout-date numeraire exactly once, while the default probability
+remains indexed at `t`. It does not convert the result to
+`DeflatedExposureProfiles` or integrate CVA/DVA, so `compute_cva_dva` still
+cannot consume collateralized closeout output.
 
 `CsaTerms` describes terms for a CSA already selected by the caller. The
 package has no active/inactive CSA switch, directional MTA, initial margin,
 independent amount, haircut, cross-currency collateral or account-closure
 policy. The optional `initial_vm` argument defaults to zero. See
-[`collateral-mechanics.md`](collateral-mechanics.md) for the full event-order
-contract and input limitations.
+[`collateral-mechanics.md`](collateral-mechanics.md) for the full event-order,
+gap-cashflow and closeout-deflation contract and input limitations.
 
 ## 8. Evidence, tests and extension steps
 

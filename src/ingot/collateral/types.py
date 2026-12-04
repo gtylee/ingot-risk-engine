@@ -1,8 +1,12 @@
 """Typed inputs and outputs for bilateral same-currency cash collateral.
 
 Margin state uses ``[date,path]`` arrays and shares the scenario identity and
-currency of the raw marks. Closeout outputs remain raw; these types deliberately
-do not masquerade as numeraire-deflated exposure profiles for CVA/DVA.
+currency of the raw marks. Paid cashflows and explicit accumulation factors form
+a raw, identified MPOR-gap input. Collateralized closeout output also remains
+raw. The separate ``ingot.exposure.closeout`` adapter can divide it by the exact
+closeout-date numeraire and retain default probabilities at default dates; its
+``DeflatedCloseoutPaths`` are not the general exposure profiles accepted by the
+CVA/DVA kernel.
 """
 from __future__ import annotations
 
@@ -184,7 +188,12 @@ class PaidCashflowLedger:
 
 @dataclass(frozen=True)
 class GapCashflowAccumulationFactors:
-    """Explicit positive accumulation factors [default, payment, path]."""
+    """Caller-supplied positive gap factors in ``[default,payment,path]`` order.
+
+    The ledger and event axes identify where factors apply; ``policy_id``
+    records the caller's accumulation rule instead of letting the kernel infer
+    a risk-free rate, numeraire ratio, or payment treatment.
+    """
     ledger_id: str
     policy_id: str
     payment_ids: tuple[str, ...]
@@ -234,9 +243,11 @@ class GapCashflowAccumulationFactors:
 class GapCashflowPaths:
     """Raw net gap cashflows, accumulated through closeout per default/path.
 
-    Shape is ``[default_event,path]``. The only accepted convention is
-    ``accumulated_to_closeout`` and deflation status must be ``raw``: closeout
-    adds each supplied amount once and does not convert or deflate it.
+    Shape is ``[default_event,path]``. Payment amounts in ``(default,closeout]``
+    have already been multiplied by explicit accumulation factors and summed.
+    The only accepted convention is ``accumulated_to_closeout`` and deflation
+    status must be ``raw``: closeout adds each supplied sum once and does not
+    convert or numeraire-deflate it.
     """
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]
@@ -298,9 +309,11 @@ class GapCashflowPaths:
 class CollateralizedCloseoutPaths:
     """Raw closeout exposure and frozen collateral in ``[default,path]``.
 
-    Default and closeout date tuples remain separate, so callers can align
-    default probabilities to default dates and apply later discounting under
-    an explicitly chosen convention.
+    Default and closeout date tuples remain separate. The caller may pass this
+    raw result to ``ingot.exposure.closeout.deflate_closeout_paths``, which
+    requires the exact closeout-date numeraire and default probabilities keyed
+    by the default dates. That adapter returns a separate deflated closeout type,
+    not a general CVA/DVA exposure profile.
     """
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]

@@ -47,7 +47,11 @@ imports and only a narrow adapter from INGOT's LGM numeraires. The adapter does
 not imply general scenario-market or ORE exposure parity.
 
 The separate `ingot.collateral` package consumes raw, identity-matched marks
-for discrete cash VM and frozen-collateral closeout. Its closeout output stays
-raw and has no bridge into `DeflatedExposureProfiles` or `compute_cva_dva`.
-See [`collateral-mechanics.md`](collateral-mechanics.md) for the exact date,
-default and gap-cashflow conventions.
+for discrete cash VM and frozen-collateral closeout. `exposure.closeout` adds a
+separate `deflate_closeout_paths` step: it divides each raw closeout path by
+`N_p(tau)` on the exact closeout date while carrying default-probability mass
+keyed by default date `t`. It returns `DeflatedCloseoutPaths`, which is distinct
+from `DeflatedExposureProfiles` and is not accepted by `compute_cva_dva`; there
+is still no collateralized closeout CVA/DVA integrator. See
+[`collateral-mechanics.md`](collateral-mechanics.md) for the exact date, default,
+gap-cashflow, and deflation conventions.

@@ -17,8 +17,10 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
 
     Earlier calls remain in each scenario; the default-date call is suppressed,
     unsettled transfers are cancelled, and the settled balance accrues to the
-    exact closeout date. Per path the result is ``V(closeout) + gap_cashflows
-    - frozen_collateral``. No CVA bridge or numeraire deflation is applied.
+    exact closeout date. Per path the raw result is ``V(closeout) +
+    gap_cashflows - frozen_collateral``. This function does not deflate or
+    integrate CVA/DVA; ``ingot.exposure.closeout`` separately divides by the
+    caller-supplied numeraire at this exact closeout date.
     """
     dates = tuple(dates)
     if dates != margin_schedule.dates:

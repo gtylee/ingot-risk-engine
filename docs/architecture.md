@@ -33,15 +33,17 @@ does not publish a partial valuation.
 
 | Area | Main files | Responsibility |
 | --- | --- | --- |
-| Raw boundary | `src/ingot/adapters/ore_input.py`, `domain.py` | Parse the supported XML subset into frozen typed values. |
+| Raw boundary | `src/ingot/adapters/ore_input.py`, `domain.py` | Parse the supported pricing XML subset into frozen typed values. |
+| ORE simulation definitions | `src/ingot/ore_definitions/` | Preserve supported simulation/model/market XML fields as immutable definitions and report execution blockers; no XML-to-scenario runner exists. |
 | Market | `market_types.py`, `market.py` | Select raw quotes, construct configured curves and FX/fixing state, and compile contractual schedules. QuantLib is confined to this layer. |
 | Deterministic pricing | `pricing.py`, `capfloor.py` | Price evaluated signed cashflows, FX forwards, and normal-vol cap/floors without reopening files. |
 | Reports and command | `reports/ore_csv.py`, `engine.py`, `cli.py` | Orchestrate one request, create the supported CSV schema, and return a nonzero command status on errors. |
 | Curves and paths | `curve_views.py`, `scenario_identity.py`, `simulation/` | Expose continuous discount curves and explicitly labelled LGM/limited FX factor paths. |
 | Path valuation | `scenario_pricing/` | Value the supported single-currency EUR swap from explicit path states and curve views. |
 | Exposure kernels | `exposure/kernels.py` | Deflate marks, net by set, calculate EPE/ENE/PFE, and integrate simple CVA/DVA profiles. This is a kernel boundary, not full production XVA. |
-| Collateral | `collateral/` | Run discrete same-currency cash VM and frozen-collateral closeout on exact raw mark grids; output is not bridged into CVA/DVA. |
-| Validation | `scripts/compare_native.py`, `tests/`, `tests/oracle_records/` | Run external engines on independent raw-only copies and compare generated outputs. Never imported by valuation code. |
+| Closeout exposure | `exposure/closeout.py` | Deflate raw closeout values once at exact `tau` numeraire dates while retaining default-probability increments at `t`; no CVA/DVA integration. |
+| Collateral | `collateral/` | Run discrete same-currency cash VM, accumulate explicitly factored MPOR gap flows, and calculate raw frozen-collateral closeout on exact grids. |
+| Validation | `scripts/compare_native.py`, `scripts/compare_pythonore.py`, `validation/fast/`, `tests/` | Keep native and PythonORE runs external to pricing, with raw-only process inputs and explicit schemas/provenance. |
 
 ## Dependency and state rules
 
@@ -88,22 +90,39 @@ Active future accrual, fixing and payment dates must be on-grid; already-started
 unpaid coupons require raw observed historical fixings. Delayed payments and
 index/payment accrual mismatch are rejected.
 `exposure/` supplies pure array kernels that can consume adapted scenario
-values or synthetic inputs. `collateral/` adds discrete cash variation margin
-and frozen-collateral closeout from raw same-currency marks. It does not provide
-a bridge from closeout results into the separate numeraire-deflated CVA/DVA
-integration, credit-curve construction, wrong-way risk, or production XVA
-parity. The scenario design note records the larger proposed market interface.
+values or synthetic inputs. `collateral/` adds discrete cash variation margin,
+explicit MPOR gap accumulation and frozen-collateral closeout from raw
+same-currency marks. `exposure.closeout.deflate_closeout_paths` divides those
+raw closeout values once by `N(tau)` on exact closeout dates, retaining default
+probability increments at the default dates `t`. The typed result is distinct
+from `DeflatedExposureProfiles`; no collateralized closeout CVA/DVA integration,
+credit-curve construction, wrong-way risk, or production XVA parity is claimed.
+The scenario design note records the larger proposed market interface.
 
 The collateral value objects are `CsaTerms`, `MarginEventSchedule`,
-`CollateralStatePaths`, `CloseoutSchedule`, `GapCashflowPaths`, and
+`CollateralStatePaths`, `CloseoutSchedule`, `PaidCashflowLedger`,
+`GapCashflowAccumulationFactors`, `GapCashflowPaths`, and
 `CollateralizedCloseoutPaths`. `CsaTerms` defaults thresholds, MTA, settlement
 lag and remuneration to zero, but callers must provide a currency. This models
 terms for an already-selected active CSA; there is no active/inactive flag.
-`GapCashflowPaths` must carry raw amounts under the
-`accumulated_to_closeout` convention. Each default date is a separate scenario:
+`GapCashflowAccumulationFactors` require an explicit policy ID and factors in
+`[default,payment,path]`; `collateral.gap.accumulate_gap_cashflows` applies them
+only to paid amounts in `(default, closeout]`. `GapCashflowPaths` carries raw,
+already accumulated sums under the `accumulated_to_closeout` convention. Each
+default date is a separate scenario:
 due transfers settle before that date's call, that day's new call is suppressed, pending
 transfers are cancelled, and the settled amount is frozen and remunerated to
 the exact closeout date. The returned exposure is raw currency amount.
+
+`ore_definitions.parse_simulation_xml` parses ORE simulation/model/market
+settings into immutable `SimulationXmlDefinitions`. It keeps the original XML
+records and reports capability blockers separately; parsing does not mean the
+scenario engine can execute that request. See [`simulation-xml.md`](simulation-xml.md).
+
+`validation/fast/` holds external PythonORE report contracts and analytic
+checks. `scripts/compare_pythonore.py` runs one pinned lane in separate
+processes; `scripts/benchmark_pythonore.py` measures matched, checked kernels.
+Neither is imported by valuation. See [`fast-validation.md`](fast-validation.md).
 
 ## Validation evidence and its limits
 

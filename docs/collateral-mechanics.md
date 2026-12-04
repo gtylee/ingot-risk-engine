@@ -13,7 +13,7 @@ CSA, base and measure currencies. `DiscountedMarkCube` inputs are rejected.
 The adapter aggregates only the named netting set before calling the pure ledger.
 It does not create a new scenario identity or connect to CVA/DVA.
 
-The public values divide the boundary into six contracts:
+The public collateral values divide the input/output boundary into eight contracts:
 
 | Type | Contents and axes |
 | --- | --- |
@@ -21,6 +21,8 @@ The public values divide the boundary into six contracts:
 | `MarginEventSchedule` | Exact `[date]` observation grid and on-grid call dates after the opening date. |
 | `CollateralStatePaths` | Settled, pending and target currency amounts in `[date,path]`; standalone ledgers may omit identity, while the adapter attaches it. |
 | `CloseoutSchedule` | Paired ordered default and closeout dates, with closeout no earlier than default. |
+| `PaidCashflowLedger` | Signed payments in `[payment,path]`, with payment IDs, source netting set, currency and scenario identity. |
+| `GapCashflowAccumulationFactors` | Explicit positive factors in `[default,payment,path]` plus ledger and policy IDs. |
 | `GapCashflowPaths` | Raw accumulated net gap amounts in `[default_event,path]`, with currency, date axes and scenario identity. |
 | `CollateralizedCloseoutPaths` | Raw closeout exposure and frozen collateral in `[default_event,path]`, retaining both date axes. |
 
@@ -55,11 +57,18 @@ scenario. The settled balance accrues to the exact closeout date. Raw closeout
 exposure is the closeout-date value plus
 the supplied gap cashflows over `(default, closeout]`, less the accrued frozen
 balance. Default and closeout dates remain distinct in the output so callers can
-index default probabilities by default and apply any closeout-date deflation
-outside this module.
+index default probabilities at default date and apply any closeout-date deflation
+in the separate exposure closeout adapter.
 
-Gap cashflows enter through `GapCashflowPaths`, with event dates, ordered path
-IDs, currency and `ScenarioIdentity`. The only accepted convention is
+Paid cashflows can be accumulated by `collateral.gap.accumulate_gap_cashflows`.
+It requires a `PaidCashflowLedger` and positive, explicit factors indexed
+`[default,payment,path]`, plus a non-empty policy ID. It multiplies signed ledger
+amounts by factors only for payment dates in `(default,closeout]`, then returns
+identified `GapCashflowPaths` with source and included payment IDs. No rate,
+numeraire ratio, or accumulation policy is inferred.
+
+Gap cashflows enter closeout through `GapCashflowPaths`, with event dates,
+ordered path IDs, currency and `ScenarioIdentity`. The only accepted convention is
 `accumulated_to_closeout`: each amount is already accumulated over the gap and
 is added once at closeout. The only accepted deflation status is `raw`; already
 numeraire-deflated gap cashflows are rejected. Identity, currency, dates and
@@ -76,10 +85,14 @@ unsupported rounding, and an absent exact event date are rejected or outside the
 input model. CSA account closure after portfolio maturity is unsupported; the
 caller must provide any account-close event policy explicitly. Collateral is
 carried through the final supplied grid date unless a caller applies such a
-policy. This module does not bridge to the existing direct CVA integration.
-Direct `compute_cva_dva` accepts `DeflatedExposureProfiles`; collateral closeout
-returns raw exposure paths in a separate type. Probability indexing and any
-selected closeout-date deflation remain the caller’s responsibility.
+policy. The collateral module does not perform numeraire deflation or bridge
+to the direct CVA integration. Its `CollateralizedCloseoutPaths` are raw. For a
+separate typed handoff, `exposure.closeout.deflate_closeout_paths` requires
+`NumerairePaths` on the exact closeout grid and
+`DefaultProbabilityIncrements` on the exact default grid. It divides each path
+by `N_p(tau)` once and returns `DeflatedCloseoutPaths`, preserving default
+probability mass at `t`. The caller supplies both inputs; this result is not
+`DeflatedExposureProfiles` and `compute_cva_dva` does not integrate it.
 
 ## Independent reference status
 

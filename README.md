@@ -5,8 +5,10 @@ cap/floor pricing behind an ORE-compatible file boundary. It also contains
 bounded LGM/FX factor simulation, one pathwise EUR swap slice, pure exposure
 and CVA/DVA kernels, and discrete same-currency cash collateral/closeout. These
 do not constitute a calibrated scenario market or a full production XVA
-workflow; collateral closeout has no CVA bridge. INGOT is deliberately separate from ORE and
-PythonORE: neither is imported by the valuation runtime. Scope and evidence are in
+workflow; collateral closeout has a separate exact-date deflation type but no
+CVA/DVA integration. ORE simulation XML is parsed into definitions, not executed.
+INGOT is deliberately separate from ORE and PythonORE: neither is imported by
+the valuation runtime. Scope and evidence are in
 [`docs/architecture.md`](docs/architecture.md).
 Discrete collateral mechanics and their limits are in
 [`docs/collateral-mechanics.md`](docs/collateral-mechanics.md).

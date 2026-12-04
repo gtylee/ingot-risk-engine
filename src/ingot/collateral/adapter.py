@@ -79,8 +79,10 @@ def collateralized_closeout_from_raw_marks(
 ) -> CollateralizedCloseoutPaths:
     """Net one set of raw marks, validate its gap inputs, then run closeout.
 
-    The returned closeout is still raw and is not accepted by the direct
-    ``compute_cva_dva`` exposure-profile integration.
+    The returned closeout remains raw. Pass it with exact ``NumerairePaths``
+    and default-date probability increments to ``exposure.closeout`` for the
+    separate closeout-date deflation type; neither output is accepted directly
+    by ``compute_cva_dva`` or integrated there.
     """
     values = _raw_netting_values(marks, assignments, netting_set, margin_schedule,
                                  terms, expected_identity)
