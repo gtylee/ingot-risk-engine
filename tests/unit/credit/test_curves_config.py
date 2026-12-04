@@ -67,8 +67,8 @@ def test_curve_policy_and_shape_fail_closed():
         SurvivalProbabilityNodes("CP", T0, "ACT/365", (T0, T1), (1, 1.01), "error", "bad")
     with pytest.raises(ValueError, match="strictly"):
         HazardRateNodes("CP", T0, "ACT/365", (T0, T0), (0, 0), "error", "bad")
-    with pytest.raises(ValueError, match="only ACT/365F"):
-        HazardRateNodes("CP", T0, "ACT/360", (T0, T1), (0, 0), "error", "bad")
+    with pytest.raises(ValueError, match="only ACT/365F and ACT/360"):
+        HazardRateNodes("CP", T0, "30/360(US)", (T0, T1), (0, 0), "error", "bad")
     with pytest.raises(ValueError, match="unsupported"):
         HazardRateNodes("CP", T0, "ACT/365", (T0, T1), (0, 0), "linear", "bad")
     with pytest.raises(ValueError, match="unsupported"):
@@ -107,3 +107,20 @@ def test_zero_hazard_full_recovery_and_binding_rejections():
         bound_credit_from_config(config(), (T2, T1))
     with pytest.raises(ValueError, match="netting set"):
         integrate_configured_closeout_credit(raw(), nums(), config(netting_set="other"))
+
+
+def test_credit_day_count_is_independent_of_scenario_model_clock():
+    model_360 = ScenarioIdentity("credit-nodes", "EUR", "EUR", "risk_neutral", T0,
+                                 "ACT/360", ("a", "b"))
+    cfg = config(identity=model_360)
+    bound = bound_credit_from_config(cfg, (T1, T2))
+    assert model_360.day_counter == "ACT/360"
+    assert bound.credit.clock_id == "ACT/365F"
+    assert bound.credit.counterparty_survival[1] == pytest.approx(.5, abs=1e-12, rel=0)
+    raw_360 = CollateralizedCloseoutPaths((T1, T2), (T1, T2),
+        ((10, -20), (30, -40)), ((0, 0), (0, 0)), "EUR", model_360, "ns",
+        "paid-ledger", (), "unit", ((), ()))
+    nums_360 = NumerairePaths((T0, T1, T2), ((1, 2, 4), (1, 2, 4)),
+                              "ACT/360", model_360.path_ids, model_360)
+    assert integrate_configured_closeout_credit(raw_360, nums_360, cfg).cva == pytest.approx(
+        .6 * (5 * .5 / 2 + 15 * .25 / 4), abs=1e-12, rel=0)

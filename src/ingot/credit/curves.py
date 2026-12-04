@@ -16,8 +16,8 @@ def _validate_nodes(obligor: str, reference_date: date, day_counter: str,
     if isinstance(reference_date, datetime) or not isinstance(reference_date, date):
         raise ValueError("reference_date must be a date")
     clock = canonical_day_counter(day_counter)
-    if clock != "ACT/365F":
-        raise ValueError("only ACT/365F synthetic credit time is supported")
+    if clock not in ("ACT/365F", "ACT/360"):
+        raise ValueError("only ACT/365F and ACT/360 synthetic credit time is supported")
     if (not dates or dates[0] != reference_date or len(dates) != len(values)
             or any(isinstance(d, datetime) or not isinstance(d, date) for d in dates)
             or any(a >= b for a, b in zip(dates, dates[1:]))):
@@ -25,6 +25,10 @@ def _validate_nodes(obligor: str, reference_date: date, day_counter: str,
     if not isinstance(provenance, str) or not provenance.strip():
         raise ValueError("credit node provenance is required")
     return clock
+
+
+def _year_fraction(start: date, end: date, day_counter: str) -> float:
+    return (end - start).days / (360.0 if day_counter == "ACT/360" else 365.0)
 
 
 def _query_date(query: date, reference: date):
@@ -68,7 +72,7 @@ class HazardRateNodes:
             if query <= start:
                 break
             end = min(query, self.dates[i + 1]) if i + 1 < len(self.dates) else query
-            integral += self.rates[i] * (end - start).days / 365.0
+            integral += self.rates[i] * _year_fraction(start, end, self.day_counter)
             if query <= end:
                 break
         return exp(-integral)

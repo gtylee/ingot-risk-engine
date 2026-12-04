@@ -15,6 +15,7 @@ from .types import PaidCashflowLedger
 class LifecyclePaidLedgers:
     opening_settled: PaidCashflowLedger
     future_paid: PaidCashflowLedger
+    plan_digest: str
 
 
 def _cashflow_label(value: CashflowId) -> str:
@@ -25,6 +26,7 @@ def _cashflow_label(value: CashflowId) -> str:
 def paid_ledgers_from_lifecycle(
     states: Sequence[LifecycleState], *, identity: ScenarioIdentity,
     netting_set: str, currency: str, ledger_id: str, required_through: date,
+    expected_plan_digest: str,
 ) -> LifecyclePaidLedgers:
     """Partition signed paid rows at asof, preserving CashflowId and path order.
 
@@ -38,6 +40,9 @@ def paid_ledgers_from_lifecycle(
         raise ValueError("states, identity, netting set and ledger id are required")
     if type(required_through) is not date or required_through < identity.clock_reference_date:
         raise ValueError("required_through must be an exact date on or after scenario asof")
+    if (not isinstance(expected_plan_digest, str) or len(expected_plan_digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in expected_plan_digest)):
+        raise ValueError("expected resolved plan digest must be a SHA-256 hex digest")
     code = currency.upper() if isinstance(currency, str) else ""
     if code != identity.base_currency or code != identity.measure_currency:
         raise ValueError("paid ledger currency must match scenario base and measure currencies")
@@ -46,6 +51,8 @@ def paid_ledgers_from_lifecycle(
         if (not isinstance(state, LifecycleState) or state.identity != identity
                 or type(state.path_id) is not type(path_id) or state.path_id != path_id):
             raise ValueError("lifecycle states must match scenario identity and ordered paths")
+        if state.plan_digest != expected_plan_digest:
+            raise ValueError("lifecycle state resolved plan digest does not match expected common plan")
         if state.current_date < required_through:
             raise ValueError("lifecycle replay must reach the required closeout horizon")
         selected = {}
@@ -78,4 +85,4 @@ def paid_ledgers_from_lifecycle(
             currency=code, path_ids=identity.path_ids, identity=identity,
         )
 
-    return LifecyclePaidLedgers(build(True), build(False))
+    return LifecyclePaidLedgers(build(True), build(False), expected_plan_digest)

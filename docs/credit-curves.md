@@ -6,7 +6,9 @@ nodes are explicit synthetic inputs. This module does not ingest market quotes
 or bootstrap CDS curves. `source_kind="synthetic_nodes"` is required; other
 sources fail closed.
 
-The supported clock is ACT/365F. `HazardRateNodes` applies a nonnegative annual
+Supported credit day counts are ACT/365F and ACT/360, independently of the
+scenario model clock. The counterparty and own credit curves must use the same
+declared credit day count. `HazardRateNodes` applies a nonnegative annual
 continuous hazard from each node date up to the next, with survival
 `exp(-integrated hazard)`. Its extrapolation is either `error` or an explicit
 `flat_hazard` using the final rate. `SurvivalProbabilityNodes` requires a

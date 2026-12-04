@@ -46,9 +46,10 @@ class NettingCreditConfig:
                             (self.own_obligor, self.own_curve)):
             if not isinstance(curve, (HazardRateNodes, SurvivalProbabilityNodes)):
                 raise TypeError("typed synthetic credit curve is required")
-            if (curve.obligor != role or curve.reference_date != self.identity.clock_reference_date
-                    or curve.day_counter != self.identity.day_counter):
-                raise ValueError("credit curve obligor, date and clock must match binding")
+            if curve.obligor != role or curve.reference_date != self.identity.clock_reference_date:
+                raise ValueError("credit curve obligor and reference date must match binding")
+        if self.counterparty_curve.day_counter != self.own_curve.day_counter:
+            raise ValueError("counterparty and own credit day counts must match")
         for value in (self.counterparty_recovery, self.own_recovery):
             if not isinstance(value, (int, float)) or not isfinite(value) or not 0 <= value <= 1:
                 raise ValueError("recovery must lie in [0, 1]")
@@ -70,7 +71,7 @@ def bound_credit_from_config(config: NettingCreditConfig,
         dates, tuple(config.counterparty_curve.survival(d) for d in dates),
         tuple(config.own_curve.survival(d) for d in dates),
         config.counterparty_recovery, config.own_recovery,
-        config.identity.day_counter, provenance,
+        config.counterparty_curve.day_counter, provenance,
     )
     return BoundNettingCredit(config.netting_set, config.currency, config.identity,
                               config.counterparty_obligor, config.own_obligor, credit)

@@ -29,9 +29,8 @@ class BoundNettingCredit:
             raise ValueError("netting set and distinct obligors are required")
         code = self.currency.upper() if isinstance(self.currency, str) else ""
         if (code != self.identity.base_currency or code != self.identity.measure_currency
-                or self.credit.clock_id != self.identity.day_counter
                 or self.credit.dates[0] != self.identity.clock_reference_date):
-            raise ValueError("credit currency and clock must match scenario identity")
+            raise ValueError("credit currency and reference date must match scenario identity")
         if self.credit.counterparty_survival[0] != 1.0 or self.credit.own_survival[0] != 1.0:
             raise ValueError("synthetic survival curves must begin at one on the reference date")
         object.__setattr__(self, "currency", code)
