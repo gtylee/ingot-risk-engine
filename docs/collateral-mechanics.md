@@ -41,6 +41,13 @@ balance. Default and closeout dates remain distinct in the output so callers can
 index default probabilities by default and apply any closeout-date deflation
 outside this module.
 
+Gap cashflows enter through `GapCashflowPaths`, with event dates, ordered path
+IDs, currency and `ScenarioIdentity`. The only accepted convention is
+`accumulated_to_closeout`: each amount is already accumulated over the gap and
+is added once at closeout. The only accepted deflation status is `raw`; already
+numeraire-deflated gap cashflows are rejected. Identity, currency, dates and
+path order must match the raw values and closeout schedule exactly.
+
 ## Input limits
 
 The kernel accepts terms for an active cash VM CSA in one currency with scalar

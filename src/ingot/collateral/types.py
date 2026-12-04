@@ -45,8 +45,10 @@ class CsaTerms:
             raise ValueError("remuneration_rate must be greater than -1 so accrual factors stay positive")
         if type(self.settlement_lag_days) is not int or self.settlement_lag_days < 0:
             raise ValueError("settlement_lag_days must be a non-negative integer number of calendar days")
-        if not self.currency:
-            raise ValueError("currency is required")
+        currency = self.currency.upper() if isinstance(self.currency, str) else ""
+        if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+            raise ValueError("currency must be a three-letter currency code")
+        object.__setattr__(self, "currency", currency)
 
 
 @dataclass(frozen=True)
@@ -73,28 +75,88 @@ class CollateralStatePaths:
     currency: str
     identity: ScenarioIdentity | None = None
 
+    def __post_init__(self):
+        dates = _ordered_dates(self.dates, "dates")
+        settled = _matrix(self.settled, len(dates), len(self.settled[0]) if self.settled else 0, "settled")
+        pending = _matrix(self.pending, len(dates), len(settled[0]), "pending")
+        target = _matrix(self.target, len(dates), len(settled[0]), "target")
+        currency = self.currency.upper() if isinstance(self.currency, str) else ""
+        if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+            raise ValueError("currency must be a three-letter currency code")
+        if self.identity is not None:
+            _validate_identity_currency(self.identity, self.currency)
+            if len(settled[0]) != len(self.identity.path_ids) or dates[0] != self.identity.clock_reference_date:
+                raise ValueError("collateral state axes must match scenario identity")
+        object.__setattr__(self, "dates", dates)
+        object.__setattr__(self, "settled", settled)
+        object.__setattr__(self, "pending", pending)
+        object.__setattr__(self, "target", target)
+        object.__setattr__(self, "currency", currency)
+
 
 @dataclass(frozen=True)
 class CloseoutSchedule:
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]
-    gap_cashflows: tuple[tuple[float, ...], ...]  # [default event, path], cashflows on (default, closeout]
 
     def __post_init__(self):
         defaults = tuple(self.default_dates)
         closes = tuple(self.closeout_dates)
         if not defaults or len(defaults) != len(closes) or any(type(x) is not date for x in defaults + closes):
             raise ValueError("default and closeout dates must have matching date entries")
-        if any(a >= b for a, b in zip(defaults, defaults[1:])) or any(d > c for d, c in zip(defaults, closes)):
+        if (any(a >= b for a, b in zip(defaults, defaults[1:]))
+                or any(a >= b for a, b in zip(closes, closes[1:]))
+                or any(d > c for d, c in zip(defaults, closes))):
             raise ValueError("defaults must increase and each closeout must be on or after default")
-        flows = tuple(tuple(float(x) for x in row) for row in self.gap_cashflows)
-        if len(flows) != len(defaults) or not flows or not flows[0] or any(len(row) != len(flows[0]) for row in flows):
-            raise ValueError("gap_cashflows must be [default event, path]")
-        if any(not math.isfinite(x) for row in flows for x in row):
-            raise ValueError("gap cashflows must be finite")
         object.__setattr__(self, "default_dates", defaults)
         object.__setattr__(self, "closeout_dates", closes)
-        object.__setattr__(self, "gap_cashflows", flows)
+
+
+def _validate_identity_currency(identity: ScenarioIdentity, currency: str):
+    if not isinstance(identity, ScenarioIdentity):
+        raise ValueError("a valid ScenarioIdentity is required")
+    if not isinstance(currency, str) or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+        raise ValueError("currency must be a three-letter currency code")
+    code = currency.upper()
+    if code != identity.base_currency or code != identity.measure_currency:
+        raise ValueError("collateral currency must match scenario base and measure currencies")
+
+
+@dataclass(frozen=True)
+class GapCashflowPaths:
+    """Raw net gap cashflows accumulated to closeout, indexed [default event, path]."""
+    default_dates: tuple[date, ...]
+    closeout_dates: tuple[date, ...]
+    amounts: tuple[tuple[float, ...], ...]
+    currency: str
+    path_ids: tuple[int | str, ...]
+    identity: ScenarioIdentity
+    convention: str
+    deflation_status: str
+
+    def __post_init__(self):
+        defaults = _ordered_dates(self.default_dates, "default_dates")
+        closes = _ordered_dates(self.closeout_dates, "closeout_dates")
+        if len(defaults) != len(closes) or any(d > c for d, c in zip(defaults, closes)):
+            raise ValueError("gap cashflow default and closeout axes must match and closeout cannot precede default")
+        amounts = tuple(tuple(float(x) for x in row) for row in self.amounts)
+        paths = tuple(self.path_ids)
+        if not amounts or len(amounts) != len(defaults) or not paths or any(len(row) != len(paths) for row in amounts):
+            raise ValueError("gap cashflow amounts must have [default event, path] dimensions")
+        if any(not math.isfinite(x) for row in amounts for x in row):
+            raise ValueError("gap cashflow amounts must be finite")
+        if self.convention != "accumulated_to_closeout":
+            raise ValueError("gap cashflow convention must be accumulated_to_closeout")
+        if self.deflation_status != "raw":
+            raise ValueError("gap cashflows must be raw and not numeraire-deflated")
+        _validate_identity_currency(self.identity, self.currency)
+        if paths != self.identity.path_ids or defaults[0] < self.identity.clock_reference_date:
+            raise ValueError("gap cashflow axes must match scenario path order and reference date")
+        object.__setattr__(self, "default_dates", defaults)
+        object.__setattr__(self, "closeout_dates", closes)
+        object.__setattr__(self, "amounts", amounts)
+        object.__setattr__(self, "path_ids", paths)
+        object.__setattr__(self, "currency", self.currency.upper())
 
 
 @dataclass(frozen=True)
@@ -104,4 +166,25 @@ class CollateralizedCloseoutPaths:
     raw_exposure: tuple[tuple[float, ...], ...]  # [default event, path]
     frozen_collateral: tuple[tuple[float, ...], ...]
     currency: str
-    identity: ScenarioIdentity | None = None
+    identity: ScenarioIdentity
+
+    def __post_init__(self):
+        defaults = _ordered_dates(self.default_dates, "default_dates")
+        closes = _ordered_dates(self.closeout_dates, "closeout_dates")
+        if len(defaults) != len(closes) or any(d > c for d, c in zip(defaults, closes)):
+            raise ValueError("closeout output dates must have matching event axes")
+        exposure = tuple(tuple(float(x) for x in row) for row in self.raw_exposure)
+        frozen = tuple(tuple(float(x) for x in row) for row in self.frozen_collateral)
+        if (len(exposure) != len(defaults) or len(frozen) != len(defaults) or not exposure
+                or not exposure[0] or any(len(row) != len(exposure[0]) for row in exposure + frozen)):
+            raise ValueError("closeout outputs must have matching [default event, path] dimensions")
+        if any(not math.isfinite(x) for row in exposure + frozen for x in row):
+            raise ValueError("closeout outputs must be finite")
+        _validate_identity_currency(self.identity, self.currency)
+        if len(exposure[0]) != len(self.identity.path_ids) or defaults[0] < self.identity.clock_reference_date:
+            raise ValueError("closeout output axes must match scenario identity")
+        object.__setattr__(self, "default_dates", defaults)
+        object.__setattr__(self, "closeout_dates", closes)
+        object.__setattr__(self, "raw_exposure", exposure)
+        object.__setattr__(self, "frozen_collateral", frozen)
+        object.__setattr__(self, "currency", self.currency.upper())

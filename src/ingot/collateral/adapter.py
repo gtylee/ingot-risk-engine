@@ -8,7 +8,7 @@ from ingot.scenario_identity import ScenarioIdentity
 
 from .closeout import collateralized_closeout_paths
 from .margin import collateral_paths
-from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule,
+from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
                     CollateralStatePaths, CollateralizedCloseoutPaths)
 
 
@@ -67,6 +67,7 @@ def collateralized_closeout_from_raw_marks(
     netting_set: str,
     margin_schedule: MarginEventSchedule,
     closeout_schedule: CloseoutSchedule,
+    gap_cashflows: GapCashflowPaths,
     terms: CsaTerms,
     *,
     expected_identity: ScenarioIdentity,
@@ -76,5 +77,6 @@ def collateralized_closeout_from_raw_marks(
     values = _raw_netting_values(marks, assignments, netting_set, margin_schedule,
                                  terms, expected_identity)
     result = collateralized_closeout_paths(marks.dates, values, margin_schedule,
-                                            closeout_schedule, terms, initial_vm=initial_vm)
+                                            closeout_schedule, terms, gap_cashflows=gap_cashflows,
+                                            identity=expected_identity, initial_vm=initial_vm)
     return replace(result, identity=expected_identity)

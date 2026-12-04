@@ -1,13 +1,17 @@
 """Exact-date frozen-collateral closeout mechanics."""
 from __future__ import annotations
 
-from .types import CsaTerms, MarginEventSchedule, CloseoutSchedule, CollateralizedCloseoutPaths, _matrix
+from ingot.scenario_identity import ScenarioIdentity
+from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
+                    CollateralizedCloseoutPaths, _matrix, _validate_identity_currency)
 from .margin import collateral_paths, remuneration_factor
 
 
 def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSchedule,
                                   closeout_schedule: CloseoutSchedule, terms: CsaTerms,
-                                  *, initial_vm: float = 0.0) -> CollateralizedCloseoutPaths:
+                                  *, gap_cashflows: GapCashflowPaths,
+                                  identity: ScenarioIdentity,
+                                  initial_vm: float = 0.0) -> CollateralizedCloseoutPaths:
     """Compute un-deflated closeout exposure, preserving default and closeout dates."""
     dates = tuple(dates)
     if dates != margin_schedule.dates:
@@ -17,8 +21,18 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         raise ValueError("default and closeout dates must lie on the exact value grid")
     matrix = tuple(tuple(row) for row in values)
     vals = _matrix(matrix, len(dates), len(matrix[0]) if matrix else 0, "values")
-    if len(closeout_schedule.gap_cashflows[0]) != len(vals[0]):
-        raise ValueError("gap cashflow path dimension does not match values")
+    _validate_identity_currency(identity, terms.currency)
+    if dates[0] != identity.clock_reference_date or len(vals[0]) != len(identity.path_ids):
+        raise ValueError("value date/path axes must match scenario identity")
+    if not isinstance(gap_cashflows, GapCashflowPaths):
+        raise TypeError("typed GapCashflowPaths are required for closeout")
+    if gap_cashflows.identity != identity:
+        raise ValueError("gap cashflow scenario identity does not match raw value identity")
+    if gap_cashflows.currency.upper() != terms.currency.upper() or gap_cashflows.path_ids != identity.path_ids:
+        raise ValueError("gap cashflow currency and path ordering must match collateral identity")
+    if (gap_cashflows.default_dates != closeout_schedule.default_dates
+            or gap_cashflows.closeout_dates != closeout_schedule.closeout_dates):
+        raise ValueError("gap cashflow axes must exactly match the closeout schedule")
     exposures, frozen_rows = [], []
     for event, (default, closeout) in enumerate(zip(closeout_schedule.default_dates, closeout_schedule.closeout_dates)):
         di, ci = index[default], index[closeout]
@@ -32,7 +46,7 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
                                     for x in states.settled[di])
         # Only unsettled transfers due by default have entered settled[di]; all others are cancelled.
         frozen_rows.append(collateral_at_close)
-        exposures.append(tuple(vals[ci][p] + closeout_schedule.gap_cashflows[event][p] - collateral_at_close[p]
+        exposures.append(tuple(vals[ci][p] + gap_cashflows.amounts[event][p] - collateral_at_close[p]
                                for p in range(len(vals[ci]))))
     return CollateralizedCloseoutPaths(closeout_schedule.default_dates, closeout_schedule.closeout_dates,
-                                       tuple(exposures), tuple(frozen_rows), terms.currency)
+                                       tuple(exposures), tuple(frozen_rows), terms.currency, identity)
