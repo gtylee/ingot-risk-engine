@@ -1,0 +1,58 @@
+"""Validated immutable INGOT domain values."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date, datetime
+from math import isfinite
+from pathlib import Path
+from .context import ValuationContext
+from .trades import CapFloorTrade, FXForward, Swap, Trade
+from .validation import _text
+
+
+@dataclass(frozen=True, slots=True)
+class RunRequest:
+    """Resolved raw-input paths and typed portfolio for one engine invocation.
+
+    Paths are data for the adapter/market/report boundaries; pure pricing code
+    consumes the typed context and evaluated instruments instead.
+    """
+    context: ValuationContext
+    portfolio: tuple[Trade, ...]
+    input_dir: Path
+    output_dir: Path
+    market_data_file: Path
+    fixing_data_file: Path | None
+    curve_config_file: Path
+    conventions_file: Path
+    market_config_file: Path
+    market_configuration: str
+    reports: dict[str, str]
+    imply_todays_fixings: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.context, ValuationContext):
+            raise ValueError("context must be a ValuationContext")
+        portfolio = tuple(self.portfolio)
+        if any(not isinstance(trade, (Swap, FXForward, CapFloorTrade)) for trade in portfolio):
+            raise ValueError("portfolio must contain supported Trade values")
+        ids = [trade.trade_id for trade in portfolio]
+        if len(ids) != len(set(ids)):
+            raise ValueError("trade_id values must be unique in a portfolio")
+        object.__setattr__(self, "portfolio", portfolio)
+        for name in ("input_dir", "output_dir", "market_data_file", "curve_config_file", "conventions_file", "market_config_file"):
+            value = getattr(self, name)
+            if not isinstance(value, Path):
+                object.__setattr__(self, name, Path(value))
+        if self.fixing_data_file is not None and not isinstance(self.fixing_data_file, Path):
+            object.__setattr__(self, "fixing_data_file", Path(self.fixing_data_file))
+        object.__setattr__(self, "market_configuration", _text(self.market_configuration, "market_configuration"))
+        if not isinstance(self.reports, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.reports.items()):
+            raise ValueError("reports must map string report names to string output paths")
+        object.__setattr__(self, "reports", dict(self.reports))
+        if not isinstance(self.imply_todays_fixings, bool):
+            raise ValueError("imply_todays_fixings must be bool")
+        if any(isinstance(trade, FXForward) for trade in portfolio) and any(
+            "cashflow" in name.lower() or "cashflow" in path.lower()
+            for name, path in self.reports.items()
+        ):
+            raise ValueError("cashflow reporting for FX forwards is not yet supported")

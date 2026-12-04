@@ -1,0 +1,162 @@
+"""Validated immutable INGOT domain values."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date, datetime
+from math import isfinite
+from pathlib import Path
+from .validation import _currency, _date, _finite, _positive, _text
+
+
+@dataclass(frozen=True, slots=True)
+class SwapLeg:
+    """Contractual leg terms; ``payer=True`` means the party pays this leg.
+
+    Schedule dates are compiled by the market layer. ``day_count`` applies to
+    paid coupon accrual; floating index conventions are resolved separately.
+    Rates are decimal values and notionals are positive currency amounts; the
+    payer flag carries direction rather than a negative notional.
+    """
+    payer: bool
+    currency: str
+    notional: float
+    leg_type: str
+    start: date
+    end: date
+    tenor: str
+    calendar: str
+    convention: str
+    term_convention: str
+    day_count: str
+    fixed_rate: float | None = None
+    index: str | None = None
+    spread: float = 0.0
+    fixing_days: int = 2
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.payer, bool):
+            raise ValueError("payer must be bool")
+        ccy = _text(self.currency, "currency", upper=True)
+        if len(ccy) != 3 or not ccy.isalpha():
+            raise ValueError("currency must be a three-letter currency code")
+        object.__setattr__(self, "currency", ccy)
+        _finite(self.notional, "notional")
+        if self.notional <= 0:
+            raise ValueError("notional must be positive")
+        kind = _text(self.leg_type, "leg_type").lower()
+        if kind not in {"fixed", "float"}:
+            raise ValueError(f"unsupported leg_type: {self.leg_type!r}")
+        object.__setattr__(self, "leg_type", kind)
+        _date(self.start, "start")
+        _date(self.end, "end")
+        if self.end <= self.start:
+            raise ValueError("end must be after start")
+        for name in ("tenor", "calendar", "convention", "term_convention", "day_count"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        if self.fixed_rate is not None:
+            _finite(self.fixed_rate, "fixed_rate")
+        if kind == "fixed" and self.fixed_rate is None:
+            raise ValueError("fixed leg requires fixed_rate")
+        if kind == "float" and (self.index is None or not self.index.strip()):
+            raise ValueError("floating leg requires an index")
+        if self.index is not None:
+            object.__setattr__(self, "index", _text(self.index, "index"))
+        _finite(self.spread, "spread")
+        if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
+            raise ValueError("fixing_days must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class Swap:
+    """One trade with ordered contractual legs and reporting identifiers."""
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    legs: tuple[SwapLeg, ...]
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        legs = tuple(self.legs)
+        if not legs or any(not isinstance(leg, SwapLeg) for leg in legs):
+            raise ValueError("legs must contain at least one SwapLeg")
+        object.__setattr__(self, "legs", legs)
+
+
+@dataclass(frozen=True, slots=True)
+class FXForward:
+    """Deliverable exchange: buy one amount/currency and sell another at date."""
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    maturity: date
+    bought_currency: str
+    bought_amount: float
+    sold_currency: str
+    sold_amount: float
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _date(self.maturity, "maturity")
+        for name in ("bought_currency", "sold_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.bought_currency == self.sold_currency:
+            raise ValueError("FX forward currencies must differ")
+        for name in ("bought_amount", "sold_amount"):
+            _positive(getattr(self, name), name)
+
+
+@dataclass(frozen=True, slots=True)
+class CapFloorTrade:
+    """Raw contractual terms for one vanilla single-strike cap or floor.
+
+    The schedule is compiled separately by the market layer. ``index_day_count``
+    governs the projected index coupon while ``coupon_day_count`` governs the
+    paid coupon amount.
+    """
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    currency: str
+    index: str
+    option_type: str
+    position: float
+    notional: float
+    strike: float
+    spread: float
+    gearing: float
+    start: date
+    end: date
+    index_period: str
+    calendar: str
+    convention: str
+    term_convention: str
+    coupon_day_count: str
+    index_day_count: str
+    fixing_days: int = 2
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set", "index", "index_period",
+                     "calendar", "convention", "term_convention", "coupon_day_count", "index_day_count"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        object.__setattr__(self, "currency", _currency(self.currency, "currency"))
+        kind = _text(self.option_type, "option_type").lower()
+        if kind not in {"cap", "floor"}:
+            raise ValueError("option_type must be cap or floor")
+        object.__setattr__(self, "option_type", kind)
+        for name in ("position", "notional", "strike", "spread", "gearing"):
+            _finite(getattr(self, name), name)
+        if self.position not in {-1.0, 1.0}:
+            raise ValueError("position must be -1 or 1")
+        if self.notional <= 0:
+            raise ValueError("notional must be positive")
+        if self.gearing == 0:
+            raise ValueError("gearing must be non-zero")
+        _date(self.start, "start")
+        _date(self.end, "end")
+        if self.end <= self.start:
+            raise ValueError("end must be after start")
+        if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
+            raise ValueError("fixing_days must be a non-negative integer")
+
+Trade = Swap | FXForward | CapFloorTrade

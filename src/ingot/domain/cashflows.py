@@ -1,0 +1,111 @@
+"""Validated immutable INGOT domain values."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date, datetime
+from math import isfinite
+from pathlib import Path
+from .validation import _currency, _date, _finite, _positive, _text
+
+
+@dataclass(frozen=True, slots=True)
+class CashflowSpec:
+    """Contract-only scheduled payment before coupon or discount evaluation.
+
+    Exactly one of ``fixed_rate`` and ``index`` identifies coupon construction.
+    ``accrual`` is the payment amount's year fraction, not necessarily the
+    forwarding index accrual.
+    """
+    trade_id: str
+    leg_no: int
+    cashflow_no: int
+    pay_date: date
+    accrual_start: date
+    accrual_end: date
+    accrual: float
+    notional: float
+    payer: bool
+    currency: str
+    fixed_rate: float | None = None
+    index: str | None = None
+    spread: float = 0.0
+    fixing_date: date | None = None
+    index_maturity_date: date | None = None
+
+    def __post_init__(self) -> None:
+        # Validate structural fields using the identical evaluated cashflow contract.
+        CompiledCashflow(
+            self.trade_id, self.leg_no, self.cashflow_no, self.pay_date,
+            self.accrual_start, self.accrual_end, self.accrual,
+            self.notional, 0.0, self.payer, self.currency, 1.0, self.fixing_date,
+        )
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        object.__setattr__(self, "currency", _currency(self.currency, "currency"))
+        if (self.fixed_rate is None) == (self.index is None):
+            raise ValueError("cashflow spec requires exactly one fixed_rate or index")
+        if self.fixed_rate is not None:
+            _finite(self.fixed_rate, "fixed_rate")
+        if self.index is not None:
+            object.__setattr__(self, "index", _text(self.index, "index"))
+            if self.fixing_date is None:
+                raise ValueError("floating cashflow spec requires fixing_date")
+        if self.index_maturity_date is not None:
+            _date(self.index_maturity_date, "index_maturity_date")
+            if self.index is None:
+                raise ValueError("index_maturity_date requires a floating cashflow")
+        _finite(self.spread, "spread")
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledCashflow:
+    """Market-evaluated cashflow with coupon, fixing and payment discount.
+
+    The amount is not signed until pricing: payer direction remains an
+    explicit boolean, so the same contract schedule can be inspected without
+    confusing notional magnitude and cashflow sign.
+    """
+    trade_id: str
+    leg_no: int
+    cashflow_no: int
+    pay_date: date
+    accrual_start: date
+    accrual_end: date
+    accrual: float
+    notional: float
+    coupon: float
+    payer: bool
+    currency: str
+    discount_factor: float
+    fixing_date: date | None = None
+    fixing_value: float | None = None
+    fx_to_base: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        for name in ("leg_no", "cashflow_no"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        _date(self.pay_date, "pay_date")
+        _date(self.accrual_start, "accrual_start")
+        _date(self.accrual_end, "accrual_end")
+        if self.accrual_end <= self.accrual_start:
+            raise ValueError("accrual_end must be after accrual_start")
+        for name in ("accrual", "notional", "coupon", "discount_factor"):
+            _finite(getattr(self, name), name)
+        if self.accrual <= 0:
+            raise ValueError("accrual must be positive")
+        if self.notional <= 0:
+            raise ValueError("notional must be positive")
+        if self.discount_factor <= 0:
+            raise ValueError("discount_factor must be positive")
+        if not isinstance(self.payer, bool):
+            raise ValueError("payer must be bool")
+        ccy = _text(self.currency, "currency", upper=True)
+        if len(ccy) != 3 or not ccy.isalpha():
+            raise ValueError("currency must be a three-letter currency code")
+        object.__setattr__(self, "currency", ccy)
+        if self.fixing_date is not None:
+            _date(self.fixing_date, "fixing_date")
+        _positive(self.fx_to_base, "fx_to_base")
+        if self.fixing_value is not None:
+            _finite(self.fixing_value, "fixing_value")

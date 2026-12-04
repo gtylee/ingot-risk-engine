@@ -1,0 +1,117 @@
+"""Validated immutable INGOT domain values."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date, datetime
+from math import isfinite
+from pathlib import Path
+from .cashflows import CompiledCashflow
+from .context import ValuationContext
+from .trades import CapFloorTrade, FXForward, Swap, Trade
+from .validation import _currency, _date, _finite, _positive, _text
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluatedFXForward:
+    """Explicit curve/FX inputs needed to value a deliverable FX forward."""
+    trade_id: str
+    bought_discount_factor: float
+    sold_discount_factor: float
+    bought_fx_to_base: float
+    sold_fx_to_base: float
+    npv_currency: str
+    notional_currency: str
+    notional: float
+    maturity: date | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        for name in ("bought_discount_factor", "sold_discount_factor",
+                     "bought_fx_to_base", "sold_fx_to_base", "notional"):
+            _positive(getattr(self, name), name)
+        for name in ("npv_currency", "notional_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.maturity is not None:
+            _date(self.maturity, "maturity")
+
+
+@dataclass(frozen=True, slots=True)
+class TradeValuation:
+    """Local and base-currency valuation with explicit notional and maturity."""
+    trade_id: str
+    npv_local: float
+    npv_currency: str
+    npv_base: float
+    notional: float
+    notional_currency: str
+    notional_base: float
+    maturity: date
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        _date(self.maturity, "maturity")
+        for name in ("npv_local", "npv_base"):
+            _finite(getattr(self, name), name)
+        for name in ("notional", "notional_base"):
+            _positive(getattr(self, name), name)
+        for name in ("npv_currency", "notional_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+
+
+@dataclass(frozen=True, slots=True)
+class PricedCashflow:
+    """Signed amount and local/base present values for one compiled coupon."""
+    flow: CompiledCashflow
+    amount: float
+    present_value: float
+    present_value_base: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.flow, CompiledCashflow):
+            raise ValueError("flow must be a CompiledCashflow")
+        _finite(self.amount, "amount")
+        _finite(self.present_value, "present_value")
+        if self.present_value_base is not None:
+            _finite(self.present_value_base, "present_value_base")
+
+
+@dataclass(frozen=True, slots=True)
+class PricingResult:
+    """Immutable typed outputs before CSV formatting or external comparison."""
+    context: ValuationContext
+    trades: tuple[Trade, ...]
+    cashflows: tuple[PricedCashflow, ...]
+    npvs: dict[str, float]
+    valuations: tuple[TradeValuation, ...] = ()
+    capfloor_valuations: tuple[object, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.context, ValuationContext):
+            raise ValueError("context must be a ValuationContext")
+        trades, flows = tuple(self.trades), tuple(self.cashflows)
+        if any(not isinstance(t, (Swap, FXForward, CapFloorTrade)) for t in trades):
+            raise ValueError("trades must contain supported Trade values")
+        if any(not isinstance(f, PricedCashflow) for f in flows):
+            raise ValueError("cashflows must contain PricedCashflow values")
+        if not isinstance(self.npvs, dict):
+            raise ValueError("npvs must be a dict")
+        for trade_id, npv in self.npvs.items():
+            _text(trade_id, "trade_id")
+            _finite(npv, f"npvs[{trade_id!r}]")
+        object.__setattr__(self, "trades", trades)
+        object.__setattr__(self, "cashflows", flows)
+        object.__setattr__(self, "npvs", dict(self.npvs))
+        valuations = tuple(self.valuations)
+        if any(not isinstance(v, TradeValuation) for v in valuations):
+            raise ValueError("valuations must contain TradeValuation values")
+        if valuations and {v.trade_id for v in valuations} != {t.trade_id for t in trades}:
+            raise ValueError("valuations must cover all trades")
+        if len({v.trade_id for v in valuations}) != len(valuations):
+            raise ValueError("duplicate trade valuation")
+        object.__setattr__(self, "valuations", valuations)
+        capfloor_valuations = tuple(self.capfloor_valuations)
+        trade_ids = {t.trade_id for t in trades}
+        if any(getattr(v, "trade_id", None) not in trade_ids for v in capfloor_valuations):
+            raise ValueError("cap/floor valuation refers to unknown trade")
+        if len({v.trade_id for v in capfloor_valuations}) != len(capfloor_valuations):
+            raise ValueError("duplicate cap/floor valuation")
+        object.__setattr__(self, "capfloor_valuations", capfloor_valuations)
