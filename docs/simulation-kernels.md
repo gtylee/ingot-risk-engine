@@ -1,44 +1,60 @@
 # Simulation kernels
 
-INGOT provides a self-contained Gaussian LGM and multi-currency IR/FX scenario
-kernel in `ingot.simulation`. PythonORE commit `e2dff507c`, files
-`src/pythonore/compute/lgm.py` and `src/pythonore/compute/lgm_fx_hybrid.py`, was
-used as an independent formula and test reference. The runtime imports neither
-PythonORE nor ORE and does not read reference outputs.
+INGOT's independent simulation kernel lives in `ingot.simulation`. It uses
+PythonORE commit `e2dff507c`, particularly
+`src/pythonore/compute/lgm.py` and `src/pythonore/compute/lgm_fx_hybrid.py`, as
+a formula and test reference. Runtime code imports neither PythonORE nor ORE
+and reads no reference outputs.
 
-`SimulationGrid` holds strictly increasing calendar dates and strictly
-increasing model times in separate coordinates. The first model time is zero;
-users supply the clock conversion and the kernel never snaps times to dates.
-`build_process_time_grid` optionally refines mandatory model times while
-preserving every mandatory boundary.
-`LGMParams` carries piecewise-constant alpha and kappa, `LGM1F` implements the
-exact integrated variance clock, H loading, conditional discount bond and
-LGM-measure numeraire. `MultiCcyLgmParams` labels factors as `IR:<CCY>` then
-`FX:<BASE>/<QUOTE>` in sorted order and validates correlation as finite,
-symmetric, unit diagonal and PSD (minimum eigenvalue tolerance `1e-12`). It
-rejects material negative eigenvalues instead of clipping them.
+## Supported dynamics
 
-The curve interface is explicit: `discount(model_time)` and
-`instantaneous_forward(model_time)`. No date-mapped finite difference is used.
-For spot quoted as quote currency per base currency, zero-volatility log spot
-drift is `f_quote - f_base`; positive volatility adds the standard
-`-0.5 * sigma**2` correction. FX volatility is piecewise constant and
-correlation applies to standardized factor shocks. The simulator returns
-immutable arrays of LGM rate states, FX spots, and per-currency numeraires.
-These are factor paths only, not scenario discount curves or a scenario market
-cube, and are not wired into calibration, valuation, exposure or XVA.
+The simulator supports single-currency one-factor LGM under that currency's
+LGM measure, and one FX pair when both rate curves are deterministic. FX is
+quoted as quote currency per base currency and simulated under the quote
+currency measure; the configured reporting/base currency must also be that
+quote currency. Its zero-volatility spot drift is `f_quote - f_base`, and
+piecewise FX volatility applies the `-0.5 * sigma**2` log drift correction.
+Every volatility knot inside an output interval creates an internal transition
+boundary.
 
-Supported generators are NumPy `PCG64` (default) and `MT19937`, both seeded
-through `SimulationConfig`; optional antithetic paths are supported. The
-implementation does not claim ORE's custom Mersenne-Twister/Sobol sequence
-parity. Unit tests cover analytic Gaussian moments and covariance, seeded
-reproducibility, antithetic pairing, bond/numeraire identities, zero-vol FX
-carry, invalid correlation and independent clocks.
+Stochastic multi-currency LGM and stochastic IR/FX hybrid dynamics fail closed.
+The generic integrated cross-variance helper computes
+`rho * integral(alpha_i * alpha_j)` over the union of both factors' volatility
+knots, which is not in general the product of marginal standard deviations.
+The simulator does not claim that a domestic-measure multi-currency transition
+has been implemented or verified.
 
-At pin `e2dff507c`, the relevant independent reference coverage is
-`tests/test_lgm.py` (LGM transitions, bridge and measure identities) and
-`tests/test_lgm_fx_hybrid.py` (cross-factor and FX transitions). A standalone
-comparison against `pythonore.compute.lgm` at that pin matched `zeta`, `H`,
-and the seeded PCG64 state path exactly for 128 paths over five observation
-times. INGOT's local coverage is `tests/unit/simulation/test_kernels.py`; its
-PCG64 transition order is also checked against direct NumPy draws there.
+## Clocks, measures, and output
+
+`SimulationGrid` holds calendar dates and model times as separate,
+strictly-increasing axes. It records the named `model_clock`; model times start
+at zero and are never inferred from, or snapped to, calendar dates.
+`build_process_time_grid` refines mandatory model times without removing their
+boundaries. `SimulationConfig` explicitly records base currency, measure
+currency, measure, seed, and RNG. `ScenarioPaths` repeats the base/measure
+metadata and provides stable path IDs. All path arrays use `[date, path]`
+ordering. Numeraires are normalized pathwise so `N(0) = 1`.
+
+The curve interface requires `discount(model_time)` and
+`instantaneous_forward(model_time)`; no finite-difference estimate or
+date-snapped derivative is used. LGM supplies its exact piecewise variance
+clock, H loading, conditional discount bond, and numeraire identities.
+
+Supported RNGs are NumPy `PCG64` and `MT19937`; optional antithetic paths are
+available. The kernel does not claim parity with PythonORE's custom
+Mersenne-Twister or Sobol sequences. Factor paths are not scenario discount
+curves or a market cube, and are not wired into calibration, scenario
+valuation, exposure or XVA.
+
+## Validation
+
+Reference source paths at `e2dff507c` are
+`src/pythonore/compute/lgm.py` and `src/pythonore/compute/lgm_fx_hybrid.py`;
+reference tests include `tests/test_lgm.py` and
+`tests/test_lgm_fx_hybrid.py`. An independent comparison matched LGM `zeta`,
+`H`, and seeded PCG64 paths exactly for 128 paths over five times. INGOT's
+local tests are in `tests/unit/simulation/test_kernels.py` and cover analytic
+transition moments, non-proportional and disjoint volatility covariance,
+reference draw order, RNG reproducibility, FX carry and volatility knots,
+measure restrictions, normalized numeraires, path axes, grid validation, and
+invalid correlations.

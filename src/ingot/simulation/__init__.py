@@ -70,10 +70,6 @@ class LGM1F:
         if t < 0 or not isfinite(t): raise ValueError("model time must be finite and non-negative")
         knots, vals = self.params.kappa_times, self.params.kappa_values
         edges = sorted({0.0, t, *(k for k in knots if 0 < k < t)})
-        acc = 0.0
-        for a, b in zip(edges, edges[1:]):
-            k = vals[int(np.searchsorted(knots, a, side="right"))]
-            acc += exp(-sum(vals[j] * (min(b, knots[j]) - (0 if j == 0 else knots[j-1])) for j in range(int(np.searchsorted(knots, a, side="left")))) ) * 0 if False else 0
         # H = shift + integral_0^t exp(-integral_0^u kappa(s) ds) du.
         integral_k = 0.0
         result = 0.0
@@ -104,10 +100,12 @@ class SimulationGrid:
     """Calendar observation dates and independent year-fraction model times."""
     calendar_dates: tuple[date, ...]
     model_times: tuple[float, ...]
+    model_clock: str = "ACT/365F"
 
     def __post_init__(self):
         object.__setattr__(self, "calendar_dates", tuple(self.calendar_dates))
         object.__setattr__(self, "model_times", tuple(float(t) for t in self.model_times))
+        if not self.model_clock or not self.model_clock.strip(): raise ValueError("model_clock must be named explicitly")
         if not self.calendar_dates or len(self.calendar_dates) != len(self.model_times): raise ValueError("calendar_dates and model_times must be non-empty and equal length")
         if any(isinstance(d, datetime) or not isinstance(d, date) for d in self.calendar_dates): raise ValueError("grid calendar entries must be dates")
         if any(b <= a for a,b in zip(self.calendar_dates, self.calendar_dates[1:])): raise ValueError("calendar dates must strictly increase")
@@ -119,12 +117,17 @@ class SimulationGrid:
 class SimulationConfig:
     paths: int
     seed: int
+    base_currency: str
+    measure_currency: str
+    measure: str
     rng: str = "PCG64"
     antithetic: bool = False
 
     def __post_init__(self):
         if not isinstance(self.paths, int) or self.paths <= 0: raise ValueError("paths must be a positive integer")
         if not isinstance(self.seed, int) or self.seed < 0: raise ValueError("seed must be a non-negative integer")
+        if len(self.base_currency) != 3 or len(self.measure_currency) != 3: raise ValueError("base_currency and measure_currency must be three-letter codes")
+        if self.measure not in {"LGM", "QUOTE_CURRENCY"}: raise ValueError("supported measures are LGM and QUOTE_CURRENCY")
         if self.rng.upper() not in {"PCG64", "MT19937"}: raise ValueError("supported RNGs are PCG64 and MT19937")
 
     def generator(self):
@@ -160,6 +163,10 @@ class ScenarioPaths:
     fx_spots: Mapping[str, np.ndarray]
     numeraires: Mapping[str, np.ndarray]
     grid: SimulationGrid
+    path_ids: tuple[int, ...]
+    base_currency: str
+    measure_currency: str
+    measure: str
 
 
 def build_process_time_grid(mandatory_times, steps_per_year: int = 0) -> np.ndarray:
@@ -184,36 +191,96 @@ def build_process_time_grid(mandatory_times, steps_per_year: int = 0) -> np.ndar
     return np.asarray(result)
 
 
-def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spots: Mapping[str,float], grid: SimulationGrid, config: SimulationConfig, initial_rate_states: Mapping[str,float] | None = None) -> ScenarioPaths:
-    """Simulate correlated LGM states and lognormal FX spots under the stated base-numeraire convention."""
-    ir=tuple(sorted(params.ir_params)); fx=tuple(sorted(params.fx_vols)); labels=tuple([f"IR:{c}" for c in ir]+[f"FX:{p}" for p in fx]); corr=np.asarray(params.correlation)
-    if set(curves.keys()) < set(ir): raise ValueError("explicit discount and instantaneous-forward curves are required for every IR currency")
-    fx_ccys = {ccy for pair in fx for ccy in pair.split("/")}
-    if not fx_ccys.issubset(curves): raise ValueError("explicit curves are required for both currencies of every FX pair")
-    spotmap={k.upper().replace("-","/"):float(v) for k,v in spots.items()}
-    if any(p not in spotmap or spotmap[p]<=0 for p in fx): raise ValueError("positive initial spot required for every configured FX pair")
-    rng=config.generator(); n=len(grid.model_times); m=config.paths; d=len(labels)
-    rate={c:np.zeros((n,m)) for c in ir}; logfx={p:np.zeros((n,m)) for p in fx}
-    for c in ir: rate[c][0]=float((initial_rate_states or {}).get(c,0.0))
-    for p in fx: logfx[p][0]=np.log(spotmap[p])
-    half=(m+1)//2 if config.antithetic else m
-    root=np.linalg.eigh(corr); chol=root[1]@np.diag(np.sqrt(np.maximum(root[0],0)))
-    models={c:LGM1F(params.ir_params[c]) for c in ir}
-    for i,(t0,t1) in enumerate(zip(grid.model_times,grid.model_times[1:])):
-        z=rng.standard_normal((d,half)); z=chol@z
-        if config.antithetic: z=np.concatenate((z,-z),axis=1)[:,:m]
-        for j,c in enumerate(ir):
-            dz=models[c].zeta(t1)-models[c].zeta(t0)
-            if dz < -1e-13: raise ValueError("non-monotone LGM variance clock")
-            rate[c][i+1]=rate[c][i]+sqrt(max(dz,0))*z[j]
-        for j,p in enumerate(fx,start=len(ir)):
-            base,quote=p.split("/"); knots,vols=params.fx_vols[p]; sigma=_piecewise(knots,vols,(t0+t1)/2)
-            carry=curves[quote].instantaneous_forward((t0+t1)/2)-curves[base].instantaneous_forward((t0+t1)/2)
-            logfx[p][i+1]=logfx[p][i]+(carry-0.5*sigma*sigma)*(t1-t0)+sigma*sqrt(t1-t0)*z[j]
-    fxout={p:np.exp(v) for p,v in logfx.items()}; nums={c:models[c].numeraire(t,rate[c][i],curves[c]) for c in ir for i,t in []}
-    nums={c:np.vstack([models[c].numeraire(t,rate[c][i],curves[c]) for i,t in enumerate(grid.model_times)]) for c in ir}
-    for arr in (*rate.values(),*fxout.values(),*nums.values()): arr.setflags(write=False)
-    return ScenarioPaths(MappingProxyType(rate),MappingProxyType(fxout),MappingProxyType(nums),grid)
+def _integrated_covariance(a: LGMParams, b: LGMParams, t0: float, t1: float, rho: float) -> float:
+    """Exact rho integral(alpha_a alpha_b) over the union of volatility knots."""
+    edges = sorted({t0, t1, *(t for t in a.alpha_times if t0 < t < t1), *(t for t in b.alpha_times if t0 < t < t1)})
+    total = 0.0
+    for left, right in zip(edges, edges[1:]):
+        aa = _piecewise(a.alpha_times, a.alpha_values, left) / a.scaling
+        ab = _piecewise(b.alpha_times, b.alpha_values, left) / b.scaling
+        total += rho * aa * ab * (right-left)
+    return total
+
+
+def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spots: Mapping[str, float], grid: SimulationGrid, config: SimulationConfig, initial_rate_states: Mapping[str, float] | None = None) -> ScenarioPaths:
+    """Simulate one LGM currency, or one FX pair with deterministic rate curves.
+
+    Stochastic cross-currency IR/FX dynamics are deliberately rejected until a
+    domestic-measure transition has been independently verified.
+    """
+    ir = tuple(sorted(params.ir_params))
+    fx = tuple(sorted(params.fx_vols))
+    if not ir or len(ir) > 2:
+        raise ValueError("supported dynamics require one LGM currency or two deterministic FX rate curves")
+    if len(ir) > 1 and not fx:
+        raise ValueError("stochastic multi-currency LGM is unsupported")
+    if fx and len(fx) != 1:
+        raise ValueError("only one FX pair is supported")
+    if fx and any(any(alpha != 0 for alpha in params.ir_params[c].alpha_values) for c in ir):
+        raise ValueError("stochastic multi-currency IR/FX dynamics are unsupported; FX requires deterministic rate factors")
+    if set(curves) < set(ir):
+        raise ValueError("explicit discount and instantaneous-forward curves are required for every rate currency")
+    if fx:
+        base, quote = fx[0].split("/")
+        if set(ir) != {base, quote} or not {base, quote}.issubset(curves):
+            raise ValueError("FX requires deterministic rate models and curves for both pair currencies")
+        if config.base_currency.upper() != quote or config.measure_currency.upper() != quote or config.measure != "QUOTE_CURRENCY":
+            raise ValueError("FX spot is quote per base; base_currency and quote-currency measure must equal the quote currency")
+    elif len(ir) != 1 or config.base_currency.upper() != ir[0] or config.measure_currency.upper() != ir[0] or config.measure != "LGM":
+        raise ValueError("single-currency LGM requires the LGM measure and base/measure currency equal to its currency")
+
+    spotmap = {k.upper().replace("-", "/"): float(v) for k, v in spots.items()}
+    if any(p not in spotmap or not isfinite(spotmap[p]) or spotmap[p] <= 0 for p in fx):
+        raise ValueError("positive initial spot required for every configured FX pair")
+    if any(not isfinite(float(v)) for v in (initial_rate_states or {}).values()):
+        raise ValueError("initial rate states must be finite")
+
+    # Split at every volatility breakpoint so no bucket is sampled by midpoint
+    # across a parameter discontinuity. Output remains [date, path].
+    output_times = grid.model_times
+    # Single-factor LGM uses its exact integrated variance over each requested
+    # interval, preserving reference draw order. Only FX volatility jumps need
+    # additional stochastic transition boundaries.
+    knots = {t for p in fx for t in params.fx_vols[p][0]}
+    internal = tuple(sorted({*output_times, *(t for t in knots if 0 < t < output_times[-1])}))
+    output_index = {t: i for i, t in enumerate(internal)}
+    rng = config.generator()
+    paths = config.paths
+    models = {c: LGM1F(params.ir_params[c]) for c in ir}
+    state = {c: np.full(paths, float((initial_rate_states or {}).get(c, 0.0))) for c in ir}
+    log_spot = {p: np.full(paths, np.log(spotmap[p])) for p in fx}
+    rate_out = {c: np.zeros((len(output_times), paths)) for c in ir}
+    fx_out = {p: np.zeros((len(output_times), paths)) for p in fx}
+    for c in ir: rate_out[c][0] = state[c]
+    for p in fx: fx_out[p][0] = spotmap[p]
+    half = (paths + 1) // 2 if config.antithetic else paths
+
+    for i, (t0, t1) in enumerate(zip(internal, internal[1:])):
+        width = t1-t0
+        draws = rng.standard_normal((len(ir) + len(fx), half))
+        if config.antithetic: draws = np.concatenate((draws, -draws), axis=1)[:, :paths]
+        for j, c in enumerate(ir):
+            variance = models[c].zeta(t1)-models[c].zeta(t0)
+            state[c] = state[c] + sqrt(max(variance, 0.0))*draws[j]
+        for j, p in enumerate(fx, start=len(ir)):
+            base_ccy, quote_ccy = p.split("/")
+            knots_fx, vols = params.fx_vols[p]
+            sigma = _piecewise(knots_fx, vols, t0)
+            mid = (t0+t1)/2
+            carry = curves[quote_ccy].instantaneous_forward(mid)-curves[base_ccy].instantaneous_forward(mid)
+            log_spot[p] = log_spot[p] + (carry-.5*sigma*sigma)*width + sigma*sqrt(width)*draws[j]
+        if t1 in output_index:
+            row = output_index[t1]
+            if t1 in output_times:
+                for c in ir: rate_out[c][grid.model_times.index(t1)] = state[c]
+                for p in fx: fx_out[p][grid.model_times.index(t1)] = np.exp(log_spot[p])
+
+    nums = {c: np.vstack([models[c].numeraire(t, rate_out[c][i], curves[c]) for i, t in enumerate(output_times)]) for c in ir}
+    # Normalize pathwise at the initial state, so every reported N(0) is one.
+    for c in ir: nums[c] /= nums[c][0].copy()
+    for arr in (*rate_out.values(), *fx_out.values(), *nums.values()): arr.setflags(write=False)
+    return ScenarioPaths(MappingProxyType(rate_out), MappingProxyType(fx_out), MappingProxyType(nums), grid,
+                         tuple(range(paths)), config.base_currency.upper(), config.measure_currency.upper(), config.measure)
 
 
 __all__=["DiscountCurve","LGMParams","LGM1F","MultiCcyLgmParams","SimulationGrid","SimulationConfig","ScenarioPaths","build_process_time_grid","simulate"]

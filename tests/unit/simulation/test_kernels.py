@@ -21,7 +21,7 @@ def grid(times=(0., .5, 1.)):
 def test_lgm_transition_analytic_moments_and_covariance():
     model = LGM1F(LGMParams.constant(.2, .03))
     p = MultiCcyLgmParams({"USD": model.params}, {}, ((1.,),))
-    paths = simulate(p, {"USD": FlatCurve(.04)}, {}, grid(), SimulationConfig(60_000, 12))
+    paths = simulate(p, {"USD": FlatCurve(.04)}, {}, grid(), SimulationConfig(60_000, 12, "USD", "USD", "LGM"))
     x = paths.rate_states["USD"]
     assert abs(x[1].mean()) < .002
     assert abs(x[1].var() - model.zeta(.5)) < .0005
@@ -30,11 +30,11 @@ def test_lgm_transition_analytic_moments_and_covariance():
 
 def test_seeded_rng_reproducibility_and_antithetic_sequence():
     p = MultiCcyLgmParams({"USD": LGMParams.constant(.2, 0)}, {}, ((1.,),))
-    cfg = SimulationConfig(8, 42, "MT19937")
+    cfg = SimulationConfig(8, 42, "USD", "USD", "LGM", "MT19937")
     a = simulate(p, {"USD": FlatCurve(.01)}, {}, grid(), cfg)
     b = simulate(p, {"USD": FlatCurve(.01)}, {}, grid(), cfg)
     np.testing.assert_array_equal(a.rate_states["USD"], b.rate_states["USD"])
-    anti = simulate(p, {"USD": FlatCurve(.01)}, {}, grid(), SimulationConfig(8, 42, antithetic=True))
+    anti = simulate(p, {"USD": FlatCurve(.01)}, {}, grid(), SimulationConfig(8, 42, "USD", "USD", "LGM", antithetic=True))
     np.testing.assert_allclose(anti.rate_states["USD"][1, :4] + anti.rate_states["USD"][1, 4:], 0)
 
 
@@ -44,7 +44,7 @@ def test_pcg64_draw_sequence_matches_reference_transition_order():
     seed, paths = 19, 5
     result = simulate(MultiCcyLgmParams({"USD": params}, {}, ((1.,),)),
                       {"USD": FlatCurve(.01)}, {}, sim_grid,
-                      SimulationConfig(paths, seed))
+                      SimulationConfig(paths, seed, "USD", "USD", "LGM"))
     rng = np.random.default_rng(seed)
     expected = np.zeros((len(sim_grid.model_times), paths))
     for i, (t0, t1) in enumerate(zip(sim_grid.model_times, sim_grid.model_times[1:])):
@@ -64,7 +64,7 @@ def test_conditional_bond_and_numeraire_consistency():
 
 def test_zero_vol_fx_carry_uses_explicit_forwards():
     params = MultiCcyLgmParams({"EUR": LGMParams.constant(0, 0), "USD": LGMParams.constant(0, 0)}, {"EUR/USD": ((), (0.,))}, ((1,0,0),(0,1,0),(0,0,1)))
-    paths = simulate(params, {"EUR": FlatCurve(.02), "USD": FlatCurve(.05)}, {"EUR/USD": 1.1}, grid(), SimulationConfig(3, 1))
+    paths = simulate(params, {"EUR": FlatCurve(.02), "USD": FlatCurve(.05)}, {"EUR/USD": 1.1}, grid(), SimulationConfig(3, 1, "USD", "USD", "QUOTE_CURRENCY"))
     expected = 1.1*np.exp((.05-.02)*np.asarray(grid().model_times))
     np.testing.assert_allclose(paths.fx_spots["EUR/USD"][:, 0], expected)
 
@@ -72,6 +72,46 @@ def test_zero_vol_fx_carry_uses_explicit_forwards():
 def test_invalid_correlation_fails_closed():
     with pytest.raises(ValueError, match="positive semidefinite"):
         MultiCcyLgmParams({"USD": LGMParams.constant(.1, 0), "EUR": LGMParams.constant(.1, 0)}, {}, ((1., 1.1), (1.1, 1.)))
+
+
+def test_stochastic_cross_currency_ir_fx_fails_closed():
+    params = MultiCcyLgmParams({"EUR": LGMParams.constant(.01, 0), "USD": LGMParams.constant(0, 0)},
+                               {"EUR/USD": ((), (.1,))}, ((1,0,0),(0,1,0),(0,0,1)))
+    with pytest.raises(ValueError, match="stochastic multi-currency IR/FX"):
+        simulate(params, {"EUR": FlatCurve(.02), "USD": FlatCurve(.04)}, {"EUR/USD": 1.1}, grid(),
+                 SimulationConfig(4, 1, "USD", "USD", "QUOTE_CURRENCY"))
+
+
+def test_non_proportional_volatility_covariance_uses_union_of_knots():
+    from ingot.simulation import _integrated_covariance
+    first = LGMParams((.5,), (.2, .0), (), (0.,))
+    second = LGMParams((.5,), (0., .3), (), (0.,))
+    assert _integrated_covariance(first, second, 0., 1., .8) == 0.
+    first = LGMParams((.25,), (.2, .4), (), (0.,))
+    second = LGMParams((.75,), (.1, .3), (), (0.,))
+    expected = .8*(.2*.1*.25 + .4*.1*.5 + .4*.3*.25)
+    assert _integrated_covariance(first, second, 0., 1., .8) == pytest.approx(expected)
+
+
+def test_fx_volatility_knots_are_split_and_measure_metadata_is_explicit():
+    params = MultiCcyLgmParams({"EUR": LGMParams.constant(0, 0), "USD": LGMParams.constant(0, 0)},
+                              {"EUR/USD": ((.5,), (.1, .3))}, ((1,0,0),(0,1,0),(0,0,1)))
+    wide_grid = SimulationGrid((date(2025,1,1), date(2026,1,1)), (0., 1.), "ACT/365F")
+    result = simulate(params, {"EUR": FlatCurve(.02), "USD": FlatCurve(.05)}, {"EUR/USD": 1.1}, wide_grid,
+                      SimulationConfig(50_000, 7, "USD", "USD", "QUOTE_CURRENCY"))
+    expected_mean = 1.1*np.exp(.03)
+    assert result.fx_spots["EUR/USD"].shape == (2, 50_000)
+    assert result.path_ids == tuple(range(50_000))
+    assert result.base_currency == result.measure_currency == "USD"
+    assert result.measure == "QUOTE_CURRENCY"
+    assert np.mean(result.fx_spots["EUR/USD"][1]) == pytest.approx(expected_mean, abs=.006)
+
+
+def test_numeraires_are_pathwise_normalized_at_time_zero():
+    params = MultiCcyLgmParams({"USD": LGMParams.constant(.2, .01, shift=.3)}, {}, ((1.,),))
+    result = simulate(params, {"USD": FlatCurve(.02)}, {}, grid(),
+                      SimulationConfig(4, 3, "USD", "USD", "LGM"), {"USD": .5})
+    np.testing.assert_array_equal(result.numeraires["USD"][0], np.ones(4))
 
 
 def test_grid_clocks_are_independent_and_validated():
