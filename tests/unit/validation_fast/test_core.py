@@ -128,6 +128,17 @@ def test_aggregate_severity_is_order_independent_and_fail_closed():
     for order in (statuses, list(reversed(statuses)), [statuses[i] for i in (1, 3, 0, 2)]):
         assert _MODULE.aggregate_status(order) == "FAIL"
     assert _MODULE.aggregate_status(["PASS", "UNSUPPORTED"]) == "UNSUPPORTED"
+    assert _MODULE.aggregate_status([]) == "FAIL"
+
+
+def test_report_gate_rejects_empty_expected_reports(tmp_path):
+    schema = REPORT_SCHEMAS["npv"]
+    header = ",".join(schema.columns) + "\n"
+    left, right = tmp_path / "left.csv", tmp_path / "right.csv"
+    left.write_text(header)
+    right.write_text(header)
+    with pytest.raises(ComparisonError, match="report is empty"):
+        compare_report(left, right, "NPV")
 
 
 def test_report_schemas_are_complete_and_versioned_from_serializer():
@@ -148,6 +159,40 @@ def test_input_guard_rejects_path_escape(tmp_path):
         '<ORE><Setup><Parameter name="marketDataFile">../../../etc/passwd</Parameter></Setup></ORE>')
     with pytest.raises(ValueError, match="unsafe Setup"):
         guard_input_tree(root)
+
+
+def test_input_guard_confines_configured_input_and_output_roots(tmp_path):
+    root = tmp_path / "run"
+    (root / "Input").mkdir(parents=True)
+    (root / "Input/quotes.csv").write_text("quote,value\n")
+    ore = root / "Input/ore.xml"
+    ore.write_text(
+        '<ORE><Setup><Parameter name="inputPath">Input</Parameter>'
+        '<Parameter name="outputPath">Output/reports</Parameter>'
+        '<Parameter name="marketDataFile">quotes.csv</Parameter></Setup></ORE>')
+    dependencies = guard_input_tree(root)
+    assert {d["parameter"]: d["path"] for d in dependencies}["inputPath"] == "Input"
+    assert {d["parameter"]: d["path"] for d in dependencies}["outputPath"] == "Output/reports"
+
+    for name, value in (("inputPath", "../outside"), ("outputPath", "../outside")):
+        ore.write_text(
+            '<ORE><Setup><Parameter name="inputPath">Input</Parameter>'
+            '<Parameter name="outputPath">Output</Parameter>'
+            f'<Parameter name="{name}">{value}</Parameter></Setup></ORE>')
+        with pytest.raises(ValueError, match=f"Setup/{name}"):
+            guard_input_tree(root)
+
+
+def test_generated_report_lookup_rejects_symlink_and_unsafe_name(tmp_path):
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "npv.csv").write_text("a\n1\n")
+    assert _MODULE.find_file(reports, "npv.csv").is_file()
+    with pytest.raises(ValueError, match="invalid generated report filename"):
+        _MODULE.find_file(reports, "../npv.csv")
+    (reports / "alias.csv").symlink_to(reports / "npv.csv")
+    with pytest.raises(ValueError, match="symlinks"):
+        _MODULE.find_file(reports, "npv.csv")
 
 
 def test_staging_rejects_symlinks(tmp_path):
@@ -183,3 +228,16 @@ def test_ported_pythonore_raw_fixture_manifest_and_xml_are_complete():
         path=root/file_record["path"]
         import hashlib
         assert hashlib.sha256(path.read_bytes()).hexdigest()==file_record["sha256"]
+
+
+def test_unresolved_fixture_files_are_excluded_from_archive_and_sdist():
+    repo = Path(__file__).resolve().parents[3]
+    fixture_root = repo / "tests/fixtures/fast_validation/pythonore_ported"
+    manifest = json.loads((fixture_root / "manifest.json").read_text())
+    paths = {f"tests/fixtures/fast_validation/pythonore_ported/{item['path']}"
+             for item in manifest["unresolved_modified_files"]}
+    archive_rules = set((repo / ".gitattributes").read_text().splitlines())
+    sdist_rules = set((repo / "MANIFEST.in").read_text().splitlines())
+    assert len(paths) == 7
+    assert archive_rules == {f"{path} export-ignore" for path in paths}
+    assert sdist_rules == {f"exclude {path}" for path in paths}

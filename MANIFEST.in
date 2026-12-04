@@ -1,0 +1,7 @@
+exclude tests/fixtures/fast_validation/pythonore_ported/eur_swap/Input/Run/ore.xml
+exclude tests/fixtures/fast_validation/pythonore_ported/gbpusd_fxforward/Input/ore.xml
+exclude tests/fixtures/fast_validation/pythonore_ported/gbpusd_fxforward/Input/portfolio.xml
+exclude tests/fixtures/fast_validation/pythonore_ported/gbpusd_fxforward/SharedInput/conventions.xml
+exclude tests/fixtures/fast_validation/pythonore_ported/gbpusd_fxforward/SharedInput/curveconfig.xml
+exclude tests/fixtures/fast_validation/pythonore_ported/gbpusd_fxforward/SharedInput/pricingengine.xml
+exclude tests/fixtures/fast_validation/pythonore_ported/gbpusd_fxforward/SharedInput/todaysmarket.xml

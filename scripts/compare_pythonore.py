@@ -44,7 +44,7 @@ from ingot.validation.compare import ComparisonError, compare_csv  # noqa: E402
 
 def aggregate_status(statuses: list[str]) -> str:
     """Order-independent, fail-closed aggregate; a supported regression stays FAIL."""
-    return max(statuses or [Status.PASS.value], key=lambda s: SEVERITY[s])
+    return max(statuses or [Status.FAIL.value], key=lambda s: SEVERITY[s])
 
 
 def compare_report(left: Path, right: Path, report_type: str) -> dict[str, Any]:
@@ -58,6 +58,14 @@ def compare_report(left: Path, right: Path, report_type: str) -> dict[str, Any]:
         rows = list(reader)
     if header != schema.columns:
         raise ComparisonError(f"{schema.name} schema mismatch: expected={schema.columns!r}; got={header!r}")
+    if not rows:
+        raise ComparisonError(f"{schema.name} report is empty")
+    with right.open(newline="", encoding="utf-8-sig") as f:
+        other = csv.DictReader(f)
+        if not tuple(other.fieldnames or ()):
+            raise ComparisonError(f"{schema.name} comparison report has no header")
+        if not list(other):
+            raise ComparisonError(f"{schema.name} comparison report is empty")
     numeric = tuple(schema.numeric)
     tolerances = {name: (spec.atol, spec.rtol) for name, spec in schema.numeric.items()}
     result = compare_csv(left, right, key_columns=schema.keys, numeric_columns=numeric,
@@ -67,6 +75,9 @@ def compare_report(left: Path, right: Path, report_type: str) -> dict[str, Any]:
 
 
 def find_file(root: Path, filename: str) -> Path:
+    if not filename or Path(filename).is_absolute() or Path(filename).name != filename:
+        raise ValueError(f"invalid generated report filename: {filename!r}")
+    reject_symlinks(root, "generated report tree")
     matches = [p for p in root.rglob(filename) if p.is_file() and not p.is_symlink()
                and "ExpectedOutput" not in p.parts]
     if len(matches) != 1:
@@ -85,11 +96,16 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def reject_symlinks(root: Path, description: str) -> None:
+    if root.is_symlink() or any(p.is_symlink() for p in root.rglob("*")):
+        raise ValueError(f"symlinks are forbidden in {description}: {root}")
+
+
 def stage(raw: Path, target: Path) -> dict[str, str]:
     src = raw / "Input"
     if not (src / "ore.xml").is_file():
         raise ValueError(f"missing raw Input/ore.xml: {raw}")
-    if any(p.is_symlink() for p in raw.rglob("*")):
+    if raw.is_symlink() or any(p.is_symlink() for p in raw.rglob("*")):
         raise ValueError(f"symlinks are forbidden in fixture tree: {raw}")
     shutil.copytree(src, target / "Input", symlinks=True,
                     ignore=shutil.ignore_patterns("Output", "ExpectedOutput", "Cache", "cache"))
@@ -103,19 +119,52 @@ def guard_input_tree(root: Path, entrypoint: str = "Input/ore.xml") -> list[dict
     """Require every declared ORE input dependency to resolve inside the staged tree."""
     import xml.etree.ElementTree as ET
     base = root.resolve()
-    if any(p.is_symlink() for p in root.rglob("*")):
+    if root.is_symlink() or any(p.is_symlink() for p in root.rglob("*")):
         raise ValueError("symlinks are forbidden in staged input tree")
-    entry = root / entrypoint
-    if not entry.is_file() or not entry.resolve().is_relative_to(base):
+    entry_relative = Path(entrypoint)
+    entry = base / entry_relative
+    if (entry_relative.is_absolute() or ".." in entry_relative.parts or
+            not entry.is_file() or not entry.resolve().is_relative_to(base)):
         raise ValueError(f"unsafe or missing ORE entrypoint: {entrypoint}")
     tree = ET.parse(entry)
+    setup_values = {
+        p.get("name", ""): (p.text or "").strip()
+        for p in tree.findall("./Setup/Parameter")
+    }
+
+    def configured_root(name: str, default: str | None = None) -> Path:
+        value = setup_values.get(name, default or "")
+        path = Path(value)
+        if not value or path.is_absolute():
+            raise ValueError(f"unsafe or missing Setup/{name} path: {value!r}")
+        resolved = (base / path).resolve()
+        if not resolved.is_relative_to(base):
+            raise ValueError(f"unsafe Setup/{name} path: {value}")
+        return resolved
+
+    # Both runners execute with the staged case root as cwd. ORE and PythonORE
+    # resolve Setup/inputPath and Setup/outputPath from that run directory.
+    input_root = configured_root("inputPath", "Input")
+    output_root = configured_root("outputPath", "Output")
+    if not input_root.is_dir():
+        raise FileNotFoundError(f"unresolved Setup/inputPath directory: {input_root}")
+    if (output_root == input_root or output_root.is_relative_to(input_root) or
+            input_root.is_relative_to(output_root)):
+        raise ValueError("Setup/outputPath must be separate from Setup/inputPath")
+    if not entry.resolve().is_relative_to(input_root):
+        raise ValueError(f"ORE entrypoint is outside configured Setup/inputPath: {entrypoint}")
+
     resolved: list[dict[str, str]] = []
+    resolved.extend([
+        {"parameter": "inputPath", "path": input_root.relative_to(base).as_posix()},
+        {"parameter": "outputPath", "path": output_root.relative_to(base).as_posix()},
+    ])
     for param in tree.findall("./Setup/Parameter"):
         name, value = param.get("name", ""), (param.text or "").strip()
         if not name.lower().endswith("file") or name == "logFile" or not value:
             continue
         path = Path(value)
-        target = ((entry.parent / path) if ".." in path.parts else (root / "Input" / path)).resolve()
+        target = ((entry.parent / path) if ".." in path.parts else (input_root / path)).resolve()
         if path.is_absolute() or not target.is_relative_to(base):
             raise ValueError(f"unsafe Setup/{name} path: {value}")
         if not target.is_file():
@@ -132,7 +181,7 @@ def guard_input_tree(root: Path, entrypoint: str = "Input/ore.xml") -> list[dict
             if not value:
                 continue
             path = Path(value)
-            target = ((entry.parent / path) if ".." in path.parts else (root / "Input" / path)).resolve()
+            target = ((entry.parent / path) if ".." in path.parts else (input_root / path)).resolve()
             if path.is_absolute() or not target.is_relative_to(base):
                 raise ValueError(f"unsafe active Analytics/{name} path: {value}")
             if not target.is_file():
@@ -265,16 +314,21 @@ def main() -> int:
                 rec["input_sha256"] = hashes_a
                 rec["resolved_dependencies"] = guard_input_tree(ingot_dir)
                 rec["resolved_pythonore_dependencies"] = guard_input_tree(py_dir)
+                ingot_output_rel = next(d["path"] for d in rec["resolved_dependencies"]
+                                        if d["parameter"] == "outputPath")
+                ingot_output_root = ingot_dir / ingot_output_rel
                 env_ingot = dict(os.environ, PYTHONPATH=str(REPO / "src"))
                 env_py = dict(os.environ, PYTHONPATH=str(pyroot / "src"))
                 ci = [sys.executable, "-m", "ingot", "Input/ore.xml"]
+                artifact_dir = py_dir / "pythonore_artifacts"
                 cp = [str(pyexe), "-m", "pythonore.apps.ore_snapshot_cli", "Input/ore.xml",
-                      "--engine", "python", "--price", "--output-root", str(base / case / "py-artifacts")]
+                      "--engine", "python", "--price", "--output-root", str(artifact_dir)]
                 ri, rp = run(ci, ingot_dir, env_ingot), run(cp, py_dir, env_py)
                 rec["commands"] = {"ingot": ri, "pythonore": rp}
-                artifact_dir = base / case / "py-artifacts"
+                reject_symlinks(ingot_dir, "INGOT run tree")
+                reject_symlinks(py_dir, "PythonORE run tree")
                 rec["output_sha256"] = {
-                    "ingot": {str(p.relative_to(ingot_dir)): digest(p) for p in ingot_dir.rglob("*") if p.is_file() and p.suffix == ".csv"},
+                    "ingot": {str(p.relative_to(ingot_dir)): digest(p) for p in ingot_output_root.rglob("*") if p.is_file() and p.suffix == ".csv"} if ingot_output_root.exists() else {},
                     "pythonore": {str(p.relative_to(artifact_dir)): digest(p) for p in artifact_dir.rglob("*") if p.is_file() and p.suffix == ".csv"} if artifact_dir.exists() else {}}
                 if ri["exit_code"] != 0 or rp["exit_code"] != 0:
                     out = ri.get("stderr", "") + rp.get("stderr", "") + rp.get("stdout", "")
@@ -297,7 +351,7 @@ def main() -> int:
                             contract = REPORT_SCHEMAS.get(kind.casefold())
                             if contract is None:
                                 raise NotImplementedError(f"unsupported active analytic {kind!r}")
-                            details = compare_report(find_file(ingot_dir, filename),
+                            details = compare_report(find_file(ingot_output_root, filename),
                                                      find_file(artifact_dir, filename), kind)
                             comparisons.append({"file": filename, "analytic": kind,
                                                 "status": Status.PASS.value, **details})

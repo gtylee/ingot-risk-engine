@@ -3,7 +3,7 @@
   "source_repository": "PythonOreRunner case inputs, compared to Open Source Risk Engine fixtures",
   "source_commit": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
   "source_checkout": "/private/tmp/pythonore-e2dff507c",
-  "license_status": "No license file or SPDX declaration is present in the PythonORE source checkout. The 46 source-exact ORE files are attributed under the ORE license in this repository; the seven modified/custom files remain LOCAL_ONLY pending redistribution review. No PythonORE implementation code was copied.",
+  "license_status": "The pinned PythonORE checkout contains no license file or SPDX declaration. Of 53 imported case files, 46 byte-match the recorded upstream ORE paths and commit; this source attribution and the included ORE license text record provenance only and do not independently determine redistribution rights. Seven modified/custom files are LOCAL_ONLY and excluded from Git archive exports and Python source distributions. No PythonORE implementation code was copied.",
   "cases": [
     {
       "case_id": "eur_swap",
@@ -108,7 +108,7 @@
       "Quaternion Risk Management Ltd. (2016-2020)",
       "Acadia Inc. (2021)"
     ],
-    "terms": "ORE-source-exact fixtures are attributed under the included ORE license text."
+    "terms": "Included ORE license text and upstream paths are retained as provenance; no independent legal conclusion about redistribution rights is made here."
   },
   "pythonore_import_file_count": 53,
   "pythonore_import_ore_exact_count": 46,
@@ -136,7 +136,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/collateralbalances.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/conventions.xml",
@@ -145,7 +145,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/conventions.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/curveconfig.xml",
@@ -154,7 +154,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/curveconfig.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/fixings.csv",
@@ -163,7 +163,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/fixings.csv",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/marketdata.csv",
@@ -172,7 +172,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/marketdata.csv",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/netting.xml",
@@ -181,7 +181,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/netting.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/ore.xml",
@@ -190,7 +190,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/ore.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/portfolio.xml",
@@ -199,7 +199,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/portfolio.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/pricingengine.xml",
@@ -208,7 +208,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/pricingengine_amc.xml",
@@ -217,7 +217,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine_amc.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/simulation_xva.xml",
@@ -226,7 +226,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/simulation_xva.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "active_csa_mpor/Input/todaysmarket.xml",
@@ -235,7 +235,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/todaysmarket.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/calendaradjustment.xml",
@@ -244,7 +244,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/calendaradjustment.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/case_capfloor/ore_capfloor.xml",
@@ -253,7 +253,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Exposure/Input/ore_capfloor.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/case_capfloor/portfolio_capfloor.xml",
@@ -262,7 +262,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Exposure/Input/portfolio_capfloor.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/conventions.xml",
@@ -271,7 +271,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/conventions.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/currencies.xml",
@@ -280,7 +280,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/currencies.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/curveconfig.xml",
@@ -289,7 +289,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/curveconfig.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/fixings_20160205.txt",
@@ -298,7 +298,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/fixings_20160205.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/market_20160205.txt",
@@ -307,7 +307,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/market_20160205.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/market_20160205_flat.txt",
@@ -316,7 +316,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/market_20160205_flat.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/netting.xml",
@@ -325,7 +325,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Exposure/Input/netting.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/portfolio_capfloor.xml",
@@ -334,7 +334,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Exposure/Input/portfolio_capfloor.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/pricingengine.xml",
@@ -343,7 +343,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Exposure/Input/pricingengine.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/simulation.xml",
@@ -352,7 +352,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Exposure/Input/simulation.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "capfloor_collar/Input/todaysmarket.xml",
@@ -361,7 +361,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/todaysmarket.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/Run/ore.xml",
@@ -379,7 +379,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/conventions.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/curveconfig.xml",
@@ -388,7 +388,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/curveconfig.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/fixings_20160205.txt",
@@ -397,7 +397,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Academy/FC003_Reporting_Currency/Input/fixings.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/market_20160205_flat.txt",
@@ -406,7 +406,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/market_20160205_flat.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/netting.xml",
@@ -415,7 +415,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Legacy/Example_21/Input/netting.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/portfolio_swap.xml",
@@ -424,7 +424,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/portfolio_swap.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/pricingengine.xml",
@@ -433,7 +433,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/pricingengine.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/simulation.xml",
@@ -442,7 +442,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Legacy/Example_21/Input/simulation.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swap/Input/todaysmarket.xml",
@@ -451,7 +451,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/todaysmarket.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/conventions.xml",
@@ -460,7 +460,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/conventions.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/curveconfig.xml",
@@ -469,7 +469,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/curveconfig.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/fixings_20160205.txt",
@@ -478,7 +478,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Academy/FC003_Reporting_Currency/Input/fixings.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/market_20160205_flat.txt",
@@ -487,7 +487,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/market_20160205_flat.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/ore_swaption.xml",
@@ -496,7 +496,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/ore_swaption.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/portfolio_swaptions.xml",
@@ -505,7 +505,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/portfolio_swaptions.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/pricingengine.xml",
@@ -514,7 +514,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/pricingengine.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "eur_swaption/Input/todaysmarket.xml",
@@ -523,7 +523,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/MinimalSetup/Input/todaysmarket.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "gbpusd_fxforward/Input/ore.xml",
@@ -568,7 +568,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/fixings_20160205.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "gbpusd_fxforward/SharedInput/market_20160205.txt",
@@ -577,7 +577,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/Input/market_20160205.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "gbpusd_fxforward/SharedInput/pricingengine.xml",
@@ -604,7 +604,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/ore.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/collateralbalances.xml",
@@ -613,7 +613,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/collateralbalances.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/conventions.xml",
@@ -622,7 +622,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Input/conventions.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/curveconfig.xml",
@@ -631,7 +631,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Input/curveconfig.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/fixings.csv",
@@ -640,7 +640,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/fixings.csv",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/fixings_20160205.txt",
@@ -649,7 +649,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Input/fixings_20160205.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/market_20160205.txt",
@@ -658,7 +658,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Input/market_20160205.txt",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/marketdata.csv",
@@ -667,7 +667,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/marketdata.csv",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/netting.xml",
@@ -676,7 +676,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/netting.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/portfolio.xml",
@@ -685,7 +685,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/portfolio.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/pricingengine.xml",
@@ -694,7 +694,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Input/pricingengine.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/pricingengine_amc.xml",
@@ -703,7 +703,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/pricingengine_amc.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/simulation.xml",
@@ -712,7 +712,7 @@
       "source_class": "pythonore_import",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/simulation.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/simulation_xva.xml",
@@ -721,7 +721,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/ExposureWithCollateral/Input/FirstMpor/simulation_xva.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/todaysmarket.xml",
@@ -730,7 +730,7 @@
       "source_class": "dependency_closure",
       "upstream_ore_path": "Examples/Input/todaysmarket.xml",
       "upstream_ore_match": true,
-      "redistribution": "ORE_LICENSED_SOURCE_EXACT"
+      "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     }
   ],
   "unresolved_modified_files": [
