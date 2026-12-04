@@ -86,6 +86,7 @@ def compare_csv(reference: str | Path, candidate: str | Path, *,
         raise ComparisonError(f"row-key mismatch: missing={sorted(set(rg)-set(cg))[:5]!r}; "
                               f"extra={sorted(set(cg)-set(rg))[:5]!r}")
     errors = {c: 0.0 for c in nums}
+    numeric_failures: list[str] = []
     for key in sorted(rg):
         left, right = rg[key], cg[key]
         if len(left) != len(right):
@@ -113,7 +114,11 @@ def compare_csv(reference: str | Path, candidate: str | Path, *,
                 errors[col] = max(errors[col], error)
                 col_atol, col_rtol = per_column[col]
                 if error > col_atol + col_rtol * abs(x):
-                    raise ComparisonError(f"{col} mismatch at {key!r}: {x:.17g} vs {y:.17g}; "
-                                          f"abs_error={error:.6g}, tolerance={col_atol + col_rtol*abs(x):.6g}")
+                    numeric_failures.append(
+                        f"{col} mismatch at {key!r}: {x:.17g} vs {y:.17g}; "
+                        f"abs_error={error:.6g}, tolerance={col_atol + col_rtol*abs(x):.6g}"
+                    )
+    if numeric_failures:
+        raise ComparisonError("numeric comparison failed:\n" + "\n".join(numeric_failures))
     return CsvComparison(str(ref_path), str(got_path), len(ref_rows), keys, nums,
                          atol, rtol, per_column, errors)

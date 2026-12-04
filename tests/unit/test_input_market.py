@@ -4,11 +4,13 @@ from datetime import date
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 
 import pytest
 
 from ingot.adapters.ore_input import UnsupportedInputError, read_request
-from ingot.market import compile_cashflows
+from ingot.domain import CompiledCashflow
+from ingot.market import compile_cashflow_specs, compile_cashflows
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "minimal_eur_swap" / "Input" / "ore.xml"
@@ -48,6 +50,35 @@ def test_market_compiles_fresh_60_period_cashflows():
     assert floating[0].fixing_value == pytest.approx(0.020865, abs=1e-4)
     assert floating[-1].pay_date == date(2036, 3, 3)
     assert floating[-1].cashflow_no == 40
+
+
+def test_contractual_schedule_compilation_does_not_read_market_files():
+    request = replace(read_request(FIXTURE), market_data_file=Path("missing-market.txt"))
+    specs = compile_cashflow_specs(request)
+    assert len(specs) == 60
+    assert specs[0].fixed_rate == pytest.approx(0.021)
+    assert specs[0].index is None
+    floating = next(spec for spec in specs if spec.leg_no == 1)
+    assert floating.fixed_rate is None
+    assert floating.index == "EUR-EURIBOR-6M"
+    assert floating.spread == 0
+    assert floating.fixing_date == date(2016, 2, 26)
+
+
+def test_raw_only_multi_swap_and_fx_fixtures_parse_and_evaluate():
+    fixture_root = FIXTURE.parents[2]
+    multi = read_request(fixture_root / "multi_swap" / "Input" / "ore.xml")
+    assert len(multi.portfolio) == 3
+    assert len({trade.trade_id for trade in multi.portfolio}) == 3
+    assert set(multi.reports) == {"npv"}
+
+    fx = read_request(fixture_root / "fx_gbp_usd" / "Input" / "ore.xml")
+    assert len(fx.portfolio) == 6
+    evaluated = compile_cashflows(fx)
+    assert len(evaluated) == 6
+    assert all(not isinstance(flow, CompiledCashflow) for flow in evaluated)
+    assert {trade.bought_currency for trade in fx.portfolio} == {"GBP", "USD"}
+    assert not (fixture_root / "fx_gbp_usd" / "Output").exists()
 
 
 def test_rejects_active_simulation_before_writing_or_parsing_market(tmp_path):

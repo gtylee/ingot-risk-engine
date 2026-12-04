@@ -1,0 +1,162 @@
+{
+  "created_utc": "2026-12-04T19:18:25.161697+00:00",
+  "status": "FAIL",
+  "fixture": "fx_gbp_usd",
+  "input_sha256": {
+    "Input/conventions.xml": "320952af3925b6faa6cbcfb37a49c8ea6f739d62ab6deedb755b2c766d49dda9",
+    "Input/curveconfig.xml": "421abe460d091e54def81e1d6c36230c20894e4cb1a527797b9e4424be20bd31",
+    "Input/fixings_20160205.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "Input/market_20160205_flat.txt": "e90ec2ca2762737615b41e75a939cdae8160c30152b04b97bb20985972b337e3",
+    "Input/ore.xml": "3f9036ceb4e5f787231e47756faa9e147d8cdc850e6844246eb683d11c605719",
+    "Input/portfolio_swap.xml": "a287c8539cab7367dcecc655cc48914648c23f03b4a94adf2da1842505bdd8a3",
+    "Input/pricingengine.xml": "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba",
+    "Input/todaysmarket.xml": "7cb1e3cf87830edf046ed833efe88fb1d3ddb1238a21a87e9557223da9b80a70"
+  },
+  "native_executable": "/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore",
+  "native_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "native_command": [
+    "/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore",
+    "Input/ore.xml"
+  ],
+  "ingot_command": [
+    "/private/tmp/pythonore-venv/bin/python",
+    "-m",
+    "ingot",
+    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-lrzsxmxp/ingot/Input/ore.xml"
+  ],
+  "ingot_cwd": "separate temporary raw-only fixture copy",
+  "tolerances": {
+    "npv.csv": {
+      "MaturityTime": {
+        "atol": 5e-07,
+        "rtol": 0
+      },
+      "NPV": {
+        "atol": 5e-07,
+        "rtol": 0
+      },
+      "NPV(Base)": {
+        "atol": 5e-07,
+        "rtol": 0
+      },
+      "Notional": {
+        "atol": 0.005,
+        "rtol": 0
+      },
+      "Notional(Base)": {
+        "atol": 0.005,
+        "rtol": 0
+      }
+    },
+    "flows.csv": {
+      "Amount": {
+        "atol": 5e-05,
+        "rtol": 0
+      },
+      "PresentValue": {
+        "atol": 1e-08,
+        "rtol": 0
+      },
+      "PresentValue(Base)": {
+        "atol": 1e-08,
+        "rtol": 0
+      },
+      "DiscountFactor": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "Accrual": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "AccruedAmount": {
+        "atol": 5e-05,
+        "rtol": 0
+      },
+      "Notional": {
+        "atol": 5e-05,
+        "rtol": 0
+      },
+      "Coupon": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "fixingValue": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "FXRate(Local-Base)": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "FloorStrike": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "CapStrike": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "FloorVolatility": {
+        "atol": 5e-11,
+        "rtol": 0
+      },
+      "CapVolatility": {
+        "atol": 5e-11,
+        "rtol": 0
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "report": "npv.csv",
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-lrzsxmxp/native/Output/npv.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-lrzsxmxp/ingot/Output/npv.csv",
+      "key_columns": [
+        "#TradeId"
+      ],
+      "numeric_columns": [
+        "MaturityTime",
+        "NPV",
+        "NPV(Base)",
+        "Notional",
+        "Notional(Base)"
+      ],
+      "column_tolerances": {
+        "MaturityTime": [
+          5e-07,
+          0
+        ],
+        "NPV": [
+          5e-07,
+          0
+        ],
+        "NPV(Base)": [
+          5e-07,
+          0
+        ],
+        "Notional": [
+          0.005,
+          0
+        ],
+        "Notional(Base)": [
+          0.005,
+          0
+        ]
+      },
+      "error": "numeric comparison failed:\nNPV mismatch at ('FX_GBP_USD_1Y',): 36.929287000000002 vs 37.333996694593203; abs_error=0.40471, tolerance=5e-07\nNPV(Base) mismatch at ('FX_GBP_USD_1Y',): 35.172659000000003 vs 35.556187328184002; abs_error=0.383528, tolerance=5e-07\nNotional(Base) mismatch at ('FX_GBP_USD_1Y',): 1333405.3400000001 vs 1333333.33333333; abs_error=72.0067, tolerance=0.005\nNPV mismatch at ('FX_GBP_USD_2Y',): 71.940276999999995 vs 72.335022158722893; abs_error=0.394745, tolerance=5e-07\nNPV(Base) mismatch at ('FX_GBP_USD_2Y',): 68.518270000000001 vs 68.890497294021799; abs_error=0.372227, tolerance=5e-07\nNotional(Base) mismatch at ('FX_GBP_USD_2Y',): 1333405.3400000001 vs 1333333.33333333; abs_error=72.0067, tolerance=0.005\nNPV mismatch at ('FX_GBP_USD_5Y',): 167.22612699999999 vs 167.59227327390099; abs_error=0.366146, tolerance=5e-07\nNPV(Base) mismatch at ('FX_GBP_USD_5Y',): 159.271626 vs 159.611688832287; abs_error=0.340063, tolerance=5e-07\nNotional(Base) mismatch at ('FX_GBP_USD_5Y',): 1333405.3400000001 vs 1333333.33333333; abs_error=72.0067, tolerance=0.005\nNPV mismatch at ('FX_USD_GBP_1Y',): -26.378070000000001 vs -26.667140496138; abs_error=0.28907, tolerance=5e-07\nNPV(Base) mismatch at ('FX_USD_GBP_1Y',): -35.172659000000003 vs -35.556187328184002; abs_error=0.383528, tolerance=5e-07\nNotional(Base) mismatch at ('FX_USD_GBP_1Y',): 1333405.3400000001 vs 1333333.33333333; abs_error=72.0067, tolerance=0.005\nNPV mismatch at ('FX_USD_GBP_2Y',): -51.385928 vs -51.667872970516299; abs_error=0.281945, tolerance=5e-07\nNPV(Base) mismatch at ('FX_USD_GBP_2Y',): -68.518270000000001 vs -68.890497294021799; abs_error=0.372227, tolerance=5e-07\nNotional(Base) mismatch at ('FX_USD_GBP_2Y',): 1333405.3400000001 vs 1333333.33333333; abs_error=72.0067, tolerance=0.005\nNPV mismatch at ('FX_USD_GBP_5Y',): -119.44726900000001 vs -119.708766624215; abs_error=0.261498, tolerance=5e-07\nNPV(Base) mismatch at ('FX_USD_GBP_5Y',): -159.271626 vs -159.611688832287; abs_error=0.340063, tolerance=5e-07\nNotional(Base) mismatch at ('FX_USD_GBP_5Y',): 1333405.3400000001 vs 1333333.33333333; abs_error=72.0067, tolerance=0.005"
+    }
+  ],
+  "generated_report_sha256": {
+    "native": {
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-lrzsxmxp/native/Output/npv.csv": "2a4fb1fdc5b15005239d9dcfce1cb9f8cc5b3b49ec5f84a416222da17cd231a6"
+    },
+    "ingot": {
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-lrzsxmxp/ingot/Output/npv.csv": "32e5ed49b1d7248d2f434baac1076810a5a50beac55f5b78b092d8e0e834d5e8"
+    }
+  },
+  "logs_tail": {
+    "native": "Loading inputs                                    OK\nRequested analytics                               NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.060000 sec\nORE done.\n",
+    "ingot": "Priced 6 trade(s); wrote requested reports.\n"
+  }
+}

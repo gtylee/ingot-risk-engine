@@ -84,7 +84,7 @@ def price(
                 notional=evaluated.notional,
                 notional_currency=evaluated.notional_currency,
                 notional_base=notional_base,
-                maturity=trade.maturity,
+                maturity=evaluated.maturity or trade.maturity,
             )
             continue
 

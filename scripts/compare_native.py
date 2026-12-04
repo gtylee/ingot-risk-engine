@@ -16,6 +16,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -75,6 +76,8 @@ def main() -> int:
     ap.add_argument("--fixture", type=Path, default=REPO / "tests/fixtures/minimal_eur_swap")
     ap.add_argument("--native-ore", type=Path,
                     default=Path.home() / "Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore")
+    ap.add_argument("--provenance-output", type=Path,
+                    help="write comparison evidence here instead of ./native-comparison.json")
     args = ap.parse_args()
     fixture, ore = args.fixture.resolve(), args.native_ore.resolve()
     if not ore.is_file():
@@ -107,18 +110,28 @@ def main() -> int:
         # Both processes have completed; only now access oracle output.
         comparisons = []
         failures = []
-        for name in ("npv.csv", "flows.csv"):
+        analytics = ET.parse(ingot_dir / "Input/ore.xml").getroot().find("./Analytics")
+        requested_reports = []
+        for analytic in analytics.findall("./Analytic") if analytics is not None else ():
+            active = analytic.find("./Parameter[@name='active']")
+            filename = analytic.find("./Parameter[@name='outputFileName']")
+            if active is not None and (active.text or "").strip().upper() == "Y" and filename is not None:
+                requested_reports.append((analytic.attrib.get("type", ""), filename.text.strip()))
+        for report_type, name in requested_reports:
             ref, got = find_report(native_dir, name), find_report(ingot_dir, name)
             # Numeric fields are selected only from the explicit allow-list.
-            numeric = tuple(c for c in TOLERANCES[name] if c in _header(ref))
+            tolerance_key = {"npv": "npv.csv", "cashflow": "flows.csv"}.get(report_type)
+            if tolerance_key is None:
+                raise RuntimeError(f"no comparator tolerances declared for active report {report_type!r}")
+            numeric = tuple(c for c in TOLERANCES[tolerance_key] if c in _header(ref))
             if not numeric:
                 raise RuntimeError(f"no explicitly tolerated numeric fields found in {ref}")
-            keys = DEFAULT_KEYS[name]
+            keys = DEFAULT_KEYS[tolerance_key]
             # cashflow serializers may expose the pay date, but the identity
             # must remain a trade+leg+flow key when available.
             if name == "flows.csv" and not set(keys).issubset(_header(ref)):
                 keys = ("TradeId", "PayDate")
-            per_column = {col: TOLERANCES[name][col] for col in numeric}
+            per_column = {col: TOLERANCES[tolerance_key][col] for col in numeric}
             # Global values are strict fallback only; every expected numeric
             # field is covered by the explicit per-field table above.
             atol, rtol = 0.0, 0.0
@@ -153,7 +166,8 @@ def main() -> int:
             "logs_tail": {"native": native.stdout[-2000:], "ingot": result.stdout[-2000:]},
         }
         # Persist evidence outside the input fixture; never copied into INGOT's run.
-        out = Path.cwd() / "native-comparison.json"
+        out = (args.provenance_output or (Path.cwd() / "native-comparison.json")).resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(provenance, indent=2), encoding="utf-8")
         print(json.dumps({"status": provenance["status"], "failures": failures,
                           "provenance": str(out),

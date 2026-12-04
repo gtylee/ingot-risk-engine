@@ -13,6 +13,20 @@ cashflows. Unit coverage passes for typed deliverable FX valuation and mixed
 portfolio domain validation. The market compiler currently requires explicit
 currency discount curves and base-currency FX spots from raw market data.
 
-The requested GBP/USD six-case native matrix and expanded multi-swap acceptance
-fixture are not yet included. Those cases need raw USD curve/spot inputs and
-fresh native report comparisons before the FX path can be treated as accepted.
+`tests/fixtures/multi_swap` now contains three EUR swaps covering payer,
+receiver, varied maturity and a floating spread. Its fresh native ORE 1.8.15
+NPV report passes the exact schema/key comparison and numeric tolerances; the
+largest NPV difference is 2.30e-7.
+
+`tests/fixtures/fx_gbp_usd` contains six NPV-only trades, both buy/sell
+directions at 1Y, 2Y and 5Y, with synthetic direct-zero USD inputs and explicit
+EUR/GBP/USD spots. Native ORE prices all six. The INGOT comparison currently
+fails: the 1Y NPV differs by 0.40471 USD (candidate 37.333997, native 36.929287)
+against a 5e-7 tolerance. The FX result is therefore not accepted. The raw
+inputs, convention configuration and report conventions are retained so this
+mismatch can be diagnosed against reproducible fresh runs.
+
+`compile_cashflow_specs()` now builds contractual schedules without reading
+market quotes. `evaluate_cashflows()` applies fixings, forward and discount
+curves, and FX conversion. `compile_cashflows()` remains the compatibility
+entry point. QuantLib's evaluation date is restored in a `finally` block.

@@ -63,7 +63,9 @@ def _period(text: str) -> ql.Period:
 def _calendar(name: str) -> ql.Calendar:
     if name.upper() == "TARGET":
         return ql.TARGET()
-    raise UnsupportedInputError(f"unsupported calendar {name!r}; initial slice supports TARGET only")
+    if name.upper() in {"UK", "UNITEDKINGDOM"}:
+        return ql.UnitedKingdom()
+    raise UnsupportedInputError(f"unsupported calendar {name!r}; supported calendars are TARGET and UK")
 
 
 def _bday(name: str) -> int:
@@ -88,91 +90,23 @@ def _day_counter(name: str) -> ql.DayCounter:
     raise UnsupportedInputError(f"unsupported day counter {name!r}")
 
 
-def _read_curve_quotes(request: RunRequest) -> tuple[dict[str, tuple[float, ...]], dict[str, float]]:
-    """Return zero-quote lines and name->yield-curve IDs from raw files."""
-    config = ET.parse(request.curve_config_file).getroot()
-    todays = ET.parse(request.market_config_file).getroot()
-    quote_specs: dict[str, list[tuple[str, str]]] = {}
-    curve_ccy: dict[str, str] = {}
-    for curve in config.findall("./YieldCurves/YieldCurve"):
-        curve_id = (curve.findtext("./CurveId") or "").strip()
-        ccy = (curve.findtext("./Currency") or "").strip().upper()
-        if not curve_id or not ccy:
+def _fx_adjusted_value_date(request: RunRequest, trade: FXForward) -> date:
+    """Apply the pair's declared FX spot-day calendar to its trade value date."""
+    conventions = ET.parse(request.conventions_file).getroot()
+    for node in conventions.findall("./FX"):
+        source = (node.findtext("./SourceCurrency") or "").strip().upper()
+        target = (node.findtext("./TargetCurrency") or "").strip().upper()
+        if {source, target} != {trade.bought_currency, trade.sold_currency}:
             continue
-        if curve_id in curve_ccy:
-            raise ValueError(f"duplicate curve identifier {curve_id!r}")
-        curve_ccy[curve_id] = ccy
-        qids: list[tuple[str, str]] = []
-        for quote in curve.findall("./Segments/Direct/Quotes/Quote"):
-            if quote.text and quote.text.strip():
-                qid = quote.text.strip()
-                # Quote ID convention: ZERO/RATE/CCY/NAME/DAYCOUNT/TENOR
-                parts = qid.split("/")
-                if len(parts) != 6 or parts[0].upper() != "ZERO":
-                    raise UnsupportedInputError(f"unsupported direct-curve quote identifier {qid!r}")
-                qids.append((qid, parts[-1]))
-        if not qids:
-            raise UnsupportedInputError(f"yield curve {curve_id} has no supported direct zero quotes")
-        quote_specs[curve_id] = qids
-
-    index_curves: dict[str, str] = {}
-    config_id = request.market_configuration
-    for section_name in ("IndexForwardingCurves", "DiscountingCurves"):
-        section = todays.find(f"./{section_name}[@id='{config_id}']")
-        if section is None:
-            continue
-        for elem in list(section):
-            key = elem.attrib.get("name") or elem.attrib.get("currency")
-            value = (elem.text or "").strip()
-            if key and value.startswith("Yield/"):
-                bits = value.split("/")
-                if len(bits) != 3:
-                    raise UnsupportedInputError(f"unsupported yield-curve reference {value!r}")
-                index_curves[key] = bits[-1]
-    if not index_curves:
-        raise ValueError(f"no yield curves found for market configuration {config_id!r}")
-
-    quotes: dict[str, tuple[float, ...]] = {}
-    raw: dict[str, float] = {}
-    asof_text = request.context.asof.strftime("%Y%m%d")
-    for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.partition("#")[0].strip()
-        if not line:
-            continue
-        parts = line.split()
-        if len(parts) != 3:
-            raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
-        quote_date, qid, raw_value = parts
-        try:
-            parsed_date = datetime.strptime(quote_date, "%Y%m%d").date()
-        except ValueError as exc:
-            raise ValueError(f"invalid market date on line {line_no}: {quote_date!r}") from exc
-        if parsed_date.strftime("%Y%m%d") != quote_date:
-            raise ValueError(f"invalid market date on line {line_no}: {quote_date!r}")
-        if quote_date != asof_text:
-            continue
-        if qid in raw:
-            raise ValueError(f"duplicate market quote {qid!r} for {quote_date}")
-        try:
-            value = float(raw_value)
-        except ValueError as exc:
-            raise ValueError(f"invalid market quote on line {line_no}: {line!r}") from exc
-        if not (-float("inf") < value < float("inf")):
-            raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
-        raw[qid] = value
-
-    curves: dict[str, tuple[float, ...]] = {}
-    for curve_id, qids in quote_specs.items():
-        entries = []
-        for qid, tenor in qids:
-            if qid not in raw:
-                raise ValueError(f"missing raw quote {qid!r} required by curve {curve_id}")
-            # The initial contract requires quote tenor-based zero rates in the
-            # quote currency. Validate rather than silently interpreting alien IDs.
-            entries.append((tenor, raw[qid]))
-        curves[curve_id] = tuple(entries)  # (tenor, raw zero rate)
-
-    return curves, index_curves
+        spot_days = int((node.findtext("./SpotDays") or "0").strip())
+        names = [name.strip() for name in (node.findtext("./AdvanceCalendar") or "TARGET").split(",")]
+        calendars = [_calendar(name) for name in names]
+        calendar = calendars[0]
+        for other in calendars[1:]:
+            calendar = ql.JointCalendar(calendar, other, ql.JoinHolidays)
+        adjusted = calendar.advance(_date(trade.maturity), spot_days, ql.Days, ql.Following)
+        return _pydate(adjusted)
+    raise UnsupportedInputError(f"no explicit FX convention for {trade.bought_currency}/{trade.sold_currency}")
 
 
 def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple[tuple[str, float], ...]], curve_quotes: dict[str, tuple[float, ...]]) -> ql.YieldTermStructure:
@@ -195,7 +129,7 @@ def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple
     anchor = _date(request.context.asof)
     dates = [anchor]
     discounts = [1.0]
-    for (quote_id, tenor), (_, quote) in zip(quote_cfg, curve_quotes[curve_id]):
+    for (quote_id, tenor), quote in zip(quote_cfg, curve_quotes[curve_id]):
         parts = quote_id.split("/")
         conv_id = None
         # Convention ID generally derives from the rate currency (e.g. EUR-ZERO-CONVENTIONS-TENOR-BASED).
@@ -243,13 +177,18 @@ def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str], ..
     mapping = {}
     for node in root.findall("./YieldCurves/YieldCurve"):
         curve_id = (node.findtext("./CurveId") or "").strip()
+        if not curve_id:
+            raise ValueError("yield curve is missing CurveId")
+        if curve_id in mapping:
+            raise ValueError(f"duplicate curve identifier {curve_id!r}")
         qids = []
         for quote in node.findall("./Segments/Direct/Quotes/Quote"):
             qid = (quote.text or "").strip()
             if qid:
                 qids.append((qid, qid.split("/")[-1]))
-        if curve_id:
-            mapping[curve_id] = tuple(qids)
+        if not qids:
+            raise UnsupportedInputError(f"yield curve {curve_id} has no supported direct zero quotes")
+        mapping[curve_id] = tuple(qids)
     return mapping
 
 
@@ -291,7 +230,7 @@ def _selected_mappings(request: RunRequest) -> tuple[dict[str, str], dict[str, s
 def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
     """Load raw, selected market quotes and explicit curve/FX orientations."""
     discounts, forwards, spot_refs = _selected_mappings(request)
-    _, curve_names = _read_curve_quotes(request)
+    curve_specs = _curve_quote_ids(request)
     raw: dict[str, float] = {}
     asof_text = request.context.asof.strftime("%Y%m%d")
     for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
@@ -319,11 +258,13 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
         if not (-float("inf") < value < float("inf")):
             raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
         raw[qid] = value
-    curve_lines = _curve_quote_ids(request)
     parsed_curves: dict[str, tuple[tuple[str, float], ...]] = {}
-    for curve, specs in curve_lines.items():
+    for curve, specs in curve_specs.items():
         entries = []
         for qid, tenor in specs:
+            parts = qid.split("/")
+            if len(parts) != 6 or parts[0].upper() != "ZERO":
+                raise UnsupportedInputError(f"unsupported direct-curve quote identifier {qid!r}")
             if qid not in raw:
                 raise ValueError(f"missing raw quote {qid!r} required by curve {curve}")
             entries.append((tenor, raw[qid]))
@@ -331,11 +272,14 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
     spots: dict[tuple[str, str], float] = {}
     required_spots = spot_refs.items() if any(isinstance(t, FXForward) for t in request.portfolio) else ()
     for pair, qid in required_spots:
-        if qid not in raw:
-            raise ValueError(f"missing raw FX spot {qid!r} for {pair[0]}{pair[1]}")
-        value = raw[qid]
+        # ORE's FxSpot configuration refers to the internal FX/CCY1/CCY2
+        # object, while raw market files carry the corresponding FX/RATE key.
+        raw_id = qid if qid in raw else f"FX/RATE/{pair[0]}/{pair[1]}"
+        if raw_id not in raw:
+            raise ValueError(f"missing raw FX spot quote for {pair[0]}{pair[1]} ({raw_id})")
+        value = raw[raw_id]
         if value <= 0:
-            raise ValueError(f"FX spot {qid!r} must be positive")
+            raise ValueError(f"FX spot {raw_id!r} must be positive")
         spots[pair] = value
     return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
                           parsed_curves, discounts, forwards, spots)
@@ -371,109 +315,123 @@ def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar
     return periods, calendar
 
 
-def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow, ...]:
-    """Compile a supported EUR vanilla swap from raw ORE input files only."""
-    snapshot = load_market_snapshot(request)
-    curve_cfg = _curve_quote_ids(request)
-    curve_quotes, curve_names = _read_curve_quotes(request)
-    # Eagerly build all referenced curves so missing raw quotes fail before
-    # producing partial analytics. For this first slice, ORE's named daily curve
-    # discounts; the named index curve forecasts floating coupons.
-    built: dict[str, ql.YieldTermStructure] = {}
-    for curve_id in set(curve_names.values()):
-        if curve_id not in built:
-            built[curve_id] = _make_curve(request, curve_id, curve_cfg, curve_quotes)
-
-    asof = _date(request.context.asof)
-    settings = ql.Settings.instance()
-    old_evaluation_date = settings.evaluationDate
-    settings.evaluationDate = asof
-    todays = ET.parse(request.market_config_file).getroot()
-    config = request.market_configuration
-    discounts: dict[str, str] = {}
-    disc_section = todays.find(f"./DiscountingCurves[@id='{config}']")
-    if disc_section is not None:
-        for el in disc_section.findall("./DiscountingCurve"):
-            ccy = el.attrib.get("currency", "").upper()
-            ref = (el.text or "").strip().split("/")[-1]
-            if ccy and ref:
-                discounts[ccy] = ref
-
-    flows: list[CompiledCashflow | EvaluatedFXForward] = []
+def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
+    """Compile contractual swap schedules without reading or evaluating market quotes."""
+    specs: list[CashflowSpec] = []
     for trade in request.portfolio:
-        if isinstance(trade, FXForward):
-            maturity = _date(trade.maturity)
-            def fx_to_base(ccy: str) -> float:
-                if ccy == request.context.base_currency:
-                    return 1.0
-                pair = (request.context.base_currency, ccy)
-                reverse = (ccy, request.context.base_currency)
-                if pair in snapshot.fx_spots:
-                    return 1.0 / snapshot.fx_spots[pair]
-                if reverse in snapshot.fx_spots:
-                    return snapshot.fx_spots[reverse]
-                raise UnsupportedInputError(f"no explicit FX spot from {ccy} to base {request.context.base_currency}")
-            if trade.maturity <= request.context.asof:
-                raise UnsupportedInputError(f"FX forward {trade.trade_id} must mature after the valuation date")
-            factors: dict[str, float] = {}
-            for ccy in (trade.bought_currency, trade.sold_currency):
-                curve_id = snapshot.currency_discount_curves.get(ccy)
-                if not curve_id or curve_id not in built:
-                    raise UnsupportedInputError(f"no supported discount curve for FX currency {ccy}")
-                factors[ccy] = built[curve_id].discount(maturity)
-            # Native ORE reports FX forward NPVs in the bought currency and notional there.
-            flows.append(EvaluatedFXForward(
-                trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
-                fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
-                trade.bought_currency, trade.bought_currency, trade.bought_amount,
-            ))
+        if not isinstance(trade, Swap):
             continue
         for leg_no, leg in enumerate(trade.legs):
             periods, calendar = _schedules(leg)
-            if leg.currency not in discounts:
-                raise ValueError(f"no discounting curve for {leg.currency} in market config {config}")
-            disc_id = discounts[leg.currency]
-            if disc_id not in built:
-                raise ValueError(f"missing raw discount curve {disc_id}")
-            discount_curve = built[disc_id]
-            forward_curve = None
-            if leg.leg_type == "float":
-                index = leg.index or ""
-                fwd_id = curve_names.get(index)
-                if fwd_id is None:
-                    raise ValueError(f"no forwarding curve configured for index {index!r}")
-                if fwd_id not in built:
-                    raise ValueError(f"missing raw forward curve {fwd_id}")
-                forward_curve = built[fwd_id]
-
             dc = _day_counter(leg.day_count)
             for cashflow_no, (start, end, pay) in enumerate(periods, start=1):
-                ql_start, ql_end, ql_pay = _date(start), _date(end), _date(pay)
-                accrual = dc.yearFraction(ql_start, ql_end)
+                accrual = dc.yearFraction(_date(start), _date(end))
                 fixing_date = None
-                fixing_value = None
-                if leg.leg_type == "fixed":
-                    assert leg.fixed_rate is not None
-                    coupon = leg.fixed_rate
-                else:
-                    assert forward_curve is not None
-                    fixing_date_q = calendar.advance(ql_start, -leg.fixing_days, ql.Days, ql.Preceding)
-                    fixing_date = _pydate(fixing_date_q)
-                    fixing_value = _fixing_lookup(request, leg.index or "", fixing_date)
-                    if fixing_date < request.context.asof and fixing_value is None:
-                        raise UnsupportedInputError(
-                            f"missing historical fixing {leg.index} for {fixing_date.isoformat()}"
-                        )
-                    if fixing_value is None:
-                        df_start = forward_curve.discount(ql_start)
-                        df_end = forward_curve.discount(ql_end)
-                        fixing_value = (df_start / df_end - 1.0) / accrual
-                    coupon = fixing_value + leg.spread
-                discount_factor = discount_curve.discount(ql_pay)
-                flows.append(CompiledCashflow(
+                if leg.leg_type == "float":
+                    fixing_date = _pydate(calendar.advance(_date(start), -leg.fixing_days,
+                                                          ql.Days, ql.Preceding))
+                specs.append(CashflowSpec(
                     trade.trade_id, leg_no, cashflow_no, pay, start, end,
-                    accrual, leg.notional, coupon, leg.payer, leg.currency,
-                    discount_factor, fixing_date, fixing_value if leg.leg_type == "float" else None,
+                    accrual, leg.notional, leg.payer, leg.currency,
+                    fixed_rate=leg.fixed_rate, index=leg.index,
+                    spread=leg.spread, fixing_date=fixing_date,
                 ))
-    settings.evaluationDate = old_evaluation_date
-    return tuple(flows)
+    return tuple(specs)
+
+
+def evaluate_cashflows(
+    request: RunRequest,
+    specs: tuple[CashflowSpec, ...],
+) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
+    """Apply the selected immutable market state to contractual schedules."""
+    snapshot = load_market_snapshot(request)
+    curve_cfg = _curve_quote_ids(request)
+    curve_quotes = {curve: tuple(value for _, value in entries)
+                    for curve, entries in snapshot.curve_quotes.items()}
+    curve_names = dict(snapshot.index_forward_curves)
+    curve_names.update(snapshot.currency_discount_curves)
+    built = {curve_id: _make_curve(request, curve_id, curve_cfg, curve_quotes)
+             for curve_id in set(curve_names.values())}
+    settings = ql.Settings.instance()
+    old_evaluation_date = settings.evaluationDate
+    settings.evaluationDate = _date(request.context.asof)
+    try:
+        config = request.market_configuration
+        discounts = snapshot.currency_discount_curves
+        specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
+        for spec in specs:
+            specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
+        flows: list[CompiledCashflow | EvaluatedFXForward] = []
+        for trade in request.portfolio:
+            if isinstance(trade, FXForward):
+                value_date = _fx_adjusted_value_date(request, trade)
+                maturity = _date(value_date)
+                if value_date <= request.context.asof:
+                    raise UnsupportedInputError(f"FX forward {trade.trade_id} must mature after the valuation date")
+                def fx_to_base(ccy: str) -> float:
+                    if ccy == request.context.base_currency:
+                        return 1.0
+                    pair = (request.context.base_currency, ccy)
+                    reverse = (ccy, request.context.base_currency)
+                    if pair in snapshot.fx_spots:
+                        return 1.0 / snapshot.fx_spots[pair]
+                    if reverse in snapshot.fx_spots:
+                        return snapshot.fx_spots[reverse]
+                    raise UnsupportedInputError(f"no explicit FX spot from {ccy} to base {request.context.base_currency}")
+                factors: dict[str, float] = {}
+                for ccy in (trade.bought_currency, trade.sold_currency):
+                    curve_id = discounts.get(ccy)
+                    if not curve_id or curve_id not in built:
+                        raise UnsupportedInputError(f"no supported discount curve for FX currency {ccy}")
+                    factors[ccy] = built[curve_id].discount(maturity)
+                notional_currency = min(trade.bought_currency, trade.sold_currency)
+                notional = trade.bought_amount if trade.bought_currency == notional_currency else trade.sold_amount
+                flows.append(EvaluatedFXForward(
+                    trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
+                    fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
+                    trade.sold_currency, notional_currency, notional, value_date,
+                ))
+                continue
+            for leg_no, leg in enumerate(trade.legs):
+                if leg.currency not in discounts:
+                    raise ValueError(f"no discounting curve for {leg.currency} in market config {config}")
+                disc_id = discounts[leg.currency]
+                if disc_id not in built:
+                    raise ValueError(f"missing raw discount curve {disc_id}")
+                discount_curve = built[disc_id]
+                forward_curve = None
+                if leg.leg_type == "float":
+                    fwd_id = curve_names.get(leg.index or "")
+                    if fwd_id is None or fwd_id not in built:
+                        raise ValueError(f"no supported forwarding curve configured for index {leg.index!r}")
+                    forward_curve = built[fwd_id]
+                for spec in specs_by_trade_leg.get((trade.trade_id, leg_no), []):
+                    coupon = spec.fixed_rate
+                    fixing_value = None
+                    if spec.index is not None:
+                        fixing_date = spec.fixing_date
+                        assert fixing_date is not None and forward_curve is not None
+                        fixing_value = _fixing_lookup(request, spec.index, fixing_date)
+                        if fixing_date < request.context.asof and fixing_value is None:
+                            raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
+                        if fixing_value is None:
+                            df_start = forward_curve.discount(_date(spec.accrual_start))
+                            df_end = forward_curve.discount(_date(spec.accrual_end))
+                            fixing_value = (df_start / df_end - 1.0) / spec.accrual
+                        coupon = fixing_value + spec.spread
+                    assert coupon is not None
+                    discount_factor = discount_curve.discount(_date(spec.pay_date))
+                    flows.append(CompiledCashflow(
+                        spec.trade_id, spec.leg_no, spec.cashflow_no, spec.pay_date,
+                        spec.accrual_start, spec.accrual_end, spec.accrual, spec.notional,
+                        coupon, spec.payer, spec.currency, discount_factor,
+                        spec.fixing_date, fixing_value,
+                    ))
+        return tuple(flows)
+    finally:
+        settings.evaluationDate = old_evaluation_date
+
+
+def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
+    """Compatibility facade: compile contractual schedules then evaluate markets."""
+    return evaluate_cashflows(request, compile_cashflow_specs(request))

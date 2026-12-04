@@ -287,6 +287,7 @@ class EvaluatedFXForward:
     npv_currency: str
     notional_currency: str
     notional: float
+    maturity: date | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
@@ -295,6 +296,8 @@ class EvaluatedFXForward:
             _positive(getattr(self, name), name)
         for name in ("npv_currency", "notional_currency"):
             object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.maturity is not None:
+            _date(self.maturity, "maturity")
 
 
 @dataclass(frozen=True, slots=True)
