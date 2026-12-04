@@ -7,6 +7,7 @@ numeraire, and pathwise bond-price checks pass for every selected workload.
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -32,6 +33,9 @@ FLAT_RATE = 0.03
 SEED = 424242
 ATOL = 1.0e-12
 RTOL = 1.0e-10
+REFERENCE_DATE = date(2025, 1, 1)
+DAY_COUNTER = "ACT/365F"
+CURVE_PROVENANCE = "synthetic:matched-lgm-benchmark-flat-eur-v1"
 
 
 def run(command: list[str], env: dict[str, str], *, cwd: Path = REPO) -> subprocess.CompletedProcess[str]:
@@ -72,44 +76,93 @@ def file_hash(path: Path) -> str:
     return h.hexdigest()
 
 
-def _worker_compute(engine: str, paths: int, dates: int, trades: int):
+def _add_months(value_date: date, months: int) -> date:
+    month_index = value_date.year * 12 + value_date.month - 1 + months
+    year, month_zero = divmod(month_index, 12)
+    month = month_zero + 1
+    day = min(value_date.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def _calendar_model_grid(date_count: int) -> tuple[tuple[date, ...], tuple[float, ...]]:
+    month_offsets = tuple(index * 120 // (date_count - 1) for index in range(date_count))
+    if len(set(month_offsets)) != date_count:
+        raise ValueError("date count is too high for the 120-month benchmark horizon")
+    dates = tuple(_add_months(REFERENCE_DATE, offset) for offset in month_offsets)
+    # The model clock is derived directly from the selected calendar dates.
+    times = tuple((value_date - REFERENCE_DATE).days / 365.0 for value_date in dates)
+    return dates, times
+
+
+def _workload_spec(paths: int, dates: int, bond_queries: int) -> dict[str, object]:
+    calendar_dates, model_times = _calendar_model_grid(dates)
+    horizon = model_times[-1] + 1.0 + 0.01 * (bond_queries - 1) + 0.1
+    run_id = f"lgm-benchmark-{paths}-{dates}-{bond_queries}-{SEED}"
+    return {
+        "workload": {"paths": paths, "dates_including_t0": dates,
+                     "conditional_bond_queries": bond_queries},
+        "reference_date": REFERENCE_DATE.isoformat(),
+        "model_clock": DAY_COUNTER,
+        "calendar_dates": [value.isoformat() for value in calendar_dates],
+        "model_times_years": list(model_times),
+        "model_parameters": {"alpha_times_years": list(ALPHA_TIMES),
+                             "alpha_values": list(ALPHA_VALUES),
+                             "kappa_times_years": list(KAPPA_TIMES),
+                             "kappa_values": list(KAPPA_VALUES),
+                             "scaling": SCALING, "shift": 0.0},
+        "identity": {"run_id": run_id, "base_currency": "EUR", "measure_currency": "EUR",
+                     "measure": "LGM", "path_count": paths, "path_id_first": 0,
+                     "path_id_last": paths - 1, "seed": SEED, "rng": "NumPy PCG64"},
+        "curve": {"reference_date": REFERENCE_DATE.isoformat(), "day_counter": DAY_COUNTER,
+                  "interpolation": "log-linear-discount", "horizon_years": horizon,
+                  "provenance": CURVE_PROVENANCE, "flat_continuous_rate": FLAT_RATE},
+    }
+
+
+def _continuous_curve_for_workload(spec: dict[str, object]):
+    import numpy as np
+    from ingot.curve_views import ContinuousCurveView
+
+    return ContinuousCurveView(
+        REFERENCE_DATE, DAY_COUNTER, "log-linear-discount", spec["curve"]["horizon_years"],
+        CURVE_PROVENANCE,
+        lambda value_date: (value_date - REFERENCE_DATE).days / 365.0,
+        lambda t: float(np.exp(-FLAT_RATE * t)),
+    )
+
+
+def _worker_compute(engine: str, paths: int, dates: int, bond_queries: int):
     import numpy as np
 
-    times = np.linspace(0.0, 10.0, dates, dtype=float)
-    maturities = [[float(t + 1.0 + 0.01 * trade) for trade in range(trades)] for t in times[1:]]
+    spec = _workload_spec(paths, dates, bond_queries)
+    calendar_dates, times = _calendar_model_grid(dates)
+    times = np.asarray(times, dtype=float)
+    maturities = [[float(t + 1.0 + 0.01 * query) for query in range(bond_queries)]
+                  for t in times[1:]]
     curve_rate = FLAT_RATE
 
     if engine == "ingot":
-        from ingot.simulation import (DiscountCurve, LGM1F, LGMParams, MultiCcyLgmParams,
+        from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams,
                                       SimulationConfig, SimulationGrid, simulate)
-
-        class FlatCurve:
-            def discount(self, t: float) -> float:
-                return float(np.exp(-curve_rate * t))
-
-            def instantaneous_forward(self, t: float) -> float:
-                return curve_rate
 
         ir_params = LGMParams(ALPHA_TIMES, ALPHA_VALUES, KAPPA_TIMES, KAPPA_VALUES,
                               scaling=SCALING)
         params = MultiCcyLgmParams({"EUR": ir_params}, {}, ((1.0,),))
         model = LGM1F(ir_params)
-        curve = FlatCurve()
-        grid = SimulationGrid(
-            tuple(date(2025, 1, 1) + timedelta(days=round(float(t) * 365)) for t in times),
-            tuple(float(t) for t in times),
-        )
-        config = SimulationConfig(paths, SEED, "EUR", "EUR", "LGM", rng="PCG64")
+        curve = _continuous_curve_for_workload(spec)
+        grid = SimulationGrid(calendar_dates, tuple(float(t) for t in times), DAY_COUNTER)
+        config = SimulationConfig(paths, SEED, "EUR", "EUR", "LGM", rng="PCG64",
+                                  run_id=spec["identity"]["run_id"])
 
         def compute():
             scenario = simulate(params, {"EUR": curve}, {}, grid, config)
             state = scenario.rate_states["EUR"]
             numeraires = scenario.numeraires["EUR"]
-            bond_prices = np.empty((dates - 1, trades, paths), dtype=float)
+            bond_prices = np.empty((dates - 1, bond_queries, paths), dtype=float)
             for row, t in enumerate(times[1:], start=1):
                 xt = state[row]
-                for trade, maturity in enumerate(maturities[row - 1]):
-                    bond_prices[row - 1, trade] = model.conditional_bond(float(t), maturity, xt, curve)
+                for query, maturity in enumerate(maturities[row - 1]):
+                    bond_prices[row - 1, query] = model.conditional_bond(float(t), maturity, xt, curve)
             return state, numeraires, bond_prices
 
     elif engine == "pythonore":
@@ -128,12 +181,12 @@ def _worker_compute(engine: str, paths: int, dates: int, trades: int):
                 model.numeraire_lgm(float(t), states[i], float(np.exp(-curve_rate * t)))
                 for i, t in enumerate(times)
             ])
-            bond_prices = np.empty((dates - 1, trades, paths), dtype=float)
+            bond_prices = np.empty((dates - 1, bond_queries, paths), dtype=float)
             for row, t in enumerate(times[1:], start=1):
                 xt = states[row]
                 p0t = float(np.exp(-curve_rate * float(t)))
-                for trade, maturity in enumerate(maturities[row - 1]):
-                    bond_prices[row - 1, trade] = model.discount_bond(
+                for query, maturity in enumerate(maturities[row - 1]):
+                    bond_prices[row - 1, query] = model.discount_bond(
                         float(t), maturity, xt, p0t, float(np.exp(-curve_rate * maturity))
                     )
             return states, numeraires, bond_prices
@@ -141,7 +194,7 @@ def _worker_compute(engine: str, paths: int, dates: int, trades: int):
     else:
         raise ValueError(f"unknown worker engine: {engine}")
 
-    return compute
+    return compute, spec
 
 
 def worker(args: argparse.Namespace) -> int:
@@ -149,39 +202,53 @@ def worker(args: argparse.Namespace) -> int:
     import resource
     import tracemalloc
 
-    compute = _worker_compute(args.worker_engine, args.paths, args.dates, args.trades)
-    compute()  # one unreported warm-up
-    samples, peaks = [], []
+    compute, spec = _worker_compute(args.worker_engine, args.paths, args.dates,
+                                    args.bond_queries)
+    compute()  # one unreported warm-up in a fresh worker process
     result_arrays = None
-    for _ in range(5):
+    payload = {"engine": args.worker_engine, "spec": spec,
+               "measurement": args.measure}
+    if args.measure == "timing":
+        samples = []
+        for _ in range(5):
+            result_arrays = None
+            start = time.perf_counter()
+            result_arrays = compute()
+            samples.append(time.perf_counter() - start)
+        assert result_arrays is not None
+        state, numeraires, bond_prices = result_arrays
+        args.worker_output.mkdir(parents=True, exist_ok=True)
+        np.save(args.worker_output / "states.npy", state)
+        np.save(args.worker_output / "numeraires.npy", numeraires)
+        np.save(args.worker_output / "bond_prices.npy", bond_prices)
+        payload.update({
+            "compute_seconds": samples,
+            "output": str(args.worker_output),
+            "output_sha256": {name: file_hash(args.worker_output / f"{name}.npy")
+                              for name in ("states", "numeraires", "bond_prices")},
+            "array_shapes": {"states": list(state.shape), "numeraires": list(numeraires.shape),
+                             "bond_prices": list(bond_prices.shape)},
+        })
+    elif args.measure == "memory":
         tracemalloc.start()
         start = time.perf_counter()
         result_arrays = compute()
-        samples.append(time.perf_counter() - start)
+        memory_compute_seconds = time.perf_counter() - start
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
-        peaks.append(peak)
-    assert result_arrays is not None
-    state, numeraires, bond_prices = result_arrays
-    args.worker_output.mkdir(parents=True, exist_ok=True)
-    np.save(args.worker_output / "states.npy", state)
-    np.save(args.worker_output / "numeraires.npy", numeraires)
-    np.save(args.worker_output / "bond_prices.npy", bond_prices)
-    rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    rss_bytes = rss if sys.platform == "darwin" else rss * 1024
-    payload = {
-        "engine": args.worker_engine,
-        "workload": {"paths": args.paths, "dates_including_t0": args.dates, "trades": args.trades},
-        "compute_seconds": samples,
-        "python_tracemalloc_peak_bytes": max(peaks),
-        "process_peak_rss_bytes": rss_bytes,
-        "process_peak_rss_mechanism": "resource.getrusage(RUSAGE_SELF).ru_maxrss; includes interpreter and all prior work in this worker",
-        "output": str(args.worker_output),
-        "output_sha256": {name: file_hash(args.worker_output / f"{name}.npy")
-                          for name in ("states", "numeraires", "bond_prices")},
-        "array_shapes": {"states": list(state.shape), "numeraires": list(numeraires.shape),
-                         "bond_prices": list(bond_prices.shape)},
-    }
+        rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        rss_bytes = rss if sys.platform == "darwin" else rss * 1024
+        state, numeraires, bond_prices = result_arrays
+        payload.update({
+            "memory_compute_seconds": memory_compute_seconds,
+            "python_tracemalloc_peak_bytes": peak,
+            "process_peak_rss_bytes": rss_bytes,
+            "process_peak_rss_mechanism": "resource.getrusage(RUSAGE_SELF).ru_maxrss in a separate memory worker; includes interpreter, warm-up, and one profiled compute",
+            "array_shapes": {"states": list(state.shape), "numeraires": list(numeraires.shape),
+                             "bond_prices": list(bond_prices.shape)},
+        })
+    else:
+        raise ValueError(f"unknown worker measurement: {args.measure}")
     args.worker_result.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return 0
 
@@ -244,21 +311,24 @@ def main() -> int:
     p.add_argument("--pythonore-root", type=Path, default=CURRENT_PYTHONORE)
     p.add_argument("--pythonore-python", default="/private/tmp/pythonore-venv/bin/python")
     p.add_argument("--output", type=Path, default=Path("pythonore-benchmark.json"))
-    p.add_argument("--workload", nargs=3, type=int, action="append", metavar=("PATHS", "DATES", "TRADES"),
-                   help="repeat to select matched workloads; defaults cover 1k/10k/100k paths, 12/60 dates, and 1/10/100 trades")
+    p.add_argument("--workload", nargs=3, type=int, action="append", metavar=("PATHS", "DATES", "BOND_QUERIES"),
+                   help="repeat to select matched workloads; the query count is conditional-bond evaluations, not portfolio trade count")
     p.add_argument("--worker-engine", choices=("ingot", "pythonore"))
     p.add_argument("--worker-result", type=Path)
     p.add_argument("--worker-output", type=Path)
+    p.add_argument("--measure", choices=("timing", "memory"), default="timing")
     p.add_argument("--paths", type=int)
     p.add_argument("--dates", type=int)
-    p.add_argument("--trades", type=int)
+    p.add_argument("--bond-queries", type=int)
     p.add_argument("--probe-only", action="store_true")
     p.add_argument("--probe-engine", choices=("ingot", "pythonore"))
     args = p.parse_args()
 
     if args.worker_engine:
-        if not all((args.worker_result, args.worker_output, args.paths, args.dates, args.trades)):
-            p.error("worker mode requires output, result, paths, dates, and trades")
+        if not all((args.worker_result, args.paths, args.dates, args.bond_queries)):
+            p.error("worker mode requires result, paths, dates, and bond queries")
+        if args.measure == "timing" and args.worker_output is None:
+            p.error("timing worker mode requires an output directory")
         return worker(args)
     if args.probe_only:
         if not args.probe_engine:
@@ -268,14 +338,15 @@ def main() -> int:
     pyroot = args.pythonore_root.resolve()
     pyexe = Path(args.pythonore_python).expanduser().absolute()
     workloads = tuple(tuple(x) for x in (args.workload or DEFAULT_WORKLOADS))
-    for paths, dates, trades in workloads:
-        if paths <= 0 or dates < 2 or trades <= 0:
-            p.error("workloads require positive paths/trades and at least two dates")
+    for paths, dates, bond_queries in workloads:
+        if paths <= 0 or dates < 2 or bond_queries <= 0:
+            p.error("workloads require positive paths/bond queries and at least two dates")
+    workload_specs = tuple(_workload_spec(*workload) for workload in workloads)
 
     ingot_env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
     pythonore_env = dict(os.environ, PYTHONPATH=str(pyroot / "src"))
     report: dict[str, object] = {
-        "schema_version": 2,
+        "schema_version": 3,
         "status": "EXECUTION_FAILURE",
         "correctness_gate": {"status": "NOT_RUN", "atol": ATOL, "rtol": RTOL},
         "provenance": {
@@ -291,7 +362,7 @@ def main() -> int:
                 "alpha_times": ALPHA_TIMES, "alpha_values": ALPHA_VALUES,
                 "kappa_times": KAPPA_TIMES, "kappa_values": KAPPA_VALUES,
                 "scaling": SCALING, "flat_rate": FLAT_RATE, "seed": SEED,
-                "workloads": workloads,
+                "workloads": workload_specs,
             }, sort_keys=True).encode()).hexdigest(),
             "commands": sys.argv,
         },
@@ -302,11 +373,11 @@ def main() -> int:
                   "alpha_values": ALPHA_VALUES, "kappa_times_years": KAPPA_TIMES,
                   "kappa_values": KAPPA_VALUES, "scaling": SCALING,
                   "flat_continuous_rate": FLAT_RATE, "rng": "NumPy PCG64", "seed": SEED,
-                  "trade_maturity_years": "observation_time + 1.0 + 0.01 * trade_index"},
+                  "conditional_bond_maturity_years": "observation_time + 1.0 + 0.01 * query_index"},
         "method": {"warmup_runs_per_workload_engine": 1, "timed_runs_per_workload_engine": 5,
-                   "phases": ["cold subprocess import", "warmed compute"],
+                   "phases": ["cold import subprocess", "uninstrumented warmed compute", "separate memory probe"],
                    "correctness_before_speed": True,
-                   "memory": "tracemalloc peak during compute and worker process ru_maxrss high-water mark"},
+                   "memory": "one separate profiled compute per fresh worker; tracemalloc and process ru_maxrss; no tracer during five timed compute runs"},
         "results": [],
     }
     if report["provenance"]["pythonore_head"] != CURRENT_PIN or not pyexe.is_file():
@@ -321,34 +392,70 @@ def main() -> int:
                     "ingot": _cold_probe(Path(sys.executable), Path(__file__).resolve(), "ingot", ingot_env),
                     "pythonore": _cold_probe(pyexe, Path(__file__).resolve(), "pythonore", pythonore_env),
                 }
-                for index, (paths, dates, trades) in enumerate(workloads):
-                    rec: dict[str, object] = {"workload": {"paths": paths, "dates_including_t0": dates, "trades": trades}}
+                for index, (paths, dates, bond_queries) in enumerate(workloads):
+                    spec = workload_specs[index]
+                    rec: dict[str, object] = {
+                        "workload": spec["workload"],
+                        "grid": {"reference_date": spec["reference_date"],
+                                 "model_clock": spec["model_clock"],
+                                 "calendar_dates": spec["calendar_dates"],
+                                 "model_times_years": spec["model_times_years"]},
+                        "scenario_identity": spec["identity"],
+                        "curve": spec["curve"],
+                    }
                     output_paths = {"ingot": base / f"{index}-ingot",
                                     "pythonore": base / f"{index}-pythonore"}
-                    worker_details = {}
+                    timing_details, memory_details = {}, {}
                     try:
                         for engine, python, env in (("ingot", Path(sys.executable), ingot_env),
                                                     ("pythonore", pyexe, pythonore_env)):
-                            result_path = base / f"{index}-{engine}.json"
-                            command = [str(python), str(Path(__file__).resolve()),
-                                       "--worker-engine", engine,
-                                       "--worker-result", str(result_path),
-                                       "--worker-output", str(output_paths[engine]),
-                                       "--paths", str(paths), "--dates", str(dates), "--trades", str(trades)]
+                            timing_result_path = base / f"{index}-{engine}-timing.json"
+                            timing_command = [
+                                str(python), str(Path(__file__).resolve()), "--worker-engine", engine,
+                                "--measure", "timing", "--worker-result", str(timing_result_path),
+                                "--worker-output", str(output_paths[engine]), "--paths", str(paths),
+                                "--dates", str(dates), "--bond-queries", str(bond_queries),
+                            ]
                             start = time.perf_counter()
-                            run(command, env)
-                            worker_seconds = time.perf_counter() - start
-                            worker_details[engine] = json.loads(result_path.read_text())
-                            worker_details[engine]["worker_subprocess_seconds"] = worker_seconds
-                            worker_details[engine]["worker_command"] = command
+                            run(timing_command, env)
+                            timing_seconds = time.perf_counter() - start
+                            timing_details[engine] = {
+                                "record": json.loads(timing_result_path.read_text()),
+                                "worker_seconds": timing_seconds,
+                                "command": timing_command,
+                            }
+
+                            memory_result_path = base / f"{index}-{engine}-memory.json"
+                            memory_command = [
+                                str(python), str(Path(__file__).resolve()), "--worker-engine", engine,
+                                "--measure", "memory", "--worker-result", str(memory_result_path),
+                                "--paths", str(paths), "--dates", str(dates),
+                                "--bond-queries", str(bond_queries),
+                            ]
+                            start = time.perf_counter()
+                            run(memory_command, env)
+                            memory_seconds = time.perf_counter() - start
+                            memory_details[engine] = {
+                                "record": json.loads(memory_result_path.read_text()),
+                                "worker_seconds": memory_seconds,
+                                "command": memory_command,
+                            }
+
+                        specs_match = all(
+                            timing_details[engine]["record"]["spec"] == spec
+                            and memory_details[engine]["record"]["spec"] == spec
+                            for engine in ("ingot", "pythonore")
+                        )
                         comparisons = _compare_outputs(output_paths["ingot"], output_paths["pythonore"])
+                        comparisons["matched_scenario_identity_and_inputs"] = {
+                            "status": "PASS" if specs_match else "FAIL",
+                            "comparison": "full scenario identity, exact calendar/model-time grid, model, curve, and workload spec",
+                        }
                         rec["correctness"] = comparisons
                         rec["status"] = "PASS" if all(v["status"] == "PASS" for v in comparisons.values()) else "FAIL"
                         if rec["status"] == "PASS":
-                            rec["performance"] = worker_details
-                            ingot_median = statistics.median(worker_details["ingot"]["compute_seconds"])
-                            pythonore_median = statistics.median(worker_details["pythonore"]["compute_seconds"])
-                            rec["performance"]["pythonore_over_ingot_compute_ratio"] = pythonore_median / ingot_median
+                            rec["timing_details"] = timing_details
+                            rec["memory_details"] = memory_details
                     except Exception as exc:
                         rec["status"] = "EXECUTION_FAILURE"
                         rec["detail"] = f"{type(exc).__name__}: {exc}"
@@ -376,25 +483,38 @@ def main() -> int:
                         for engine, detail in cold.items()
                     }
                     for rec in results:
-                        raw_performance = rec["performance"]
+                        raw_timing, raw_memory = rec.pop("timing_details"), rec.pop("memory_details")
                         performance = {}
                         for engine in ("ingot", "pythonore"):
-                            raw = raw_performance[engine]
+                            timing = raw_timing[engine]
+                            memory = raw_memory[engine]
+                            raw = timing["record"]
+                            mem = memory["record"]
+                            compute_record = record_dict(TimingResult(
+                                "warmed_compute", Status.PASS, tuple(raw["compute_seconds"]),
+                                statistics.median(raw["compute_seconds"]),
+                                (min(raw["compute_seconds"]), max(raw["compute_seconds"])),
+                                None, rec["workload"],
+                                {**runtime[engine], "timing_instrumentation": "none"}))
+                            memory_record = record_dict(TimingResult(
+                                "separate_memory_probe", Status.PASS,
+                                (float(mem["memory_compute_seconds"]),),
+                                float(mem["memory_compute_seconds"]),
+                                (float(mem["memory_compute_seconds"]), float(mem["memory_compute_seconds"])),
+                                int(mem["python_tracemalloc_peak_bytes"]), rec["workload"],
+                                {**runtime[engine],
+                                 "process_peak_rss_bytes": mem["process_peak_rss_bytes"],
+                                 "memory_mechanism": mem["process_peak_rss_mechanism"],
+                                 "measured_in_separate_worker": True}))
                             performance[engine] = {
-                                "worker_command": raw["worker_command"],
-                                "worker_subprocess_seconds": raw["worker_subprocess_seconds"],
-                                "process_peak_rss_bytes": raw["process_peak_rss_bytes"],
-                                "process_peak_rss_mechanism": raw["process_peak_rss_mechanism"],
+                                "timing_worker_command": timing["command"],
+                                "timing_worker_subprocess_seconds": timing["worker_seconds"],
+                                "memory_worker_command": memory["command"],
+                                "memory_worker_subprocess_seconds": memory["worker_seconds"],
                                 "output_sha256": raw["output_sha256"],
                                 "array_shapes": raw["array_shapes"],
-                                "compute_timing": record_dict(TimingResult(
-                                    "warmed_compute", Status.PASS, tuple(raw["compute_seconds"]),
-                                    statistics.median(raw["compute_seconds"]),
-                                    (min(raw["compute_seconds"]), max(raw["compute_seconds"])),
-                                    raw["python_tracemalloc_peak_bytes"], rec["workload"],
-                                    {**runtime[engine],
-                                     "process_peak_rss_bytes": raw["process_peak_rss_bytes"],
-                                     "memory_mechanism": raw["process_peak_rss_mechanism"]})),
+                                "compute_timing": compute_record,
+                                "memory_probe": memory_record,
                             }
                         ingot_median = performance["ingot"]["compute_timing"]["median_seconds"]
                         pythonore_median = performance["pythonore"]["compute_timing"]["median_seconds"]
@@ -405,7 +525,8 @@ def main() -> int:
                 else:
                     report["results"] = [
                         {k: v for k, v in r.items()
-                         if k not in {"performance", "pythonore_over_ingot_compute_ratio"}}
+                         if k not in {"performance", "timing_details", "memory_details",
+                                      "pythonore_over_ingot_compute_ratio"}}
                         for r in results
                     ]
                     report["status"] = correctness_status

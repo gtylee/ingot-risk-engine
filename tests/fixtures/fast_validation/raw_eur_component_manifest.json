@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "case_id": "scenario_eur_swap_raw_single_curve",
+  "source_repository": "INGOT",
+  "source_commit": "41459e964020be3fbddb5470dde0b05f6cceb7ed",
+  "entrypoint": "tests/fixtures/scenario_eur_swap/Input/ore.xml",
+  "verification_status": "DIRECTLY_VERIFIED_COMPONENTS_ONLY",
+  "verified_by": [
+    "tests/unit/simulation/test_raw_scenario_orchestration.py::test_raw_adapter_unions_events_and_uses_raw_historical_today_fixings",
+    "tests/unit/simulation/test_raw_scenario_orchestration.py::test_zero_vol_t0_price_matches_independent_raw_curve_cashflow_sum",
+    "tests/unit/validation_fast/test_core.py::test_raw_eur_component_manifest_is_closed_and_verified"
+  ],
+  "verified_components": {
+    "asof_date": "2026-01-05",
+    "base_currency": "EUR",
+    "portfolio": {
+      "trade_id": "scenario_eur_swap",
+      "trade_count": 1,
+      "fixed_currency": "EUR",
+      "floating_index": "EUR-EURIBOR-6M"
+    },
+    "discount_curves": {
+      "EUR": "EUR6M"
+    },
+    "index_forward_curves": {
+      "EUR-EURIBOR-6M": "EUR6M"
+    },
+    "quote_values": [
+      {
+        "quote_id": "ZERO/RATE/EUR/EUR6M/A360/1Y",
+        "value": 0.02
+      },
+      {
+        "quote_id": "ZERO/RATE/EUR/EUR6M/A360/2Y",
+        "value": 0.023
+      },
+      {
+        "quote_id": "ZERO/RATE/EUR/EUR6M/A360/5Y",
+        "value": 0.027
+      },
+      {
+        "quote_id": "ZERO/RATE/EUR/EUR6M/A360/10Y",
+        "value": 0.03
+      }
+    ],
+    "observed_fixings": [
+      {
+        "trade_id": "scenario_eur_swap",
+        "leg_no": 1,
+        "cashflow_no": 1,
+        "value": 0.018
+      },
+      {
+        "trade_id": "scenario_eur_swap",
+        "leg_no": 1,
+        "cashflow_no": 2,
+        "value": 0.019
+      }
+    ],
+    "discount_and_index_share_curve_id": "EUR6M"
+  },
+  "not_asserted": [
+    "PythonORE parity",
+    "native ORE parity",
+    "generated ORE report output"
+  ],
+  "files": [
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/ore.xml",
+      "sha256": "b945b0f140339c27a761d7b2228cac6f354581bb11b58a871d61343c4271c4be",
+      "role": "ORE entrypoint; declares the six raw dependencies below"
+    },
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/market_20260105.txt",
+      "sha256": "cea8e529076e1f2c9d46c7aec7f1d96c67853dd2ada1c0a49ea34d817b2ea86d",
+      "role": "as-of EUR6M zero-rate quote values"
+    },
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/fixings_20260105.txt",
+      "sha256": "93eb27b50af9ded40e1f9432dd37ae642b55a15bf8aa956169561515fc58faad",
+      "role": "raw EUR-EURIBOR-6M historical/today fixings"
+    },
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/curveconfig.xml",
+      "sha256": "a6a81fcfdb7d3263d78c3967c4b6fe5eac75ada2fe91058b41fe26dfed1d02e7",
+      "role": "single EUR6M direct-zero curve configuration"
+    },
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/conventions.xml",
+      "sha256": "8bc3dcc9c5fd5d339953df63854413105bedc2a4f8f8bfb3608cafd53133f4f7",
+      "role": "zero-rate curve conventions"
+    },
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/todaysmarket.xml",
+      "sha256": "23088c3b721ab9d8091155503fe9c606ba8f64ff8ad08496325f005546dd4716",
+      "role": "EUR discount and EUR-EURIBOR-6M forwarding curve mappings"
+    },
+    {
+      "path": "tests/fixtures/scenario_eur_swap/Input/portfolio_swap.xml",
+      "sha256": "c4418f883f74241175c784cd27e0131ae7dc934e9746aaa6ad214a4a61992670",
+      "role": "one raw EUR fixed/floating swap"
+    }
+  ]
+}

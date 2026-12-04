@@ -1,4 +1,5 @@
 import math
+from datetime import date
 
 import pytest
 from pathlib import Path
@@ -19,6 +20,10 @@ _SPEC = importlib.util.spec_from_file_location("compare_pythonore", _SCRIPT)
 _MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MODULE)
 compare_report, guard_input_tree = _MODULE.compare_report, _MODULE.guard_input_tree
+_BENCH_SCRIPT = Path(__file__).resolve().parents[3] / "scripts/benchmark_pythonore.py"
+_BENCH_SPEC = importlib.util.spec_from_file_location("benchmark_pythonore", _BENCH_SCRIPT)
+_BENCH = importlib.util.module_from_spec(_BENCH_SPEC)
+_BENCH_SPEC.loader.exec_module(_BENCH)
 
 
 def test_analytic_lgm_functions_have_independent_closed_form_targets():
@@ -193,6 +198,81 @@ def test_generated_report_lookup_rejects_symlink_and_unsafe_name(tmp_path):
     (reports / "alias.csv").symlink_to(reports / "npv.csv")
     with pytest.raises(ValueError, match="symlinks"):
         _MODULE.find_file(reports, "npv.csv")
+
+
+def test_benchmark_grid_uses_canonical_curve_clock_and_exact_dates():
+    spec = _BENCH._workload_spec(1000, 60, 10)
+    dates, times = _BENCH._calendar_model_grid(60)
+    curve = _BENCH._continuous_curve_for_workload(spec)
+    assert tuple(spec["calendar_dates"]) == tuple(d.isoformat() for d in dates)
+    assert tuple(spec["model_times_years"]) == times
+    assert tuple(curve.time_from_date(d) for d in dates) == times
+    assert spec["workload"]["conditional_bond_queries"] == 10
+    assert json.loads(json.dumps(spec)) == spec
+
+
+def test_raw_eur_component_manifest_is_closed_and_verified():
+    import hashlib
+    from ingot.scenario_pricing.orchestration import price_raw_eur_swap_scenarios
+
+    repo = Path(__file__).resolve().parents[3]
+    manifest = json.loads((repo / "tests/fixtures/fast_validation/raw_eur_component_manifest.json").read_text())
+    assert manifest["source_commit"] == "41459e964020be3fbddb5470dde0b05f6cceb7ed"
+    entry = repo / manifest["entrypoint"]
+    files = {item["path"]: item for item in manifest["files"]}
+    assert manifest["entrypoint"] in files
+    for relative, item in files.items():
+        assert hashlib.sha256((repo / relative).read_bytes()).hexdigest() == item["sha256"]
+
+    ore = ET.parse(entry).getroot()
+    setup = {item.get("name"): (item.text or "").strip()
+             for item in ore.findall("./Setup/Parameter")}
+    declared = {value for key, value in setup.items()
+                if key.lower().endswith("file") and key != "logFile" and value}
+    assert declared == {Path(item["path"]).name for item in manifest["files"]
+                        if item["path"] != manifest["entrypoint"]}
+
+    claims = manifest["verified_components"]
+    result = price_raw_eur_swap_scenarios(
+        entry,
+        model_params=LGMParams.constant(0.0, .03),
+        observation_dates=(date.fromisoformat(claims["asof_date"]), date(2031, 1, 7)),
+        path_count=4,
+        seed=17,
+        run_id="raw-eur-component-manifest",
+    )
+    assert result.market_snapshot.asof == date.fromisoformat(claims["asof_date"])
+    assert result.market_snapshot.base_currency == claims["base_currency"]
+    assert dict(result.market_snapshot.currency_discount_curves) == claims["discount_curves"]
+    assert dict(result.market_snapshot.index_forward_curves) == claims["index_forward_curves"]
+    assert dict(result.market_snapshot.quote_values) == {
+        item["quote_id"]: item["value"] for item in claims["quote_values"]
+    }
+    assert {quote for quote, _ in result.market_snapshot.curve_quotes["EUR6M"]} == {
+        item["quote_id"] for item in claims["quote_values"]
+    }
+    assert (result.market_snapshot.currency_discount_curves["EUR"]
+            == result.market_snapshot.index_forward_curves["EUR-EURIBOR-6M"]
+            == claims["discount_and_index_share_curve_id"])
+    assert result.trade_id == claims["portfolio"]["trade_id"]
+    assert {spec.currency for spec in result.specs} == {claims["portfolio"]["fixed_currency"]}
+    assert any(spec.fixed_rate is not None for spec in result.specs)
+    assert {spec.index for spec in result.specs if spec.index is not None} == {
+        claims["portfolio"]["floating_index"]
+    }
+    assert len(result.market_snapshot.currency_discount_curves) == 1
+    assert len(result.specs) > 10
+    actual_fixings = {
+        (trade_id, leg_no, cashflow_no): value
+        for (trade_id, leg_no, cashflow_no), value in result.observed_fixings.items()
+    }
+    expected_fixings = {
+        (item["trade_id"], item["leg_no"], item["cashflow_no"]): item["value"]
+        for item in claims["observed_fixings"]
+    }
+    assert actual_fixings == expected_fixings
+    assert result.paths.identity.run_id == "raw-eur-component-manifest"
+    assert math.isfinite(result.npv_t0)
 
 
 def test_staging_rejects_symlinks(tmp_path):

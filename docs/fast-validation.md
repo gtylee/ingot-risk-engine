@@ -42,27 +42,31 @@ The historical lane was also run independently for the minimal EUR swap and pass
 
 The six directories under `tests/fixtures/fast_validation/pythonore_ported/` are **imported seeds**, not runnable validation cases. Their manifest includes the original entrypoint, dependency closure, PythonORE and ORE commit pins, per-file SHA-256, and a separate runnable matrix. Their coverage is EUR swap, EUR swaption, GBP/USD forward, cap/floor/collar, mixed rates/FX without CSA, and active CSA with sticky-date 2W MPOR. CSA/MPOR remain future-gated.
 
+`raw_eur_component_manifest.json` records a separate INGOT raw EUR single-curve scenario, with hashes for its seven input files. The raw orchestration tests directly verify its as-of date, EUR discount/forwarding mappings, four quoted zero rates, two observed fixings, single swap identity, and a finite deterministic scenario price. This is a component verification only; it does not assert PythonORE or native ORE parity, or generated ORE reports.
+
 Of the 53 files imported from the pinned PythonORE case set, 46 match ORE commit `bf423b2bfe863914618ff8062a28c58038a0d0ab` byte for byte. Their original paths, commit, and hashes are recorded as provenance, alongside [the included ORE license text](third-party/ORE-LICENSE.txt); this manifest makes no independent claim about redistribution rights. Seven custom or modified files do not match that ORE commit. They are marked `UNRESOLVED_LOCAL_ONLY` with hashes and excluded from Git archive exports and Python source distributions pending rights review. Additional exact upstream files close the raw fixture dependency trees.
 
 ## Analytic checks and performance
 
 The tests cover `H(t)`, actual LGM zeta, bond/numeraire reciprocity, FX carry, numeric-key mutations, missing/duplicate/empty reports, currency changes, unknown report fields, configured input/output root escapes, symlinks, empty-manifest severity, and fixture dependency closure.
 
-`scripts/benchmark_pythonore.py` compares matched current PythonORE and INGOT 1F LGM scenario and conditional-bond workloads. It uses the same piecewise model, flat EUR curve, PCG64 seed and draw order, dates, paths, and trade maturities. All pathwise state, numeraire, and bond-price entries must pass `atol=1e-12`, `rtol=1e-10` before any compute timings are included. Each engine uses one warm-up and five timed runs. Cold import subprocess time and warmed compute time are separate. The report stores all samples, median/range, `tracemalloc` peak, process `ru_maxrss` high-water mark, Python/NumPy/QuantLib versions, thread environment, source hashes, full pin, commands, parameters, and dimensions.
+`scripts/benchmark_pythonore.py` compares matched current PythonORE and INGOT 1F LGM scenario and conditional-bond workloads. INGOT uses the canonical `ContinuousCurveView`, with a flat 3% EUR discount function and log-linear-discount metadata. Calendar dates are generated first; each model time is then derived directly from the ACT/365F date difference and used unchanged by both engines. The report includes the full grid and scenario identity, piecewise model parameters, curve metadata, PCG64 seed/draw order, paths, and conditional-bond query maturities. It does not use `np.linspace` for unrelated times or claim the query count is portfolio trades.
+
+All pathwise state, numeraire, and bond-price entries must pass `atol=1e-12`, `rtol=1e-10` on matched paths/order/grid before compute timings are reported. Each engine uses one warm-up and five uninstrumented timed runs. Cold import subprocess timing is separate. Memory is measured in a different worker process, with one warm-up and a separate `tracemalloc` run; `resource.getrusage(...).ru_maxrss` includes the interpreter and profiled compute. The report stores all timing samples, median/range, both memory measures, Python/NumPy/QuantLib versions, thread environment, source hashes, full pin, commands, parameters, and dimensions.
 
 On macOS 26.5 arm64 with Python 3.12.13, NumPy 2.5.5, and QuantLib 1.44, the four bounded runs passed pathwise correctness. Here `PythonORE / INGOT` is the ratio of warmed compute medians; values below one mean a shorter PythonORE median for that workload.
 
-| Paths | Dates including t=0 | Trades | INGOT median (s) | PythonORE median (s) | PythonORE / INGOT | Peak RSS INGOT / PythonORE (MiB) |
+| Paths | Dates including t=0 | Conditional bond queries | INGOT median (s) | PythonORE median (s) | PythonORE / INGOT | Peak RSS INGOT / PythonORE (MiB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 12 | 1 | 0.004757 | 0.001335 | 0.281 | 37.9 / 37.7 |
-| 10,000 | 60 | 10 | 0.107714 | 0.060891 | 0.565 | 155.9 / 154.5 |
-| 100,000 | 60 | 1 | 0.395972 | 0.086251 | 0.218 | 391.8 / 383.3 |
-| 1,000 | 60 | 100 | 0.448980 | 0.321009 | 0.715 | 132.0 / 131.1 |
+| 1,000 | 12 | 1 | 0.000834 | 0.000374 | 0.449 | 38.4 / 37.7 |
+| 10,000 | 60 | 10 | 0.040400 | 0.035939 | 0.890 | 107.6 / 98.3 |
+| 100,000 | 60 | 1 | 0.104170 | 0.080934 | 0.777 | 287.7 / 228.1 |
+| 1,000 | 60 | 100 | 0.098414 | 0.086946 | 0.883 | 86.4 / 85.1 |
 
-The largest absolute residual was `0.0591` in the numeraire arrays; all values passed the declared relative/absolute tolerance, with the largest observed error consuming `0.031%` of its allowed tolerance. State paths matched exactly. Cold import medians were 0.0733 s for INGOT and 0.0690 s for PythonORE. These are workload-specific Python kernel measurements, not XML end-to-end or native ORE speed claims. `ru_maxrss` includes the interpreter and worker high-water mark; `tracemalloc` captures Python/NumPy-tracked allocations.
+Across the four runs, state paths matched exactly. The largest absolute numerical residual was `0.0654296875` in the numeraire arrays; the maximum error across all checked arrays used `0.03093%` of its declared tolerance. Cold import medians were 0.07597 s for INGOT and 0.07247 s for PythonORE. Peak RSS is from each separate memory worker, including its interpreter, warm-up, and profiled compute. These are workload-specific Python kernel measurements, not XML end-to-end or native ORE speed claims.
 
-The seven unresolved imported files are each marked `export-ignore` in `.gitattributes` and exactly excluded in `MANIFEST.in`. `git archive --worktree-attributes` was verified to omit all seven while retaining source-exact fixtures. A Python source distribution build could not be run because setuptools/build tooling is not installed in the selected Python environment; the exact `MANIFEST.in` exclusions are present for setuptools builds.
+The seven unresolved imported files are each marked `export-ignore` in `.gitattributes` and exactly excluded in `MANIFEST.in`. Git archive verification omits all seven while retaining source-exact fixtures. A Python source distribution build could not be run because setuptools and `build` are not installed in the selected Python environment; the exact `MANIFEST.in` exclusions are present for setuptools builds.
 
 ## Test results
 
-Using `/private/tmp/pythonore-venv/bin/python` (Python 3.12.13, QuantLib 1.44) with `INGOT_NATIVE_ORACLE` unset, the final full suite passed: **88 passed, 11 native tests skipped**. The hardened current lane again passed all six single swaps and 261 cashflow rows; the historical minimal EUR lane passed 60 rows. No C++ ORE run was performed. Calibration, CSA integration, native parity, and end-to-end XML pricing performance remain outside this harness.
+Using `/private/tmp/pythonore-venv/bin/python` (Python 3.12.13, QuantLib 1.44) with `INGOT_NATIVE_ORACLE` unset, the final full suite passed: **134 passed, 11 native tests skipped**. The hardened current lane again passed all six single swaps and 261 cashflow rows; the historical minimal EUR lane passed 60 rows. No C++ ORE run was performed. Calibration, CSA integration, native parity, and end-to-end XML pricing performance remain outside this harness.
