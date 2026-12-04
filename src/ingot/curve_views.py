@@ -27,6 +27,10 @@ class ContinuousCurveView:
             raise ValueError("discount factor must be finite and positive")
         return value
 
+    def discount(self, time: float) -> float:
+        """Continuous-time protocol used by the LGM bond and numeraire formulas."""
+        return self.discount_time(time)
+
     def discount_date(self, value_date: date) -> float:
         if value_date < self.reference_date:
             raise ValueError("date precedes curve reference date")
