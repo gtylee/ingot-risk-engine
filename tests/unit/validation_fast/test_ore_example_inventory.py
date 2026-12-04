@@ -177,6 +177,9 @@ def test_report_acceptance_requires_declared_headers_and_unique_keys(tmp_path):
     path = output / "npv.csv"
     row = {column: "0" for column in schema.columns}
     row["#TradeId"] = "swap-1"
+    row.update({"TradeType": "Swap", "Maturity": "2028-01-01",
+                "NpvCurrency": "EUR", "BaseCurrency": "EUR",
+                "NotionalCurrency": "EUR"})
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=schema.columns)
         writer.writeheader()
@@ -186,12 +189,37 @@ def test_report_acceptance_requires_declared_headers_and_unique_keys(tmp_path):
     assert manifest["complete"] is True
     assert manifest["reports"][0]["key_columns"] == ["#TradeId"]
 
+    for bad in ("NaN", "Infinity", "not-a-number", "", "#N/A"):
+        altered = dict(row, NPV=bad)
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=schema.columns)
+            writer.writeheader()
+            writer.writerow(altered)
+        rejected = runner.build_report_manifest(output, active)
+        assert rejected["complete"] is False
+        assert rejected["reports"][0]["validation_errors"]
+
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=schema.columns)
+        writer.writeheader()
+        writer.writerow(row)
+
     with path.open("a", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=schema.columns)
         writer.writerow(row)
     duplicate = runner.build_report_manifest(output, active)
     assert duplicate["complete"] is False
     assert duplicate["reports"][0]["key_status"] == "MISSING_OR_DUPLICATE_KEYS"
+
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=schema.columns)
+        writer.writeheader()
+        writer.writerow({**row, "Maturity": "2028-13-01"})
+    assert runner.build_report_manifest(output, active)["complete"] is False
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=schema.columns)
+        writer.writeheader()
+        writer.writerow(row)
 
     unsupported = runner.build_report_manifest(
         output, [{"type": "sensitivity", "parameters": {"sensitivityOutputFile": "npv.csv"}}]
@@ -222,3 +250,24 @@ def test_runner_report_records_contract_and_effective_source_hash():
     assert len(source["effective_python_source_sha256"]) == 64
     assert source["source_file_count"] > 0
     assert "adapters" in source["source_hash_scope"]
+
+
+def test_report_row_types_width_and_declared_absence_markers():
+    from ingot.validation.fast import REPORT_SCHEMAS
+
+    schema = REPORT_SCHEMAS["cashflow"]
+    row = {column: "0" for column in schema.columns}
+    row.update({"#TradeId": "swap-1", "Type": "Swap", "CashflowNo": "1",
+                "LegNo": "0", "PayDate": "2028-01-01", "FlowType": "Interest",
+                "Currency": "EUR", "AccrualStartDate": "2027-07-01",
+                "AccrualEndDate": "2028-01-01", "fixingDate": "#N/A",
+                "fixingValue": "#N/A", "BaseCurrency": "EUR",
+                "FloorStrike": "#N/A", "CapStrike": "#N/A",
+                "FloorVolatility": "#N/A", "CapVolatility": "#N/A",
+                "EffectiveFloorVolatility": "#N/A",
+                "EffectiveCapVolatility": "#N/A"})
+    assert runner._validate_report_rows("cashflow", schema, [row]) == []
+    assert runner._validate_report_rows("cashflow", schema, [{**row, "Amount": "#N/A"}])
+    assert runner._validate_report_rows("cashflow", schema, [{**row, "LegNo": "one"}])
+    assert runner._validate_report_rows("cashflow", schema, [{**row, None: ["extra"]}])
+    assert runner._validate_report_rows("cashflow", schema, [{**row, "PayDate": "2028-02-30"}])

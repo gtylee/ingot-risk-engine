@@ -6,14 +6,17 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -45,6 +48,17 @@ DEFAULT_MATRIX = (
 )
 FORBIDDEN_INPUT_COMPONENTS = {"output", "expectedoutput", "reference", "references",
                               "cache", ".cache", "generated", "results"}
+OPTIONAL_NUMERIC_ABSENCE = {
+    "npv": {"NPV(Base)", "Notional(Base)"},
+    "cashflow": {"fixingValue", "FXRate(Local-Base)", "PresentValue(Base)",
+                 "FloorStrike", "CapStrike", "FloorVolatility", "CapVolatility",
+                 "EffectiveFloorVolatility", "EffectiveCapVolatility"},
+}
+DATE_FIELDS = {"npv": {"Maturity"},
+               "cashflow": {"PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"}}
+OPTIONAL_DATE_ABSENCE = {"cashflow": {"fixingDate"}}
+OPTIONAL_EMPTY_TEXT = {"npv": {"NettingSet", "CounterParty"}}
+OPTIONAL_TEXT_ABSENCE = {"npv": {"NpvCurrency", "NotionalCurrency"}}
 
 sys.path.insert(0, str(REPO / "scripts"))
 import ore_example_inventory as inventory  # noqa: E402
@@ -253,6 +267,48 @@ def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]
     return specs
 
 
+def _validate_report_rows(analytic: str, schema: Any,
+                          rows: list[dict[str, str]]) -> list[str]:
+    errors: list[str] = []
+    for number, row in enumerate(rows, 2):
+        if None in row or set(row) != set(schema.columns):
+            errors.append(f"row {number}: CSV width differs from header")
+            continue
+        for column in schema.columns:
+            value = row[column]
+            if value is None:
+                errors.append(f"row {number}: missing {column}")
+                continue
+            value = value.strip()
+            if column in schema.numeric:
+                if value == "#N/A" and column in OPTIONAL_NUMERIC_ABSENCE.get(analytic, set()):
+                    continue
+                try:
+                    numeric = float(value)
+                except ValueError:
+                    errors.append(f"row {number}: invalid numeric {column}={value!r}")
+                    continue
+                if not math.isfinite(numeric):
+                    errors.append(f"row {number}: non-finite numeric {column}={value!r}")
+            elif column in DATE_FIELDS.get(analytic, set()):
+                if value == "#N/A" and column in OPTIONAL_DATE_ABSENCE.get(analytic, set()):
+                    continue
+                try:
+                    parsed = date.fromisoformat(value)
+                    if parsed.isoformat() != value:
+                        raise ValueError("noncanonical date")
+                except ValueError:
+                    errors.append(f"row {number}: invalid date {column}={value!r}")
+            elif column in {"CashflowNo", "LegNo"}:
+                if not re.fullmatch(r"[0-9]+", value):
+                    errors.append(f"row {number}: invalid integer key {column}={value!r}")
+            elif not value and column not in OPTIONAL_EMPTY_TEXT.get(analytic, set()):
+                errors.append(f"row {number}: missing required {column}")
+            elif value == "#N/A" and column not in OPTIONAL_TEXT_ABSENCE.get(analytic, set()):
+                errors.append(f"row {number}: unsupported absence {column}")
+    return errors
+
+
 def build_report_manifest(output_root: Path, active_analytics: list[dict[str, Any]]) -> dict[str, Any]:
     specs = _report_specs(active_analytics)
     report_items: list[dict[str, Any]] = []
@@ -313,13 +369,15 @@ def build_report_manifest(output_root: Path, active_analytics: list[dict[str, An
             issues.append(f"{spec['file']!r} header does not match schema v{schema.version}")
         else:
             item["key_columns"] = list(schema.keys)
-            key_rows = [tuple(row.get(key, "") for key in schema.keys) for row in rows]
+            row_errors = _validate_report_rows(spec["analytic"], schema, rows)
+            key_rows = [tuple(row.get(key) or "" for key in schema.keys) for row in rows]
             unique = len(set(key_rows)) == len(key_rows)
             nonempty = all(all(value.strip() for value in key) for key in key_rows)
             item["key_status"] = "PASS" if unique and nonempty else "MISSING_OR_DUPLICATE_KEYS"
-            item["status"] = "PASS" if unique and nonempty and rows else "INCOMPLETE"
+            item["validation_errors"] = row_errors[:20]
+            item["status"] = "PASS" if unique and nonempty and rows and not row_errors else "INCOMPLETE"
             if item["status"] != "PASS":
-                issues.append(f"{spec['file']!r} is empty or has missing/duplicate keys")
+                issues.append(f"{spec['file']!r} is empty or has invalid rows/keys")
         report_items.append(item)
     complete = bool(specs) and not missing and not issues and all(x["status"] == "PASS" for x in report_items)
     return {"complete": complete, "expected_report_count": len(specs), "missing": missing,
@@ -579,6 +637,21 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
                                              case.get("ingot_derived_pricing_only", {})]
             if lane
         ) else "FAIL",
+        "harness_completed": all(
+            case.get("ingot_original", {}).get("status") in {
+                "PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST",
+                "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST", "EXECUTION_FAILURE"
+            } for case in records
+        ),
+        "numerical_acceptance_status": (
+            "PASS" if records and all(
+                case["ingot_original"].get("status") == "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+                and (not args.compare_pythonore or all(
+                    case.get("pythonore_reference_lanes", {}).get(lane, {}).get(
+                        "comparison", {}).get("status") == "PASS"
+                    for lane in args.reference_lane
+                )) for case in records) else "NOT_ACHIEVED"
+        ),
         "source": {**_source_provenance(),
                    "ore_repository": source.repo, "ore_commit": source.commit,
                    "working_tree_read": False, "python": sys.version,
