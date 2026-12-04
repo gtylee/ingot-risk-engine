@@ -5,6 +5,14 @@ date grids. Inputs use `[date, path]` layout. Dates must be supplied for every
 observation, margin call, settlement, default and closeout; no interpolation,
 clipping or extrapolation is performed.
 
+The typed adapter accepts only `TradeMarkCube` values with an explicit
+`ScenarioIdentity`, `NettingAssignments`, and expected identity from the caller.
+It requires exact identity equality (including run, measure, clock and ordered
+path IDs), trade assignment order, exact date grids, and agreement among mark,
+CSA, base and measure currencies. `DiscountedMarkCube` inputs are rejected.
+The adapter aggregates only the named netting set before calling the pure ledger.
+It does not create a new scenario identity or connect to CVA/DVA.
+
 ## Accepted mechanics
 
 For netting value `V`, the signed target is

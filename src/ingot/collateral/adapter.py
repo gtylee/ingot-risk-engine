@@ -1,0 +1,80 @@
+"""Scenario-identified adapters from raw exposure marks into collateral paths."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, TradeMarkCube
+from ingot.scenario_identity import ScenarioIdentity
+
+from .closeout import collateralized_closeout_paths
+from .margin import collateral_paths
+from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule,
+                    CollateralStatePaths, CollateralizedCloseoutPaths)
+
+
+def _raw_netting_values(marks: TradeMarkCube, assignments: NettingAssignments,
+                        netting_set: str, schedule: MarginEventSchedule,
+                        terms: CsaTerms, expected_identity: ScenarioIdentity):
+    if isinstance(marks, DiscountedMarkCube):
+        raise TypeError("collateral requires raw TradeMarkCube marks; deflated marks are unsupported")
+    if not isinstance(marks, TradeMarkCube):
+        raise TypeError("collateral adapter requires a raw TradeMarkCube")
+    if not isinstance(expected_identity, ScenarioIdentity) or marks.identity != expected_identity:
+        raise ValueError("raw marks must match the expected scenario run, measure, clock and path identity")
+    if marks.identity.path_ids != marks.path_ids:
+        raise ValueError("raw mark path ordering must match scenario identity")
+    if marks.currency.upper() != terms.currency.upper():
+        raise ValueError("raw mark and CSA currencies must match")
+    if marks.currency.upper() != expected_identity.measure_currency:
+        raise ValueError("raw mark currency must match scenario measure currency for same-currency collateral")
+    if marks.clock_id != expected_identity.day_counter:
+        raise ValueError("raw mark clock must match scenario identity")
+    if schedule.dates[0] != expected_identity.clock_reference_date:
+        raise ValueError("margin grid start must match scenario clock reference date")
+    if marks.dates != schedule.dates:
+        raise ValueError("raw mark and margin date grids must match exactly")
+    if assignments.trade_ids != marks.trade_ids:
+        raise ValueError("netting assignments must match raw mark trade order exactly")
+    if not netting_set:
+        raise ValueError("netting_set is required")
+    selected = tuple(i for i, name in enumerate(assignments.netting_sets) if name == netting_set)
+    if not selected:
+        raise ValueError(f"netting set {netting_set!r} has no assigned raw marks")
+    npaths = len(marks.path_ids)
+    return tuple(tuple(sum(marks.marks[i][p][d] for i in selected)
+                       for p in range(npaths)) for d in range(len(marks.dates)))
+
+
+def collateral_paths_from_raw_marks(
+    marks: TradeMarkCube,
+    assignments: NettingAssignments,
+    netting_set: str,
+    schedule: MarginEventSchedule,
+    terms: CsaTerms,
+    *,
+    expected_identity: ScenarioIdentity,
+    initial_vm: float = 0.0,
+) -> CollateralStatePaths:
+    """Aggregate one netting set of identified raw trade marks, then run VM."""
+    values = _raw_netting_values(marks, assignments, netting_set, schedule, terms, expected_identity)
+    result = collateral_paths(marks.dates, values, schedule, terms, initial_vm=initial_vm)
+    return replace(result, identity=expected_identity)
+
+
+def collateralized_closeout_from_raw_marks(
+    marks: TradeMarkCube,
+    assignments: NettingAssignments,
+    netting_set: str,
+    margin_schedule: MarginEventSchedule,
+    closeout_schedule: CloseoutSchedule,
+    terms: CsaTerms,
+    *,
+    expected_identity: ScenarioIdentity,
+    initial_vm: float = 0.0,
+) -> CollateralizedCloseoutPaths:
+    """Run exact-grid closeout from raw marks after validating scenario identity."""
+    values = _raw_netting_values(marks, assignments, netting_set, margin_schedule,
+                                 terms, expected_identity)
+    result = collateralized_closeout_paths(marks.dates, values, margin_schedule,
+                                            closeout_schedule, terms, initial_vm=initial_vm)
+    return replace(result, identity=expected_identity)

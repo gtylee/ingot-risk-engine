@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Sequence
 import math
+from ingot.scenario_identity import ScenarioIdentity
 
 
 def _ordered_dates(values: Sequence[date], name: str, *, allow_empty: bool = False):
@@ -70,6 +71,7 @@ class CollateralStatePaths:
     pending: tuple[tuple[float, ...], ...]
     target: tuple[tuple[float, ...], ...]
     currency: str
+    identity: ScenarioIdentity | None = None
 
 
 @dataclass(frozen=True)
@@ -102,3 +104,4 @@ class CollateralizedCloseoutPaths:
     raw_exposure: tuple[tuple[float, ...], ...]  # [default event, path]
     frozen_collateral: tuple[tuple[float, ...], ...]
     currency: str
+    identity: ScenarioIdentity | None = None
