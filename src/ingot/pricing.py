@@ -1,44 +1,103 @@
-"""Pure signed-cashflow valuation for the first INGOT acceptance slice."""
+"""Pure valuation of market-evaluated rates cashflows and FX forwards."""
 
 from __future__ import annotations
 
 from math import isfinite
 
-from ingot.domain import CompiledCashflow, PricedCashflow, PricingResult, RunRequest
+from ingot.domain import (
+    CompiledCashflow,
+    EvaluatedFXForward,
+    FXForward,
+    PricedCashflow,
+    PricingResult,
+    RunRequest,
+    Swap,
+    TradeValuation,
+)
 
 
 class UnsupportedConfiguration(ValueError):
     """Raised when a request is outside the explicitly supported MVP."""
 
 
-def price(request: RunRequest, flows: tuple[CompiledCashflow, ...]) -> PricingResult:
-    """Discount already-compiled fixed/float cashflows without external I/O.
+def price(
+    request: RunRequest,
+    flows: tuple[CompiledCashflow | EvaluatedFXForward, ...],
+) -> PricingResult:
+    """Price evaluated instruments, with all ``npvs`` expressed in base CCY.
 
-    ``coupon`` is the period rate (fixed rate or already-resolved floating rate
-    including spread); ``accrual`` is the year fraction. Payer flows are
-    negative from the trade's perspective and receiver flows are positive.
-    This first slice has no FX conversion: all priced cashflows must be in the
-    valuation base currency.
+    Rates cashflows are still restricted to the base currency in this MVP;
+    they may carry an explicit ``fx_to_base`` for local/base report values, but
+    no non-base swap curve/contract support is inferred here. FX forwards are
+    deliverable two-currency exchanges, valued by discounting each leg and
+    translating each present value into the base currency.
     """
     if not isinstance(request, RunRequest):
         raise TypeError("request must be a RunRequest")
     flows = tuple(flows)
-    if any(not isinstance(flow, CompiledCashflow) for flow in flows):
-        raise TypeError("flows must contain CompiledCashflow values")
+    if any(not isinstance(flow, (CompiledCashflow, EvaluatedFXForward)) for flow in flows):
+        raise TypeError("flows must contain CompiledCashflow or EvaluatedFXForward values")
 
     trades_by_id = {trade.trade_id: trade for trade in request.portfolio}
     npvs = {trade_id: 0.0 for trade_id in trades_by_id}
+    local_npvs = {trade_id: 0.0 for trade_id in trades_by_id}
+    valuation_ccy: dict[str, str] = {}
     seen: set[tuple[str, int, int]] = set()
     priced: list[PricedCashflow] = []
+    fx_valuations: dict[str, TradeValuation] = {}
 
-    for flow in flows:
-        if flow.trade_id not in trades_by_id:
+    for evaluated in flows:
+        if isinstance(evaluated, EvaluatedFXForward):
+            trade = trades_by_id.get(evaluated.trade_id)
+            if trade is None:
+                raise ValueError(f"valuation refers to unknown trade {evaluated.trade_id!r}")
+            if not isinstance(trade, FXForward):
+                raise ValueError(f"FX valuation supplied for non-FX trade {evaluated.trade_id!r}")
+            if evaluated.trade_id in fx_valuations:
+                raise ValueError(f"duplicate FX valuation for {evaluated.trade_id!r}")
+            # These factors map one unit of each currency into base currency.
+            base_npv = (
+                trade.bought_amount * evaluated.bought_discount_factor * evaluated.bought_fx_to_base
+                - trade.sold_amount * evaluated.sold_discount_factor * evaluated.sold_fx_to_base
+            )
+            factors = {
+                trade.bought_currency: evaluated.bought_fx_to_base,
+                trade.sold_currency: evaluated.sold_fx_to_base,
+            }
+            try:
+                local_factor = factors[evaluated.npv_currency]
+                notional_factor = factors[evaluated.notional_currency]
+            except KeyError as exc:
+                raise ValueError("FX report currencies must match one of the forward currencies") from exc
+            local_npv = base_npv / local_factor
+            notional_base = evaluated.notional * notional_factor
+            if not all(isfinite(x) for x in (base_npv, local_npv, notional_base)):
+                raise ValueError(f"non-finite valuation for FX trade {evaluated.trade_id!r}")
+            npvs[trade.trade_id] += base_npv
+            local_npvs[trade.trade_id] += local_npv
+            valuation_ccy[trade.trade_id] = evaluated.npv_currency
+            fx_valuations[trade.trade_id] = TradeValuation(
+                trade_id=trade.trade_id,
+                npv_local=local_npv,
+                npv_currency=evaluated.npv_currency,
+                npv_base=base_npv,
+                notional=evaluated.notional,
+                notional_currency=evaluated.notional_currency,
+                notional_base=notional_base,
+                maturity=trade.maturity,
+            )
+            continue
+
+        flow = evaluated
+        trade = trades_by_id.get(flow.trade_id)
+        if trade is None:
             raise ValueError(f"cashflow refers to unknown trade {flow.trade_id!r}")
+        if not isinstance(trade, Swap):
+            raise ValueError(f"cashflow supplied for non-swap trade {flow.trade_id!r}")
         key = (flow.trade_id, flow.leg_no, flow.cashflow_no)
         if key in seen:
             raise ValueError(f"duplicate cashflow key: {key!r}")
         seen.add(key)
-        trade = trades_by_id[flow.trade_id]
         if flow.leg_no >= len(trade.legs):
             raise ValueError(f"cashflow refers to missing leg {flow.leg_no} on {flow.trade_id!r}")
         leg = trade.legs[flow.leg_no]
@@ -46,7 +105,8 @@ def price(request: RunRequest, flows: tuple[CompiledCashflow, ...]) -> PricingRe
             raise ValueError(f"cashflow payer/currency does not match leg {flow.leg_no} on {flow.trade_id!r}")
         if flow.currency != request.context.base_currency:
             raise UnsupportedConfiguration(
-                f"FX conversion for {flow.currency} cashflows into {request.context.base_currency} is not implemented"
+                f"rates cashflow currency {flow.currency} differs from base {request.context.base_currency}; "
+                "cross-currency swap cashflows are not implemented"
             )
         if flow.pay_date <= request.context.asof:
             raise UnsupportedConfiguration(
@@ -55,16 +115,42 @@ def price(request: RunRequest, flows: tuple[CompiledCashflow, ...]) -> PricingRe
 
         unsigned = flow.notional * flow.coupon * flow.accrual
         amount = -unsigned if flow.payer else unsigned
-        present_value = amount * flow.discount_factor
-        if not isfinite(amount) or not isfinite(present_value):
+        present_value_local = amount * flow.discount_factor
+        present_value_base = present_value_local * flow.fx_to_base
+        if not all(isfinite(x) for x in (amount, present_value_local, present_value_base)):
             raise ValueError(f"non-finite amount or PV for cashflow {key!r}")
-        priced_flow = PricedCashflow(flow=flow, amount=amount, present_value=present_value)
-        priced.append(priced_flow)
-        npvs[flow.trade_id] += present_value
+        priced.append(PricedCashflow(flow=flow, amount=amount,
+                                    present_value=present_value_local,
+                                    present_value_base=present_value_base))
+        npvs[flow.trade_id] += present_value_base
+        local_npvs[flow.trade_id] += present_value_local
+        valuation_ccy.setdefault(flow.trade_id, flow.currency)
+        if valuation_ccy[flow.trade_id] != flow.currency:
+            raise UnsupportedConfiguration("a swap with mixed leg currencies is not supported")
 
-    return PricingResult(
-        context=request.context,
-        trades=request.portfolio,
-        cashflows=tuple(priced),
-        npvs=npvs,
-    )
+    valuations: list[TradeValuation] = []
+    for trade in request.portfolio:
+        if isinstance(trade, FXForward):
+            if trade.trade_id not in fx_valuations:
+                raise ValueError(f"missing evaluated FX valuation for {trade.trade_id!r}")
+            valuations.append(fx_valuations[trade.trade_id])
+        else:
+            currency = valuation_ccy.get(trade.trade_id, trade.legs[0].currency)
+            if any(leg.currency != currency for leg in trade.legs):
+                raise UnsupportedConfiguration("a swap with mixed leg currencies is not supported")
+            # ORE's NPV report uses the trade currency for a single-currency swap.
+            notional = trade.legs[0].notional
+            factor = next((f.flow.fx_to_base for f in priced if f.flow.trade_id == trade.trade_id), 1.0)
+            valuations.append(TradeValuation(
+                trade_id=trade.trade_id,
+                npv_local=local_npvs[trade.trade_id],
+                npv_currency=currency,
+                npv_base=npvs[trade.trade_id],
+                notional=notional,
+                notional_currency=currency,
+                notional_base=notional * factor,
+                maturity=max((f.flow.pay_date for f in priced if f.flow.trade_id == trade.trade_id),
+                             default=max(leg.end for leg in trade.legs)),
+            ))
+
+    return PricingResult(request.context, request.portfolio, tuple(priced), npvs, tuple(valuations))

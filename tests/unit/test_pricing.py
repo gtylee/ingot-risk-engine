@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ingot.domain import CompiledCashflow, RunRequest, Swap, SwapLeg, ValuationContext
+from ingot.domain import CompiledCashflow, EvaluatedFXForward, FXForward, RunRequest, Swap, SwapLeg, ValuationContext
 from ingot.pricing import UnsupportedConfiguration, price
 
 
@@ -113,8 +113,20 @@ def test_wrong_sign_metadata_or_currency_is_rejected() -> None:
     with pytest.raises(ValueError, match="payer/currency"):
         price(request(), (flow(payer=False),))
     usd_trade = Swap("T1", "CP1", "NS1", (leg(payer=True, currency="USD"),))
-    with pytest.raises(UnsupportedConfiguration, match="FX conversion"):
+    with pytest.raises(UnsupportedConfiguration, match="cross-currency swap cashflows"):
         price(request((usd_trade,)), (flow(currency="USD"),))
+
+
+def test_deliverable_fx_forward_uses_two_discounted_base_currency_legs() -> None:
+    trade = FXForward("FX1", "CP1", "NS1", date(2025, 7, 2), "GBP", 100.0, "USD", 125.0)
+    req = request((trade,))
+    evaluated = EvaluatedFXForward("FX1", 0.98, 0.97, 1.25, 1.0, "GBP", "GBP", 100.0)
+
+    result = price(req, (evaluated,))
+
+    assert result.npvs["FX1"] == pytest.approx(1.25)
+    assert result.valuations[0].npv_local == pytest.approx(1.0)
+    assert result.valuations[0].npv_currency == "GBP"
 
 
 def test_paid_or_valuation_date_cashflow_fails_closed() -> None:

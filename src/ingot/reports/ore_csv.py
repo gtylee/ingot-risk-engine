@@ -14,6 +14,7 @@ from datetime import date
 from calendar import isleap
 
 from ingot.domain import PricingResult
+from ingot.domain import FXForward, Swap
 
 NPV_COLUMNS = (
     "#TradeId", "TradeType", "Maturity", "MaturityTime", "NPV",
@@ -60,32 +61,53 @@ def _render_npv(result: PricingResult) -> str:
     flows_by_trade: dict[str, list] = {}
     for priced in result.cashflows:
         flows_by_trade.setdefault(priced.flow.trade_id, []).append(priced.flow)
+    valuations = {valuation.trade_id: valuation for valuation in result.valuations}
     rows = []
     for trade in result.trades:
+        valuation = valuations.get(trade.trade_id)
         flows = flows_by_trade.get(trade.trade_id, [])
-        maturity = max((flow.pay_date for flow in flows), default=max(leg.end for leg in trade.legs))
-        currencies = {leg.currency for leg in trade.legs}
-        notionals = [abs(leg.notional) for leg in trade.legs]
-        currency = next(iter(currencies)) if len(currencies) == 1 else NA
-        npv = result.npvs[trade.trade_id]
-        same_base = currency == result.context.base_currency
+        if valuation is not None:
+            maturity = valuation.maturity
+            currency = valuation.npv_currency
+            npv = valuation.npv_local
+            npv_base = valuation.npv_base
+            notional = valuation.notional
+            notional_currency = valuation.notional_currency
+            notional_base = valuation.notional_base
+        else:
+            # Backward-compatible path for the first slice's hand-built unit
+            # fixtures. Production engine results provide explicit valuations.
+            if not isinstance(trade, Swap):
+                raise ValueError(f"missing typed valuation for trade {trade.trade_id!r}")
+            maturity = max((flow.pay_date for flow in flows), default=max(leg.end for leg in trade.legs))
+            currencies = {leg.currency for leg in trade.legs}
+            notionals = [abs(leg.notional) for leg in trade.legs]
+            currency = next(iter(currencies)) if len(currencies) == 1 else NA
+            npv = result.npvs[trade.trade_id]
+            same_base = currency == result.context.base_currency
+            npv_base = npv if same_base else None
+            notional = max(notionals, default=0.0)
+            notional_currency = currency
+            notional_base = notional if same_base else None
         rows.append({
             "#TradeId": trade.trade_id,
-            "TradeType": "Swap",
+            "TradeType": "Swap" if isinstance(trade, Swap) else "FxForward",
             "Maturity": maturity.isoformat(),
             "MaturityTime": format(_maturity_time(result.context.asof, maturity), ".6f"),
             "NPV": _num(npv), "NpvCurrency": currency,
-            "NPV(Base)": _num(npv) if same_base else NA,
+            "NPV(Base)": _num(npv_base) if npv_base is not None else NA,
             "BaseCurrency": result.context.base_currency,
-            "Notional": _num(max(notionals, default=0.0)),
-            "NotionalCurrency": currency,
-            "Notional(Base)": _num(max(notionals, default=0.0)) if same_base else NA,
+            "Notional": _num(notional),
+            "NotionalCurrency": notional_currency,
+            "Notional(Base)": _num(notional_base) if notional_base is not None else NA,
             "NettingSet": trade.netting_set, "CounterParty": trade.counterparty,
         })
     return _csv(NPV_COLUMNS, rows)
 
 
 def _render_flows(result: PricingResult) -> str:
+    if any(isinstance(trade, FXForward) for trade in result.trades):
+        raise ValueError("cashflow report for FX forwards is not supported; request NPV only")
     rows = []
     trades_by_id = {trade.trade_id: trade for trade in result.trades}
     for priced in result.cashflows:

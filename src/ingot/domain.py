@@ -110,10 +110,49 @@ class Swap:
         object.__setattr__(self, "legs", legs)
 
 
+def _currency(value: str, field: str) -> str:
+    ccy = _text(value, field, upper=True)
+    if len(ccy) != 3 or not ccy.isascii() or not ccy.isalpha():
+        raise ValueError(f"{field} must be a three-letter currency code")
+    return ccy
+
+
+def _positive(value: float, field: str) -> None:
+    _finite(value, field)
+    if value <= 0:
+        raise ValueError(f"{field} must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class FXForward:
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    maturity: date
+    bought_currency: str
+    bought_amount: float
+    sold_currency: str
+    sold_amount: float
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _date(self.maturity, "maturity")
+        for name in ("bought_currency", "sold_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.bought_currency == self.sold_currency:
+            raise ValueError("FX forward currencies must differ")
+        for name in ("bought_amount", "sold_amount"):
+            _positive(getattr(self, name), name)
+
+
+Trade = Swap | FXForward
+
+
 @dataclass(frozen=True, slots=True)
 class RunRequest:
     context: ValuationContext
-    portfolio: tuple[Swap, ...]
+    portfolio: tuple[Trade, ...]
     input_dir: Path
     output_dir: Path
     market_data_file: Path
@@ -128,8 +167,8 @@ class RunRequest:
         if not isinstance(self.context, ValuationContext):
             raise ValueError("context must be a ValuationContext")
         portfolio = tuple(self.portfolio)
-        if any(not isinstance(trade, Swap) for trade in portfolio):
-            raise ValueError("portfolio must contain Swap values")
+        if any(not isinstance(trade, (Swap, FXForward)) for trade in portfolio):
+            raise ValueError("portfolio must contain supported Trade values")
         ids = [trade.trade_id for trade in portfolio]
         if len(ids) != len(set(ids)):
             raise ValueError("trade_id values must be unique in a portfolio")
@@ -144,6 +183,48 @@ class RunRequest:
         if not isinstance(self.reports, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.reports.items()):
             raise ValueError("reports must map string report names to string output paths")
         object.__setattr__(self, "reports", dict(self.reports))
+        if any(isinstance(trade, FXForward) for trade in portfolio) and any(
+            "cashflow" in name.lower() or "cashflow" in path.lower()
+            for name, path in self.reports.items()
+        ):
+            raise ValueError("cashflow reporting for FX forwards is not yet supported")
+
+
+@dataclass(frozen=True, slots=True)
+class CashflowSpec:
+    trade_id: str
+    leg_no: int
+    cashflow_no: int
+    pay_date: date
+    accrual_start: date
+    accrual_end: date
+    accrual: float
+    notional: float
+    payer: bool
+    currency: str
+    fixed_rate: float | None = None
+    index: str | None = None
+    spread: float = 0.0
+    fixing_date: date | None = None
+
+    def __post_init__(self) -> None:
+        # Validate structural fields using the identical evaluated cashflow contract.
+        CompiledCashflow(
+            self.trade_id, self.leg_no, self.cashflow_no, self.pay_date,
+            self.accrual_start, self.accrual_end, self.accrual,
+            self.notional, 0.0, self.payer, self.currency, 1.0, self.fixing_date,
+        )
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        object.__setattr__(self, "currency", _currency(self.currency, "currency"))
+        if (self.fixed_rate is None) == (self.index is None):
+            raise ValueError("cashflow spec requires exactly one fixed_rate or index")
+        if self.fixed_rate is not None:
+            _finite(self.fixed_rate, "fixed_rate")
+        if self.index is not None:
+            object.__setattr__(self, "index", _text(self.index, "index"))
+            if self.fixing_date is None:
+                raise ValueError("floating cashflow spec requires fixing_date")
+        _finite(self.spread, "spread")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +243,7 @@ class CompiledCashflow:
     discount_factor: float
     fixing_date: date | None = None
     fixing_value: float | None = None
+    fx_to_base: float = 1.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
@@ -190,8 +272,51 @@ class CompiledCashflow:
         object.__setattr__(self, "currency", ccy)
         if self.fixing_date is not None:
             _date(self.fixing_date, "fixing_date")
+        _positive(self.fx_to_base, "fx_to_base")
         if self.fixing_value is not None:
             _finite(self.fixing_value, "fixing_value")
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluatedFXForward:
+    trade_id: str
+    bought_discount_factor: float
+    sold_discount_factor: float
+    bought_fx_to_base: float
+    sold_fx_to_base: float
+    npv_currency: str
+    notional_currency: str
+    notional: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        for name in ("bought_discount_factor", "sold_discount_factor",
+                     "bought_fx_to_base", "sold_fx_to_base", "notional"):
+            _positive(getattr(self, name), name)
+        for name in ("npv_currency", "notional_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+
+
+@dataclass(frozen=True, slots=True)
+class TradeValuation:
+    trade_id: str
+    npv_local: float
+    npv_currency: str
+    npv_base: float
+    notional: float
+    notional_currency: str
+    notional_base: float
+    maturity: date
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        _date(self.maturity, "maturity")
+        for name in ("npv_local", "npv_base"):
+            _finite(getattr(self, name), name)
+        for name in ("notional", "notional_base"):
+            _positive(getattr(self, name), name)
+        for name in ("npv_currency", "notional_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,27 +324,31 @@ class PricedCashflow:
     flow: CompiledCashflow
     amount: float
     present_value: float
+    present_value_base: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.flow, CompiledCashflow):
             raise ValueError("flow must be a CompiledCashflow")
         _finite(self.amount, "amount")
         _finite(self.present_value, "present_value")
+        if self.present_value_base is not None:
+            _finite(self.present_value_base, "present_value_base")
 
 
 @dataclass(frozen=True, slots=True)
 class PricingResult:
     context: ValuationContext
-    trades: tuple[Swap, ...]
+    trades: tuple[Trade, ...]
     cashflows: tuple[PricedCashflow, ...]
     npvs: dict[str, float]
+    valuations: tuple[TradeValuation, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
             raise ValueError("context must be a ValuationContext")
         trades, flows = tuple(self.trades), tuple(self.cashflows)
-        if any(not isinstance(t, Swap) for t in trades):
-            raise ValueError("trades must contain Swap values")
+        if any(not isinstance(t, (Swap, FXForward)) for t in trades):
+            raise ValueError("trades must contain supported Trade values")
         if any(not isinstance(f, PricedCashflow) for f in flows):
             raise ValueError("cashflows must contain PricedCashflow values")
         if not isinstance(self.npvs, dict):
@@ -230,3 +359,11 @@ class PricingResult:
         object.__setattr__(self, "trades", trades)
         object.__setattr__(self, "cashflows", flows)
         object.__setattr__(self, "npvs", dict(self.npvs))
+        valuations = tuple(self.valuations)
+        if any(not isinstance(v, TradeValuation) for v in valuations):
+            raise ValueError("valuations must contain TradeValuation values")
+        if valuations and {v.trade_id for v in valuations} != {t.trade_id for t in trades}:
+            raise ValueError("valuations must cover all trades")
+        if len({v.trade_id for v in valuations}) != len(valuations):
+            raise ValueError("duplicate trade valuation")
+        object.__setattr__(self, "valuations", valuations)

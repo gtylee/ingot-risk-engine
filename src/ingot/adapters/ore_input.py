@@ -1,7 +1,8 @@
-"""Strict adapter for the first raw-input ORE-compatible acceptance slice.
+"""Strict adapter for the supported raw-input ORE-compatible pricing slice.
 
-The adapter deliberately supports a small, explicit subset: EUR fixed/float
-vanilla swaps, quote-based curve files, and NPV/cashflow analytics.  It never
+The adapter deliberately supports a small, explicit subset: fixed/float
+vanilla swaps, deliverable FX forwards, quote-based curve files, and NPV
+analytics (plus swap cashflows). It never
 reads native ORE output and rejects unsupported active features before the
 engine can publish reports.
 """
@@ -11,7 +12,7 @@ from datetime import date, datetime
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ingot.domain import RunRequest, Swap, SwapLeg, ValuationContext
+from ingot.domain import FXForward, RunRequest, Swap, SwapLeg, Trade, ValuationContext
 
 
 class UnsupportedInputError(ValueError):
@@ -133,24 +134,37 @@ def _parse_portfolio(path: Path) -> tuple[Swap, ...]:
     root = _xml(path)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
-    trades: list[Swap] = []
+    trades: list[Trade] = []
     for trade in root.findall("./Trade"):
-        if _single_text(trade, "./TradeType", "trade type").lower() != "swap":
-            raise UnsupportedInputError("initial acceptance slice supports Swap trades only")
-        data = trade.find("./SwapData")
-        if data is None:
-            raise ValueError("Swap trade is missing SwapData")
-        legs = tuple(_parse_leg(leg) for leg in data.findall("./LegData"))
-        if len(legs) != 2 or {leg.leg_type for leg in legs} != {"fixed", "float"}:
-            raise UnsupportedInputError("initial acceptance slice requires exactly one fixed and one floating leg")
-        if len({(leg.currency, leg.start, leg.end, leg.notional) for leg in legs}) != 1:
-            raise UnsupportedInputError("swap legs must share currency, dates, and constant notional")
-        if legs[0].currency != "EUR":
-            raise UnsupportedInputError("initial acceptance slice only supports EUR swaps")
         envelope = trade.find("./Envelope")
         cp = _single_text(envelope, "./CounterParty", "counterparty") if envelope is not None else "UNKNOWN"
         ns = (envelope.findtext("./NettingSetId") or cp).strip() if envelope is not None else "UNKNOWN"
-        trades.append(Swap(trade.attrib.get("id", ""), cp, ns, legs))
+        trade_id = trade.attrib.get("id", "")
+        kind = _single_text(trade, "./TradeType", "trade type").lower()
+        if kind == "swap":
+            data = trade.find("./SwapData")
+            if data is None:
+                raise ValueError("Swap trade is missing SwapData")
+            legs = tuple(_parse_leg(leg) for leg in data.findall("./LegData"))
+            if len(legs) != 2 or {leg.leg_type for leg in legs} != {"fixed", "float"}:
+                raise UnsupportedInputError("supported Swap requires exactly one fixed and one floating leg")
+            if len({(leg.currency, leg.start, leg.end, leg.notional) for leg in legs}) != 1:
+                raise UnsupportedInputError("swap legs must share currency, dates, and constant notional")
+            trades.append(Swap(trade_id, cp, ns, legs))
+        elif kind == "fxforward":
+            data = trade.find("./FxForwardData")
+            if data is None:
+                raise ValueError("FxForward trade is missing FxForwardData")
+            trades.append(FXForward(
+                trade_id, cp, ns,
+                _date_ore(_single_text(data, "./ValueDate", "FX forward value date"), "FX forward value"),
+                _single_text(data, "./BoughtCurrency", "bought currency"),
+                float(_single_text(data, "./BoughtAmount", "bought amount")),
+                _single_text(data, "./SoldCurrency", "sold currency"),
+                float(_single_text(data, "./SoldAmount", "sold amount")),
+            ))
+        else:
+            raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap and FxForward")
     return tuple(trades)
 
 
@@ -200,6 +214,9 @@ def read_request(ore_xml: Path) -> RunRequest:
             base_currency = _param(analytic, "baseCurrency", "EUR").upper()
     if not reports:
         raise ValueError("at least one supported active analytic is required")
+    portfolio = _parse_portfolio(portfolio_file)
+    if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
+        raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
     if base_currency is None:
         base_currency = "EUR"
     if base_currency != "EUR":
@@ -207,17 +224,15 @@ def read_request(ore_xml: Path) -> RunRequest:
 
     cfg = _xml(market_config)
     markets = root.find("./Markets")
-    configured_market = _param(markets, "pricing", "default") if markets is not None else "default"
+    if markets is None:
+        raise ValueError("ORE input is missing Markets configuration")
+    configured_market = _param(markets, "pricing")
     config = cfg.find(f"./Configuration[@id='{configured_market}']")
-    # Native ORE often uses a market name rather than a parameter setting; the
-    # first declared configuration is the only configuration supported here.
     if config is None:
-        config = cfg.find("./Configuration")
-    if config is None:
-        raise ValueError("market config must define a Configuration")
-    market_configuration = config.attrib.get("id", "default")
+        raise UnsupportedInputError(f"selected pricing market configuration {configured_market!r} is not defined")
+    market_configuration = configured_market
 
     return RunRequest(ValuationContext(asof, base_currency),
-                      _parse_portfolio(portfolio_file), input_dir, output_dir,
+                      portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
                       market_config, market_configuration, reports)

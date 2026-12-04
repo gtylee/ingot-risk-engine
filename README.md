@@ -9,6 +9,7 @@ valuation runtime. Scope and staged acceptance criteria are in
 ## Install and run
 
 Python 3.11+ is required. From a checkout, install with `python -m pip install -e .`.
+Install from this local checkout; the PyPI project named `ingot` is an unrelated package.
 The console entry point accepts the ORE XML file directly:
 
 ```sh
@@ -17,8 +18,10 @@ ingot path/to/Input/ore.xml
 
 INGOT only supports explicitly implemented configurations. Unsupported trade,
 analytics or convention inputs should fail closed rather than emit partial or
-misleading reports. The first acceptance slice is deterministic EUR fixed/float
-swap pricing; this is not a claim of general ORE parity.
+misleading reports. Deterministic EUR fixed/float swap pricing remains the only
+end-to-end native-verified instrument. The current second-slice code adds typed
+multi-trade and FX-forward valuation paths, but the GBP/USD forward matrix has
+not yet been validated against ORE.
 
 ## Validation against native ORE
 

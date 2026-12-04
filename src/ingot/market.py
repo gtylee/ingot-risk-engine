@@ -6,8 +6,11 @@ domain data; pricing and report code do not depend on QuantLib.
 """
 from __future__ import annotations
 
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime
 from math import exp
+from types import MappingProxyType
+from typing import Mapping
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -18,7 +21,27 @@ except ImportError as exc:  # fail clearly when optional runtime dep is missing
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 
 from ingot.adapters.ore_input import UnsupportedInputError
-from ingot.domain import CompiledCashflow, RunRequest, SwapLeg
+from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
+                          FXForward, RunRequest, Swap, SwapLeg)
+
+
+@dataclass(frozen=True, slots=True)
+class MarketSnapshot:
+    """Immutable raw market/configuration snapshot selected for one valuation."""
+    asof: date
+    base_currency: str
+    quote_values: Mapping[str, float]
+    curve_quotes: Mapping[str, tuple[tuple[str, float], ...]]
+    currency_discount_curves: Mapping[str, str]
+    index_forward_curves: Mapping[str, str]
+    fx_spots: Mapping[tuple[str, str], float]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
+            raise ValueError("snapshot asof must be a date")
+        for field in ("quote_values", "curve_quotes", "currency_discount_curves",
+                      "index_forward_curves", "fx_spots"):
+            object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
 def _date(value: date) -> ql.Date:
@@ -76,6 +99,8 @@ def _read_curve_quotes(request: RunRequest) -> tuple[dict[str, tuple[float, ...]
         ccy = (curve.findtext("./Currency") or "").strip().upper()
         if not curve_id or not ccy:
             continue
+        if curve_id in curve_ccy:
+            raise ValueError(f"duplicate curve identifier {curve_id!r}")
         curve_ccy[curve_id] = ccy
         qids: list[tuple[str, str]] = []
         for quote in curve.findall("./Segments/Direct/Quotes/Quote"):
@@ -109,18 +134,32 @@ def _read_curve_quotes(request: RunRequest) -> tuple[dict[str, tuple[float, ...]
 
     quotes: dict[str, tuple[float, ...]] = {}
     raw: dict[str, float] = {}
+    asof_text = request.context.asof.strftime("%Y%m%d")
     for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
         line = line.partition("#")[0].strip()
         if not line:
             continue
         parts = line.split()
         if len(parts) != 3:
-            continue  # unrelated quote conventions are outside this slice
-        _, qid, raw_value = parts
+            raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
+        quote_date, qid, raw_value = parts
         try:
-            raw[qid] = float(raw_value)
+            parsed_date = datetime.strptime(quote_date, "%Y%m%d").date()
+        except ValueError as exc:
+            raise ValueError(f"invalid market date on line {line_no}: {quote_date!r}") from exc
+        if parsed_date.strftime("%Y%m%d") != quote_date:
+            raise ValueError(f"invalid market date on line {line_no}: {quote_date!r}")
+        if quote_date != asof_text:
+            continue
+        if qid in raw:
+            raise ValueError(f"duplicate market quote {qid!r} for {quote_date}")
+        try:
+            value = float(raw_value)
         except ValueError as exc:
             raise ValueError(f"invalid market quote on line {line_no}: {line!r}") from exc
+        if not (-float("inf") < value < float("inf")):
+            raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
+        raw[qid] = value
 
     curves: dict[str, tuple[float, ...]] = {}
     for curve_id, qids in quote_specs.items():
@@ -214,6 +253,94 @@ def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str], ..
     return mapping
 
 
+def _selected_mappings(request: RunRequest) -> tuple[dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
+    root = ET.parse(request.market_config_file).getroot()
+    config = request.market_configuration
+    discounts: dict[str, str] = {}
+    forwards: dict[str, str] = {}
+    spots: dict[tuple[str, str], str] = {}
+    for section, target in (("DiscountingCurves", discounts), ("IndexForwardingCurves", forwards)):
+        node = root.find(f"./{section}[@id='{config}']")
+        if node is None:
+            continue
+        for child in node:
+            key = child.attrib.get("currency") if section == "DiscountingCurves" else child.attrib.get("name")
+            ref = (child.text or "").strip()
+            if not key or not ref.startswith("Yield/"):
+                continue
+            if key in target:
+                raise ValueError(f"duplicate {section} mapping for {key!r} in {config!r}")
+            parts = ref.split("/")
+            if len(parts) != 3 or not parts[1] or not parts[2]:
+                raise UnsupportedInputError(f"unsupported curve reference {ref!r}")
+            target[key.upper() if section == "DiscountingCurves" else key] = parts[2]
+    spot_node = root.find(f"./FxSpots[@id='{config}']")
+    if spot_node is not None:
+        for child in spot_node.findall("./FxSpot"):
+            pair = (child.attrib.get("pair") or "").strip().upper()
+            ref = (child.text or "").strip()
+            if len(pair) != 6 or not pair.isalpha() or not ref:
+                raise UnsupportedInputError(f"invalid FX spot mapping {ET.tostring(child, encoding='unicode')}")
+            key = (pair[:3], pair[3:])
+            if key in spots:
+                raise ValueError(f"duplicate FX spot mapping {pair!r}")
+            spots[key] = ref
+    return discounts, forwards, spots
+
+
+def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
+    """Load raw, selected market quotes and explicit curve/FX orientations."""
+    discounts, forwards, spot_refs = _selected_mappings(request)
+    _, curve_names = _read_curve_quotes(request)
+    raw: dict[str, float] = {}
+    asof_text = request.context.asof.strftime("%Y%m%d")
+    for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) != 3:
+            raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
+        qdate, qid, value_text = fields
+        try:
+            qdate_obj = datetime.strptime(qdate, "%Y%m%d").date()
+        except ValueError as exc:
+            raise ValueError(f"invalid market date on line {line_no}: {qdate!r}") from exc
+        if qdate_obj.strftime("%Y%m%d") != qdate:
+            raise ValueError(f"invalid market date on line {line_no}: {qdate!r}")
+        if qdate != asof_text:
+            continue
+        if qid in raw:
+            raise ValueError(f"duplicate market quote {qid!r} for {qdate}")
+        try:
+            value = float(value_text)
+        except ValueError as exc:
+            raise ValueError(f"invalid market quote on line {line_no}: {line!r}") from exc
+        if not (-float("inf") < value < float("inf")):
+            raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
+        raw[qid] = value
+    curve_lines = _curve_quote_ids(request)
+    parsed_curves: dict[str, tuple[tuple[str, float], ...]] = {}
+    for curve, specs in curve_lines.items():
+        entries = []
+        for qid, tenor in specs:
+            if qid not in raw:
+                raise ValueError(f"missing raw quote {qid!r} required by curve {curve}")
+            entries.append((tenor, raw[qid]))
+        parsed_curves[curve] = tuple(entries)
+    spots: dict[tuple[str, str], float] = {}
+    required_spots = spot_refs.items() if any(isinstance(t, FXForward) for t in request.portfolio) else ()
+    for pair, qid in required_spots:
+        if qid not in raw:
+            raise ValueError(f"missing raw FX spot {qid!r} for {pair[0]}{pair[1]}")
+        value = raw[qid]
+        if value <= 0:
+            raise ValueError(f"FX spot {qid!r} must be positive")
+        spots[pair] = value
+    return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
+                          parsed_curves, discounts, forwards, spots)
+
+
 def _fixing_lookup(request: RunRequest, index: str, fixing_date: date) -> float | None:
     if request.fixing_data_file is None or not request.fixing_data_file.exists():
         return None
@@ -246,6 +373,7 @@ def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar
 
 def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow, ...]:
     """Compile a supported EUR vanilla swap from raw ORE input files only."""
+    snapshot = load_market_snapshot(request)
     curve_cfg = _curve_quote_ids(request)
     curve_quotes, curve_names = _read_curve_quotes(request)
     # Eagerly build all referenced curves so missing raw quotes fail before
@@ -257,7 +385,9 @@ def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow, ...]:
             built[curve_id] = _make_curve(request, curve_id, curve_cfg, curve_quotes)
 
     asof = _date(request.context.asof)
-    ql.Settings.instance().evaluationDate = asof
+    settings = ql.Settings.instance()
+    old_evaluation_date = settings.evaluationDate
+    settings.evaluationDate = asof
     todays = ET.parse(request.market_config_file).getroot()
     config = request.market_configuration
     discounts: dict[str, str] = {}
@@ -269,8 +399,35 @@ def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow, ...]:
             if ccy and ref:
                 discounts[ccy] = ref
 
-    flows: list[CompiledCashflow] = []
+    flows: list[CompiledCashflow | EvaluatedFXForward] = []
     for trade in request.portfolio:
+        if isinstance(trade, FXForward):
+            maturity = _date(trade.maturity)
+            def fx_to_base(ccy: str) -> float:
+                if ccy == request.context.base_currency:
+                    return 1.0
+                pair = (request.context.base_currency, ccy)
+                reverse = (ccy, request.context.base_currency)
+                if pair in snapshot.fx_spots:
+                    return 1.0 / snapshot.fx_spots[pair]
+                if reverse in snapshot.fx_spots:
+                    return snapshot.fx_spots[reverse]
+                raise UnsupportedInputError(f"no explicit FX spot from {ccy} to base {request.context.base_currency}")
+            if trade.maturity <= request.context.asof:
+                raise UnsupportedInputError(f"FX forward {trade.trade_id} must mature after the valuation date")
+            factors: dict[str, float] = {}
+            for ccy in (trade.bought_currency, trade.sold_currency):
+                curve_id = snapshot.currency_discount_curves.get(ccy)
+                if not curve_id or curve_id not in built:
+                    raise UnsupportedInputError(f"no supported discount curve for FX currency {ccy}")
+                factors[ccy] = built[curve_id].discount(maturity)
+            # Native ORE reports FX forward NPVs in the bought currency and notional there.
+            flows.append(EvaluatedFXForward(
+                trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
+                fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
+                trade.bought_currency, trade.bought_currency, trade.bought_amount,
+            ))
+            continue
         for leg_no, leg in enumerate(trade.legs):
             periods, calendar = _schedules(leg)
             if leg.currency not in discounts:
@@ -318,4 +475,5 @@ def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow, ...]:
                     accrual, leg.notional, coupon, leg.payer, leg.currency,
                     discount_factor, fixing_date, fixing_value if leg.leg_type == "float" else None,
                 ))
+    settings.evaluationDate = old_evaluation_date
     return tuple(flows)
