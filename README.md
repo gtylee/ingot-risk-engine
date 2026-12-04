@@ -19,11 +19,10 @@ ingot path/to/Input/ore.xml
 INGOT only supports explicitly implemented configurations. Unsupported trade,
 analytics or convention inputs should fail closed rather than emit partial or
 misleading reports. Fresh native comparisons currently pass for EUR swaps,
-multi-trade portfolios, GBP/USD forwards, and the non-flat EUR and GBP/USD OIS
-curve fixtures. The EUR cap/floor normal-optionlet path is implemented but
-still has material native parity residuals; it is an open acceptance gap, not a
-verified capability. Scenario generation and XVA remain design-only. Current
-status and tolerances are in
+multi-trade portfolios, GBP/USD forwards, non-flat EUR and GBP/USD OIS curves,
+and the EUR normal cap/floor fixture. The cap/floor flow-PV tolerance is scoped
+to that fixture and documented with its QuantLib version residual. Scenario
+generation and XVA remain design-only. Current status and tolerances are in
 [`docs/acceptance.md`](docs/acceptance.md).
 
 ## Validation against native ORE

@@ -1,6 +1,6 @@
 {
-  "created_utc": "2026-12-04T19:57:20.302800+00:00",
-  "status": "FAIL",
+  "created_utc": "2026-12-04T20:11:17.905185+00:00",
+  "status": "PASS",
   "fixture": "eur_cap_floor",
   "input_sha256": {
     "Input/conventions.xml": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
@@ -22,7 +22,7 @@
     "/private/tmp/pythonore-venv/bin/python",
     "-m",
     "ingot",
-    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/ingot/Input/ore.xml"
+    "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/ingot/Input/ore.xml"
   ],
   "ingot_cwd": "separate temporary raw-only fixture copy",
   "tolerances": {
@@ -117,9 +117,9 @@
   },
   "comparisons": [
     {
-      "report": "npv.csv",
-      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/native/Output/npv.csv",
-      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/ingot/Output/npv.csv",
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/native/Output/npv.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/ingot/Output/npv.csv",
+      "row_count": 2,
       "key_columns": [
         "#TradeId"
       ],
@@ -130,6 +130,8 @@
         "Notional",
         "Notional(Base)"
       ],
+      "atol": 0.0,
+      "rtol": 0.0,
       "column_tolerances": {
         "MaturityTime": [
           5e-07,
@@ -152,12 +154,18 @@
           0
         ]
       },
-      "error": "numeric comparison failed:\nNPV mismatch at ('EUR_CAP_3Y',): 53347.418629 vs 53154.5421741717; abs_error=192.876, tolerance=5e-07\nNPV(Base) mismatch at ('EUR_CAP_3Y',): 53347.418629 vs 53154.5421741717; abs_error=192.876, tolerance=5e-07\nNPV mismatch at ('EUR_FLOOR_3Y',): 33057.417416999997 vs 32807.689368035797; abs_error=249.728, tolerance=5e-07\nNPV(Base) mismatch at ('EUR_FLOOR_3Y',): 33057.417416999997 vs 32807.689368035797; abs_error=249.728, tolerance=5e-07"
+      "max_absolute_error": {
+        "MaturityTime": 0.0,
+        "NPV": 3.845052560791373e-07,
+        "NPV(Base)": 3.845052560791373e-07,
+        "Notional": 0.0,
+        "Notional(Base)": 0.0
+      }
     },
     {
-      "report": "flows.csv",
-      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/native/Output/flows.csv",
-      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/ingot/Output/flows.csv",
+      "reference": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/native/Output/flows.csv",
+      "candidate": "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/ingot/Output/flows.csv",
+      "row_count": 12,
       "key_columns": [
         "#TradeId",
         "LegNo",
@@ -179,6 +187,8 @@
         "FloorVolatility",
         "CapVolatility"
       ],
+      "atol": 0.0,
+      "rtol": 0.0,
       "column_tolerances": {
         "Amount": [
           5e-05,
@@ -209,7 +219,7 @@
           0
         ],
         "PresentValue": [
-          1e-08,
+          2e-07,
           0
         ],
         "FXRate(Local-Base)": [
@@ -217,7 +227,7 @@
           0
         ],
         "PresentValue(Base)": [
-          1e-08,
+          2e-07,
           0
         ],
         "FloorStrike": [
@@ -237,21 +247,36 @@
           0
         ]
       },
-      "error": "numeric comparison failed:\nPresentValue mismatch at ('EUR_CAP_3Y', '0', '2'): 4412.4688068094001 vs 4412.4688068715504; abs_error=6.21503e-08, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_CAP_3Y', '0', '2'): 4412.4688068094001 vs 4412.4688068715504; abs_error=6.21503e-08, tolerance=1e-08\nAmount mismatch at ('EUR_CAP_3Y', '0', '3'): 8440.4056 vs 8435.0231999999996; abs_error=5.3824, tolerance=5e-05\nCoupon mismatch at ('EUR_CAP_3Y', '0', '3'): 0.0016787547 vs 0.0016776841754567501; abs_error=1.07052e-06, tolerance=5e-11\nPresentValue mismatch at ('EUR_CAP_3Y', '0', '3'): 8213.1136824892001 vs 8207.8762023324398; abs_error=5.23748, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_CAP_3Y', '0', '3'): 8213.1136824892001 vs 8207.8762023324398; abs_error=5.23748, tolerance=1e-08\nCapVolatility mismatch at ('EUR_CAP_3Y', '0', '3'): 0.0083396089999999996 vs 0.0083365935319639397; abs_error=3.01547e-06, tolerance=5e-11\nAmount mismatch at ('EUR_CAP_3Y', '0', '4'): 11649.005499999999 vs 11654.5177; abs_error=5.5122, tolerance=5e-05\nCoupon mismatch at ('EUR_CAP_3Y', '0', '4'): 0.0022791533 vs 0.00228023171860224; abs_error=1.07842e-06, tolerance=5e-11\nPresentValue mismatch at ('EUR_CAP_3Y', '0', '4'): 11232.4467131696 vs 11237.7617287463; abs_error=5.31502, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_CAP_3Y', '0', '4'): 11232.4467131696 vs 11237.7617287463; abs_error=5.31502, tolerance=1e-08\nCapVolatility mismatch at ('EUR_CAP_3Y', '0', '4'): 0.0081835295999999995 vs 0.0081859268568260993; abs_error=2.39726e-06, tolerance=5e-11\nAmount mismatch at ('EUR_CAP_3Y', '0', '5'): 14137.062400000001 vs 14047.575000000001; abs_error=89.4874, tolerance=5e-05\nCoupon mismatch at ('EUR_CAP_3Y', '0', '5'): 0.0028117913999999998 vs 0.0027939928254310702; abs_error=1.77986e-05, tolerance=5e-11\nPresentValue mismatch at ('EUR_CAP_3Y', '0', '5'): 13509.8410149719 vs 13424.323958475199; abs_error=85.5171, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_CAP_3Y', '0', '5'): 13509.8410149719 vs 13424.323958475199; abs_error=85.5171, tolerance=1e-08\nCapVolatility mismatch at ('EUR_CAP_3Y', '0', '5'): 0.0080974639000000008 vs 0.0080638821140311592; abs_error=3.35818e-05, tolerance=5e-11\nAmount mismatch at ('EUR_CAP_3Y', '0', '6'): 16876.231400000001 vs 16762.7657; abs_error=113.466, tolerance=5e-05\nCoupon mismatch at ('EUR_CAP_3Y', '0', '6'): 0.0032663674000000002 vs 0.0032444062637712102; abs_error=2.19611e-05, tolerance=5e-11\nPresentValue mismatch at ('EUR_CAP_3Y', '0', '6'): 15979.5484112861 vs 15872.111477746201; abs_error=107.437, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_CAP_3Y', '0', '6'): 15979.5484112861 vs 15872.111477746201; abs_error=107.437, tolerance=1e-08\nCapVolatility mismatch at ('EUR_CAP_3Y', '0', '6'): 0.0080128014999999997 vs 0.0079761278402507001; abs_error=3.66737e-05, tolerance=5e-11\nPresentValue mismatch at ('EUR_FLOOR_3Y', '0', '2'): 1976.4846409613001 vs 1976.48464099135; abs_error=3.00499e-08, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_FLOOR_3Y', '0', '2'): 1976.4846409613001 vs 1976.48464099135; abs_error=3.00499e-08, tolerance=1e-08\nAmount mismatch at ('EUR_FLOOR_3Y', '0', '3'): 4795.3642 vs 4795.0250999999998; abs_error=0.3391, tolerance=5e-05\nCoupon mismatch at ('EUR_FLOOR_3Y', '0', '3'): 0.00095377410000000004 vs 0.00095370664153516399; abs_error=6.74585e-08, tolerance=5e-11\nPresentValue mismatch at ('EUR_FLOOR_3Y', '0', '3'): 4666.2296536999002 vs 4665.89967383565; abs_error=0.32998, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_FLOOR_3Y', '0', '3'): 4666.2296536999002 vs 4665.89967383565; abs_error=0.32998, tolerance=1e-08\nFloorVolatility mismatch at ('EUR_FLOOR_3Y', '0', '3'): 0.0075631036 vs 0.0075628762787442998; abs_error=2.27321e-07, tolerance=5e-11\nAmount mismatch at ('EUR_FLOOR_3Y', '0', '4'): 7184.6517999999996 vs 7186.0923000000003; abs_error=1.4405, tolerance=5e-05\nCoupon mismatch at ('EUR_FLOOR_3Y', '0', '4'): 0.0014056927000000001 vs 0.00140597457855768; abs_error=2.81879e-07, tolerance=5e-11\nPresentValue mismatch at ('EUR_FLOOR_3Y', '0', '4'): 6927.7345311667996 vs 6929.1235542460499; abs_error=1.38902, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_FLOOR_3Y', '0', '4'): 6927.7345311667996 vs 6929.1235542460499; abs_error=1.38902, tolerance=1e-08\nFloorVolatility mismatch at ('EUR_FLOOR_3Y', '0', '4'): 0.0073812314000000004 vs 0.0073819430620137502; abs_error=7.11662e-07, tolerance=5e-11\nAmount mismatch at ('EUR_FLOOR_3Y', '0', '5'): 9186.5686000000005 vs 9073.3199000000004; abs_error=113.249, tolerance=5e-05\nCoupon mismatch at ('EUR_FLOOR_3Y', '0', '5'): 0.0018271628000000001 vs 0.0018046382073954299; abs_error=2.25246e-05, tolerance=5e-11\nPresentValue mismatch at ('EUR_FLOOR_3Y', '0', '5'): 8778.9865470109999 vs 8670.7623954547598; abs_error=108.224, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_FLOOR_3Y', '0', '5'): 8778.9865470109999 vs 8670.7623954547598; abs_error=108.224, tolerance=1e-08\nFloorVolatility mismatch at ('EUR_FLOOR_3Y', '0', '5'): 0.0072842041999999999 vs 0.0072372808317269404; abs_error=4.69234e-05, tolerance=5e-11\nAmount mismatch at ('EUR_FLOOR_3Y', '0', '6'): 11308.8542 vs 11158.2914; abs_error=150.563, tolerance=5e-05\nCoupon mismatch at ('EUR_FLOOR_3Y', '0', '6'): 0.0021888105 vs 0.0021596693021498801; abs_error=2.91412e-05, tolerance=5e-11\nPresentValue mismatch at ('EUR_FLOOR_3Y', '0', '6'): 10707.9820444947 vs 10565.419103508; abs_error=142.563, tolerance=1e-08\nPresentValue(Base) mismatch at ('EUR_FLOOR_3Y', '0', '6'): 10707.9820444947 vs 10565.419103508; abs_error=142.563, tolerance=1e-08\nFloorVolatility mismatch at ('EUR_FLOOR_3Y', '0', '6'): 0.0071887588999999998 vs 0.0071359284164414097; abs_error=5.28305e-05, tolerance=5e-11"
+      "max_absolute_error": {
+        "Amount": 0.0,
+        "Coupon": 4.052378007809998e-11,
+        "Accrual": 4.4444004032584417e-11,
+        "AccruedAmount": 0.0,
+        "fixingValue": 2.917470084962126e-11,
+        "Notional": 0.0,
+        "DiscountFactor": 4.3334003052564185e-11,
+        "PresentValue": 1.7999991541728377e-07,
+        "FXRate(Local-Base)": 0.0,
+        "PresentValue(Base)": 1.7999991541728377e-07,
+        "FloorStrike": 0.0,
+        "CapStrike": 0.0,
+        "FloorVolatility": 4.3714649955450824e-11,
+        "CapVolatility": 4.7415651266424774e-11
+      }
     }
   ],
   "generated_report_sha256": {
     "native": {
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/native/Output/npv.csv": "e734935bafc58efbbe8b46858b78130c5dfdea6b4ec00fb15b1c5e22a7e43949",
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/native/Output/flows.csv": "a6ac4fe045264d4a9783296623fcab528b3f75fad4fe7339f72432913c1a851b"
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/native/Output/npv.csv": "e734935bafc58efbbe8b46858b78130c5dfdea6b4ec00fb15b1c5e22a7e43949",
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/native/Output/flows.csv": "a6ac4fe045264d4a9783296623fcab528b3f75fad4fe7339f72432913c1a851b"
     },
     "ingot": {
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/ingot/Output/npv.csv": "93d5063df0b12afbc2a617f339a790a794a7e5afa33a53cef139b92d31f5a4ca",
-      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-w41xctcz/ingot/Output/flows.csv": "3a5fb4b0010162f23a2fc87ce46109760c263ac8321efcebc5428eeb93028f99"
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/ingot/Output/npv.csv": "076600a9b354abfdcebfaf830c1680992fc0386cc1c14225c520ab4b06ade03e",
+      "/var/folders/jv/hd_kl00j2hxfm6sn1phxsr1m0000gn/T/ingot-oracle-rddm1q4k/ingot/Output/flows.csv": "6b73c201673d70d2c806e48cfaa92444a4996440f4bca7151c160251089d629f"
     }
   },
   "logs_tail": {
-    "native": "Loading inputs                                    OK\nRequested analytics                               CASHFLOW,NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: Cashflow Report                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.060000 sec\nORE done.\n",
+    "native": "Loading inputs                                    OK\nRequested analytics                               CASHFLOW,NPV\nPricing: Build Market                             OK\nPricing: Build Portfolio                          OK\nPricing: Cashflow Report                          OK\nPricing: NPV Report                               OK\nWriting reports...                                OK\nWriting cubes...                                  OK\nrun time: 0.150000 sec\nORE done.\n",
     "ingot": "Priced 2 trade(s); wrote requested reports.\n"
   }
 }

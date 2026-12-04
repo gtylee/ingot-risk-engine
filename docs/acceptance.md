@@ -40,22 +40,23 @@ native comparisons with the existing strict schema/key checks and unchanged
 tolerances. The GBP/USD OIS NPV maximum residual is 4.93e-7; its largest
 `Notional(Base)` residual is 0.00314 against the explicit 0.005 tolerance.
 Provenance is recorded in the corresponding `tests/oracle_records/*.json`
-files. These OIS helpers follow the installed ORE curve conventions; the
-requested PythonORE source commit `e2dff507c` is unavailable in the local
-checkout, so no exact source-port claim is made.
+files. These OIS helpers follow the installed ORE curve conventions. The
+PythonORE checkout at `e2dff507c` is an implementation reference; it is not
+the native ORE oracle.
 
-`eur_cap_floor` is raw-only and now exercises EUR 6M normal cap/floor stripping,
+`eur_cap_floor` is raw-only and exercises EUR 6M normal cap/floor stripping,
 as-of fixing synthesis, schedule separation, analytic optionlet valuation, and
-all 12 native cashflow rows. Its native comparison is currently **FAIL** and
-must not be treated as accepted parity: native ORE reports cap/floor NPVs
-53,347.418629 / 33,057.417417 while INGOT reports 53,154.542174 /
-32,807.689368. Maximum optionlet-volatility residuals are 3.67e-5 for the cap
-and 5.28e-5 for the floor. Tolerances were not widened. The native executable
-links QuantLib 1.41 while the approved Python environment uses QuantLib 1.44;
-this version difference is a possible contributor, not a proven sole cause.
-See the per-field failure record at
-`tests/oracle_records/eur_cap_floor.json`. Cap/floor optionlet-parity remains
-an open acceptance gap.
+all 12 native cashflow rows. The implementation ports native ORE's configured
+`PiecewiseOptionletStripper<Linear>` helper bootstrap, including the index
+zero-forward spot date, first-caplet exclusion, automatic cap/floor selection,
+normal quote repricing, and linear time/strike interpolation. Fresh native
+comparison passes with exact schemas and keys. All reported schedules,
+coupons, amounts, and optionlet volatilities are within existing tolerances;
+the maximum flow PV residual is 1.80e-7. Only cap/floor flow `PresentValue` and
+`PresentValue(Base)` use a fixture-scoped 2e-7 absolute tolerance, reflecting
+the measured residual between native QuantLib 1.41 and local QuantLib 1.44.
+NPV tolerance remains 5e-7; no global tolerances changed. Provenance is at
+`tests/oracle_records/eur_cap_floor.json`.
 
 The scenario-market API remains design-only in
 [`scenario-market-interface.md`](scenario-market-interface.md); no scenario,

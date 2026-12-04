@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 import QuantLib as ql
+from QuantLib.QuantLib import _MakeCapFloor
 
 from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.domain import ValuationContext
@@ -242,6 +243,145 @@ def _quote_rows(snapshot: object, spec: CapFloorCalibrationSpec) -> tuple[list[s
     return expiries, rows
 
 
+@dataclass(frozen=True, slots=True)
+class _LinearOptionletAdapter:
+    """Native ORE's Linear/Linear optionlet interpolation in Python form."""
+    asof: ql.Date
+    day_counter: ql.DayCounter
+    fixing_dates: tuple[ql.Date, ...]
+    strikes: tuple[float, ...]
+    rows: tuple[tuple[float, ...], ...]
+
+    def volatility(self, fixing_date: ql.Date, strike: float) -> float:
+        t = self.day_counter.yearFraction(self.asof, fixing_date)
+        times = tuple(self.day_counter.yearFraction(self.asof, d) for d in self.fixing_dates)
+        if t <= times[0]:
+            row = self.rows[0]
+        else:
+            hi = next((i for i, x in enumerate(times) if x >= t), len(times) - 1)
+            lo = max(0, hi - 1)
+            if hi == lo:
+                row = self.rows[hi]
+            else:
+                w = (t - times[lo]) / (times[hi] - times[lo])
+                row = tuple(a + w * (b - a) for a, b in zip(self.rows[lo], self.rows[hi]))
+        if strike <= self.strikes[0]:
+            return row[0]
+        if strike >= self.strikes[-1]:
+            return row[-1]
+        hi = next(i for i, x in enumerate(self.strikes) if x >= strike)
+        lo = hi - 1
+        w = (strike - self.strikes[lo]) / (self.strikes[hi] - self.strikes[lo])
+        return row[lo] + w * (row[hi] - row[lo])
+
+
+def _native_helper(index: ql.IborIndex, tenor: ql.Period, strike: float,
+                   asof: ql.Date, calendar: ql.Calendar,
+                   helper_type: int = ql.CapFloor.Cap) -> ql.CapFloor:
+    """Build ORE CapFloorHelper's effective-date/first-caplet-excluded instrument."""
+    maker = _MakeCapFloor(helper_type, tenor, index, strike)
+    # MakeCapFloor's zero forward start is the index value date (spot), not
+    # the valuation date. ORE excludes the first caplet from that spot date.
+    maker.withEffectiveDate(index.valueDate(asof), True)
+    maker.withCalendar(calendar)
+    maker.withEndOfMonth(False)
+    return maker.makeCapFloor()
+
+
+def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
+                         points: dict[str, dict[float, tuple[float, str]]],
+                         strikes: list[float], asof: ql.Date,
+                         calendar: ql.Calendar, day_counter: ql.DayCounter,
+                         discount_curve: ql.YieldTermStructure) -> tuple[tuple[ql.Date, ...], tuple[tuple[float, ...], ...]]:
+    """Bootstrap native helper pillars; quote targets are independently repriced flat vols."""
+    discount_handle = ql.YieldTermStructureHandle(discount_curve)
+    pillar_dates: list[ql.Date] = []
+    pillar_rows: list[list[float]] = [[] for _ in strikes]
+    sample_dates: list[ql.Date] = []
+    for expiry in expiries:
+        tenor = _period(expiry)
+        helper = _native_helper(index, tenor, strikes[0], asof, calendar)
+        coupons = tuple(ql.as_floating_rate_coupon(cf) for cf in helper.floatingLeg())
+        if not coupons:
+            raise UnsupportedInputError(f"cap/floor helper {expiry} has no remaining caplets")
+        for coupon in coupons:
+            fixing = coupon.fixingDate()
+            if fixing not in sample_dates:
+                sample_dates.append(fixing)
+        pillar = coupons[-1].fixingDate()
+        if pillar_dates and pillar <= pillar_dates[-1]:
+            raise UnsupportedInputError("cap/floor helper pillars must increase strictly")
+        pillar_dates.append(pillar)
+        for j, strike in enumerate(strikes):
+            atm_helper = _native_helper(index, tenor, strike, asof, calendar)
+            atm = float(atm_helper.atmRate(discount_curve))
+            helper_type = ql.CapFloor.Floor if atm > strike else ql.CapFloor.Cap
+            helper = _native_helper(index, tenor, strike, asof, calendar, helper_type)
+            quote_vol = points[expiry][strike][0]
+            flat_vol = ql.ConstantOptionletVolatility(asof, calendar, ql.Following,
+                                                       quote_vol, day_counter, ql.Normal)
+            helper.setPricingEngine(ql.BachelierCapFloorEngine(
+                discount_handle, ql.OptionletVolatilityStructureHandle(flat_vol)))
+            target = float(helper.NPV())
+
+            fixing_times = [day_counter.yearFraction(asof, c.fixingDate()) for c in coupons]
+            forwards = [float(c.indexFixing()) for c in coupons]
+            discounts = [float(discount_curve.discount(c.date())) for c in coupons]
+            accruals = [float(c.accrualPeriod()) * float(c.nominal()) for c in coupons]
+            def candidate(last_vol: float) -> float:
+                known_count = len(pillar_rows[j])
+                nodes_t = [day_counter.yearFraction(asof, d) for d in pillar_dates[:known_count + 1]]
+                node_v = [pillar_rows[j][k] for k in range(known_count)] + [last_vol]
+                total = 0.0
+                for t, fwd, df, accrual in zip(fixing_times, forwards, discounts, accruals):
+                    if t <= nodes_t[0]:
+                        vol = node_v[0]
+                    else:
+                        hi = next((n for n, x in enumerate(nodes_t) if x >= t), len(nodes_t) - 1)
+                        lo = max(0, hi - 1)
+                        w = (t - nodes_t[lo]) / (nodes_t[hi] - nodes_t[lo]) if hi != lo else 0.0
+                        vol = node_v[lo] + w * (node_v[hi] - node_v[lo])
+                    stddev = vol * sqrt(max(t, 0.0))
+                    rate = ql.bachelierBlackFormula(ql.Option.Call if helper_type == ql.CapFloor.Cap else ql.Option.Put,
+                                                      strike, fwd, stddev)
+                    total += accrual * df * float(rate)
+                return total
+            low, high = 0.0, max(0.01, quote_vol * 4.0)
+            while candidate(high) < target and high < 5.0:
+                high *= 2.0
+            if candidate(low) > target or candidate(high) < target:
+                raise UnsupportedInputError(f"cannot bootstrap native cap/floor helper {expiry} strike {strike:g}")
+            for _ in range(100):
+                mid = 0.5 * (low + high)
+                if candidate(mid) < target:
+                    low = mid
+                else:
+                    high = mid
+            stripped = 0.5 * (low + high)
+            residual = abs(candidate(stripped) - target)
+            if residual > max(1.0e-8, abs(target) * 1.0e-10):
+                raise UnsupportedInputError(
+                    f"native cap/floor quote did not reprice at {expiry} strike {strike:g}: {residual:g}"
+                )
+            pillar_rows[j].append(stripped)
+    ordered_samples = tuple(sorted(sample_dates))
+    sample_rows = []
+    for fixing in ordered_samples:
+        t = day_counter.yearFraction(asof, fixing)
+        nodes_t = [day_counter.yearFraction(asof, d) for d in pillar_dates]
+        row = []
+        for j in range(len(strikes)):
+            vals = pillar_rows[j]
+            if t <= nodes_t[0]:
+                row.append(vals[0]); continue
+            hi = next((n for n, x in enumerate(nodes_t) if x >= t), len(nodes_t) - 1)
+            lo = max(0, hi - 1)
+            w = (t - nodes_t[lo]) / (nodes_t[hi] - nodes_t[lo]) if hi != lo else 0.0
+            row.append(vals[lo] + w * (vals[hi] - vals[lo]))
+        sample_rows.append(tuple(row))
+    return ordered_samples, tuple(sample_rows)
+
+
 def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFloorCalibrationSpec) -> CapFloorMarket:
     """Strip configured raw cap/floor term vols against the explicit built curves."""
     if getattr(snapshot, "asof", None) != getattr(built_market, "asof", None):
@@ -270,27 +410,21 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
         raise UnsupportedInputError(f"unsupported cap/floor index and rate period {spec.index}/{spec.rate_period}")
     expiries, points = _quote_rows(snapshot, spec)
     strikes = sorted({k for row in points.values() for k in row})
-    matrix = ql.Matrix(len(expiries), len(strikes))
     for i, expiry in enumerate(expiries):
         row = points[expiry]
         if set(row) != set(strikes):
             raise UnsupportedInputError("cap/floor term-vol grid must be rectangular; missing strike quotes are not filled")
-        for j, strike in enumerate(strikes):
-            matrix[i][j] = row[strike][0]
     old_eval = ql.Settings.instance().evaluationDate
     eval_date = _qldate(snapshot.asof)
     ql.Settings.instance().evaluationDate = eval_date
     try:
-        surface = ql.CapFloorTermVolSurface(spec.settlement_days, calendar, convention,
-            [_period(x) for x in expiries], strikes, matrix, dc)
-        stripper = ql.OptionletStripper1(surface, index, ql.nullDouble(), 1e-12, 100,
-            ql.YieldTermStructureHandle(discount_curve), ql.Normal, 0.0, True)
-        adapter = ql.StrippedOptionletAdapter(stripper)
-        fixing_dates = tuple(_pydate(d) for d in stripper.optionletFixingDates())
-        fixing_times = tuple(float(t) for t in stripper.optionletFixingTimes())
-        strike_rows = tuple(tuple(float(x) for x in stripper.optionletStrikes(i)) for i in range(len(fixing_dates)))
-        vol_rows = tuple(tuple(float(x) for x in stripper.optionletVolatilities(i)) for i in range(len(fixing_dates)))
-        term_expiry_dates = tuple(_pydate(surface.calendar().advance(eval_date, _period(e), convention)) for e in expiries)
+        fixing_dates_qld, vol_rows = _strip_native_linear(index, expiries, points, strikes,
+                                                          eval_date, calendar, dc, discount_curve)
+        fixing_dates = tuple(_pydate(d) for d in fixing_dates_qld)
+        fixing_times = tuple(float(dc.yearFraction(eval_date, d)) for d in fixing_dates_qld)
+        strike_rows = tuple(tuple(strikes) for _ in fixing_dates)
+        adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes), vol_rows)
+        term_expiry_dates = tuple(_pydate(calendar.advance(eval_date, _period(e), convention)) for e in expiries)
         term_quote_ids = tuple(tuple(sorted((strike, qid) for strike, (vol, qid) in points[e].items())) for e in expiries)
         source_rows = tuple(tuple(
             min(term_quote_ids[min(range(len(term_expiry_dates)), key=lambda j: abs((term_expiry_dates[j] - fixing).days))],
@@ -473,7 +607,8 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
         strike = (row.strike - row.spread) / row.gearing
         is_call = call if row.gearing > 0 else not call
         stddev = vol * sqrt(max(0.0, (row.fixing_date - context.asof).days / 365.0))
-        option_rate = abs(row.gearing) * _normal_option_rate(fwd, strike, stddev, is_call)
+        option_rate = abs(row.gearing) * float(ql.bachelierBlackFormula(
+            ql.Option.Call if is_call else ql.Option.Put, strike, fwd, stddev))
         amount = contract.position * row.notional * row.coupon_accrual * option_rate
         df = float(discount.discount(_qldate(row.pay_date)))
         pv = amount * df

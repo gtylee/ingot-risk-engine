@@ -12,6 +12,7 @@ from ingot.capfloor import (
     CapFloorOptionlet,
     NormalOptionletSurface,
     _normal_option_rate,
+    _LinearOptionletAdapter,
     price_capfloor,
     strip_normal_optionlets,
 )
@@ -52,6 +53,20 @@ def test_optionlet_surface_rejects_expiry_or_strike_extrapolation():
         surface.volatility(date(2026, 12, 31), 0.02)
     with pytest.raises(UnsupportedInputError, match="outside calibrated optionlet range"):
         surface.volatility(date(2027, 1, 1), 0.031)
+
+
+def test_native_linear_optionlet_adapter_exact_knots_and_between_knots():
+    asof = ql.Date(5, ql.February, 2016)
+    first, last = ql.Date(5, ql.August, 2016), ql.Date(5, ql.August, 2017)
+    adapter = _LinearOptionletAdapter(asof, ql.Actual365Fixed(), (first, last),
+                                      (0.01, 0.02), ((0.01, 0.02), (0.03, 0.04)))
+    assert adapter.volatility(first, 0.01) == pytest.approx(0.01)
+    assert adapter.volatility(last, 0.02) == pytest.approx(0.04)
+    midway = ql.Date(5, ql.February, 2017)
+    time_weight = (ql.Actual365Fixed().yearFraction(first, midway)
+                   / ql.Actual365Fixed().yearFraction(first, last))
+    expected = (0.01 + 0.02 * time_weight) + 0.005
+    assert adapter.volatility(midway, 0.015) == pytest.approx(expected, abs=1e-14)
 
 
 def test_capfloor_contract_requires_optionlet_rows():
