@@ -9,6 +9,8 @@ Six executable walkthroughs of current INGOT components, inspired by maintained 
 5. **FX model clock and carry** — synthetic ACT/360 and ACT/365F curves on one ACT/365F model clock; exact deterministic EUR/USD carry; a reproducible one-pair stochastic FX run with deterministic rates.
 6. **XML, sensitivity, and streams** — unresolved ORE sensitivity and stress definitions, independent canonical toy risk keys, pure bump-and-reprice arithmetic, strict curve report rows, and PCG64 replay.
 
+Each notebook now includes a saved figure: signed leg PV, calibrated curves, LGM paths, exposure profiles, FX carry and dispersion, or typed bump effects. Charts are built from the same computed values checked in nearby assertions.
+
 These are component demonstrations. They do not claim a complete multi-currency XVA engine, stochastic cross-currency IR/FX dynamics, PDE or AAD, ORE RNG parity, or calibration/reference parity. The last two notebooks use synthetic data and contain no native ORE or PythonORE runtime imports or output dependencies.
 
 ## Reproduce notebooks
