@@ -310,6 +310,31 @@ def test_ported_pythonore_raw_fixture_manifest_and_xml_are_complete():
         assert hashlib.sha256(path.read_bytes()).hexdigest()==file_record["sha256"]
 
 
+def test_imported_eur_swap_seed_rejects_unsupported_active_analytics(tmp_path):
+    import shutil
+    from ingot.adapters.ore_input import UnsupportedInputError, read_request
+
+    repo = Path(__file__).resolve().parents[3]
+    fixture = repo / "tests/fixtures/fast_validation/pythonore_ported/eur_swap/Input"
+    staged_input = tmp_path / "eur_swap" / "Input"
+    staged_input.mkdir(parents=True)
+    for item in fixture.iterdir():
+        if item.name != "Run":
+            target = staged_input / item.name
+            if item.is_dir():
+                shutil.copytree(item, target)
+            else:
+                shutil.copyfile(item, target)
+    raw_entrypoint = fixture / "Run/ore.xml"
+    staged_entrypoint = staged_input / "ore.xml"
+    shutil.copyfile(raw_entrypoint, staged_entrypoint)
+    assert staged_entrypoint.read_bytes() == raw_entrypoint.read_bytes()
+
+    with pytest.raises(UnsupportedInputError,
+                       match="active analytic 'curves' is outside the initial pricing slice"):
+        read_request(staged_entrypoint)
+
+
 def test_unresolved_fixture_files_are_excluded_from_archive_and_sdist():
     repo = Path(__file__).resolve().parents[3]
     fixture_root = repo / "tests/fixtures/fast_validation/pythonore_ported"

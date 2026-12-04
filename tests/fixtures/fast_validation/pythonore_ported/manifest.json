@@ -13,8 +13,8 @@
         "NPV",
         "cashflows"
       ],
-      "ingot_state": "supported",
-      "reason": "Existing fast runner can price the corresponding single-swap raw ORE case; this port is an additional future acceptance seed.",
+      "ingot_state": "product_supported_scenario_unsupported",
+      "reason": "The fixed/float EUR swap product is supported, but this unmodified XML also enables active curves, simulation, and XVA analytics outside the fast pricing slice, so the parser must reject the full scenario. The supported NPV/cashflow path is covered by the separate six-swap matrix and raw EUR component test; the source XML is not narrowed or rewritten.",
       "entrypoint": "Input/Run/ore.xml",
       "classification": "imported_seed",
       "runnable_in_fast_harness": false,
