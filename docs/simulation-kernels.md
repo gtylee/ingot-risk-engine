@@ -42,9 +42,14 @@ The curve interface requires `discount(model_time)` and
 `instantaneous_forward(model_time)` plus reference date, clock, interpolation,
 horizon and non-empty provenance metadata for fingerprinting. Pass a
 `ContinuousCurveView` directly when its date clock matches the grid; a wrapper
-with only the two numerical methods is not enough. `ContinuousCurveView` estimates the
-instantaneous forward with an in-horizon finite difference of `-log(P)`; the
-date clock is explicit and is not snapped to calendar dates. LGM supplies its
+with only the two numerical methods is not enough. Its day-counter aliases are
+canonicalized before comparison with the grid, and any bound model reference
+date/day counter must match the grid identity. `ContinuousCurveView` estimates
+the instantaneous forward with an in-horizon finite difference of `-log(P)`;
+the date clock is explicit and is not snapped to calendar dates. For raw market
+curves, `build_continuous_curve_view` preserves the source curve's original
+interpolation knots and horizon; adding scenario event dates does not change
+the curve or its provenance. LGM supplies its
 exact piecewise variance clock, H loading, conditional discount bond, and
 numeraire identities.
 

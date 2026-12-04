@@ -24,8 +24,9 @@ quantile rule are used; no closeout mark substitution is performed.
 `compute_cva_dva` integrates numeraire-deflated exposures directly. For interval
 i-1 to i, CVA adds `(1-R_cpty) * EPE_deflated[i] * (S_cpty[i-1]-S_cpty[i])`;
 DVA applies own recovery, deflated ENE, and own survival decrement. The first
-date is a valuation anchor and contributes no default interval. Dates and clock
-must match; survival must be in [0,1] and non-increasing.
+date is a valuation anchor and contributes no default interval. Dates and canonical clock
+must match; survival must be in [0,1] and non-increasing. `CreditInputs` also
+requires non-empty caller-supplied provenance for the survival schedule.
 
 ## Mathematical provenance
 

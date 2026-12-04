@@ -78,9 +78,15 @@ implements one-factor LGM paths and a limited quote-measure FX path with
 deterministic rate curves. It does not calibrate an LGM model or turn factors
 into scenario discount/forward curves. `scenario_pricing/` values one supported
 EUR fixed/6M-floating trade only when its curve/model fingerprints match the
-simulated run. Active future accrual, fixing and payment dates must be on-grid;
-already-started unpaid coupons require explicit historical fixings. Delayed
-payments and index/payment accrual mismatch are rejected.
+simulated run. The raw-input orchestration accepts one trade whose configured
+EUR discount and EURIBOR-6M projection mappings both select the same source
+curve. It builds a pure continuous view from that curve's original interpolation
+knots; observation and contractual event dates do not refit the curve. Floating
+projection must declare the contractual-accrual-period convention, and output
+retains any mismatch between contractual end and standard index maturity.
+Active future accrual, fixing and payment dates must be on-grid; already-started
+unpaid coupons require raw observed historical fixings. Delayed payments and
+index/payment accrual mismatch are rejected.
 `exposure/` supplies pure array kernels that can consume adapted scenario
 values or synthetic inputs. `collateral/` adds discrete cash variation margin
 and frozen-collateral closeout from raw same-currency marks. It does not provide

@@ -79,8 +79,12 @@ rejects expiry or strike extrapolation.
 
 `ContinuousCurveView` exposes `discount(t)` and `instantaneous_forward(t)` to
 LGM, plus `discount_date(date)` to valuation. A view carries its reference
-date, day-counter label, interpolation label, horizon, provenance, and date to
-time function. Discount factors are positive and dimensionless, with
+date, canonical day-counter label, interpolation label, source horizon,
+provenance, date-to-time function, and original interpolation knots as
+`(model_time, discount_factor)` pairs. `build_continuous_curve_view` copies the
+source QuantLib curve's nodes; adding payment, fixing, or observation dates to
+the scenario event grid does not refit or replace those nodes. The fingerprint
+includes the knot list. Discount factors are positive and dimensionless, with
 `P(0,0)=1`. The finite-difference forward is
 `f(0,t) = -d log(P(0,t))/dt`; it supports the implemented deterministic FX
 carry path and is not a fixing source.
@@ -139,21 +143,45 @@ factor as if it were itself a curve or a fixing.
 ## 5. Pathwise swap fixing and payment lifecycle
 
 `price_swap_paths` accepts one trade's contractual `CashflowSpec`s, actual
-`ScenarioPaths`, one explicit EUR `ContinuousCurveView`, matching LGM parameters
-and optional historical fixings. Its curve/model fingerprints must match the
-ones bound into the paths. Active future accrual, fixing and payment dates must
-be on-grid. Already-started unpaid coupons require explicit historical index
-fixings. The EURIBOR fixing must be on or before accrual start, payment must be
-on accrual end, and payment/index accruals must agree. Before fixing, the
-projected coupon uses conditional bonds:
+`ScenarioPaths`, a curve mapping containing the explicit EUR
+`ContinuousCurveView`, matching LGM parameters, and optional historical
+fixings. Floating coupons also require the explicit
+`CONTRACTUAL_PERIOD_FORWARD` convention. Its curve/model fingerprints must
+match the ones bound into the paths. Active future accrual, fixing and payment
+dates must be on-grid. Already-started unpaid coupons require raw historical
+index fixings before spread. The EURIBOR fixing must be on or before accrual
+start, payment must be on accrual end, and payment/index accruals must agree.
+Before fixing, the projected coupon uses conditional bonds:
 
-$$L_t=\frac{P(t,\max(t,t_0))/P(t,t_1)-1}{a_{index}}+spread.$$
+```python
+price_swap_paths(specs, paths, {"EUR": curve}, params,
+                 observed_fixings=history,
+                 rate_projection_convention=CONTRACTUAL_PERIOD_FORWARD)
+```
 
-On the fixing date the path-specific coupon is cached. Every later valuation
-date reuses that realized path value; historical fixings must be supplied
-explicitly. The paid amount is accumulated in a separate signed ledger on the
-payment date, while the ex-dividend mark excludes it. This separates remaining
-value from realized cash and yields zero mark after all cashflows mature.
+and the index component is
+
+$$L_t=\frac{P(t,t_0)/P(t,t_1)-1}{a_{coupon}}+spread.$$
+
+This first slice requires coupon accrual to equal the contractual period used
+for the forward. It does not replace an irregular contractual end with the
+standard EURIBOR maturity: the compiled schedule carries `index_maturity_date`,
+and output records any date mismatch.
+
+For a raw input run, `price_raw_eur_swap_scenarios` reads a copied
+`Input/ore.xml` tree, checks that EUR discounting and EURIBOR-6M share the
+explicit configured curve, loads only observed historical fixings, unions
+caller observation dates with the contractual event dates, creates a
+source-knot-preserving curve view, and delegates to simulation and valuation.
+It writes no ORE output. The model parameters are explicit inputs; they are
+not calibrated from the file market.
+
+On the fixing date the path-specific index rate is frozen. Every later
+valuation date reuses that realized rate; historical fixings must be supplied
+explicitly before spread is added. The paid amount is accumulated in a separate
+signed ledger on the payment date, while the ex-dividend mark excludes it. This
+separates remaining value from realized cash and yields zero mark after all
+cashflows mature.
 
 The first slice requires EURIBOR index accrual and coupon accrual to agree
 within tolerance. It is not an implementation of arbitrary index conventions,
@@ -180,8 +208,10 @@ PFE uses the non-negative rounded order statistic with index
 `floor(q*(n-1)+0.5)`. The kernel does not substitute a closeout horizon or
 calculate margin-period exposure.
 
-For supplied survival probabilities `S_c`/`S_o` and recoveries `R_c`/`R_o`,
-the implemented endpoint convention is
+`CreditInputs` requires non-empty provenance for the caller-supplied survival
+schedule and its canonical clock/date grid must match the profile. For supplied
+survival probabilities `S_c`/`S_o` and recoveries `R_c`/`R_o`, the implemented
+endpoint convention is
 
 $$CVA=(1-R_c)\sum_{i=1}^{m}EPE_{deflated}(t_i)\times
 [S_c(t_{i-1})-S_c(t_i)],$$
