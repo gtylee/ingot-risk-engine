@@ -1,0 +1,100 @@
+"""Typed swap path results and contractual/fixing validation."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Sequence
+
+import numpy as np
+
+from ingot.domain import CashflowSpec
+from ingot.scenario_identity import ScenarioIdentity
+
+
+FixingKey = tuple[str, int, int]
+CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
+
+@dataclass(frozen=True, slots=True)
+class SwapPathValues:
+    """Ex-dividend swap marks and signed paid amounts in ``[date,path]`` order.
+
+    Rows begin on the scenario reference date; arrays are copied, validated and
+    made read-only. The trade ID and full scenario identity bind the result to
+    its source path run.
+    """
+    dates: tuple[date, ...]
+    values: np.ndarray                 # [date, path], ex-dividend
+    paid_cashflows: np.ndarray         # [date, path], signed at payment dates
+    identity: ScenarioIdentity
+    trade_id: str
+    rate_projection_convention: str | None
+    index_period_mismatches: tuple[tuple[FixingKey, date, date], ...]
+
+    def __post_init__(self):
+        dates = tuple(self.dates)
+        if (not dates or dates[0] != self.identity.clock_reference_date or not self.trade_id
+                or any(right <= left for left, right in zip(dates, dates[1:]))):
+            raise ValueError("swap path result needs a trade ID and grid beginning at the scenario reference date")
+        shape = (len(dates), len(self.identity.path_ids))
+        values = np.array(self.values, dtype=float, copy=True)
+        paid = np.array(self.paid_cashflows, dtype=float, copy=True)
+        if values.shape != shape or paid.shape != shape or not np.isfinite(values).all() or not np.isfinite(paid).all():
+            raise ValueError("swap values and paid cashflows must be finite [date, path] arrays")
+        values.setflags(write=False)
+        paid.setflags(write=False)
+        object.__setattr__(self, "dates", dates)
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "paid_cashflows", paid)
+        mismatches = tuple(self.index_period_mismatches)
+        if self.rate_projection_convention not in {None, CONTRACTUAL_PERIOD_FORWARD}:
+            raise ValueError("unsupported floating-rate projection convention")
+        if mismatches and self.rate_projection_convention != CONTRACTUAL_PERIOD_FORWARD:
+            raise ValueError("irregular index periods require the contractual-period forward convention")
+        object.__setattr__(self, "index_period_mismatches", mismatches)
+
+def _fixing_key(spec: CashflowSpec) -> FixingKey:
+    return (spec.trade_id, spec.leg_no, spec.cashflow_no)
+
+
+def _raw_fixing(value, npath: int, key: FixingKey) -> np.ndarray:
+    array = np.asarray(value, dtype=float)
+    if array.ndim == 0:
+        result = np.full(npath, float(array))
+    elif array.shape == (npath,):
+        result = np.array(array, dtype=float, copy=True)
+    else:
+        raise ValueError(f"raw fixing for {key} must be a scalar or one value per path")
+    if not np.isfinite(result).all():
+        raise ValueError(f"raw fixing for {key} must be finite")
+    result.setflags(write=False)
+    return result
+
+
+def _check_specifications(specs: Sequence[CashflowSpec], asof: date) -> tuple[CashflowSpec, ...]:
+    rows = tuple(specs)
+    if not rows:
+        raise ValueError("non-empty EUR cashflow specs required")
+    if len({row.trade_id for row in rows}) != 1:
+        raise ValueError("first scenario pricing slice supports exactly one trade")
+    if any(row.currency != "EUR" for row in rows):
+        raise ValueError("first scenario pricing slice supports only EUR cashflows")
+    coupon_ids = [(row.trade_id, row.leg_no, row.cashflow_no) for row in rows]
+    if len(coupon_ids) != len(set(coupon_ids)):
+        raise ValueError("cashflow identities must be unique within the trade")
+    # Valuation is ex-dividend at as-of: cashflows due on or before that date
+    # are settled and are not part of either the mark or its future paid ledger.
+    active = tuple(row for row in rows if row.pay_date > asof)
+    if any(row.pay_date != row.accrual_end for row in active):
+        raise ValueError("delayed payment dates are unsupported in the first scenario pricing slice")
+    floating = tuple(row for row in active if row.index is not None)
+    for row in floating:
+        if row.index.upper() != "EUR-EURIBOR-6M":
+            raise ValueError("first scenario pricing slice supports exactly EUR-EURIBOR-6M")
+        if abs(row.accrual - (row.accrual_end - row.accrual_start).days / 360.0) > 1e-10:
+            raise ValueError("index/payment accrual mismatch is unsupported in the first slice")
+        if row.fixing_date is None or row.fixing_date > row.accrual_start:
+            raise ValueError("EURIBOR fixing must be on or before the accrual start")
+    keys = [_fixing_key(row) for row in floating]
+    if len(keys) != len(set(keys)):
+        raise ValueError("floating coupon fixing identities must be unique")
+    return active
