@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg, Trade, ValuationContext
 from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
+from .ore_run_validation import (UnsupportedRunConfiguration,
+                                 validate_pricing_engines, validate_run_configuration)
 
 
 class UnsupportedInputError(ValueError):
@@ -266,6 +268,10 @@ def read_request(ore_xml: Path) -> RunRequest:
     case_root = ore_xml.parent.parent if ore_xml.parent.name.lower() == "input" else ore_xml.parent
     input_dir = _resolve(case_root, _param(setup, "inputPath", "Input"))
     output_dir = _resolve(case_root, _param(setup, "outputPath", "Output"))
+    try:
+        validate_run_configuration(root, input_dir, output_dir)
+    except UnsupportedRunConfiguration as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     market_data = _resolve(input_dir, _param(setup, "marketDataFile"))
     fixing_name = _param(setup, "fixingDataFile", "")
     fixing_data = _resolve(input_dir, fixing_name) if fixing_name else None
@@ -298,6 +304,13 @@ def read_request(ore_xml: Path) -> RunRequest:
     if not reports:
         raise ValueError("at least one supported active analytic is required")
     portfolio = _parse_portfolio(portfolio_file)
+    try:
+        validate_pricing_engines(setup, input_dir,
+                                 {"CapFloor" if isinstance(t, CapFloorTrade) else
+                                  "FxForward" if isinstance(t, FXForward) else type(t).__name__
+                                  for t in portfolio})
+    except UnsupportedRunConfiguration as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
         raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
     if base_currency is None:

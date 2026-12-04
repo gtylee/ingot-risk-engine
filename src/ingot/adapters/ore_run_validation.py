@@ -1,0 +1,106 @@
+"""Run configuration checks for the bounded deterministic ORE input slice."""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+
+class UnsupportedRunConfiguration(ValueError):
+    """A selected raw run setting is not represented by INGOT."""
+
+
+def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for node in parent.findall("./Parameter"):
+        name = node.get("name", "").strip()
+        if not name or name in result:
+            raise UnsupportedRunConfiguration(f"{label} has an empty or duplicate parameter {name!r}")
+        result[name] = (node.text or "").strip()
+    return result
+
+
+def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Path) -> None:
+    setup = root.find("Setup")
+    markets = root.find("Markets")
+    analytics = root.find("Analytics")
+    if setup is None or markets is None or analytics is None:
+        raise UnsupportedRunConfiguration("Setup, Markets and Analytics are required")
+    setup_values = _parameters(setup, "Setup")
+    market_values = _parameters(markets, "Markets")
+    if not market_values.get("pricing"):
+        raise UnsupportedRunConfiguration("Markets pricing selector is required")
+    for name, value in market_values.items():
+        if name != "pricing" and (name not in {"lgmcalibration", "fxcalibration", "simulation"} or value != "default"):
+            raise UnsupportedRunConfiguration(f"unrepresented market selector {name}={value!r}")
+    if setup_values.get("observationModel", "Disable").lower() != "disable":
+        raise UnsupportedRunConfiguration("observationModel other than Disable is unsupported")
+    if output_dir == input_dir or output_dir.is_relative_to(input_dir) or input_dir.is_relative_to(output_dir):
+        raise UnsupportedRunConfiguration("outputPath must be separate from raw Input")
+    seen_kinds: set[str] = set()
+    seen_destinations: set[str] = set()
+    for analytic in analytics.findall("Analytic"):
+        kind = analytic.get("type", "").strip()
+        values = _parameters(analytic, f"analytic {kind!r}")
+        active = values.get("active", "N").upper()
+        if active not in {"Y", "N"}:
+            raise UnsupportedRunConfiguration(f"analytic {kind!r} active flag must be Y or N")
+        if active != "Y":
+            continue
+        if kind not in {"npv", "cashflow"}:
+            raise UnsupportedRunConfiguration(f"active analytic {kind!r} is outside the initial pricing slice")
+        if kind in seen_kinds:
+            raise UnsupportedRunConfiguration(f"duplicate active analytic {kind!r}")
+        seen_kinds.add(kind)
+        allowed = {"active", "outputFileName"} | ({"baseCurrency"} if kind == "npv" else set())
+        extras = set(values) - allowed
+        if extras:
+            raise UnsupportedRunConfiguration(f"unrepresented active {kind} parameter(s): {sorted(extras)}")
+        filename = values.get("outputFileName", "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv", filename):
+            raise UnsupportedRunConfiguration(f"invalid {kind} report destination {filename!r}")
+        folded = filename.casefold()
+        if folded in seen_destinations:
+            raise UnsupportedRunConfiguration(f"active reports share destination {filename!r}")
+        seen_destinations.add(folded)
+
+
+def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str]) -> None:
+    values = _parameters(setup, "Setup")
+    if "pricingEnginesFile" not in values:
+        return
+    configured = values["pricingEnginesFile"]
+    if not configured:
+        raise UnsupportedRunConfiguration("pricingEnginesFile cannot be empty")
+    path = (input_dir / configured).resolve()
+    if not path.is_relative_to(input_dir):
+        raise UnsupportedRunConfiguration("pricingEnginesFile must stay inside raw Input")
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError) as exc:
+        raise UnsupportedRunConfiguration(f"cannot read pricingEnginesFile: {exc}") from exc
+    if root.tag != "PricingEngines":
+        raise UnsupportedRunConfiguration("pricingEnginesFile root must be PricingEngines")
+    products: dict[str, ET.Element] = {}
+    for product in root.findall("Product"):
+        kind = product.get("type", "")
+        if not kind or kind in products:
+            raise UnsupportedRunConfiguration(f"duplicate pricing engine Product {kind!r}")
+        products[kind] = product
+    expected = {"Swap": ("DiscountedCashflows", "DiscountingSwapEngine"),
+                "FxForward": ("DiscountedCashflows", "DiscountingFxForwardEngine"),
+                "CapFloor": ("IborCapModel", "IborCapEngine")}
+    for kind in trade_types:
+        product = products.get(kind)
+        if product is None or kind not in expected:
+            raise UnsupportedRunConfiguration(f"pricingEnginesFile lacks supported Product {kind}")
+        tags = [child.tag for child in product]
+        if set(tags) - {"Model", "ModelParameters", "Engine", "EngineParameters"} or len(tags) != len(set(tags)):
+            raise UnsupportedRunConfiguration(f"unrepresented {kind} pricing engine fields")
+        model, engine = expected[kind]
+        if ((product.findtext("Model") or "").strip(), (product.findtext("Engine") or "").strip()) != (model, engine):
+            raise UnsupportedRunConfiguration(f"unsupported pricing engine for {kind}")
+        if any((product.find(section) is not None and
+                (list(product.find(section)) or (product.find(section).text or "").strip()))
+               for section in ("ModelParameters", "EngineParameters")):
+            raise UnsupportedRunConfiguration(f"unrepresented {kind} engine parameters")
