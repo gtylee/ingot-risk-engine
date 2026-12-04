@@ -17,6 +17,11 @@ def _dates(values: Sequence[date]) -> tuple[date, ...]:
     return result
 
 
+def _identity_dates(values: tuple[date, ...], identity: ScenarioIdentity) -> None:
+    if values[0] != identity.clock_reference_date:
+        raise ValueError("profile date grid must start at the scenario clock reference date")
+
+
 def _matrix(values: Sequence[Sequence[float]], cols: int, name: str) -> tuple[tuple[float, ...], ...]:
     result = tuple(tuple(float(v) for v in row) for row in values)
     if not result or any(len(row) != cols for row in result):
@@ -46,6 +51,7 @@ class TradeMarkCube:
 
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
+        _identity_dates(dates, self.identity)
         if not ids or any(not x for x in ids) or len(set(ids)) != len(ids):
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
@@ -56,8 +62,7 @@ class TradeMarkCube:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("mark currency/clock must match scenario identity")
-        if self.currency.upper() != self.identity.base_currency:
-            raise ValueError("mark currency must match scenario base currency")
+        object.__setattr__(self, "currency", self.currency.upper())
         object.__setattr__(self, "marks", values)
         object.__setattr__(self, "path_ids", paths)
 
@@ -73,6 +78,7 @@ class NumerairePaths:
 
     def __post_init__(self):
         dates = _dates(self.dates)
+        _identity_dates(dates, self.identity)
         vals = _matrix(self.values, len(dates), "numeraire values")
         if any(v <= 0 for row in vals for v in row):
             raise ValueError("numeraire values must be positive")
@@ -98,13 +104,6 @@ def numeraire_paths_from_date_path(dates: Sequence[date], values: Sequence[Seque
 
 
 def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
-    if currency.upper() != paths.identity.measure_currency:
-        raise ValueError("numeraire currency must match scenario measure currency")
-    return numeraire_paths_from_date_path(paths.grid.calendar_dates, paths.numeraires[currency.upper()],
-                                          clock_id=paths.grid.model_clock, identity=paths.identity)
-
-
-def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
     """Adapt actual ScenarioPaths [date,path] numeraires into exposure layout."""
     if currency.upper() != paths.identity.measure_currency:
         raise ValueError("requested numeraire currency must match scenario measure currency")
@@ -125,6 +124,7 @@ class DiscountedMarkCube:
 
     def __post_init__(self):
         ids, dates = tuple(self.trade_ids), _dates(self.dates)
+        _identity_dates(dates, self.identity)
         if not ids or any(not x for x in ids) or len(set(ids)) != len(ids):
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
@@ -166,11 +166,15 @@ class ExposureProfiles:
 
     def __post_init__(self):
         dates = _dates(self.dates)
+        _identity_dates(dates, self.identity)
         object.__setattr__(self, "dates", dates)
         paths = tuple(self.path_ids)
         if not self.currency or not self.clock_id or paths != self.identity.path_ids:
             raise ValueError("currency, clock_id, and unique path_ids are required")
+        if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
+            raise ValueError("exposure profile currency/clock must match scenario identity")
         object.__setattr__(self, "path_ids", paths)
+        object.__setattr__(self, "currency", self.currency.upper())
         for key in ("epe", "ene", "pfe"):
             vals = tuple(float(x) for x in getattr(self, key))
             if len(vals) != len(dates) or any(not math.isfinite(x) or x < 0 for x in vals):
@@ -197,6 +201,9 @@ class DeflatedExposureProfiles:
             object.__setattr__(self, key, getattr(raw, key))
         if not self.currency or not self.clock_id:
             raise ValueError("currency and clock_id are required")
+        if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
+            raise ValueError("deflated profile currency/clock must match scenario identity")
+        object.__setattr__(self, "currency", self.currency.upper())
 
 
 @dataclass(frozen=True)

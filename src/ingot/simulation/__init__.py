@@ -7,17 +7,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from hashlib import sha256
 from math import exp, isfinite, sqrt
 from types import MappingProxyType
 from typing import Mapping, Protocol
 from uuid import uuid4
 
 import numpy as np
+from ingot.curve_views import curve_fingerprint
 from ingot.scenario_identity import ScenarioIdentity
 
 
 class DiscountCurve(Protocol):
-    """Continuous-time curve interface; implementations must not snap time to dates."""
+    """Continuous-time curve with explicit provenance; never snaps time to dates."""
+    reference_date: date
+    day_counter: str
+    interpolation: str
+    horizon: float
+    provenance: str
     def discount(self, time: float) -> float: ...
     def instantaneous_forward(self, time: float) -> float: ...
 
@@ -173,6 +180,81 @@ class ScenarioPaths:
     measure_currency: str
     measure: str
     identity: ScenarioIdentity
+    model_fingerprints: Mapping[str, str]
+    model_spec_fingerprint: str
+    curve_fingerprints: Mapping[str, str]
+    grid_fingerprint: str
+
+    def __post_init__(self):
+        paths = tuple(self.path_ids)
+        if paths != self.identity.path_ids or not paths:
+            raise ValueError("scenario path IDs must exactly match scenario identity")
+        if (self.identity.base_currency != self.base_currency.upper()
+                or self.identity.measure_currency != self.measure_currency.upper()
+                or self.identity.measure != self.measure
+                or self.identity.clock_reference_date != self.grid.calendar_dates[0]
+                or self.identity.day_counter != self.grid.model_clock):
+            raise ValueError("scenario identity metadata must match paths and grid")
+        expected_grid = _grid_fingerprint(self.grid)
+        if self.grid_fingerprint != expected_grid:
+            raise ValueError("scenario grid differs from the grid used to generate these paths")
+        ndate, npath = len(self.grid.calendar_dates), len(paths)
+        rates = {str(k).upper(): _validated_path_array(v, (ndate, npath), f"rate_states[{k}]")
+                 for k, v in self.rate_states.items()}
+        fx = {str(k).upper(): _validated_path_array(v, (ndate, npath), f"fx_spots[{k}]", positive=True)
+              for k, v in self.fx_spots.items()}
+        nums = {str(k).upper(): _validated_path_array(v, (ndate, npath), f"numeraires[{k}]", positive=True)
+                for k, v in self.numeraires.items()}
+        if set(rates) != set(self.model_fingerprints) or set(rates) != set(nums):
+            raise ValueError("scenario model fingerprints, rates, and numeraires must cover the same currencies")
+        if not rates or any(not isinstance(v, str) or not v for v in self.model_fingerprints.values()):
+            raise ValueError("scenario model parameter fingerprints must be non-empty")
+        if not isinstance(self.model_spec_fingerprint, str) or not self.model_spec_fingerprint:
+            raise ValueError("scenario model specification fingerprint must be non-empty")
+        if not self.curve_fingerprints or any(not isinstance(v, str) or not v for v in self.curve_fingerprints.values()):
+            raise ValueError("scenario curve fingerprints must be non-empty")
+        if not set(rates).issubset(self.curve_fingerprints):
+            raise ValueError("scenario curves must cover each simulated rate currency")
+        for currency, values in nums.items():
+            if not np.allclose(values[0], 1.0, rtol=0.0, atol=1e-12):
+                raise ValueError(f"{currency} numeraire must be normalized to N(0)=1")
+        object.__setattr__(self, "rate_states", MappingProxyType(rates))
+        object.__setattr__(self, "fx_spots", MappingProxyType(fx))
+        object.__setattr__(self, "numeraires", MappingProxyType(nums))
+        object.__setattr__(self, "path_ids", paths)
+        object.__setattr__(self, "base_currency", self.base_currency.upper())
+        object.__setattr__(self, "measure_currency", self.measure_currency.upper())
+        object.__setattr__(self, "model_fingerprints", MappingProxyType(dict(self.model_fingerprints)))
+        object.__setattr__(self, "curve_fingerprints", MappingProxyType(dict(self.curve_fingerprints)))
+
+
+def _validated_path_array(value, shape, name, *, positive=False):
+    result = np.array(value, dtype=float, copy=True)
+    if result.shape != shape or not np.isfinite(result).all():
+        raise ValueError(f"{name} must be a finite [date, path] array with shape {shape}")
+    if positive and np.any(result <= 0):
+        raise ValueError(f"{name} must contain positive values")
+    result.setflags(write=False)
+    return result
+
+
+def _grid_fingerprint(grid: SimulationGrid) -> str:
+    payload = repr((grid.model_clock, tuple(grid.calendar_dates), tuple(grid.model_times)))
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
+def parameter_fingerprint(params: LGMParams) -> str:
+    """Stable fingerprint for the frozen LGM parameter schedule."""
+    if not isinstance(params, LGMParams):
+        raise ValueError("expected immutable LGMParams")
+    return sha256(repr(params).encode("utf-8")).hexdigest()
+
+
+def model_spec_fingerprint(params: MultiCcyLgmParams) -> str:
+    """Fingerprint the complete IR/FX volatility and correlation specification."""
+    if not isinstance(params, MultiCcyLgmParams):
+        raise ValueError("expected immutable MultiCcyLgmParams")
+    return sha256(repr(params).encode("utf-8")).hexdigest()
 
 
 def build_process_time_grid(mandatory_times, steps_per_year: int = 0) -> np.ndarray:
@@ -245,6 +327,14 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
     for ccy in ir:
         if not np.isclose(curves[ccy].discount(0.0), 1.0, rtol=0.0, atol=1e-12):
             raise ValueError(f"initial discount curve for {ccy} must satisfy P0(0)=1")
+    normalized_curves = {str(k).upper(): v for k, v in curves.items()}
+    if len(normalized_curves) != len(curves):
+        raise ValueError("curve currency keys must be unique ignoring case")
+    curve_fingerprints = {}
+    for currency, curve in normalized_curves.items():
+        if curve.day_counter != grid.model_clock:
+            raise ValueError(f"curve day counter for {currency} must match the scenario grid clock")
+        curve_fingerprints[currency] = curve_fingerprint(curve, grid.calendar_dates, grid.model_times)
 
     # Split at every volatility breakpoint so no bucket is sampled by midpoint
     # across a parameter discontinuity. Output remains [date, path].
@@ -294,7 +384,10 @@ def simulate(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve], spo
     identity = ScenarioIdentity(config.run_id, config.base_currency, config.measure_currency,
                                 config.measure, grid.calendar_dates[0], grid.model_clock, path_ids)
     return ScenarioPaths(MappingProxyType(rate_out), MappingProxyType(fx_out), MappingProxyType(nums), grid,
-                         path_ids, config.base_currency.upper(), config.measure_currency.upper(), config.measure, identity)
+                         path_ids, config.base_currency.upper(), config.measure_currency.upper(), config.measure, identity,
+                         MappingProxyType({c: parameter_fingerprint(params.ir_params[c]) for c in ir}),
+                         model_spec_fingerprint(params),
+                         MappingProxyType(curve_fingerprints), _grid_fingerprint(grid))
 
 
-__all__=["DiscountCurve","LGMParams","LGM1F","MultiCcyLgmParams","SimulationGrid","SimulationConfig","ScenarioPaths","ScenarioIdentity","build_process_time_grid","simulate"]
+__all__=["DiscountCurve","LGMParams","LGM1F","MultiCcyLgmParams","SimulationGrid","SimulationConfig","ScenarioPaths","ScenarioIdentity","build_process_time_grid","parameter_fingerprint","model_spec_fingerprint","simulate"]

@@ -1,16 +1,20 @@
-"""Small single-currency EUR swap path valuation on explicit continuous curves."""
+"""Path valuation for one uncollateralized EUR fixed/EURIBOR-6M swap."""
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
-from ingot.curve_views import ContinuousCurveView
+from ingot.curve_views import ContinuousCurveView, curve_fingerprint
 from ingot.domain import CashflowSpec
-from ingot.scenario_identity import ScenarioIdentity
-from ingot.simulation import LGM1F, LGMParams, ScenarioPaths
 from ingot.exposure import TradeMarkCube
+from ingot.scenario_identity import ScenarioIdentity
+from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths,
+                              model_spec_fingerprint, parameter_fingerprint)
+
+
+FixingKey = tuple[str, int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,85 +23,181 @@ class SwapPathValues:
     values: np.ndarray                 # [date, path], ex-dividend
     paid_cashflows: np.ndarray         # [date, path], signed at payment dates
     identity: ScenarioIdentity
+    trade_id: str
+
+    def __post_init__(self):
+        dates = tuple(self.dates)
+        if (not dates or dates[0] != self.identity.clock_reference_date or not self.trade_id
+                or any(right <= left for left, right in zip(dates, dates[1:]))):
+            raise ValueError("swap path result needs a trade ID and grid beginning at the scenario reference date")
+        shape = (len(dates), len(self.identity.path_ids))
+        values = np.array(self.values, dtype=float, copy=True)
+        paid = np.array(self.paid_cashflows, dtype=float, copy=True)
+        if values.shape != shape or paid.shape != shape or not np.isfinite(values).all() or not np.isfinite(paid).all():
+            raise ValueError("swap values and paid cashflows must be finite [date, path] arrays")
+        values.setflags(write=False)
+        paid.setflags(write=False)
+        object.__setattr__(self, "dates", dates)
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "paid_cashflows", paid)
 
 
-def _times(identity: ScenarioIdentity, dates: Sequence[date], clock) -> tuple[float, ...]:
-    result = tuple(float(clock(d)) for d in dates)
-    if any(not isfinite(t) or t < 0 for t in result) or any(b <= a for a, b in zip(result, result[1:])):
-        raise ValueError("event dates must map to strictly increasing scenario times")
+def _fixing_key(spec: CashflowSpec) -> FixingKey:
+    return (spec.trade_id, spec.leg_no, spec.cashflow_no)
+
+
+def _raw_fixing(value, npath: int, key: FixingKey) -> np.ndarray:
+    array = np.asarray(value, dtype=float)
+    if array.ndim == 0:
+        result = np.full(npath, float(array))
+    elif array.shape == (npath,):
+        result = np.array(array, dtype=float, copy=True)
+    else:
+        raise ValueError(f"raw fixing for {key} must be a scalar or one value per path")
+    if not np.isfinite(result).all():
+        raise ValueError(f"raw fixing for {key} must be finite")
+    result.setflags(write=False)
     return result
 
 
+def _check_specifications(specs: Sequence[CashflowSpec], asof: date) -> tuple[CashflowSpec, ...]:
+    rows = tuple(specs)
+    if not rows:
+        raise ValueError("non-empty EUR cashflow specs required")
+    if len({row.trade_id for row in rows}) != 1:
+        raise ValueError("first scenario pricing slice supports exactly one trade")
+    if any(row.currency != "EUR" for row in rows):
+        raise ValueError("first scenario pricing slice supports only EUR cashflows")
+    coupon_ids = [(row.trade_id, row.leg_no, row.cashflow_no) for row in rows]
+    if len(coupon_ids) != len(set(coupon_ids)):
+        raise ValueError("cashflow identities must be unique within the trade")
+    active = tuple(row for row in rows if row.pay_date >= asof)
+    if any(row.pay_date != row.accrual_end for row in active):
+        raise ValueError("delayed payment dates are unsupported in the first scenario pricing slice")
+    floating = tuple(row for row in active if row.index is not None)
+    for row in floating:
+        if row.index.upper() != "EUR-EURIBOR-6M":
+            raise ValueError("first scenario pricing slice supports exactly EUR-EURIBOR-6M")
+        if abs(row.accrual - (row.accrual_end - row.accrual_start).days / 360.0) > 1e-10:
+            raise ValueError("index/payment accrual mismatch is unsupported in the first slice")
+        if row.fixing_date is None or row.fixing_date > row.accrual_start:
+            raise ValueError("EURIBOR fixing must be on or before the accrual start")
+    keys = [_fixing_key(row) for row in floating]
+    if len(keys) != len(set(keys)):
+        raise ValueError("floating coupon fixing identities must be unique")
+    return active
+
+
 def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
-                     curves: dict[str, ContinuousCurveView], params: LGMParams,
-                     *, observed_fixings: dict[tuple[str, date, int], float] | None = None) -> SwapPathValues:
-    """Price compiled EUR fixed/6M float coupons; event grid must contain all dates."""
+                     curves: Mapping[str, ContinuousCurveView], params: LGMParams,
+                     *, observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None) -> SwapPathValues:
+    """Price one EUR fixed/6M float trade on bound paths and a continuous EUR curve.
+
+    Observed fixings are raw index rates, before contractual spread. Dates before
+    as-of are allowed for already-started unpaid coupons and already-paid flows;
+    only active future event dates must appear on the scenario calendar grid.
+    """
     if paths.measure != "LGM" or paths.base_currency != "EUR" or paths.measure_currency != "EUR":
         raise ValueError("swap path valuation requires EUR LGM measure")
     if set(curves) != {"EUR"}:
         raise ValueError("first path valuation requires one explicit EUR curve")
     curve = curves["EUR"]
+    if (set(paths.curve_fingerprints) != {"EUR"} or set(paths.model_fingerprints) != {"EUR"}
+            or paths.fx_spots or set(paths.rate_states) != {"EUR"}):
+        raise ValueError("first path valuation requires single-currency EUR paths and one EUR curve")
     if curve.reference_date != paths.identity.clock_reference_date or curve.day_counter != paths.identity.day_counter:
         raise ValueError("curve clock/reference date must match scenario identity")
-    rows = tuple(specs)
-    if not rows or any(s.currency != "EUR" for s in rows):
-        raise ValueError("non-empty EUR cashflow specs required")
-    if any(s.index and abs(s.accrual - _year_fraction(s.accrual_start, s.accrual_end, s.index)) > 1e-10 for s in rows):
-        raise ValueError("index/payment accrual mismatch is unsupported in the first slice")
-    fixings = dict(observed_fixings or {})
-    for s in rows:
-        if s.fixing_date is not None and s.fixing_date < paths.identity.clock_reference_date:
-            key = (s.trade_id, s.fixing_date, s.cashflow_no)
-            if key not in fixings:
-                raise ValueError(f"missing historical fixing for {key}")
-    event_dates = tuple(sorted({paths.identity.clock_reference_date,
-                                *(d for s in rows for d in (s.accrual_start, s.accrual_end, s.pay_date)),
-                                *(s.fixing_date for s in rows if s.fixing_date)}))
+    if paths.model_fingerprints.get("EUR") != parameter_fingerprint(params):
+        raise ValueError("model parameters differ from those used to generate scenario paths")
+    expected_model = model_spec_fingerprint(MultiCcyLgmParams({"EUR": params}, {}, ((1.0,),)))
+    if paths.model_spec_fingerprint != expected_model:
+        raise ValueError("scenario model specification differs from the single EUR LGM model")
+    if paths.curve_fingerprints.get("EUR") != curve_fingerprint(curve, paths.grid.calendar_dates, paths.grid.model_times):
+        raise ValueError("curve provenance or values differ from those used to generate scenario paths")
+    if not hasattr(curve, "time_from_date"):
+        raise ValueError("path valuation requires an explicit curve date-to-model-time mapping")
+    for value_date, model_time in zip(paths.grid.calendar_dates, paths.grid.model_times):
+        mapped = float(curve.time_from_date(value_date))
+        if not isfinite(mapped) or abs(mapped - model_time) > 1e-12:
+            raise ValueError("curve date-to-time mapping differs from the scenario model-time grid")
+
+    asof = paths.identity.clock_reference_date
+    specifications = tuple(specs)
+    rows = _check_specifications(specifications, asof)
+    trade_id = specifications[0].trade_id
     grid = paths.grid.calendar_dates
-    if any(d not in grid for d in event_dates):
-        raise ValueError("scenario grid must contain each fixing and payment date")
-    ts = _times(paths.identity, event_dates, curve.time_from_date)
-    date_index = {d: i for i,d in enumerate(grid)}
-    model = LGM1F(params)
     npath = len(paths.identity.path_ids)
-    values = np.zeros((len(grid), npath)); paid = np.zeros_like(values)
-    for di, d in enumerate(grid):
-        t = curve.time_from_date(d)
+    supplied = dict(observed_fixings or {})
+    floating = {_fixing_key(row): row for row in rows if row.index is not None}
+    raw_fixings: dict[FixingKey, np.ndarray] = {}
+    for key, value in supplied.items():
+        row = floating.get(key)
+        if row is None:
+            raise ValueError(f"observed fixing does not identify an active floating coupon: {key}")
+        if row.fixing_date > asof:
+            raise ValueError(f"future fixing cannot be supplied as observed history: {key}")
+        raw_fixings[key] = _raw_fixing(value, npath, key)
+    for key, row in floating.items():
+        if row.fixing_date <= asof and key not in raw_fixings:
+            raise ValueError(f"missing historical fixing for {key}")
+
+    event_dates = {asof}
+    for row in rows:
+        event_dates.update(d for d in (row.accrual_start, row.accrual_end, row.pay_date, row.fixing_date)
+                           if d is not None and d >= asof)
+    if any(value_date not in grid for value_date in event_dates):
+        raise ValueError("scenario grid must contain every active future fixing, accrual, and payment date")
+    date_index = {value_date: i for i, value_date in enumerate(grid)}
+    model = LGM1F(params)
+    values = np.zeros((len(grid), npath), dtype=float)
+    paid = np.zeros_like(values)
+
+    for di, value_date in enumerate(grid):
+        t = paths.grid.model_times[di]
         x = paths.rate_states["EUR"][di]
-        for s in rows:
-            sign = -1.0 if s.payer else 1.0
-            if s.pay_date < d:
+        for row in rows:
+            if row.pay_date < value_date:
                 continue
-            if s.fixed_rate is not None:
-                coupon = np.full(npath, s.fixed_rate)
+            sign = -1.0 if row.payer else 1.0
+            if row.fixed_rate is not None:
+                coupon = np.full(npath, row.fixed_rate)
             else:
-                fixing_date = s.fixing_date
-                if fixing_date is None: raise ValueError("floating spec lacks fixing date")
-                key = (s.trade_id, fixing_date, s.cashflow_no)
-                if fixing_date <= d and key in fixings:
-                    coupon = np.broadcast_to(np.asarray(fixings[key], dtype=float), (npath,))
-                elif fixing_date < d:
+                key = _fixing_key(row)
+                fixing_date = row.fixing_date
+                if fixing_date <= value_date and key in raw_fixings:
+                    index_rate = raw_fixings[key]
+                elif fixing_date < value_date:
                     raise ValueError(f"missing historical fixing for {key}")
                 else:
-                    start = max(d, s.accrual_start)
-                    st, et = curve.time_from_date(start), curve.time_from_date(s.accrual_end)
-                    ps = model.conditional_bond(t, st, x, curve)
-                    pe = model.conditional_bond(t, et, x, curve)
-                    coupon = (ps / pe - 1.0) / s.accrual + s.spread
-                    if fixing_date == d:
-                        fixings[key] = np.array(coupon, copy=True)
-            amount = sign * s.notional * s.accrual * coupon
-            if d == s.pay_date:
+                    start_time = float(curve.time_from_date(row.accrual_start))
+                    end_time = float(curve.time_from_date(row.accrual_end))
+                    if start_time < t or end_time <= start_time:
+                        raise ValueError("future EURIBOR fixing must precede its accrual period")
+                    start_bond = model.conditional_bond(t, start_time, x, curve)
+                    end_bond = model.conditional_bond(t, end_time, x, curve)
+                    index_rate = (start_bond / end_bond - 1.0) / row.accrual
+                    if fixing_date == value_date:
+                        raw_fixings[key] = np.array(index_rate, dtype=float, copy=True)
+                coupon = index_rate + row.spread
+
+            amount = sign * row.notional * row.accrual * coupon
+            if not np.isfinite(amount).all():
+                raise ValueError("scenario coupon amounts must be finite")
+            if row.pay_date == value_date:
                 paid[di] += amount
                 continue
-            pay_t = curve.time_from_date(s.pay_date)
-            bond = model.conditional_bond(t, pay_t, x, curve) if pay_t >= t else np.zeros(npath)
+            pay_time = paths.grid.model_times[date_index[row.pay_date]]
+            bond = model.conditional_bond(t, pay_time, x, curve)
             values[di] += amount * bond
-    values.setflags(write=False); paid.setflags(write=False)
-    return SwapPathValues(grid, values, paid, paths.identity)
+
+    values.setflags(write=False)
+    paid.setflags(write=False)
+    return SwapPathValues(grid, values, paid, paths.identity, trade_id)
 
 
 def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "EUR") -> TradeMarkCube:
+    if trade_id != result.trade_id:
+        raise ValueError("mark trade_id must match the priced swap path result")
     if currency.upper() != result.identity.base_currency:
         raise ValueError("path marks must be in scenario base currency")
     return TradeMarkCube((trade_id,), result.dates, (tuple(map(tuple, result.values.T)),),
@@ -105,7 +205,4 @@ def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "E
                          result.identity.path_ids, result.identity)
 
 
-def _year_fraction(start: date, end: date, index: str) -> float:
-    # EURIBOR 6M supported convention in this first slice is Actual/360.
-    if "EURIBOR" not in index.upper(): return 0.0
-    return (end-start).days/360.0
+__all__ = ["FixingKey", "SwapPathValues", "price_swap_paths", "to_trade_mark_cube"]

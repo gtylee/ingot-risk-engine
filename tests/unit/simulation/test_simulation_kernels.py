@@ -9,6 +9,11 @@ from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams,
 
 
 class FlatCurve:
+    reference_date = date(2025, 1, 1)
+    day_counter = "ACT/365F"
+    interpolation = "flat-rate"
+    horizon = 2.0
+    provenance = "unit-test-flat-curve"
     def __init__(self, rate): self.rate = rate
     def discount(self, t): return np.exp(-self.rate * t)
     def instantaneous_forward(self, t): return self.rate
@@ -124,7 +129,7 @@ def test_fresh_simulation_requires_normalized_initial_curve():
         def discount(self, t):
             return 1.01*np.exp(-self.rate*t)
     params = MultiCcyLgmParams({"USD": LGMParams.constant(.2, .01)}, {}, ((1.,),))
-    with pytest.raises(ValueError, match="P0\(0\)=1"):
+    with pytest.raises(ValueError, match=r"P0\(0\)=1"):
         simulate(params, {"USD": BadCurve(.02)}, {}, grid(),
                  SimulationConfig(4, 3, "USD", "USD", "LGM"))
 

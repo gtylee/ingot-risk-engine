@@ -95,6 +95,11 @@ def test_simulator_date_path_layout_adapter_and_normalization():
 def test_actual_scenario_paths_adapt_and_measure_currency_is_checked():
     from ingot.simulation import LGMParams, MultiCcyLgmParams, SimulationConfig, SimulationGrid, simulate
     class Flat:
+        reference_date = D[0]
+        day_counter = CLOCK
+        interpolation = "flat-rate"
+        horizon = 2.0
+        provenance = "unit-test-zero-curve"
         def discount(self, t): return 1.0
         def instantaneous_forward(self, t): return 0.0
     grid = SimulationGrid(D, (0.0, 1.0), CLOCK)
@@ -113,6 +118,9 @@ def test_continuous_curve_view_checks_dates_time_horizon_and_positive_df():
     assert view.discount_date(D[0]) == pytest.approx(1.0)
     assert view.discount_time(1.0) == pytest.approx(__import__('math').exp(-.02))
     assert view.instantaneous_forward_time(.5) == pytest.approx(.02, abs=1e-8)
+    assert view.discount(0.0) == pytest.approx(1.0)
+    assert view.instantaneous_forward(0.0) == pytest.approx(.02, abs=1e-8)
+    assert view.instantaneous_forward(view.horizon) == pytest.approx(.02, abs=1e-8)
     with pytest.raises(ValueError, match="horizon"):
         view.discount_time(3.0)
 
@@ -137,3 +145,10 @@ def test_identity_date_and_path_mismatches_rejected():
     with pytest.raises(ValueError, match="date/clock"):
         other = ScenarioIdentity("test-run", "USD", "USD", "LGM", D[0], "other", PATHS)
         compute_cva_dva(DeflatedExposureProfiles(D, (0, 1), (0, 0), (0, 0), "USD", "other", PATHS, other), credit())
+
+
+def test_exposure_profiles_reject_currency_or_clock_outside_identity():
+    with pytest.raises(ValueError, match="profile currency/clock"):
+        ExposureProfiles(D, (0, 1), (0, 0), (0, 0), "EUR", CLOCK, PATHS, IDENTITY)
+    with pytest.raises(ValueError, match="profile currency/clock"):
+        DeflatedExposureProfiles(D, (0, 1), (0, 0), (0, 0), "USD", "other", PATHS, IDENTITY)
