@@ -6,9 +6,11 @@ from pathlib import Path
 import QuantLib as ql
 import pytest
 
-from ingot.reports.exposure_european_swaption import (
-    ExposureEuropeanSwaptionError,
+from ingot.adapters.report_inputs.exposure_european_swaption_report import (
     build_exposure_european_swaption_report,
+)
+from ingot.adapters.report_inputs.exposure_european_swaption_types import (
+    ExposureEuropeanSwaptionError,
 )
 
 

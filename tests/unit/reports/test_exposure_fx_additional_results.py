@@ -13,13 +13,17 @@ import QuantLib as ql
 from ingot.adapters.ore_input import UnsupportedInputError, _parse_portfolio
 from ingot.domain import RunRequest, ValuationContext
 from ingot.ore_definitions.npv import parse_npv_report_config
-from ingot.reports.additional_results import render_configured_additional_results
-from ingot.reports.exposure_fx_additional_results import (
-    ExposureFxOptionPopulation,
-    ExposureFxAdditionalResultsError,
-    populate_exposure_fx_option_additional_results,
+from ingot.adapters.report_inputs.exposure_fx_forward import (
     populate_exposure_fx_forward_additional_results,
 )
+from ingot.adapters.report_inputs.exposure_fx_option import (
+    populate_exposure_fx_option_additional_results,
+)
+from ingot.adapters.report_inputs.exposure_fx_types import (
+    ExposureFxOptionPopulation,
+    ExposureFxAdditionalResultsError,
+)
+from ingot.reports.additional_result_serialization import render_configured_additional_results
 
 
 RAW_INPUT = Path("/private/tmp/pythonore-e2dff507c/Examples/Input")

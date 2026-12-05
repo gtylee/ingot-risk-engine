@@ -10,7 +10,7 @@ pricing, and it does not modify the ordinary NPV report.
 With the pinned Exposure inputs available, the typed API is:
 
 ```python
-from ingot.reports.capfloor import (
+from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
     build_exposure_capfloor_additional_results,
     render_exposure_capfloor_additional_results,
 )
@@ -70,7 +70,7 @@ based on the pinned source implementations of `CapFloor::additionalData`,
   `report.pricing.trades`, not under a fabricated additional-results key.
 
 The source checks and typed allowlist are enforced in
-[`capfloor.py`](../src/ingot/reports/capfloor.py). The raw valuation and its
+[`exposure_capfloor_additional_results.py`](../src/ingot/adapters/report_inputs/exposure_capfloor_additional_results.py). The raw valuation and its
 optionlet-level ledger are in
 [`raw_capfloor_pricing.py`](../src/ingot/products/raw_capfloor_pricing.py).
 

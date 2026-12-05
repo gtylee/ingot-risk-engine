@@ -14,7 +14,7 @@ from ingot.market_builders.exposure_usd import ExposureUsdSources
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
 from ingot.products.ore_ccs_contract import compile_exposure_ccs
-from ingot.reports.exposure_ccs import build_original_exposure_ccs_reports
+from ingot.adapters.report_inputs.exposure_ccs_report import build_original_exposure_ccs_reports
 from ingot.scenario_pricing.exposure_ccs_paths import (ExposureCCSPathError,
     price_exposure_ccs_paths)
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT

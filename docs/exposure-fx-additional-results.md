@@ -2,8 +2,8 @@
 
 The scoped APIs are:
 
-- `ingot.reports.exposure_fx_additional_results.populate_exposure_fx_forward_additional_results(request)` for a typed subset of the two raw EUR-bought/USD-sold forwards.
-- `ingot.reports.exposure_fx_additional_results.populate_exposure_fx_option_additional_results(request)` for the three FX options loaded directly from the pinned source portfolio. This request must have an empty typed portfolio because the general INGOT trade model does not yet represent `FxOption`.
+- `ingot.adapters.report_inputs.exposure_fx_forward.populate_exposure_fx_forward_additional_results(request)` for a typed subset of the two raw EUR-bought/USD-sold forwards.
+- `ingot.adapters.report_inputs.exposure_fx_option.populate_exposure_fx_option_additional_results(request)` for the three FX options loaded directly from the pinned source portfolio. This request must have an empty typed portfolio because the general INGOT trade model does not yet represent `FxOption`.
 
 Both build the pinned market through `build_exposure_usd_in_eur_closure`, retain raw source hashes, and produce `AdditionalTradeResults` suitable for the configured NPV additional-results renderer. Neither API changes CLI routing or makes a complete original-portfolio acceptance claim.
 

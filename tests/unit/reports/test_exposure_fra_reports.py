@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from ingot.reports.exposure_fra import (
+from ingot.adapters.report_inputs.exposure_fra_reports import render_original_exposure_fra_reports
+from ingot.adapters.report_inputs.exposure_fra_types import (
     COMPLETE,
     INACTIVE,
     UNSUPPORTED,
     ExposureFraAnalyticStatus,
     ExposureFraReportBundle,
-    render_original_exposure_fra_reports,
 )
 from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
 

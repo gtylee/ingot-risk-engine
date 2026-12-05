@@ -215,7 +215,7 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         reports=render_original_minimal_setup_reports(native,companion)
         calibration_reports=build_minimal_setup_default_calibration_reports(
             native,companion)
-        from ingot.reports.minimal_setup_xva import (
+        from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
             postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
         from ingot.scenario_pricing.minimal_setup_joint_xva import (
             run_minimal_setup_joint_xva)

@@ -16,6 +16,7 @@ path order, and the point at which discounting occurs.
 | Change deterministic signed amounts | `src/ingot/pricing.py` | Operate on evaluated flows and explicit context only. |
 | Change cap/floor stripping or valuation | `src/ingot/capfloor/` | Keep term quotes distinct from optionlet vols and keep index/coupon accrual separate. |
 | Change report shape or CSV fields | `src/ingot/reports/ore_csv.py` | Update its explicit schema and external comparator tolerance declarations together. |
+| Adapt a pinned ORE example into report inputs | `src/ingot/adapters/report_inputs/` | Keep raw XML, portfolio selectors, provenance checks and source-only field population here; keep schemas and serializers reusable under `src/ingot/reports/`. |
 | Change scenario math | `src/ingot/simulation/` | Preserve model-time units, labelled measure, seed and path axis. |
 | Change pathwise swap lifecycle | `src/ingot/scenario_pricing/` | Include event dates, retain fixed coupons after fixing, remove paid coupons from remaining value. |
 | Change netting or CVA/DVA kernels | `src/ingot/exposure/kernels.py` | Keep raw and deflated types separate; net before applying positive/negative parts. |
