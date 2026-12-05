@@ -1,0 +1,83 @@
+"""Bounded zero-to-par first-order conversion with explicit semantic axes.
+
+Pinned ORE ParSensitivityConverter stores J[raw, par] = d(par quote)/d(raw
+factor), divides zero P&L by its raw shift, then applies (J^T)^-1 and par
+shift sizes. We solve J^T x = raw derivatives without forming an inverse.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from typing import Mapping
+
+import numpy as np
+
+from ingot.risk_factors import RiskFactorKey, RiskFactorRegistry
+
+
+class ParConversionError(ValueError):
+    """The bounded conversion is ambiguous, ill-conditioned, or unsupported."""
+
+
+@dataclass(frozen=True, slots=True)
+class ParJacobian:
+    raw_keys: tuple[RiskFactorKey, ...]
+    par_keys: tuple[RiskFactorKey, ...]
+    values: tuple[tuple[float, ...], ...]  # rows raw, columns par
+    unit: str = "decimal_rate_per_decimal_rate"
+
+    def __post_init__(self) -> None:
+        raw, par = self.raw_keys, self.par_keys
+        if (not raw or len(raw) != len(par) or len(set(raw)) != len(raw)
+                or len(set(par)) != len(par) or self.unit != "decimal_rate_per_decimal_rate"
+                or any(k.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE"}
+                       or k.qualifier not in {"EUR", "EUR-EURIBOR-6M"}
+                       for k in (*raw, *par))):
+            raise ParConversionError("bounded EUR rate axes must be nonempty, square, and unique")
+        if len(self.values) != len(raw) or any(len(row) != len(par) for row in self.values):
+            raise ParConversionError("Jacobian shape differs from declared axes")
+        if any(isinstance(x, bool) or not isfinite(x) for row in self.values for x in row):
+            raise ParConversionError("Jacobian entries must be finite")
+
+
+def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
+                        zero_pnl: Mapping[RiskFactorKey, float],
+                        raw_shifts: Mapping[RiskFactorKey, float],
+                        par_shifts: Mapping[RiskFactorKey, float],
+                        *, max_condition: float = 1e10) -> dict[RiskFactorKey, float]:
+    """Return par-shift P&L using a rank-checked linear solve.
+
+    Inputs and output are first-order P&L in the same pricing currency.
+    Raw/par shifts are positive decimal rate amounts, not basis-point counts.
+    """
+    if not isinstance(jacobian, ParJacobian) or not isinstance(registry, RiskFactorRegistry):
+        raise ParConversionError("typed Jacobian and registry required")
+    if (set(zero_pnl) != set(jacobian.raw_keys) or set(raw_shifts) != set(jacobian.raw_keys)
+            or set(par_shifts) != set(jacobian.par_keys)):
+        raise ParConversionError("P&L and shift keys must exactly match Jacobian axes")
+    for key in (*jacobian.raw_keys, *jacobian.par_keys):
+        definition = registry.resolve(key)
+        if (definition.currency != "EUR" or definition.unit != "decimal"
+                or definition.domain != "interest_rate"
+                or definition.representation not in {"zero_rate", "market_rate"}):
+            raise ParConversionError("unsupported factor representation or unit")
+    for values, positive in ((zero_pnl, False), (raw_shifts, True), (par_shifts, True)):
+        if any(isinstance(value, bool) or not isfinite(value) or
+               (positive and value <= 0) for value in values.values()):
+            raise ParConversionError("P&L must be finite and shifts positive decimal rates")
+    if not isfinite(max_condition) or max_condition <= 1:
+        raise ParConversionError("max_condition must exceed one")
+    matrix = np.asarray(jacobian.values, dtype=float)
+    condition = float(np.linalg.cond(matrix))
+    if not isfinite(condition) or condition > max_condition or np.linalg.matrix_rank(matrix) < len(jacobian.raw_keys):
+        raise ParConversionError("Jacobian is rank deficient or ill-conditioned")
+    derivatives = np.asarray([zero_pnl[k] / raw_shifts[k] for k in jacobian.raw_keys], dtype=float)
+    try:
+        par_derivatives = np.linalg.solve(matrix.T, derivatives)
+    except np.linalg.LinAlgError as exc:
+        raise ParConversionError("Jacobian solve failed") from exc
+    output = {key: float(par_derivatives[i] * par_shifts[key])
+              for i, key in enumerate(jacobian.par_keys)}
+    if not all(isfinite(value) for value in output.values()):
+        raise ParConversionError("converted P&L is non-finite")
+    return output
