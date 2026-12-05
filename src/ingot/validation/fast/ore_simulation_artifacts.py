@@ -32,6 +32,8 @@ class OreNpvCube:
     depth: int
     uses_double_precision: bool
     scenario_generator_xml: str | None
+    store_flows: bool | None
+    store_credit_state_npvs: int | None
     values: np.ndarray  # [id,date,sample,depth], absent native zero rows remain zero
     t0_values: np.ndarray
     data_rows: int
@@ -144,6 +146,8 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
     cursor += num_ids
 
     scenario_generator_xml: str | None = None
+    store_flows: bool | None = None
+    store_credit_state_npvs: int | None = None
     while cursor < len(lines) and lines[cursor] != _CUBE_HEADER:
         line = lines[cursor]
         if line.startswith("# scenGenDta : "):
@@ -157,10 +161,17 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
             if node.tag != "Simulation":
                 raise ValueError("ORE NPVCube scenario-generator root must be Simulation")
         elif line.startswith("# storeFlows : "):
-            if line[len("# storeFlows : "):] not in {"true", "false"}:
+            if store_flows is not None:
+                raise ValueError("ORE NPVCube has duplicate storeFlows metadata")
+            raw_value = line[len("# storeFlows : "):]
+            if raw_value not in {"true", "false"}:
                 raise ValueError("ORE NPVCube storeFlows metadata is invalid")
+            store_flows = raw_value == "true"
         elif line.startswith("# storeCrSt  : "):
-            _index(line[len("# storeCrSt  : "):], "storeCrSt")
+            if store_credit_state_npvs is not None:
+                raise ValueError("ORE NPVCube has duplicate storeCrSt metadata")
+            store_credit_state_npvs = _index(
+                line[len("# storeCrSt  : "):], "storeCrSt")
         else:
             raise ValueError("ORE NPVCube contains unsupported metadata")
         cursor += 1
@@ -222,7 +233,8 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
     values.setflags(write=False)
     t0_values.setflags(write=False)
     return OreNpvCube(asof, dates, ids, samples, depth, uses_double,
-                      scenario_generator_xml, values, t0_values, rows)
+                      scenario_generator_xml, store_flows, store_credit_state_npvs,
+                      values, t0_values, rows)
 
 
 def read_ore_aggregation_scenario_data(path: Path) -> OreAggregationScenarioData:
@@ -314,6 +326,8 @@ def inspect_ore_simulation_artifact(path: Path, artifact_format: str) -> dict[st
             "depth": cube.depth,
             "uses_double_precision": cube.uses_double_precision,
             "scenario_generator_metadata": cube.scenario_generator_xml is not None,
+            "store_flows": cube.store_flows,
+            "store_credit_state_npvs": cube.store_credit_state_npvs,
             "data_row_count": cube.data_rows,
         }
     if artifact_format == "ore_aggregation_scenario_data":

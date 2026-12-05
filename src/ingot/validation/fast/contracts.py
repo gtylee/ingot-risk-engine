@@ -175,7 +175,9 @@ REPORT_ARTIFACT_CONTRACTS = {
         "status": "DECLARED_SOURCE_FORMAT",
         "compression": "gzip",
         "layout": "ORE NPVCubeWithMetaData header, date/id metadata, sparse indexed values",
-        "numeric_precision": "usesDblPrc metadata; MinimalSetup source uses float32",
+        "stored_units": "same once-numeraire-deflated values as ORE rawcube report",
+        "numeric_precision": "future cells float32; separate t0 double; MinimalSetup usesDblPrc=false",
+        "storage_metadata": "storeFlows and storeCrSt are emitted from source input/defaults",
         "native_acceptance": "NOT_ESTABLISHED_BY_SCHEMA_VALIDATION",
     },
     "ore_aggregation_scenario_data": {

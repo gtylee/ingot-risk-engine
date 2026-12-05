@@ -229,9 +229,12 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         clock_id=joint_run.paths.grid.model_clock,identity=joint_run.paths.identity)
     discounted_cube=joint_run.portfolio_cube.deflated(numeraires,view="ordinary_overlay")
     deflated_marks=np.asarray(discounted_cube.values[0],dtype=float).T
-    source_cube_marks=np.asarray(joint_run.raw_marks_eur,dtype=np.float32).astype(float)
-    source_cube_marks[0,:]=np.asarray(joint_run.raw_marks_eur[0,:],dtype=float)
-    source_deflated_marks=source_cube_marks/np.asarray(joint_run.numeraires_eur,dtype=float)
+    source_numeraires=np.asarray(joint_run.numeraires_eur,dtype=float)
+    source_deflated_marks=np.asarray(
+        np.asarray(joint_run.raw_marks_eur,dtype=float)/source_numeraires,
+        dtype=np.float32).astype(float)
+    source_deflated_marks[0,:]=np.asarray(
+        joint_run.raw_marks_eur[0,:],dtype=float)/source_numeraires[0,:]
     ordinary_npv=joint_run.contract.npv
     scenario_t0=float(joint_run.raw_marks_eur[0,0])
     if (abs(scenario_t0-ordinary_npv)>1e-8
@@ -323,7 +326,7 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "source_observation_grid":"81x6M EUR/GBP; joint IR:EUR, IR:GBP and FX:GBPEUR factors",
         "market_view":"ORE sampled tenors; discount uses process time and forwarding uses observation-date time",
         "random_stream":"SobolBrownianBridge / JoeKuoD7 / Steps / seed 42 from raw simulation.xml",
-        "cube_file_value_unit":"EUR un-deflated mark; float-backed ORE NPVCube",
+        "cube_file_value_unit":"EUR/numeraire; float-backed ORE NPVCube, same stored values as rawcube",
         "raw_net_cube_value_unit":"EUR/numeraire; four-decimal ORE XVA report",
         "sample_count_status":xva_reports.sample_count_status,
         "report_status":"partial; deterministic, calibration, joint path, cube, exposure and XVA diagnostic files are emitted; fresh native comparison and full ORE acceptance remain gated",

@@ -792,13 +792,13 @@ def render_minimal_setup_joint_cubes(
                 or not np.isfinite(marks).all() or not np.isfinite(numeraires).all()
                 or np.any(numeraires <= 0)):
             raise ValueError("source NPV cube and numeraire arrays have incorrect shape or values")
-        # MinimalSetup's pinned xvaUseDoublePrecisionCubes default is false.
-        # XvaAnalytic therefore stores NPVCube marks as float before its raw
-        # cube report applies the numeraire and rounds to four decimals.
-        serialized_values = np.asarray(marks, dtype=np.float32).astype(float) / numeraires
-        # ORE stores t0 in a separate double vector; only future cube cells
-        # are float-backed.
-        serialized_values[:, 0] = marks[:, 0]
+        # The valuation calculator divides by the numeraire before storing in
+        # ORE's shared NPVCube. SaveCube writes that value at float precision,
+        # and ReportWriter writes the same value at four decimal places.
+        serialized_values = np.asarray(marks / numeraires, dtype=np.float32).astype(float)
+        # ORE stores t0 in a separate double vector; it is also already in
+        # cube units, with N(0)=1.
+        serialized_values[:, 0] = marks[:, 0] / numeraires[:, 0]
     t0_values = tuple(float(path[0]) for path in serialized_values)
     if not t0_values or any(value != t0_values[0] for value in t0_values):
         raise ValueError("MinimalSetup cube t0 must be path independent")

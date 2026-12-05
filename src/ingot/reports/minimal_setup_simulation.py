@@ -57,7 +57,8 @@ def _scenario_generator_xml(source_simulation: bytes) -> str:
         raise ValueError("MinimalSetup simulation clock or Sobol ordering differs")
     if any(child.tag not in {
         "Grid", "Calendar", "Sequence", "Scenario", "Seed", "Samples",
-        "Discretization", "Ordering", "DirectionIntegers",
+        "Discretization", "Ordering", "DirectionIntegers", "storeFlows",
+        "storeCreditStateNPVs",
     } for child in parameters):
         raise ValueError("unsupported MinimalSetup simulation parameter")
 
@@ -80,6 +81,26 @@ def _scenario_generator_xml(source_simulation: bytes) -> str:
     ):
         ET.SubElement(params, name).text = value
     return ET.tostring(simulation, encoding="unicode", short_empty_elements=True)
+
+
+def _cube_storage_options(source_simulation: bytes) -> tuple[bool, int]:
+    """Resolve ORE's cube metadata from Simulation parameters and defaults."""
+    root = ET.fromstring(source_simulation)
+    parameters = root.find("./Parameters")
+    if parameters is None:
+        raise ValueError("MinimalSetup Simulation/Parameters is missing")
+
+    flow_nodes = parameters.findall("./storeFlows")
+    credit_nodes = parameters.findall("./storeCreditStateNPVs")
+    if len(flow_nodes) > 1 or len(credit_nodes) > 1:
+        raise ValueError("MinimalSetup cube storage parameters are duplicated")
+    flow_value = (flow_nodes[0].text or "").strip() if flow_nodes else "N"
+    if flow_value not in {"Y", "N"}:
+        raise ValueError("unsupported MinimalSetup storeFlows setting")
+    credit_value = (credit_nodes[0].text or "0").strip() if credit_nodes else "0"
+    if not credit_value.isdigit():
+        raise ValueError("MinimalSetup storeCreditStateNPVs must be a non-negative integer")
+    return flow_value == "Y", int(credit_value)
 
 
 def _index_fixings(run: MinimalSetupJointXvaRun, observation_dates: tuple[date, ...]
@@ -137,7 +158,8 @@ def _index_fixings(run: MinimalSetupJointXvaRun, observation_dates: tuple[date, 
     return result
 
 
-def _render_npv_cube(run: MinimalSetupJointXvaRun, scenario_xml: str) -> bytes:
+def _render_npv_cube(run: MinimalSetupJointXvaRun, scenario_xml: str, *,
+                     store_flows: bool, store_credit_state_npvs: int) -> bytes:
     dates = run.paths.grid.calendar_dates
     observations = dates[1:]
     path_ids = run.paths.identity.path_ids
@@ -147,9 +169,20 @@ def _render_npv_cube(run: MinimalSetupJointXvaRun, scenario_xml: str) -> bytes:
             or not np.all(run.raw_marks_eur[0] == run.contract.npv)):
         raise ValueError("MinimalSetup ORE cube requires the calibrated source 81 x 1,000 path run")
 
-    marks = np.asarray(run.raw_marks_eur, dtype=np.float32)
-    if not np.isfinite(marks).all():
-        raise ValueError("MinimalSetup source cube contains a nonfinite NPV")
+    raw_marks = np.asarray(run.raw_marks_eur, dtype=float)
+    numeraires = np.asarray(run.numeraires_eur, dtype=float)
+    expected_shape = (len(dates), len(path_ids))
+    if (raw_marks.shape != expected_shape or numeraires.shape != expected_shape
+            or not np.isfinite(raw_marks).all() or not np.isfinite(numeraires).all()
+            or np.any(numeraires <= 0) or not np.all(numeraires[0] == 1.0)):
+        raise ValueError("MinimalSetup source marks or numeraires have invalid shape, values, or t0")
+    # NPVCalculator::npv applies fx/numeraire before storing into the common
+    # NPVCube. ORE's rawcube report and saveCube both serialize those same
+    # once-deflated cube values; only storage precision differs.
+    deflated_marks = raw_marks / numeraires
+    marks = np.asarray(deflated_marks, dtype=np.float32)
+    if not np.isfinite(marks).all() or store_credit_state_npvs < 0:
+        raise ValueError("MinimalSetup source cube values or storage metadata are invalid")
     lines = [
         f"# asof       : {dates[0].isoformat()}",
         "# numIds     : 1",
@@ -162,10 +195,12 @@ def _render_npv_cube(run: MinimalSetupJointXvaRun, scenario_xml: str) -> bytes:
         "# ids        : ",
         f"# {_NPV_ID}",
         f"# scenGenDta : {scenario_xml}",
+        f"# storeFlows : {str(store_flows).lower()}",
+        f"# storeCrSt  : {store_credit_state_npvs}",
         "#id,date,sample,depth,value",
-        # NPVCube stores t0 separately as a double; the stream precision is
-        # still the float-backed cube's max_digits10 (nine significant digits).
-        f"0,0,0,0,{format(float(run.raw_marks_eur[0, 0]), '.9g')}",
+        # NPVCube stores t0 separately as a double and serializes it through
+        # the same nine-significant-digit stream as this float-backed cube.
+        f"0,0,0,0,{format(float(deflated_marks[0, 0]), '.9g')}",
     ]
     # cube_io.cpp stores float-backed NPVCube values with max_digits10 and
     # omits exactly-zero future marks. Its date index is one-based and sample
@@ -231,8 +266,9 @@ def render_minimal_setup_simulation_artifacts(
     """Return ORE-format cube and aggregation-data gzip payloads.
 
     The NPV cube is float-backed, has an as-of row plus sparse future rows, and
-    stores un-deflated EUR marks. Aggregation data is double-backed and dense,
-    contains only future valuation dates, and stores zero-based samples.
+    stores once-numeraire-deflated EUR marks, matching ORE's rawcube report.
+    Aggregation data is double-backed and dense, contains only future
+    valuation dates, and stores zero-based samples.
     """
     root = Path(source_input)
     simulation = root / "simulation.xml"
@@ -254,7 +290,10 @@ def render_minimal_setup_simulation_artifacts(
     dates = tuple(run.paths.grid.calendar_dates[1:])
     fixing_values = _index_fixings(run, dates)
     scenario_xml = _scenario_generator_xml(source_bytes)
-    cube = _render_npv_cube(run, scenario_xml)
+    store_flows, store_credit_state_npvs = _cube_storage_options(source_bytes)
+    cube = _render_npv_cube(
+        run, scenario_xml, store_flows=store_flows,
+        store_credit_state_npvs=store_credit_state_npvs)
     scenario_data = _render_aggregation_scenario_data(run, dates, fixing_values)
     return cube, scenario_data
 

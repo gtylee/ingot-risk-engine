@@ -123,16 +123,24 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     source_scenarios=read_ore_aggregation_scenario_data(output/'scenariodata.csv.gz')
     assert source_cube.asof.isoformat()=='2016-02-05'
     assert len(source_cube.dates)==81 and source_cube.ids==('Swap_20y',)
+    assert source_cube.dates[-1].isoformat()=='2056-08-07'
     assert source_cube.samples==1000 and source_cube.uses_double_precision is False
+    assert source_cube.store_flows is False
+    assert source_cube.store_credit_state_npvs==0
     assert source_scenarios.keys==(
         (0,'EUR-EONIA'),(0,'EUR-EURIBOR-6M'),(2,''))
     assert source_scenarios.values.shape==(81,1000,3)
     assert all(kind != 1 for kind, _ in source_scenarios.keys)
+    assert any(value < 0 for value in source_cube.values.flat)
+    assert all(value == 0 for value in source_cube.values[0,-1,:,0])
     with (output/'rawcube.csv').open() as stream:
-        raw_first_future=list(csv.DictReader(stream))[1]
-    expected_first_future=(source_cube.values[0,0,0,0]
-                           / source_scenarios.values[0,0,2])
+        raw_rows=list(csv.DictReader(stream))
+    raw_first_future=raw_rows[1]
+    expected_first_future=source_cube.values[0,0,0,0]
     assert raw_first_future['Value']==f'{expected_first_future:.4f}'
+    assert float(raw_first_future['Value'])<0
+    assert all(row['DateIndex']=='81' and row['Date']=='2056-08-07'
+               and row['Value']=='0.0000' for row in raw_rows[-1000:])
     assert report_contract['xva']['requested_components']=={
         'CVA':True,'DVA':False,'FVA':False,'COLVA':False,
         'exposureProfiles':True,'exposureProfilesByTrade':True,

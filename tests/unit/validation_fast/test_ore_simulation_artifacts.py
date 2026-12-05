@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import csv
 import gzip
+from datetime import date, timedelta
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from ingot.exposure.kernels import DiscountedMarkCube
+from ingot.reports.minimal_setup_simulation import _render_npv_cube
+from ingot.reports.minimal_setup_xva import render_minimal_setup_joint_cubes
+from ingot.scenario_identity import ScenarioIdentity
 from ingot.validation.fast.ore_simulation_artifacts import (
     read_ore_aggregation_scenario_data,
     read_ore_npv_cube,
@@ -28,6 +37,8 @@ def _npv_lines(rows: list[str] | None = None) -> list[str]:
         "# ids        : ",
         "# TradeA",
         "# scenGenDta : <Simulation><Parameters><Seed>7</Seed></Parameters></Simulation>",
+        "# storeFlows : false",
+        "# storeCrSt  : 0",
         "#id,date,sample,depth,value",
         "0,0,0,0,1.25",
         *(rows if rows is not None else ["0,1,0,0,2.5"]),
@@ -59,6 +70,8 @@ def test_reads_sparse_float_npv_cube_and_preserves_zero_cells(tmp_path):
     assert cube.ids == ("TradeA",)
     assert cube.samples == 2 and cube.depth == 1
     assert cube.uses_double_precision is False
+    assert cube.store_flows is False
+    assert cube.store_credit_state_npvs == 0
     assert cube.t0_values.tolist() == [1.25]
     assert cube.values.tolist() == [[[[2.5], [0.0]]]]
     assert cube.scenario_generator_xml is not None
@@ -111,3 +124,71 @@ def test_rejects_truncated_metadata_and_invalid_gzip(tmp_path):
     path.write_bytes(b"\x1f\x8bgarbage")
     with pytest.raises(ValueError, match="gzip payload"):
         read_ore_npv_cube(path)
+
+
+def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tmp_path):
+    asof = date(2016, 2, 5)
+    dates = (asof, *(asof + timedelta(days=183 * i) for i in range(1, 82)))
+    paths = tuple(range(1000))
+    marks = np.zeros((82, 1000), dtype=float)
+    numeraires = np.ones_like(marks)
+    marks[0, :] = 100.123456789
+    marks[1, 0] = -123456.789
+    numeraires[1, 0] = 3.0
+    marks[1, 1] = 0.23456789
+    numeraires[1, 1] = 2.0
+    run = SimpleNamespace(
+        contract=SimpleNamespace(asof=asof, trade_id="Swap_20y", npv=100.123456789),
+        paths=SimpleNamespace(
+            grid=SimpleNamespace(calendar_dates=dates),
+            identity=SimpleNamespace(path_ids=paths)),
+        raw_marks_eur=marks,
+        numeraires_eur=numeraires,
+    )
+
+    payload = _render_npv_cube(
+        run, "<Simulation><Parameters/></Simulation>",
+        store_flows=False, store_credit_state_npvs=0)
+    path = tmp_path / "cube.csv.gz"
+    path.write_bytes(payload)
+    cube = read_ore_npv_cube(path)
+
+    expected_negative = float(np.float32(marks[1, 0] / numeraires[1, 0]))
+    expected_positive = float(np.float32(marks[1, 1] / numeraires[1, 1]))
+    assert cube.values[0, 0, 0, 0] == expected_negative
+    assert cube.values[0, 0, 1, 0] == expected_positive
+    assert expected_negative < 0 < expected_positive
+    assert np.all(cube.values[0, -1, :, 0] == 0.0)
+    assert cube.data_rows == 3  # t0 plus two nonzero first-date marks only
+    assert cube.t0_values[0] == float(format(run.contract.npv, ".9g"))
+    assert cube.store_flows is False and cube.store_credit_state_npvs == 0
+
+
+def test_rawcube_and_netcube_match_float_npvcube_units_once_deflated():
+    asof = date(2016, 2, 5)
+    future = date(2016, 8, 5)
+    ids = (0, 1)
+    identity = ScenarioIdentity(
+        "rawcube-unit-test", "EUR", "EUR", "LGM", asof, "ACT/365F", ids)
+    cube = DiscountedMarkCube(
+        ("Swap_20y",), (asof, future),
+        (((100.0, -1.0), (100.0, 1.0)),),
+        "EUR", "ACT/365F", ids, identity)
+    marks = np.asarray([
+        [100.0, -123456.789],
+        [100.0, 12.3456789],
+    ])
+    numeraires = np.asarray([[1.0, 3.0], [1.0, 2.0]])
+
+    raw_text, net_text = render_minimal_setup_joint_cubes(
+        cube, source_npv_marks=marks, source_numeraires=numeraires)
+    raw = list(csv.DictReader(StringIO(raw_text)))
+    net = list(csv.DictReader(StringIO(net_text)))
+    expected_negative = float(np.float32(marks[0, 1] / numeraires[0, 1]))
+    expected_positive = float(np.float32(marks[1, 1] / numeraires[1, 1]))
+
+    assert raw[1]["Value"] == f"{expected_negative:.4f}"
+    assert raw[2]["Value"] == f"{expected_positive:.4f}"
+    assert [row["Value"] for row in net] == [row["Value"] for row in raw]
+    # Deflate first, then store float32 as ORE's NPVCalculator + InMemoryCube do.
+    assert raw[1]["Value"] == "-41152.2617"

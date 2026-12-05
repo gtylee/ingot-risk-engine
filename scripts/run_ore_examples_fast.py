@@ -983,7 +983,9 @@ def _validate_minimal_setup_joint_reports(
     if (npv_cube.asof != ordered_dates[0] or npv_cube.dates != expected_dates
             or npv_cube.ids != ("Swap_20y",) or npv_cube.samples != path_count
             or npv_cube.depth != 1 or npv_cube.uses_double_precision
-            or npv_cube.scenario_generator_xml is None):
+            or npv_cube.scenario_generator_xml is None
+            or npv_cube.store_flows is not False
+            or npv_cube.store_credit_state_npvs != 0):
         raise ValueError("cube.csv.gz metadata differs from the source MinimalSetup run")
     if npv_cube.t0_values[0] != float(format(metrics["scenario_t0"], ".9g")):
         raise ValueError("cube.csv.gz t0 differs from the source NPV")
@@ -1044,16 +1046,12 @@ def _validate_minimal_setup_joint_reports(
         date_index = int(raw[2])
         sample = int(raw[4])
         if date_index == 0:
-            npv_value = float(npv_cube.t0_values[0])
-            # The native in-memory cube holds the double t0 value; the gzip
-            # file's separate t0 row is serialized at the float cube's stream
-            # precision, while rawcube's four decimals are computed in memory.
+            # ORE's shared cube has N(0)=1 and stores t0 separately as double.
             expected_deflated = metrics["scenario_t0"]
         else:
-            npv_value = float(npv_cube.values[0, date_index - 1, sample - 1, 0])
-            numeraire = float(scenario_data.values[
-                date_index - 1, sample - 1, numeraire_key])
-            expected_deflated = npv_value / numeraire
+            # NPVCube and rawcube both serialize the already-deflated mark;
+            # the scenario numeraire is not applied a second time here.
+            expected_deflated = float(npv_cube.values[0, date_index - 1, sample - 1, 0])
         expected_report_value = float(f"{expected_deflated:.4f}")
         if (raw_value is None or net_value is None or diagnostic_value is None
                 or raw[6] != f"{expected_deflated:.4f}"
