@@ -6,6 +6,7 @@ from datetime import date
 from hashlib import sha256
 from math import fsum
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
@@ -16,6 +17,7 @@ from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
 
 
 _PORTFOLIO_SHA256 = "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e"
+_PRICING_ENGINE_SHA256 = "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,7 @@ class MinimalSetupPortfolioDiagnostic:
     eur_source_hashes: tuple[tuple[str, str], ...]
     gbp_fx_source_hashes: tuple[tuple[str, str], ...]
     portfolio_sha256: str
+    pricing_engine_sha256: str
     gbp_per_eur: float
 
 
@@ -89,6 +92,33 @@ def _ibor_projection_dates(index: ql.IborIndex, fixing_date: ql.Date,
     return value, projection_end, maturity
 
 
+def _selected_source_files(root: Path) -> tuple[Path, Path]:
+    setup = ET.fromstring((root / "ore.xml").read_bytes())
+    for name, expected in (("portfolioFile", "portfolio_swap.xml"),
+                           ("pricingEnginesFile", "pricingengine.xml")):
+        found = setup.findall(f"./Setup/Parameter[@name='{name}']")
+        if len(found) != 1 or (found[0].text or "").strip() != expected:
+            raise UnsupportedInputError(f"MinimalSetup {name} must select {expected}")
+    portfolio = root / "portfolio_swap.xml"
+    engine = root / "pricingengine.xml"
+    for path in (portfolio, engine):
+        if path.is_symlink() or not path.is_file():
+            raise UnsupportedInputError(f"MinimalSetup {path.name} must be a regular source file")
+    if sha256(portfolio.read_bytes()).hexdigest() != _PORTFOLIO_SHA256:
+        raise UnsupportedInputError("MinimalSetup portfolio differs from pinned source")
+    engine_bytes = engine.read_bytes()
+    if sha256(engine_bytes).hexdigest() != _PRICING_ENGINE_SHA256:
+        raise UnsupportedInputError("MinimalSetup pricing engine differs from pinned source")
+    configured = ET.fromstring(engine_bytes)
+    products = configured.findall("./Product[@type='Swap']")
+    if (configured.tag != "PricingEngines" or len(products) != 1
+            or [(child.tag, (child.text or "").strip()) for child in products[0]] != [
+                ("Model", "DiscountedCashflows"), ("ModelParameters", ""),
+                ("Engine", "DiscountingSwapEngine"), ("EngineParameters", "")]):
+        raise UnsupportedInputError("MinimalSetup Swap requires DiscountedCashflows/DiscountingSwapEngine")
+    return portfolio, engine
+
+
 def value_original_minimal_setup_portfolio(
     native_input: Path, pythonore_input: Path, *,
     coupon_projection: str = "at_par",
@@ -110,16 +140,9 @@ def value_original_minimal_setup_portfolio(
     shared = set(eur_hashes) & set(gbp_hashes) - {"ore.xml"}
     if any(eur_hashes[name] != gbp_hashes[name] for name in shared):
         raise UnsupportedInputError("MinimalSetup EUR and GBP/FX source market files differ")
-    portfolios = []
-    for root in (native_input, pythonore_input):
-        path = root / "portfolio_swap.xml"
-        if path.is_symlink() or not path.is_file():
-            raise UnsupportedInputError("MinimalSetup portfolio must be a regular source file")
-        data = path.read_bytes()
-        if sha256(data).hexdigest() != _PORTFOLIO_SHA256:
-            raise UnsupportedInputError("MinimalSetup portfolio differs from pinned source")
-        portfolios.append(path)
-    trades = _parse_portfolio(portfolios[0])
+    native_portfolio, _ = _selected_source_files(native_input)
+    _selected_source_files(pythonore_input)
+    trades = _parse_portfolio(native_portfolio)
     if len(trades) != 1 or not isinstance(trades[0], Swap):
         raise UnsupportedInputError("MinimalSetup diagnostic supports exactly one vanilla swap")
     swap = trades[0]
@@ -182,7 +205,7 @@ def value_original_minimal_setup_portfolio(
     return MinimalSetupPortfolioDiagnostic(
         swap.trade_id, eur.snapshot.asof, "EUR", fsum(row.present_value for row in ledger),
         ledger, coupon_projection, eur.source_hashes, gbp_fx.source_hashes,
-        _PORTFOLIO_SHA256, gbp_fx.gbp_per_eur)
+        _PORTFOLIO_SHA256, _PRICING_ENGINE_SHA256, gbp_fx.gbp_per_eur)
 
 
 __all__ = ["MinimalSetupCouponRow", "MinimalSetupPortfolioDiagnostic",

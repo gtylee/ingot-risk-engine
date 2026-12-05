@@ -24,6 +24,7 @@ def test_original_portfolio_has_source_bound_deterministic_ledger():
     assert first.currency == "EUR"
     assert first.coupon_projection == "at_par"
     assert first.gbp_per_eur == pytest.approx(.811938)
+    assert first.pricing_engine_sha256 == "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"
     assert len(first.rows) == 60
     assert sum(row.leg_no == 0 for row in first.rows) == 20
     assert sum(row.leg_no == 1 for row in first.rows) == 40
@@ -86,9 +87,39 @@ def test_unsupported_projection_rejected():
 
 def test_changed_original_portfolio_fails_source_binding(tmp_path):
     for name in ("ore.xml", "todaysmarket.xml", "curveconfig.xml",
-                 "conventions.xml", "market_20160205_flat.txt", "portfolio_swap.xml"):
+                 "conventions.xml", "market_20160205_flat.txt", "portfolio_swap.xml",
+                 "pricingengine.xml"):
         copy2(NATIVE / name, tmp_path / name)
     path = tmp_path / "portfolio_swap.xml"
     path.write_text(path.read_text().replace("0.021", "0.022"))
     with pytest.raises(UnsupportedInputError, match="portfolio differs from pinned source"):
+        value_original_minimal_setup_portfolio(tmp_path, PYTHONORE)
+
+
+@pytest.mark.parametrize("field, before, after", [
+    ("portfolioFile", "portfolio_swap.xml", "other.xml"),
+    ("pricingEnginesFile", "pricingengine.xml", "other.xml"),
+])
+def test_changed_selected_source_file_rejected(tmp_path, field, before, after):
+    for name in ("ore.xml", "todaysmarket.xml", "curveconfig.xml",
+                 "conventions.xml", "market_20160205_flat.txt", "portfolio_swap.xml",
+                 "pricingengine.xml"):
+        copy2(NATIVE / name, tmp_path / name)
+    setup = tmp_path / "ore.xml"
+    setup.write_text(setup.read_text().replace(
+        f'<Parameter name="{field}">{before}</Parameter>',
+        f'<Parameter name="{field}">{after}</Parameter>'))
+    with pytest.raises(UnsupportedInputError, match=field):
+        value_original_minimal_setup_portfolio(tmp_path, PYTHONORE)
+
+
+def test_changed_discounting_swap_engine_rejected(tmp_path):
+    for name in ("ore.xml", "todaysmarket.xml", "curveconfig.xml",
+                 "conventions.xml", "market_20160205_flat.txt", "portfolio_swap.xml",
+                 "pricingengine.xml"):
+        copy2(NATIVE / name, tmp_path / name)
+    engine = tmp_path / "pricingengine.xml"
+    engine.write_text(engine.read_text().replace(
+        "<Engine>DiscountingSwapEngine</Engine>", "<Engine>OtherEngine</Engine>"))
+    with pytest.raises(UnsupportedInputError, match="pricing engine differs from pinned source"):
         value_original_minimal_setup_portfolio(tmp_path, PYTHONORE)
