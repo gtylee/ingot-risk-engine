@@ -14,7 +14,7 @@ from typing import Callable, Mapping
 
 import numpy as np
 
-from ingot.adapters.ore_market_selection import ResolvedMarketRole
+from ingot.market_types import ResolvedMarketRole
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 
 

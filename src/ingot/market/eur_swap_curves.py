@@ -17,10 +17,10 @@ import QuantLib as ql
 from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.adapters.ore_market_selection import (
     MarketSelectionError,
-    ResolvedMarketRole,
     resolve_pricing_configuration,
 )
 from ingot.market_graph import DependencyEdge, DependencyNode, MarketDependencyGraph
+from ingot.market_types import ResolvedMarketRole
 
 
 @dataclass(frozen=True, slots=True)

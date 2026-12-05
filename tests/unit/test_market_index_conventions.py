@@ -11,6 +11,8 @@ from ingot.conventions.indices import make_index
 from ingot.domain import RunRequest, Swap, SwapLeg, ValuationContext
 from ingot.market.contracts import compile_cashflow_specs, compile_capfloor_contracts
 from ingot.market.curves import _make_helper_curve
+from ingot.market.snapshot import _curve_build_specs
+from ingot.market_types import IndexOverrideSpec
 from ingot.market.conventions import _fx_spot_convention
 from ingot.market.fixings import _project_asof_fixing
 
@@ -150,6 +152,61 @@ def test_index_based_deposit_requires_explicit_index(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedInputError, match="requires explicit Index"):
         _make_helper_curve(request, _curve_node("Deposit", "GBP-DEP", (quote,)),
                           ((quote, "3M", False),), {quote: 0.04})
+
+
+def test_selected_curve_resolves_source_ibor_index_override(tmp_path: Path) -> None:
+    quote = "MM/RATE/GBP/0D/3M"
+    curve_config = tmp_path / "curveconfig.xml"
+    curve_config.write_text(
+        "<CurveConfiguration><YieldCurves><YieldCurve><CurveId>GBP_TEST</CurveId>"
+        "<Currency>GBP</Currency><Segments><Simple><Type>Deposit</Type>"
+        "<Conventions>GBP-DEP</Conventions><Quotes><Quote>MM/RATE/GBP/0D/3M</Quote>"
+        "</Quotes></Simple></Segments></YieldCurve></YieldCurves></CurveConfiguration>",
+        encoding="utf-8")
+    conventions_file = tmp_path / "conventions.xml"
+    conventions_file.write_text(
+        "<Conventions><Deposit><Id>GBP-DEP</Id><IndexBased>true</IndexBased>"
+        "<Index>GBP-LIBOR</Index></Deposit><IborIndex><Id>GBP-LIBOR-3M</Id>"
+        "<FixingCalendar>UK</FixingCalendar><DayCounter>A360</DayCounter>"
+        "<SettlementDays>0</SettlementDays><BusinessDayConvention>ModifiedFollowing</BusinessDayConvention>"
+        "<EndOfMonth>true</EndOfMonth></IborIndex></Conventions>", encoding="utf-8")
+    specs = _curve_build_specs(
+        SimpleNamespace(curve_config_file=curve_config, conventions_file=conventions_file),
+        {"GBP_TEST"})
+    override = specs["GBP_TEST"].index_overrides["GBP-LIBOR-3M"]
+    assert override == IndexOverrideSpec("GBP-LIBOR-3M", "UK", "A360", 0,
+                                         "ModifiedFollowing", True)
+
+    request = _helper_request(tmp_path, conventions_file.read_text(encoding="utf-8"))
+    curve_node = ET.parse(curve_config).getroot().find("./YieldCurves/YieldCurve")
+    values = {quote: 0.04}
+    baseline = _make_helper_curve(request, curve_node, ((quote, "3M", False),), values)
+    configured = _make_helper_curve(request, curve_node, ((quote, "3M", False),), values,
+                                    index_overrides=specs["GBP_TEST"].index_overrides)
+    assert configured.discount(configured.maxDate()) != pytest.approx(
+        baseline.discount(baseline.maxDate()), abs=1e-12)
+
+
+def test_selected_ibor_index_override_missing_required_field_fails_closed(tmp_path: Path) -> None:
+    quote = "MM/RATE/GBP/0D/3M"
+    curve_config = tmp_path / "curveconfig.xml"
+    curve_config.write_text(
+        "<CurveConfiguration><YieldCurves><YieldCurve><CurveId>GBP_TEST</CurveId>"
+        "<Currency>GBP</Currency><Segments><Simple><Type>Deposit</Type>"
+        "<Conventions>GBP-DEP</Conventions><Quotes><Quote>MM/RATE/GBP/0D/3M</Quote>"
+        "</Quotes></Simple></Segments></YieldCurve></YieldCurves></CurveConfiguration>",
+        encoding="utf-8")
+    conventions_file = tmp_path / "conventions.xml"
+    conventions_file.write_text(
+        "<Conventions><Deposit><Id>GBP-DEP</Id><IndexBased>true</IndexBased>"
+        "<Index>GBP-LIBOR</Index></Deposit><IborIndex><Id>GBP-LIBOR-3M</Id>"
+        "<FixingCalendar>UK</FixingCalendar><DayCounter>A360</DayCounter>"
+        "<SettlementDays>0</SettlementDays><BusinessDayConvention>Following</BusinessDayConvention>"
+        "</IborIndex></Conventions>", encoding="utf-8")
+    with pytest.raises(UnsupportedInputError, match="lacks EndOfMonth"):
+        _curve_build_specs(
+            SimpleNamespace(curve_config_file=curve_config, conventions_file=conventions_file),
+            {"GBP_TEST"})
 
 
 def test_non_index_deposit_uses_explicit_calendar_and_day_count(tmp_path: Path) -> None:

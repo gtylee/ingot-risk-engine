@@ -8,9 +8,9 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_market_selection import (
     MarketSelectionError,
-    ResolvedMarketRole,
     resolve_pricing_configuration,
 )
+from ingot.market_types import ResolvedMarketRole
 from ingot.reports.ore_curves_request import UnsupportedCurvesReport
 from ingot.reports.curvebuilding_contracts import (
     CURVEBUILDING_CASES,

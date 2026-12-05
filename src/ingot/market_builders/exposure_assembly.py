@@ -16,7 +16,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_market_selection import ResolvedMarketRole, resolve_market_roles
+from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.market_types import ResolvedMarketRole
 from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.products.raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets

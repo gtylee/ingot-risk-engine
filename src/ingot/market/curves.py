@@ -4,7 +4,7 @@ from bisect import bisect_left
 from calendar import monthrange
 from datetime import date, datetime
 from hashlib import sha256
-from math import exp, isfinite, log
+from math import isfinite, log
 from pathlib import Path
 from typing import Mapping, Sequence
 import re
@@ -19,7 +19,8 @@ from ingot.conventions.indices import make_index, make_overnight_index, resolve_
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
-from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.market_types import (BuiltMarket, IndexOverrideSpec, MarketSnapshot,
+                                SelectedCurveSpec)
 from ingot.scenario_identity import canonical_day_counter
 from .conventions import _bday, _calendar, _date, _day_counter, _period
 
@@ -46,7 +47,8 @@ def _source_calendar(name: str | None, *, fallback: ql.Calendar | None = None) -
     return result
 
 
-def _deposit_index(index_name: str, tenor: str) -> ql.IborIndex:
+def _deposit_index(index_name: str, tenor: str,
+                   override: IndexOverrideSpec | None = None) -> ql.IborIndex:
     try:
         try:
             convention = resolve_index(index_name)
@@ -55,7 +57,14 @@ def _deposit_index(index_name: str, tenor: str) -> ql.IborIndex:
         if convention.overnight:
             return make_index(convention.name)
         convention = resolve_index(index_name, tenor=tenor)
-        return make_index(convention.name)
+        if override is None:
+            return make_index(convention.name)
+        base = make_index(convention.name)
+        family, _, index_tenor = convention.name.rpartition("-")
+        return ql.IborIndex(family, _period(index_tenor), override.settlement_days,
+                            base.currency(), _source_calendar(override.fixing_calendar),
+                            _bday(override.business_day_convention), override.end_of_month,
+                            _day_counter(override.day_counter))
     except ValueError as exc:
         raise UnsupportedInputError(
             f"unsupported deposit index {index_name!r} for tenor {tenor!r}: {exc}"
@@ -64,7 +73,10 @@ def _deposit_index(index_name: str, tenor: str) -> ql.IborIndex:
 
 def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
                        quote_cfg: tuple[tuple[str, str, bool], ...],
-                       quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
+                       quote_values: Mapping[str, float], *,
+                       extrapolate: bool = True,
+                       index_overrides: Mapping[str, IndexOverrideSpec] | None = None
+                       ) -> ql.YieldTermStructure:
     """Bootstrap the explicitly configured OIS and overnight deposit helpers."""
     curve_id = (curve_node.findtext("./CurveId") or "").strip()
     interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
@@ -112,10 +124,15 @@ def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
                 index_based_text = _required_text(conv, "IndexBased", convention_id).lower()
                 if index_based_text in {"true", "yes", "1"}:
                     index_name = _required_text(conv, "Index", convention_id)
-                    cache_key = index_name.upper()
-                    if cache_key not in index_cache:
-                        index_cache[cache_key] = _deposit_index(index_name, tenor)
-                    index = index_cache[cache_key]
+                    try:
+                        index_id = resolve_index(index_name, tenor=tenor).name
+                    except ValueError as exc:
+                        raise UnsupportedInputError(
+                            f"unsupported deposit index {index_name!r} for tenor {tenor!r}: {exc}") from exc
+                    if index_id not in index_cache:
+                        index_cache[index_id] = _deposit_index(
+                            index_name, tenor, (index_overrides or {}).get(index_id))
+                    index = index_cache[index_id]
                     helpers.append(ql.DepositRateHelper(
                         quote, period, forward_start_days, index.fixingCalendar(),
                         index.businessDayConvention(), index.endOfMonth(), index.dayCounter()
@@ -233,7 +250,8 @@ def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
             raise UnsupportedInputError(f"curve {curve_id} has no available supported bootstrap quotes")
         dc = _day_counter((curve_node.findtext("./YieldCurveDayCounter") or "A365F").strip())
         curve = ql.PiecewiseLogLinearDiscount(asof, helpers, dc)
-        curve.enableExtrapolation()
+        if extrapolate:
+            curve.enableExtrapolation()
         # Force lazy bootstrap here so errors surface at the curve-build boundary.
         curve.discount(curve.maxDate())
         return curve
@@ -241,93 +259,109 @@ def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
         settings.evaluationDate = old_date
 
 
-def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple[tuple[str, str, bool], ...]], quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
-    config = ET.parse(request.curve_config_file).getroot()
-    curve_node = config.find(f"./YieldCurves/YieldCurve[CurveId='{curve_id}']")
-    if curve_node is None:
-        raise ValueError(f"curve {curve_id!r} is not declared")
-    dc_name = (curve_node.findtext("./YieldCurveDayCounter") or "A365F").strip()
-    dc = _day_counter(dc_name)
-    quote_cfg = quote_lines[curve_id]
-    if any(not qid.upper().startswith("ZERO/") for qid, _, _ in quote_cfg):
-        return _make_helper_curve(request, curve_node, quote_cfg, quote_values)
-    interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
-    variable = (curve_node.findtext("./InterpolationVariable") or "Discount").strip()
-    if interpolation.lower() != "loglinear" or variable.lower() != "discount":
-        raise UnsupportedInputError(f"curve {curve_id} requires unsupported {variable}/{interpolation} interpolation")
+def _make_curve(request: RunRequest, spec: SelectedCurveSpec,
+                quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
+    """Build a curve from its selected immutable ORE configuration snapshot."""
+    quote_cfg = tuple((item.quote_id, item.tenor, item.optional) for item in spec.quote_specs)
+    if spec.zero_convention is None:
+        config = ET.parse(request.curve_config_file).getroot()
+        curve_node = config.find(f"./YieldCurves/YieldCurve[CurveId='{spec.curve_id}']")
+        if curve_node is None:
+            raise UnsupportedInputError(f"curve {spec.curve_id!r} is not declared")
+        configured_currency = (curve_node.findtext("./Currency") or "").strip().upper()
+        if configured_currency != spec.currency:
+            raise UnsupportedInputError(f"curve {spec.curve_id!r} currency changed after selection")
+        return _make_helper_curve(request, curve_node, quote_cfg, quote_values,
+                                  extrapolate=spec.extrapolate,
+                                  index_overrides=spec.index_overrides)
 
-    conventions = ET.parse(request.conventions_file).getroot()
-    conv_ids = {node.findtext("./Id").strip(): node for node in conventions.findall("./Zero") if node.findtext("./Id")}
+    if any(item.segment_type.lower() != "zero" for item in spec.quote_specs):
+        raise UnsupportedInputError("direct zero curve mixes unsupported segment types")
+    if (spec.interpolation_variable.lower() != "discount"
+            or spec.interpolation_method.lower() != "loglinear"):
+        raise UnsupportedInputError(
+            f"curve {spec.curve_id} requires unsupported {spec.interpolation_variable}/"
+            f"{spec.interpolation_method} interpolation")
+    if spec.extrapolation_method != "ContinuousForward":
+        raise UnsupportedInputError(
+            f"direct zero extrapolation method {spec.extrapolation_method!r} is unsupported")
+
+    convention = spec.zero_convention
+    if convention is None:
+        raise UnsupportedInputError("selected direct zero curve is missing its convention")
+    quote_counter = _day_counter(convention.day_counter)
+    curve_counter = _day_counter(spec.day_counter)
+    tenor_calendar = _calendar(convention.tenor_calendar)
+    spot_calendar = (_calendar(convention.spot_calendar)
+                     if convention.spot_calendar else ql.NullCalendar())
+    roll = _bday(convention.roll_convention)
+    compounding = {
+        "simple": ql.Simple,
+        "continuous": ql.Continuous,
+        "compounded": ql.Compounded,
+    }.get(convention.compounding.strip().lower())
+    if compounding is None:
+        raise UnsupportedInputError(f"unsupported zero compounding convention {convention.compounding!r}")
+    frequencies = {
+        "annual": ql.Annual,
+        "semiannual": ql.Semiannual,
+        "quarterly": ql.Quarterly,
+        "monthly": ql.Monthly,
+        "weekly": ql.Weekly,
+        "daily": ql.Daily,
+    }
+    frequency = frequencies.get(convention.compounding_frequency.strip().lower())
+    if frequency is None:
+        raise UnsupportedInputError(
+            f"unsupported zero compounding frequency {convention.compounding_frequency!r}")
+
     anchor = _date(request.context.asof)
-    dates = [anchor]
-    discounts = [1.0]
-    for quote_id, tenor, _optional in quote_cfg:
-        if quote_id not in quote_values:
-            raise ValueError(f"missing raw quote {quote_id!r} required by curve {curve_id}")
-        quote = quote_values[quote_id]
-        parts = quote_id.split("/")
-        conv_id = None
-        # Convention ID generally derives from the rate currency (e.g. EUR-ZERO-CONVENTIONS-TENOR-BASED).
-        ccy = parts[2].upper()
-        conv_id = f"{ccy}-ZERO-CONVENTIONS-TENOR-BASED"
-        conv = conv_ids.get(conv_id)
-        if conv is None:
-            conv = conv_ids.get(f"{ccy}-ZERO-CONVENTIONS")
-        if conv is None:
-            raise UnsupportedInputError(f"missing zero-rate convention for {ccy}")
-        cal_name = (conv.findtext("./TenorCalendar") or "TARGET").strip()
-        cal = _calendar(cal_name)
-        spot_lag = int((conv.findtext("./SpotLag") or "0").strip())
-        spot_cal = _calendar((conv.findtext("./SpotCalendar") or cal_name).strip())
-        spot = spot_cal.advance(anchor, spot_lag, ql.Days, ql.Following)
-        maturity = cal.advance(spot, _period(tenor), ql.Following)
-        quote_dc = _day_counter((parts[4] or dc_name))
-        year_fraction = quote_dc.yearFraction(anchor, maturity)
-        comp_text = (conv.findtext("./Compounding") or "Continuous").strip().lower()
-        if comp_text == "simple":
-            df = 1.0 / (1.0 + quote * year_fraction)
-        elif comp_text == "continuous":
-            df = exp(-quote * year_fraction)
-        elif comp_text in {"compounded", "compounding"}:
-            freq = (conv.findtext("./CompoundingFrequency") or "Annual").strip().lower()
-            frequency = {"annual": ql.Annual, "semiannual": ql.Semiannual,
-                         "quarterly": ql.Quarterly, "monthly": ql.Monthly}.get(freq)
-            if frequency is None:
-                raise UnsupportedInputError(f"unsupported compounding frequency {freq!r}")
-            df = (1.0 + quote / frequency) ** (-frequency * year_fraction)
-        else:
-            raise UnsupportedInputError(f"unsupported zero compounding convention {comp_text!r}")
-        dates.append(maturity)
-        discounts.append(df)
-    # DiscountCurve is log-linear in discount factors and is the declared native
-    # interpolation variable. Extrapolation is explicit because these raw test
-    # quotes may end before the final swap cashflow date.
-    curve = ql.DiscountCurve(dates, discounts, dc, ql.TARGET())
-    curve.enableExtrapolation()
+    nodes: dict[ql.Date, float] = {}
+    for item in spec.quote_specs:
+        if item.quote_id not in quote_values:
+            if item.optional:
+                continue
+            raise UnsupportedInputError(
+                f"missing raw quote {item.quote_id!r} required by curve {spec.curve_id}")
+        parts = item.quote_id.split("/")
+        if (len(parts) != 6 or parts[0].upper() != "ZERO" or parts[1].upper() != "RATE"
+                or parts[2].upper() != spec.currency or parts[3] != spec.curve_id):
+            raise UnsupportedInputError(
+                f"zero quote {item.quote_id!r} does not bind to curve {spec.currency}/{spec.curve_id}")
+        try:
+            quote_counter_for_id = _day_counter(parts[4])
+            period = _period(item.tenor)
+        except UnsupportedInputError:
+            raise
+        if quote_counter_for_id.name() != quote_counter.name():
+            raise UnsupportedInputError(
+                f"zero quote {item.quote_id!r} day counter differs from selected convention "
+                f"{convention.identifier!r}")
+        spot = (spot_calendar.advance(anchor, convention.spot_lag, ql.Days)
+                if convention.spot_lag else anchor)
+        maturity = tenor_calendar.advance(spot, period, roll, convention.end_of_month)
+        if maturity <= anchor:
+            raise UnsupportedInputError(f"zero quote {item.quote_id!r} maturity does not follow as-of")
+        year_fraction = quote_counter.yearFraction(anchor, maturity)
+        if year_fraction <= 0:
+            raise UnsupportedInputError(f"zero quote {item.quote_id!r} has nonpositive accrual")
+        try:
+            rate = float(quote_values[item.quote_id])
+            discount = ql.InterestRate(rate, quote_counter, compounding,
+                                       frequency).discountFactor(year_fraction)
+        except RuntimeError as exc:
+            raise UnsupportedInputError(f"zero quote {item.quote_id!r} cannot be compounded") from exc
+        if not isfinite(discount) or discount <= 0:
+            raise UnsupportedInputError(f"zero quote {item.quote_id!r} produced invalid discount factor")
+        if maturity in nodes:
+            raise UnsupportedInputError(f"selected zero quotes collide on maturity {maturity}")
+        nodes[maturity] = discount
+
+    if not nodes:
+        raise UnsupportedInputError(f"curve {spec.curve_id} has no available direct zero quotes")
+    dates = [anchor, *sorted(nodes)]
+    discounts = [1.0, *(nodes[day] for day in sorted(nodes))]
+    curve = ql.DiscountCurve(dates, discounts, curve_counter, ql.NullCalendar(), ql.LogLinear())
+    if spec.extrapolate:
+        curve.enableExtrapolation()
     return curve
-
-
-def _curve_quote_ids(request: RunRequest, selected_curve_ids: set[str] | None = None) -> dict[str, tuple[tuple[str, str, bool], ...]]:
-    root = ET.parse(request.curve_config_file).getroot()
-    mapping = {}
-    for node in root.findall("./YieldCurves/YieldCurve"):
-        curve_id = (node.findtext("./CurveId") or "").strip()
-        if selected_curve_ids is not None and curve_id not in selected_curve_ids:
-            continue
-        if not curve_id:
-            raise ValueError("yield curve is missing CurveId")
-        if curve_id in mapping:
-            raise ValueError(f"duplicate curve identifier {curve_id!r}")
-        qids = []
-        for quote in node.findall("./Segments/Direct/Quotes/Quote") + node.findall("./Segments/Simple/Quotes/Quote"):
-            qid = (quote.text or "").strip()
-            if qid:
-                qids.append((qid, qid.split("/")[-1], quote.attrib.get("optional", "false").lower() == "true"))
-        if not qids:
-            raise UnsupportedInputError(f"yield curve {curve_id} has no supported quote helpers")
-        mapping[curve_id] = tuple(qids)
-    if selected_curve_ids is not None:
-        missing = selected_curve_ids - mapping.keys()
-        if missing:
-            raise UnsupportedInputError(f"selected yield curve definition(s) missing: {sorted(missing)}")
-    return mapping

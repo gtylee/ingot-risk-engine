@@ -9,7 +9,6 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_market_selection import ResolvedMarketRole
 from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 from ingot.market_builders.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
@@ -25,6 +24,7 @@ from ingot.reports.curvebuilding_source_contracts import (
     _reference,
 )
 from ingot.reports.ore_curves_request import UnsupportedCurvesReport
+from ingot.market_types import ResolvedMarketRole
 
 def _curve_from_snapshot(snapshot) -> ql.YieldTermStructure:
     if not snapshot.curve_id or snapshot.day_counter != "A365F" or not snapshot.knots:

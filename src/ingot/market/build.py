@@ -14,6 +14,7 @@ try:
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.conventions.indices import resolve_index
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
@@ -21,8 +22,9 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
 from .conventions import _date, _fx_spot_convention
-from .curves import _curve_quote_ids, _make_curve
+from .curves import _make_curve
 from .fixings import _project_asof_fixing, _read_fixings
+from .snapshot import _yield_reference, load_market_snapshot
 
 
 def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
@@ -36,11 +38,29 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         raise ValueError("market snapshot asof does not match valuation context")
     if snapshot.base_currency != request.context.base_currency:
         raise ValueError("market snapshot base currency does not match valuation context")
+    if snapshot != load_market_snapshot(request):
+        raise UnsupportedInputError(
+            "market snapshot differs from the currently selected role, configuration, or raw quotes")
+    if snapshot.selected_market_role is None:
+        raise UnsupportedInputError("market snapshot lacks its resolved full TodayMarket role")
     curve_names = dict(snapshot.index_forward_curves)
     curve_names.update(snapshot.currency_discount_curves)
     curve_ids = set(curve_names.values())
-    curve_cfg = _curve_quote_ids(request, curve_ids)
-    curves = {curve_id: _make_curve(request, curve_id, curve_cfg, snapshot.quote_values)
+    if curve_ids != set(snapshot.curve_specs):
+        raise UnsupportedInputError("selected curve specs differ from resolved market roles")
+    for currency, curve_id in snapshot.currency_discount_curves.items():
+        reference = snapshot.selected_market_role.objects["DiscountingCurves"].values.get(currency)
+        source_currency, selected_id = _yield_reference(reference, "discount")
+        if (source_currency != currency or selected_id != curve_id
+                or snapshot.curve_specs[curve_id].currency != currency):
+            raise UnsupportedInputError("discount curve binding changed after selection")
+    for index, curve_id in snapshot.index_forward_curves.items():
+        reference = snapshot.selected_market_role.objects["IndexForwardingCurves"].values.get(index)
+        source_currency, selected_id = _yield_reference(reference, "index-forwarding")
+        if (source_currency != resolve_index(index).currency or selected_id != curve_id
+                or snapshot.curve_specs[curve_id].currency != source_currency):
+            raise UnsupportedInputError("index forwarding curve binding changed after selection")
+    curves = {curve_id: _make_curve(request, snapshot.curve_specs[curve_id], snapshot.quote_values)
               for curve_id in curve_ids}
     discounts: dict[str, ql.YieldTermStructure] = {}
     forwards: dict[str, ql.YieldTermStructure] = {}
@@ -52,25 +72,47 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         if curve_id not in curves:
             raise UnsupportedInputError(f"missing raw discount curve {curve_id}")
         discounts[currency] = curves[curve_id]
-        used_quote_ids = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ()) if qid in snapshot.quote_values)
+        used_quote_ids = tuple(item.quote_id for item in snapshot.curve_specs[curve_id].quote_specs
+                               if item.quote_id in snapshot.quote_values)
+        role_object = snapshot.selected_market_role.objects["DiscountingCurves"]
         provenance[f"discount:{currency}"] = {
             "curve_id": curve_id, "quote_ids": used_quote_ids,
+            "market_role": snapshot.selected_market_role.role,
+            "requested_configuration": snapshot.selected_market_role.requested_configuration,
+            "selected_configuration": snapshot.selected_market_role.selected_configuration,
+            "object_configuration": role_object.selected_id,
+            "object_source": role_object.source_ids[currency],
+            "object_reference": role_object.values[currency],
+            "curve_currency": snapshot.curve_specs[curve_id].currency,
+            "zero_convention_id": (snapshot.curve_specs[curve_id].zero_convention.identifier
+                                    if snapshot.curve_specs[curve_id].zero_convention else None),
             "curve_config_sha256": curve_config_digest,
             "conventions_sha256": conventions_digest,
             "compiler_source_sha256": source_digest,
-            "recipe": "direct-zero" if all(qid.upper().startswith("ZERO/") for qid in used_quote_ids) else "simple-overnight-deposit-ois",
+            "recipe": "direct-zero" if snapshot.curve_specs[curve_id].zero_convention else "simple-overnight-deposit-ois",
         }
     for index, curve_id in snapshot.index_forward_curves.items():
         if curve_id not in curves:
             raise UnsupportedInputError(f"missing raw forwarding curve {curve_id}")
         forwards[index] = curves[curve_id]
-        used_quote_ids = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ()) if qid in snapshot.quote_values)
+        used_quote_ids = tuple(item.quote_id for item in snapshot.curve_specs[curve_id].quote_specs
+                               if item.quote_id in snapshot.quote_values)
+        role_object = snapshot.selected_market_role.objects["IndexForwardingCurves"]
         provenance[f"forward:{index}"] = {
             "curve_id": curve_id, "quote_ids": used_quote_ids,
+            "market_role": snapshot.selected_market_role.role,
+            "requested_configuration": snapshot.selected_market_role.requested_configuration,
+            "selected_configuration": snapshot.selected_market_role.selected_configuration,
+            "object_configuration": role_object.selected_id,
+            "object_source": role_object.source_ids[index],
+            "object_reference": role_object.values[index],
+            "curve_currency": snapshot.curve_specs[curve_id].currency,
+            "zero_convention_id": (snapshot.curve_specs[curve_id].zero_convention.identifier
+                                    if snapshot.curve_specs[curve_id].zero_convention else None),
             "curve_config_sha256": curve_config_digest,
             "conventions_sha256": conventions_digest,
             "compiler_source_sha256": source_digest,
-            "recipe": "direct-zero" if all(qid.upper().startswith("ZERO/") for qid in used_quote_ids) else "simple-overnight-deposit-ois",
+            "recipe": "direct-zero" if snapshot.curve_specs[curve_id].zero_convention else "simple-overnight-deposit-ois",
         }
     fx_asof: dict[tuple[str, str], float] = {}
     fixings = _read_fixings(request)
@@ -91,8 +133,8 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
                 raise UnsupportedInputError(f"cannot imply as-of fixing for {index}: no forwarding curve")
             fixings[key] = _project_asof_fixing(index, request.context.asof, curve)
             curve_id = snapshot.index_forward_curves[index]
-            used_quotes = tuple(qid for qid, _, _ in curve_cfg.get(curve_id, ())
-                                if qid in snapshot.quote_values)
+            used_quotes = tuple(item.quote_id for item in snapshot.curve_specs[curve_id].quote_specs
+                                if item.quote_id in snapshot.quote_values)
             provenance[f"fixing:{index}:{request.context.asof.isoformat()}"] = {
                 "origin": "implied-from-forward-curve", "curve_id": curve_id,
                 "quote_ids": used_quotes, "curve_config_sha256": curve_config_digest,
@@ -100,6 +142,8 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
                 "compiler_source_sha256": source_digest,
             }
     for pair, market_spot in snapshot.fx_spots.items():
+        if snapshot.fx_spot_references.get(pair) != f"FX/{pair[0]}/{pair[1]}":
+            raise UnsupportedInputError(f"FX spot object binding differs from raw quote pair {pair[0]}/{pair[1]}")
         spot_days, calendar = _fx_spot_convention(request, pair)
         spot_date = calendar.advance(_date(request.context.asof), spot_days, ql.Days, ql.Following)
         if pair[0] not in discounts or pair[1] not in discounts:

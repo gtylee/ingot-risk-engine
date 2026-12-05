@@ -16,33 +16,212 @@ except ImportError as exc:
 from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.curve_views import ContinuousCurveView
+from ingot.conventions.indices import resolve_index
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
-from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.market_types import (BuiltMarket, CurveQuoteSpec, MarketSnapshot,
+                                IndexOverrideSpec, ResolvedMarketRole, SelectedCurveSpec,
+                                ZeroRateConventionSpec)
 from ingot.scenario_identity import canonical_day_counter
-from .curves import _curve_quote_ids
 
 
-def _selected_mappings(request: RunRequest) -> tuple[dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
+def _yield_reference(reference: str, label: str) -> tuple[str, str]:
+    parts = reference.split("/") if isinstance(reference, str) else ()
+    if (len(parts) != 3 or parts[0] != "Yield" or not parts[1] or not parts[2]
+            or any(part != part.strip() for part in parts)):
+        raise UnsupportedInputError(f"unsupported {label} curve reference {reference!r}")
+    return parts[1].upper(), parts[2]
+
+
+def _selected_mappings(request: RunRequest) -> tuple[
+        ResolvedMarketRole, dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
     pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
     discounts: dict[str, str] = {}
     forwards: dict[str, str] = {}
     spots: dict[tuple[str, str], str] = {}
-    for section, target in (("DiscountingCurves", discounts), ("IndexForwardingCurves", forwards)):
-        for key, ref in pricing.objects[section].values.items():
-            if not ref.startswith("Yield/"):
-                raise UnsupportedInputError(f"unsupported {section} curve reference {ref!r}")
-            parts = ref.split("/")
-            if len(parts) != 3 or not parts[1] or not parts[2]:
-                raise UnsupportedInputError(f"unsupported curve reference {ref!r}")
-            target[key.upper() if section == "DiscountingCurves" else key] = parts[2]
+    for currency, reference in pricing.objects["DiscountingCurves"].values.items():
+        ref_currency, curve_id = _yield_reference(reference, "discount")
+        if currency.upper() != ref_currency:
+            raise UnsupportedInputError(
+                f"discount mapping currency {currency!r} differs from selected reference {reference!r}")
+        discounts[currency.upper()] = curve_id
+    for index_name, reference in pricing.objects["IndexForwardingCurves"].values.items():
+        ref_currency, curve_id = _yield_reference(reference, "index-forwarding")
+        try:
+            index_currency = resolve_index(index_name).currency
+        except ValueError as exc:
+            raise UnsupportedInputError(f"unsupported selected index {index_name!r}") from exc
+        if index_currency != ref_currency:
+            raise UnsupportedInputError(
+                f"index currency {index_currency!r} differs from selected reference {reference!r}")
+        forwards[index_name] = curve_id
     for raw_pair, ref in pricing.objects["FxSpots"].values.items():
         pair = raw_pair.upper()
-        if len(pair) != 6 or not pair.isalpha() or not ref:
+        parts = ref.split("/") if isinstance(ref, str) else ()
+        if (len(pair) != 6 or not pair.isalpha() or len(parts) != 3 or parts[0] != "FX"
+                or parts[1] != pair[:3] or parts[2] != pair[3:]
+                or any(part != part.strip() for part in parts)):
             raise UnsupportedInputError(f"invalid FX spot mapping {raw_pair!r}")
         spots[pair[:3], pair[3:]] = ref
-    return discounts, forwards, spots
+    return pricing, discounts, forwards, spots
+
+
+def _source_bool(node: ET.Element, name: str, default: bool, label: str) -> bool:
+    value = node.findtext(f"./{name}")
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"true", "yes", "1", "y"}:
+        return True
+    if normalized in {"false", "no", "0", "n"}:
+        return False
+    raise UnsupportedInputError(f"invalid {label} boolean {value!r}")
+
+
+def _zero_convention(root: ET.Element, identifier: str) -> ZeroRateConventionSpec:
+    matches = [node for node in root.findall("./Zero")
+               if (node.findtext("./Id") or "").strip() == identifier]
+    if len(matches) != 1:
+        raise UnsupportedInputError(f"zero convention reference {identifier!r} is missing or duplicated")
+    node = matches[0]
+    if not _source_bool(node, "TenorBased", False, f"zero convention {identifier}"):
+        raise UnsupportedInputError("only tenor-based direct zero quotes are supported")
+    day_counter_name = (node.findtext("./DayCounter") or "").strip()
+    tenor_calendar = (node.findtext("./TenorCalendar") or "").strip()
+    if not day_counter_name or not tenor_calendar:
+        raise UnsupportedInputError(f"zero convention {identifier!r} lacks required tenor fields")
+    spot_lag_text = (node.findtext("./SpotLag") or "0").strip()
+    try:
+        spot_lag = int(spot_lag_text)
+    except ValueError as exc:
+        raise UnsupportedInputError(f"zero convention {identifier!r} has invalid SpotLag") from exc
+    if spot_lag < 0:
+        raise UnsupportedInputError(f"zero convention {identifier!r} has invalid SpotLag")
+    return ZeroRateConventionSpec(
+        identifier, day_counter_name,
+        (node.findtext("./Compounding") or "Continuous").strip(),
+        (node.findtext("./CompoundingFrequency") or "Annual").strip(),
+        tenor_calendar, spot_lag,
+        (node.findtext("./SpotCalendar") or "").strip() or None,
+        (node.findtext("./RollConvention") or "Following").strip(),
+        _source_bool(node, "EOM", False, f"zero convention {identifier}"))
+
+
+def _index_override(root: ET.Element, identifier: str) -> IndexOverrideSpec | None:
+    matches = [node for node in root.findall("./IborIndex")
+               if (node.findtext("./Id") or "").strip().upper() == identifier]
+    if len(matches) > 1:
+        raise UnsupportedInputError(f"IborIndex override {identifier!r} is duplicated")
+    if not matches:
+        return None
+    node = matches[0]
+    day_counter = (node.findtext("./DayCounter") or "").strip()
+    fixing_calendar = (node.findtext("./FixingCalendar") or "").strip()
+    convention = (node.findtext("./BusinessDayConvention") or "").strip()
+    settlement_text = (node.findtext("./SettlementDays") or "").strip()
+    if not day_counter or not fixing_calendar or not convention or not settlement_text:
+        raise UnsupportedInputError(f"IborIndex override {identifier!r} lacks required source fields")
+    try:
+        settlement_days = int(settlement_text)
+    except ValueError as exc:
+        raise UnsupportedInputError(f"IborIndex override {identifier!r} has invalid SettlementDays") from exc
+    if settlement_days < 0:
+        raise UnsupportedInputError(f"IborIndex override {identifier!r} has invalid SettlementDays")
+    eom_text = node.findtext("./EndOfMonth")
+    if eom_text is None:
+        raise UnsupportedInputError(f"IborIndex override {identifier!r} lacks EndOfMonth")
+    return IndexOverrideSpec(identifier, fixing_calendar, day_counter, settlement_days,
+                             convention, _source_bool(node, "EndOfMonth", False,
+                                                     f"IborIndex override {identifier}"))
+
+
+def _resolved_index_id(name: str, tenor: str) -> str:
+    try:
+        return resolve_index(name, tenor=tenor).name
+    except ValueError as exc:
+        raise UnsupportedInputError(f"unsupported deposit index {name!r} for tenor {tenor!r}: {exc}") from exc
+
+
+def _curve_build_specs(request: RunRequest, selected_curve_ids: set[str]) -> dict[str, SelectedCurveSpec]:
+    config = ET.parse(request.curve_config_file).getroot()
+    conventions = ET.parse(request.conventions_file).getroot()
+    selected: dict[str, SelectedCurveSpec] = {}
+    for node in config.findall("./YieldCurves/YieldCurve"):
+        curve_id = (node.findtext("./CurveId") or "").strip()
+        if curve_id not in selected_curve_ids:
+            continue
+        if curve_id in selected:
+            raise UnsupportedInputError(f"duplicate selected curve definition {curve_id!r}")
+        currency = (node.findtext("./Currency") or "").strip().upper()
+        if len(currency) != 3 or not currency.isalpha():
+            raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid currency")
+        segments = node.findall("./Segments/*")
+        if not segments:
+            raise UnsupportedInputError(f"selected curve {curve_id!r} has no curve segments")
+        quote_specs: list[CurveQuoteSpec] = []
+        index_overrides: dict[str, IndexOverrideSpec] = {}
+        zero_convention = None
+        for segment in segments:
+            segment_type = (segment.findtext("./Type") or "").strip()
+            convention_id = (segment.findtext("./Conventions") or "").strip()
+            if not segment_type or not convention_id:
+                raise UnsupportedInputError(
+                    f"selected curve {curve_id!r} segment needs explicit type and convention reference")
+            for quote_node in segment.findall("./Quotes/Quote"):
+                quote_id = (quote_node.text or "").strip()
+                if not quote_id:
+                    raise UnsupportedInputError(f"selected curve {curve_id!r} has an empty quote identifier")
+                optional_text = quote_node.get("optional", "false").strip().lower()
+                if optional_text not in {"true", "false"}:
+                    raise UnsupportedInputError(f"selected quote {quote_id!r} has invalid optional flag")
+                quote_specs.append(CurveQuoteSpec(quote_id, quote_id.split("/")[-1],
+                                                  optional_text == "true", segment_type,
+                                                  convention_id))
+            if segment_type == "Deposit":
+                deposit_matches = [item for item in conventions.findall("./Deposit")
+                                   if (item.findtext("./Id") or "").strip() == convention_id]
+                if len(deposit_matches) != 1:
+                    raise UnsupportedInputError(
+                        f"selected Deposit convention {convention_id!r} is missing or duplicated")
+                deposit = deposit_matches[0]
+                index_based = (deposit.findtext("./IndexBased") or "").strip().lower()
+                if index_based in {"true", "yes", "1"}:
+                    index_name = (deposit.findtext("./Index") or "").strip()
+                    if not index_name:
+                        raise UnsupportedInputError(
+                            f"index-based Deposit convention {convention_id!r} lacks Index")
+                    for quote_spec in (item for item in quote_specs
+                                       if item.convention_id == convention_id
+                                       and item.segment_type == segment_type):
+                        try:
+                            overnight = resolve_index(index_name)
+                        except ValueError:
+                            overnight = None
+                        if overnight is not None and overnight.overnight:
+                            continue
+                        identifier = _resolved_index_id(index_name, quote_spec.tenor)
+                        override = _index_override(conventions, identifier.upper())
+                        if override is not None:
+                            index_overrides[identifier] = override
+            if segment.tag == "Direct" and segment_type.lower() == "zero":
+                if len(segments) != 1 or zero_convention is not None:
+                    raise UnsupportedInputError("ORE direct zero curves require exactly one zero segment")
+                zero_convention = _zero_convention(conventions, convention_id)
+        if not quote_specs:
+            raise UnsupportedInputError(f"selected curve {curve_id!r} has no supported quotes")
+        selected[curve_id] = SelectedCurveSpec(
+            curve_id, currency,
+            (node.findtext("./InterpolationVariable") or "Discount").strip(),
+            (node.findtext("./InterpolationMethod") or "LogLinear").strip(),
+            (node.findtext("./YieldCurveDayCounter") or "A365").strip(),
+            _source_bool(node, "Extrapolation", True, f"curve {curve_id}"),
+            (node.findtext("./ExtrapolationMethod") or "ContinuousForward").strip(),
+            tuple(quote_specs), zero_convention, index_overrides)
+    missing = selected_curve_ids - selected.keys()
+    if missing:
+        raise UnsupportedInputError(f"selected yield curve definition(s) missing: {sorted(missing)}")
+    return selected
 
 
 def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
@@ -52,9 +231,20 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
     construction. Quotes for unrelated configurations are not silently mixed
     into the selected market.
     """
-    discounts, forwards, spot_refs = _selected_mappings(request)
+    pricing, discounts, forwards, spot_refs = _selected_mappings(request)
     selected_curves = set(discounts.values()) | set(forwards.values())
-    curve_specs = _curve_quote_ids(request, selected_curves)
+    curve_specs = _curve_build_specs(request, selected_curves)
+    for currency, curve_id in discounts.items():
+        if curve_specs[curve_id].currency != currency:
+            raise UnsupportedInputError(
+                f"selected discount reference for {currency} resolves to curve {curve_id} "
+                f"configured for {curve_specs[curve_id].currency}")
+    for index_name, curve_id in forwards.items():
+        currency = resolve_index(index_name).currency
+        if curve_specs[curve_id].currency != currency:
+            raise UnsupportedInputError(
+                f"selected index reference for {index_name} resolves to curve {curve_id} "
+                f"configured for {curve_specs[curve_id].currency}")
     raw: dict[str, float] = {}
     asof_text = request.context.asof.strftime("%Y%m%d")
     for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
@@ -83,9 +273,10 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
             raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
         raw[qid] = value
     parsed_curves: dict[str, tuple[tuple[str, float], ...]] = {}
-    for curve, specs in curve_specs.items():
+    for curve, curve_spec in curve_specs.items():
         entries = []
-        for qid, tenor, optional in specs:
+        for quote_spec in curve_spec.quote_specs:
+            qid = quote_spec.quote_id
             parts = qid.split("/")
             supported = ((parts[0].upper() == "ZERO" and len(parts) == 6)
                          or (parts[0].upper() == "MM" and len(parts) in (5, 6))
@@ -93,7 +284,7 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
             if not supported:
                 raise UnsupportedInputError(f"unsupported curve quote identifier {qid!r}")
             if qid not in raw:
-                if optional:
+                if quote_spec.optional:
                     continue
                 raise ValueError(f"missing raw quote {qid!r} required by curve {curve}")
             entries.append((qid, raw[qid]))
@@ -106,17 +297,23 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
                 if currency != request.context.base_currency:
                     required_pairs.add((request.context.base_currency, currency))
                     required_pairs.add((currency, request.context.base_currency))
-    required_spots = ((pair, qid) for pair, qid in spot_refs.items()
-                      if pair in required_pairs)
-    for pair, qid in required_spots:
-        # ORE's FxSpot configuration refers to the internal FX/CCY1/CCY2
-        # object, while raw market files carry the corresponding FX/RATE key.
-        raw_id = qid if qid in raw else f"FX/RATE/{pair[0]}/{pair[1]}"
+    for pair, reference in spot_refs.items():
+        if pair not in required_pairs:
+            continue
+        parts = reference.split("/")
+        raw_id = f"FX/RATE/{parts[1]}/{parts[2]}"
         if raw_id not in raw:
             raise ValueError(f"missing raw FX spot quote for {pair[0]}{pair[1]} ({raw_id})")
         value = raw[raw_id]
         if value <= 0:
             raise ValueError(f"FX spot {raw_id!r} must be positive")
         spots[pair] = value
+    source_sha256 = {
+        "curve_config_file": sha256(request.curve_config_file.read_bytes()).hexdigest(),
+        "conventions_file": sha256(request.conventions_file.read_bytes()).hexdigest(),
+        "market_config_file": sha256(request.market_config_file.read_bytes()).hexdigest(),
+        "market_data_file": sha256(request.market_data_file.read_bytes()).hexdigest(),
+    }
     return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
-                          parsed_curves, discounts, forwards, spots)
+                          parsed_curves, discounts, forwards, spots, pricing,
+                          curve_specs, spot_refs, source_sha256)

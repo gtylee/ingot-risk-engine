@@ -1,11 +1,12 @@
 """Role-specific ORE TodayMarket selector and object fallback resolution."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
+
+from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
 
 
 class MarketSelectionError(ValueError):
@@ -24,29 +25,6 @@ OBJECTS = {
     "CapFloorVolatilities": ("CapFloorVolatility", "currency"),
     "DefaultCurves": ("DefaultCurve", "name"),
 }
-
-
-@dataclass(frozen=True, slots=True)
-class ResolvedObjectMapping:
-    object_type: str
-    selected_id: str
-    values: Mapping[str, str]
-    source_ids: Mapping[str, str]
-
-    def __post_init__(self):
-        object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
-        object.__setattr__(self, "source_ids", MappingProxyType(dict(self.source_ids)))
-
-
-@dataclass(frozen=True, slots=True)
-class ResolvedMarketRole:
-    role: str
-    requested_configuration: str
-    selected_configuration: str
-    objects: Mapping[str, ResolvedObjectMapping]
-
-    def __post_init__(self):
-        object.__setattr__(self, "objects", MappingProxyType(dict(self.objects)))
 
 
 def _unique(root: ET.Element, tag: str, identifier: str) -> ET.Element | None:
@@ -174,5 +152,4 @@ def resolve_pricing_configuration(market_file: Path, requested: str) -> Resolved
     return resolve_market_roles(root, market_file)["pricing"]
 
 
-__all__ = ["MarketSelectionError", "ResolvedObjectMapping", "ResolvedMarketRole",
-           "resolve_market_roles", "resolve_pricing_configuration"]
+__all__ = ["MarketSelectionError", "resolve_market_roles", "resolve_pricing_configuration"]

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import QuantLib as ql
 
-from ingot.adapters.ore_market_selection import ResolvedMarketRole
 from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
+from ingot.market_types import ResolvedMarketRole
 
 
 class ExposureEur6MSourceError(ValueError):

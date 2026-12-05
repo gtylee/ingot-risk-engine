@@ -5,7 +5,7 @@ regard them as read-only; the surrounding mappings and metadata are immutable.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -21,12 +21,17 @@ class MarketSnapshot:
     currency_discount_curves: Mapping[str, str]
     index_forward_curves: Mapping[str, str]
     fx_spots: Mapping[tuple[str, str], float]
+    selected_market_role: ResolvedMarketRole | None = None
+    curve_specs: Mapping[str, SelectedCurveSpec] = field(default_factory=dict)
+    fx_spot_references: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    source_sha256: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("snapshot asof must be a date")
         for field in ("quote_values", "curve_quotes", "currency_discount_curves",
-                      "index_forward_curves", "fx_spots"):
+                      "index_forward_curves", "fx_spots", "curve_specs",
+                      "fx_spot_references", "source_sha256"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
@@ -49,3 +54,81 @@ class BuiltMarket:
         provenance = {key: MappingProxyType(dict(value))
                       for key, value in self.provenance.items()}
         object.__setattr__(self, "provenance", MappingProxyType(provenance))
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedObjectMapping:
+    """One selected ORE object section and its per-key fallback provenance."""
+    object_type: str
+    selected_id: str
+    values: Mapping[str, str]
+    source_ids: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
+        object.__setattr__(self, "source_ids", MappingProxyType(dict(self.source_ids)))
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedMarketRole:
+    """Immutable role-specific TodayMarket selection, including source IDs."""
+    role: str
+    requested_configuration: str
+    selected_configuration: str
+    objects: Mapping[str, ResolvedObjectMapping]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "objects", MappingProxyType(dict(self.objects)))
+
+
+@dataclass(frozen=True, slots=True)
+class CurveQuoteSpec:
+    """A quote and the ORE segment that declares its instrument and convention."""
+    quote_id: str
+    tenor: str
+    optional: bool
+    segment_type: str
+    convention_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ZeroRateConventionSpec:
+    """Resolved fields used by ORE's direct tenor-based zero curve path."""
+    identifier: str
+    day_counter: str
+    compounding: str
+    compounding_frequency: str
+    tenor_calendar: str
+    spot_lag: int
+    spot_calendar: str | None
+    roll_convention: str
+    end_of_month: bool
+
+
+@dataclass(frozen=True, slots=True)
+class IndexOverrideSpec:
+    """Source-defined ORE IborIndex convention for one canonical index ID."""
+    identifier: str
+    fixing_calendar: str
+    day_counter: str
+    settlement_days: int
+    business_day_convention: str
+    end_of_month: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedCurveSpec:
+    """Curve configuration selected by the complete TodayMarket reference."""
+    curve_id: str
+    currency: str
+    interpolation_variable: str
+    interpolation_method: str
+    day_counter: str
+    extrapolate: bool
+    extrapolation_method: str
+    quote_specs: tuple[CurveQuoteSpec, ...]
+    zero_convention: ZeroRateConventionSpec | None = None
+    index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "index_overrides", MappingProxyType(dict(self.index_overrides)))
