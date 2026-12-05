@@ -10,7 +10,7 @@ from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayo
 from ingot.sensitivity.resolver import UnsupportedSensitivityError, resolve_sensitivity
 from ingot.sensitivity.orchestration import reprice_sensitivities
 from ingot.sensitivity.orchestration import eur_fx_forward_pricer, euribor_swap_pricer
-from ingot.domain import FXForward, Swap, SwapLeg
+from ingot.domain import EvaluatedFXForward, FXForward, Swap, SwapLeg
 
 
 ASOF = date(2025, 2, 26)
@@ -127,12 +127,20 @@ def test_typed_fx_forward_exact_pnl_and_cached_rebuild():
     shifts = resolve_sensitivity(parse_sensitivity_xml(XML), registry(), "v1")
     trade = FXForward("F1", "CP", "NET", date(2026, 2, 26), "USD", 100,
                       "EUR", 92)
-    price = eur_fx_forward_pricer(trade, FX, 0.98)
-    result = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes={RATE: 0.02, FX: 0.9},
+    evaluated = EvaluatedFXForward("F1", 0.98, 0.98, 0.9, 1.0,
+                                  "EUR", "EUR", 92, date(2026, 2, 27))
+    price = eur_fx_forward_pricer(trade, evaluated, FX, ASOF)
+    second = RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"})
+    result = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes={RATE: 0.02, second: 0.02, FX: 0.9},
         eur_convention="A365F", price=price, compute_gamma=False)
     assert result.valuation_mode == "pricing_only_no_model"
     assert result.factors[1].delta_pnl == pytest.approx(100 * 0.98 * 0.009, abs=1e-12)
     assert [s.rebuilt for s in result.scenarios] == [1, 1, 0]
+    with pytest.raises(UnsupportedSensitivityError, match="unsettled"):
+        eur_fx_forward_pricer(trade, evaluated, FX, evaluated.maturity)
+    with pytest.raises(UnsupportedSensitivityError, match="unsettled"):
+        eur_fx_forward_pricer(trade, __import__("dataclasses").replace(evaluated,
+            maturity=date(2026, 2, 25)), FX, ASOF)
 
 
 def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental():
@@ -140,12 +148,16 @@ def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental(
     projection = {"asof": ASOF, "currency": "EUR", "index_name": "EUR-EURIBOR-6M",
                   "day_counter": "A360", "knots": ((ASOF, 1.0),
                   (date(2026, 2, 26), exp(-0.025)), (date(2027, 2, 26), exp(-0.05)))}
-    fixed = SwapLeg(True, "EUR", 1_000_000, "fixed", date(2025, 2, 28), date(2026, 2, 28),
+    fixed = SwapLeg(True, "EUR", 1_000_000, "fixed", date(2025, 3, 4), date(2026, 3, 4),
                     "1Y", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "30/360", fixed_rate=0.025)
     floating = SwapLeg(False, "EUR", 1_000_000, "float", fixed.start, fixed.end,
                        "6M", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "A360",
                        index="EUR-EURIBOR-6M")
     price = euribor_swap_pricer(Swap("S1", "CP", "NET", (fixed, floating)), projection)
+    early_fixed = __import__("dataclasses").replace(fixed, start=date(2025, 2, 28))
+    early_float = __import__("dataclasses").replace(floating, start=date(2025, 2, 28))
+    with pytest.raises(UnsupportedSensitivityError, match="first swap fixing"):
+        euribor_swap_pricer(Swap("S2", "CP", "NET", (early_fixed, early_float)), projection)
     shifts = resolve_sensitivity(parse_sensitivity_xml(XML), registry(), "v1")[:1]
     base = {RATE: 0.02, second: 0.025}
     cache = MarketBuildCache()
@@ -158,3 +170,14 @@ def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental(
     assert [(s.npv, s.fingerprint) for s in large.scenarios] == [(s.npv, s.fingerprint) for s in clean.scenarios]
     assert small.base_npv == pytest.approx(large.base_npv, abs=1e-10)
     assert abs(small.factors[0].delta_pnl / 0.00005 - large.factors[0].delta_pnl / 0.0001) < 10
+    import QuantLib as ql
+    index = ql.Euribor6M()
+    fixing = ql.Date(26, 2, 2025)
+    index.addFixing(fixing, 0.9, True)
+    try:
+        contaminated = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
+            eur_convention="A365F", price=price, compute_gamma=False)
+        assert [s.npv for s in contaminated.scenarios] == pytest.approx(
+            [s.npv for s in clean.scenarios], abs=1e-10)
+    finally:
+        index.clearFixings()

@@ -14,7 +14,7 @@ from ingot.market_graph.cache import stable_digest
 from ingot.market_graph import runtime_eur_discount_curve
 from ingot.market_builders.ibor import runtime_ibor_curve
 from ingot.conventions.daycounts import day_counter
-from ingot.domain import FXForward, Swap
+from ingot.domain import EvaluatedFXForward, FXForward, Swap
 from ingot.risk_factors import QuoteKey, RiskFactorKey
 from ingot.sensitivity.resolver import ResolvedShift, UnsupportedSensitivityError
 
@@ -130,23 +130,33 @@ def reprice_sensitivities(*, asof: date, shifts: Sequence[ResolvedShift],
     return RepricingResult(base_npv, tuple(factors), tuple(scenarios))
 
 
-def eur_fx_forward_pricer(trade: FXForward, spot_key: RiskFactorKey,
-                          foreign_discount_factor: float
+def eur_fx_forward_pricer(trade: FXForward, evaluated: EvaluatedFXForward,
+                          spot_key: RiskFactorKey, asof: date
                           ) -> Callable[[Mapping[str, object], Mapping[RiskFactorKey, float]], float]:
-    """Price a deliverable USD/EUR forward in EUR with a fixed USD discount factor.
+    """Price a resolved deliverable USD/EUR forward in EUR.
 
-    The EUR curve is rebuilt; the positive USD factor is an explicit frozen
-    input. The FX quote is EUR per USD, matching the market's pair orientation.
+    The EUR curve is rebuilt; the evaluated USD discount factor is bound to the
+    evaluated settlement date. The spot is EUR per USD.
     """
-    if (not isinstance(trade, FXForward) or {trade.bought_currency, trade.sold_currency} != {"EUR", "USD"}
+    if (not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward)
+            or {trade.bought_currency, trade.sold_currency} != {"EUR", "USD"}
             or spot_key != RiskFactorKey("FX_SPOT", "USD/EUR")
-            or not isfinite(foreign_discount_factor) or foreign_discount_factor <= 0):
-        raise UnsupportedSensitivityError("EUR/USD forward requires USD/EUR spot and a positive USD discount factor")
+            or evaluated.trade_id != trade.trade_id or evaluated.npv_currency != trade.sold_currency
+            or evaluated.notional_currency != "EUR"
+            or evaluated.notional != (trade.bought_amount if trade.bought_currency == "EUR" else trade.sold_amount)
+            or evaluated.maturity is None or evaluated.maturity < trade.maturity
+            or evaluated.maturity <= asof):
+        raise UnsupportedSensitivityError("EUR/USD forward requires an unsettled evaluated contract and USD/EUR spot")
+    foreign_discount_factor = (evaluated.bought_discount_factor if trade.bought_currency == "USD"
+                               else evaluated.sold_discount_factor)
+    settlement = evaluated.maturity
 
     def price(curve_snapshot: Mapping[str, object], spots: Mapping[RiskFactorKey, float]) -> float:
         import QuantLib as ql
+        if curve_snapshot["asof"] != asof:
+            raise UnsupportedSensitivityError("FX forward market asof differs from evaluated contract")
         curve = runtime_eur_discount_curve(curve_snapshot)
-        maturity = ql.Date(trade.maturity.day, trade.maturity.month, trade.maturity.year)
+        maturity = ql.Date(settlement.day, settlement.month, settlement.year)
         eur_df = curve.discount(maturity)
         spot = spots[spot_key]
         bought = trade.bought_amount * (eur_df if trade.bought_currency == "EUR" else foreign_discount_factor * spot)
@@ -181,6 +191,13 @@ def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
             or projection_snapshot.get("asof") is None
             or fixed.start <= projection_snapshot["asof"]):
         raise UnsupportedSensitivityError("swap is outside future-start EURIBOR-6M vanilla subset")
+    import QuantLib as ql
+    start_date = ql.Date(floating.start.day, floating.start.month, floating.start.year)
+    first_fixing = ql.Euribor6M().fixingDate(start_date)
+    asof = projection_snapshot["asof"]
+    asof_ql = ql.Date(asof.day, asof.month, asof.year)
+    if first_fixing <= asof_ql:
+        raise UnsupportedSensitivityError("first swap fixing is on or before asof; observed fixing policy required")
 
     def price(curve_snapshot: Mapping[str, object], _spots: Mapping[RiskFactorKey, float]) -> float:
         import QuantLib as ql

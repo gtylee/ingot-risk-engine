@@ -29,9 +29,13 @@ not bind a calibrated or frozen stochastic model. FX base and every generated
 up/down quote must remain positive and finite; invalid scenarios are rejected
 before the first pricing callback. The typed `eur_fx_forward_pricer` values a
 deliverable EUR/USD exchange in EUR using a rebuilt EUR discount curve, the
-oriented USD/EUR spot, and an explicit frozen USD discount factor. The typed
+oriented USD/EUR spot, and a market `EvaluatedFXForward` that binds the frozen
+USD discount factor to its resolved settlement date. Settled, as-of and
+pre-contract settlement dates are rejected. The typed
 `euribor_swap_pricer` values one future-start EUR fixed versus EURIBOR-6M swap
 with a rebuilt EUR discount curve and an explicit frozen projection snapshot;
-it constructs disposable QuantLib curves and a vanilla swap for each call.
+it constructs disposable QuantLib curves and a vanilla swap for each call. A
+first index fixing on or before as-of is rejected because this slice does not
+bind an observed fixing history or a same-day fixing policy.
 Both adapters reject unsupported contracts. Swap and FX tests check quote-unit
 P&L, incremental versus clean equality, and a smaller-shift derivative check.
