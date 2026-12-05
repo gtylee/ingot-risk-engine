@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
@@ -10,6 +11,10 @@ from types import MappingProxyType
 from ingot.market_graph import (DependencyNode, MarketBuildCache, MarketDependencyGraph,
                                 build_eur_discount_snapshot)
 from ingot.market_graph.cache import stable_digest
+from ingot.market_graph import runtime_eur_discount_curve
+from ingot.market_builders.ibor import runtime_ibor_curve
+from ingot.conventions.daycounts import day_counter
+from ingot.domain import FXForward, Swap
 from ingot.risk_factors import QuoteKey, RiskFactorKey
 from ingot.sensitivity.resolver import ResolvedShift, UnsupportedSensitivityError
 
@@ -37,6 +42,7 @@ class RepricingResult:
     base_npv: float
     factors: tuple[RepricedFactor, ...]
     scenarios: tuple[RepricedScenario, ...]
+    valuation_mode: str = "pricing_only_no_model"
 
 
 def reprice_sensitivities(*, asof: date, shifts: Sequence[ResolvedShift],
@@ -58,8 +64,10 @@ def reprice_sensitivities(*, asof: date, shifts: Sequence[ResolvedShift],
         raise ValueError("unique resolved shifts required")
     base = dict(base_quotes)
     if not base or any(not isinstance(k, RiskFactorKey) or isinstance(v, bool)
-                       or not isfinite(float(v)) for k, v in base.items()):
+                       or not isinstance(v, (int, float)) or not isfinite(float(v)) for k, v in base.items()):
         raise ValueError("finite semantic base quotes required")
+    if any(key.kind == "FX_SPOT" and value <= 0 for key, value in base.items()):
+        raise ValueError("FX spot base quotes must be positive")
     for spec in specs:
         if spec.key not in base or spec.kind not in {"absolute", "relative"} or spec.scheme not in {"forward", "backward", "central"}:
             raise UnsupportedSensitivityError("shift key, kind or scheme is unsupported")
@@ -68,6 +76,15 @@ def reprice_sensitivities(*, asof: date, shifts: Sequence[ResolvedShift],
     curve_quotes = {key: value for key, value in base.items() if key.kind == "DISCOUNT_CURVE"}
     if not curve_quotes or any(key.qualifier != "EUR" for key in curve_quotes):
         raise UnsupportedSensitivityError("one EUR discount quote set is required")
+    actual_shifts: dict[RiskFactorKey, float] = {}
+    for spec in specs:
+        h = spec.size * (base[spec.key] if spec.kind == "relative" else 1.0)
+        if not isfinite(h) or h <= 0:
+            raise UnsupportedSensitivityError("actual shift must be positive and finite")
+        if spec.key.kind == "FX_SPOT":
+            if not isfinite(base[spec.key] + h) or (compute_gamma or spec.scheme != "forward") and base[spec.key] - h <= 0:
+                raise UnsupportedSensitivityError("FX spot bumped quotes must remain positive and finite")
+        actual_shifts[spec.key] = h
     graph = MarketDependencyGraph((DependencyNode("eur_discount", "EUR", "1", "zero-rate-v1",
                                                   input_keys=("eur_quotes", "eur_convention")),))
     plan = graph.build_plan(asof)
@@ -91,9 +108,7 @@ def reprice_sensitivities(*, asof: date, shifts: Sequence[ResolvedShift],
     base_npv = evaluate(None, "base", base)
     factors: list[RepricedFactor] = []
     for spec in specs:
-        h = spec.size * (base[spec.key] if spec.kind == "relative" else 1.0)
-        if not isfinite(h) or h <= 0:
-            raise UnsupportedSensitivityError("actual shift must be positive and finite")
+        h = actual_shifts[spec.key]
         up = dict(base)
         up[spec.key] += h
         up_npv = evaluate(spec.key, "up", up)
@@ -113,3 +128,85 @@ def reprice_sensitivities(*, asof: date, shifts: Sequence[ResolvedShift],
         gamma = None if not compute_gamma else up_npv - 2 * base_npv + down_npv
         factors.append(RepricedFactor(spec, h, delta, gamma))
     return RepricingResult(base_npv, tuple(factors), tuple(scenarios))
+
+
+def eur_fx_forward_pricer(trade: FXForward, spot_key: RiskFactorKey,
+                          foreign_discount_factor: float
+                          ) -> Callable[[Mapping[str, object], Mapping[RiskFactorKey, float]], float]:
+    """Price a deliverable USD/EUR forward in EUR with a fixed USD discount factor.
+
+    The EUR curve is rebuilt; the positive USD factor is an explicit frozen
+    input. The FX quote is EUR per USD, matching the market's pair orientation.
+    """
+    if (not isinstance(trade, FXForward) or {trade.bought_currency, trade.sold_currency} != {"EUR", "USD"}
+            or spot_key != RiskFactorKey("FX_SPOT", "USD/EUR")
+            or not isfinite(foreign_discount_factor) or foreign_discount_factor <= 0):
+        raise UnsupportedSensitivityError("EUR/USD forward requires USD/EUR spot and a positive USD discount factor")
+
+    def price(curve_snapshot: Mapping[str, object], spots: Mapping[RiskFactorKey, float]) -> float:
+        import QuantLib as ql
+        curve = runtime_eur_discount_curve(curve_snapshot)
+        maturity = ql.Date(trade.maturity.day, trade.maturity.month, trade.maturity.year)
+        eur_df = curve.discount(maturity)
+        spot = spots[spot_key]
+        bought = trade.bought_amount * (eur_df if trade.bought_currency == "EUR" else foreign_discount_factor * spot)
+        sold = trade.sold_amount * (eur_df if trade.sold_currency == "EUR" else foreign_discount_factor * spot)
+        return bought - sold
+
+    return price
+
+
+def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
+                        ) -> Callable[[Mapping[str, object], Mapping[RiskFactorKey, float]], float]:
+    """Price a future-start EURIBOR-6M vanilla swap with frozen projection data."""
+    if not isinstance(projection_snapshot, Mapping):
+        raise UnsupportedSensitivityError("immutable projection snapshot data required")
+    projection_snapshot = MappingProxyType(deepcopy(dict(projection_snapshot)))
+    stable_digest(projection_snapshot)
+    if not isinstance(trade, Swap) or len(trade.legs) != 2:
+        raise UnsupportedSensitivityError("exactly two swap legs required")
+    fixed = next((leg for leg in trade.legs if leg.leg_type == "fixed"), None)
+    floating = next((leg for leg in trade.legs if leg.leg_type == "float"), None)
+    if (fixed is None or floating is None or fixed.currency != "EUR" or floating.currency != "EUR"
+            or fixed.start != floating.start or fixed.end != floating.end
+            or fixed.tenor != "1Y" or floating.tenor != "6M" or fixed.day_count != "30/360"
+            or fixed.calendar != "TARGET" or floating.calendar != "TARGET"
+            or fixed.convention != "ModifiedFollowing" or floating.convention != "ModifiedFollowing"
+            or fixed.term_convention != "ModifiedFollowing" or floating.term_convention != "ModifiedFollowing"
+            or floating.day_count != "A360" or floating.fixing_days != 2
+            or floating.index != "EUR-EURIBOR-6M" or floating.spread != 0
+            or fixed.notional != floating.notional or fixed.payer == floating.payer
+            or projection_snapshot.get("index_name") != "EUR-EURIBOR-6M"
+            or projection_snapshot.get("currency") != "EUR"
+            or projection_snapshot.get("asof") is None
+            or fixed.start <= projection_snapshot["asof"]):
+        raise UnsupportedSensitivityError("swap is outside future-start EURIBOR-6M vanilla subset")
+
+    def price(curve_snapshot: Mapping[str, object], _spots: Mapping[RiskFactorKey, float]) -> float:
+        import QuantLib as ql
+        if curve_snapshot["asof"] != projection_snapshot["asof"]:
+            raise UnsupportedSensitivityError("discount and projection asof differ")
+        discount = runtime_eur_discount_curve(curve_snapshot)
+        projection = runtime_ibor_curve(projection_snapshot)
+        index = ql.Euribor6M(ql.YieldTermStructureHandle(projection))
+        start = ql.Date(fixed.start.day, fixed.start.month, fixed.start.year)
+        end = ql.Date(fixed.end.day, fixed.end.month, fixed.end.year)
+        calendar = ql.TARGET()
+        fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), calendar,
+                                     ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+        float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), calendar,
+                                     ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+        vanilla = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
+                                fixed.notional, fixed_schedule, fixed.fixed_rate,
+                                day_counter("30/360"), float_schedule, index, 0.0, index.dayCounter())
+        vanilla.setPricingEngine(ql.DiscountingSwapEngine(ql.YieldTermStructureHandle(discount)))
+        old_date = ql.Settings.instance().evaluationDate
+        ql.Settings.instance().evaluationDate = ql.Date(curve_snapshot["asof"].day,
+                                                       curve_snapshot["asof"].month,
+                                                       curve_snapshot["asof"].year)
+        try:
+            return vanilla.NPV()
+        finally:
+            ql.Settings.instance().evaluationDate = old_date
+
+    return price

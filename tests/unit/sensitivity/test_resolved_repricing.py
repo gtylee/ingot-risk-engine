@@ -9,6 +9,8 @@ from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayo
                                 QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
 from ingot.sensitivity.resolver import UnsupportedSensitivityError, resolve_sensitivity
 from ingot.sensitivity.orchestration import reprice_sensitivities
+from ingot.sensitivity.orchestration import eur_fx_forward_pricer, euribor_swap_pricer
+from ingot.domain import FXForward, Swap, SwapLeg
 
 
 ASOF = date(2025, 2, 26)
@@ -92,3 +94,67 @@ def test_gamma_central_uses_two_bumps_and_fx_orientation_is_exact():
     opposite = XML.replace("USDEUR", "EURUSD")
     with pytest.raises(UnsupportedSensitivityError, match="unresolved"):
         resolve_sensitivity(parse_sensitivity_xml(opposite), registry(), "v1")
+
+
+@pytest.mark.parametrize("scheme,gamma", [("Forward", False), ("Backward", False),
+                                          ("Central", False), ("Forward", True)])
+def test_nonpositive_fx_scenarios_rejected_before_pricer(scheme, gamma):
+    xml = XML.replace("<ShiftScheme>Forward</ShiftScheme>", f"<ShiftScheme>{scheme}</ShiftScheme>")
+    xml = xml.replace("<ShiftSize>0.01</ShiftSize>", "<ShiftSize>1.01</ShiftSize>")
+    xml = xml.replace("<ComputeGamma>false</ComputeGamma>",
+                      f"<ComputeGamma>{str(gamma).lower()}</ComputeGamma>")
+    shifts = resolve_sensitivity(parse_sensitivity_xml(xml), registry(), "v1")
+    called = []
+    def price(*args):
+        called.append(True)
+        return 0.0
+    if scheme == "Forward" and not gamma:
+        # Up-only relative FX bump remains positive.
+        result = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes={RATE: 0.02, FX: 0.9},
+            eur_convention="A365F", price=price, compute_gamma=False)
+        assert len(result.scenarios) == 3
+    else:
+        with pytest.raises(UnsupportedSensitivityError, match="FX spot bumped"):
+            reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes={RATE: 0.02, FX: 0.9},
+                eur_convention="A365F", price=price, compute_gamma=gamma)
+        assert called == []
+    with pytest.raises(ValueError, match="FX spot base"):
+        reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes={RATE: 0.02, FX: 0.0},
+            eur_convention="A365F", price=price, compute_gamma=False)
+
+
+def test_typed_fx_forward_exact_pnl_and_cached_rebuild():
+    shifts = resolve_sensitivity(parse_sensitivity_xml(XML), registry(), "v1")
+    trade = FXForward("F1", "CP", "NET", date(2026, 2, 26), "USD", 100,
+                      "EUR", 92)
+    price = eur_fx_forward_pricer(trade, FX, 0.98)
+    result = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes={RATE: 0.02, FX: 0.9},
+        eur_convention="A365F", price=price, compute_gamma=False)
+    assert result.valuation_mode == "pricing_only_no_model"
+    assert result.factors[1].delta_pnl == pytest.approx(100 * 0.98 * 0.009, abs=1e-12)
+    assert [s.rebuilt for s in result.scenarios] == [1, 1, 0]
+
+
+def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental():
+    second = RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"})
+    projection = {"asof": ASOF, "currency": "EUR", "index_name": "EUR-EURIBOR-6M",
+                  "day_counter": "A360", "knots": ((ASOF, 1.0),
+                  (date(2026, 2, 26), exp(-0.025)), (date(2027, 2, 26), exp(-0.05)))}
+    fixed = SwapLeg(True, "EUR", 1_000_000, "fixed", date(2025, 2, 28), date(2026, 2, 28),
+                    "1Y", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "30/360", fixed_rate=0.025)
+    floating = SwapLeg(False, "EUR", 1_000_000, "float", fixed.start, fixed.end,
+                       "6M", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "A360",
+                       index="EUR-EURIBOR-6M")
+    price = euribor_swap_pricer(Swap("S1", "CP", "NET", (fixed, floating)), projection)
+    shifts = resolve_sensitivity(parse_sensitivity_xml(XML), registry(), "v1")[:1]
+    base = {RATE: 0.02, second: 0.025}
+    cache = MarketBuildCache()
+    large = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
+        eur_convention="A365F", price=price, compute_gamma=False, cache=cache)
+    small = reprice_sensitivities(asof=ASOF, shifts=(__import__("dataclasses").replace(shifts[0], size=0.00005),),
+        base_quotes=base, eur_convention="A365F", price=price, compute_gamma=False, cache=cache)
+    clean = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
+        eur_convention="A365F", price=price, compute_gamma=False)
+    assert [(s.npv, s.fingerprint) for s in large.scenarios] == [(s.npv, s.fingerprint) for s in clean.scenarios]
+    assert small.base_npv == pytest.approx(large.base_npv, abs=1e-10)
+    assert abs(small.factors[0].delta_pnl / 0.00005 - large.factors[0].delta_pnl / 0.0001) < 10

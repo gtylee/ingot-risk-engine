@@ -23,3 +23,15 @@ Unit tests use a hand-priced EUR zero-coupon bond and USD/EUR spot exposure,
 compare analytic bump P&L, confirm exact ORE labels, and compare incremental
 and clean market fingerprints. This is a callback slice, not raw ORE portfolio
 or model execution.
+
+The result identifies its valuation mode as `pricing_only_no_model`. It does
+not bind a calibrated or frozen stochastic model. FX base and every generated
+up/down quote must remain positive and finite; invalid scenarios are rejected
+before the first pricing callback. The typed `eur_fx_forward_pricer` values a
+deliverable EUR/USD exchange in EUR using a rebuilt EUR discount curve, the
+oriented USD/EUR spot, and an explicit frozen USD discount factor. The typed
+`euribor_swap_pricer` values one future-start EUR fixed versus EURIBOR-6M swap
+with a rebuilt EUR discount curve and an explicit frozen projection snapshot;
+it constructs disposable QuantLib curves and a vanilla swap for each call.
+Both adapters reject unsupported contracts. Swap and FX tests check quote-unit
+P&L, incremental versus clean equality, and a smaller-shift derivative check.
