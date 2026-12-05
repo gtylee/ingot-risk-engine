@@ -82,12 +82,16 @@ def _forecast_rate(index: ql.InterestRateIndex, fixing: ql.Date,
     return ql_rate, residual
 
 
-def price_original_exposure_fra(ore_xml: Path) -> ExposureFraPricingDiagnostic:
+def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = False) -> ExposureFraPricingDiagnostic:
     """Price the exact original four trades; do not execute its requested XVA."""
     market = assemble_exposure_market(ore_xml)
     if Path(ore_xml).stem != "ore_fra":
         raise ExposureFraPricingError("only the unchanged Exposure FRA entrypoint is supported")
-    pricing = market.roles["pricing"]
+    if simulation_market_t0:
+        from ingot.market_builders.exposure_simulation_market import build_exposure_fra_simulation_market
+        pricing = build_exposure_fra_simulation_market(market).pricing
+    else:
+        pricing = market.roles["pricing"]
     if pricing.missing:
         raise ExposureFraPricingError(f"pricing market dependencies missing: {pricing.missing}")
     root = ET.fromstring((market.entrypoint.parent / "portfolio_fra.xml").read_bytes())
@@ -206,6 +210,7 @@ def price_original_exposure_fra(ore_xml: Path) -> ExposureFraPricingDiagnostic:
             f"curves: {len(market.curve_report_blockers)} source report dependencies remain, including calibration output",
             "simulation: simulation.xml 81,3M grid, 1000 SobolBrownianBridge paths and five-currency calibrated cross-asset model remain unbuilt",
             "xva: netting.xml CPTY_A inactive CSA, Default/USD/CPTY_A_SR_USD, cube.csv.gz, scenariodata.csv.gz and requested CVA aggregation remain unbuilt",
+            "reports: original ordinary NPV and cashflow schemas are not emitted by this diagnostic",
         )
         return ExposureFraPricingDiagnostic(market, tuple(rows), npvs,
                                             max(residuals, default=0.0), unfulfilled)

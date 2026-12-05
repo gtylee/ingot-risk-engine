@@ -1,0 +1,73 @@
+"""Source-bound t0 simulation curves for unchanged Exposure FRA input."""
+from csv import DictReader
+from pathlib import Path
+
+import pytest
+import QuantLib as ql
+
+from ingot.market_builders.exposure_assembly import assemble_exposure_market
+from ingot.market_builders.exposure_simulation_market import (
+    ExposureSimulationMarketError, build_exposure_fra_simulation_market)
+from ingot.products.exposure_fra_pricing import price_original_exposure_fra
+
+
+SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+RECORDED = SOURCE.parent.parent / "ExpectedOutput" / "fra"
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_tenor_samples_and_log_linear_interior_preserve_distinct_source_curves():
+    market = assemble_exposure_market(SOURCE)
+    simulated = build_exposure_fra_simulation_market(market)
+    assert simulated.source_sha256 == "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
+    assert len(simulated.tenors) == 12
+    original = market.roles["pricing"].discount_curves["EUR"]
+    sampled = simulated.pricing.discount_curves["EUR"]
+    asof = ql.Date.from_date(market.asof)
+    dates = [asof] + [asof + ql.Period(tenor) for tenor in simulated.tenors]
+    assert tuple(original.discount(d) for d in dates) == pytest.approx(
+        simulated.source_curve_fingerprints["discount:EUR"], abs=1e-14)
+    assert all(sampled.discount(d) == pytest.approx(original.discount(d), abs=1e-14) for d in dates)
+    middle = ql.Date(7, ql.January, 2028)
+    lo, hi = asof + ql.Period("10Y"), asof + ql.Period("12Y")
+    weight = sampled.dayCounter().yearFraction(lo, middle) / sampled.dayCounter().yearFraction(lo, hi)
+    expected = original.discount(lo) ** (1 - weight) * original.discount(hi) ** weight
+    assert sampled.discount(middle) == pytest.approx(expected, abs=1e-14)
+    assert abs(sampled.discount(middle) - original.discount(middle)) > 1e-8
+    assert market.roles["pricing"].discount_curves["EUR"] is original
+    assert simulated.pricing.index_curves["USD-FedFunds"] is simulated.pricing.discount_curves["USD"]
+
+
+@pytest.mark.skipif(not SOURCE.is_file() or not RECORDED.is_dir(), reason="pinned ORE evidence unavailable")
+def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
+    ordinary = price_original_exposure_fra(SOURCE)
+    t0 = price_original_exposure_fra(SOURCE, simulation_market_t0=True)
+    assert t0.market is not ordinary.market
+    assert any(abs(t0.npv_eur[k] - ordinary.npv_eur[k]) > 100 for k in t0.npv_eur)
+    for trade, value in t0.npv_eur.items():
+        with (RECORDED / f"exposure_trade_{trade}.csv").open(newline="") as stream:
+            row = next(DictReader(stream))
+        assert row["#TradeId"] == trade
+        assert row["Date"] == "2016-02-05" and float(row["Time"]) == 0
+        recorded = float(row["EPE"]) - float(row["ENE"])
+        assert abs(value - recorded) < 1.0
+    assert any("NPV and cashflow schemas" in item for item in t0.unfulfilled_analytics)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_simulation_adapter_rejects_other_source_and_unchanged_pricing_is_default(monkeypatch):
+    market = assemble_exposure_market(SOURCE)
+    from dataclasses import replace
+    with pytest.raises(ExposureSimulationMarketError, match="unchanged Exposure FRA"):
+        build_exposure_fra_simulation_market(replace(market, entrypoint=SOURCE.with_name("ore_fx.xml")))
+    original_read = Path.read_bytes
+    simulation = SOURCE.parent / "simulation.xml"
+    def changed_simulation(path):
+        data = original_read(path)
+        return data.replace(b"<Interpolation>LogLinear</Interpolation>",
+                            b"<Interpolation>LinearZero</Interpolation>") if path == simulation else data
+    monkeypatch.setattr(Path, "read_bytes", changed_simulation)
+    with pytest.raises(ExposureSimulationMarketError, match="modified or unsupported"):
+        build_exposure_fra_simulation_market(market)
+    direct = price_original_exposure_fra(SOURCE)
+    assert direct.npv_eur["fra1"] == pytest.approx(-1375389.0754839038, abs=1e-7)
