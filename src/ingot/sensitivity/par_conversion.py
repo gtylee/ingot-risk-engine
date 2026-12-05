@@ -21,19 +21,35 @@ class ParConversionError(ValueError):
     """The bounded conversion is ambiguous, ill-conditioned, or unsupported."""
 
 
-def _node_identity(key: RiskFactorKey) -> str:
-    curve = {("DISCOUNT_CURVE", "EUR"): "EUR1D",
-             ("INDEX_CURVE", "EUR-EURIBOR-3M"): "EUR3M",
-             ("INDEX_CURVE", "EUR-EURIBOR-6M"): "EUR6M"}.get((key.kind, key.qualifier))
+def _node_bucket(key: RiskFactorKey) -> str:
     coordinates = dict(key.coordinate)
-    if (curve is None or len(coordinates) != 1
-            or set(coordinates) not in ({"tenor"}, {"pillar"})
+    coordinate_names = {"tenor", "pillar"} if key.kind == "DISCOUNT_CURVE" else {"tenor"}
+    if (key.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE"} or len(coordinates) != 1
+            or set(coordinates) - coordinate_names
             or key.coordinate_types[0][1] != "text"):
         raise ParConversionError("unsupported built curve node kind, qualifier, or coordinate")
     tenor = next(iter(coordinates.values()))
-    if not re.fullmatch(r"[1-9][0-9]*(?:D|W|M|Y)", tenor):
+    if (not re.fullmatch(r"[1-9][0-9]*(?:D|W|M|Y)", tenor)
+            or key.kind == "DISCOUNT_CURVE" and not re.fullmatch(r"[A-Z]{3}", key.qualifier)
+            or key.kind == "INDEX_CURVE" and not re.match(r"[A-Z]{3}-", key.qualifier)):
         raise ParConversionError("unsupported built curve node tenor")
-    return f"node:{curve}:{tenor}"
+    return tenor
+
+
+def _validate_node_source(key: RiskFactorKey, definition) -> None:
+    tenor = _node_bucket(key)
+    currency = key.qualifier if key.kind == "DISCOUNT_CURVE" else definition.currency
+    if (not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
+            or definition.currency != currency
+            or key.kind == "INDEX_CURVE" and not key.qualifier.startswith(f"{currency}-")
+            or definition.representation != "zero_rate" or definition.unit != "decimal"
+            or definition.domain != "interest_rate" or not isinstance(definition.source_key, BuiltNodeKey)):
+        raise ParConversionError("unsupported node representation, source role, currency, or unit")
+    parts = definition.source_key.value.split(":")
+    if (len(parts) != 3 or parts[0] != "node" or not parts[1]
+            or parts[2].upper() != tenor.upper()):
+        raise ParConversionError(
+            "unsupported node representation: source must identify the configured curve and semantic bucket")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,9 +64,9 @@ class ParJacobian:
         if (not raw or len(raw) != len(par) or len(set(raw)) != len(raw)
                 or len(set(par)) != len(par) or self.unit != "decimal_rate_per_decimal_rate"
                 ):
-            raise ParConversionError("bounded EUR rate axes must be nonempty, square, and unique")
+            raise ParConversionError("bounded rate axes must be nonempty, square, and unique")
         for key in (*raw, *par):
-            _node_identity(key)
+            _node_bucket(key)
         if set(raw) != set(par):
             raise ParConversionError("ORE par and raw semantic key sets must be equal")
         if len(self.values) != len(raw) or any(len(row) != len(par) for row in self.values):
@@ -75,13 +91,11 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
             or len(raw_keys) != len(set(raw_keys)) or len(par_keys) != len(set(par_keys))):
         raise ParConversionError("raw and par node key sets must be equal and shifts complete")
     for key in raw_keys:
-        definition = registry.resolve(key)
-        if (definition.currency != "EUR" or definition.unit != "decimal"
-                or definition.domain != "interest_rate" or
-                definition.representation != "zero_rate" or
-                not isinstance(definition.source_key, BuiltNodeKey)
-                or definition.source_key.value != _node_identity(key)):
-            raise ParConversionError("unsupported node representation or unit")
+        try:
+            definition = registry.resolve(key)
+        except (KeyError, ValueError) as exc:
+            raise ParConversionError("built node is missing from the source-configured registry") from exc
+        _validate_node_source(key, definition)
         if (isinstance(raw_nodes[key], bool) or not isfinite(raw_nodes[key])
                 or isinstance(node_shifts[key], bool) or not isfinite(node_shifts[key])
                 or node_shifts[key] <= 0):
@@ -121,11 +135,11 @@ def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
             or set(par_shifts) != set(jacobian.par_keys)):
         raise ParConversionError("P&L and shift keys must exactly match Jacobian axes")
     for key in (*jacobian.raw_keys, *jacobian.par_keys):
-        definition = registry.resolve(key)
-        if (definition.currency != "EUR" or definition.unit != "decimal"
-                or definition.domain != "interest_rate"
-                or definition.representation not in {"zero_rate", "market_rate"}):
-            raise ParConversionError("unsupported factor representation or unit")
+        try:
+            definition = registry.resolve(key)
+        except (KeyError, ValueError) as exc:
+            raise ParConversionError("par conversion factor is missing from the source-configured registry") from exc
+        _validate_node_source(key, definition)
     for values, positive in ((zero_pnl, False), (raw_shifts, True), (par_shifts, True)):
         if any(isinstance(value, bool) or not isfinite(value) or
                (positive and value <= 0) for value in values.values()):

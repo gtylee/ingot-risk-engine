@@ -45,18 +45,22 @@ def _verify_layout(shift: ResolvedShift, registry: RiskFactorRegistry,
     key = shift.key
     if key.kind == "DISCOUNT_CURVE":
         expected_type, expected_name = "discountcurve", key.qualifier
+        expected_role = "DiscountingCurves"
         valid_bucket = key.coordinate_value("pillar") is not None
     elif key.kind == "INDEX_CURVE":
         expected_type, expected_name = "indexcurve", key.qualifier
+        expected_role = "IndexForwardingCurves"
         valid_bucket = key.coordinate_value("tenor") is not None
     elif key.kind == "FX_SPOT":
         expected_type, expected_name = "fxspot", key.qualifier.replace("/", "")
+        expected_role = "FxSpots"
         valid_bucket = not key.coordinate
     else:
         raise UnsupportedSensitivityError("unsupported ORE factor family")
-    if (not valid_bucket or shift.label.ore_type.casefold() != expected_type
+    if (not valid_bucket or shift.source_role != expected_role
+            or shift.label.ore_type.casefold() != expected_type
             or shift.label.name.upper() != expected_name.upper()):
-        raise UnsupportedSensitivityError("ORE factor family, qualifier or bucket differs from semantic key")
+        raise UnsupportedSensitivityError("ORE factor family, source role, qualifier or bucket differs from semantic key")
     try:
         registered = registry.encode(key, layout_version)
     except (KeyError, ValueError) as exc:
@@ -65,7 +69,8 @@ def _verify_layout(shift: ResolvedShift, registry: RiskFactorRegistry,
         raise UnsupportedSensitivityError("ORE factor label differs from explicit registry layout")
 
 
-def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapshot) -> str:
+def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapshot,
+                     base_currency: str) -> str:
     if not isinstance(shift.source_key, QuoteKey):
         raise UnsupportedSensitivityError("built-node shifts cannot be converted to raw quote bumps")
     definition = registry.resolve(shift.key)
@@ -77,25 +82,44 @@ def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapsho
     if qid not in snapshot.quote_values:
         raise UnsupportedSensitivityError(f"source quote {qid!r} is absent from selected market")
     if shift.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE"}:
-        mapping = (snapshot.currency_discount_curves if shift.key.kind == "DISCOUNT_CURVE"
-                   else snapshot.index_forward_curves)
-        curve_id = mapping.get(shift.key.qualifier)
+        if shift.key.kind == "DISCOUNT_CURVE":
+            role = "DiscountingCurves"
+            currency = shift.key.qualifier.upper()
+            mapping = snapshot.currency_discount_curves
+            if shift.currency != currency or definition.currency != currency:
+                raise UnsupportedSensitivityError("discount sensitivity currency differs from selected ORE role")
+            curve_id = mapping.get(currency)
+            coordinate = shift.key.coordinate_value("pillar")
+        else:
+            role = "IndexForwardingCurves"
+            currency = shift.key.qualifier.split("-", 1)[0].upper()
+            mapping = snapshot.index_forward_curves
+            if shift.currency != currency or definition.currency != currency:
+                raise UnsupportedSensitivityError("index sensitivity currency differs from selected ORE role")
+            curve_id = mapping.get(shift.key.qualifier)
+            coordinate = shift.key.coordinate_value("tenor")
+        if shift.source_role != role or not curve_id:
+            raise UnsupportedSensitivityError("factor is absent from its configured ORE market role")
         selected = snapshot.curve_quotes.get(curve_id, ())
-        coordinate = (shift.key.coordinate_value("pillar") if shift.key.kind == "DISCOUNT_CURVE"
-                      else shift.key.coordinate_value("tenor"))
+        parts = qid.split("/")
         if (shift.representation != "zero_rate" or shift.unit != "decimal"
-                or shift.domain != "interest_rate" or shift.currency != "EUR"
-                or not qid.upper().startswith("ZERO/") or not coordinate
+                or shift.domain != "interest_rate" or not coordinate
+                or len(parts) != 6 or parts[0].upper() != "ZERO" or parts[1].upper() != "RATE"
+                or parts[2].upper() != currency or parts[3] != curve_id
                 or qid.rsplit("/", 1)[-1].upper() != coordinate.upper()
                 or (qid, snapshot.quote_values[qid]) not in selected):
-            raise UnsupportedSensitivityError("raw curve shift must identify a selected direct-zero quote and tenor")
+            raise UnsupportedSensitivityError(
+                "raw curve shift must bind a direct-zero quote to the selected role, currency, and bucket")
     elif shift.key.kind == "FX_SPOT":
         pair = tuple(shift.key.qualifier.split("/"))
-        if (shift.representation != "spot" or shift.unit != "quote_per_base"
+        if (shift.source_role != "FxSpots" or shift.currency != base_currency
+                or snapshot.base_currency != base_currency
+                or shift.representation != "spot" or shift.unit != "quote_per_base"
                 or shift.domain != "fx" or qid != f"FX/RATE/{pair[0]}/{pair[1]}"
                 or snapshot.fx_spots.get(pair) != snapshot.quote_values[qid]
                 or snapshot.quote_values[qid] <= 0):
-            raise UnsupportedSensitivityError("raw FX shift must identify an oriented selected spot quote")
+            raise UnsupportedSensitivityError(
+                "raw FX shift must bind an oriented selected spot quote and request currency")
     else:
         raise UnsupportedSensitivityError("unsupported raw source factor")
     return qid
@@ -131,7 +155,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     actual: dict[RiskFactorKey, float] = {}
     for shift in specs:
         _verify_layout(shift, registry, layout_version)
-        qid = _source_quote_id(shift, registry, snapshot)
+        qid = _source_quote_id(shift, registry, snapshot, request.context.base_currency)
         if qid in source_ids.values():
             raise UnsupportedSensitivityError("one raw quote cannot have multiple sensitivity keys")
         if shift.kind not in {"absolute", "relative"} or shift.scheme not in {"forward", "backward", "central"}:
