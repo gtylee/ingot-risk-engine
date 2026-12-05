@@ -1,0 +1,53 @@
+import csv
+from io import StringIO
+from pathlib import Path
+
+import pytest
+
+from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.reports.minimal_setup import (
+    _analytic_contract, render_original_minimal_setup_reports)
+
+
+NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
+PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+
+
+def _rows(text):
+    return list(csv.DictReader(StringIO(text)))
+
+
+def test_original_report_bundle_has_computed_pricing_and_all_curve_roles():
+    bundle=render_original_minimal_setup_reports(NATIVE,PINNED)
+    assert bundle.requested_analytics==('npv','cashflow','curves','simulation','xva')
+    assert set(bundle.reports)=={'npv.csv','flows.csv','curves.csv'}
+    assert [name for name,_ in bundle.blocked_analytics]==['simulation','xva']
+    assert bundle.unavailable_report_details[0][0]=='curves:today_market_calibration'
+    npv=_rows(bundle.reports['npv.csv'])
+    flows=_rows(bundle.reports['flows.csv'])
+    curves=_rows(bundle.reports['curves.csv'])
+    assert len(npv)==1 and len(flows)==60 and len(curves)==240
+    assert npv[0]['#TradeId']=='Swap_20y'
+    assert npv[0]['NPV']=='1335.214177'
+    assert npv[0]['Maturity']=='2036-03-03'
+    assert flows[0]['LegNo']=='0' and flows[20]['LegNo']=='1'
+    assert flows[20]['FlowType']=='InterestProjected'
+    assert abs(sum(float(row['PresentValue']) for row in flows)-float(npv[0]['NPV']))<1e-6
+    assert curves[0]['Date']=='2016-03-07'
+    assert curves[12]['#Tenor']=='1Y1M'
+    assert set(curves[0])=={'#Tenor','Date','EUR','GBP','BANK_EUR_BORROW',
+        'BANK_EUR_LEND','EUR-EONIA','EUR-EURIBOR-6M','GBP-LIBOR-3M',
+        'GBP-LIBOR-6M','GBP-SONIA','BANK','CPTY_A','CPTY_B'}
+    for row in curves:
+        assert row['EUR']==row['BANK_EUR_BORROW']==row['BANK_EUR_LEND']==row['EUR-EONIA']
+        assert row['GBP']==row['GBP-SONIA']
+        assert row['GBP-LIBOR-3M']==row['GBP-LIBOR-6M']
+        assert row['CPTY_A']==row['CPTY_B']
+
+
+def test_original_analytic_contract_fails_on_mutation():
+    original=(NATIVE/'ore.xml').read_bytes()
+    selected,_=_analytic_contract(original)
+    assert selected==('npv','cashflow','curves','simulation','xva')
+    with pytest.raises(UnsupportedInputError,match='unchanged original'):
+        _analytic_contract(original.replace(b'npv.csv',b'other.csv'))
