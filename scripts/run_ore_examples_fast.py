@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import math
 import os
@@ -65,6 +66,8 @@ import ore_example_inventory as inventory  # noqa: E402
 
 sys.path.insert(0, str(REPO / "src"))
 from ingot.adapters.ore_input import UnsupportedInputError, read_request  # noqa: E402
+from ingot.adapters.ore_historical_request import (historical_swap_contract,
+                                                   read_historical_swap_request)  # noqa: E402
 from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402
 from ingot.validation.compare import compare_csv  # noqa: E402
 
@@ -386,7 +389,74 @@ def build_report_manifest(output_root: Path, active_analytics: list[dict[str, An
             "issues": issues, "reports": report_items}
 
 
+def compare_recorded_example51(source: inventory.GitSource, case: dict[str, Any],
+                               output_root: Path, active: list[dict[str, Any]]) -> dict[str, Any]:
+    """Read pinned recorded output only after the independent CLI run finishes."""
+    if case["entrypoint"] != "Examples/Legacy/Example_51/Input/ore.xml":
+        return {"status": "NOT_APPLICABLE"}
+    results = {}
+    for spec in _report_specs(active):
+        analytic, filename = spec["analytic"], spec["file"]
+        recorded_path = f"{case['case_root']}/ExpectedOutput/{filename}"
+        recorded = source.read(recorded_path)
+        actual = (output_root / filename).read_bytes()
+        with io.StringIO(recorded.decode("utf-8-sig")) as handle:
+            reference_reader = csv.DictReader(handle)
+            reference_columns = tuple(reference_reader.fieldnames or ())
+            reference_rows = list(reference_reader)
+        with io.StringIO(actual.decode("utf-8-sig")) as handle:
+            actual_reader = csv.DictReader(handle)
+            actual_columns = tuple(actual_reader.fieldnames or ())
+            actual_rows = list(actual_reader)
+        if len(reference_rows) != len(actual_rows) or not reference_rows:
+            return {"status": "FAIL", "reason": f"{analytic} row multiplicity differs"}
+        if not set(reference_columns).issubset(actual_columns):
+            return {"status": "FAIL", "reason": f"{analytic} recorded columns are missing"}
+        extra = tuple(column for column in actual_columns if column not in reference_columns)
+        permitted_extra = (("EffectiveFloorVolatility", "EffectiveCapVolatility")
+                           if analytic == "cashflow" else ())
+        if extra != permitted_extra:
+            return {"status": "FAIL", "reason": f"{analytic} unexpected extra columns {extra}"}
+        if any(row[column] != "#N/A" for row in actual_rows for column in extra):
+            return {"status": "FAIL", "reason": f"{analytic} extra fields have non-absence values"}
+        mismatches = []
+        max_numeric_error = 0.0
+        for row_number, (left, right) in enumerate(zip(actual_rows, reference_rows), 1):
+            for column in reference_columns:
+                if left[column] == right[column]:
+                    continue
+                try:
+                    gap = abs(float(left[column]) - float(right[column]))
+                except (TypeError, ValueError):
+                    gap = float("inf")
+                if not math.isfinite(gap) or gap > 1e-8:
+                    mismatches.append([row_number, column, left[column], right[column]])
+                else:
+                    max_numeric_error = max(max_numeric_error, gap)
+        results[analytic] = {
+            "status": "PASS" if not mismatches and (analytic != "npv" or recorded == actual)
+            else "FAIL",
+            "recorded_path": recorded_path,
+            "recorded_sha256": sha256_bytes(recorded), "actual_sha256": sha256_bytes(actual),
+            "byte_identical": recorded == actual, "row_count": len(actual_rows),
+            "recorded_columns": len(reference_columns), "actual_columns": len(actual_columns),
+            "extra_absence_columns": list(extra), "max_numeric_error": max_numeric_error,
+            "declared_numeric_comparison_bound": 1e-8, "mismatches": mismatches[:20],
+        }
+    return {"status": "PASS" if results and all(row["status"] == "PASS" for row in results.values())
+            else "FAIL", "reports": results,
+            "comparison_phase": "after independent ordinary INGOT CLI completion; recorded output was never staged as input"}
+
+
 def _parse_probe(entrypoint: Path) -> dict[str, Any]:
+    if historical_swap_contract(entrypoint):
+        try:
+            read_historical_swap_request(entrypoint)
+        except ValueError as exc:
+            return {"status": "PARSE_UNSUPPORTED", "error": str(exc),
+                    "route": "historical_swap_contract"}
+        return {"status": "ROUTED_HISTORICAL_CONTRACT",
+                "reason": "ordinary engine selects the historical swap request boundary"}
     try:
         request = read_request(entrypoint)
         return {"status": "PARSED", "active_reports": sorted(request.reports),
@@ -416,7 +486,8 @@ def _run(command: list[str], cwd: Path, env: dict[str, str], timeout: int) -> di
 
 
 def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Path,
-                python: Path, timeout: int, *, derived: bool) -> dict[str, Any]:
+                python: Path, timeout: int, *, derived: bool,
+                compare_recorded: bool = False) -> dict[str, Any]:
     try:
         staged = stage_case(source, case, lane_root, derived_pricing_only=derived)
     except Exception as exc:
@@ -439,7 +510,7 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
     if parse["status"] == "PARSE_UNSUPPORTED":
         payload["status"] = "PARSE_UNSUPPORTED"
         return payload
-    if parse["status"] != "PARSED":
+    if parse["status"] not in {"PARSED", "ROUTED_HISTORICAL_CONTRACT"}:
         payload["status"] = "EXECUTION_FAILURE"
         return payload
     try:
@@ -450,6 +521,7 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
     env = dict(os.environ)
     env.pop("INGOT_NATIVE_ORACLE", None)
     env["PYTHONPATH"] = str(REPO / "src")
+    env["PYTHONNOUSERSITE"] = "1"
     command = [str(python), "-m", "ingot", str(entry_rel)]
     run = _run(command, case_root, env, timeout)
     payload["execution"] = run
@@ -458,6 +530,9 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
         return payload
     manifest = build_report_manifest(output_root, active)
     payload["report_manifest"] = manifest
+    if compare_recorded and not derived and manifest["complete"]:
+        payload["recorded_comparison"] = compare_recorded_example51(
+            source, case, output_root, active)
     if derived:
         payload["status"] = "PRICING_ONLY" if manifest["complete"] else "INCOMPLETE_REPORT_MANIFEST"
         payload["accepted_as_full_example"] = False
@@ -576,7 +651,7 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
             }
             original_root = temp_root / f"case-{index + 1}" / "ingot-original"
             original = _ingot_lane(source, case, original_root, python, args.timeout,
-                                   derived=False)
+                                   derived=False, compare_recorded=args.compare_recorded)
             case_result["ingot_original"] = original
             derived = None
             if args.derive_pricing_only:
@@ -662,6 +737,9 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
         "numerical_acceptance_status": (
             "PASS" if records and all(
                 case["ingot_original"].get("status") == "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+                and (not args.compare_recorded or
+                     case["ingot_original"].get("recorded_comparison", {}).get("status")
+                     in {"PASS", "NOT_APPLICABLE"})
                 and (not args.compare_pythonore or all(
                     case.get("pythonore_reference_lanes", {}).get(lane, {}).get(
                         "comparison", {}).get("status") == "PASS"
@@ -712,6 +790,8 @@ def main() -> int:
                         help="run a separate derived lane that explicitly disables non-NPV/cashflow analytics")
     parser.add_argument("--compare-pythonore", action="store_true",
                         help="compare derived pricing-only outputs with pinned PythonORE subprocess lanes")
+    parser.add_argument("--compare-recorded", action="store_true",
+                        help="after ordinary CLI completion, compare accepted original Example51 reports with pinned recorded output")
     parser.add_argument("--reference-lane", choices=tuple(REFERENCE_LANES), action="append",
                         help="repeat; defaults to both pinned historical and current lanes")
     parser.add_argument("--timeout", type=int, default=300)

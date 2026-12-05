@@ -1,5 +1,7 @@
 # Original ORE Examples coverage
 
+The current bounded acceptance rerun on `be1b549`, including the accepted original Example 51 pricing reports, is in [ore-example-acceptance-be1b549.md](ore-example-acceptance-be1b549.md). The earlier outcomes below are historical to their stated baseline.
+
 ## Source and method
 
 The inventory reads committed Git blobs from the Open Source Risk Engine `Examples` tree at `bf423b2bfe863914618ff8062a28c58038a0d0ab`. `scripts/ore_example_inventory.py` reads the pin with `git ls-tree` and `git cat-file`; it does not read the dirty ORE checkout contents. The inventory includes each `ore*.xml` entrypoint, its recursively resolved raw file closure, source hashes, active analytics, product/trade types, currencies, curve and fixing references, simulation `Market` nodes, model terms, CSA/MPOR terms, exercise terms, and active sensitivity configuration.

@@ -26,6 +26,23 @@ inventory = load_script("ore_example_inventory")
 runner = load_script("run_ore_examples_fast")
 
 
+def test_recorded_example51_comparison_is_post_run_and_npv_byte_exact(tmp_path):
+    case = {"entrypoint": "Examples/Legacy/Example_51/Input/ore.xml",
+            "case_root": "Examples/Legacy/Example_51"}
+    active = [{"type": "npv", "parameters": {"outputFileName": "npv.csv"}}]
+    recorded_path = "Examples/Legacy/Example_51/ExpectedOutput/npv.csv"
+    recorded = b"#TradeId,NPV\nA,1.000000\nB,2.000000\n"
+    source = MemorySource({recorded_path: recorded})
+    (tmp_path / "npv.csv").write_bytes(recorded)
+    result = runner.compare_recorded_example51(source, case, tmp_path, active)
+    assert result["status"] == "PASS"
+    assert result["reports"]["npv"]["byte_identical"]
+    (tmp_path / "npv.csv").write_bytes(recorded.replace(b"1.000000", b"1.000001"))
+    changed = runner.compare_recorded_example51(source, case, tmp_path, active)
+    assert changed["status"] == "FAIL"
+    assert not changed["reports"]["npv"]["byte_identical"]
+
+
 class MemorySource:
     def __init__(self, files: dict[str, bytes]):
         self.repo = "memory"
