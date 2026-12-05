@@ -1,13 +1,14 @@
-"""USD cap/floor path values using the pinned source normal-vol convention.
+"""USD cap/floor path diagnostic using source normal vols and LGM forwards.
 
-The optionlet volatility is frozen from the supplied raw cubic normal surface;
-LGM alpha is not repurposed as an optionlet volatility. Projection and trade
-payment discounting retain separate source curve roles.
+The bounded adapter reads the raw cubic normal surface and maps the remaining
+optionlet tenor onto its rolled source-term coordinate. Its LGM payment-measure
+forward is a separate model convention, not native ORE scenario parity.
+Projection and trade payment discounting retain separate source curve roles.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from math import erf, isfinite, sqrt
 from typing import Mapping
@@ -41,6 +42,7 @@ class CapFloorPathValues:
     source_sha256: tuple[tuple[str,str], ...]
     discount_curve_provenance: str
     projection_curve_provenance: str
+    scope: str = "USD single-rate path pricing diagnostic; not original EUR multicurrency XVA"
 
     def __post_init__(self):
         dates = tuple(self.dates)
@@ -48,7 +50,8 @@ class CapFloorPathValues:
         if (not dates or dates[0] != self.identity.clock_reference_date
                 or not self.trade_id or self.identity.base_currency != "USD"
                 or not self.volatility_convention or not self.source_surface
-                or not self.discount_curve_provenance or not self.projection_curve_provenance):
+                or not self.discount_curve_provenance or not self.projection_curve_provenance
+                or "diagnostic" not in self.scope):
             raise ValueError("USD cap/floor marks require identity, trade and volatility provenance")
         values = np.array(self.values, dtype=float, copy=True)
         paid = np.array(self.paid_cashflows, dtype=float, copy=True)
@@ -152,6 +155,31 @@ def _bachelier(forward: np.ndarray, strike: float, stddev: float, call: bool) ->
             else (strike-forward)*(1.0-cdf)+stddev*density)
 
 
+def _constant_variance_source_vol(surface, asof: date, observation: date,
+                                  fixing: date, strike: float) -> float:
+    """Map remaining expiry tenor onto the rolled source term coordinate.
+
+    The scenario observation advances the dynamic surface reference date.
+    To query the original source term surface, add elapsed time since its
+    market as-of to the remaining optionlet tenor. The resulting source
+    expiry is the contractual fixing date. The Bachelier variance below still
+    uses only the remaining time from observation to fixing. In this source
+    fixture, querying the remaining tenor from the *original* as-of instead
+    gives 0.00767564 rather than the rolling-coordinate value 0.00866835.
+
+    This is an explicit source-volatility convention for the USD path
+    diagnostic; the independently implemented QuantExt wrapper is not being
+    asserted as a full native scenario-pricing parity result. LGM alpha is
+    not substituted for the source normal volatility.
+    """
+    if not asof <= observation < fixing:
+        raise ValueError("dynamic normal vol needs an observation before its fixing")
+    elapsed = observation - asof
+    remaining = fixing - observation
+    source_expiry = asof + timedelta(days=elapsed.days + remaining.days)
+    return float(surface.volatility(source_expiry,strike,extrapolate=True))
+
+
 def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                          paths: ScenarioPaths, discount_curve: Curve,
                          projection_curve: Curve, params: LGMParams,
@@ -159,10 +187,12 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                          *, historical_fixings: Mapping[date,float]) -> CapFloorPathValues:
     """Price one USD cap, floor or collar on supplied LGM paths.
 
-    `optionlet_surface.volatility(fixing_date, strike, extrapolate=True)` is
-    the frozen raw normal-vol surface convention. In the pre-fixing value,
-    the LGM payment-bond measure adjusts the forward, while the volatility
-    remains the source normal quote interpolation. Coupon forecast dates use
+    The source normal quote is queried at the rolled term coordinate for the
+    remaining fixing tenor. Before fixing, the LGM payment-bond measure
+    separately adjusts the forward. Combining this source market volatility
+    with an LGM payment-measure forward is a bounded convention diagnostic,
+    not a claim of full native ORE scenario parity.
+    Coupon forecast dates use
     USD-LIBOR-3M at-par semantics, including the fixing/value-date roll at the
     adjusted accrual end.
     """
@@ -271,6 +301,12 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
 
         model = LGM1F(params)
         rate_paths = paths.rate_states["USD"]
+        expected_numeraires = np.vstack([
+            model.numeraire(t,x,discount_curve)
+            for t,x in zip(times,rate_paths)])
+        if not np.allclose(paths.numeraires["USD"],expected_numeraires,
+                           rtol=1e-12,atol=1e-12):
+            raise ValueError("USD numeraire paths differ from the bound LGM state, parameters, or curve")
         npath = len(identity.path_ids)
         values = np.zeros((len(dates),npath)); paid = np.zeros_like(values)
         option_specs = []
@@ -278,15 +314,7 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
             (True,cap_strike,1),
             (False,floor_strike,-1 if cap_strike is not None else 1)):
             if strike is None: continue
-            vols = {}
-            for coupon in active:
-                fixing_day = _pydate(coupon.fixingDate())
-                vol = 0.0 if fixing_day <= asof else float(optionlet_surface.volatility(
-                    fixing_day,float(strike),extrapolate=True))
-                if not isfinite(vol) or vol < 0:
-                    raise ValueError("source normal optionlet volatility must be finite and non-negative")
-                vols[id(coupon)] = vol
-            option_specs.append((is_cap,float(strike),leg_sign,vols))
+            option_specs.append((is_cap,float(strike),leg_sign))
 
         for coupon in active:
             fixing = _pydate(coupon.fixingDate())
@@ -296,7 +324,9 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
             # the fixing lag, then forward by the index value-date lag.
             forecast_end = _pydate(index.valueDate(index.fixingDate(coupon.accrualEndDate())))
             accrual = float(coupon.accrualPeriod())
-            if forecast_end <= value_date or accrual <= 0:
+            index_accrual = float(index.dayCounter().yearFraction(
+                ql.Date.from_date(value_date),ql.Date.from_date(forecast_end)))
+            if forecast_end <= value_date or accrual <= 0 or index_accrual <= 0:
                 raise ValueError("at-par index forecast dates or coupon accrual are invalid")
             fi = grid_index.get(fixing)
             if fixing <= asof:
@@ -314,7 +344,7 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                 xv = rate_paths[fi]
                 pv = model.conditional_bond(ftime,discount_curve.time_from_date(value_date),xv,discount_curve)
                 pe = model.conditional_bond(ftime,discount_curve.time_from_date(forecast_end),xv,discount_curve)
-                locked = (basis*pv/pe-1.0)/accrual
+                locked = (basis*pv/pe-1.0)/index_accrual
             if not np.isfinite(locked).all():
                 raise ValueError("scenario fixed index rate must be finite")
             for di,(day,t) in enumerate(zip(dates,times)):
@@ -326,7 +356,7 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                     forward = locked
                     pay_bond = (None if day == payment else
                                 model.conditional_bond(t,pay_time,x,discount_curve))
-                    for is_cap,strike,leg_sign,_vols in option_specs:
+                    for is_cap,strike,leg_sign in option_specs:
                         payoff = (np.maximum(forward-strike,0.0) if is_cap
                                   else np.maximum(strike-forward,0.0))
                         amount = position*leg_sign*notional*accrual*payoff
@@ -348,10 +378,13 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                     variance = model.zeta(ftime)-model.zeta(t)
                     adjustment = np.exp((model.H(etime)-model.H(vtime))
                         *(model.H(etime)-model.H(ptime))*variance)
-                    forward = (basis*pv/pe*adjustment-1.0)/accrual
+                    forward = (basis*pv/pe*adjustment-1.0)/index_accrual
                     pay_bond = model.conditional_bond(t,ptime,x,discount_curve)
-                    for is_cap,strike,leg_sign,vols in option_specs:
-                        vol = vols[id(coupon)]
+                    for is_cap,strike,leg_sign in option_specs:
+                        vol = _constant_variance_source_vol(optionlet_surface,asof,day,
+                                                            fixing,strike)
+                        if not isfinite(vol) or vol < 0:
+                            raise ValueError("source normal optionlet volatility must be finite and non-negative")
                         unit = _bachelier(forward,strike,vol*sqrt(max(ftime-t,0.0)),is_cap)
                         values[di] += position*leg_sign*notional*accrual*pay_bond*unit
         if not np.isfinite(values).all() or not np.isfinite(paid).all():
@@ -368,7 +401,8 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                                  if isinstance(projection_curve,ModelClockCurveView)
                                  else projection_curve.provenance)
         return CapFloorPathValues(tuple(dates),values,paid,identity,trade_id,
-            "frozen-source-normal-volatility-on-LGM-payment-measure-forwards",surface_source,
+            "rolling-source-term normal vols; LGM payment-measure forwards (USD diagnostic)",
+            surface_source,
             source_files,discount_provenance,projection_provenance)
     finally:
         settings.evaluationDate = old_date

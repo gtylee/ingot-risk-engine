@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +10,7 @@ from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.products.raw_capfloor_pricing import _source_fixings
 from ingot.scenario_pricing.capfloor import (
-    capfloor_to_trade_mark_cube, exposure_capfloor_scenario_curves,
+    _constant_variance_source_vol, capfloor_to_trade_mark_cube, exposure_capfloor_scenario_curves,
     price_capfloor_paths, price_exposure_capfloor_paths)
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
@@ -79,7 +79,8 @@ def test_original_cap_floor_collar_cancel_exactly_on_shared_paths(scenario):
                                + by_id['collar_02'].paid_cashflows, 0.0,
                                rtol=0.0, atol=1e-9)
     assert by_id['cap_01'].volatility_convention == (
-        'frozen-source-normal-volatility-on-LGM-payment-measure-forwards')
+        'rolling-source-term normal vols; LGM payment-measure forwards (USD diagnostic)')
+    assert by_id['cap_01'].scope.startswith('USD single-rate path pricing diagnostic')
     assert by_id['cap_01'].source_surface == (
         'pinned_raw_QuantExt_Cubic_Cubic_mathematical_diagnostic')
     assert len(by_id['cap_01'].source_sha256) == 7
@@ -153,6 +154,76 @@ def test_zero_normal_vol_is_deterministic_coupon_limit(scenario):
         assert np.max(np.ptp(result.values,axis=1)) < 1e-10
 
 
+def test_constant_variance_surface_uses_remaining_option_tenor(scenario):
+    assembly,case,_fixings,_params,_paths = scenario
+    surface = assembly.cubic_optionlet_diagnostic
+    observation,fixing = date(2017,3,21),date(2018,3,21)
+    rolled = _constant_variance_source_vol(surface,case.asof,observation,fixing,.03)
+    source_fixing_tenor = surface.volatility(fixing,.03,extrapolate=True)
+    original_asof_remaining_tenor = surface.volatility(
+        case.asof + timedelta(days=(fixing-observation).days),.03,extrapolate=True)
+    assert rolled == pytest.approx(.00866835,abs=5e-9)
+    assert source_fixing_tenor == pytest.approx(.00866835,abs=5e-9)
+    assert original_asof_remaining_tenor == pytest.approx(.00767564,abs=5e-9)
+    assert rolled != pytest.approx(original_asof_remaining_tenor,abs=1e-5)
+
+
+def test_at_par_rate_uses_index_value_to_fixing_end_accrual(scenario):
+    assembly,case,fixings,_params,paths = scenario
+    discount,projection = exposure_capfloor_scenario_curves(
+        assembly,paths.grid.calendar_dates)
+    zero_params = LGMParams.constant(0.0,.03,model_reference_date=case.asof,
+        model_day_counter='ACT/365F',provenance='manual-at-par-accrual-regression')
+    zero_paths = simulate(MultiCcyLgmParams({'USD':zero_params},{},((1.0,),)),
+        {'USD':discount},{},paths.grid,
+        SimulationConfig(2,31,'USD','USD','LGM',run_id='capfloor-at-par-regression'))
+    cap = next(t for t in case.trades if t.trade_id == 'cap_01')
+    case_itm = replace(case,trades=(replace(cap,cap_strike=.02),
+        *(t for t in case.trades if t.trade_id != 'cap_01')))
+    result = price_capfloor_paths(case_itm,'cap_01',zero_paths,discount,projection,
+        zero_params,assembly.cubic_optionlet_diagnostic,historical_fixings=fixings)
+
+    old_date=ql.Settings.instance().evaluationDate
+    old_at_par=ql.IborCoupon.usingAtParCoupons()
+    try:
+        ql.Settings.instance().evaluationDate=ql.Date.from_date(case.asof)
+        ql.IborCoupon.createAtParCoupons()
+        calendar=ql.UnitedStates(ql.UnitedStates.Settlement)
+        index=ql.USDLibor(ql.Period('3M'),ql.YieldTermStructureHandle(
+            assembly.roles['pricing'].index_curves['USD-LIBOR-3M']))
+        schedule=ql.Schedule(ql.Date.from_date(cap.start),ql.Date.from_date(cap.end),
+            ql.Period('3M'),calendar,ql.ModifiedFollowing,ql.ModifiedFollowing,
+            ql.DateGeneration.Forward,False)
+        leg=ql.IborLeg([cap.notional],schedule,index,ql.Actual360(),
+            ql.ModifiedFollowing,[2],[1.0],[0.0],withIndexedCoupons=False)
+        target=None
+        for cf in leg:
+            coupon=ql.as_floating_rate_coupon(cf)
+            fixing=date(coupon.fixingDate().year(),coupon.fixingDate().month(),
+                        coupon.fixingDate().dayOfMonth())
+            if fixing == date(2023,12,21):
+                value=index.valueDate(coupon.fixingDate())
+                fixing_end=index.valueDate(index.fixingDate(coupon.accrualEndDate()))
+                index_alpha=index.dayCounter().yearFraction(value,fixing_end)
+                coupon_alpha=coupon.accrualPeriod()
+                rate=(projection.discount_date(date(value.year(),value.month(),value.dayOfMonth()))
+                    / projection.discount_date(date(fixing_end.year(),fixing_end.month(),fixing_end.dayOfMonth()))-1)/index_alpha
+                target=(coupon,rate,index_alpha,coupon_alpha)
+                break
+    finally:
+        ql.Settings.instance().evaluationDate=old_date
+        if old_at_par: ql.IborCoupon.createAtParCoupons()
+        else: ql.IborCoupon.createIndexedCoupons()
+    assert target is not None
+    coupon,rate,index_alpha,coupon_alpha=target
+    assert rate == pytest.approx(.02207493,abs=5e-9)
+    assert abs(index_alpha-coupon_alpha)>1e-5
+    pay=date(coupon.date().year(),coupon.date().month(),coupon.date().dayOfMonth())
+    pay_index=zero_paths.grid.calendar_dates.index(pay)
+    expected=-cap.notional*coupon_alpha*max(rate-.02,0.0)
+    np.testing.assert_allclose(result.paid_cashflows[pay_index],expected,rtol=0,atol=1e-7)
+
+
 def test_missing_or_changed_raw_inputs_and_alternate_vol_source_fail_closed(scenario,tmp_path):
     assembly, case, fixings, params, paths = scenario
     discount, projection = exposure_capfloor_scenario_curves(
@@ -175,3 +246,9 @@ def test_missing_or_changed_raw_inputs_and_alternate_vol_source_fail_closed(scen
         price_capfloor_paths(replace(case,source_paths=tuple(source_paths)),
             'cap_01',paths,discount,projection,params,
             assembly.cubic_optionlet_diagnostic,historical_fixings=fixings)
+    doubled = np.array(paths.numeraires['USD'],copy=True)
+    doubled[1:] *= 2.0
+    hostile_paths = replace(paths,numeraires={'USD':doubled})
+    with pytest.raises(ValueError,match='numeraire paths differ'):
+        price_exposure_capfloor_paths(assembly,hostile_paths,params,
+                                      historical_fixings=fixings)
