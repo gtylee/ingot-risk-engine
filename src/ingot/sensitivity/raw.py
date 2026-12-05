@@ -60,6 +60,8 @@ def reprice_raw_dual_curve(*, asof: date, shifts: Sequence[ResolvedShift],
             raise UnsupportedSensitivityError("raw IBOR quote and semantic base value differ")
         if quote.rate is None and not quote.optional:
             raise UnsupportedSensitivityError("required IBOR quote is absent")
+        if quote.rate is None and quote.factor in base:
+            raise UnsupportedSensitivityError("omitted optional IBOR helper cannot have a semantic base quote")
     if not any(k.kind == "DISCOUNT_CURVE" and k.qualifier == "EUR" for k in base):
         raise UnsupportedSensitivityError("EUR discount zero quotes required")
     import QuantLib as ql
@@ -69,13 +71,16 @@ def reprice_raw_dual_curve(*, asof: date, shifts: Sequence[ResolvedShift],
     if any(fixing_date <= asof_ql and named_index.hasHistoricalFixing(fixing_date)
            for fixing_date in index_history.dates()):
         raise UnsupportedSensitivityError("ambient EURIBOR fixing history on or before asof is unsupported")
+    active_index_factors = {q.factor for q in quotes if q.rate is not None}
     if any(k.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE", "FX_SPOT"} or
-           (k.kind == "INDEX_CURVE" and k not in {q.factor for q in quotes}) or
+           (k.kind == "INDEX_CURVE" and k not in active_index_factors) or
            (k.kind == "DISCOUNT_CURVE" and k.qualifier != "EUR") for k in base):
         raise UnsupportedSensitivityError("unsupported raw factor in base quote set")
     actual: dict[RiskFactorKey, float] = {}
     for spec in specs:
-        if (spec.key not in base or not isinstance(spec.source_key, QuoteKey)
+        if (spec.key not in base or
+                (spec.key.kind == "INDEX_CURVE" and spec.key not in active_index_factors)
+                or not isinstance(spec.source_key, QuoteKey)
                 or spec.kind not in {"absolute", "relative"}
                 or spec.scheme not in {"forward", "backward", "central"}
                 or registry.resolve(spec.key).source_key != spec.source_key):

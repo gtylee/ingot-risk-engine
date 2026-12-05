@@ -62,3 +62,9 @@ fixing, this raw path rejects any actual named-index history on or before as-of
 before its first market build. QuantLib's empty time-series placeholder is not
 treated as a fixing. The regression injects a same-day 90% fixing and verifies
 the run fails closed instead of returning contaminated P&L.
+
+An optional IBOR helper with `rate=None` must be absent from semantic base
+quotes and cannot be selected for a shift. A quoted rate of `0.0` remains an
+active helper and is rebuilt normally. This prevents an omitted helper from
+producing a false zero delta or gamma; the zero-rate regression compares cold,
+warm and fresh market outputs.

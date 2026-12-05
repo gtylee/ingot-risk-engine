@@ -131,3 +131,41 @@ def test_built_node_and_ambiguous_or_unregistered_quote_fail_closed():
     </IndexCurve></IndexCurves></SensitivityAnalysis>'''
     with pytest.raises(UnsupportedSensitivityError, match="unresolved"):
         resolve_sensitivity(parse_sensitivity_xml(xml), ambiguous, "v1")
+
+
+def test_optional_deposit_omission_cannot_create_false_zero_sensitivity():
+    registry, quotes, base = fixture()
+    selected = shifts(registry)[1:2]
+    missing = (replace(quotes[0], rate=None, optional=True), *quotes[1:])
+    calls = []
+    def price(*args):
+        calls.append(True)
+        return 0.0
+    params = dict(asof=ASOF, shifts=selected, ibor_quotes=missing,
+                  registry=registry, price=price, compute_gamma=False)
+    with pytest.raises(UnsupportedSensitivityError, match="omitted optional IBOR helper"):
+        reprice_raw_dual_curve(base_quotes=base, **params)
+    with pytest.raises(UnsupportedSensitivityError, match="omitted optional IBOR helper"):
+        reprice_raw_dual_curve(base_quotes=base, **dict(params, compute_gamma=True))
+    without_deposit = dict(base)
+    del without_deposit[quotes[0].factor]
+    with pytest.raises(UnsupportedSensitivityError, match="exact raw quote"):
+        reprice_raw_dual_curve(base_quotes=without_deposit, **params)
+    assert calls == []
+
+    zero = (replace(quotes[0], rate=0.0, optional=True), *quotes[1:])
+    zero_base = dict(base)
+    zero_base[quotes[0].factor] = 0.0
+    valid = dict(params, ibor_quotes=zero, base_quotes=zero_base,
+                 price=euribor_dual_curve_swap_pricer(swap()))
+    cache = MarketBuildCache()
+    cached = reprice_raw_dual_curve(cache=cache, **valid)
+    warm = reprice_raw_dual_curve(cache=cache, **valid)
+    clean = reprice_raw_dual_curve(**valid)
+    assert cached.factors[0].actual_shift == pytest.approx(0.0001)
+    assert cached.factors[0].delta_pnl != 0.0
+    assert [(s.npv, s.fingerprint) for s in cached.scenarios] == [
+        (s.npv, s.fingerprint) for s in clean.scenarios]
+    assert [(s.npv, s.fingerprint) for s in warm.scenarios] == [
+        (s.npv, s.fingerprint) for s in clean.scenarios]
+    assert all(s.reused == 2 for s in warm.scenarios)
