@@ -22,6 +22,8 @@ class HistoricalSwapRequest:
     portfolio_file: Path
     fixing_file: Path
     reports: dict[str, str]
+    ore_file: Path
+    source_files: tuple[tuple[str, Path], ...]
 
 
 def _parameters(parent: ET.Element) -> dict[str, str]:
@@ -65,6 +67,11 @@ def read_historical_swap_request(ore_xml: Path) -> HistoricalSwapRequest:
     input_dir = (case_root / setup.get("inputPath", "Input")).resolve()
     output_dir = (case_root / setup.get("outputPath", "Output")).resolve()
     validate_run_configuration(root, input_dir, output_dir)
+    market = _parameters(root.find("Markets"))
+    if market.get("pricing") != "default":
+        raise ValueError("historical EUR closure requires the explicit default pricing market")
+    if setup.get("implyTodaysFixings", "N").upper() != "N":
+        raise ValueError("historical EUR coupon policy requires implyTodaysFixings=N")
     asof = datetime.strptime(setup["asofDate"], "%Y-%m-%d").date()
     if asof != date(2016, 2, 5):
         raise ValueError("historical EUR curve closure requires its declared 2016-02-05 asof")
@@ -115,5 +122,8 @@ def read_historical_swap_request(ore_xml: Path) -> HistoricalSwapRequest:
                 base = values.get("baseCurrency", "EUR").upper()
     if base != "EUR" or set(reports) != {"npv", "cashflow"}:
         raise ValueError("historical EUR swaps require EUR NPV and cashflow analytics")
+    sources = (("ore.xml", path), ("portfolio", portfolio), ("fixings", fixings),
+               *((key, source_paths[key]) for key in sorted(source_paths)))
     return HistoricalSwapRequest(asof, base, legs, tuple(counterparties), input_dir,
-                                 output_dir, market_dir, portfolio, fixings, reports)
+                                 output_dir, market_dir, portfolio, fixings, reports,
+                                 path, sources)

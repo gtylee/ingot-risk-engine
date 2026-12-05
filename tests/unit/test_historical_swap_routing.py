@@ -4,12 +4,14 @@ from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 import csv
+from shutil import copy2
 
 import pytest
 
-from ingot.adapters.ore_historical_request import historical_swap_contract
+from ingot.adapters.ore_historical_request import (historical_swap_contract,
+                                                    read_historical_swap_request)
 from ingot.engine import run
-from ingot.historical_pricing import price_historical_swaps
+from ingot.historical_pricing import _source_digest, price_historical_swaps
 from ingot.reports.historical_swap import render_historical_swap_reports
 from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
 
@@ -63,7 +65,7 @@ def test_report_schema_payment_filter_and_source_columns(result):
     assert sha256(ORE.read_bytes()).hexdigest() == RAW_DIGEST
 
 
-def test_original_expected_rows_except_pending_overnight_accrual(result):
+def test_original_recorded_output_has_no_unexplained_mismatches(result):
     rendered = render_historical_swap_reports(result)
     for analytic, filename in (("npv", "npv.csv"), ("cashflow", "flows.csv")):
         actual = list(csv.DictReader(StringIO(rendered[analytic])))
@@ -80,9 +82,42 @@ def test_original_expected_rows_except_pending_overnight_accrual(result):
                 except ValueError:
                     pass
                 mismatches.append((number, column, left[column], value))
-        if analytic == "cashflow":
-            # The cashflow owner's final EONIA accrued-amount correction is
-            # still pending; never silently accept any other report residual.
-            assert mismatches == [(79, "AccruedAmount", "-332.3056", "98.9521")]
-        else:
-            assert not mismatches
+        assert not mismatches
+
+
+def _copied_ore(tmp_path):
+    folder = tmp_path / "case" / "Input"
+    folder.mkdir(parents=True)
+    copy2(CASE / "Input/portfolio_swap.xml", folder / "portfolio_swap.xml")
+    shared = CASE.parents[1] / "Input"
+    raw = ORE.read_text().replace("../../../Input/", str(shared) + "/")
+    destination = folder / "ore.xml"
+    destination.write_text(raw)
+    return destination
+
+
+def test_changed_pricing_selector_and_today_fixing_policy_fail_closed(tmp_path):
+    copy = _copied_ore(tmp_path)
+    original = copy.read_text()
+    assert historical_swap_contract(copy)
+    assert read_historical_swap_request(copy).asof == date(2016, 2, 5)
+    copy.write_text(original.replace('name="pricing">default', 'name="pricing">nonexistent'))
+    with pytest.raises(ValueError, match="explicit default pricing market"):
+        read_historical_swap_request(copy)
+    copy.write_text(original.replace('name="implyTodaysFixings">N',
+                                     'name="implyTodaysFixings">Y'))
+    with pytest.raises(ValueError, match="implyTodaysFixings=N"):
+        read_historical_swap_request(copy)
+
+
+def test_digest_binds_all_raw_files_and_separate_curve_graph(result):
+    assert len(result.source_digest) == len(result.graph_digest) == 64
+    assert result.source_digest != result.graph_digest
+    assert _source_digest(result.graph_digest, result.source_hashes) == result.source_digest
+    assert {name for name, _ in result.source_hashes} == {
+        "ore.xml", "portfolio", "fixings", "curveConfigFile", "conventionsFile",
+        "marketDataFile", "marketConfigFile", "pricingEnginesFile"}
+    for name, digest in result.source_hashes:
+        changed = tuple((key, "0" * 64 if key == name else value)
+                        for key, value in result.source_hashes)
+        assert _source_digest(result.graph_digest, changed) != result.source_digest

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
+import json
 from pathlib import Path
 
 from ingot.adapters.ore_historical_request import HistoricalSwapRequest, read_historical_swap_request
@@ -18,14 +20,28 @@ class HistoricalSwapPricingResult:
     coupons: tuple[Example51CouponValue, ...]
     npvs: tuple[tuple[str, float], ...]
     source_digest: str
+    graph_digest: str
+    source_hashes: tuple[tuple[str, str], ...]
 
     @property
     def trades(self) -> tuple[str, ...]:
         return tuple(name for name, _, _ in self.request.counterparties)
 
 
+def _source_hashes(request: HistoricalSwapRequest) -> tuple[tuple[str, str], ...]:
+    return tuple((role, sha256(path.read_bytes()).hexdigest())
+                 for role, path in request.source_files)
+
+
+def _source_digest(graph_digest: str, hashes: tuple[tuple[str, str], ...]) -> str:
+    return sha256(json.dumps(
+        {"kind": "ingot-historical-eur-swap-input-v1", "graph_digest": graph_digest,
+         "source_hashes": hashes}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def price_historical_swaps(ore_xml: Path) -> HistoricalSwapPricingResult:
     request = read_historical_swap_request(ore_xml)
+    hashes = _source_hashes(request)
     closure = build_example51_eur_closure(request.market_source_dir)
     if closure.asof != request.asof:
         raise ValueError("historical EUR curve asof differs from the request")
@@ -39,4 +55,13 @@ def price_historical_swaps(ore_xml: Path) -> HistoricalSwapPricingResult:
     npvs = tuple((trade_id, sum(row.signed_npv for row in coupons
                                 if row.trade_id == trade_id))
                  for trade_id, _, _ in request.counterparties)
-    return HistoricalSwapPricingResult(request, coupons, npvs, closure.graph_digest)
+    if hashes != _source_hashes(request):
+        raise ValueError("raw historical swap inputs changed during pricing")
+    role_hashes = dict(hashes)
+    mapping = {"curveconfig.xml": "curveConfigFile", "conventions.xml": "conventionsFile",
+               "market_20160205.txt": "marketDataFile", "todaysmarket.xml": "marketConfigFile"}
+    if any(role_hashes[mapping[name]] != digest for name, digest in closure.source_hashes):
+        raise ValueError("EUR closure raw inputs differ from request source identity")
+    source_digest = _source_digest(closure.graph_digest, hashes)
+    return HistoricalSwapPricingResult(request, coupons, npvs, source_digest,
+                                       closure.graph_digest, hashes)
