@@ -66,6 +66,18 @@ def test_source_common_market_and_portfolio_hashes_match(result):
         expected=sha256((NATIVE/name).read_bytes()).hexdigest()
         assert all(x[name]==expected for x in sources)
     assert result.portfolio_t0.portfolio_sha256==sha256((NATIVE/'portfolio_swap.xml').read_bytes()).hexdigest()
+    entries=dict(result.source_entrypoints)
+    assert entries['native:ore.xml']==sha256((NATIVE/'ore.xml').read_bytes()).hexdigest()
+    assert entries['pinned:ore.xml']==sha256((PINNED/'ore.xml').read_bytes()).hexdigest()
+    assert entries['native:ore.xml']!=entries['pinned:ore.xml']
+    for root,label in ((NATIVE,'native'),(PINNED,'pinned')):
+        assert entries[f'{label}:portfolio_swap.xml']==sha256((root/'portfolio_swap.xml').read_bytes()).hexdigest()
+        assert entries[f'{label}:pricingengine.xml']==sha256((root/'pricingengine.xml').read_bytes()).hexdigest()
+    assert result.portfolio_t0.pricing_engine_sha256==entries['native:pricingengine.xml']
+    shared=tuple((name,sources[0][name]) for name in common)
+    expected=sha256(repr((shared,result.model_inputs.source_sha256,
+        result.source_entrypoints,result.credit.named_roles,result.gbp.named_roles)).encode()).hexdigest()
+    assert result.source_market_sha256==expected
 
 
 def test_changed_simulation_rejected_before_market_run(tmp_path):
@@ -74,4 +86,26 @@ def test_changed_simulation_rejected_before_market_run(tmp_path):
     path=tmp_path/'simulation.xml'
     path.write_bytes(path.read_bytes().replace(b'<Samples>1000</Samples>',b'<Samples>1001</Samples>'))
     with pytest.raises(UnsupportedInputError,match='simulation.xml differs'):
+        run_minimal_setup_market_model_diagnostic(tmp_path,PINNED)
+
+
+def test_changed_selected_portfolio_rejected_before_market_use(tmp_path,monkeypatch):
+    for name in ('simulation.xml','ore.xml','portfolio_swap.xml','pricingengine.xml'):
+        copy2(NATIVE/name,tmp_path/name)
+    portfolio=tmp_path/'portfolio_swap.xml'
+    portfolio.write_bytes(portfolio.read_bytes().replace(b'Swap_20y',b'Swap_20z'))
+    monkeypatch.setattr('ingot.market.minimal_setup_diagnostic.build_minimal_setup_actual_eur_basket',
+                        lambda *args,**kwargs: pytest.fail('market builder used before portfolio guard'))
+    with pytest.raises(UnsupportedInputError,match='portfolio differs from pinned'):
+        run_minimal_setup_market_model_diagnostic(tmp_path,PINNED)
+
+
+def test_changed_selected_engine_rejected_before_market_use(tmp_path,monkeypatch):
+    for name in ('simulation.xml','ore.xml','portfolio_swap.xml','pricingengine.xml'):
+        copy2(NATIVE/name,tmp_path/name)
+    engine=tmp_path/'pricingengine.xml'
+    engine.write_bytes(engine.read_bytes().replace(b'DiscountingSwapEngine',b'WrongSwapEngine'))
+    monkeypatch.setattr('ingot.market.minimal_setup_diagnostic.build_minimal_setup_actual_eur_basket',
+                        lambda *args,**kwargs: pytest.fail('market builder used before engine guard'))
+    with pytest.raises(UnsupportedInputError,match='pricing engine differs from pinned'):
         run_minimal_setup_market_model_diagnostic(tmp_path,PINNED)

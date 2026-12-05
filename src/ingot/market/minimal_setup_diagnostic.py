@@ -23,6 +23,7 @@ from ingot.market.minimal_setup_fx_vol import (MinimalFxVolClosure,
 from ingot.calibration.minimal_setup_gbp import (MinimalGbpSwaptionBasket,
                                                  build_minimal_gbp_swaption_basket)
 from ingot.products.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
+                                                    _selected_source_files,
                                                     value_original_minimal_setup_portfolio)
 
 _SIMULATION_SHA='da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c'
@@ -64,6 +65,7 @@ class MinimalSetupMarketModelDiagnostic:
     portfolio_t0: MinimalSetupPortfolioDiagnostic
     model_inputs: MinimalSetupModelInputs
     source_market_sha256: str
+    source_entrypoints: tuple[tuple[str,str],...]
     scope: str = 'source_market_and_t0_candidate_no_pathwise_XVA'
 
 
@@ -148,6 +150,12 @@ def run_minimal_setup_market_model_diagnostic(native_input: Path,
     """Execute the pinned market builders and original t0 swap candidate together."""
     native,pinned=Path(native_input),Path(pinned_input)
     model=_model_inputs(native)
+    native_portfolio,native_engine=_selected_source_files(native)
+    pinned_portfolio,pinned_engine=_selected_source_files(pinned)
+    entrypoints=tuple((label,sha256(path.read_bytes()).hexdigest()) for label,path in (
+        ('native:ore.xml',native/'ore.xml'),('pinned:ore.xml',pinned/'ore.xml'),
+        ('native:portfolio_swap.xml',native_portfolio),('pinned:portfolio_swap.xml',pinned_portfolio),
+        ('native:pricingengine.xml',native_engine),('pinned:pricingengine.xml',pinned_engine)))
     eur=build_minimal_setup_actual_eur_basket(native,through_date=date(2040,2,5))
     gbp=build_minimal_setup_gbp_fx_closure(pinned)
     gbp_swaption=build_minimal_gbp_swaption_basket(pinned)
@@ -165,7 +173,12 @@ def run_minimal_setup_market_model_diagnostic(native_input: Path,
     shared=('todaysmarket.xml','curveconfig.xml','conventions.xml','market_20160205_flat.txt')
     if (any(len({eur_hashes[k],gbp_hashes[k],credit_hashes[k],portfolio_eur[k],portfolio_gbp[k]})!=1 for k in shared)
             or gbp_hashes!=credit_hashes or portfolio.portfolio_sha256!=
-            sha256((native/'portfolio_swap.xml').read_bytes()).hexdigest()):
+            dict(entrypoints)['native:portfolio_swap.xml']
+            or portfolio.portfolio_sha256!=dict(entrypoints)['pinned:portfolio_swap.xml']
+            or portfolio.pricing_engine_sha256!=dict(entrypoints)['native:pricingengine.xml']
+            or portfolio.pricing_engine_sha256!=dict(entrypoints)['pinned:pricingengine.xml']
+            or eur_hashes['ore.xml']!=dict(entrypoints)['native:ore.xml']
+            or gbp_hashes['ore.xml']!=dict(entrypoints)['pinned:ore.xml']):
         raise UnsupportedInputError('MinimalSetup market components have different source files')
     roles=dict(gbp.named_roles); credit_roles=dict(credit.named_roles)
     if (roles.get('discount:GBP')!='Yield/GBP/GBP1D'
@@ -185,10 +198,10 @@ def run_minimal_setup_market_model_diagnostic(native_input: Path,
             or abs(fsum(x.present_value for x in portfolio.rows)-portfolio.npv)>1e-8):
         raise UnsupportedInputError('MinimalSetup target or portfolio diagnostic is incomplete')
     identity=sha256(repr((tuple((k,eur_hashes[k]) for k in shared),
-        model.source_sha256,portfolio.portfolio_sha256,credit.named_roles,
+        model.source_sha256,entrypoints,credit.named_roles,
         gbp.named_roles)).encode()).hexdigest()
     return MinimalSetupMarketModelDiagnostic(eur.closure.snapshot.asof,eur,gbp,
-        gbp_swaption,fx,credit,portfolio,model,identity)
+        gbp_swaption,fx,credit,portfolio,model,identity,entrypoints)
 
 
 __all__=['MinimalSetupModelInputs','MinimalSetupMarketModelDiagnostic',
