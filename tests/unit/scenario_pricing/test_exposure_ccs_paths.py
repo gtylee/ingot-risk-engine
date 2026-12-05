@@ -1,0 +1,202 @@
+"""Stochastic source CCS path economics and domestic-measure gain checks."""
+from datetime import date, timedelta
+from pathlib import Path
+import subprocess
+
+import numpy as np
+import pytest
+import QuantLib as ql
+
+from ingot.curve_views import ContinuousCurveView
+from ingot.market_builders.exposure_assembly import assemble_exposure_market
+from ingot.market_builders.exposure_usd import ExposureUsdSources
+from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
+from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
+from ingot.products.ore_ccs_contract import compile_exposure_ccs
+from ingot.scenario_pricing.exposure_ccs_paths import (ExposureCCSPathError,
+    price_exposure_ccs_paths)
+from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT
+from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
+from ingot.simulation.grid import SimulationGrid
+from ingot.simulation.lgm import LGMParams
+from ingot.simulation.lgm import LGM1F
+from ingot.simulation.multicurrency import MultiCcyLgmParams
+from ingot.simulation.random_streams import RandomStreamSpec
+
+
+ENTRY = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_ccs.xml")
+ORE = Path("/Users/gordonlee/Documents/Engine")
+PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+ASOF = date(2016, 2, 5)
+
+
+def _raw(path: str) -> bytes:
+    return subprocess.check_output(["git", "-C", str(ORE), "show", f"{PIN}:{path}"])
+
+
+@pytest.fixture(scope="module")
+def setup():
+    if not ENTRY.is_file() or not ORE.exists():
+        pytest.skip("pinned raw Exposure CCS inputs unavailable")
+    market = assemble_exposure_market(ENTRY)
+    shared = (ENTRY.parent / "../../Input").resolve()
+    book = compile_exposure_ccs(_raw("Examples/Exposure/Input/portfolio_ccs.xml"),
+                                _raw("Examples/Input/conventions.xml"))
+    usd6 = build_exposure_usd6m_closure(ExposureUsdSources(
+        shared / "curveconfig.xml", shared / "conventions.xml",
+        shared / "market_20160205.txt", ASOF))
+
+    def view(name, curve):
+        def discount(t):
+            day = ASOF + timedelta(days=round(float(t) * 365.0))
+            return float(curve.discount(ql.Date.from_date(day)))
+        return ContinuousCurveView(ASOF, "ACT/365F", "source-date-lookup", 35.0,
+            f"pinned-Exposure:{name}:{curve.referenceDate().ISO()}",
+            lambda day: (day-ASOF).days/365.0, discount)
+
+    pricing = market.roles["pricing"]
+    curves = {ccy: view(f"discount:{ccy}", curve)
+              for ccy, curve in pricing.discount_curves.items()}
+    projections = {name: view(f"projection:{name}", curve)
+                   for name, curve in pricing.index_curves.items()}
+    projections["USD-LIBOR-6M"] = view("projection:USD-LIBOR-6M", usd6.usd6m)
+    fixings = {}
+    for line in (shared / "fixings_20160205.txt").read_text().splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1] in {
+                "EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M", "FX-ECB-EUR-USD"}:
+            fixings[fields[1], date.fromisoformat(fields[0])] = float(fields[2])
+    spot = pricing.local_to_eur("USD")
+    deterministic = price_original_exposure_ccs(ENTRY)
+    return book, curves, projections, fixings, spot, deterministic
+
+
+def _paths(setup, *, alpha: float, fx_vol: float, count: int = 4):
+    book, curves, _, _, spot, _ = setup
+    dates = {ASOF}
+    for contract in book.contracts:
+        for coupon in contract.coupons:
+            if coupon.payment_date <= ASOF:
+                continue
+            dates.update(d for d in (coupon.accrual_start, coupon.accrual_end,
+                                     coupon.payment_date, coupon.fixing_date,
+                                     coupon.reset_notional.fixing_date
+                                     if coupon.reset_notional else None)
+                         if d is not None and d > ASOF)
+        for event in contract.principal_events:
+            if event.payment_date > ASOF:
+                dates.add(event.payment_date)
+                if event.reset_notional and event.reset_notional.fixing_date > ASOF:
+                    dates.add(event.reset_notional.fixing_date)
+    grid_dates = tuple(sorted(dates))
+    grid = SimulationGrid(grid_dates, tuple((d-ASOF).days/365.0 for d in grid_dates))
+    models = MultiCcyLgmParams(
+        {ccy: LGMParams.constant(alpha, 0.03, model_reference_date=ASOF,
+                                 model_day_counter="ACT/365F",
+                                 provenance="manual-CCS-path-test")
+         for ccy in ("EUR", "USD")},
+        {"USD/EUR": ((), (fx_vol,))},
+        ((1.0, 0.2, 0.25), (0.2, 1.0, -0.1), (0.25, -0.1, 1.0)))
+    stream = RandomStreamSpec(7021, len(grid_dates)-1, DOMESTIC_FACTOR_ORDER,
+                              tuple(range(count)), antithetic=True)
+    paths = simulate_domestic(models, curves, spot, grid, stream, "EUR", "USD",
+                              run_id=f"ccs-test-{alpha}-{fx_vol}-{count}")
+    return models, paths
+
+
+def test_zero_vol_limit_matches_independent_deterministic_ccs(setup):
+    book, curves, projections, fixings, spot, deterministic = setup
+    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0)
+    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+                                      initial_fx_spot=spot, observed_fixings=fixings)
+    for trade, npv in deterministic.npv_eur.items():
+        np.testing.assert_allclose(values.marks_eur[trade][0], npv, rtol=0, atol=2e-6)
+        assert np.max(np.abs(values.marks_eur[trade]
+                             - values.marks_eur[trade][:, :1])) < 2e-8
+    assert paths.identity.measure == DOMESTIC_BANK_ACCOUNT
+
+
+def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
+    book, curves, projections, fixings, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.004, fx_vol=0.08, count=8)
+    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+                                      initial_fx_spot=spot, observed_fixings=fixings)
+    trade = "XCCY_Swap_EUR_USD_RESET"
+    first_reset = next(c for c in book.contracts[2].coupons
+                       if c.leg_no == 1 and c.number == 2)
+    fix_row = paths.grid.calendar_dates.index(first_reset.reset_notional.fixing_date)
+    coupon_id = f"{trade}:1:2:coupon"
+    principal_id = f"{trade}:1:2:start"
+    ledger = {flow.flow_id: flow for flow in values.ledger}
+    fx_calendar = ql.JointCalendar(ql.TARGET(),
+        ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom())
+    spot_value = fx_calendar.advance(fx_calendar.adjust(ql.Date.from_date(ASOF)),
+                                     2, ql.Days)
+    fx_value = fx_calendar.advance(ql.Date.from_date(first_reset.reset_notional.fixing_date),
+                                   2, ql.Days)
+    def usd_eur_ratio(day):
+        d = date(day.year(), day.month(), day.dayOfMonth())
+        return (curves["USD"].discount(curves["USD"].time_from_date(d))
+                / curves["EUR"].discount(curves["EUR"].time_from_date(d)))
+    adjustment = (usd_eur_ratio(fx_value)
+                  / (usd_eur_ratio(spot_value)
+                     * usd_eur_ratio(ql.Date.from_date(first_reset.reset_notional.fixing_date))))
+    reset_amount = 100_000_000 * paths.fx_spot[fix_row] * adjustment
+    index = ql.Euribor6M()
+    fixing = ql.Date.from_date(first_reset.fixing_date)
+    value_date = index.valueDate(fixing)
+    projection_end = index.fixingCalendar().advance(
+        index.fixingCalendar().advance(ql.Date.from_date(first_reset.accrual_end),
+                                      -2, ql.Days), index.fixingDays(), ql.Days)
+    value_day = date(value_date.year(), value_date.month(), value_date.dayOfMonth())
+    end_day = date(projection_end.year(), projection_end.month(), projection_end.dayOfMonth())
+    model = LGM1F(models.ir_params["EUR"])
+    vt, et = projections["EUR-EURIBOR-6M"].time_from_date(value_day), projections[
+        "EUR-EURIBOR-6M"].time_from_date(end_day)
+    hv, he = model.H(vt), model.H(et)
+    a = (projections["EUR-EURIBOR-6M"].discount(vt)
+         / projections["EUR-EURIBOR-6M"].discount(et)
+         * np.exp(0.5 * (he*he-hv*hv) * model.zeta(paths.grid.model_times[fix_row])))
+    tau = index.dayCounter().yearFraction(value_date, projection_end)
+    index_rate = (a*np.exp((he-hv)*paths.rate_domestic[fix_row])-1.0)/tau
+    expected_local_coupon = -reset_amount * first_reset.accrual * (index_rate + first_reset.spread)
+    np.testing.assert_allclose(ledger[coupon_id].local_amount, expected_local_coupon,
+                               rtol=1e-12, atol=1e-7)
+    np.testing.assert_allclose(ledger[principal_id].local_amount, reset_amount,
+                               rtol=0, atol=3e-8)
+    gain = values.deflated_gain(trade, paths)
+    assert gain.shape == paths.fx_spot.shape
+    assert np.isfinite(gain).all()
+
+
+def test_deflated_ccs_gain_is_a_martingale_within_sampling_error(setup):
+    book, curves, projections, fixings, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.002, fx_vol=0.04, count=512)
+    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+                                      initial_fx_spot=spot, observed_fixings=fixings)
+    gain = values.deflated_gain("XCCY_Swap_EUR_USD_RESET", paths)
+    reference = float(gain[0].mean())
+    for day in (date(2016, 8, 5), date(2018, 2, 5), date(2021, 2, 5)):
+        if day not in paths.grid.calendar_dates:
+            continue
+        row = paths.grid.calendar_dates.index(day)
+        standard_error = float(gain[row].std(ddof=1) / np.sqrt(gain.shape[1]))
+        assert abs(float(gain[row].mean()) - reference) <= 5.0 * standard_error + 1e-5
+
+
+def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
+    book, curves, projections, fixings, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0)
+    wrong_orientation = MultiCcyLgmParams(models.ir_params,
+        {"EUR/USD": ((), (0.0,))}, models.correlation)
+    with pytest.raises(ExposureCCSPathError, match="EUR/USD paths"):
+        price_exposure_ccs_paths(book, paths, wrong_orientation, curves, projections,
+                                 initial_fx_spot=spot, observed_fixings=fixings)
+    missing = dict(fixings)
+    first_historical = next(c for c in book.contracts[0].coupons
+                            if c.payment_date > ASOF and c.index is not None
+                            and c.fixing_date <= ASOF)
+    missing.pop((first_historical.index, first_historical.fixing_date))
+    with pytest.raises(ExposureCCSPathError, match="missing historical index fixing"):
+        price_exposure_ccs_paths(book, paths, models, curves, projections,
+                                 initial_fx_spot=spot, observed_fixings=missing)
