@@ -35,7 +35,7 @@ class CurvesRequest:
         extra = set(parameters) - allowed
         if extra:
             raise UnsupportedCurvesReport(f"unrepresented curves parameter(s): {sorted(extra)}")
-        if parameters.get("active", "Y").upper() != "Y":
+        if parameters.get("active", "N").upper() != "Y":
             raise UnsupportedCurvesReport("curves analytic is not active")
         calibration = parameters.get("outputTodaysMarketCalibration", "Y").upper()
         if calibration not in {"Y", "N"}:
@@ -76,13 +76,17 @@ def _selected_columns(config_xml: bytes | str, configuration: str
             if configuration == "default" and identifier == "default":
                 continue
             raise UnsupportedCurvesReport(f"selected {section} section {identifier!r} is absent")
+        role_entries: list[tuple[str, str, str]] = []
         for child in mappings:
             if child.tag != tag:
                 raise UnsupportedCurvesReport(f"unrecognized {section} entry {child.tag!r}")
             name, reference = child.get(attribute, "").strip(), (child.text or "").strip()
             if not name or not reference:
                 raise UnsupportedCurvesReport(f"incomplete {section} mapping")
-            result.append((role, name, reference))
+            role_entries.append((role, name, reference))
+        # TodaysMarketParameters stores each role's mappings in std::map.
+        # ReportWriter iterates that map, irrespective of source XML order.
+        result.extend(sorted(role_entries, key=lambda entry: entry[1]))
     if not result:
         raise UnsupportedCurvesReport("selected configuration has no curve report objects")
     if len({name for _, name, _ in result}) != len(result):

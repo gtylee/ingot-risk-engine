@@ -72,6 +72,8 @@ def test_rejects_missing_or_wrong_source_and_other_report_object_roles():
 
 
 def test_rejects_undeclared_grid_and_report_parameters():
+    with pytest.raises(UnsupportedCurvesReport, match="not active"):
+        CurvesRequest.from_parameters({"configuration": "default", "grid": "2,1M"})
     with pytest.raises(UnsupportedCurvesReport, match="todays-market calibration"):
         render_requested_curves(ASOF, CurvesRequest("default", "2,1M"), SOURCE,
                                 market(), built_configuration="default")
@@ -81,3 +83,33 @@ def test_rejects_undeclared_grid_and_report_parameters():
         render_requested_curves(ASOF, CurvesRequest("default", "ALPHA",
                                                     output_todays_market_calibration=False), SOURCE,
                                 market(), built_configuration="default")
+
+
+def test_each_role_uses_source_map_name_order_not_xml_order():
+    source = """<TodaysMarket>
+      <Configuration id="default"><DiscountingCurvesId>d</DiscountingCurvesId>
+        <IndexForwardingCurvesId>f</IndexForwardingCurvesId></Configuration>
+      <DiscountingCurves id="d">
+        <DiscountingCurve currency="USD">Yield/USD/USD1D</DiscountingCurve>
+        <DiscountingCurve currency="EUR">Yield/EUR/EUR1D</DiscountingCurve>
+      </DiscountingCurves>
+      <IndexForwardingCurves id="f">
+        <Index name="Z-INDEX">Yield/EUR/Z</Index>
+        <Index name="A-INDEX">Yield/EUR/A</Index>
+      </IndexForwardingCurves>
+    </TodaysMarket>"""
+    built = market()
+    built = replace(built,
+                    discount_curves={"EUR": built.discount_curves["EUR"],
+                                     "USD": built.discount_curves["EUR"]},
+                    forwarding_curves={"Z-INDEX": built.forwarding_curves["EUR-EURIBOR-6M"],
+                                       "A-INDEX": built.forwarding_curves["EUR-EURIBOR-6M"]},
+                    provenance={"discount:EUR": {"curve_id": "EUR1D"},
+                                "discount:USD": {"curve_id": "USD1D"},
+                                "forward:Z-INDEX": {"curve_id": "Z"},
+                                "forward:A-INDEX": {"curve_id": "A"}})
+    request = CurvesRequest.from_parameters({"active": "Y", "grid": "1,1M",
+                                             "outputTodaysMarketCalibration": "N"})
+    rows = list(csv.reader(StringIO(render_requested_curves(
+        ASOF, request, source, built, built_configuration="default"))))
+    assert rows[0] == ["#Tenor", "Date", "EUR", "USD", "A-INDEX", "Z-INDEX"]
