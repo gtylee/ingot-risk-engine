@@ -1,14 +1,11 @@
 """Source-bound XVA post-processing for ORE Examples/MinimalSetup.
 
-The input is a EUR :class:`DiscountedMarkCube`: path values already carry the
-scenario-numeraire weighting required by the XVA lane. This module aggregates
-and reports them without applying another deflator. It implements only the
-original inactive-CSA, zero-MPOR case at ORE commit
-``bf423b2bfe863914618ff8062a28c58038a0d0ab``.
-
-The source XML requests 1,000 simulation paths. The retained historical raw
-cube contains 50 future paths and a separate time-zero value; its comparisons
-are diagnostics and do not satisfy the requested sample count.
+The public entrypoint accepts only INGOT's typed MinimalSetup path-run result.
+It derives the EUR once-deflated cube from those path marks and numeraires,
+then samples credit and discount factors from the independently source-built
+PythonORE market closure. It implements only the original inactive-CSA,
+zero-MPOR case. The original XML requests 1,000 paths; the retained native
+rawcube has 50 future paths and remains a diagnostic reference only.
 """
 from __future__ import annotations
 
@@ -19,15 +16,52 @@ import csv
 from hashlib import sha256
 from io import StringIO
 import math
+from typing import TYPE_CHECKING
+
+import QuantLib as ql
 
 from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
                                     DiscountedMarkCube, NettingAssignments,
-                                    aggregate_exposures, compute_cva_dva)
+                                    aggregate_exposures,
+                                    compute_cva_dva, numeraire_paths_from_date_path)
+from ingot.market.minimal_setup_credit import MinimalSetupCreditFundingClosure
+
+if TYPE_CHECKING:
+    from ingot.scenario_pricing.minimal_setup_xva import MinimalSetupSwapXvaDiagnostic
 
 
 ORE_MINIMAL_SETUP_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+PYTHONORE_MINIMAL_SETUP_COMMIT = "e2dff507ce68d30a8f23aa067f4a7112270bf635"
 ASOF = date(2016, 2, 5)
 TRADE_MATURITY = date(2036, 3, 3)
+
+PYTHONORE_CREDIT_INPUT_SHA256 = (
+    ("conventions.xml", "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62"),
+    ("curveconfig.xml", "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022"),
+    ("market_20160205_flat.txt", "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a"),
+    ("ore.xml", "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98"),
+    ("todaysmarket.xml", "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3"),
+)
+
+_PYTHONORE_CREDIT_ROLES = (
+    ("credit:BANK", "Default/EUR/BANK_SR_EUR"),
+    ("credit:CPTY_A", "Default/EUR/CPTY_A_SR_EUR"),
+    ("credit:CPTY_B", "Default/EUR/CPTY_A_SR_EUR"),
+    ("funding:BANK_EUR_LEND", "Yield/EUR/EUR1D"),
+    ("funding:BANK_EUR_BORROW", "Yield/EUR/EUR1D"),
+)
+
+_SOURCE_QUOTES = {
+    "CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y": 0.01,
+    "RECOVERY_RATE/RATE/BANK/SR/EUR": 0.4,
+    "HAZARD_RATE/RATE/CPTY_A/SR/EUR/1Y": 0.01,
+    "RECOVERY_RATE/RATE/CPTY_A/SR/EUR": 0.4,
+    "ZERO/RATE/EUR/EUR1D/A360/1Y": 0.02,
+    "ZERO/RATE/EUR/EUR6M/A360/1Y": 0.021,
+}
+_BANK_PILLAR = date(2017, 3, 20)
+_CPTY_PILLAR = date(2017, 2, 6)
+_BANK_HAZARD = 0.01689656957304324
 
 MINIMAL_SETUP_INPUT_SHA256 = (
     ("conventions.xml", "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62"),
@@ -97,84 +131,125 @@ class MinimalSetupSource:
 MINIMAL_SETUP_SOURCE = MinimalSetupSource()
 
 
-@dataclass(frozen=True, slots=True)
-class MinimalSetupPathOutput:
-    """Exact source-tagged input seam for an already once-weighted EUR path cube."""
+def _qldate(day: date) -> ql.Date:
+    return ql.Date(day.day, day.month, day.year)
 
-    cube: DiscountedMarkCube
-    source: MinimalSetupSource = MINIMAL_SETUP_SOURCE
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.cube, DiscountedMarkCube):
-            raise TypeError("MinimalSetup path output must wrap a DiscountedMarkCube")
-        if (self.source != MINIMAL_SETUP_SOURCE or self.cube.trade_ids != ("Swap_20y",)
-                or self.cube.currency != "EUR" or self.cube.identity.base_currency != "EUR"
-                or self.cube.identity.measure_currency != "EUR"
-                or self.cube.identity.clock_reference_date != ASOF or self.cube.dates[0] != ASOF):
-            raise ValueError("path output is not bound to the pinned MinimalSetup EUR swap inputs")
+def _source_market_digest(market: MinimalSetupCreditFundingClosure,
+                          dates: tuple[date, ...]) -> str:
+    anchor = _qldate(ASOF)
+    samples = tuple((day.isoformat(),
+                     float(market.cpty_a.survivalProbability(_qldate(day))).hex(),
+                     float(market.bank.survivalProbability(_qldate(day))).hex(),
+                     float(market.funding_lend.discount(_qldate(day))).hex(),
+                     float(market.cds_discount.discount(_qldate(day))).hex())
+                    for day in dates)
+    payload = (PYTHONORE_MINIMAL_SETUP_COMMIT, market.asof.isoformat(),
+               tuple(sorted(market.source_hashes)), tuple(market.named_roles),
+               tuple(sorted(market.quote_values)), market.bank_pillar.isoformat(),
+               market.cpty_pillar.isoformat(), float(market.bank_hazard).hex(),
+               float(market.cpty_hazard).hex(), samples, anchor.serialNumber())
+    return sha256(repr(payload).encode("utf-8")).hexdigest()
 
-    @property
-    def cube_sha256(self) -> str:
-        return _path_cube_sha256(self.cube)
+
+def _validate_source_market(market: MinimalSetupCreditFundingClosure) -> None:
+    if not isinstance(market, MinimalSetupCreditFundingClosure):
+        raise TypeError("source-built MinimalSetup credit/funding closure required")
+    if (market.asof != ASOF
+            or dict(market.source_hashes) != dict(PYTHONORE_CREDIT_INPUT_SHA256)
+            or tuple(market.named_roles) != _PYTHONORE_CREDIT_ROLES
+            or dict(market.quote_values) != _SOURCE_QUOTES
+            or market.bank_pillar != _BANK_PILLAR or market.cpty_pillar != _CPTY_PILLAR
+            or not math.isclose(market.bank_hazard, _BANK_HAZARD, rel_tol=0.0, abs_tol=1e-14)
+            or not math.isclose(market.cpty_hazard, 0.01, rel_tol=0.0, abs_tol=1e-14)
+            or market.bank_recovery != 0.4 or market.cpty_recovery != 0.4
+            or market.cpty_b is not market.cpty_a
+            or market.funding_borrow is not market.funding_lend
+            or abs(market.quote_residual) > 1e-10
+            or abs(market.instrument_residual) > 1e-10):
+        raise ValueError("MinimalSetup credit/funding market is not the pinned PythonORE source closure")
+
+    bank, cpty = market.bank, market.cpty_a
+    anchor, bank_pillar, cpty_pillar = map(_qldate, (ASOF, _BANK_PILLAR, _CPTY_PILLAR))
+    if (bank.referenceDate() != anchor or cpty.referenceDate() != anchor
+            or not math.isclose(bank.hazardRate(bank_pillar), _BANK_HAZARD,
+                                rel_tol=0.0, abs_tol=1e-14)
+            or not math.isclose(cpty.hazardRate(cpty_pillar), 0.01,
+                                rel_tol=0.0, abs_tol=1e-14)
+            or not math.isclose(bank.survivalProbability(bank_pillar),
+                                0.9812446949543379, rel_tol=0.0, abs_tol=1e-13)):
+        raise ValueError("MinimalSetup BANK/CPTY curves differ from the source CDS and hazard construction")
+
+    calendar = ql.TARGET()
+    spot = calendar.advance(anchor, 2, ql.Days, ql.Following)
+    maturity = calendar.advance(spot, ql.Period(1, ql.Years), ql.Following)
+    accrual = ql.Actual360().yearFraction(anchor, maturity)
+    for curve, quote in ((market.funding_lend, 0.02), (market.cds_discount, 0.021)):
+        expected = 1.0 / (1.0 + quote * accrual)
+        if (curve.referenceDate() != anchor or curve.dayCounter().name() != "Actual/360"
+                or not math.isclose(curve.discount(maturity), expected,
+                                    rel_tol=0.0, abs_tol=1e-14)):
+            raise ValueError("MinimalSetup source discount curve or Actual/360 convention differs")
 
 
 @dataclass(frozen=True, slots=True)
 class MinimalSetupCreditCurves:
-    """Date-sampled default curves with their source-selected ORE identities."""
+    """Survival probabilities sampled from the independently built source curves."""
 
-    values: CreditInputs
+    market: MinimalSetupCreditFundingClosure
+    dates: tuple[date, ...]
     source: MinimalSetupSource = MINIMAL_SETUP_SOURCE
-    counterparty_name: str = "CPTY_A"
-    counterparty_curve_id: str = "CPTY_A_SR_EUR"
-    counterparty_quote_key: str = "HAZARD_RATE/RATE/CPTY_A/SR/EUR/1Y"
-    counterparty_quote: float = 0.01
-    counterparty_recovery_quote_key: str = "RECOVERY_RATE/RATE/CPTY_A/SR/EUR"
-    own_name: str = "BANK"
-    own_curve_id: str = "BANK_SR_EUR"
-    own_quote_key: str = "CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y"
-    own_quote: float = 0.01
-    own_recovery_quote_key: str = "RECOVERY_RATE/RATE/BANK/SR/EUR"
 
     def __post_init__(self) -> None:
-        if (self.source != MINIMAL_SETUP_SOURCE
-                or self.counterparty_name != "CPTY_A"
-                or self.counterparty_curve_id != "CPTY_A_SR_EUR"
-                or self.counterparty_quote_key != "HAZARD_RATE/RATE/CPTY_A/SR/EUR/1Y"
-                or self.counterparty_quote != 0.01
-                or self.counterparty_recovery_quote_key != "RECOVERY_RATE/RATE/CPTY_A/SR/EUR"
-                or self.own_name != "BANK" or self.own_curve_id != "BANK_SR_EUR"
-                or self.own_quote_key != "CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y"
-                or self.own_quote != 0.01
-                or self.own_recovery_quote_key != "RECOVERY_RATE/RATE/BANK/SR/EUR"):
-            raise ValueError("credit curves do not match the pinned MinimalSetup counterparty/own selection")
-        if (self.values.counterparty_recovery != 0.4
-                or self.values.own_recovery != 0.4):
-            raise ValueError("MinimalSetup counterparty and own recovery quotes must both be 40%")
+        _validate_source_market(self.market)
+        dates = tuple(self.dates)
+        if (self.source != MINIMAL_SETUP_SOURCE or not dates or dates[0] != ASOF
+                or any(type(day) is not date for day in dates)
+                or any(a >= b for a, b in zip(dates, dates[1:]))):
+            raise ValueError("MinimalSetup source credit curves require the exact valuation-first date grid")
+        object.__setattr__(self, "dates", dates)
+
+    @property
+    def values(self) -> CreditInputs:
+        counterparty = tuple(float(self.market.cpty_a.survivalProbability(_qldate(day)))
+                             for day in self.dates)
+        own = tuple(float(self.market.bank.survivalProbability(_qldate(day)))
+                    for day in self.dates)
+        digest = _source_market_digest(self.market, self.dates)
+        return CreditInputs(self.dates, counterparty, own, self.market.cpty_recovery,
+                            self.market.bank_recovery, "ACT/365F",
+                            f"source-MinimalSetup-PythonORE:{digest}")
+
+    @property
+    def market_sha256(self) -> str:
+        return _source_market_digest(self.market, self.dates)
 
 
 @dataclass(frozen=True, slots=True)
 class MinimalSetupDiscountFactors:
-    """Source EUR1D discount factors used by the Basel exposure columns."""
+    """EUR1D Basel discount factors sampled from the same source market closure."""
 
+    market: MinimalSetupCreditFundingClosure
     dates: tuple[date, ...]
-    values: tuple[float, ...]
     source: MinimalSetupSource = MINIMAL_SETUP_SOURCE
-    curve_id: str = "Yield/EUR/EUR1D"
-    currency: str = "EUR"
 
     def __post_init__(self) -> None:
+        _validate_source_market(self.market)
         dates = tuple(self.dates)
-        values = tuple(float(x) for x in self.values)
-        if (self.source != MINIMAL_SETUP_SOURCE or self.curve_id != "Yield/EUR/EUR1D"
-                or self.currency.upper() != "EUR" or not dates or len(values) != len(dates)
-                or dates[0] != ASOF or any(type(x) is not date for x in dates)
-                or any(a >= b for a, b in zip(dates, dates[1:]))
-                or not math.isclose(values[0], 1.0, rel_tol=0.0, abs_tol=1e-12)
-                or any(not math.isfinite(x) or x <= 0 for x in values)):
-            raise ValueError("MinimalSetup requires finite EUR1D discount factors on its exact date grid")
+        if (self.source != MINIMAL_SETUP_SOURCE or not dates or dates[0] != ASOF
+                or any(type(day) is not date for day in dates)
+                or any(a >= b for a, b in zip(dates, dates[1:]))):
+            raise ValueError("MinimalSetup EUR1D factors require the exact valuation-first date grid")
         object.__setattr__(self, "dates", dates)
-        object.__setattr__(self, "values", values)
-        object.__setattr__(self, "currency", "EUR")
+
+    @property
+    def values(self) -> tuple[float, ...]:
+        return tuple(float(self.market.funding_lend.discount(_qldate(day)))
+                     for day in self.dates)
+
+    @property
+    def market_sha256(self) -> str:
+        return _source_market_digest(self.market, self.dates)
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +304,14 @@ class MinimalSetupXvaOutput:
     source_commit: str
     source_input_sha256: tuple[tuple[str, str], ...]
     path_cube_sha256: str
+    credit_market_commit: str
+    credit_market_input_sha256: tuple[tuple[str, str], ...]
+    credit_market_sha256: str
+    run_id: str
+    ordinary_t0_npv: float
+    simulation_t0_npv: float
+    historical_reference_samples: int = 50
+    historical_reference_status: str = "DIAGNOSTIC_ONLY"
     csa_active: bool = False
     mpor_period: str = "0W"
     counterparty_curve_id: str = "CPTY_A_SR_EUR"
@@ -271,11 +354,11 @@ def _path_cube_sha256(cube: DiscountedMarkCube) -> str:
     return digest.hexdigest()
 
 
-def _exposure_rows(profile: DeflatedExposureProfiles, discount: MinimalSetupDiscountFactors,
+def _exposure_rows(profile: DeflatedExposureProfiles, discount_values: tuple[float, ...],
                    initial_npv: float) -> tuple[tuple[object, ...], ...]:
     dates = profile.dates
     times = tuple(_actual_actual_isda(ASOF, day) for day in dates)
-    basel_ee = tuple(profile.epe[i] / discount.values[i] for i in range(len(dates)))
+    basel_ee = tuple(profile.epe[i] / discount_values[i] for i in range(len(dates)))
     basel_eee = []
     running_max = 0.0
     for value in basel_ee:
@@ -307,32 +390,26 @@ def _exposure_rows(profile: DeflatedExposureProfiles, discount: MinimalSetupDisc
     return tuple(rows)
 
 
-def postprocess_minimal_setup(
-    path_output: MinimalSetupPathOutput,
-    credit_curves: MinimalSetupCreditCurves,
-    discount_factors: MinimalSetupDiscountFactors,
+def _postprocess_components(
+    cube: DiscountedMarkCube,
+    credit: CreditInputs,
+    discount_dates: tuple[date, ...],
+    discount_values: tuple[float, ...],
+    *,
+    source: MinimalSetupSource,
+    path_cube_sha256: str,
+    credit_market_sha256: str,
+    run_id: str,
+    simulation_t0_npv: float | None = None,
 ) -> MinimalSetupXvaOutput:
-    """Aggregate the exact EUR once-weighted path cube and emit MinimalSetup reports.
-
-    The source has an inactive CSA and zero MPOR, so ORE uses same-date default
-    values with no collateral or gap-flow adjustment. CVA uses the trade's
-    counterparty curve. Although ``dva=N``, ORE's CVA-enabled post-processor
-    still calculates DVA when ``dvaName=BANK`` is supplied; the XVA report
-    includes that DVA value. This function mirrors that report contract.
-    """
-    if not isinstance(path_output, MinimalSetupPathOutput):
-        raise TypeError("MinimalSetup post-processing requires a source-bound MinimalSetupPathOutput")
-    cube, source = path_output.cube, path_output.source
-    if source != MINIMAL_SETUP_SOURCE or credit_curves.source != source:
-        raise ValueError("MinimalSetup source commit and raw input hashes must match the pinned source")
+    """Pure report calculation, kept private behind the source-run entrypoint."""
     if (cube.trade_ids != (source.trade_id,) or cube.currency != "EUR"
             or cube.identity.base_currency != "EUR" or cube.identity.measure_currency != "EUR"
             or cube.identity.clock_reference_date != ASOF or cube.dates[0] != ASOF):
         raise ValueError("path cube must be the source Swap_20y EUR run on the pinned as-of date")
-    if (credit_curves.values.dates != cube.dates
-            or credit_curves.values.clock_id != cube.identity.day_counter):
+    if credit.dates != cube.dates or credit.clock_id != cube.identity.day_counter:
         raise ValueError("source credit survival profiles must match the path dates and clock")
-    if discount_factors.dates != cube.dates or discount_factors.currency != cube.currency:
+    if discount_dates != cube.dates or len(discount_values) != len(cube.dates):
         raise ValueError("EUR1D discount factors must match the path date grid")
     if any(not math.isclose(x, cube.values[0][0][0], rel_tol=0.0, abs_tol=1e-12)
            for x in (path[0] for path in cube.values[0])):
@@ -340,9 +417,9 @@ def postprocess_minimal_setup(
 
     assignments = NettingAssignments((source.trade_id,), (source.netting_set,))
     profile = aggregate_exposures(cube, assignments, quantile=source.quantile)[source.netting_set]
-    xva = compute_cva_dva(profile, credit_curves.values)
+    xva = compute_cva_dva(profile, credit)
     initial_npv = cube.values[0][0][0]
-    exposure_rows = _exposure_rows(profile, discount_factors, initial_npv)
+    exposure_rows = _exposure_rows(profile, discount_values, initial_npv)
     basel_cutoff = date(ASOF.year + 1, ASOF.month, ASOF.day) + timedelta(days=4)
     while basel_cutoff.weekday() >= 5:
         basel_cutoff += timedelta(days=1)
@@ -384,5 +461,118 @@ def postprocess_minimal_setup(
         source.requested_samples, actual_samples,
         "SAMPLE_COUNT_MATCH" if actual_samples == source.requested_samples
         else "DIAGNOSTIC_ONLY_SAMPLE_COUNT_MISMATCH",
-        source.source_commit, source.input_sha256, path_output.cube_sha256,
+        source.source_commit, source.input_sha256, path_cube_sha256,
+        PYTHONORE_MINIMAL_SETUP_COMMIT, PYTHONORE_CREDIT_INPUT_SHA256,
+        credit_market_sha256, run_id, initial_npv,
+        initial_npv if simulation_t0_npv is None else simulation_t0_npv,
+    )
+
+
+def _source_discounted_cube(run: "MinimalSetupSwapXvaDiagnostic",
+                            source: MinimalSetupSource) -> DiscountedMarkCube:
+    """Select the exact source runner's marks and deflate once with its numeraires."""
+    paths, values, portfolio = run.paths, run.values, run.cube
+    grid_dates = tuple(paths.grid.calendar_dates)
+    if (run.contract.trade_id != source.trade_id or run.contract.asof != ASOF
+            or run.contract.currency != "EUR" or values.identity != paths.identity
+            or values.dates != grid_dates or values.trade_id != source.trade_id
+            or portfolio.marks.identity != paths.identity
+            or portfolio.marks.dates != grid_dates
+            or portfolio.marks.trade_ids != (source.trade_id,)
+            or portfolio.marks.path_ids != paths.identity.path_ids
+            or portfolio.marks.currency != "EUR"
+            or portfolio.assignments != NettingAssignments((source.trade_id,),
+                                                           (source.netting_set,))
+            or portfolio.ordinary_t0 != (run.contract.npv,)
+            or not values.source_digest or not values.model_spec_fingerprint):
+        raise ValueError("MinimalSetup XVA requires the exact source-bound swap path result")
+    native_market = dict(run.actual.closure.source_hashes)
+    credit_market = dict(run.credit_market.source_hashes)
+    run_sources = dict(run.source_hashes)
+    shared_market_files = ("curveconfig.xml", "conventions.xml",
+                           "todaysmarket.xml", "market_20160205_flat.txt")
+    if (not native_market or any(native_market.get(name) != credit_market.get(name)
+                                 for name in shared_market_files)
+            or any(run_sources.get("pythonore-" + name) != digest
+                   for name, digest in credit_market.items())):
+        raise ValueError("MinimalSetup paths and credit curves do not share their source market")
+    _validate_source_market(run.credit_market)
+    # Re-enter the path-result's own binding check. The saved cube and values
+    # must also agree byte-for-byte with the source pricing result.
+    values.deflated_gain(paths)
+    for path_index, path in enumerate(portfolio.marks.marks[0]):
+        for date_index, mark in enumerate(path):
+            if mark != float(values.marks_eur[date_index, path_index]):
+                raise ValueError("MinimalSetup path marks were altered after source pricing")
+    if (not math.isclose(values.ordinary_t0, portfolio.ordinary_t0[0],
+                         rel_tol=0.0, abs_tol=1e-10)
+            or any(path[0] != portfolio.marks.marks[0][0][0]
+                   for path in portfolio.marks.marks[0])):
+        raise ValueError("MinimalSetup ordinary t0 or path t0 is inconsistent with the source result")
+
+    grid = tuple((day - ASOF).days / 365.0 for day in grid_dates)
+    if (tuple(paths.grid.model_times) != grid or paths.grid.model_clock != "ACT/365F"
+            or paths.identity.measure != "DOMESTIC_BANK_ACCOUNT"
+            or paths.identity.base_currency != "EUR"
+            or paths.identity.measure_currency != "EUR"):
+        raise ValueError("MinimalSetup path clock or EUR measure differs from its source run")
+
+    full_numeraire_date_path = tuple(
+        tuple(math.exp(float(paths.log_domestic_account[di, pi]))
+              for pi in range(len(paths.identity.path_ids)))
+        for di in range(len(grid_dates)))
+    full_numeraires = numeraire_paths_from_date_path(
+        grid_dates, full_numeraire_date_path, clock_id=paths.grid.model_clock,
+        identity=paths.identity)
+    simulation_view = portfolio.deflated(full_numeraires, view="simulation")
+    simulation_profile = aggregate_exposures(
+        simulation_view, portfolio.assignments, quantile=source.quantile)[source.netting_set]
+    if run.exposures.dates != simulation_profile.dates or any(
+            abs(getattr(run.exposures, field)[i] - getattr(simulation_profile, field)[i]) > 1e-10
+            for field in ("epe", "ene", "pfe") for i in range(len(simulation_profile.dates))):
+        raise ValueError("MinimalSetup path arrays were altered after exposure aggregation")
+
+    # Match the source report's ordinary t0 while preserving the simulated
+    # marks as a distinct view. The cube overlay applies the ordinary/simulation
+    # NPV correction once in numeraire-deflated units.
+    all_dates_discounted = portfolio.deflated(full_numeraires, view="ordinary_overlay")
+
+    report_dates = (ASOF, *run.observation_dates)
+    positions = tuple(grid_dates.index(day) for day in report_dates)
+    selected_values = (tuple(
+        tuple(tuple(all_dates_discounted.values[0][path_index][index]
+                    for index in positions)
+              for path_index in range(len(paths.identity.path_ids)))
+    ),)
+    return DiscountedMarkCube((source.trade_id,), report_dates, selected_values,
+                              "EUR", paths.grid.model_clock, paths.identity.path_ids,
+                              paths.identity)
+
+
+def postprocess_minimal_setup(run: "MinimalSetupSwapXvaDiagnostic") -> MinimalSetupXvaOutput:
+    """Emit MinimalSetup reports from the exact source-bound INGOT path run.
+
+    The run result is the only public input. Credit and discount arrays are
+    sampled from its independently source-built PythonORE closure, and the
+    path cube is derived from its source pricing marks and matching numeraires.
+    The source has inactive CSA and zero MPOR, so closeout uses same-date marks.
+    Although ``dva=N``, source ORE emits DVA when ``dvaName=BANK`` is selected.
+    """
+    from ingot.scenario_pricing.minimal_setup_xva import MinimalSetupSwapXvaDiagnostic
+
+    if not isinstance(run, MinimalSetupSwapXvaDiagnostic):
+        raise TypeError("MinimalSetup post-processing requires MinimalSetupSwapXvaDiagnostic")
+    source = MINIMAL_SETUP_SOURCE
+    dates = (ASOF, *run.observation_dates)
+    if dates[-1] != max(dates) or any(a >= b for a, b in zip(dates, dates[1:])):
+        raise ValueError("MinimalSetup observation dates must be strictly increasing")
+    credit = MinimalSetupCreditCurves(run.credit_market, dates, source)
+    discount = MinimalSetupDiscountFactors(run.credit_market, dates, source)
+    cube = _source_discounted_cube(run, source)
+    return _postprocess_components(
+        cube, credit.values, discount.dates, discount.values, source=source,
+        path_cube_sha256=_path_cube_sha256(cube),
+        credit_market_sha256=credit.market_sha256,
+        run_id=run.paths.identity.run_id,
+        simulation_t0_npv=float(run.values.marks_eur[0, 0]),
     )
