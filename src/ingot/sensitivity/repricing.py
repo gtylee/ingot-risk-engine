@@ -1,0 +1,129 @@
+"""Currency-neutral finite-difference orchestration for resolved quote risk."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from math import isfinite
+from types import MappingProxyType
+
+from ingot.risk_factors import QuoteKey, RiskFactorKey
+from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioValuation:
+    """One rebuilt and priced market state returned by an injected valuation."""
+
+    npv: float
+    fingerprint: str
+    rebuilt: int = 0
+    reused: int = 0
+
+    def __post_init__(self) -> None:
+        if isinstance(self.npv, bool) or not isinstance(self.npv, (int, float)) or not isfinite(self.npv):
+            raise ValueError("scenario valuation NPV must be finite")
+        if not isinstance(self.fingerprint, str) or not self.fingerprint.strip():
+            raise ValueError("scenario valuation fingerprint must be non-empty")
+        if (isinstance(self.rebuilt, bool) or not isinstance(self.rebuilt, int) or self.rebuilt < 0
+                or isinstance(self.reused, bool) or not isinstance(self.reused, int) or self.reused < 0):
+            raise ValueError("scenario build counts must be non-negative integers")
+
+
+@dataclass(frozen=True, slots=True)
+class RepricedScenario:
+    key: RiskFactorKey | None
+    direction: str
+    npv: float
+    fingerprint: str
+    rebuilt: int
+    reused: int
+
+
+@dataclass(frozen=True, slots=True)
+class RepricedFactor:
+    shift: ResolvedShift
+    actual_shift: float
+    delta_pnl: float
+    gamma_pnl: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class RepricingResult:
+    base_npv: float
+    factors: tuple[RepricedFactor, ...]
+    scenarios: tuple[RepricedScenario, ...]
+    valuation_mode: str = "pricing_only_no_model"
+
+
+def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
+                                base_quotes: Mapping[RiskFactorKey, float],
+                                compute_gamma: bool,
+                                evaluate: Callable[[Mapping[RiskFactorKey, float]], ScenarioValuation]
+                                ) -> RepricingResult:
+    """Bump semantic raw-quote values and delegate each state to the bound market.
+
+    The source adapter resolves every factor to the quote selected by its
+    configured market role. This routine owns only scheme, shift, and P&L
+    arithmetic; it has no currency, market graph, XML, or product assumptions.
+    """
+    specs = tuple(shifts)
+    base = dict(base_quotes)
+    if (not isinstance(compute_gamma, bool) or not callable(evaluate)
+            or not specs or len({shift.key for shift in specs}) != len(specs)):
+        raise UnsupportedSensitivityError("explicit gamma flag, valuation and unique resolved shifts required")
+    if (not base or any(not isinstance(key, RiskFactorKey) or isinstance(value, bool)
+                        or not isinstance(value, (int, float)) or not isfinite(value)
+                        for key, value in base.items())):
+        raise UnsupportedSensitivityError("finite semantic raw quote values required")
+    if any(key.kind == "FX_SPOT" and value <= 0 for key, value in base.items()):
+        raise UnsupportedSensitivityError("FX spot base quotes must be positive")
+
+    actual: dict[RiskFactorKey, float] = {}
+    for shift in specs:
+        if (shift.key not in base or not isinstance(shift.source_key, QuoteKey)
+                or shift.kind not in {"absolute", "relative"}
+                or shift.scheme not in {"forward", "backward", "central"}):
+            raise UnsupportedSensitivityError("each shift must identify a supported raw quote")
+        size = shift.size * (base[shift.key] if shift.kind == "relative" else 1.0)
+        if not isfinite(size) or size <= 0:
+            raise UnsupportedSensitivityError("actual source quote shift must be positive and finite")
+        if shift.key.kind == "FX_SPOT" and (
+                not isfinite(base[shift.key] + size)
+                or ((compute_gamma or shift.scheme != "forward") and base[shift.key] - size <= 0)):
+            raise UnsupportedSensitivityError("bumped FX spot must remain positive and finite")
+        actual[shift.key] = size
+
+    scenarios: list[RepricedScenario] = []
+
+    def price(key: RiskFactorKey | None, direction: str,
+              quotes: Mapping[RiskFactorKey, float]) -> float:
+        valuation = evaluate(MappingProxyType(dict(quotes)))
+        if not isinstance(valuation, ScenarioValuation):
+            raise TypeError("sensitivity valuation must return ScenarioValuation")
+        scenarios.append(RepricedScenario(key, direction, float(valuation.npv),
+                                          valuation.fingerprint, valuation.rebuilt, valuation.reused))
+        return float(valuation.npv)
+
+    base_npv = price(None, "base", base)
+    factors: list[RepricedFactor] = []
+    for shift in specs:
+        size = actual[shift.key]
+        up = dict(base)
+        up[shift.key] += size
+        up_npv = price(shift.key, "up", up)
+        down_npv = None
+        if compute_gamma or shift.scheme != "forward":
+            down = dict(base)
+            down[shift.key] -= size
+            down_npv = price(shift.key, "down", down)
+        if shift.scheme == "forward":
+            delta = up_npv - base_npv
+        elif shift.scheme == "backward":
+            assert down_npv is not None
+            delta = base_npv - down_npv
+        else:
+            assert down_npv is not None
+            delta = (up_npv - down_npv) / 2
+        gamma = None if not compute_gamma else up_npv - 2 * base_npv + down_npv
+        factors.append(RepricedFactor(shift, size, delta, gamma))
+    return RepricingResult(base_npv, tuple(factors), tuple(scenarios))

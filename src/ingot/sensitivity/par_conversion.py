@@ -10,16 +10,35 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 import re
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Protocol
 
 import numpy as np
 
-from ingot.market_types import ResolvedMarketRole
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 
 
 class ParConversionError(ValueError):
     """The bounded conversion is ambiguous, ill-conditioned, or unsupported."""
+
+
+class _SelectedMarketObject(Protocol):
+    values: Mapping[str, str]
+
+
+class _SelectedMarketRole(Protocol):
+    role: str
+    requested_configuration: str
+    selected_configuration: str
+    objects: Mapping[str, _SelectedMarketObject]
+
+
+def _market_role_identity(market: _SelectedMarketRole) -> tuple[str, str, str]:
+    values = (getattr(market, "role", None), getattr(market, "requested_configuration", None),
+              getattr(market, "selected_configuration", None))
+    if (any(not isinstance(value, str) or not value.strip() for value in values)
+            or not isinstance(getattr(market, "objects", None), Mapping)):
+        raise ParConversionError("resolved selected market role and configuration are required")
+    return values
 
 
 def _node_bucket(key: RiskFactorKey) -> str:
@@ -37,13 +56,9 @@ def _node_bucket(key: RiskFactorKey) -> str:
     return tenor
 
 
-def _selected_curve_id(market: ResolvedMarketRole, key: RiskFactorKey) -> str:
+def _selected_curve_id(market: _SelectedMarketRole, key: RiskFactorKey) -> str:
     """Resolve a semantic factor's curve ID from one selected market role."""
-    if (not isinstance(market, ResolvedMarketRole)
-            or any(not isinstance(value, str) or not value.strip()
-                   for value in (market.role, market.requested_configuration,
-                                 market.selected_configuration))):
-        raise ParConversionError("resolved selected market role and configuration are required")
+    _market_role_identity(market)
     if key.kind == "DISCOUNT_CURVE":
         section, source_key, currency = "DiscountingCurves", key.qualifier, key.qualifier
     elif key.kind == "INDEX_CURVE":
@@ -129,7 +144,7 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
                          node_shifts: Mapping[RiskFactorKey, float],
                          par_quotes: Callable[[Mapping[RiskFactorKey, float]], Mapping[RiskFactorKey, float]],
                          registry: RiskFactorRegistry, *,
-                         selected_market: ResolvedMarketRole) -> ParJacobian:
+                         selected_market: _SelectedMarketRole) -> ParJacobian:
     """Central bump immutable node values and rebuild par instruments per state.
 
     The callback must price each par instrument from newly built curves/handles.
@@ -178,7 +193,7 @@ def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
                         zero_pnl: Mapping[RiskFactorKey, float],
                         raw_shifts: Mapping[RiskFactorKey, float],
                         par_shifts: Mapping[RiskFactorKey, float],
-                        *, selected_market: ResolvedMarketRole,
+                        *, selected_market: _SelectedMarketRole,
                         max_condition: float = 1e10) -> dict[RiskFactorKey, float]:
     """Return par-shift P&L using a rank-checked linear solve.
 
@@ -190,11 +205,8 @@ def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
     if (set(zero_pnl) != set(jacobian.raw_keys) or set(raw_shifts) != set(jacobian.raw_keys)
             or set(par_shifts) != set(jacobian.par_keys)):
         raise ParConversionError("P&L and shift keys must exactly match Jacobian axes")
-    if (not isinstance(selected_market, ResolvedMarketRole)
-            or (jacobian.selected_market_role, jacobian.requested_configuration,
-                jacobian.selected_configuration)
-               != (selected_market.role, selected_market.requested_configuration,
-                   selected_market.selected_configuration)):
+    if ((jacobian.selected_market_role, jacobian.requested_configuration,
+         jacobian.selected_configuration) != _market_role_identity(selected_market)):
         raise ParConversionError("resolved market role or configuration differs from the Jacobian")
     selected_ids = dict(zip(jacobian.raw_keys, jacobian.selected_curve_ids))
     for key in (*jacobian.raw_keys, *jacobian.par_keys):

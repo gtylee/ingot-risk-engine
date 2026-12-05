@@ -14,9 +14,10 @@ from ingot.ore_definitions import parse_sensitivity_xml
 from ingot.pricing import price
 from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayoutEntry,
                                 QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
-from ingot.sensitivity.raw_request import reprice_raw_request
 from ingot.sensitivity.coupon_mode import coupon_mode
-from ingot.sensitivity.resolver import UnsupportedSensitivityError, resolve_sensitivity
+from ingot.sensitivity.types import UnsupportedSensitivityError
+from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
+from ingot.adapters.risk_inputs.ore_sensitivity import resolve_sensitivity
 
 
 ROOT = Path(__file__).resolve().parents[2] / "fixtures"
@@ -76,6 +77,11 @@ def test_unchanged_raw_swap_source_quote_up_down_and_cache():
     registry, shifts = registry_for(SWAP)
     request = read_request(SWAP)
     original = load_market_snapshot(request)
+    discount_curve = original.currency_discount_curves["EUR"]
+    projection_curve = original.index_forward_curves["EUR-EURIBOR-6M"]
+    assert discount_curve != projection_curve
+    assert shifts[0].source_key.value in dict(original.curve_quotes[discount_curve])
+    assert shifts[1].source_key.value in dict(original.curve_quotes[projection_curve])
     cache = MarketBuildCache()
     args = dict(shifts=shifts, registry=registry, layout_version="raw-v1", compute_gamma=False,
                 trade_ids=(request.portfolio[0].trade_id,))

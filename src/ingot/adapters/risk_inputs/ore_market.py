@@ -1,7 +1,7 @@
 """Pricing sensitivities over unchanged, supported raw ORE pricing inputs."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
@@ -18,9 +18,10 @@ from ingot.market_graph import DependencyNode, MarketBuildCache, MarketDependenc
 from ingot.market_graph.cache import stable_digest
 from ingot.pricing import price
 from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
-from ingot.sensitivity.orchestration import RepricedFactor, RepricedScenario, RepricingResult
 from ingot.sensitivity.coupon_mode import coupon_mode
-from ingot.sensitivity.resolver import ResolvedShift, UnsupportedSensitivityError
+from ingot.sensitivity.repricing import (RepricingResult, ScenarioValuation,
+                                         reprice_quote_sensitivities)
+from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,8 +72,20 @@ def _verify_layout(shift: ResolvedShift, registry: RiskFactorRegistry,
         raise UnsupportedSensitivityError("ORE factor label differs from explicit registry layout")
 
 
+def _configured_yield_curve_currency(curve_config_file: Path, curve_id: str) -> str:
+    root = ET.parse(curve_config_file).getroot()
+    matches = [node for node in root.findall("./YieldCurves/YieldCurve")
+               if (node.findtext("./CurveId") or "").strip() == curve_id]
+    if len(matches) != 1:
+        raise UnsupportedSensitivityError("selected quote curve must resolve to one configured yield curve")
+    currency = (matches[0].findtext("./Currency") or "").strip().upper()
+    if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+        raise UnsupportedSensitivityError("selected yield curve must declare an explicit currency")
+    return currency
+
+
 def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapshot,
-                     base_currency: str) -> str:
+                     base_currency: str, curve_config_file: Path) -> str:
     if not isinstance(shift.source_key, QuoteKey):
         raise UnsupportedSensitivityError("built-node shifts cannot be converted to raw quote bumps")
     definition = registry.resolve(shift.key)
@@ -86,17 +99,19 @@ def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapsho
     if shift.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE"}:
         if shift.key.kind == "DISCOUNT_CURVE":
             role = "DiscountingCurves"
-            currency = shift.key.qualifier.upper()
+            currency = definition.currency
             mapping = snapshot.currency_discount_curves
-            if shift.currency != currency or definition.currency != currency:
+            if currency is None or shift.currency != currency:
                 raise UnsupportedSensitivityError("discount sensitivity currency differs from selected ORE role")
+            if shift.key.qualifier != currency:
+                raise UnsupportedSensitivityError("discount factor qualifier differs from its explicit currency")
             curve_id = mapping.get(currency)
             coordinate = shift.key.coordinate_value("pillar")
         else:
             role = "IndexForwardingCurves"
-            currency = shift.key.qualifier.split("-", 1)[0].upper()
+            currency = definition.currency
             mapping = snapshot.index_forward_curves
-            if shift.currency != currency or definition.currency != currency:
+            if currency is None or shift.currency != currency:
                 raise UnsupportedSensitivityError("index sensitivity currency differs from selected ORE role")
             curve_id = mapping.get(shift.key.qualifier)
             coordinate = shift.key.coordinate_value("tenor")
@@ -104,14 +119,22 @@ def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapsho
             raise UnsupportedSensitivityError("factor is absent from its configured ORE market role")
         selected = snapshot.curve_quotes.get(curve_id, ())
         parts = qid.split("/")
-        if (shift.representation != "zero_rate" or shift.unit != "decimal"
-                or shift.domain != "interest_rate" or not coordinate
-                or len(parts) != 6 or parts[0].upper() != "ZERO" or parts[1].upper() != "RATE"
-                or parts[2].upper() != currency or parts[3] != curve_id
-                or qid.rsplit("/", 1)[-1].upper() != coordinate.upper()
+        if (shift.unit != "decimal" or shift.domain != "interest_rate" or not coordinate
                 or (qid, snapshot.quote_values[qid]) not in selected):
             raise UnsupportedSensitivityError(
-                "raw curve shift must bind a direct-zero quote to the selected role, currency, and bucket")
+                "raw curve shift must bind a registered quote to the selected role and bucket")
+        if shift.representation == "zero_rate":
+            if (len(parts) != 6 or parts[0].upper() != "ZERO" or parts[1].upper() != "RATE"
+                    or parts[2].upper() != currency or parts[3] != curve_id
+                    or qid.rsplit("/", 1)[-1].upper() != coordinate.upper()):
+                raise UnsupportedSensitivityError(
+                    "raw zero-rate shift must bind the selected curve, currency, and bucket")
+        elif shift.representation == "market_rate" and shift.key.kind == "INDEX_CURVE":
+            if _configured_yield_curve_currency(curve_config_file, curve_id) != currency:
+                raise UnsupportedSensitivityError(
+                    "market-rate source currency differs from its selected index curve")
+        else:
+            raise UnsupportedSensitivityError("unsupported raw curve quote representation")
     elif shift.key.kind == "FX_SPOT":
         pair = tuple(shift.key.qualifier.split("/"))
         if (shift.source_role != "FxSpots" or shift.currency != base_currency
@@ -154,23 +177,13 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
             trade_id not in portfolio_ids for trade_id in selected_trades):
         raise UnsupportedSensitivityError("trade_ids must identify unique existing trades")
     source_ids: dict[RiskFactorKey, str] = {}
-    actual: dict[RiskFactorKey, float] = {}
     for shift in specs:
         _verify_layout(shift, registry, layout_version)
-        qid = _source_quote_id(shift, registry, snapshot, request.context.base_currency)
+        qid = _source_quote_id(shift, registry, snapshot, request.context.base_currency,
+                               request.curve_config_file)
         if qid in source_ids.values():
             raise UnsupportedSensitivityError("one raw quote cannot have multiple sensitivity keys")
-        if shift.kind not in {"absolute", "relative"} or shift.scheme not in {"forward", "backward", "central"}:
-            raise UnsupportedSensitivityError("unsupported source shift type or scheme")
-        base_value = snapshot.quote_values[qid]
-        h = shift.size * (base_value if shift.kind == "relative" else 1.0)
-        if not isfinite(h) or h <= 0 or not isfinite(base_value + h):
-            raise UnsupportedSensitivityError("actual source shift must be positive and finite")
-        if shift.key.kind == "FX_SPOT" and (base_value + h <= 0 or
-                ((compute_gamma or shift.scheme != "forward") and base_value - h <= 0)):
-            raise UnsupportedSensitivityError("bumped FX spot must remain positive")
         source_ids[shift.key] = qid
-        actual[shift.key] = h
     file_hashes = tuple((str(path), sha256(path.read_bytes()).hexdigest()) for path in
                         (request.market_data_file, request.curve_config_file,
                          request.conventions_file, request.market_config_file,
@@ -182,9 +195,11 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     plan = graph.build_plan(request.context.asof)
     market_cache = cache if cache is not None else MarketBuildCache()
     cashflow_specs = compile_cashflow_specs(request)
-    scenarios: list[RepricedScenario] = []
 
-    def evaluate(key: RiskFactorKey | None, direction: str, quote_values: dict[str, float]) -> float:
+    def evaluate(factor_values: Mapping[RiskFactorKey, float]) -> ScenarioValuation:
+        quote_values = dict(snapshot.quote_values)
+        for key, qid in source_ids.items():
+            quote_values[qid] = factor_values[key]
         curve_quotes = {curve_id: tuple((qid, quote_values[qid]) for qid, _ in entries)
                         for curve_id, entries in snapshot.curve_quotes.items()}
         fx_spots = {pair: quote_values[f"FX/RATE/{pair[0]}/{pair[1]}"]
@@ -207,27 +222,11 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
             raise ValueError("non-finite raw pricing NPV")
         valuation_fingerprint = stable_digest((cached.semantic_fingerprint, ore_digest,
                                                use_at_par, selected_trades))
-        scenarios.append(RepricedScenario(key, direction, npv, valuation_fingerprint,
-                                          cached.rebuilt_count, cached.reused_count))
-        return npv
+        return ScenarioValuation(npv, valuation_fingerprint,
+                                 cached.rebuilt_count, cached.reused_count)
 
-    base = dict(snapshot.quote_values)
-    base_npv = evaluate(None, "base", base)
-    factors: list[RepricedFactor] = []
-    for shift in specs:
-        qid, h = source_ids[shift.key], actual[shift.key]
-        up = dict(base)
-        up[qid] += h
-        up_npv = evaluate(shift.key, "up", up)
-        down_npv = None
-        if compute_gamma or shift.scheme != "forward":
-            down = dict(base)
-            down[qid] -= h
-            down_npv = evaluate(shift.key, "down", down)
-        delta = (up_npv - base_npv if shift.scheme == "forward" else
-                 base_npv - down_npv if shift.scheme == "backward" else
-                 (up_npv - down_npv) / 2)
-        gamma = None if not compute_gamma else up_npv - 2 * base_npv + down_npv
-        factors.append(RepricedFactor(shift, h, delta, gamma))
+    base_quotes = {key: snapshot.quote_values[qid] for key, qid in source_ids.items()}
+    result = reprice_quote_sensitivities(shifts=specs, base_quotes=base_quotes,
+                                         compute_gamma=compute_gamma, evaluate=evaluate)
     return RawPricingSensitivity(request.context.asof, request.context.base_currency,
-                                 selected_trades, RepricingResult(base_npv, tuple(factors), tuple(scenarios)))
+                                 selected_trades, result)

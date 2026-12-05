@@ -51,7 +51,7 @@ def _fx_pair(value: str) -> str:
     elif len(pair) == 6 and pair.isascii() and pair.isalpha():
         parts = (pair[:3], pair[3:])
     else:
-        raise ValueError("FX spot qualifier must name an oriented pair such as EUR/USD")
+        raise ValueError("FX spot qualifier must name an oriented base/quote pair")
     if (len(parts) != 2 or any(len(ccy) != 3 or not ccy.isascii() or not ccy.isalpha()
                                for ccy in parts) or parts[0] == parts[1]):
         raise ValueError("FX spot pair must contain two distinct three-letter currencies")

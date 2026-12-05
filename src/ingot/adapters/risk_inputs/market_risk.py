@@ -7,7 +7,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.ore_definitions.sensitivity import FAMILIES
-from ingot.sensitivity.resolver import UnsupportedSensitivityError
+from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
 @dataclass(frozen=True, slots=True)

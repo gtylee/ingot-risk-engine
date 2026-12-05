@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from ingot.sensitivity.market_risk import (audit_market_risk_entrypoint,
-                                           inverse_spot_source_bump)
-from ingot.sensitivity.resolver import UnsupportedSensitivityError
+from ingot.adapters.risk_inputs.market_risk import (audit_market_risk_entrypoint,
+                                                    inverse_spot_source_bump)
+from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
 PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
@@ -49,7 +49,7 @@ def test_pinned_original_market_risk_control_and_inverse_spot_sources():
 
 
 def test_inverse_transform_rejects_ordinary_direct_quote_and_invalid_shift():
-    from ingot.sensitivity.market_risk import SpotSource
+    from ingot.adapters.risk_inputs.market_risk import SpotSource
     direct = SpotSource("EURUSD", "FX/RATE/EUR/USD", "direct_quote", 1.132337,
                         "Relative", 0.01, "Forward")
     with pytest.raises(UnsupportedSensitivityError, match="inverse FX"):

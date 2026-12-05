@@ -5,26 +5,8 @@ from dataclasses import dataclass
 import re
 
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions
-from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, QuoteKey, RiskFactorKey, RiskFactorRegistry
-
-
-class UnsupportedSensitivityError(ValueError):
-    """A requested shift has no proved repricing path in this slice."""
-
-
-@dataclass(frozen=True, slots=True)
-class ResolvedShift:
-    key: RiskFactorKey
-    label: OREFactorLabel
-    source_key: QuoteKey | BuiltNodeKey
-    source_role: str
-    representation: str
-    unit: str
-    currency: str | None
-    domain: str
-    size: float
-    kind: str
-    scheme: str
+from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
+from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,10 +73,10 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                         or definition.key.qualifier != currency or definition.currency != currency):
                     raise UnsupportedSensitivityError("discount curve currency differs from its ORE qualifier")
             elif kind == "INDEX_CURVE":
-                currency = (shift.qualifier.split("-", 1)[0]).upper()
-                if (not _CURRENCY.fullmatch(currency) or definition.currency != currency
+                currency = definition.currency
+                if (currency is None or not _CURRENCY.fullmatch(currency)
                         or definition.key.qualifier != shift.qualifier):
-                    raise UnsupportedSensitivityError("index currency differs from its configured index key")
+                    raise UnsupportedSensitivityError("index factor needs explicit currency and matching configured key")
             else:
                 raw_pair = shift.qualifier.upper()
                 if (len(raw_pair) != 6 or not raw_pair.isascii() or not raw_pair.isalpha()
