@@ -63,22 +63,62 @@ def test_named_index_raw_value_and_legacy_contractual_value_are_distinct():
         evaluate_cashflows(request, specs, market, projection_mode="guess")
 
 
-def test_default_and_engine_route_use_named_index_dates(monkeypatch):
+def test_default_and_engine_route_use_ore_at_par_coupons(monkeypatch):
     from ingot import engine
 
     request, market, specs = _raw()
     default_flows = evaluate_cashflows(request, specs, market)
-    named_flows = evaluate_cashflows(request, specs, market,
-                                     projection_mode=NAMED_INDEX_FORWARD)
-    assert default_flows == named_flows
-    future = next(flow for flow in default_flows
-                  if flow.fixing_date and flow.fixing_date > request.context.asof)
-    assert future.index_value_date is not None
-    assert future.index_maturity_date is not None
-    assert future.index_accrual is not None
+    at_par_flows = evaluate_cashflows(request, specs, market,
+                                      projection_mode=CONTRACTUAL_PERIOD_FORWARD)
+    assert default_flows == at_par_flows
     monkeypatch.setattr(engine, "write_reports", lambda *args: None)
     result = engine.run(RAW)
-    assert result.valuations[0].npv_local == pytest.approx(9050.127674660887, abs=1e-9)
+    assert result.valuations[0].npv_local == pytest.approx(9048.993867165575, abs=1e-9)
+
+
+def test_ore_trade_coupon_setting_selects_indexed_only_when_explicit(tmp_path):
+    from ingot.engine import _trade_coupon_projection
+
+    setup = tmp_path / "ore.xml"
+    setup.write_text("<ORE><Setup/></ORE>")
+    assert _trade_coupon_projection(setup) == CONTRACTUAL_PERIOD_FORWARD
+    setup.write_text("<ORE><Setup><Parameter name='useAtParCouponsTrades'>N</Parameter></Setup></ORE>")
+    assert _trade_coupon_projection(setup) == NAMED_INDEX_FORWARD
+    setup.write_text("<ORE><Setup><Parameter name='useAtParCouponsTrades'>Y</Parameter></Setup></ORE>")
+    assert _trade_coupon_projection(setup) == CONTRACTUAL_PERIOD_FORWARD
+    setup.write_text("<ORE><Setup><Parameter name='useAtParCouponsTrades'>maybe</Parameter></Setup></ORE>")
+    with pytest.raises(ValueError, match="useAtParCouponsTrades"):
+        _trade_coupon_projection(setup)
+
+
+def test_at_par_stub_agrees_with_quantlib_coupon():
+    import QuantLib as ql
+
+    request, market, specs = _raw()
+    flow = next(row for row in evaluate_cashflows(request, specs, market)
+                if row.index_value_date is not None
+                and row.index_maturity_date != row.accrual_end)
+    settings = ql.Settings.instance()
+    previous_date = settings.evaluationDate
+    previous_mode = ql.IborCoupon.usingAtParCoupons()
+    try:
+        settings.evaluationDate = _qld(request.context.asof)
+        ql.IborCoupon.createAtParCoupons()
+        index = ql.Euribor6M(ql.YieldTermStructureHandle(
+            market.forwarding_curves["EUR-EURIBOR-6M"]))
+        coupon = ql.IborCoupon(_qld(flow.pay_date), flow.notional,
+                               _qld(flow.accrual_start), _qld(flow.accrual_end),
+                               index.fixingDays(), index, 1.0, .001,
+                               dayCounter=ql.Actual360())
+        ql.setCouponPricer(ql.Leg([coupon]), ql.BlackIborCouponPricer())
+        assert flow.fixing_value == pytest.approx(coupon.indexFixing(), abs=1e-14)
+        assert flow.notional * flow.accrual * flow.coupon == pytest.approx(coupon.amount(), abs=1e-10)
+    finally:
+        settings.evaluationDate = previous_date
+        if previous_mode:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
 
 
 def test_default_fails_closed_on_unsupported_named_index():
@@ -90,7 +130,8 @@ def test_default_fails_closed_on_unsupported_named_index():
         "EUR-EURIBOR-1M": market.forwarding_curves["EUR-EURIBOR-6M"],
     })
     with pytest.raises(UnsupportedInputError, match="named-index coupon is unsupported"):
-        evaluate_cashflows(request, (unsupported,), named_market)
+        evaluate_cashflows(request, (unsupported,), named_market,
+                           projection_mode=NAMED_INDEX_FORWARD)
 
 
 def test_six_raw_swap_cases_keep_261_dated_flows():

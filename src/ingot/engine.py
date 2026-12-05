@@ -5,6 +5,7 @@ conventions. It completes validation and valuation before asking the report
 layer to expose generated files.
 """
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_input import read_request
 from ingot.capfloor import CapFloorMarket, price_capfloor, strip_normal_optionlets
@@ -12,9 +13,20 @@ from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
 from ingot.market import (build_market, capfloor_calibration_specs,
                            compile_capfloor_contracts, compile_cashflow_specs,
                            evaluate_cashflows, load_market_snapshot,
-                           NAMED_INDEX_FORWARD)
+                           CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
+
+
+def _trade_coupon_projection(ore_xml: Path) -> str:
+    """ORE defaults trade Ibor coupons to at-par unless setup opts out."""
+    root = ET.parse(ore_xml).getroot()
+    values = [(node.text or "").strip().lower() for node in
+              root.findall("./Setup/Parameter[@name='useAtParCouponsTrades']")]
+    if len(values) > 1 or (values and values[0] not in {"true", "false", "y", "n", "1", "0"}):
+        raise ValueError("unsupported useAtParCouponsTrades setting")
+    at_par = not values or values[0] in {"true", "y", "1"}
+    return CONTRACTUAL_PERIOD_FORWARD if at_par else NAMED_INDEX_FORWARD
 
 
 def run(ore_xml: Path):
@@ -36,7 +48,7 @@ def run(ore_xml: Path):
     built_market = build_market(request, snapshot)
     specs = compile_cashflow_specs(request)
     flows = evaluate_cashflows(request, specs, built_market,
-                               projection_mode=NAMED_INDEX_FORWARD)
+                               projection_mode=_trade_coupon_projection(Path(ore_xml)))
     linear_trades = tuple(t for t in request.portfolio if not isinstance(t, CapFloorTrade))
     linear_result = price(request.context, linear_trades, flows, built_market)
 
