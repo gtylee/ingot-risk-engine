@@ -1,0 +1,93 @@
+"""Original ORE Exposure CCS contract structure and independent principal arithmetic."""
+from datetime import date
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from ingot.products.ore_ccs_contract import UnsupportedCCSContract, compile_exposure_ccs
+
+
+ORE = Path("/Users/gordonlee/Documents/Engine")
+PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+
+
+def _source(path: str) -> bytes:
+    if not ORE.exists():
+        pytest.skip("pinned ORE source checkout unavailable")
+    return subprocess.check_output(["git", "-C", str(ORE), "show", f"{PIN}:{path}"])
+
+
+@pytest.fixture(scope="module")
+def original():
+    portfolio = _source("Examples/Exposure/Input/portfolio_ccs.xml")
+    conventions = _source("Examples/Input/conventions.xml")
+    return portfolio, conventions, compile_exposure_ccs(portfolio, conventions)
+
+
+def test_original_trade_terms_and_reset_schedule(original):
+    _, _, book = original
+    assert [c.trade_id for c in book.contracts] == [
+        "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET"]
+    assert [(len(c.coupons), len(c.principal_events)) for c in book.contracts] == [
+        (105, 4), (40, 4), (40, 42)]
+    plain, fixed_xccy, reset = book.contracts
+    assert plain.currencies == ("EUR", "USD")
+    assert fixed_xccy.currencies == ("USD", "EUR")
+    assert reset.currencies == ("USD", "EUR")
+    assert {(c.index, c.spread) for c in plain.coupons} == {
+        ("EUR-EURIBOR-3M", 0.0), (None, 0.0)}
+    assert {(c.index, c.spread) for c in fixed_xccy.coupons} == {
+        ("USD-LIBOR-6M", 0.0), ("EUR-EURIBOR-6M", 0.015)}
+    eur = [c for c in reset.coupons if c.currency == "EUR"]
+    assert len(eur) == 20
+    assert eur[0].fixed_notional == 88_312_931.57
+    assert eur[0].cashflow_spec is not None
+    assert eur[1].fixed_notional is None
+    assert eur[1].cashflow_spec is None
+    assert eur[1].reset_notional.fixing_date == date(2016, 8, 3)
+    assert eur[1].reset_notional.foreign_amount == 100_000_000
+    assert eur[1].spread == 0.015
+
+
+def test_hand_calculated_principal_ledger_with_synthetic_fx(original):
+    _, _, book = original
+    reset = book.contracts[2]
+    keyed_fx = {
+        (e.reset_notional.fx_index, e.reset_notional.fixing_date): 0.9
+        for e in reset.principal_events if e.reset_notional is not None
+    }
+    ledger = {(trade, event): (pay, currency, amount)
+              for trade, event, pay, currency, amount in book.resolve_principal(keyed_fx)}
+    trade = "XCCY_Swap_EUR_USD_RESET"
+    assert ledger[(trade, f"{trade}:1:1:start")] == (
+        date(2016, 2, 5), "EUR", 88_312_931.57)
+    assert ledger[(trade, f"{trade}:1:1:end")] == (
+        date(2016, 8, 5), "EUR", -88_312_931.57)
+    assert ledger[(trade, f"{trade}:1:2:start")] == (
+        date(2016, 8, 5), "EUR", 90_000_000.0)
+    assert ledger[(trade, f"{trade}:1:2:end")][2] == -90_000_000.0
+    assert ledger[(trade, f"{trade}:0:1:start")][2] == -100_000_000.0
+    assert ledger[(trade, f"{trade}:0:1:end")][2] == 100_000_000.0
+    with pytest.raises(ValueError, match="FX-reset principal"):
+        book.resolve_principal({})
+    with pytest.raises(ValueError, match="FX fixing"):
+        book.resolve_principal({key: float("nan") for key in keyed_fx})
+
+
+@pytest.mark.parametrize("old,new", [
+    (b"FX-ECB-EUR-USD", b"FX-ECB-EUR-GBP"),
+    (b"88312931.57", b"88312931.58"),
+    (b"<NotionalInitialExchange>true", b"<NotionalInitialExchange>false"),
+])
+def test_changed_portfolio_is_rejected(original, old, new):
+    portfolio, conventions, _ = original
+    assert old in portfolio
+    with pytest.raises(UnsupportedCCSContract, match="pinned ORE revision"):
+        compile_exposure_ccs(portfolio.replace(old, new, 1), conventions)
+
+
+def test_changed_fx_convention_is_rejected(original):
+    portfolio, conventions, _ = original
+    with pytest.raises(UnsupportedCCSContract, match="pinned ORE revision"):
+        compile_exposure_ccs(portfolio, conventions.replace(b"<SpotDays>2", b"<SpotDays>1", 1))
