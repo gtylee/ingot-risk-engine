@@ -55,7 +55,7 @@ def _unique(root: ET.Element, tag: str, identifier: str) -> ET.Element | None:
     return found[0] if found else None
 
 
-def _section(root: ET.Element, section: str, identifier: str) -> dict[str, str]:
+def _section(root: ET.Element, section: str, identifier: str) -> dict[str, tuple[str, str]]:
     node = _unique(root, section, identifier)
     if node is None:
         return {}
@@ -64,12 +64,30 @@ def _section(root: ET.Element, section: str, identifier: str) -> dict[str, str]:
     for child in node:
         if child.tag != child_tag or set(child.attrib) != {key_attribute}:
             raise MarketSelectionError(f"unsupported {section} child in id={identifier!r}")
-        key = child.get(key_attribute, "").strip()
+        raw_key = child.get(key_attribute, "").strip()
+        key = raw_key
+        if section in {"DiscountingCurves", "FxSpots", "SwaptionVolatilities", "CapFloorVolatilities"}:
+            key = key.upper()
         value = (child.text or "").strip()
         if not key or not value or key in result:
             raise MarketSelectionError(f"empty or duplicate {section} key {key!r}")
-        result[key] = value
+        result[key] = (value, raw_key)
     return result
+
+
+def _overlay(section: str, default_id: str, section_id: str,
+             fallback: dict[str, tuple[str, str]],
+             chosen: dict[str, tuple[str, str]]) -> tuple[dict[str, str], dict[str, str]]:
+    if section in {"DiscountingCurves", "FxSpots"} and section_id != default_id:
+        for selected_key in chosen:
+            for default_key in fallback:
+                if selected_key == default_key and chosen[selected_key][1] != fallback[default_key][1]:
+                    raise MarketSelectionError(f"ambiguous {section} key {selected_key!r} across selected and default sections")
+    values = {key: value for key, (value, _) in fallback.items()}
+    sources = {key: default_id for key in fallback}
+    values.update({key: value for key, (value, _) in chosen.items()})
+    sources.update({key: section_id for key in chosen})
+    return values, sources
 
 
 def _configuration(root: ET.Element, identifier: str) -> dict[str, str] | None:
@@ -121,6 +139,7 @@ def resolve_market_roles(run_root: ET.Element, market_file: Path) -> Mapping[str
     if root.tag != "TodaysMarket":
         raise MarketSelectionError("TodaysMarket root is required")
     default = _configuration(root, "default") or {}
+    default_sections = {section: default.get(section, "default") for section in OBJECTS}
     result = {}
     for role, requested in selected.items():
         explicit = _configuration(root, requested)
@@ -128,14 +147,18 @@ def resolve_market_roles(run_root: ET.Element, market_file: Path) -> Mapping[str
         choices = explicit if explicit is not None else default
         objects = {}
         for section in OBJECTS:
-            section_id = choices.get(section, default.get(section, "default"))
-            fallback = _section(root, section, "default")
+            default_id = default_sections[section]
+            section_id = choices.get(section, default_id)
+            fallback = _section(root, section, default_id)
             chosen = _section(root, section, section_id)
-            values = dict(fallback)
-            sources = {key: "default" for key in fallback}
-            values.update(chosen)
-            sources.update({key: section_id for key in chosen})
+            values, sources = _overlay(section, default_id, section_id, fallback, chosen)
             objects[section] = ResolvedObjectMapping(section, section_id, values, sources)
+        forwarding = objects["IndexForwardingCurves"]
+        yields = objects["YieldCurves"]
+        if forwarding.selected_id == yields.selected_id:
+            overlaps = {key.upper() for key in forwarding.values} & {key.upper() for key in yields.values}
+            if overlaps:
+                raise MarketSelectionError(f"IndexForwardingCurves/YieldCurves name overlap in id={forwarding.selected_id!r}: {sorted(overlaps)}")
         result[role] = ResolvedMarketRole(role, requested, configuration, objects)
     return MappingProxyType(result)
 

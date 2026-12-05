@@ -75,3 +75,56 @@ def test_duplicate_configuration_or_object_mapping_fails_closed(tmp_path):
       <DiscountingCurve currency='EUR'>Yield/EUR/EUR6M</DiscountingCurve></DiscountingCurves></TodaysMarket>""")
     with pytest.raises(MarketSelectionError, match="duplicate DiscountingCurves key"):
         resolve_pricing_configuration(file, "default")
+
+
+def test_fallback_uses_default_configured_section_not_literal_default(tmp_path):
+    file = tmp_path / "todaysmarket.xml"
+    file.write_text("""<TodaysMarket>
+      <Configuration id='default'><DiscountingCurvesId>ois</DiscountingCurvesId></Configuration>
+      <Configuration id='collateral'><DiscountingCurvesId>special</DiscountingCurvesId></Configuration>
+      <DiscountingCurves id='default'><DiscountingCurve currency='GBP'>Yield/GBP/WRONG</DiscountingCurve></DiscountingCurves>
+      <DiscountingCurves id='ois'><DiscountingCurve currency='EUR'>Yield/EUR/EUR1D</DiscountingCurve></DiscountingCurves>
+      <DiscountingCurves id='special'><DiscountingCurve currency='USD'>Yield/USD/USD1D</DiscountingCurve></DiscountingCurves>
+      </TodaysMarket>""")
+    resolved = resolve_pricing_configuration(file, "collateral").objects["DiscountingCurves"]
+    assert resolved.values == {"EUR": "Yield/EUR/EUR1D", "USD": "Yield/USD/USD1D"}
+    assert resolved.source_ids == {"EUR": "ois", "USD": "special"}
+    fallback = resolve_pricing_configuration(file, "unknown").objects["DiscountingCurves"]
+    assert fallback.selected_id == "ois"
+    assert fallback.values == {"EUR": "Yield/EUR/EUR1D"}
+    assert fallback.source_ids == {"EUR": "ois"}
+
+
+@pytest.mark.parametrize("section,entry1,entry2", [
+    ("DiscountingCurves", "<DiscountingCurve currency='EUR'>Yield/EUR/A</DiscountingCurve>",
+     "<DiscountingCurve currency='eur'>Yield/EUR/B</DiscountingCurve>"),
+    ("FxSpots", "<FxSpot pair='EURUSD'>FX/EUR/USD</FxSpot>",
+     "<FxSpot pair='eurusd'>FX/EUR/USD2</FxSpot>"),
+])
+def test_canonical_currency_and_fx_pair_collisions_fail(tmp_path, section, entry1, entry2):
+    file = tmp_path / "todaysmarket.xml"
+    file.write_text(f"<TodaysMarket><{section} id='default'>{entry1}{entry2}</{section}></TodaysMarket>")
+    with pytest.raises(MarketSelectionError, match=f"duplicate {section} key"):
+        resolve_pricing_configuration(file, "default")
+
+
+def test_selected_default_case_collision_is_not_silent_override(tmp_path):
+    file = tmp_path / "todaysmarket.xml"
+    file.write_text("""<TodaysMarket>
+      <Configuration id='default'><DiscountingCurvesId>ois</DiscountingCurvesId></Configuration>
+      <Configuration id='chosen'><DiscountingCurvesId>special</DiscountingCurvesId></Configuration>
+      <DiscountingCurves id='ois'><DiscountingCurve currency='EUR'>Yield/EUR/A</DiscountingCurve></DiscountingCurves>
+      <DiscountingCurves id='special'><DiscountingCurve currency='eur'>Yield/EUR/B</DiscountingCurve></DiscountingCurves>
+      </TodaysMarket>""")
+    with pytest.raises(MarketSelectionError, match="ambiguous DiscountingCurves key"):
+        resolve_pricing_configuration(file, "chosen")
+
+
+def test_index_and_yield_name_overlap_in_same_section_id_fails(tmp_path):
+    file = tmp_path / "todaysmarket.xml"
+    file.write_text("""<TodaysMarket>
+      <IndexForwardingCurves id='default'><Index name='EUR-EURIBOR-6M'>Yield/EUR/EUR6M</Index></IndexForwardingCurves>
+      <YieldCurves id='default'><YieldCurve name='eur-euribor-6m'>Yield/EUR/OTHER</YieldCurve></YieldCurves>
+      </TodaysMarket>""")
+    with pytest.raises(MarketSelectionError, match="name overlap"):
+        resolve_pricing_configuration(file, "default")
