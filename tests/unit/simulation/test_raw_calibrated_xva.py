@@ -1,6 +1,7 @@
 from datetime import date
 from pathlib import Path
 from dataclasses import replace
+import json
 
 import numpy as np
 import pytest
@@ -73,8 +74,8 @@ def test_paid_ledger_gap_and_xva_use_same_paths_and_one_numeraire(run):
     dates = scenario.paths.grid.calendar_dates
     detail = dict(scenario.values.paid_coupon_cashflows)
     for payment_id, amounts in zip(run.paid_ledger.payment_ids, run.paid_ledger.amounts):
-        trade_id, leg_no, cashflow_no = payment_id.rsplit(":", 2)
-        np.testing.assert_array_equal(amounts, detail[(trade_id, int(leg_no), int(cashflow_no))])
+        trade_id, leg_no, cashflow_no = json.loads(payment_id)
+        np.testing.assert_array_equal(amounts, detail[(trade_id, leg_no, cashflow_no)])
     for payment_date in set(run.paid_ledger.payment_dates):
         rows = [amounts for day, amounts in zip(run.paid_ledger.payment_dates,
                                                   run.paid_ledger.amounts) if day == payment_date]
@@ -122,3 +123,66 @@ def test_calibrated_cum_dividend_gain_martingale(run):
     for observation in gains:
         se = observation.std(ddof=1) / np.sqrt(len(observation))
         assert abs(observation.mean() - scenario.npv_t0) <= 5 * se + 1e-8
+
+
+def test_independent_credit_daycount_and_interior_gap_payment():
+    result = price_raw_calibrated_eur_swap_xva(
+        INPUT / "ore.xml", swaption_quote_file=INPUT / "swaption_quotes_20260105.txt",
+        quote_specs=(SwaptionQuoteSpec("1Y", "5Y"),), convention=CONVENTION,
+        kappa=.03, observation_dates=(date(2028, 1, 7),),
+        default_dates=(DEFAULT,), closeout_dates=(date(2027, 1, 12),),
+        path_count=32, seed=53, run_id="credit-act360-interior",
+        credit=CreditInputs((ASOF, DEFAULT), (1., .98), (1., .99),
+                            .4, .4, "ACT/360", "synthetic:independent-clock"),
+        counterparty_obligor="CP", own_obligor="OWN",
+    )
+    dates = result.scenario.paths.grid.calendar_dates
+    pay_index = dates.index(PAYMENT)
+    close_index = dates.index(date(2027, 1, 12))
+    num = result.scenario.paths.numeraires["EUR"]
+    payment = result.scenario.values.paid_cashflows[pay_index]
+    expected_gap = payment * num[close_index] / num[pay_index]
+    np.testing.assert_allclose(result.gap_cashflows.amounts[0], expected_gap, rtol=0, atol=1e-10)
+    expected_raw = result.scenario.values.values[close_index] + expected_gap
+    expected_deflated = expected_raw / num[close_index]
+    np.testing.assert_allclose(result.raw_closeout.raw_exposure[0], expected_raw, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(result.deflated_closeout.values[0], expected_deflated, rtol=0, atol=1e-10)
+    assert result.credit_adjustment.cva == pytest.approx(
+        .6 * .02 * np.maximum(expected_deflated, 0).mean(), abs=1e-10)
+    assert result.credit_adjustment.dva == pytest.approx(
+        .6 * .01 * np.maximum(-expected_deflated, 0).mean(), abs=1e-10)
+
+
+def test_multiple_default_events_use_exact_independent_probability_decrements():
+    first = date(2026, 7, 6)
+    second = DEFAULT
+    result = price_raw_calibrated_eur_swap_xva(
+        INPUT / "ore.xml", swaption_quote_file=INPUT / "swaption_quotes_20260105.txt",
+        quote_specs=(SwaptionQuoteSpec("1Y", "5Y"),), convention=CONVENTION,
+        kappa=.03, observation_dates=(date(2028, 1, 7),),
+        default_dates=(first, second),
+        closeout_dates=(date(2026, 7, 10), date(2027, 1, 12)),
+        path_count=32, seed=53, run_id="credit-two-defaults",
+        credit=CreditInputs((ASOF, first, second), (1., .97, .91),
+                            (1., .99, .95), .4, .35, "ACT/360", "synthetic:two-events"),
+        counterparty_obligor="CP", own_obligor="OWN",
+    )
+    dates = result.scenario.paths.grid.calendar_dates
+    num = result.scenario.paths.numeraires["EUR"]
+    expected_cva = expected_dva = 0.0
+    for index, (default, close, cp_pd, own_pd) in enumerate(zip(
+            (first, second), (date(2026, 7, 10), date(2027, 1, 12)),
+            (.03, .06), (.01, .04))):
+        close_index = dates.index(close)
+        gap = np.zeros(32)
+        for pay_date, amounts in zip(result.paid_ledger.payment_dates,
+                                     result.paid_ledger.amounts):
+            if default < pay_date <= close:
+                gap += np.asarray(amounts) * num[close_index] / num[dates.index(pay_date)]
+        exposure = (result.scenario.values.values[close_index] + gap) / num[close_index]
+        np.testing.assert_allclose(result.deflated_closeout.values[index], exposure,
+                                   rtol=0, atol=1e-10)
+        expected_cva += .6 * cp_pd * np.maximum(exposure, 0).mean()
+        expected_dva += .65 * own_pd * np.maximum(-exposure, 0).mean()
+    assert result.credit_adjustment.cva == pytest.approx(expected_cva, abs=1e-10)
+    assert result.credit_adjustment.dva == pytest.approx(expected_dva, abs=1e-10)

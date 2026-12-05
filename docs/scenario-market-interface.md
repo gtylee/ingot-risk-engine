@@ -290,6 +290,14 @@ only payments in `(t, tau]` enter the gap; each uses the explicit LGM numeraire
 ratio `N(tau)/N(payment)`. Raw closeout is `V(tau) + gap` with zero collateral.
 The credit bridge divides by `N(tau)` once and multiplies positive/negative
 path means by exact synthetic survival decrements and loss-given-default.
+Credit dates must equal as-of plus the ordered default dates; the credit day
+count may differ from the ACT/365F model clock. The caller supplies already
+dated survival probabilities, so this bridge does not convert credit times.
+The paid ledger contains only post-as-of coupons from the scenario pricer;
+as-of payments are settled at opening and earlier paid history is outside this
+raw-input slice. Payment IDs encode shared lifecycle `CashflowId` components.
+The synthetic quote and credit sources are labelled explicitly. The bridge
+does not infer missing payment dates, numeraires, or synthetic FVA.
 No funding value adjustment is calculated. The quote and credit inputs are
 not a full native ORE XVA parity case.
 

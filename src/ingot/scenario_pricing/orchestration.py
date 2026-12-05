@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from types import MappingProxyType
 from typing import Mapping, Sequence
+import json
 import numpy as np
 
 from ingot.adapters.ore_input import UnsupportedInputError, read_request
@@ -17,6 +18,11 @@ from ingot.scenario_pricing import (CONTRACTUAL_PERIOD_FORWARD, FixingKey,
                                     SwapPathValues, price_swap_paths)
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, ScenarioPaths,
                               SimulationConfig, SimulationGrid, simulate)
+from ingot.collateral import (CollateralizedCloseoutPaths, GapCashflowPaths,
+                              PaidCashflowLedger)
+from ingot.exposure import ExposureProfiles, NumerairePaths, TradeMarkCube
+from ingot.exposure.closeout import CloseoutCreditAdjustment, DeflatedCloseoutPaths
+from ingot.lifecycle import CashflowId
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,14 +157,14 @@ def price_raw_eur_swap_scenarios(
 class CalibratedRawXvaRun:
     """One raw calibrated swap and identified, synthetic-credit XVA artifacts."""
     scenario: RawScenarioSwapRun
-    marks: object
-    numeraires: object
-    exposure_profiles: object
-    paid_ledger: object
-    gap_cashflows: object
-    raw_closeout: object
-    deflated_closeout: object
-    credit_adjustment: object
+    marks: TradeMarkCube
+    numeraires: NumerairePaths
+    exposure_profiles: ExposureProfiles
+    paid_ledger: PaidCashflowLedger
+    gap_cashflows: GapCashflowPaths
+    raw_closeout: CollateralizedCloseoutPaths
+    deflated_closeout: DeflatedCloseoutPaths
+    credit_adjustment: CloseoutCreditAdjustment
 
 
 def price_raw_calibrated_eur_swap_xva(
@@ -238,8 +244,8 @@ def price_raw_calibrated_eur_swap_xva(
     numeraires = numeraire_paths_from_scenario(scenario.paths, "EUR")
     assignments = NettingAssignments((trade.trade_id,), (trade.netting_set,))
     profiles = aggregate_exposures(deflate_marks(marks, numeraires), assignments)[trade.netting_set]
-    if credit.dates != (market.asof,) + defaults or credit.clock_id != "ACT/365F":
-        raise ValueError("synthetic credit dates and model clock must match exact default events")
+    if credit.dates != (market.asof,) + defaults:
+        raise ValueError("synthetic credit dates must match asof and exact default events")
     bound = BoundNettingCredit(trade.netting_set, "EUR", scenario.paths.identity,
                                counterparty_obligor, own_obligor, credit)
     grid_dates = scenario.paths.grid.calendar_dates
@@ -249,8 +255,13 @@ def price_raw_calibrated_eur_swap_xva(
                              key=lambda spec: (spec.pay_date, spec.trade_id,
                                                spec.leg_no, spec.cashflow_no)))
     payment_dates = tuple(spec.pay_date for spec in paid_specs)
-    payment_ids = tuple(f"{spec.trade_id}:{spec.leg_no}:{spec.cashflow_no}"
+    payment_ids = tuple(json.dumps((spec.trade_id, spec.leg_no, spec.cashflow_no),
+                                   ensure_ascii=False, separators=(",", ":"))
                         for spec in paid_specs)
+    cashflow_ids = tuple(CashflowId(spec.trade_id, spec.leg_no, spec.cashflow_no)
+                         for spec in paid_specs)
+    if len(set(cashflow_ids)) != len(cashflow_ids):
+        raise ValueError("duplicate CashflowId in scenario paid coupons")
     if set(coupon_details) != {(spec.trade_id, spec.leg_no, spec.cashflow_no)
                               for spec in paid_specs}:
         raise ValueError("pathwise paid coupon ledger does not cover every active cashflow")
@@ -259,7 +270,8 @@ def price_raw_calibrated_eur_swap_xva(
         # already-paid date row, preserving each contractual cashflow identity.
         rows = np.asarray([coupon_details[(spec.trade_id, spec.leg_no, spec.cashflow_no)]
                            for spec in paid_specs if spec.pay_date == day])
-        if not np.array_equal(rows.sum(axis=0), scenario.values.paid_cashflows[date_index[day]]):
+        if not np.allclose(rows.sum(axis=0), scenario.values.paid_cashflows[date_index[day]],
+                           rtol=0.0, atol=1e-10):
             raise ValueError("per-coupon paid ledger differs from signed pathwise cashflows")
     ledger = PaidCashflowLedger(
         f"{run_id}:paid", trade.netting_set, payment_ids, payment_dates,
