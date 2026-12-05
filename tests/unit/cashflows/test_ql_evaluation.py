@@ -104,3 +104,38 @@ def test_reference_period_and_ex_coupon_are_explicit_inputs():
                                       forward_flat_rate=.02, discount_flat_rate=.02,
                                       today_fixing="projected")
     assert result.amount > 0
+
+
+@pytest.mark.parametrize("end", [date(2026, 4, 20), date(2026, 6, 22),
+                                       date(2026, 9, 21)])
+@pytest.mark.parametrize("gearing,spread", [(1.0, 0.0), (1.7, -.002)])
+def test_projected_regular_short_long_coupon_uses_coupon_forecast(end, gearing, spread):
+    start = date(2026, 3, 20)
+    cashflow = HistoricalIborCashflow("EUR-EURIBOR-3M", start, end, end,
+                                      1_000_000, "Actual/360",
+                                      gearing=gearing, spread=spread)
+    value = evaluate_historical_ibor(cashflow, asof=date(2026, 3, 17),
+                                     historical_fixings={}, forward_flat_rate=.025,
+                                     discount_flat_rate=.02, today_fixing="projected")
+    accrual = (end - start).days / 360
+    expected_coupon_forecast = (exp(.025 * (end - start).days / 365) - 1) / accrual
+    assert value.fixing == pytest.approx(expected_coupon_forecast, abs=1e-12)
+    assert value.coupon_rate == pytest.approx(gearing * value.fixing + spread, abs=1e-12)
+    assert value.amount == pytest.approx(1_000_000 * accrual * value.coupon_rate,
+                                         abs=1e-10)
+    assert value.npv == pytest.approx(value.amount * exp(-.02 * (end - date(2026, 3, 17)).days / 365),
+                                      abs=1e-10)
+    if end == date(2026, 4, 20):
+        assert abs(value.index_fixing - value.fixing) > 5e-5
+
+
+def test_today_published_fixing_is_coupon_applied_even_for_short_stub():
+    cashflow = HistoricalIborCashflow("EUR-EURIBOR-3M", date(2026, 3, 20),
+                                      date(2026, 4, 20), date(2026, 4, 20),
+                                      1_000_000, "Actual/360", gearing=1.5, spread=.001)
+    value = evaluate_historical_ibor(cashflow, asof=date(2026, 3, 18),
+                                     historical_fixings={date(2026, 3, 18): .03},
+                                     forward_flat_rate=.025, discount_flat_rate=.02,
+                                     today_fixing="historical")
+    assert value.fixing == value.index_fixing == .03
+    assert value.amount == pytest.approx(1_000_000 * 31 / 360 * (1.5 * .03 + .001), abs=1e-10)

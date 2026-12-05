@@ -67,7 +67,9 @@ class HistoricalIborCashflow:
 @dataclass(frozen=True, slots=True)
 class QLCashflowValue:
     fixing_date: date
-    fixing: float
+    fixing: float  # coupon.indexFixing(): rate actually used by the coupon
+    index_fixing: float  # index.fixing(): index-tenor forecast or history
+    coupon_rate: float  # gearing * fixing + spread
     amount: float
     npv: float
     swap_engine_npv: float
@@ -109,6 +111,7 @@ def evaluate_historical_ibor(
         raise ValueError(result.stderr.strip() or "QuantLib cashflow evaluation failed")
     value = json.loads(result.stdout)
     return QLCashflowValue(date.fromisoformat(value["fixing_date"]), value["fixing"],
+                           value["index_fixing"], value["coupon_rate"],
                            value["amount"], value["npv"], value["swap_engine_npv"],
                            value["accrual_fraction"])
 
@@ -157,7 +160,9 @@ def _worker() -> None:
     swap = ql.Swap(ql.Leg(), leg)
     swap.setPricingEngine(ql.DiscountingSwapEngine(discount, data["include_settled"], asof, asof))
     engine_npv = float(swap.NPV())
-    output = {"fixing_date": fixing_iso, "fixing": float(index.fixing(fixing)),
+    output = {"fixing_date": fixing_iso, "fixing": float(coupon.indexFixing()),
+              "index_fixing": float(index.fixing(fixing)),
+              "coupon_rate": float(coupon.rate()),
               "amount": amount, "npv": npv, "swap_engine_npv": engine_npv,
               "accrual_fraction": float(dc.yearFraction(start, end, ref_start, ref_end))}
     print(json.dumps(output))
