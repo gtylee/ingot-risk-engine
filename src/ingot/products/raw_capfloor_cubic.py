@@ -93,7 +93,7 @@ def build_raw_usd_cubic_optionlets(case: RawUsdCapFloorCase,
     target = {(r.expiry, r.strike): r for r in checked.residuals}
     try:
         settings.evaluationDate = asof
-        ql.IborCoupon.createIndexedCoupons()
+        ql.IborCoupon.createAtParCoupons()
         calendar = ql.UnitedKingdom(ql.UnitedKingdom.Exchange)
         dc = ql.Actual365Fixed()
         index = ql.USDLibor(ql.Period('3M'), ql.YieldTermStructureHandle(source_curves.usd3m))

@@ -122,7 +122,10 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
     asof = ql.Date(case.asof.day, case.asof.month, case.asof.year)
     try:
         settings.evaluationDate = asof
-        ql.IborCoupon.createIndexedCoupons()
+        # Pinned ORE leaves the QuantLib IborCoupon default at par. Its
+        # forecast ends on the coupon accrual boundary, which can differ
+        # from the index's unadjusted three-month maturity.
+        ql.IborCoupon.createAtParCoupons()
         calendar = ql.UnitedKingdom(ql.UnitedKingdom.Exchange)
         day_counter = ql.Actual365Fixed()
         surface = ql.CapFloorTermVolSurface(0, calendar, ql.Following, tenors,

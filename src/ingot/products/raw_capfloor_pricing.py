@@ -114,13 +114,19 @@ def _rows(trade: RawUsdCapFloorTrade, case: RawUsdCapFloorCase,
         ql.DateGeneration.Forward,False)
     index = ql.USDLibor(ql.Period('3M'),ql.YieldTermStructureHandle(usd3m))
     dc = ql.Actual360()
+    # Explicit at-par coupons reproduce the pinned ORE default. QuantLib
+    # selects the forecast dates from the coupon accrual boundary and fixing
+    # lag; the plain index maturity can differ around holidays and rolls.
+    leg = ql.IborLeg([trade.notional],schedule,index,dc,ql.ModifiedFollowing,
+                     [2],[1.],[0.],withIndexedCoupons=False)
     result = []
-    for i in range(len(schedule)-1):
-        start, end = schedule[i], schedule[i+1]
-        payment = end
+    for i, cashflow in enumerate(leg):
+        coupon = ql.as_floating_rate_coupon(cashflow)
+        start, end = coupon.accrualStartDate(), coupon.accrualEndDate()
+        payment = coupon.date()
         if payment <= asof:
             continue
-        fixing = index.fixingDate(start)
+        fixing = coupon.fixingDate()
         fixing_py = _pydate(fixing)
         if fixing <= asof:
             try:
@@ -130,13 +136,10 @@ def _rows(trade: RawUsdCapFloorTrade, case: RawUsdCapFloorCase,
             fixing_source = 'raw_historical_fixing'
             t = 0.0
         else:
-            value_date = index.valueDate(fixing)
-            maturity = index.maturityDate(value_date)
-            index_accrual = dc.yearFraction(value_date,maturity)
-            forward = (usd3m.discount(value_date)/usd3m.discount(maturity)-1)/index_accrual
+            forward = float(coupon.indexFixing())
             fixing_source = 'source_USD3M_projection'
             t = ql.Actual365Fixed().yearFraction(asof,fixing)
-        accrual = dc.yearFraction(start,end)
+        accrual = float(coupon.accrualPeriod())
         df = float(pricing_discount.discount(payment))
         for kind, strike, leg_sign in (
                 (('cap',trade.cap_strike,1) if trade.cap_strike is not None else ('',None,0)),
@@ -182,11 +185,17 @@ def price_original_exposure_capfloors(ore_xml: Path) -> RawCapFloorPricingDiagno
     if not isfinite(discount.spot_eur_usd) or discount.spot_eur_usd <= 0:
         raise ValueError('invalid source EURUSD spot conversion')
     prices = []
-    for trade in case.trades:
-        rows = _rows(trade,case,cubic,discount.usd3m,discount.usd_in_eur,fixings)
-        usd_pv = sum(row.signed_usd_pv for row in rows)
-        prices.append(RawCapFloorTradePrice(trade.trade_id,trade.option_type,
-            trade.position,usd_pv,usd_pv/discount.spot_eur_usd,rows))
+    settings = ql.Settings.instance()
+    prior_date = settings.evaluationDate
+    try:
+        settings.evaluationDate = ql.Date.from_date(case.asof)
+        for trade in case.trades:
+            rows = _rows(trade,case,cubic,discount.usd3m,discount.usd_in_eur,fixings)
+            usd_pv = sum(row.signed_usd_pv for row in rows)
+            prices.append(RawCapFloorTradePrice(trade.trade_id,trade.option_type,
+                trade.position,usd_pv,usd_pv/discount.spot_eur_usd,rows))
+    finally:
+        settings.evaluationDate = prior_date
     maximum = max(abs(row.unit_option_value-row.independent_unit_option_value)
                   for price in prices for row in price.rows)
     sources = tuple((str(path),digest) for path,digest in zip(case.source_paths,case.source_sha256))

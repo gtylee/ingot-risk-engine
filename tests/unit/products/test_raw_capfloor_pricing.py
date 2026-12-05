@@ -4,6 +4,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import QuantLib as ql
 
 from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.products.raw_capfloor_pricing import _source_fixings, price_original_exposure_capfloors
@@ -34,6 +35,42 @@ def test_three_original_trades_and_ledger(result):
         assert all(row.usd_in_eur_df > 0 and row.accrual_fraction > 0 for row in trade.rows)
     assert next(t for t in result.trades if t.trade_id == 'cap_01').usd_npv < 0
     assert next(t for t in result.trades if t.trade_id == 'floor_01').usd_npv > 0
+
+
+def test_at_par_roll_convention_and_settings_restoration(result):
+    cap = next(t for t in result.trades if t.trade_id == 'cap_01')
+    rolled = next(r for r in cap.rows if r.accrual_end == date(2018, 3, 23))
+    assert rolled.fixing_date == date(2017, 12, 21)
+    assert rolled.index_rate == pytest.approx(.010916421046252837, abs=1e-14)
+    # The plain indexed maturity forecast for this coupon differs at the
+    # holiday roll; the original ORE contract uses the at-par coupon rate.
+    assert abs(rolled.index_rate - .010966490509412452) > 1e-5
+    original_date = ql.Settings.instance().evaluationDate
+    original_mode = ql.IborCoupon.usingAtParCoupons()
+    try:
+        ql.Settings.instance().evaluationDate = ql.Date(7, 6, 2020)
+        ql.IborCoupon.createIndexedCoupons()
+        again = price_original_exposure_capfloors(ORE)
+        assert [t.usd_npv for t in again.trades] == pytest.approx(
+            [t.usd_npv for t in result.trades], abs=1e-10)
+        assert ql.Settings.instance().evaluationDate == ql.Date(7, 6, 2020)
+        assert not ql.IborCoupon.usingAtParCoupons()
+    finally:
+        ql.Settings.instance().evaluationDate = original_date
+        if original_mode:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
+
+
+def test_historical_six_decimal_npv_comparison_after_source_pricing(result):
+    # Saved native report values are evidence only; the pricing path above
+    # neither opens nor imports that output. Exact source market and coupon
+    # conventions recover the published six-decimal USD columns.
+    historical_usd = {'cap_01': -33040.494949, 'floor_01': 17982.499506,
+                      'collar_02': 15057.995443}
+    for trade in result.trades:
+        assert abs(trade.usd_npv - historical_usd[trade.trade_id]) < 5e-7
 
 
 def test_source_fixing_pin_fails_closed(tmp_path):
