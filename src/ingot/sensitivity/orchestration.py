@@ -8,10 +8,9 @@ from datetime import date
 from math import isfinite
 from types import MappingProxyType
 
-from ingot.market_graph import (DependencyNode, MarketBuildCache, MarketDependencyGraph,
-                                build_eur_discount_snapshot)
+from ingot.market_graph import DependencyNode, MarketBuildCache, MarketDependencyGraph
 from ingot.market_graph.cache import stable_digest
-from ingot.market_graph import runtime_eur_discount_curve
+from ingot.market_graph.eur_curve import build_eur_discount_snapshot, runtime_eur_discount_curve
 from ingot.market_builders.ibor import runtime_ibor_curve
 from ingot.conventions.daycounts import day_counter
 from ingot.domain import EvaluatedFXForward, FXForward, Swap

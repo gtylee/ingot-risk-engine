@@ -4,6 +4,8 @@ from datetime import date
 
 import pytest
 
+import ingot.market_graph as market_graph
+import ingot.market_graph.cache as market_graph_cache
 from ingot.market_graph import (
     BuildArtifact,
     CacheInputError,
@@ -11,10 +13,15 @@ from ingot.market_graph import (
     DependencyNode,
     MarketBuildCache,
     MarketDependencyGraph,
-    build_eur_discount_snapshot,
-    runtime_eur_discount_curve,
 )
+from ingot.market_graph.eur_curve import build_eur_discount_snapshot, runtime_eur_discount_curve
 from ingot.risk_factors import RiskFactorKey
+
+
+def test_eur_builders_are_not_cache_compatibility_facades():
+    for module in (market_graph, market_graph_cache):
+        assert not hasattr(module, "build_eur_discount_snapshot")
+        assert not hasattr(module, "runtime_eur_discount_curve")
 
 
 def graph() -> MarketDependencyGraph:

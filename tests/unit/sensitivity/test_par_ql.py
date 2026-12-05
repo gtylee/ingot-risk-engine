@@ -1,9 +1,11 @@
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import QuantLib as ql
 import pytest
 
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.risk_factors import BuiltNodeKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.par_conversion import (ParConversionError, convert_zero_to_par,
                                               extract_par_jacobian)
@@ -19,6 +21,13 @@ def registry():
                                                "interest_rate", BuiltNodeKey(
                                                    f"node:{'EUR1D' if k == D else 'EUR6M'}:{'1Y' if k == D else '2Y'}"))
                               for i, k in enumerate((D, P)))
+
+
+def selected_market():
+    root = Path(__file__).resolve().parents[3]
+    return resolve_pricing_configuration(
+        root / "tests/fixtures/fast_validation/pythonore_ported/capfloor_collar/Input/todaysmarket.xml",
+        "default")
 
 
 def ql_instruments(nodes):
@@ -51,7 +60,9 @@ def ql_instruments(nodes):
 def test_quantlib_coupled_par_quotes_and_direct_bump_conversion():
     nodes = {D: .02, P: .024}
     h = {D: 1e-5, P: 1e-5}
-    jac = extract_par_jacobian(nodes, (D, P), h, lambda n: ql_instruments(n)[0], registry())
+    market = selected_market()
+    jac = extract_par_jacobian(nodes, (D, P), h, lambda n: ql_instruments(n)[0], registry(),
+                               selected_market=market)
     assert jac.values[0][0] > 0 and abs(jac.values[0][1]) > 1e-5
     assert abs(jac.values[1][0]) < 1e-10 and jac.values[1][1] > 0
     zero_pnl = {}
@@ -66,7 +77,7 @@ def test_quantlib_coupled_par_quotes_and_direct_bump_conversion():
         errors = []
         for shift in (1e-4, 1e-5):
             converted = convert_zero_to_par(jac, registry(), zero_pnl, h,
-                                            {D: shift, P: shift})
+                                            {D: shift, P: shift}, selected_market=market)
             target = dict(base_quotes)
             target[key] += shift
             trial = dict(nodes)
@@ -90,14 +101,16 @@ def test_quantlib_coupled_par_quotes_and_direct_bump_conversion():
 def test_missing_par_instrument_fails_closed():
     with pytest.raises(ParConversionError, match="par instrument quote set"):
         extract_par_jacobian({D: .02, P: .024}, (D, P), {D: 1e-5, P: 1e-5},
-                             lambda _: {D: .02}, registry())
+                             lambda _: {D: .02}, registry(), selected_market=selected_market())
 
 
 def test_node_identity_and_shift_guards():
     other = RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"})
     with pytest.raises(ParConversionError, match="key sets must be equal"):
         extract_par_jacobian({D: .02, P: .024}, (other, P), {D: 1e-5, P: 1e-5},
-                             lambda n: ql_instruments(n)[0], registry())
+                             lambda n: ql_instruments(n)[0], registry(),
+                             selected_market=selected_market())
     with pytest.raises(ParConversionError, match="shifts complete"):
         extract_par_jacobian({D: .02, P: .024}, (D, P), {D: 1e-5},
-                             lambda n: ql_instruments(n)[0], registry())
+                             lambda n: ql_instruments(n)[0], registry(),
+                             selected_market=selected_market())

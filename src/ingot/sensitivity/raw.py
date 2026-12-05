@@ -10,7 +10,8 @@ from types import MappingProxyType
 from ingot.domain import Swap
 from ingot.market_builders.ibor import IborQuote, SUPPORTED, build_ibor_snapshot
 from ingot.market_graph import (DependencyEdge, DependencyNode, MarketBuildCache,
-                                MarketDependencyGraph, build_eur_discount_snapshot)
+                                MarketDependencyGraph)
+from ingot.market_graph.eur_curve import build_eur_discount_snapshot
 from ingot.market_graph.cache import stable_digest
 from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.orchestration import (RepricedFactor, RepricedScenario,

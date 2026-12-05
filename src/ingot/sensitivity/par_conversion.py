@@ -14,6 +14,7 @@ from typing import Callable, Mapping
 
 import numpy as np
 
+from ingot.adapters.ore_market_selection import ResolvedMarketRole
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 
 
@@ -36,7 +37,43 @@ def _node_bucket(key: RiskFactorKey) -> str:
     return tenor
 
 
-def _validate_node_source(key: RiskFactorKey, definition) -> None:
+def _selected_curve_id(market: ResolvedMarketRole, key: RiskFactorKey) -> str:
+    """Resolve a semantic factor's curve ID from one selected market role."""
+    if (not isinstance(market, ResolvedMarketRole)
+            or any(not isinstance(value, str) or not value.strip()
+                   for value in (market.role, market.requested_configuration,
+                                 market.selected_configuration))):
+        raise ParConversionError("resolved selected market role and configuration are required")
+    if key.kind == "DISCOUNT_CURVE":
+        section, source_key, currency = "DiscountingCurves", key.qualifier, key.qualifier
+    elif key.kind == "INDEX_CURVE":
+        section = "IndexForwardingCurves"
+        source_key = key.qualifier
+        currency = key.qualifier.split("-", 1)[0]
+    else:
+        raise ParConversionError("par conversion supports only discount and index curves")
+    try:
+        selected = market.objects[section]
+        if not isinstance(selected.values, Mapping):
+            raise ParConversionError("selected market curve mapping is malformed")
+        if any(not isinstance(name, str) or not isinstance(value, str)
+               for name, value in selected.values.items()):
+            raise ParConversionError("selected market curve mapping is malformed")
+        matches = [value for name, value in selected.values.items()
+                   if name.upper() == source_key.upper()]
+    except (KeyError, AttributeError) as exc:
+        raise ParConversionError("selected market lacks the required curve role mapping") from exc
+    if len(matches) != 1:
+        raise ParConversionError("selected market role must resolve exactly one curve for each factor")
+    reference = matches[0]
+    parts = reference.split("/")
+    if (len(parts) != 3 or any(not part or part != part.strip() for part in parts)
+            or parts[0].upper() != "YIELD" or parts[1].upper() != currency):
+        raise ParConversionError("selected market curve reference has unsupported role or currency")
+    return parts[2]
+
+
+def _validate_node_source(key: RiskFactorKey, definition, selected_curve_id: str) -> None:
     tenor = _node_bucket(key)
     currency = key.qualifier if key.kind == "DISCOUNT_CURVE" else definition.currency
     if (not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
@@ -49,7 +86,10 @@ def _validate_node_source(key: RiskFactorKey, definition) -> None:
     if (len(parts) != 3 or parts[0] != "node" or not parts[1]
             or parts[2].upper() != tenor.upper()):
         raise ParConversionError(
-            "unsupported node representation: source must identify the configured curve and semantic bucket")
+            "unsupported node representation: source must identify a built curve and semantic bucket")
+    if parts[1] != selected_curve_id:
+        raise ParConversionError(
+            "built node source curve ID differs from the selected market role or semantic bucket")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,13 +97,22 @@ class ParJacobian:
     raw_keys: tuple[RiskFactorKey, ...]
     par_keys: tuple[RiskFactorKey, ...]
     values: tuple[tuple[float, ...], ...]  # rows raw, columns par
+    selected_market_role: str
+    requested_configuration: str
+    selected_configuration: str
+    selected_curve_ids: tuple[str, ...]  # one selected ID per raw axis
     unit: str = "decimal_rate_per_decimal_rate"
 
     def __post_init__(self) -> None:
         raw, par = self.raw_keys, self.par_keys
         if (not raw or len(raw) != len(par) or len(set(raw)) != len(raw)
                 or len(set(par)) != len(par) or self.unit != "decimal_rate_per_decimal_rate"
-                ):
+                or any(not isinstance(value, str) or not value.strip()
+                       for value in (self.selected_market_role, self.requested_configuration,
+                                     self.selected_configuration))
+                or len(self.selected_curve_ids) != len(raw)
+                or any(not isinstance(value, str) or not value.strip()
+                       for value in self.selected_curve_ids)):
             raise ParConversionError("bounded rate axes must be nonempty, square, and unique")
         for key in (*raw, *par):
             _node_bucket(key)
@@ -79,7 +128,8 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
                          par_keys: tuple[RiskFactorKey, ...],
                          node_shifts: Mapping[RiskFactorKey, float],
                          par_quotes: Callable[[Mapping[RiskFactorKey, float]], Mapping[RiskFactorKey, float]],
-                         registry: RiskFactorRegistry) -> ParJacobian:
+                         registry: RiskFactorRegistry, *,
+                         selected_market: ResolvedMarketRole) -> ParJacobian:
     """Central bump immutable node values and rebuild par instruments per state.
 
     The callback must price each par instrument from newly built curves/handles.
@@ -91,11 +141,14 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
             or len(raw_keys) != len(set(raw_keys)) or len(par_keys) != len(set(par_keys))):
         raise ParConversionError("raw and par node key sets must be equal and shifts complete")
     for key in raw_keys:
+        _node_bucket(key)
+    selected_curve_ids = tuple(_selected_curve_id(selected_market, key) for key in raw_keys)
+    for key, curve_id in zip(raw_keys, selected_curve_ids):
         try:
             definition = registry.resolve(key)
         except (KeyError, ValueError) as exc:
             raise ParConversionError("built node is missing from the source-configured registry") from exc
-        _validate_node_source(key, definition)
+        _validate_node_source(key, definition, curve_id)
         if (isinstance(raw_nodes[key], bool) or not isfinite(raw_nodes[key])
                 or isinstance(node_shifts[key], bool) or not isfinite(node_shifts[key])
                 or node_shifts[key] <= 0):
@@ -116,14 +169,17 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
         up_quotes, down_quotes = evaluate(up), evaluate(down)
         rows.append(tuple((up_quotes[par] - down_quotes[par]) / (2 * node_shifts[key])
                           for par in par_keys))
-    return ParJacobian(raw_keys, par_keys, tuple(rows))
+    return ParJacobian(raw_keys, par_keys, tuple(rows), selected_market.role,
+                       selected_market.requested_configuration,
+                       selected_market.selected_configuration, selected_curve_ids)
 
 
 def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
                         zero_pnl: Mapping[RiskFactorKey, float],
                         raw_shifts: Mapping[RiskFactorKey, float],
                         par_shifts: Mapping[RiskFactorKey, float],
-                        *, max_condition: float = 1e10) -> dict[RiskFactorKey, float]:
+                        *, selected_market: ResolvedMarketRole,
+                        max_condition: float = 1e10) -> dict[RiskFactorKey, float]:
     """Return par-shift P&L using a rank-checked linear solve.
 
     Inputs and output are first-order P&L in the same pricing currency.
@@ -134,12 +190,22 @@ def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
     if (set(zero_pnl) != set(jacobian.raw_keys) or set(raw_shifts) != set(jacobian.raw_keys)
             or set(par_shifts) != set(jacobian.par_keys)):
         raise ParConversionError("P&L and shift keys must exactly match Jacobian axes")
+    if (not isinstance(selected_market, ResolvedMarketRole)
+            or (jacobian.selected_market_role, jacobian.requested_configuration,
+                jacobian.selected_configuration)
+               != (selected_market.role, selected_market.requested_configuration,
+                   selected_market.selected_configuration)):
+        raise ParConversionError("resolved market role or configuration differs from the Jacobian")
+    selected_ids = dict(zip(jacobian.raw_keys, jacobian.selected_curve_ids))
     for key in (*jacobian.raw_keys, *jacobian.par_keys):
+        curve_id = _selected_curve_id(selected_market, key)
+        if selected_ids[key] != curve_id:
+            raise ParConversionError("selected market curve ID differs from the Jacobian")
         try:
             definition = registry.resolve(key)
         except (KeyError, ValueError) as exc:
             raise ParConversionError("par conversion factor is missing from the source-configured registry") from exc
-        _validate_node_source(key, definition)
+        _validate_node_source(key, definition, curve_id)
     for values, positive in ((zero_pnl, False), (raw_shifts, True), (par_shifts, True)):
         if any(isinstance(value, bool) or not isfinite(value) or
                (positive and value <= 0) for value in values.values()):

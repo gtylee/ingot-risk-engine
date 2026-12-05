@@ -7,6 +7,7 @@ import numpy as np
 import QuantLib as ql
 import pytest
 
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.market_graph import DependencyEdge, DependencyNode, MarketDependencyGraph
 from ingot.risk_factors import BuiltNodeKey, QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.par_conversion import ParConversionError, convert_zero_to_par, extract_par_jacobian
@@ -70,7 +71,9 @@ def _instruments(nodes):
 
 
 def test_source_selected_four_pillar_jacobian_and_independent_repricing():
-    config = ET.parse(ROOT / "tests/fixtures/fast_validation/pythonore_ported/capfloor_collar/Input/curveconfig.xml")
+    source_root = ROOT / "tests/fixtures/fast_validation/pythonore_ported/capfloor_collar/Input"
+    config = ET.parse(source_root / "curveconfig.xml")
+    selected_market = resolve_pricing_configuration(source_root / "todaysmarket.xml", "default")
     for curve_id, selected in (("EUR1D", (D1, D3)), ("EUR3M", (F3M, F2Y))):
         curve = next(c for c in config.findall(".//YieldCurve") if c.findtext("CurveId") == curve_id)
         active = {q.text.strip() for q in curve.findall(".//Quote") if q.text}
@@ -83,7 +86,8 @@ def test_source_selected_four_pillar_jacobian_and_independent_repricing():
     assert graph.affected_nodes("EUR1D") == ("EUR1D", "EUR3M")
     assert graph.affected_nodes("EUR3M") == ("EUR3M",)
     h = {k: 1e-5 for k in KEYS}
-    jac = extract_par_jacobian(nodes, KEYS, h, lambda x: _instruments(x)[0], _registry())
+    jac = extract_par_jacobian(nodes, KEYS, h, lambda x: _instruments(x)[0], _registry(),
+                               selected_market=selected_market)
     matrix = np.asarray(jac.values)
     assert np.linalg.matrix_rank(matrix) == 4
     # EUR1D shocks rebuild EUR3M-dependent swap pricing; forwarding shocks leave OIS unchanged.
@@ -95,7 +99,8 @@ def test_source_selected_four_pillar_jacobian_and_independent_repricing():
         up[key] += h[key]
         down[key] -= h[key]
         zero_pnl[key] = (_instruments(up)[1] - _instruments(down)[1]) / 2
-    converted = convert_zero_to_par(jac, _registry(), zero_pnl, h, {k: 1e-5 for k in KEYS})
+    converted = convert_zero_to_par(jac, _registry(), zero_pnl, h,
+                                    {k: 1e-5 for k in KEYS}, selected_market=selected_market)
     base_quotes, base_npv = _instruments(nodes)
     for key in KEYS:
         target = dict(base_quotes)
@@ -113,15 +118,36 @@ def test_source_selected_four_pillar_jacobian_and_independent_repricing():
 
 
 def test_source_quotes_cannot_masquerade_as_built_nodes():
+    selected_market = resolve_pricing_configuration(
+        ROOT / "tests/fixtures/fast_validation/pythonore_ported/capfloor_collar/Input/todaysmarket.xml",
+        "default")
     nodes = {D1: .018, D3: .021, F3M: .023, F2Y: .025}
     with pytest.raises(ParConversionError, match="unsupported node representation"):
         extract_par_jacobian(nodes, KEYS, {k: 1e-5 for k in KEYS},
-                             lambda x: _instruments(x)[0], _registry(QuoteKey))
+                             lambda x: _instruments(x)[0], _registry(QuoteKey),
+                             selected_market=selected_market)
     forged = RiskFactorRegistry(RiskFactorDefinition(k, "zero_rate", "decimal", "EUR",
                                                     "interest_rate", BuiltNodeKey(SOURCE[k])) for k in KEYS)
     with pytest.raises(ParConversionError, match="unsupported node representation"):
         extract_par_jacobian(nodes, KEYS, {k: 1e-5 for k in KEYS},
-                             lambda x: _instruments(x)[0], forged)
+                             lambda x: _instruments(x)[0], forged,
+                             selected_market=selected_market)
+
+
+def test_wrong_built_curve_id_is_rejected_before_par_repricing():
+    selected_market = resolve_pricing_configuration(
+        ROOT / "tests/fixtures/fast_validation/pythonore_ported/capfloor_collar/Input/todaysmarket.xml",
+        "default")
+    nodes = {D1: .018, D3: .021, F3M: .023, F2Y: .025}
+    bad = RiskFactorRegistry(
+        RiskFactorDefinition(
+            key, "zero_rate", "decimal", "EUR", "interest_rate",
+            BuiltNodeKey(f"node:{'WRONG' if key == D1 else 'EUR1D' if key == D3 else 'EUR3M'}:{key.coordinate_value('tenor')}"))
+        for key in KEYS)
+    with pytest.raises(ParConversionError, match="source curve ID differs"):
+        extract_par_jacobian(nodes, KEYS, {key: 1e-5 for key in KEYS},
+                             lambda _: pytest.fail("repricing must not start for a wrong curve ID"),
+                             bad, selected_market=selected_market)
 
 
 @pytest.mark.parametrize("bad", (
@@ -134,4 +160,7 @@ def test_invalid_kind_qualifier_pair_rejected(bad):
                              lambda n: {bad: n[bad]},
                              RiskFactorRegistry((RiskFactorDefinition(
                                  bad, "zero_rate", "decimal", "EUR", "interest_rate",
-                                 BuiltNodeKey("node:EUR1D:1Y")),)))
+                                 BuiltNodeKey("node:EUR1D:1Y")),)),
+                             selected_market=resolve_pricing_configuration(
+                                 ROOT / "tests/fixtures/fast_validation/pythonore_ported/capfloor_collar/Input/todaysmarket.xml",
+                                 "default"))

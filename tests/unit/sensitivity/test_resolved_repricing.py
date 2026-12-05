@@ -3,7 +3,8 @@ from math import exp
 
 import pytest
 
-from ingot.market_graph import MarketBuildCache, runtime_eur_discount_curve
+from ingot.market_graph import MarketBuildCache
+from ingot.market_graph.eur_curve import runtime_eur_discount_curve
 from ingot.ore_definitions import parse_sensitivity_xml
 from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayoutEntry,
                                 QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)

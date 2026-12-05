@@ -258,17 +258,3 @@ def _immutable_snapshot(value: Any) -> Any:
             raise CacheInputError("build output set values must remain immutable and hashable") from exc
     raise CacheInputError(
         f"unsupported build output {type(value).__name__}; cache only immutable data snapshots, not live handles")
-
-
-def build_eur_discount_snapshot(context: BuildContext) -> dict[str, Any]:
-    """Compatibility import for the source-specific EUR snapshot builder."""
-    from ingot.market_graph.eur_curve import build_eur_discount_snapshot as build
-
-    return build(context)
-
-
-def runtime_eur_discount_curve(snapshot: Mapping[str, Any]) -> Any:
-    """Compatibility import for EUR snapshot reconstruction."""
-    from ingot.market_graph.eur_curve import runtime_eur_discount_curve as build
-
-    return build(snapshot)

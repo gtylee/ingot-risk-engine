@@ -117,7 +117,8 @@ def test_source_market_selected_nodes_to_par_bump():
                     for i, k in enumerate(KEYS))
     shifts = {k: 1e-6 for k in KEYS}
     jac = extract_par_jacobian(nodes, KEYS, shifts,
-                               lambda n: _price(n, closure, dates)[0], registry)
+                               lambda n: _price(n, closure, dates)[0], registry,
+                               selected_market=role)
     matrix = np.asarray(jac.values)
     assert np.linalg.matrix_rank(matrix) == 4
     assert np.max(np.abs(matrix[2:, :2])) < 1e-10
@@ -128,7 +129,8 @@ def test_source_market_selected_nodes_to_par_bump():
         up[key] += shifts[key]
         down[key] -= shifts[key]
         pnl[key] = (_price(up, closure, dates)[1] - _price(down, closure, dates)[1]) / 2
-    converted = convert_zero_to_par(jac, registry, pnl, shifts, shifts)
+    converted = convert_zero_to_par(jac, registry, pnl, shifts, shifts,
+                                    selected_market=role)
     for key in KEYS:
         target = dict(base_quotes)
         target[key] += shifts[key]
