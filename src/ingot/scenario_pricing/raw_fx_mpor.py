@@ -43,10 +43,11 @@ def bootstrap_raw_fx_usd_credit(
         raise TypeError("two parsed raw SpreadCDS inputs are required")
     asof = scenario.paths.identity.clock_reference_date
     discount_id = scenario.market.provenance["discount:USD"]["curve_id"]
+    accepted_discount_ids = {discount_id, f"Yield/USD/{discount_id}"}
     if (counterparty_input.obligor != scenario.trade.counterparty
             or own_input.obligor == counterparty_input.obligor
             or any(raw.currency != "USD" or raw.asof != asof
-                   or raw.discount_curve_id != discount_id
+                   or raw.discount_curve_id not in accepted_discount_ids
                    for raw in (counterparty_input, own_input))):
         raise ValueError("raw credit obligor, currency, asof and USD discount source must match FX")
     digest = curve_fingerprint(scenario.curves["USD"], (asof,), (0.,))
@@ -55,8 +56,8 @@ def bootstrap_raw_fx_usd_credit(
     settings.evaluationDate = ql.Date(asof.day, asof.month, asof.year)
     try:
         handle = ql.YieldTermStructureHandle(scenario.market.discount_curves["USD"])
-        args = dict(discount_curves={discount_id: handle},
-                    discount_source_digests={discount_id: digest})
+        args = dict(discount_curves={key: handle for key in accepted_discount_ids},
+                    discount_source_digests={key: digest for key in accepted_discount_ids})
         cp = bootstrap_spread_cds(counterparty_input, **args)
         own = bootstrap_spread_cds(own_input, **args)
     finally:
@@ -71,8 +72,12 @@ def bound_raw_fx_credit(scenario: RawStochasticGbpUsdForwardRun,
     if not isinstance(curves, RawFxUsdCreditCurves):
         raise TypeError("typed raw USD credit curves are required")
     identity = scenario.paths.identity
+    discount_id = scenario.market.provenance["discount:USD"]["curve_id"]
+    accepted_discount_ids = {discount_id, f"Yield/USD/{discount_id}"}
     if (curves.counterparty.obligor != scenario.trade.counterparty
             or curves.counterparty.currency != "USD" or curves.own.currency != "USD"
+            or curves.counterparty.discount_curve_id not in accepted_discount_ids
+            or curves.own.discount_curve_id not in accepted_discount_ids
             or curves.counterparty.discount_source_digest != curves.discount_source_digest
             or curves.own.discount_source_digest != curves.discount_source_digest
             or curves.discount_source_digest != curve_fingerprint(scenario.curves["USD"],
@@ -121,6 +126,18 @@ def value_fx_mpor_credit(
             or closeout_credit.credit.dates != (identity.clock_reference_date,) + schedule.default_dates
             or closeout_credit.credit.provenance != endpoint_credit.credit.provenance):
         raise ValueError("MPOR credit obligors, source and default dates must match endpoint binding")
+    endpoint_inputs, closeout_inputs = endpoint_credit.credit, closeout_credit.credit
+    endpoint_index = {day: i for i, day in enumerate(endpoint_inputs.dates)}
+    if (closeout_inputs.clock_id != identity.day_counter
+            or endpoint_inputs.counterparty_recovery != closeout_inputs.counterparty_recovery
+            or endpoint_inputs.own_recovery != closeout_inputs.own_recovery
+            or any(day not in endpoint_index for day in closeout_inputs.dates)
+            or any(endpoint_inputs.counterparty_survival[endpoint_index[day]] != cp
+                   or endpoint_inputs.own_survival[endpoint_index[day]] != own
+                   for day, cp, own in zip(closeout_inputs.dates,
+                                           closeout_inputs.counterparty_survival,
+                                           closeout_inputs.own_survival))):
+        raise ValueError("MPOR and endpoint credit clock, recovery and overlapping survival must match")
     if terms.currency != "USD":
         raise ValueError("USD CSA terms are required")
     margin = MarginEventSchedule(dates, margin_call_dates)

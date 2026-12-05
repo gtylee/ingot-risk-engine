@@ -1,4 +1,5 @@
 from datetime import date
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -152,3 +153,35 @@ def test_grid_refinement_preserves_discounted_payment_expectation():
     se = np.sqrt(x.var(ddof=1) / x.size + y.var(ddof=1) / y.size)
     assert abs(x.mean() - y.mean()) <= 5 * se + 1e-8
     assert a.raw_closeout.gap_source_payment_ids == b.raw_closeout.gap_source_payment_ids
+
+
+def test_same_provenance_cannot_hide_recovery_survival_or_clock_mismatch():
+    run = scenario()
+    schedule = CloseoutSchedule((BEFORE,), (AFTER,))
+    _, endpoint, closeout = raw_bindings(run, schedule)
+    def reject(changed_credit):
+        with pytest.raises(ValueError, match="clock, recovery and overlapping survival"):
+            value_fx_mpor_credit(run, schedule, endpoint,
+                                 replace(closeout, credit=changed_credit),
+                                 credit_source_kind="raw_typed", terms=CsaTerms(currency="USD"))
+    reject(replace(closeout.credit, counterparty_recovery=1))
+    reject(replace(closeout.credit, own_recovery=1))
+    reject(replace(closeout.credit, counterparty_survival=(1, 0)))
+    reject(replace(closeout.credit, own_survival=(1, 0)))
+    reject(replace(closeout.credit, clock_id="ACT/360"))
+
+
+def test_qualified_usd_discount_curve_id_preserves_raw_source_label():
+    run = scenario()
+    qualified = "Yield/USD/USD1D"
+    curves = bootstrap_raw_fx_usd_credit(
+        run, raw_credit("CPTY_A", qualified, (.01, .012, .014)),
+        raw_credit("BANK", qualified, (.008, .010, .012)))
+    assert curves.counterparty.discount_curve_id == qualified
+    assert curves.own.discount_curve_id == qualified
+    schedule = CloseoutSchedule((BEFORE,), (AFTER,))
+    endpoint = bound_raw_fx_credit(run, curves, run.values.dates)
+    closeout = bound_raw_fx_credit(run, curves, (ASOF, BEFORE))
+    result = value_fx_mpor_credit(run, schedule, endpoint, closeout,
+                                  credit_source_kind="raw_typed", terms=CsaTerms(currency="USD"))
+    assert qualified in result.closeout_adjustment.credit_provenance
