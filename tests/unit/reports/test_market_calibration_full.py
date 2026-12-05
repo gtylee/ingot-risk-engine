@@ -67,3 +67,10 @@ def test_helper_rows_fail_closed_on_missing_curves_or_uncomputed_values():
         replace(_row(), currency_code="unknown")
     with pytest.raises(ValueError, match="finite"):
         replace(_row(), amount=float("nan"))
+    empty = render_calibration_cashflows(
+        (), required_curve_ids=("EUR1D", "GBP1D", "EUR6M", "GBP6M"),
+        no_helper_curve_ids=("EUR1D", "GBP1D", "EUR6M", "GBP6M"))
+    assert len(empty.splitlines()) == 1
+    with pytest.raises(ValueError, match="complete computed"):
+        render_calibration_cashflows((_row(),), required_curve_ids=("EUR1D",),
+                                     no_helper_curve_ids=("EUR1D",))

@@ -78,7 +78,7 @@ class CalibrationCashflow:
     """One already computed ORE TradeCashflowReportData row."""
 
     market_object_id: str
-    pillar_date: date
+    pillar_date: date | None
     rate_helper_type: str
     md_label: str
     cashflow_no: int
@@ -107,8 +107,9 @@ class CalibrationCashflow:
             raise ValueError("unsupported calibration helper market object type")
         for field in ("market_object_id", "rate_helper_type", "md_label", "flow_type"):
             name(getattr(self, field), field)
-        for field in ("pillar_date", "pay_date"):
-            day(getattr(self, field))
+        day(self.pay_date)
+        if self.pillar_date is not None:
+            day(self.pillar_date)
         for field in ("accrual_start_date", "accrual_end_date", "fixing_date"):
             value = getattr(self, field)
             if value is not None:
@@ -128,11 +129,16 @@ class CalibrationCashflow:
 
 
 def render_calibration_cashflows(rows: tuple[CalibrationCashflow, ...], *,
-                                 required_curve_ids: tuple[str, ...]) -> str:
-    """Serialize typed helper rows; require every requested curve represented."""
+                                 required_curve_ids: tuple[str, ...],
+                                 no_helper_curve_ids: tuple[str, ...] = ()) -> str:
+    """Serialize helper rows, permitting source-proven direct-zero emptiness."""
     rows = tuple(rows)
-    if (not rows or any(not isinstance(row, CalibrationCashflow) for row in rows)
-            or {row.market_object_id for row in rows} != set(required_curve_ids)):
+    row_ids = {row.market_object_id for row in rows}
+    empty_ids = set(no_helper_curve_ids)
+    if (not required_curve_ids or len(set(required_curve_ids)) != len(required_curve_ids)
+            or len(empty_ids) != len(no_helper_curve_ids)
+            or any(not isinstance(row, CalibrationCashflow) for row in rows)
+            or row_ids & empty_ids or row_ids | empty_ids != set(required_curve_ids)):
         raise ValueError("complete computed helper cashflows are required")
 
     def date_cell(value: date | None) -> str:
@@ -144,7 +150,7 @@ def render_calibration_cashflows(rows: tuple[CalibrationCashflow, ...], *,
     output = []
     for row in rows:
         output.append((
-            row.market_object_type, row.market_object_id, row.pillar_date.isoformat(),
+            row.market_object_type, row.market_object_id, date_cell(row.pillar_date),
             row.rate_helper_type, row.md_label, str(row.cashflow_no), str(row.leg_no),
             row.pay_date.isoformat(), row.flow_type, num(row.amount), row.currency_code,
             num(row.coupon), num(row.accrual), date_cell(row.accrual_start_date),

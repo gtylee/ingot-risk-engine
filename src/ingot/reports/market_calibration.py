@@ -26,6 +26,7 @@ class CalibrationHelper:
     pillar_dates: tuple[date, ...]
     market_quote: float
     calibration_error: float
+    implied_quote: float | None = None
 
     def __post_init__(self) -> None:
         name(self.label, "calibration quote label")
@@ -34,6 +35,10 @@ class CalibrationHelper:
             raise ValueError("helper pillar dates must be unique calendar dates")
         number(self.market_quote, "market quote")
         number(self.calibration_error, "calibration error")
+        if self.implied_quote is not None:
+            number(self.implied_quote, "implied quote")
+            if abs((self.implied_quote - self.market_quote) - self.calibration_error) > 1e-12:
+                raise ValueError("calibration error must equal independently repriced quote minus market quote")
         object.__setattr__(self, "pillar_dates", dates)
 
 
@@ -68,8 +73,8 @@ class YieldCalibration:
         if any(t < 0 for t in vectors[0]) or any(df <= 0 for df in vectors[2]):
             raise ValueError("calibration times and discount factors must be valid")
         helpers = tuple(self.helpers)
-        if not helpers or any(not isinstance(h, CalibrationHelper) for h in helpers):
-            raise ValueError("calibration helper metadata is required")
+        if any(not isinstance(h, CalibrationHelper) for h in helpers):
+            raise ValueError("calibration helper metadata must be typed")
         if len({h.label for h in helpers}) != len(helpers):
             raise ValueError("calibration helper labels must be unique")
         seen = set()
@@ -93,9 +98,11 @@ class YieldCalibration:
 
 
 def discount_calibration_from_built_market(
-    market: BuiltMarket, currency_code: str, helpers: tuple[CalibrationHelper, ...]
+    market: BuiltMarket, currency_code: str, helpers: tuple[CalibrationHelper, ...],
+    *, selected_quotes: dict[str, float],
+    report_pillar_dates: tuple[date, ...] | None = None,
 ) -> YieldCalibration:
-    """Read actual built discount nodes; require matching computed helper data."""
+    """Sample ORE report dates; bind helpers to source quotes and repricing."""
     if not isinstance(market, BuiltMarket):
         raise ValueError("calibration source must be a BuiltMarket")
     code = currency(currency_code)
@@ -105,22 +112,45 @@ def discount_calibration_from_built_market(
         raise ValueError("required built discount curve or source provenance is missing")
     helpers = tuple(helpers)
     expected_labels = tuple(provenance.get("quote_ids", ()))
-    if not expected_labels or {helper.label for helper in helpers} != set(expected_labels):
-        raise ValueError("computed calibration helpers must match all source quote IDs")
-    nodes = tuple(curve.nodes())
-    times = tuple(float(value) for value in curve.times())
-    if not nodes or len(nodes) != len(times):
-        raise ValueError("built curve nodes and time metadata are incomplete")
-    dates = tuple(date(node[0].year(), int(node[0].month()), node[0].dayOfMonth())
-                  for node in nodes)
-    if dates[0] != market.asof:
-        raise ValueError("built curve nodes do not start at market as-of")
-    zero_rates = tuple(float(curve.zeroRate(node[0], curve.dayCounter(), ql.Continuous).rate())
-                       for node in nodes)
+    if not expected_labels or set(selected_quotes) != set(expected_labels):
+        raise ValueError("selected source quote values must match all provenance quote IDs")
+    for value in selected_quotes.values():
+        number(value, "selected source quote")
+    if provenance.get("recipe") in {"direct-zero", "source-direct-zero-simple-a360"}:
+        if helpers:
+            raise ValueError("direct-zero calibration has no rate-helper rows")
+    elif ({helper.label for helper in helpers} != set(expected_labels) or
+          any(helper.implied_quote is None or
+              abs(helper.market_quote - selected_quotes[helper.label]) > 1e-14
+              for helper in helpers)):
+        raise ValueError("computed calibration helpers must match source quotes and repriced errors")
+    asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
+    helper_dates = tuple(sorted({d for helper in helpers for d in helper.pillar_dates}))
+    if report_pillar_dates is None and helper_dates:
+        qdates = tuple(ql.Date(d.day, d.month, d.year) for d in helper_dates)
+    elif report_pillar_dates is None:
+        periods = (ql.Period(1, ql.Weeks), ql.Period(2, ql.Weeks),
+                   ql.Period(3, ql.Months), ql.Period(6, ql.Months),
+                   ql.Period(9, ql.Months), ql.Period(1, ql.Years),
+                   ql.Period(2, ql.Years), ql.Period(3, ql.Years),
+                   ql.Period(5, ql.Years), ql.Period(7, ql.Years),
+                   ql.Period(10, ql.Years), ql.Period(15, ql.Years),
+                   ql.Period(20, ql.Years), ql.Period(30, ql.Years))
+        qdates = tuple(asof + period for period in periods)
+    else:
+        dates = tuple(report_pillar_dates)
+        if not dates or any(day(d) <= market.asof for d in dates) or any(
+                b <= a for a, b in zip(dates, dates[1:])):
+            raise ValueError("configured ORE report pillar dates must increase after as-of")
+        qdates = tuple(ql.Date(d.day, d.month, d.year) for d in dates)
+    dates = tuple(date(qd.year(), int(qd.month()), qd.dayOfMonth()) for qd in qdates)
+    times = tuple(float(curve.timeFromReference(qd)) for qd in qdates)
+    zero_rates = tuple(float(curve.zeroRate(qd, curve.dayCounter(), ql.Continuous).rate())
+                       for qd in qdates)
     return YieldCalibration(
         str(provenance["curve_id"]).rsplit("/", 1)[-1], code,
         curve.dayCounter().name(), dates, times, zero_rates,
-        tuple(float(node[1]) for node in nodes), helpers,
+        tuple(float(curve.discount(qd)) for qd in qdates), helpers,
     )
 
 

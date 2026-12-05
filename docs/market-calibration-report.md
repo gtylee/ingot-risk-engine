@@ -13,10 +13,14 @@ appear after the pillar rows.
 this bounded yield-curve row order with complete typed inputs. It requires an
 explicit manifest of all requested curve IDs, every pillar vector, and every
 computed helper quote and repricing error. Missing or ambiguous fields fail.
-`discount_calibration_from_built_market` reads actual discount nodes, times,
-discounts, day counter, and zero rates from an existing `BuiltMarket`; it
-requires computed helper metadata matching every provenance quote ID. It
-does not invent calibration errors.
+`discount_calibration_from_built_market` samples an existing `BuiltMarket` at
+ORE's configured report dates, helper pillar dates, or the 14 source default
+periods when neither exists. It reads times, discounts, day counter, and zero
+rates from the built curve. Direct-zero curves legitimately have no helper
+rows; their selected source quote values must still match provenance. Helper
+curves require selected quote values and independently repriced implied quotes
+whose differences match the supplied calibration errors. The adapter does not
+invent calibration errors.
 
 The original MinimalSetup `ore.xml` does not disable today's-market
 calibration reporting. Pinned ORE defaults to enabled and includes other
@@ -34,6 +38,8 @@ until the volatility and helper-cashflow sections have executable serializers.
 cash-flow schema using already computed typed rows, with native column order,
 ten decimal places on most numeric fields, four on notional, and `#N/A` for
 explicitly absent optional values. It requires every requested curve to have
-supplied rows. It does not calculate helper cash flows. The complete original
+supplied rows or explicit source-proven direct-zero status. All four raw
+MinimalSetup curves are direct-zero, so their helper cash-flow subreport has
+only its header. It does not calculate helper cash flows. The complete original
 default report remains gated and is not connected to the CLI. No native ORE
 executable or historical output was used.
