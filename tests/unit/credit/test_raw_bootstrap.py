@@ -1,0 +1,130 @@
+from datetime import date
+import json
+import subprocess
+import sys
+
+import pytest
+import QuantLib as ql
+
+from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
+from ingot.credit.bootstrap import bootstrap_spread_cds, credit_inputs_on_dates
+
+
+ASOF = date(2026, 1, 5)
+CONVENTIONS = """<Conventions><CDS><Id>STD</Id><SettlementDays>1</SettlementDays>
+<Calendar>WeekendsOnly</Calendar><Frequency>Quarterly</Frequency>
+<PaymentConvention>Following</PaymentConvention><Rule>CDS2015</Rule>
+<DayCounter>A360</DayCounter><SettlesAccrual>true</SettlesAccrual>
+<PaysAtDefaultTime>true</PaysAtDefaultTime></CDS></Conventions>"""
+
+
+def config(obligor="BANK", discount="Yield/USD/OIS", type_="SpreadCDS"):
+    return f"""<DefaultCurves><DefaultCurve><CurveId>{obligor}</CurveId>
+<Currency>USD</Currency><Type>{type_}</Type><DiscountCurve>{discount}</DiscountCurve>
+<DayCounter>A365</DayCounter><RecoveryRate>RECOVERY_RATE/RATE/{obligor}/SR/USD</RecoveryRate>
+<Quotes><Quote>CDS/CREDIT_SPREAD/{obligor}/SR/USD/1Y</Quote>
+<Quote>CDS/CREDIT_SPREAD/{obligor}/SR/USD/3Y</Quote>
+<Quote>CDS/CREDIT_SPREAD/{obligor}/SR/USD/5Y</Quote></Quotes>
+<Conventions>STD</Conventions></DefaultCurve></DefaultCurves>"""
+
+
+def market(obligor="BANK", recovery=.4, spreads=(.01, .012, .014)):
+    return "\n".join([f"20260105 RECOVERY_RATE/RATE/{obligor}/SR/USD {recovery}"] +
+                     [f"20260105 CDS/CREDIT_SPREAD/{obligor}/SR/USD/{tenor}Y {spread}"
+                      for tenor, spread in zip((1, 3, 5), spreads)])
+
+
+def discount():
+    return ql.YieldTermStructureHandle(
+        ql.FlatForward(ql.Date(5, 1, 2026), .02, ql.Actual365Fixed()))
+
+
+@pytest.mark.parametrize("obligor", ["BANK", "CPTY_A"])
+def test_raw_multi_maturity_bootstrap_reprices_and_samples(obligor):
+    raw = parse_spread_cds_inputs(asof=ASOF, curve_id=obligor,
+                                  curveconfig_xml=config(obligor),
+                                  conventions_xml=CONVENTIONS,
+                                  market_text=market(obligor), obligor=obligor)
+    curve = bootstrap_spread_cds(raw, discount_curves={"Yield/USD/OIS": discount()})
+    assert curve.recovery == .4
+    assert curve.day_count == "Actual/365 (Fixed)"
+    assert curve.discount_curve_id == "Yield/USD/OIS"
+    assert len(curve.pillar_dates) == 3
+    assert max(map(abs, curve.quote_residuals)) <= 1e-10
+    assert all(a > b for a, b in zip(curve.pillar_survival, curve.pillar_survival[1:]))
+    # First-year survival is close to the flat-hazard hand estimate
+    # exp(-spread * time / loss-given-default).
+    assert curve.pillar_survival[0] == pytest.approx(0.984, abs=.003)
+    assert curve.survival(curve.pillar_dates, obligor=obligor) == pytest.approx(curve.pillar_survival)
+    assert {key for key, _ in curve.source_digests} == {"curveconfig", "conventions", "market"}
+    with pytest.raises(ValueError, match="obligor"):
+        curve.survival(curve.pillar_dates, obligor="OTHER")
+
+
+def test_missing_quote_recovery_and_discount_mapping_fail_closed():
+    with pytest.raises(ValueError, match="missing market quote"):
+        parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                conventions_xml=CONVENTIONS,
+                                market_text="\n".join(market().splitlines()[:-1]), obligor="BANK")
+    with pytest.raises(ValueError, match="recovery"):
+        parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                conventions_xml=CONVENTIONS,
+                                market_text=market(recovery=1), obligor="BANK")
+    raw = parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                  conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+    with pytest.raises(ValueError, match="configured discount curve"):
+        bootstrap_spread_cds(raw, discount_curves={"Yield/USD/WRONG": discount()})
+
+
+def test_wrong_obligor_and_unsupported_type_rejected():
+    with pytest.raises(ValueError, match="obligor"):
+        parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                conventions_xml=CONVENTIONS, market_text=market(), obligor="OTHER")
+    with pytest.raises(ValueError, match="only SpreadCDS"):
+        parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(type_="Price"),
+                                conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+
+
+def test_existing_credit_input_adapter_uses_requested_obligors():
+    curves = []
+    for obligor in ("BANK", "CPTY_A"):
+        raw = parse_spread_cds_inputs(asof=ASOF, curve_id=obligor,
+                                      curveconfig_xml=config(obligor),
+                                      conventions_xml=CONVENTIONS,
+                                      market_text=market(obligor), obligor=obligor)
+        curves.append(bootstrap_spread_cds(raw, discount_curves={"Yield/USD/OIS": discount()}))
+    dates = (ASOF, date(2026, 7, 5), date(2027, 1, 5))
+    sampled = credit_inputs_on_dates(curves[0], curves[1], dates,
+                                     counterparty_obligor="BANK", own_obligor="CPTY_A",
+                                     clock_id="Actual/365 (Fixed)")
+    assert sampled.dates == dates
+    assert sampled.counterparty_survival[0] == sampled.own_survival[0] == 1
+    assert sampled.counterparty_recovery == sampled.own_recovery == .4
+    with pytest.raises(ValueError, match="obligor"):
+        credit_inputs_on_dates(curves[0], curves[1], dates,
+                               counterparty_obligor="WRONG", own_obligor="CPTY_A",
+                               clock_id="Actual/365 (Fixed)")
+
+
+def test_independent_process_pinned_pythonore_helper_recipe():
+    """Pinned PythonORE 2d13a0e9a recipe, run without importing its runtime."""
+    raw = parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                  conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+    ours = bootstrap_spread_cds(raw, discount_curves={"Yield/USD/OIS": discount()})
+    code = """import json, QuantLib as ql
+ref=ql.Date(5,1,2026)
+ql.Settings.instance().evaluationDate=ref
+d=ql.YieldTermStructureHandle(ql.FlatForward(ref,.02,ql.Actual365Fixed()))
+helpers=[ql.SpreadCdsHelper(ql.QuoteHandle(ql.SimpleQuote(s)),ql.Period(t,ql.Years),1,
+  ql.WeekendsOnly(),ql.Quarterly,ql.Following,ql.DateGeneration.CDS2015,
+  ql.Actual360(),.4,d,True,True,ql.Date(),model=ql.CreditDefaultSwap.Midpoint)
+  for t,s in ((1,.01),(3,.012),(5,.014))]
+curve=ql.PiecewiseFlatHazardRate(ref,helpers,ql.Actual365Fixed())
+print(json.dumps([[h.pillarDate().ISO(),curve.survivalProbability(h.pillarDate())]
+                  for h in helpers]))
+"""
+    process = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                             text=True, check=True)
+    independent = json.loads(process.stdout)
+    assert [row[0] for row in independent] == [day.isoformat() for day in ours.pillar_dates]
+    assert [row[1] for row in independent] == pytest.approx(ours.pillar_survival, abs=1e-10)
