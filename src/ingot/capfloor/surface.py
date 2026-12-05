@@ -1,0 +1,139 @@
+"""Resolved optionlet surface, interpolation and market container."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date, datetime
+from math import isfinite
+from types import MappingProxyType
+from typing import Mapping
+import QuantLib as ql
+from ingot.adapters.ore_input import UnsupportedInputError
+from .conventions import _qldate
+
+
+@dataclass(frozen=True, slots=True)
+class NormalOptionletSurface:
+    index: str
+    fixing_dates: tuple[date, ...]
+    fixing_times: tuple[float, ...]
+    strikes: tuple[tuple[float, ...], ...]
+    volatilities: tuple[tuple[float, ...], ...]
+    quote_ids: tuple[tuple[str, ...], ...]
+    term_expiry_dates: tuple[date, ...]
+    term_quote_ids: tuple[tuple[tuple[float, str], ...], ...]
+    provenance: str
+    _adapter: object
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.index, str) or not self.index.strip():
+            raise ValueError("surface index must be non-empty")
+        object.__setattr__(self, "index", self.index.strip().upper())
+        n = len(self.fixing_dates)
+        if not n or not (len(self.fixing_times) == len(self.strikes) == len(self.volatilities) == len(self.quote_ids) == n):
+            raise ValueError("optionlet surface rows must be non-empty and have matching lengths")
+        if any(len(k) != len(v) or len(k) == 0 for k, v in zip(self.strikes, self.volatilities)):
+            raise ValueError("each optionlet row must have matching non-empty strikes and vols")
+        if any(tuple(sorted(k)) != k or len(set(k)) != len(k) for k in self.strikes):
+            raise ValueError("optionlet strikes must be strictly increasing")
+        if any(len(qids) != len(strikes) for qids, strikes in zip(self.quote_ids, self.strikes)):
+            raise ValueError("optionlet quote provenance must match strike rows")
+        if any(not isfinite(t) for t in self.fixing_times) or any(b <= a for a, b in zip(self.fixing_times, self.fixing_times[1:])):
+            raise ValueError("optionlet fixing times must be finite and strictly increasing")
+        if any(b <= a for a, b in zip(self.fixing_dates, self.fixing_dates[1:])):
+            raise ValueError("optionlet fixing dates must be strictly increasing")
+        if len(self.term_expiry_dates) != len(self.term_quote_ids):
+            raise ValueError("term quote provenance must match expiry dates")
+        if any(not isfinite(v) or v < 0 for row in self.volatilities for v in row):
+            raise ValueError("optionlet vols must be finite and non-negative")
+
+    def source_quote_ids(self, fixing_date: date, strike: float) -> tuple[str, ...]:
+        """Select the nearest expiry/strike input nodes used for provenance."""
+        if not self.term_expiry_dates:
+            return ()
+        expiry_ix = min(range(len(self.term_expiry_dates)),
+                        key=lambda i: abs((self.term_expiry_dates[i] - fixing_date).days))
+        row = self.term_quote_ids[expiry_ix]
+        if not row:
+            return ()
+        for node_strike, quote_id in row:
+            if abs(node_strike - strike) <= 1e-14:
+                return (quote_id,)
+        for (low_strike, low_id), (high_strike, high_id) in zip(row, row[1:]):
+            if low_strike < strike < high_strike:
+                return low_id, high_id
+        nearest = min(row, key=lambda pair: abs(pair[0] - strike))
+        return (nearest[1],)
+
+    def volatility(self, fixing_date: date, strike: float) -> float:
+        """Return stripped normal vol, rejecting any expiry/strike extrapolation."""
+        if isinstance(fixing_date, datetime) or not isinstance(fixing_date, date):
+            raise ValueError("fixing_date must be a calendar date")
+        if not isfinite(strike):
+            raise ValueError("strike must be finite")
+        if fixing_date < self.fixing_dates[0] or fixing_date > self.fixing_dates[-1]:
+            raise UnsupportedInputError(f"fixing date {fixing_date} is outside calibrated optionlet dates for {self.index}")
+        hi = next((i for i, node in enumerate(self.fixing_dates) if node >= fixing_date), len(self.fixing_dates) - 1)
+        lo = max(0, hi - 1)
+        strike_min = max(self.strikes[lo][0], self.strikes[hi][0])
+        strike_max = min(self.strikes[lo][-1], self.strikes[hi][-1])
+        if strike < strike_min - 1e-14 or strike > strike_max + 1e-14:
+            raise UnsupportedInputError(f"strike {strike:g} is outside calibrated optionlet range for {self.index} on {fixing_date}")
+        try:
+            value = float(self._adapter.volatility(_qldate(fixing_date), float(strike)))
+        except UnsupportedInputError:
+            raise
+        except Exception as exc:
+            raise UnsupportedInputError(f"cannot interpolate calibrated normal optionlet for {self.index} on {fixing_date}") from exc
+        if not isfinite(value) or value < 0:
+            raise ValueError("interpolated optionlet volatility is invalid")
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class CapFloorMarket:
+    surfaces: Mapping[str, NormalOptionletSurface]
+    provenance: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        normalized = {k.upper(): v for k, v in self.surfaces.items()}
+        if any(not isinstance(v, NormalOptionletSurface) or k != v.index for k, v in normalized.items()):
+            raise ValueError("cap/floor market surfaces must be keyed by their normalized index")
+        object.__setattr__(self, "surfaces", MappingProxyType(normalized))
+        object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
+
+    def surface(self, index: str) -> NormalOptionletSurface:
+        try:
+            return self.surfaces[index.upper()]
+        except KeyError as exc:
+            raise UnsupportedInputError(f"no calibrated cap/floor surface for index {index!r}") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class _LinearOptionletAdapter:
+    """Native ORE's Linear/Linear optionlet interpolation in Python form."""
+    asof: ql.Date
+    day_counter: ql.DayCounter
+    fixing_dates: tuple[ql.Date, ...]
+    strikes: tuple[float, ...]
+    rows: tuple[tuple[float, ...], ...]
+
+    def volatility(self, fixing_date: ql.Date, strike: float) -> float:
+        t = self.day_counter.yearFraction(self.asof, fixing_date)
+        times = tuple(self.day_counter.yearFraction(self.asof, d) for d in self.fixing_dates)
+        if t <= times[0]:
+            row = self.rows[0]
+        else:
+            hi = next((i for i, x in enumerate(times) if x >= t), len(times) - 1)
+            lo = max(0, hi - 1)
+            if hi == lo:
+                row = self.rows[hi]
+            else:
+                w = (t - times[lo]) / (times[hi] - times[lo])
+                row = tuple(a + w * (b - a) for a, b in zip(self.rows[lo], self.rows[hi]))
+        if strike <= self.strikes[0]:
+            return row[0]
+        if strike >= self.strikes[-1]:
+            return row[-1]
+        hi = next(i for i, x in enumerate(self.strikes) if x >= strike)
+        lo = hi - 1
+        w = (strike - self.strikes[lo]) / (self.strikes[hi] - self.strikes[lo])
+        return row[lo] + w * (row[hi] - row[lo])

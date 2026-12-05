@@ -250,6 +250,8 @@ def test_runner_report_records_contract_and_effective_source_hash():
     assert len(source["effective_python_source_sha256"]) == 64
     assert source["source_file_count"] > 0
     assert "adapters" in source["source_hash_scope"]
+    assert "src/ingot/capfloor/__init__.py" in source["source_file_sha256"]
+    assert "src/ingot/capfloor.py" not in source["source_file_sha256"]
 
 
 def test_report_row_types_width_and_declared_absence_markers():

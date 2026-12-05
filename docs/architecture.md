@@ -36,7 +36,7 @@ does not publish a partial valuation.
 | Raw boundary | `src/ingot/adapters/ore_input.py`, `domain.py` | Parse the supported pricing XML subset into frozen typed values. |
 | ORE simulation definitions | `src/ingot/ore_definitions/` | Preserve supported simulation/model/market XML fields as immutable definitions and report execution blockers; no XML-to-scenario runner exists. |
 | Market | `market_types.py`, `market.py` | Select raw quotes, construct configured curves and FX/fixing state, and compile contractual schedules. QuantLib is confined to this layer. |
-| Deterministic pricing | `pricing.py`, `capfloor.py` | Price evaluated signed cashflows, FX forwards, and normal-vol cap/floors without reopening files. |
+| Deterministic pricing | `pricing.py`, `capfloor/` | Price evaluated signed cashflows, FX forwards, and normal-vol cap/floors without reopening files. |
 | Reports and command | `reports/ore_csv.py`, `engine.py`, `cli.py` | Orchestrate one request, create the supported CSV schema, and return a nonzero command status on errors. |
 | Curves and paths | `curve_views.py`, `scenario_identity.py`, `simulation/` | Expose continuous discount curves and explicitly labelled LGM/limited FX factor paths. |
 | Path valuation | `scenario_pricing/` | Value the supported single-currency EUR swap from explicit path states and curve views. |

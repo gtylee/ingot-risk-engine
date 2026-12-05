@@ -14,7 +14,7 @@ path order, and the point at which discounting occurs.
 | Add an immutable request/result field | `src/ingot/domain.py` | Validate units, dates and mutually exclusive contract fields. |
 | Add a market mapping or supported curve recipe | `src/ingot/market.py`, `market_types.py` | Keep QuantLib and raw-file reads in market construction; preserve quote provenance. |
 | Change deterministic signed amounts | `src/ingot/pricing.py` | Operate on evaluated flows and explicit context only. |
-| Change cap/floor stripping or valuation | `src/ingot/capfloor.py` | Keep term quotes distinct from optionlet vols and keep index/coupon accrual separate. |
+| Change cap/floor stripping or valuation | `src/ingot/capfloor/` | Keep term quotes distinct from optionlet vols and keep index/coupon accrual separate. |
 | Change report shape or CSV fields | `src/ingot/reports/ore_csv.py` | Update its explicit schema and external comparator tolerance declarations together. |
 | Change scenario math | `src/ingot/simulation/` | Preserve model-time units, labelled measure, seed and path axis. |
 | Change pathwise swap lifecycle | `src/ingot/scenario_pricing/` | Include event dates, retain fixed coupons after fixing, remove paid coupons from remaining value. |

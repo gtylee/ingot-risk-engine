@@ -81,7 +81,7 @@ def _source_provenance() -> dict[str, Any]:
         ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=REPO
     ).decode("utf-8", errors="surrogateescape").split("\0")
     paths = sorted({path for path in tracked + untracked
-                    if path and Path(path).suffix == ".py"})
+                    if path and Path(path).suffix == ".py" and (REPO / path).is_file()})
     file_hashes = {path: sha256_bytes((REPO / path).read_bytes()) for path in paths}
     payload = "".join(f"{path}\0{file_hashes[path]}\n" for path in paths).encode("utf-8")
     dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
