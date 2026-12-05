@@ -1,6 +1,7 @@
 import csv
 import json
 from pathlib import Path
+import shutil
 
 from ingot.cli import main
 from ingot.adapters import minimal_setup_compat_cli as compat_cli
@@ -73,3 +74,49 @@ def test_packaged_selector_view_rejects_changed_raw_ore(tmp_path):
             raise AssertionError("changed source unexpectedly accepted")
     except ValueError as exc:
         assert "unchanged packaged MinimalSetup ore.xml" in str(exc)
+
+
+def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
+    tmp_path,capsys):
+    input_dir=tmp_path/'Input'
+    input_dir.mkdir()
+    for name in compat_cli._SOURCE_FILES:
+        shutil.copyfile(NATIVE/name,input_dir/name)
+    assert main([str(input_dir/'ore.xml')])==2
+    output=tmp_path/'Output'
+    manifest=json.loads((output/'ingot_compatibility_xva.json').read_text())
+    assert capsys.readouterr().err==(
+        'Computed MinimalSetup bounded diagnostics; the original request remains '
+        'incomplete (simulation, xva).\n')
+
+    assert manifest['ordinary_request_complete'] is False
+    assert manifest['blocked_analytics']==[
+        ['simulation','original joint EUR/GBP/FX model and cube are not native-equivalent'],
+        ['xva','source pathwise marks, closeout and native CVA gate remain open']]
+    assert manifest['unavailable_report_details']==[]
+    assert manifest['computed_market_calibration_reports']==[
+        'todaysmarketcalibration.csv','todaysmarketcalibration_cashflows.csv']
+    assert manifest['market_calibration_manifest']=={
+        'yield_curve_ids':['EUR1D','GBP1D','EUR6M','GBP6M'],
+        'fx_vol_ids':['EURGBP'],
+        'ir_vol_ids':['SwaptionVolatility/EUR/EUR_SWPTN',
+                      'SwaptionVolatility/GBP/GBP_SWPTN'],
+        'helper_cashflow_rows':0,
+    }
+    assert manifest['native_ore_executable_run'] is False
+    assert manifest['reference_outputs_read'] is False
+    assert set(path.name for path in output.iterdir())=={
+        'npv.csv','flows.csv','curves.csv','todaysmarketcalibration.csv',
+        'todaysmarketcalibration_cashflows.csv','ingot_compatibility_xva.json',
+        'ingot_compatibility_cube.csv','ingot_compatibility_exposure.csv'}
+    calibration=(output/'todaysmarketcalibration.csv').read_text()
+    assert len(calibration.splitlines())==223
+    helper_cashflows=(output/'todaysmarketcalibration_cashflows.csv').read_text()
+    assert helper_cashflows.splitlines()==[
+        '#MarketObjectType,MarketObjectId,PillarDate,RateHelperType,MdLabel,'
+        'CashflowNo,LegNo,PayDate,FlowType,Amount,Currency,Coupon,Accrual,'
+        'AccrualStartDate,AccrualEndDate,AccruedAmount,fixingDate,fixingValue,'
+        'Notional,DiscountFactor,PresentValue,FXRate(Local-Base),'
+        'PresentValue(Base),BaseCurrency']
+    assert [name for name,_ in manifest['blocked_analytics']]==['simulation','xva']
+    assert 'native joint simulation and XVA reports remain gated' in manifest['report_status']

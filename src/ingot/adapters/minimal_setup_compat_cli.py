@@ -13,7 +13,14 @@ from contextlib import contextmanager
 from hashlib import sha256
 from xml.etree import ElementTree as ET
 
+from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
+from ingot.reports.market_calibration_full import (
+    MARKET_CALIBRATION_CASHFLOWS_FILENAME,
+)
 from ingot.reports.minimal_setup import render_original_minimal_setup_reports
+from ingot.reports.minimal_setup_calibration import (
+    build_minimal_setup_default_calibration_reports,
+)
 from ingot.scenario_pricing.minimal_setup_ore_compatibility import (
     run_minimal_setup_ore_compatibility)
 
@@ -82,10 +89,10 @@ def _packaged_default_selector_view(native_input: Path):
 def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = None) -> dict[str,object]:
     """Run the ordinary one-argument CLI's exact-input bounded XVA route.
 
-    It emits supported deterministic reports and separately labelled INGOT
-    path/XVA diagnostics. The return manifest remains incomplete because the
-    original request also asks for native simulation/XVA reports and the
-    today's-market calibration report.
+    It emits supported deterministic reports, source-bound market calibration
+    reports, and separately labelled INGOT path/XVA diagnostics. The return
+    manifest remains incomplete because native joint simulation and XVA
+    reports are not yet supported.
     """
     original_path=Path(ore_xml)
     if original_path.is_symlink():
@@ -102,6 +109,8 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     run_id=f"minimal-setup-ordinary:{source_sha}:1000:42"
     with _packaged_default_selector_view(native) as companion:
         reports=render_original_minimal_setup_reports(native,companion)
+        calibration_reports=build_minimal_setup_default_calibration_reports(
+            native,companion)
         diagnostic=run_minimal_setup_ore_compatibility(native,companion,
             path_count=1000,run_id=run_id)
     ordinary_npv=diagnostic.ordinary_t0
@@ -110,6 +119,13 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
             or diagnostic.paths.identity.run_id!=run_id
             or diagnostic.paths.identity.path_ids!=tuple(range(1000))):
         raise ArithmeticError("ordinary report NPV and raw XVA t0 differ")
+    calibration_detail=tuple(item for item in reports.unavailable_report_details
+                             if item[0]=="curves:today_market_calibration")
+    if len(calibration_detail)!=1:
+        raise ValueError("MinimalSetup report bundle did not declare its calibration report boundary")
+    unavailable_report_details=tuple(
+        item for item in reports.unavailable_report_details
+        if item[0]!="curves:today_market_calibration")
     result={
         "schema":"ingot-minimal-setup-ordinary-cli-diagnostic-v1",
         "source_ore_xml_sha256":source_sha,
@@ -124,9 +140,18 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "ordinary_request_complete":False,
         "requested_analytics":reports.requested_analytics,
         "computed_deterministic_reports":reports.report_analytics,
+        "computed_market_calibration_reports":(
+            MARKET_CALIBRATION_FILENAME,MARKET_CALIBRATION_CASHFLOWS_FILENAME),
+        "market_calibration_manifest":{
+            "yield_curve_ids":calibration_reports.manifest.yield_curve_ids,
+            "fx_vol_ids":calibration_reports.manifest.fx_vol_ids,
+            "ir_vol_ids":calibration_reports.manifest.ir_vol_ids,
+            "helper_cashflow_rows":max(
+                0,len(calibration_reports.helper_cashflows_csv.splitlines())-1),
+        },
         "computed_pathwise_diagnostic":diagnostic.scope,
         "blocked_analytics":reports.blocked_analytics,
-        "unavailable_report_details":reports.unavailable_report_details,
+        "unavailable_report_details":unavailable_report_details,
         "path_count":1000,
         "seed":42,
         "run_id":diagnostic.paths.identity.run_id,
@@ -150,11 +175,13 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "source_observation_grid":"81x6M EUR/GBP; EUR state only",
         "market_view":"ORE sampled-tenor curves with separate process and source-curve clocks",
         "random_stream":"SobolBrownianBridge / JoeKuoD7 / Steps / seed 42 from raw simulation.xml",
-        "report_status":"partial; source-compatible EUR diagnostic, full ORE simulation/XVA/calibration reports remain gated",
+        "report_status":"partial; source-bound market calibration reports and an EUR simulation/XVA diagnostic are emitted, while native joint simulation and XVA reports remain gated",
         "native_ore_executable_run":False,
         "reference_outputs_read":False,
     }
     content=dict(reports.reports)
+    content[MARKET_CALIBRATION_FILENAME]=calibration_reports.market_calibration_csv
+    content[MARKET_CALIBRATION_CASHFLOWS_FILENAME]=calibration_reports.helper_cashflows_csv
     content["ingot_compatibility_xva.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
     dates=diagnostic.paths.grid.calendar_dates
     process_times=diagnostic.paths.grid.model_times

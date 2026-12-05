@@ -71,11 +71,16 @@ PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot \
   /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml
 ```
 
-The command exits with status 2 and names the remaining simulation, XVA, and
-today's-market calibration report gates. Its manifest sets
-`ordinary_request_complete` to false; these files do not claim unchanged ORE
-acceptance or native simulation parity. No companion checkout or expected
-output is read by this route.
+The command also writes `todaysmarketcalibration.csv` and
+`todaysmarketcalibration_cashflows.csv`, computed from the same raw input
+files. The latter contains the native header only because the selected four
+yield curves are direct-zero curves with no rate-helper cashflows. The
+calibration manifest records the four yield curves, EURGBP FX volatility,
+both swaption volatility objects, and zero helper rows. The command still
+exits with status 2 and names simulation and XVA as the remaining blocked
+analytics. Its manifest sets `ordinary_request_complete` to false; these files
+do not claim unchanged ORE acceptance or native joint simulation/XVA parity.
+No companion checkout or expected output is read by this route.
 
 The ordinary route uses `run_minimal_setup_ore_compatibility`, which follows
 the source `simulation.xml`: Actual/Actual ISDA process times, ACT/360

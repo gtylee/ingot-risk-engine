@@ -40,8 +40,9 @@ def main(argv: list[str] | None = None) -> int:
             manifest=run_original_minimal_setup_cli(args.ore_xml)
             blocked=", ".join(name for name,_ in manifest["blocked_analytics"])
             unavailable=", ".join(name for name,_ in manifest["unavailable_report_details"])
+            remaining="; ".join(value for value in (blocked,unavailable) if value)
             print("Computed MinimalSetup bounded diagnostics; the original request "
-                  f"remains incomplete ({blocked}; {unavailable}).",file=sys.stderr)
+                  f"remains incomplete ({remaining}).",file=sys.stderr)
             return 2
         result = run(args.ore_xml)
     except Exception as exc:
