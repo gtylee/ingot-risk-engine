@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+from datetime import date
+from math import log
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import QuantLib as ql
+
+from ingot.calibration.minimal_setup_joint import (
+    calibrate_minimal_setup_joint,
+    cross_cclgm_fx_variance,
+)
+from ingot.calibration.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.simulation.lgm import LGM1F, LGMParams
+from ingot.simulation.lgm_coordinates import effective_alpha
+from ingot.simulation.minimal_setup_joint_paths import (
+    _transition_moments,
+    simulate_minimal_setup_joint,
+)
+from ingot.simulation.sobol_bridge import SobolBridgeStream
+
+
+ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+GBP_PIN = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+
+
+@pytest.fixture(scope="module")
+def joint():
+    return calibrate_minimal_setup_joint(ENGINE, GBP_PIN, max_alpha=0.2,
+                                         max_sigma=0.5)
+
+
+def test_pinned_minimalsetup_eur_gbp_and_cross_currency_baskets(joint):
+    assert len(joint.eur_fit.market_prices) == 11
+    assert len(joint.gbp_fit.market_prices) == 11
+    assert len(joint.fx_fit.market_prices) == 6
+    assert max(map(abs, joint.eur_fit.price_residuals)) <= 1e-8
+    assert max(map(abs, joint.gbp_fit.price_residuals)) <= 1e-8
+    assert max(map(abs, joint.fx_fit.price_residuals)) <= 1e-8
+    assert joint.eur_fit.model_clock == "ACT/360"
+    assert joint.gbp_fit.model_clock == "ACT/365F"
+    assert joint.fx_fit.eur_model_clock == "ACT/360"
+    assert joint.fx_fit.gbp_model_clock == "ACT/365F"
+    assert joint.fx_fit.process_clock == "Actual/Actual (ISDA)"
+    assert joint.process_clock == "Actual/Actual (ISDA)"
+    assert joint.measure == "LGM"
+    gbp = build_minimal_gbp_swaption_basket(GBP_PIN)
+    for target, instrument in zip(gbp.targets, gbp.instruments):
+        expected_index, expected_tenor = (
+            ("GBP-CMS-1Y", "3M") if target.swap_tenor == "1Y"
+            else ("GBP-CMS-30Y", "6M"))
+        assert target.swap_index == expected_index
+        assert instrument.convention.floating_frequency == expected_tenor
+        assert target.price == pytest.approx(target.independent_price, abs=1e-12)
+        assert target.price == pytest.approx(instrument.target_price, abs=1e-15)
+
+
+def test_pinned_crosscclgm_target_prices_independent_black_reprice(joint):
+    targets = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets
+    assert len(targets) == 6
+    for i, target in enumerate(targets):
+        assert target.target_eur_per_gbp == pytest.approx(joint.fx_fit.market_prices[i], abs=1e-15)
+        assert target.helper_forward == pytest.approx(joint.fx_fit.target_forwards[i], abs=1e-15)
+        assert target.date_forward == pytest.approx(joint.fx_fit.date_forwards[i], abs=1e-15)
+        assert joint.fx_fit.model_forwards[i] == pytest.approx(target.date_forward, abs=1e-12)
+        variance = cross_cclgm_fx_variance(target.eur_time, joint.eur_params,
+            joint.gbp_params, joint.fx_fit.sigma_times, joint.fx_fit.sigma_values,
+            joint.model_correlation)
+        assert variance == pytest.approx(joint.fx_fit.model_variances[i], abs=1e-12)
+        _, independent_process_covariance = _transition_moments(
+            joint, 0.0, target.eur_time)
+        assert independent_process_covariance[2, 2] == pytest.approx(variance, abs=2e-12)
+        option = ql.Option.Call if joint.fx_fit.option_types[i] == "Call" else ql.Option.Put
+        price = ql.blackFormula(option, joint.fx_fit.strikes[i],
+            joint.fx_fit.model_forwards[i], np.sqrt(variance),
+            joint.fx_fit.domestic_discounts[i])
+        assert price == pytest.approx(joint.fx_fit.model_prices[i], abs=1e-12)
+    # FxEqOptionHelper discounts both currencies at its EUR time, whereas
+    # AnalyticCcLgmFxOptionEngine uses dated discount factors for its forward.
+    # Preserve and expose this source convention difference; it is not fitted away.
+    gaps = tuple(abs(a - b) for a, b in zip(joint.fx_fit.target_forwards,
+                                            joint.fx_fit.date_forwards))
+    assert max(gaps) > 0.004
+    assert gaps[-1] == pytest.approx(0.004066944325841204, abs=1e-12)
+
+
+def _independent_process_moments(joint, start: float, end: float):
+    """Direct high-order quadrature of the pinned CrossAssetStateProcess rows."""
+    eur, gbp = joint.eur_params, joint.gbp_params
+    me, mg = LGM1F(eur), LGM1F(gbp)
+    he_b, hg_b = me.H(end), mg.H(end)
+    edges = sorted({start, end,
+        *(t for p in (eur, gbp) for t in (*p.alpha_times, *p.kappa_times)
+          if start < t < end),
+        *(t for t in joint.fx_fit.sigma_times if start < t < end)})
+    nodes, weights = np.polynomial.legendre.leggauss(256)
+    rho = np.asarray(joint.model_correlation)
+    covariance = np.zeros((3, 3))
+    drift_gbp = 0.0
+    for left, right in zip(edges, edges[1:]):
+        us = 0.5 * (right + left) + 0.5 * (right - left) * nodes
+        ws = 0.5 * (right - left) * weights
+        for t, w in zip(us, ws):
+            t = float(t)
+            ae, ag = effective_alpha(eur, t), effective_alpha(gbp, t)
+            sigma = joint.fx_fit.sigma_values[
+                int(np.searchsorted(joint.fx_fit.sigma_times, t, side="right"))]
+            diffusion = np.asarray([
+                [ae, 0.0, 0.0],
+                [0.0, ag, 0.0],
+                [(he_b - me.H(t)) * ae, -(hg_b - mg.H(t)) * ag, sigma],
+            ])
+            covariance += w * diffusion @ rho @ diffusion.T
+            drift_gbp += w * (-mg.H(t) * ag * ag + me.H(t) * ae * ag * rho[0, 1])
+    carry = log(joint.gbp_curve.discount(end) / joint.gbp_curve.discount(start)
+                * joint.eur_curve.discount(start) / joint.eur_curve.discount(end))
+    # Evaluate the exact source fx_expectation_1 equation independently.
+    int_he2, int_hg2, int_h_ehg = 0.0, 0.0, 0.0
+    int_he_ag, int_hg_ag2, int_sigma2 = 0.0, 0.0, 0.0
+    for left, right in zip(edges, edges[1:]):
+        us = 0.5 * (right + left) + 0.5 * (right - left) * nodes
+        ws = 0.5 * (right - left) * weights
+        for t, w in zip(us, ws):
+            t = float(t)
+            ae, ag = effective_alpha(eur, t), effective_alpha(gbp, t)
+            sigma = joint.fx_fit.sigma_values[
+                int(np.searchsorted(joint.fx_fit.sigma_times, t, side="right"))]
+            int_he2 += w * me.H(t)**2 * ae * ae
+            int_hg2 += w * mg.H(t)**2 * ag * ag
+            int_h_ehg += w * me.H(t) * mg.H(t) * ae * ag
+            int_he_ag += w * me.H(t) * ae * ag
+            int_hg_ag2 += w * mg.H(t) * ag * ag
+            int_sigma2 += w * sigma * sigma
+    drift_fx = carry - 0.5 * int_sigma2
+    drift_fx += 0.5 * (he_b**2 * me.zeta(end) - me.H(start)**2 * me.zeta(start) - int_he2)
+    drift_fx -= 0.5 * (hg_b**2 * mg.zeta(end) - mg.H(start)**2 * mg.zeta(start) - int_hg2)
+    drift_fx -= hg_b * (-int_hg_ag2 + int_he_ag * rho[0, 1])
+    drift_fx += -int_hg2 + int_h_ehg * rho[0, 1]
+    means = np.asarray((0.0, drift_gbp, drift_fx))
+    return means, covariance
+
+
+def test_exact_transition_matches_independent_native_formula_and_fx_carry(joint):
+    start, end = 0.9, 1.2  # crosses the EUR ACT/360 calibration knot in process time
+    mean, covariance = _transition_moments(joint, start, end)
+    expected_mean, expected_covariance = _independent_process_moments(joint, start, end)
+    assert mean == pytest.approx(expected_mean, abs=2e-12, rel=2e-12)
+    assert covariance == pytest.approx(expected_covariance, abs=2e-12, rel=2e-12)
+    assert covariance[0, 0] == pytest.approx(
+        LGM1F(joint.eur_params).zeta(end) - LGM1F(joint.eur_params).zeta(start), abs=0)
+    assert covariance[1, 1] == pytest.approx(
+        LGM1F(joint.gbp_params).zeta(end) - LGM1F(joint.gbp_params).zeta(start), abs=0)
+
+    zero_params_eur = LGMParams.constant(0.0, 0.03,
+        model_reference_date=joint.eur_params.model_reference_date,
+        model_day_counter="ACT/360", provenance="manual-zero-vol")
+    zero_params_gbp = LGMParams.constant(0.0, 0.03,
+        model_reference_date=joint.gbp_params.model_reference_date,
+        model_day_counter="ACT/365F", provenance="manual-zero-vol")
+    deterministic = SimpleNamespace(eur_params=zero_params_eur, gbp_params=zero_params_gbp,
+        fx_fit=SimpleNamespace(sigma_times=(), sigma_values=(0.0,)),
+        model_correlation=joint.model_correlation, eur_curve=joint.eur_curve,
+        gbp_curve=joint.gbp_curve)
+    carry_mean, carry_covariance = _transition_moments(deterministic, start, end)
+    expected_carry = log(joint.gbp_curve.discount(end) / joint.gbp_curve.discount(start)
+                         * joint.eur_curve.discount(start) / joint.eur_curve.discount(end))
+    assert carry_mean == pytest.approx((0.0, 0.0, expected_carry), abs=1e-14)
+    assert carry_covariance == pytest.approx(np.zeros((3, 3)), abs=1e-16)
+
+
+def test_joint_paths_use_exact_source_actual_actual_sobol_eur_prefix(joint):
+    paths = simulate_minimal_setup_joint(joint, ENGINE, path_count=50)
+    assert len(paths.grid.calendar_dates) == 82
+    assert paths.grid.calendar_dates[-1] == date(2056, 8, 7)
+    assert paths.grid.model_clock == "Actual/Actual (ISDA)"
+    assert paths.identity.measure == "LGM"
+    assert joint.eur_params.model_day_counter == "ACT/360"
+    assert joint.gbp_params.model_day_counter == "ACT/365F"
+    assert joint.eur_curve.day_counter == "ACT/360"
+    assert joint.gbp_curve.day_counter == "ACT/365F"
+
+    stream = SobolBridgeStream(42, paths.grid.model_times,
+        ("IR:EUR", "IR:GBP", "FX:GBPEUR"), tuple(range(1000)),
+        "domestic_cross_asset")
+    draws = stream.draws(path_count=50)
+    model = LGM1F(joint.eur_params)
+    expected = np.zeros_like(paths.eur_state)
+    for step, (left, right) in enumerate(zip(paths.grid.model_times,
+                                             paths.grid.model_times[1:])):
+        expected[step + 1] = expected[step] + np.sqrt(
+            model.zeta(right) - model.zeta(left)) * draws[step, 0]
+    assert np.array_equal(paths.eur_state, expected)
+    assert paths.fx_spot[0] == pytest.approx(np.full(50, joint.gbpeur_spot), abs=1e-15)
+    assert paths.stream_seed == 42
+    assert paths.source_factor_order == ("IR:EUR", "IR:GBP", "FX:GBPEUR")
+
+
+def test_joint_paths_reject_different_source_process_xml(joint, tmp_path):
+    modified = tmp_path / "source"
+    modified.mkdir()
+    raw = (ENGINE / "simulation.xml").read_text()
+    (modified / "simulation.xml").write_text(raw.replace("<Seed>42</Seed>", "<Seed>43</Seed>"))
+    with pytest.raises(ValueError, match="calibration and process simulation XML differ"):
+        simulate_minimal_setup_joint(joint, modified, path_count=8)
+
