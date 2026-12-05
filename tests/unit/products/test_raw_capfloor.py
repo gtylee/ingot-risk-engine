@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -30,6 +31,9 @@ def test_original_capfloor_selectors_and_complete_selected_quote_grid():
             "TermVolatilities (implicit)", 0, "BicubicSpline (implicit)")
     assert len(case.expiries) == 12 and len(case.strikes) == 19
     assert case.selected_quote_count == 228
+    assert len(case.source_paths) == len(case.source_sha256) == 6
+    assert case.source_sha256 == tuple(sha256(p.read_bytes()).hexdigest()
+                                       for p in case.source_paths)
     assert [(t.trade_id, t.option_type, t.position, t.cap_strike, t.floor_strike)
             for t in case.trades] == [
             ("cap_01", "cap", -1, .03, None),
@@ -106,6 +110,40 @@ def test_original_paths_and_duplicate_schedule_rule_fail_closed(tmp_path):
     ET.SubElement(rules, "Rule").text = "Forward"
     tree.write(portfolio)
     with pytest.raises(ValueError, match="duplicate cap/floor schedule"):
+        read_raw_usd_capfloor_case(ore)
+
+
+@pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
+@pytest.mark.parametrize("tag,value", [
+    ("InterpolateOn", "OptionletVolatilities"),
+    ("TimeInterpolation", "BackwardFlat"),
+    ("StrikeInterpolation", "Cubic"),
+    ("QuoteIncludesIndexName", "true"),
+    ("VolatilityType", "Normal"),
+])
+def test_selected_vol_config_extra_or_duplicate_field_rejected(tmp_path, tag, value):
+    ore, _, shared = _copied_case(tmp_path)
+    setup = {x.get("name"): x.text.strip() for x in ET.parse(ore).getroot().findall("./Setup/Parameter")}
+    path = shared / Path(setup["curveConfigFile"]).name
+    tree = ET.parse(path)
+    vol = next(x for x in tree.getroot().findall(".//CapFloorVolatility")
+               if x.findtext("CurveId") == "USD_CF_N")
+    ET.SubElement(vol, tag).text = value
+    tree.write(path)
+    with pytest.raises(ValueError, match="volatility configuration"):
+        read_raw_usd_capfloor_case(ore)
+
+
+@pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
+@pytest.mark.parametrize("extra", ["Rules", "Dates"])
+def test_second_schedule_block_or_dates_rejected(tmp_path, extra):
+    ore, exposure, _ = _copied_case(tmp_path)
+    portfolio = next(x for x in exposure.iterdir() if x.name != "ore_capfloor.xml")
+    tree = ET.parse(portfolio)
+    schedule = tree.getroot().find("./Trade/CapFloorData/LegData/ScheduleData")
+    ET.SubElement(schedule, extra)
+    tree.write(portfolio)
+    with pytest.raises(ValueError, match="cap/floor ScheduleData"):
         read_raw_usd_capfloor_case(ore)
 
 

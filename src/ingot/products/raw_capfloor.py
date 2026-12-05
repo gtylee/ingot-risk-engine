@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -84,6 +85,7 @@ class RawUsdCapFloorCase:
     selected_quote_count: int
     trades: tuple[RawUsdCapFloorTrade, ...]
     source_paths: tuple[Path, Path, Path, Path, Path, Path]
+    source_sha256: tuple[str, str, str, str, str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +199,10 @@ def read_raw_usd_capfloor_case(ore_xml: Path) -> RawUsdCapFloorCase:
     for field in ("InputType", "SettlementDays", "InterpolationMethod"):
         if c.find(field) is not None:
             raise ValueError(f"unsupported explicit USD cap/floor {field}")
+    _fields(c, {"CurveId", "CurveDescription", "VolatilityType", "Extrapolation",
+                "IncludeAtm", "DayCounter", "Calendar", "BusinessDayConvention",
+                "Tenors", "Strikes", "IborIndex", "DiscountCurve"},
+            "USD cap/floor volatility configuration")
     expected = {"VolatilityType": "Normal", "Extrapolation": "Linear", "IncludeAtm": "FALSE",
                 "DayCounter": "Actual/365 (Fixed)", "Calendar": "UK",
                 "BusinessDayConvention": "Following", "IborIndex": "USD-LIBOR-3M",
@@ -239,7 +245,11 @@ def read_raw_usd_capfloor_case(ore_xml: Path) -> RawUsdCapFloorCase:
         if (_one(leg, "LegType"), _one(leg, "Currency"), _one(leg, "DayCounter"),
             _one(leg, "PaymentConvention")) != ("Floating", "USD", "ACT/360", "MF"):
             raise ValueError("unsupported cap/floor leg convention")
-        rules = leg.find("./ScheduleData/Rules")
+        schedule_data = leg.find("ScheduleData")
+        if schedule_data is None:
+            raise ValueError("one cap/floor ScheduleData/Rules block is required")
+        _fields(schedule_data, {"Rules"}, "cap/floor ScheduleData")
+        rules = schedule_data.find("Rules")
         floating = leg.find("FloatingLegData")
         if rules is None or floating is None:
             raise ValueError("schedule and floating leg are required")
@@ -283,11 +293,13 @@ def read_raw_usd_capfloor_case(ore_xml: Path) -> RawUsdCapFloorCase:
                        amount, cap, floor, _one(envelope, "CounterParty"), _one(envelope, "NettingSetId")))
     if not trades or len({x.trade_id for x in trades}) != len(trades):
         raise ValueError("selected portfolio must contain unique cap/floor trade IDs")
+    sources = (ore_xml, portfolio, config, market_config, market_data, engines)
     return RawUsdCapFloorCase(asof, m["pricing"], "USD_CF_N", "Normal", "USD-LIBOR-3M",
                               "Yield/USD/USD1D", "Yield/USD/USD-IN-EUR", "Yield/USD/USD3M",
                               "default (implicit)", "TermVolatilities (implicit)", 0,
                               "BicubicSpline (implicit)", expiries, strikes, len(selected),
-                              tuple(trades), (ore_xml, portfolio, config, market_config, market_data, engines))
+                              tuple(trades), sources,
+                              tuple(sha256(path.read_bytes()).hexdigest() for path in sources))
 
 
 def price_raw_usd_capfloor(trade: RawUsdCapFloorTrade, *, asof: date,
