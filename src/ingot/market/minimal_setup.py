@@ -132,6 +132,10 @@ def build_minimal_setup_eur_closure(source_input: Path, *,
     if market_config.findall("./Configuration[@id='libor']"):
         raise UnsupportedInputError("MinimalSetup libor selector now has an explicit configuration")
     selected = _unique(market_config, "./Configuration[@id='default']", "default market configuration")
+    if (selected.attrib != {"id": "default"}
+            or sorted(child.tag for child in selected) !=
+            ["DiscountingCurvesId", "YieldCurvesId"]):
+        raise UnsupportedInputError("MinimalSetup default configuration has an unsupported market selector")
     _text(selected, "./DiscountingCurvesId", "default", "discount selector")
     _text(selected, "./YieldCurvesId", "default", "yield selector")
     for path, expected in (

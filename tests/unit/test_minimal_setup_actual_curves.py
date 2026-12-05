@@ -126,3 +126,24 @@ def test_unsupported_selector_quote_and_convention_fail_closed(tmp_path):
         "<Compounding>Simple</Compounding>", "<Compounding>Continuous</Compounding>", 1))
     with pytest.raises(UnsupportedInputError, match="zero convention"):
         build_minimal_setup_eur_closure(tmp_path)
+
+
+def test_standalone_closure_rejects_alternate_forward_selector(tmp_path):
+    if not SOURCE.is_dir():
+        pytest.skip("pinned original MinimalSetup inputs unavailable")
+    for name in FILES:
+        copy2(SOURCE / name, tmp_path / name)
+    mapping = tmp_path / "todaysmarket.xml"
+    original = mapping.read_text()
+    changed = original.replace(
+        "<YieldCurvesId>default</YieldCurvesId>",
+        "<YieldCurvesId>default</YieldCurvesId><IndexForwardingCurvesId>alternate</IndexForwardingCurvesId>",
+        1).replace(
+        "<IndexForwardingCurves id=\"default\">",
+        "<IndexForwardingCurves id=\"alternate\"><Index name=\"EUR-EURIBOR-6M\">"
+        "Yield/EUR/EUR1D</Index></IndexForwardingCurves>"
+        "<IndexForwardingCurves id=\"default\">", 1)
+    assert changed != original and "<IndexForwardingCurvesId>alternate" in changed
+    mapping.write_text(changed)
+    with pytest.raises(UnsupportedInputError, match="unsupported market selector"):
+        build_minimal_setup_eur_closure(tmp_path)
