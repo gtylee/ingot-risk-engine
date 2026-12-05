@@ -170,9 +170,29 @@ def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental(
     clean = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
         eur_convention="A365F", price=price, compute_gamma=False)
     assert [(s.npv, s.fingerprint) for s in large.scenarios] == [(s.npv, s.fingerprint) for s in clean.scenarios]
+    import QuantLib as ql
+    original_mode = ql.IborCoupon.usingAtParCoupons()
+    try:
+        for hostile in (True, False):
+            (ql.IborCoupon.createAtParCoupons() if hostile else ql.IborCoupon.createIndexedCoupons())
+            repeated = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
+                eur_convention="A365F", price=price, compute_gamma=False)
+            assert [s.npv for s in repeated.scenarios] == pytest.approx(
+                [s.npv for s in clean.scenarios], abs=1e-10)
+            assert ql.IborCoupon.usingAtParCoupons() == hostile
+        indexed_price = euribor_swap_pricer(Swap("S1", "CP", "NET", (fixed, floating)),
+                                            projection, use_at_par_coupons=False)
+        indexed = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
+            eur_convention="A365F", price=indexed_price, compute_gamma=False)
+        ql.IborCoupon.createAtParCoupons()
+        indexed_again = reprice_sensitivities(asof=ASOF, shifts=shifts, base_quotes=base,
+            eur_convention="A365F", price=indexed_price, compute_gamma=False)
+        assert [s.npv for s in indexed.scenarios] == pytest.approx(
+            [s.npv for s in indexed_again.scenarios], abs=1e-10)
+    finally:
+        (ql.IborCoupon.createAtParCoupons() if original_mode else ql.IborCoupon.createIndexedCoupons())
     assert small.base_npv == pytest.approx(large.base_npv, abs=1e-10)
     assert abs(small.factors[0].delta_pnl / 0.00005 - large.factors[0].delta_pnl / 0.0001) < 10
-    import QuantLib as ql
     index = ql.Euribor6M()
     fixing = ql.Date(26, 2, 2025)
     index.addFixing(fixing, 0.9, True)

@@ -7,15 +7,17 @@ from datetime import date
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_input import read_request
 from ingot.market import (build_market, compile_cashflow_specs, evaluate_cashflows,
-                          load_market_snapshot)
+                          load_market_snapshot, CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.market_graph import DependencyNode, MarketBuildCache, MarketDependencyGraph
 from ingot.market_graph.cache import stable_digest
 from ingot.pricing import price
 from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.orchestration import RepricedFactor, RepricedScenario, RepricingResult
+from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.resolver import ResolvedShift, UnsupportedSensitivityError
 
 
@@ -25,6 +27,17 @@ class RawPricingSensitivity:
     currency: str
     trade_ids: tuple[str, ...]
     result: RepricingResult
+
+
+def _coupon_policy(ore_xml: Path, name: str) -> bool:
+    setup = ET.parse(ore_xml).getroot().find("./Setup")
+    if setup is None:
+        raise UnsupportedSensitivityError("raw request lacks Setup coupon policy")
+    values = [((node.text or "").strip().casefold()) for node in setup.findall("./Parameter")
+              if node.get("name") == name]
+    if len(values) > 1 or (values and values[0] not in {"y", "n", "true", "false", "1", "0"}):
+        raise UnsupportedSensitivityError(f"unsupported {name} setting")
+    return not values or values[0] in {"y", "true", "1"}
 
 
 def _verify_layout(shift: ResolvedShift, registry: RiskFactorRegistry,
@@ -103,6 +116,8 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
             or not isinstance(layout_version, str) or not layout_version.strip()):
         raise UnsupportedSensitivityError("explicit gamma flag, registry and layout version required")
     request = read_request(Path(ore_xml))
+    use_at_par = _coupon_policy(Path(ore_xml), "useAtParCouponsTrades")
+    curves_at_par = _coupon_policy(Path(ore_xml), "useAtParCouponsCurves")
     snapshot = load_market_snapshot(request)
     specs = tuple(shifts)
     if not specs or len({s.key for s in specs}) != len(specs):
@@ -153,9 +168,12 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         values = cached.values["raw_quotes"]
         market_snapshot = replace(snapshot, quote_values=values["quotes"],
                                   curve_quotes=curve_quotes, fx_spots=values["fx"])
-        built = build_market(request, market_snapshot)
-        flows = evaluate_cashflows(request, cashflow_specs, built)
-        priced = price(request.context, request.portfolio, flows, built)
+        with coupon_mode(curves_at_par):
+            built = build_market(request, market_snapshot)
+        with coupon_mode(use_at_par):
+            flows = evaluate_cashflows(request, cashflow_specs, built,
+                    projection_mode=(CONTRACTUAL_PERIOD_FORWARD if use_at_par else NAMED_INDEX_FORWARD))
+            priced = price(request.context, request.portfolio, flows, built)
         npv = sum(priced.npvs[trade_id] for trade_id in selected_trades)
         if not isfinite(npv):
             raise ValueError("non-finite raw pricing NPV")

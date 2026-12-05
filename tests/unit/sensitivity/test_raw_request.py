@@ -1,10 +1,12 @@
 from dataclasses import replace
 from pathlib import Path
+import shutil
 
 import pytest
 
 from ingot.adapters.ore_input import read_request
 from ingot.market import build_market, compile_cashflow_specs, evaluate_cashflows, load_market_snapshot
+from ingot.market import NAMED_INDEX_FORWARD
 from ingot.market_graph import MarketBuildCache
 from ingot.ore_definitions import parse_sensitivity_xml
 from ingot.pricing import price
@@ -146,4 +148,48 @@ def test_layout_version_is_mandatory_and_bucket_semantics_checked():
     mismatched = replace(shifts[0], key=RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"}))
     with pytest.raises(UnsupportedSensitivityError, match="requested ORE layout"):
         reprice_raw_request(SWAP, shifts=(mismatched,), registry=registry,
+                            layout_version="raw-v1", compute_gamma=False)
+
+
+def test_raw_false_coupon_policy_reprices_base_and_bumps_from_named_index(tmp_path):
+    import QuantLib as ql
+    case = tmp_path / "case"
+    shutil.copytree(SWAP.parent, case / "Input")
+    ore = case / "Input/ore.xml"
+    ore.write_text(ore.read_text().replace("</Setup>",
+                         '<Parameter name="useAtParCouponsTrades">false</Parameter></Setup>'))
+    registry, shifts = registry_for(SWAP)
+    request = read_request(ore)
+    snapshot = load_market_snapshot(request)
+    original_mode = ql.IborCoupon.usingAtParCoupons()
+    try:
+        results = []
+        for hostile in (True, False):
+            (ql.IborCoupon.createAtParCoupons() if hostile else ql.IborCoupon.createIndexedCoupons())
+            results.append(reprice_raw_request(ore, shifts=shifts, registry=registry,
+                         layout_version="raw-v1", compute_gamma=False))
+            assert ql.IborCoupon.usingAtParCoupons() == hostile
+        assert results[0].result == results[1].result
+        market = build_market(request, snapshot)
+        flows = evaluate_cashflows(request, compile_cashflow_specs(request), market,
+                                   projection_mode=NAMED_INDEX_FORWARD)
+        independently = price(request.context, request.portfolio, flows, market)
+        trade_id = request.portfolio[0].trade_id
+        assert results[0].result.base_npv == pytest.approx(independently.npvs[trade_id], abs=1e-10)
+        default = reprice_raw_request(SWAP, shifts=shifts, registry=registry,
+                                      layout_version="raw-v1", compute_gamma=False)
+        assert abs(default.result.base_npv - results[0].result.base_npv) > 1
+    finally:
+        (ql.IborCoupon.createAtParCoupons() if original_mode else ql.IborCoupon.createIndexedCoupons())
+
+
+def test_unresolved_coupon_policy_rejected(tmp_path):
+    case = tmp_path / "case"
+    shutil.copytree(SWAP.parent, case / "Input")
+    ore = case / "Input/ore.xml"
+    ore.write_text(ore.read_text().replace("</Setup>",
+                         '<Parameter name="useAtParCouponsTrades">maybe</Parameter></Setup>'))
+    registry, shifts = registry_for(SWAP)
+    with pytest.raises(UnsupportedSensitivityError, match="useAtParCouponsTrades"):
+        reprice_raw_request(ore, shifts=shifts, registry=registry,
                             layout_version="raw-v1", compute_gamma=False)

@@ -17,6 +17,7 @@ from ingot.conventions.daycounts import day_counter
 from ingot.domain import EvaluatedFXForward, FXForward, Swap
 from ingot.risk_factors import QuoteKey, RiskFactorKey
 from ingot.sensitivity.resolver import ResolvedShift, UnsupportedSensitivityError
+from ingot.sensitivity.coupon_mode import coupon_mode
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,9 +167,12 @@ def eur_fx_forward_pricer(trade: FXForward, evaluated: EvaluatedFXForward,
     return price
 
 
-def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
+def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object],
+                        *, use_at_par_coupons: bool = True
                         ) -> Callable[[Mapping[str, object], Mapping[RiskFactorKey, float]], float]:
     """Price a future-start EURIBOR-6M vanilla swap with frozen projection data."""
+    if not isinstance(use_at_par_coupons, bool):
+        raise UnsupportedSensitivityError("explicit boolean trade coupon policy required")
     if not isinstance(projection_snapshot, Mapping):
         raise UnsupportedSensitivityError("immutable projection snapshot data required")
     # The market cache returns nested mapping proxies in diagnostics. Pricing
@@ -204,10 +208,11 @@ def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
     float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), calendar,
                                  ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
     index_for_dates = ql.Euribor6M()
-    date_swap = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
-                               fixed.notional, fixed_schedule, fixed.fixed_rate,
-                               day_counter("30/360"), float_schedule, index_for_dates, 0.0,
-                               index_for_dates.dayCounter())
+    with coupon_mode(use_at_par_coupons):
+        date_swap = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
+                                   fixed.notional, fixed_schedule, fixed.fixed_rate,
+                                   day_counter("30/360"), float_schedule, index_for_dates, 0.0,
+                                   index_for_dates.dayCounter())
     coupon_fixings = tuple(ql.as_floating_rate_coupon(coupon).fixingDate()
                            for coupon in date_swap.floatingLeg())
     asof = projection_snapshot["asof"]
@@ -219,19 +224,20 @@ def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
         import QuantLib as ql
         if curve_snapshot["asof"] != projection_snapshot["asof"]:
             raise UnsupportedSensitivityError("discount and projection asof differ")
-        discount = runtime_eur_discount_curve(curve_snapshot)
-        projection = runtime_ibor_curve(projection_snapshot)
-        index = ql.Euribor6M(ql.YieldTermStructureHandle(projection))
-        vanilla = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
-                                fixed.notional, fixed_schedule, fixed.fixed_rate,
-                                day_counter("30/360"), float_schedule, index, 0.0, index.dayCounter())
-        vanilla.setPricingEngine(ql.DiscountingSwapEngine(ql.YieldTermStructureHandle(discount)))
         old_date = ql.Settings.instance().evaluationDate
         ql.Settings.instance().evaluationDate = ql.Date(curve_snapshot["asof"].day,
                                                        curve_snapshot["asof"].month,
                                                        curve_snapshot["asof"].year)
         try:
-            return vanilla.NPV()
+            with coupon_mode(use_at_par_coupons):
+                discount = runtime_eur_discount_curve(curve_snapshot)
+                projection = runtime_ibor_curve(projection_snapshot)
+                index = ql.Euribor6M(ql.YieldTermStructureHandle(projection))
+                vanilla = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
+                                        fixed.notional, fixed_schedule, fixed.fixed_rate,
+                                        day_counter("30/360"), float_schedule, index, 0.0, index.dayCounter())
+                vanilla.setPricingEngine(ql.DiscountingSwapEngine(ql.YieldTermStructureHandle(discount)))
+                return vanilla.NPV()
         finally:
             ql.Settings.instance().evaluationDate = old_date
 
