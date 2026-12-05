@@ -12,8 +12,8 @@ from math import sqrt
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.calibration.swaption import DateDiscountCurve, compile_instrument, normal_vol_from_price, source_curve_digest
-from ingot.calibration.types import SwaptionConvention, SwaptionInstrument, SwaptionQuote
+from ingot.calibration.lgm.swaption import DateDiscountCurve, compile_instrument, normal_vol_from_price, source_curve_digest
+from ingot.calibration.lgm.types import SwaptionConvention, SwaptionInstrument, SwaptionQuote
 
 
 @dataclass(frozen=True, slots=True)
