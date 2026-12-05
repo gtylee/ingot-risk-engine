@@ -86,7 +86,8 @@ def _fixings(path: Path, asof: date) -> dict[tuple[str, date], float]:
     return result
 
 
-def _rate(index_name: str, fixing_day: date, asof: date,
+def _rate(index_name: str, fixing_day: date, accrual_start: date,
+          accrual_end: date, asof: date,
           projection: ql.YieldTermStructure,
           fixings: Mapping[tuple[str, date], float]) -> tuple[float, float]:
     if fixing_day < asof:
@@ -99,16 +100,25 @@ def _rate(index_name: str, fixing_day: date, asof: date,
                     "EUR-EURIBOR-6M": lambda: ql.Euribor6M(handle),
                     "USD-LIBOR-6M": lambda: ql.USDLibor(ql.Period("6M"), handle)}
     index = constructors[index_name]()
+    calendar = index.fixingCalendar()
     value = index.valueDate(_qd(fixing_day))
-    maturity = index.maturityDate(value)
-    tau = index.dayCounter().yearFraction(value, maturity)
+    next_fixing = calendar.advance(_qd(accrual_end), -2, ql.Days)
+    projection_end = max(calendar.advance(next_fixing, index.fixingDays(), ql.Days),
+                         value + 1)
+    tau = index.dayCounter().yearFraction(value, projection_end)
     if tau <= 0:
         raise ExposureCCSPricingError("nonpositive named-index accrual")
-    forward = float(index.fixing(_qd(fixing_day), True))
+    coupon = ql.IborCoupon(_qd(accrual_end), 1.0, _qd(accrual_start),
+                           _qd(accrual_end), 2, index, 1.0, 0.0,
+                           dayCounter=ql.Actual360())
+    ql.setCouponPricer(ql.Leg([coupon]), ql.BlackIborCouponPricer())
+    if _pd(coupon.fixingDate()) != fixing_day:
+        raise ExposureCCSPricingError("source coupon fixing date differs from at-par construction")
+    forward = float(coupon.indexFixing())
     if not isfinite(forward):
         raise ExposureCCSPricingError("nonfinite projected fixing")
     # Check QuantLib's named-index forecast against direct source DF algebra.
-    independent = (projection.discount(value) / projection.discount(maturity) - 1.0) / tau
+    independent = (projection.discount(value) / projection.discount(projection_end) - 1.0) / tau
     return float(forward), abs(float(forward - independent))
 
 
@@ -170,7 +180,9 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
     rows: list[CCSValuedFlow] = []
     residuals: list[float] = []
     previous_date = ql.Settings.instance().evaluationDate
+    previous_coupon_mode = ql.IborCoupon.usingAtParCoupons()
     ql.Settings.instance().evaluationDate = _qd(market.asof)
+    ql.IborCoupon.createAtParCoupons()
     try:
         for contract in book.contracts:
             for coupon in contract.coupons:
@@ -189,6 +201,7 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
                 else:
                     assert coupon.fixing_date is not None
                     forward, residual = _rate(coupon.index, coupon.fixing_date,
+                                              coupon.accrual_start, coupon.accrual_end,
                                               market.asof, projections[coupon.index], fixings)
                     residuals.append(residual)
                     rate = forward + coupon.spread
@@ -216,6 +229,10 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
                     signed * df * fx, source_fx_usd_per_eur=source_fx))
     finally:
         ql.Settings.instance().evaluationDate = previous_date
+        if previous_coupon_mode:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
     totals = {contract.trade_id: sum(row.present_value_eur for row in rows
                                      if row.trade_id == contract.trade_id)
               for contract in book.contracts}

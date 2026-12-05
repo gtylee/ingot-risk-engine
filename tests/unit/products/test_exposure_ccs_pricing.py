@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import QuantLib as ql
 
 from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
 
@@ -66,3 +67,32 @@ def test_independent_first_coupon_and_fx_reset_orientation(diagnostic):
 def test_no_full_analytic_acceptance(diagnostic):
     assert diagnostic.unfulfilled_analytics == (
         "curves", "simulation", "xva", "reset FX/rate covariance and stochastic convexity")
+
+
+def test_at_par_coupon_and_corrected_source_valuations(diagnostic):
+    by_id = {flow.flow_id: flow for flow in diagnostic.flows}
+    assert by_id["CCSwap:0:16:coupon"].rate == pytest.approx(
+        -0.000367969293829, abs=1e-15)
+    assert diagnostic.npv_eur == pytest.approx({
+        "CCSwap": -1_066_940.1359572657,
+        "XCCY_Swap_EUR_USD": -20_880_020.288262807,
+        "XCCY_Swap_EUR_USD_RESET": -19_582_998.606429365,
+    }, abs=1e-6)
+
+
+def test_global_coupon_mode_restored():
+    if not ENTRY.is_file():
+        pytest.skip("pinned raw Exposure entrypoint unavailable")
+    old = ql.IborCoupon.usingAtParCoupons()
+    try:
+        ql.IborCoupon.createIndexedCoupons()
+        result = price_original_exposure_ccs(ENTRY)
+        assert not ql.IborCoupon.usingAtParCoupons()
+        assert next(flow for flow in result.flows
+                    if flow.flow_id == "CCSwap:0:16:coupon").rate == pytest.approx(
+                        -0.000367969293829, abs=1e-15)
+    finally:
+        if old:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
