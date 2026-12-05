@@ -6,7 +6,7 @@ from datetime import date
 
 import QuantLib as ql
 
-from ingot.market_types import BuiltMarket
+from ingot.market_types import BuiltMarket, MarketSnapshot
 
 from ingot.reports.schema import csv_report, currency, day, name, number
 
@@ -98,37 +98,40 @@ class YieldCalibration:
 
 
 def discount_calibration_from_built_market(
-    market: BuiltMarket, currency_code: str, helpers: tuple[CalibrationHelper, ...],
-    *, selected_quotes: dict[str, float],
+    market: BuiltMarket, currency_code: str, snapshot: MarketSnapshot,
+    *,
     report_pillar_dates: tuple[date, ...] | None = None,
 ) -> YieldCalibration:
-    """Sample ORE report dates; bind helpers to source quotes and repricing."""
-    if not isinstance(market, BuiltMarket):
-        raise ValueError("calibration source must be a BuiltMarket")
+    """Sample a direct-zero curve, binding selected quotes to its raw snapshot.
+
+    This adapter intentionally does not accept caller-authored quote tuples or
+    helper metadata as source evidence. Helper-curve report construction needs
+    source-bound QuantLib rate helpers and is not implemented here.
+    """
+    if not isinstance(market, BuiltMarket) or not isinstance(snapshot, MarketSnapshot):
+        raise ValueError("calibration source requires a BuiltMarket and MarketSnapshot")
+    if market.asof != snapshot.asof:
+        raise ValueError("built market and selected raw snapshot dates differ")
     code = currency(currency_code)
     provenance = market.provenance.get(f"discount:{code}")
     curve = market.discount_curves.get(code)
     if curve is None or provenance is None or not provenance.get("curve_id"):
         raise ValueError("required built discount curve or source provenance is missing")
-    helpers = tuple(helpers)
     expected_labels = tuple(provenance.get("quote_ids", ()))
-    if not expected_labels or set(selected_quotes) != set(expected_labels):
-        raise ValueError("selected source quote values must match all provenance quote IDs")
-    for value in selected_quotes.values():
-        number(value, "selected source quote")
-    if provenance.get("recipe") in {"direct-zero", "source-direct-zero-simple-a360"}:
-        if helpers:
-            raise ValueError("direct-zero calibration has no rate-helper rows")
-    elif ({helper.label for helper in helpers} != set(expected_labels) or
-          any(helper.implied_quote is None or
-              abs(helper.market_quote - selected_quotes[helper.label]) > 1e-14
-              for helper in helpers)):
-        raise ValueError("computed calibration helpers must match source quotes and repriced errors")
+    if not expected_labels or provenance.get("recipe") not in {
+            "direct-zero", "source-direct-zero-simple-a360"}:
+        raise ValueError("built-market report adapter supports selected direct-zero curves only")
+    curve_id = str(provenance["curve_id"]).rsplit("/", 1)[-1]
+    curve_quotes = tuple(snapshot.curve_quotes.get(curve_id, ()))
+    if (not curve_quotes or {key for key, _ in curve_quotes} != set(expected_labels)
+            or len(curve_quotes) != len(expected_labels)):
+        raise ValueError("selected raw snapshot quotes do not match curve provenance")
+    for key, value in curve_quotes:
+        number(value, "selected raw snapshot quote")
+        if key not in snapshot.quote_values or abs(snapshot.quote_values[key] - value) > 1e-14:
+            raise ValueError("curve quote differs from selected raw snapshot value")
     asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
-    helper_dates = tuple(sorted({d for helper in helpers for d in helper.pillar_dates}))
-    if report_pillar_dates is None and helper_dates:
-        qdates = tuple(ql.Date(d.day, d.month, d.year) for d in helper_dates)
-    elif report_pillar_dates is None:
+    if report_pillar_dates is None:
         periods = (ql.Period(1, ql.Weeks), ql.Period(2, ql.Weeks),
                    ql.Period(3, ql.Months), ql.Period(6, ql.Months),
                    ql.Period(9, ql.Months), ql.Period(1, ql.Years),
@@ -148,9 +151,9 @@ def discount_calibration_from_built_market(
     zero_rates = tuple(float(curve.zeroRate(qd, curve.dayCounter(), ql.Continuous).rate())
                        for qd in qdates)
     return YieldCalibration(
-        str(provenance["curve_id"]).rsplit("/", 1)[-1], code,
+        curve_id, code,
         curve.dayCounter().name(), dates, times, zero_rates,
-        tuple(float(curve.discount(qd)) for qd in qdates), helpers,
+        tuple(float(curve.discount(qd)) for qd in qdates), (),
     )
 
 

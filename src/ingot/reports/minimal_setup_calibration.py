@@ -1,0 +1,237 @@
+"""Build the complete supported MinimalSetup default market report from raw inputs."""
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass
+from datetime import date
+from math import isfinite
+from pathlib import Path
+
+import QuantLib as ql
+
+from ingot.market.minimal_setup import (
+    MinimalSetupEurClosure, build_minimal_setup_eur_closure,
+)
+from ingot.market.minimal_setup_gbp_fx import (
+    MinimalSetupGbpFxClosure, build_minimal_setup_gbp_fx_closure,
+)
+from ingot.reports.market_calibration import (
+    YieldCalibration, render_yield_calibration_report,
+)
+from ingot.reports.market_calibration_full import (
+    MinimalCalibrationManifest, render_calibration_cashflows,
+)
+from ingot.reports.market_calibration_vols import (
+    VolatilityCalibrationObject, build_minimal_setup_volatility_calibration_objects,
+    render_volatility_calibration_rows,
+)
+from ingot.reports.schema import csv_report
+
+
+_REPORT_PERIODS = (
+    ql.Period(1, ql.Weeks), ql.Period(2, ql.Weeks), ql.Period(3, ql.Months),
+    ql.Period(6, ql.Months), ql.Period(9, ql.Months), ql.Period(1, ql.Years),
+    ql.Period(2, ql.Years), ql.Period(3, ql.Years), ql.Period(5, ql.Years),
+    ql.Period(7, ql.Years), ql.Period(10, ql.Years), ql.Period(15, ql.Years),
+    ql.Period(20, ql.Years), ql.Period(30, ql.Years),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceBoundYieldCalibration:
+    """A rendered direct-zero curve retaining its actual source closure."""
+
+    curve: YieldCalibration
+    source: object
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.curve, YieldCalibration):
+            raise ValueError("source-bound yield calibration requires a typed curve")
+        asof, source_curve, ids, values, residuals, hashes = _source_curve_evidence(
+            self.source, self.curve.curve_id)
+        expected_currency = "EUR" if self.curve.curve_id.startswith("EUR") else "GBP"
+        if self.curve.currency != expected_currency:
+            raise ValueError("source-bound yield currency differs from selected curve")
+        if self.curve.helpers:
+            raise ValueError("MinimalSetup direct-zero curves cannot contain rate helpers")
+        qasof = ql.Date(asof.day, asof.month, asof.year)
+        expected_dates = tuple(qasof + period for period in _REPORT_PERIODS)
+        expected_py_dates = tuple(date(qd.year(), int(qd.month()), qd.dayOfMonth())
+                                  for qd in expected_dates)
+        if self.curve.pillar_dates != expected_py_dates:
+            raise ValueError("source-bound yield report dates differ from ORE defaults")
+        expected = (
+            tuple(float(source_curve.timeFromReference(qd)) for qd in expected_dates),
+            tuple(float(source_curve.zeroRate(qd, source_curve.dayCounter(), ql.Continuous).rate())
+                  for qd in expected_dates),
+            tuple(float(source_curve.discount(qd)) for qd in expected_dates),
+        )
+        supplied = (self.curve.times, self.curve.zero_rates, self.curve.discount_factors)
+        if self.curve.day_counter != source_curve.dayCounter().name() or any(
+                len(left) != len(right) or any(abs(a - b) > 1e-13 for a, b in zip(left, right))
+                for left, right in zip(supplied, expected)):
+            raise ValueError("source-bound yield values differ from actual raw-built curve")
+        if (not ids or len(set(ids)) != len(ids) or len(values) != len(ids)
+                or len(residuals) != len(ids)
+                or any(not isfinite(value) for value in values + residuals)
+                or any(abs(value) > 1e-10 for value in residuals)
+                or not hashes or any(len(digest) != 64 for _, digest in hashes)):
+            raise ValueError("source-bound direct-zero quote and repricing evidence is incomplete")
+
+    @property
+    def source_quote_ids(self) -> tuple[str, ...]:
+        return _source_curve_evidence(self.source, self.curve.curve_id)[2]
+
+    @property
+    def source_quote_values(self) -> tuple[float, ...]:
+        return _source_curve_evidence(self.source, self.curve.curve_id)[3]
+
+    @property
+    def independent_residuals(self) -> tuple[float, ...]:
+        return _source_curve_evidence(self.source, self.curve.curve_id)[4]
+
+    @property
+    def source_hashes(self) -> tuple[tuple[str, str], ...]:
+        return _source_curve_evidence(self.source, self.curve.curve_id)[5]
+
+    @property
+    def recipe(self) -> str:
+        return "direct-zero"
+
+
+@dataclass(frozen=True, slots=True)
+class MinimalSetupDefaultCalibrationReports:
+    market_calibration_csv: str
+    helper_cashflows_csv: str
+    yield_curves: tuple[SourceBoundYieldCalibration, ...]
+    volatility_objects: tuple[VolatilityCalibrationObject, ...]
+    manifest: MinimalCalibrationManifest
+
+
+def _source_curve_evidence(source: object, curve_id: str):
+    if isinstance(source, MinimalSetupEurClosure):
+        if curve_id == "EUR1D":
+            curve = source.market.discount_curves["EUR"]
+        elif curve_id == "EUR6M":
+            curve = source.market.forwarding_curves["EUR-EURIBOR-6M"]
+        else:
+            raise ValueError(f"EUR source closure does not contain {curve_id}")
+        selected = tuple(source.snapshot.curve_quotes.get(curve_id, ()))
+        values = dict(source.snapshot.quote_values)
+        residual_map = dict(source.quote_residuals)
+        ids = tuple(key for key, _ in selected)
+        if any(values.get(key) != value for key, value in selected):
+            raise ValueError("selected curve quote differs from raw EUR snapshot")
+        provenance = tuple(item for item in source.market.provenance.values()
+                           if item.get("curve_id") == curve_id)
+        if not provenance or any(set(item.get("quote_ids", ())) != set(ids)
+                                 or item.get("recipe") != "source-direct-zero-simple-a360"
+                                 for item in provenance):
+            raise ValueError("EUR raw market provenance does not bind selected direct-zero quote")
+        asof = source.snapshot.asof
+        hashes = source.source_hashes
+    elif isinstance(source, MinimalSetupGbpFxClosure):
+        if curve_id == "GBP1D":
+            curve = source.gbp1d
+            quote_id = "ZERO/RATE/GBP/GBP1D/A365F/1Y"
+        elif curve_id == "GBP6M":
+            curve = source.gbp6m
+            quote_id = "ZERO/RATE/GBP/GBP6M/A365F/1Y"
+        else:
+            raise ValueError(f"GBP source closure does not contain {curve_id}")
+        values = dict(source.quote_values)
+        residual_map = dict(source.quote_residuals)
+        ids = (quote_id,)
+        asof = source.asof
+        hashes = source.source_hashes
+    else:
+        raise ValueError("actual MinimalSetup raw source closure is required")
+    if not ids or any(key not in values for key in ids) or any(key not in residual_map for key in ids):
+        raise ValueError(f"selected raw quotes or independent repricing missing for {curve_id}")
+    return (asof, curve, ids, tuple(float(values[key]) for key in ids),
+            tuple(float(residual_map[key]) for key in ids), tuple(hashes))
+
+
+def _curve_report(source: object, curve_id: str, ccy: str) -> SourceBoundYieldCalibration:
+    asof, curve, _, _, _, _ = _source_curve_evidence(source, curve_id)
+    if curve.referenceDate() != ql.Date(asof.day, asof.month, asof.year):
+        raise ValueError(f"source curve clock differs from MinimalSetup as-of for {curve_id}")
+    qasof = ql.Date(asof.day, asof.month, asof.year)
+    qdates = tuple(qasof + period for period in _REPORT_PERIODS)
+    dates = tuple(date(d.year(), int(d.month()), d.dayOfMonth()) for d in qdates)
+    info = YieldCalibration(
+        curve_id, ccy, curve.dayCounter().name(), dates,
+        tuple(float(curve.timeFromReference(d)) for d in qdates),
+        tuple(float(curve.zeroRate(d, curve.dayCounter(), ql.Continuous).rate()) for d in qdates),
+        tuple(float(curve.discount(d)) for d in qdates), (),
+    )
+    return SourceBoundYieldCalibration(info, source)
+
+
+def build_minimal_setup_default_yield_calibrations(
+    engine_input: str | Path, gbp_input: str | Path,
+) -> tuple[SourceBoundYieldCalibration, ...]:
+    """Build four selected direct-zero curves from their actual raw snapshots."""
+    engine, gbp = Path(engine_input), Path(gbp_input)
+    eur = build_minimal_setup_eur_closure(engine)
+    gbp_closure = build_minimal_setup_gbp_fx_closure(gbp)
+    if eur.snapshot.asof != gbp_closure.asof:
+        raise ValueError("MinimalSetup EUR and GBP source snapshots have different dates")
+    if any((engine / filename).read_bytes() != (gbp / filename).read_bytes()
+           for filename in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+                            "market_20160205_flat.txt")):
+        raise ValueError("MinimalSetup EUR and GBP market inputs are not the same raw source")
+
+    result = tuple(_curve_report(source, curve_id, ccy) for source, curve_id, ccy in (
+        (eur, "EUR1D", "EUR"), (gbp_closure, "GBP1D", "GBP"),
+        (eur, "EUR6M", "EUR"), (gbp_closure, "GBP6M", "GBP")))
+    if tuple(item.curve.curve_id for item in result) != ("EUR1D", "GBP1D", "EUR6M", "GBP6M"):
+        raise ValueError("MinimalSetup direct-zero report curve order differs from source selection")
+    return result
+
+
+def _combine_csv_reports(reports: tuple[str, ...], columns: tuple[str, ...]) -> str:
+    rows: list[tuple[str, ...]] = []
+    header = "#" + ",".join(columns)
+    for report in reports:
+        lines = report.splitlines()
+        if not lines or lines[0] != header:
+            raise ValueError("report CSV header differs from the requested combined schema")
+        rows.extend(tuple(row) for row in csv.reader(lines[1:]))
+    return csv_report(columns, rows)
+
+
+def build_minimal_setup_default_calibration_reports(
+    engine_input: str | Path, gbp_input: str | Path,
+) -> MinimalSetupDefaultCalibrationReports:
+    """Render both native market-calibration files from pinned raw source data."""
+    engine = Path(engine_input)
+    manifest = MinimalCalibrationManifest.from_raw_todaysmarket(
+        (engine / "todaysmarket.xml").read_bytes())
+    yields = build_minimal_setup_default_yield_calibrations(engine_input, gbp_input)
+    vols = build_minimal_setup_volatility_calibration_objects(engine_input, gbp_input)
+    yield_map = {item.curve.curve_id: item for item in yields}
+    vol_map_fx = {item.market_object_id: item for item in vols if item.market_object_type == "fxVol"}
+    vol_map_ir = {item.market_object_id: item for item in vols if item.market_object_type == "irVol"}
+    direct_zero_ids = tuple(item.curve.curve_id for item in yields if item.recipe == "direct-zero")
+    helper_map = {curve_id: () for curve_id in direct_zero_ids}
+    # Every MinimalSetup source segment is direct-zero, so native ORE stores no
+    # RateHelperData and writes only the helper cash-flow report header.
+    if set(direct_zero_ids) != set(manifest.yield_curve_ids):
+        raise ValueError("unexpected MinimalSetup helper-bearing curve requires full helper rows")
+    manifest.require_complete(yield_metadata=yield_map,
+                              fx_vol_metadata=vol_map_fx, ir_vol_metadata=vol_map_ir,
+                              helper_cashflows=helper_map)
+    yield_csv = render_yield_calibration_report(
+        tuple(yield_map[key].curve for key in manifest.yield_curve_ids),
+        required_curve_ids=manifest.yield_curve_ids)
+    vol_csv = render_volatility_calibration_rows(vols,
+        required_fx_ids=manifest.fx_vol_ids, required_ir_ids=manifest.ir_vol_ids)
+    market_csv = _combine_csv_reports((yield_csv, vol_csv),
+        ("MarketObjectType", "MarketObjectId", "ResultId", "ResultKey1",
+         "ResultKey2", "ResultKey3", "ResultType", "ResultValue"))
+    cashflow_csv = render_calibration_cashflows(
+        (), required_curve_ids=manifest.yield_curve_ids,
+        direct_zero_curves=yields)
+    return MinimalSetupDefaultCalibrationReports(market_csv, cashflow_csv,
+                                                  yields, vols, manifest)

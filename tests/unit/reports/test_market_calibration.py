@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.market_types import BuiltMarket
+from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.reports.market_calibration import (
     MARKET_CALIBRATION_FILENAME, CalibrationHelper, YieldCalibration,
     discount_calibration_from_built_market, render_yield_calibration_report,
@@ -62,7 +62,7 @@ def test_missing_required_curve_or_calibration_metadata_fails_closed():
         render_yield_calibration_report((_curve(),), required_curve_ids=("EUR1D",), precision=-1)
 
 
-def test_built_market_adapter_reads_actual_nodes_and_requires_all_quote_helpers():
+def test_built_market_adapter_reads_actual_nodes_and_selected_raw_snapshot():
     start = ql.Date(5, 2, 2016)
     end = ql.Date(5, 2, 2017)
     curve = ql.DiscountCurve([start, end], [1.0, .97], ql.Actual360())
@@ -74,8 +74,9 @@ def test_built_market_adapter_reads_actual_nodes_and_requires_all_quote_helpers(
     market = replace(market, provenance={"discount:EUR": {
         "curve_id": "Yield/EUR/EUR1D", "quote_ids": ("ZERO/EUR/1Y",),
         "recipe": "direct-zero"}})
-    result = discount_calibration_from_built_market(
-        market, "EUR", (), selected_quotes={"ZERO/EUR/1Y": .03})
+    snapshot = MarketSnapshot(date(2016, 2, 5), "EUR", {"ZERO/EUR/1Y": .03},
+                              {"EUR1D": (("ZERO/EUR/1Y", .03),)}, {"EUR": "EUR1D"}, {}, {})
+    result = discount_calibration_from_built_market(market, "EUR", snapshot)
     assert result.curve_id == "EUR1D"
     assert len(result.pillar_dates) == 14
     assert result.pillar_dates[0] == date(2016, 2, 12)
@@ -83,15 +84,12 @@ def test_built_market_adapter_reads_actual_nodes_and_requires_all_quote_helpers(
     assert result.helpers == ()
     assert result.discount_factors[5] == pytest.approx(.97)
     configured = discount_calibration_from_built_market(
-        market, "EUR", (), selected_quotes={"ZERO/EUR/1Y": .03},
+        market, "EUR", snapshot,
         report_pillar_dates=(date(2016, 8, 5), date(2017, 2, 5)))
     assert configured.pillar_dates == (date(2016, 8, 5), date(2017, 2, 5))
-    with pytest.raises(ValueError, match="provenance quote IDs"):
-        discount_calibration_from_built_market(market, "EUR", (), selected_quotes={})
-    with pytest.raises(ValueError, match="no rate-helper rows"):
+    with pytest.raises(ValueError, match="selected raw snapshot quotes"):
         discount_calibration_from_built_market(
-            market, "EUR", (CalibrationHelper("ZERO/EUR/1Y", (), .03, 0.0),),
-            selected_quotes={"ZERO/EUR/1Y": .03})
+            market, "EUR", MarketSnapshot(date(2016, 2, 5), "EUR", {}, {}, {}, {}, {}))
 
 
 def test_helper_quote_binding_uses_actual_selected_quote_and_repricing_error():
@@ -103,12 +101,11 @@ def test_helper_quote_binding_uses_actual_selected_quote_and_repricing_error():
     )
     helper = CalibrationHelper("DEP/EUR/1Y", (date(2017, 2, 5),), .03, 1e-12,
                                .030000000001)
-    result = discount_calibration_from_built_market(
-        market, "EUR", (helper,), selected_quotes={"DEP/EUR/1Y": .03})
-    assert result.pillar_dates == (date(2017, 2, 5),)
-    with pytest.raises(ValueError, match="source quotes"):
+    snapshot = MarketSnapshot(date(2016, 2, 5), "EUR", {"DEP/EUR/1Y": .03},
+                              {"EUR1D": (("DEP/EUR/1Y", .03),)}, {"EUR": "EUR1D"}, {}, {})
+    with pytest.raises(ValueError, match="direct-zero"):
         discount_calibration_from_built_market(
-            market, "EUR", (helper,), selected_quotes={"DEP/EUR/1Y": .031})
+            market, "EUR", snapshot)
     with pytest.raises(ValueError, match="repriced quote"):
         replace(helper, calibration_error=.01)
 
@@ -118,10 +115,7 @@ def test_actual_raw_minimal_eur_discount_uses_default_report_dates_and_no_helper
 
     source = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input")
     closure = build_minimal_setup_eur_closure(source)
-    result = discount_calibration_from_built_market(
-        closure.market, "EUR", (), selected_quotes={
-            key: closure.snapshot.quote_values[key]
-            for key in closure.market.provenance["discount:EUR"]["quote_ids"]})
+    result = discount_calibration_from_built_market(closure.market, "EUR", closure.snapshot)
     assert result.curve_id == "EUR1D"
     assert result.helpers == ()
     assert len(result.pillar_dates) == 14
