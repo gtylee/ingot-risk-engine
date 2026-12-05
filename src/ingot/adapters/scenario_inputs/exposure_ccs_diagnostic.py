@@ -19,7 +19,7 @@ from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.market_builders.exposure_usd import ExposureUsdSources
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
-from ingot.products.ccs import signed_coupon_amount
+from ingot.cashflows.amounts import discounted_cashflow_value, signed_coupon_amount
 
 
 class ExposureCCSPricingError(ValueError):
@@ -210,9 +210,10 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
                 df = (eur_discount if coupon.currency == "EUR" else usd_discount).discount(
                     _qd(coupon.payment_date))
                 fx = pricing.local_to_eur(coupon.currency)
+                pv = discounted_cashflow_value(signed, df, fx)
                 rows.append(CCSValuedFlow(contract.trade_id,
                     f"{contract.trade_id}:{coupon.leg_no}:{coupon.number}:coupon", "coupon",
-                    coupon.payment_date, coupon.currency, signed, df, fx, signed * df * fx,
+                    coupon.payment_date, coupon.currency, signed, df, fx, pv,
                     coupon.fixing_date, rate, source_fx))
             for principal in contract.principal_events:
                 if principal.payment_date <= market.asof:
@@ -227,7 +228,8 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
                 fx = pricing.local_to_eur(principal.currency)
                 rows.append(CCSValuedFlow(contract.trade_id, principal.event_id, "principal",
                     principal.payment_date, principal.currency, signed, df, fx,
-                    signed * df * fx, source_fx_usd_per_eur=source_fx))
+                    discounted_cashflow_value(signed, df, fx),
+                    source_fx_usd_per_eur=source_fx))
     finally:
         ql.Settings.instance().evaluationDate = previous_date
         if previous_coupon_mode:

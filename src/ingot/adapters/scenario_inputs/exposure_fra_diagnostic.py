@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 from hashlib import sha256
-from math import isfinite, log
+from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -16,6 +16,8 @@ from ingot.market_builders.exposure_assembly import (
     ExposureMarketAssembly, assemble_exposure_market)
 from ingot.market_builders.exposure_simulation_market import ExposureSimulationMarket
 from ingot.products.fra import fra_settlement_amount
+from ingot.cashflows.amounts import discounted_cashflow_value, signed_coupon_amount
+from ingot.cashflows.overnight import log_discount_growth, simple_rate_from_log_growth
 
 
 class ExposureFraPricingError(ValueError):
@@ -191,7 +193,8 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
                                        long=True, settled_in_advance=True)
         df = eur_discount.discount(start)
         rows.append(ExposureFraCashflow("fra1", 0, _pd(start), _pd(start), _pd(end),
-                                        "EUR", amount, df, 1.0, amount * df,
+                                        "EUR", amount, df, 1.0,
+                                        discounted_cashflow_value(amount, df),
                                         _pd(fixing), forward))
         calendar = ql.UnitedStates(ql.UnitedStates.Settlement)
         for trade in trades[1:]:
@@ -213,7 +216,10 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
                                        ql.ModifiedFollowing, ql.ModifiedFollowing,
                                        ql.DateGeneration.Backward, False)
                 notional = float(_required(leg, "./Notionals/Notional"))
-                sign = -1.0 if _required(leg, "Payer").lower() == "true" else 1.0
+                payer_text = _required(leg, "Payer").lower()
+                if payer_text not in {"true", "false"}:
+                    raise ExposureFraPricingError("leg payer flag must be true or false")
+                payer = payer_text == "true"
                 for period in range(len(schedule) - 1):
                     accrual_start, accrual_end = schedule[period], schedule[period + 1]
                     payment = calendar.adjust(accrual_end, ql.ModifiedFollowing)
@@ -246,25 +252,28 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
                         # Takada approximation: projected accumulation is the
                         # log ratio of endpoint discount factors, not the sum
                         # of individually forecast overnight coupons.
-                        accumulated = log(usd_projection.discount(values[0]) /
-                                          usd_projection.discount(values[-1]))
+                        projected_discounts = [usd_projection.discount(values[i])
+                                               for i in range(len(values))]
+                        accumulated = log_discount_growth(projected_discounts)
                         independent = 0.0
                         for daily in range(len(values) - 1):
                             value_start, value_end = values[daily], values[daily + 1]
-                            independent += log(usd_projection.discount(value_start) /
-                                               usd_projection.discount(value_end))
+                            independent += log_discount_growth((
+                                usd_projection.discount(value_start),
+                                usd_projection.discount(value_end)))
                         residuals.append(abs(accumulated - independent))
                         accrual = ql.Actual360().yearFraction(accrual_start, accrual_end)
-                        rate = accumulated / accrual + spread
+                        rate = simple_rate_from_log_growth(accumulated, accrual, spread=spread)
                         fixing_date = _pd(first_fixing)
                         projected_rate = rate
                     else:
                         raise ExposureFraPricingError(f"unsupported original leg type {kind!r}")
-                    amount = sign * notional * rate * accrual
+                    amount = signed_coupon_amount(notional, accrual, rate, payer)
                     df = usd_discount.discount(payment)
                     rows.append(ExposureFraCashflow(trade_id, leg_number, _pd(payment),
                         _pd(accrual_start), _pd(accrual_end), "USD", amount, df,
-                        usd_to_eur, amount * df * usd_to_eur, fixing_date, projected_rate))
+                        usd_to_eur, discounted_cashflow_value(amount, df, usd_to_eur),
+                        fixing_date, projected_rate))
         npvs = {trade.get("id"): sum(row.present_value_eur for row in rows if row.trade_id == trade.get("id"))
                 for trade in trades}
         if abs(npvs["averageOIS"] - npvs["averageOIS1"] - npvs["averageOIS2"]) > 1e-7:

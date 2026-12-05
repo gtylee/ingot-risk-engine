@@ -112,11 +112,3 @@ class CCSContractBook:
                 rows.append((contract.trade_id, event.event_id, event.payment_date,
                              event.currency, event.signed_amount(fixing)))
         return tuple(rows)
-
-
-def signed_coupon_amount(notional: float, accrual: float, rate: float, payer: bool) -> float:
-    """Return a fixed/floating coupon amount with its explicit leg direction."""
-    if (not isfinite(notional) or notional <= 0 or not isfinite(accrual)
-            or accrual < 0 or not isfinite(rate) or not isinstance(payer, bool)):
-        raise ValueError("coupon notional, accrual, rate and payer direction are invalid")
-    return (-1.0 if payer else 1.0) * notional * accrual * rate

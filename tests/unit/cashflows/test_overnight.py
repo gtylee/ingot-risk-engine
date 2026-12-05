@@ -1,9 +1,11 @@
 from datetime import date
+from math import log
 import pytest
 import QuantLib as ql
 
 from ingot.cashflows.overnight import (
-    OvernightCoupon, OvernightPeriod, value_overnight_coupon,
+    OvernightCoupon, OvernightPeriod, log_discount_growth,
+    simple_rate_from_log_growth, value_overnight_coupon,
 )
 
 
@@ -46,6 +48,16 @@ def test_quantlib_day_count_primitive_and_holiday_span():
     ql_fraction = ql.Actual365Fixed().yearFraction(ql.Date(24, 12, 2026), ql.Date(29, 12, 2026))
     assert result.accrual_fraction == pytest.approx(ql_fraction, abs=1e-15)
     assert result.amount == pytest.approx(-100 * .01 * ql_fraction, abs=1e-12)
+
+
+def test_discount_curve_log_growth_rate_kernel():
+    discounts = (.98, .96, .94)
+    growth = log_discount_growth(discounts)
+    assert growth == pytest.approx(log(.98 / .94))
+    assert simple_rate_from_log_growth(growth, .5, spread=.001) == pytest.approx(
+        growth / .5 + .001)
+    with pytest.raises(ValueError, match="at least two positive"):
+        log_discount_growth((1.0,))
 
 
 def test_partial_day_boundary_and_same_day_fixing_policy():

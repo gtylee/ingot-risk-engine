@@ -2,12 +2,7 @@ from datetime import date
 
 import pytest
 
-from ingot.products.ccs import ResetNotional, signed_coupon_amount
-
-
-def test_signed_coupon_amount_uses_resolved_leg_direction():
-    assert signed_coupon_amount(2_000_000, .25, .04, True) == -20_000
-    assert signed_coupon_amount(2_000_000, .25, .04, False) == 20_000
+from ingot.products.ccs import ResetNotional
 
 
 @pytest.mark.parametrize("base,quote,expected", [

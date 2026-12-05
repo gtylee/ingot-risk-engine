@@ -10,6 +10,7 @@ import QuantLib as ql
 
 from ingot.conventions.indices import IndexDates, resolve_index_dates
 from ingot.domain import CashflowSpec
+from ingot.cashflows.amounts import signed_coupon_amount as _signed_coupon_amount
 
 
 def _ql_date(value: date) -> ql.Date:
@@ -96,8 +97,8 @@ def signed_coupon_amount(coupon: IborCoupon, fixing: float) -> float:
     if not isfinite(fixing):
         raise ValueError("index fixing must be finite")
     spec = coupon.spec
-    amount = spec.notional * coupon.coupon_accrual * (fixing + spec.spread)
-    return -amount if spec.payer else amount
+    return _signed_coupon_amount(spec.notional, coupon.coupon_accrual,
+                                 fixing + spec.spread, spec.payer)
 
 
 __all__ = ["IborCoupon", "compile_ibor_coupon", "raw_fixing", "signed_coupon_amount"]

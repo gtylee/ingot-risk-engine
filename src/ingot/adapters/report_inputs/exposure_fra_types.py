@@ -18,7 +18,7 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 import QuantLib as ql
-from ingot.adapters.product_inputs.exposure_fra_pricing import (
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraCashflow,
     ExposureFraPricingDiagnostic,
     price_original_exposure_fra,

@@ -12,7 +12,7 @@ from ingot.curve_views import ContinuousCurveView, curve_fingerprint
 from ingot.cashflows.path_valuation import add_dated_cashflow_paths
 from ingot.market_builders.exposure_simulation_market import (
     build_exposure_fra_path_curves, build_exposure_fra_simulation_market)
-from ingot.adapters.product_inputs.exposure_fra_pricing import ExposureFraPricingDiagnostic
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import ExposureFraPricingDiagnostic
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.lgm import LGMParams, parameter_fingerprint

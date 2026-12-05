@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Mapping
 import xml.etree.ElementTree as ET
 import QuantLib as ql
-from ingot.adapters.product_inputs.exposure_ccs_pricing import (
+from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import (
     CCSValuedFlow,
     ExposureCCSDiagnostic,
     price_original_exposure_ccs,

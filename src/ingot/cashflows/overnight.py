@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from math import isfinite
-from collections.abc import Mapping
+from math import isfinite, log
+from collections.abc import Mapping, Sequence
 
 
 def _number(value: float, name: str) -> float:
@@ -24,6 +24,26 @@ def _date(value: date, name: str) -> date:
     if not isinstance(value, date) or isinstance(value, datetime):
         raise ValueError(f"{name} must be a date")
     return value
+
+
+def log_discount_growth(discount_factors: Sequence[float]) -> float:
+    """Return log growth implied by ordered positive discount factors."""
+    values = tuple(_number(value, "discount factor") for value in discount_factors)
+    if len(values) < 2 or any(value <= 0 for value in values):
+        raise ValueError("log discount growth needs at least two positive discount factors")
+    return log(values[0] / values[-1])
+
+
+def simple_rate_from_log_growth(log_growth: float, accrual_fraction: float, *,
+                                gearing: float = 1.0, spread: float = 0.0) -> float:
+    """Convert supplied log growth to a simple annualized rate with explicit terms."""
+    values = tuple(_number(value, name) for value, name in (
+        (log_growth, "log growth"), (accrual_fraction, "accrual fraction"),
+        (gearing, "gearing"), (spread, "spread")))
+    growth, accrual, multiplier, margin = values
+    if accrual <= 0:
+        raise ValueError("accrual fraction must be positive")
+    return multiplier * growth / accrual + margin
 
 
 @dataclass(frozen=True, slots=True)
