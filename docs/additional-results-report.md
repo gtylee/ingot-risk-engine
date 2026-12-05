@@ -20,18 +20,22 @@ from `OREData/ored/portfolio/swap.cpp`, `fxforward.cpp`, and
 `additionalResults=Y` and precision 12; the NPV analytic registers the
 additional report under `additional_results`.
 
-The current bounded contract accepts two-leg `Swap` results for
-`DiscountingSwapEngine` and physical `FxForward` scalar results for
-`DiscountingFxForwardEngine`. Required leg NPVs or FX engine fields must be
-supplied; empty placeholder reports fail. Unknown keys, unsupported engines,
-nonfinite numbers, incorrect types, and duplicate trade IDs fail closed.
-It accepts only scalar `double`, `bool`, `date`, and `string` result types.
+The bounded contract accepts a one-fixed, one-floating, same-currency `Swap`
+for `DiscountingSwapEngine` and a physical `FxForward` for
+`DiscountingFxForwardEngine`. The swap requires start date, ISDA fields, both
+leg NPVs, the first future payment's amount, date, notional and rate on each
+leg, the floating index and spread, and fixed-leg PV01 and ATM forward. The
+FX forward requires its trade and engine fields plus two typed cash flows;
+each `cashFlowResults` vector element becomes a numbered `cashflows` row.
+The cash-flow text contains fixed-precision amount, currency and pay date.
+Required values must be supplied from priced artifacts. Empty placeholder
+reports, unknown keys, unsupported engines, nonfinite numbers, incorrect
+types, and duplicate trade IDs fail closed.
 
-**Remaining blockers for native completeness:** ORE may emit many more
-trade, instrument, nested additional-instrument, coupon, vector, matrix, and
-`cashFlowResults` rows. The FX engine emits `cashFlowResults` for a live
-forward, which this subset rejects. Cap/floor and cross-currency swap product
-engines are not admitted. INGOT does not yet populate this contract from its
-pricing engines or route `additionalResults=Y` through the CLI. Therefore the
-four Exposure configurations remain gated; this contract alone makes no
-native report parity claim. No native ORE run or output was used here.
+**Remaining blockers for native completeness:** ORE may emit more trade,
+instrument, nested additional-instrument, coupon, vector and matrix rows.
+Cap/floor and cross-currency swap product engines are not admitted. INGOT does
+not yet populate this contract from its pricing engines or route
+`additionalResults=Y` through the CLI. Thus the four Exposure configurations
+remain gated; this serializer makes no native report parity claim. No native
+ORE run or output was used here.
