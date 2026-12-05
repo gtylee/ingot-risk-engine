@@ -142,9 +142,9 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
     today = _date(asof)
     if asof >= spec.exercise_dates[0]:
         raise ValueError("exercise-day or post-first-exercise valuation requires exercise history/event policy")
-    if (not isfinite(volatility) or volatility < 0 or not isfinite(reversion)
+    if (not isfinite(volatility) or volatility <= 0 or not isfinite(reversion)
             or reversion < 0 or integration_points < 16):
-        raise ValueError("GSR volatility/reversion/integration points are invalid")
+        raise ValueError("GSR requires strictly positive volatility and valid reversion/integration points")
     try:
         discount_curve.currentLink()
         forwarding_curve.currentLink()
@@ -156,11 +156,19 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
     ql.Settings.instance().evaluationDate = today
     try:
         fixed, floating = _schedules(spec.underlying)
-        rebates, notionals = _rebates(spec, fixed, floating)
         u = spec.underlying
         index = ql.IborIndex("EUR-EURIBOR", ql.Period("6M"), 2, ql.EURCurrency(),
                              ql.TARGET(), ql.ModifiedFollowing, False, ql.Actual360(),
                              forwarding_curve)
+        first_fixing = index.fixingDate(floating[0])
+        # The Gaussian1d nonstandard engine drops an already-begun coupon at
+        # a mid-accrual exercise. This bounded product therefore permits only
+        # exercise before the first floating fixing and before either leg has
+        # accrued. Later dates need an explicit accrued-coupon/reset policy.
+        if any(_date(d) >= first_fixing or _date(d) >= fixed[0] or _date(d) >= floating[0]
+               for d in spec.exercise_dates):
+            raise ValueError("exercise enters accrued or prior-fixing state; only pre-first-fixing exercise is supported")
+        rebates, notionals = _rebates(spec, fixed, floating)
         swap = ql.NonstandardSwap(ql.VanillaSwap.Payer if u.payer else ql.VanillaSwap.Receiver,
                                   list(u.fixed_notionals), list(u.floating_notionals), fixed,
                                   [u.fixed_rate] * len(u.fixed_notionals),
@@ -178,6 +186,8 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
         option.setPricingEngine(ql.Gaussian1dNonstandardSwaptionEngine(
             model, integration_points, 7.0, True, False))
         pv = float(option.NPV())
+        if not isfinite(pv):
+            raise ValueError("GSR returned a nonfinite Bermudan option value")
         return BermudanPrice(pv, pv if spec.long else -pv, rebates, notionals)
     finally:
         ql.Settings.instance().evaluationDate = old

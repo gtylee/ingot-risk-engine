@@ -6,10 +6,11 @@ import pytest
 
 from ingot.products import (BermudanSwaptionSpec, BermudanUnderlying, ExerciseFee,
                             price_bermudan_swaption)
+from ingot.products.bermudan_swaption import _rebates, _schedules
 
 
 ASOF = date(2025, 1, 2)
-EX1, EX2 = date(2026, 1, 2), date(2027, 1, 4)
+EX1, EX2 = date(2026, 1, 2), date(2026, 1, 6)
 
 
 def underlying(*, amortizing=False):
@@ -64,7 +65,7 @@ def test_no_fee_nonstandard_engine_matches_direct_quantlib_standard_engine():
         swap = ql.VanillaSwap(ql.VanillaSwap.Payer, 1e6, schedule("1Y"), .02,
                               ql.Thirty360(ql.Thirty360.BondBasis), schedule("6M"),
                               index, 0, ql.Actual360(), ql.ModifiedFollowing)
-        exercise = ql.BermudanExercise([ql.Date(2, 1, 2026), ql.Date(4, 1, 2027)])
+        exercise = ql.BermudanExercise([ql.Date(2, 1, 2026), ql.Date(6, 1, 2026)])
         direct = ql.Swaption(swap, exercise)
         model = ql.Gsr(curve, [], [ql.QuoteHandle(ql.SimpleQuote(.01))],
                        [ql.QuoteHandle(ql.SimpleQuote(.03))])
@@ -74,15 +75,44 @@ def test_no_fee_nonstandard_engine_matches_direct_quantlib_standard_engine():
         settings.evaluationDate = old
 
 
-def test_percentage_fee_uses_next_eligible_amortizing_coupon_nominal():
+def test_amortizing_underlying_and_percentage_fee_use_eligible_nominal():
     result = price(contract(amortizing=True,
                             fees=(ExerciseFee(.001, "Percentage"),
                                   ExerciseFee(.001, "Percentage"))))
-    assert result.next_eligible_notionals == (1_000_000, 800_000)
-    assert result.rebates == (-1000, -800)
+    assert result.next_eligible_notionals == (1_000_000, 1_000_000)
+    assert result.rebates == (-1000, -1000)
     absolute = price(contract(amortizing=True,
-                              fees=(ExerciseFee(1000), ExerciseFee(800))))
+                              fees=(ExerciseFee(1000), ExerciseFee(1000))))
     assert result.option_pv == pytest.approx(absolute.option_pv, abs=1e-10)
+    # ORE's next-eligible lookup still resolves the later amortized nominal;
+    # its exercise date is outside this pricing kernel's safe reset scope.
+    later = contract(amortizing=True, exercise_dates=(EX1, date(2027, 1, 4)),
+                     exercise_fees=(ExerciseFee(.001, "Percentage"),) * 2)
+    fixed, floating = _schedules(later.underlying)
+    assert _rebates(later, fixed, floating) == ((-1000, -800), (1e6, 8e5))
+    with pytest.raises(ValueError, match="accrued or prior-fixing"):
+        price(later)
+
+
+@pytest.mark.parametrize("exercise_date", [date(2026, 1, 7), date(2026, 1, 9),
+                                             date(2026, 4, 1), date(2027, 1, 4)])
+def test_reset_and_mid_accrual_dates_fail_before_valuation(exercise_date):
+    with pytest.raises(ValueError, match="accrued or prior-fixing"):
+        price(contract(exercise_dates=(EX1, exercise_date)))
+
+
+def test_zero_volatility_rejected_and_small_positive_limit_finite_with_fee():
+    q = ql.Date(2, 1, 2025)
+    curve = ql.YieldTermStructureHandle(ql.FlatForward(q, .025, ql.Actual365Fixed()))
+    fee = contract(fees=(ExerciseFee(500), ExerciseFee(500)))
+    with pytest.raises(ValueError, match="strictly positive volatility"):
+        price_bermudan_swaption(fee, asof=ASOF, discount_curve=curve,
+                               forwarding_curve=curve, volatility=0, reversion=.03)
+    low = price_bermudan_swaption(fee, asof=ASOF, discount_curve=curve,
+                                 forwarding_curve=curve, volatility=1e-7, reversion=.03)
+    zero_fee = price_bermudan_swaption(contract(), asof=ASOF, discount_curve=curve,
+                                      forwarding_curve=curve, volatility=1e-7, reversion=.03)
+    assert 0 <= low.option_pv <= zero_fee.option_pv
 
 
 @pytest.mark.parametrize("include_events", [False, True])
