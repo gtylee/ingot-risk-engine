@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
-from typing import Mapping
+from typing import Callable, Mapping
 
 import numpy as np
 
@@ -41,6 +41,50 @@ class ParJacobian:
             raise ParConversionError("Jacobian shape differs from declared axes")
         if any(isinstance(x, bool) or not isfinite(x) for row in self.values for x in row):
             raise ParConversionError("Jacobian entries must be finite")
+
+
+def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
+                         par_keys: tuple[RiskFactorKey, ...],
+                         node_shifts: Mapping[RiskFactorKey, float],
+                         par_quotes: Callable[[Mapping[RiskFactorKey, float]], Mapping[RiskFactorKey, float]],
+                         registry: RiskFactorRegistry) -> ParJacobian:
+    """Central bump immutable node values and rebuild par instruments per state.
+
+    The callback must price each par instrument from newly built curves/handles.
+    It receives a fresh node mapping for every call. This function never treats
+    a market quote as a built node or caches a live QuantLib object.
+    """
+    raw_keys = tuple(raw_nodes)
+    if (not raw_keys or set(raw_keys) != set(par_keys) or set(node_shifts) != set(raw_keys)
+            or len(raw_keys) != len(set(raw_keys)) or len(par_keys) != len(set(par_keys))):
+        raise ParConversionError("raw and par node key sets must be equal and shifts complete")
+    for key in raw_keys:
+        definition = registry.resolve(key)
+        if (definition.currency != "EUR" or definition.unit != "decimal"
+                or definition.domain != "interest_rate" or
+                definition.representation not in {"zero_rate", "market_rate"}):
+            raise ParConversionError("unsupported node representation or unit")
+        if (isinstance(raw_nodes[key], bool) or not isfinite(raw_nodes[key])
+                or isinstance(node_shifts[key], bool) or not isfinite(node_shifts[key])
+                or node_shifts[key] <= 0):
+            raise ParConversionError("node values must be finite and central shifts positive")
+
+    def evaluate(nodes: Mapping[RiskFactorKey, float]) -> Mapping[RiskFactorKey, float]:
+        values = dict(par_quotes(dict(nodes)))
+        if set(values) != set(par_keys) or any(isinstance(v, bool) or not isfinite(v)
+                                               for v in values.values()):
+            raise ParConversionError("par instrument quote set must exactly match finite par keys")
+        return values
+
+    rows = []
+    for key in raw_keys:
+        up, down = dict(raw_nodes), dict(raw_nodes)
+        up[key] += node_shifts[key]
+        down[key] -= node_shifts[key]
+        up_quotes, down_quotes = evaluate(up), evaluate(down)
+        rows.append(tuple((up_quotes[par] - down_quotes[par]) / (2 * node_shifts[key])
+                          for par in par_keys))
+    return ParJacobian(raw_keys, par_keys, tuple(rows))
 
 
 def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
