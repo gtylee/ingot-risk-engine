@@ -81,8 +81,17 @@ def build_minimal_eur_quote_target(input_dir: str | Path, discount_curve: DateDi
     if (eur_lgm.findtext("./CalibrationSwaptions/Strikes") or "").strip():
         raise ValueError("MinimalSetup calibration strikes must be empty ATM selections")
     market=xml["todaysmarket.xml"]
+    if market.find("./Configuration[@id='libor']") is not None:
+        raise ValueError("explicit libor market configuration is unsupported by the default fallback adapter")
+    configuration=market.find("./Configuration[@id='default']")
+    if configuration is None or {child.tag for child in configuration}!={"DiscountingCurvesId","YieldCurvesId"}:
+        raise ValueError("MinimalSetup default market configuration is missing or unsupported")
+    required(configuration,"./DiscountingCurvesId","default")
+    required(configuration,"./YieldCurvesId","default")
     discount_id=required(market,"./DiscountingCurves[@id='default']/DiscountingCurve[@currency='EUR']","Yield/EUR/EUR1D")
     projection_id=required(market,"./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']","Yield/EUR/EUR6M")
+    required(market,"./SwaptionVolatilities[@id='default']/SwaptionVolatility[@currency='EUR']",
+             "SwaptionVolatility/EUR/EUR_SWPTN")
     vol_node=xml["curveconfig.xml"].find("./SwaptionVolatilities/SwaptionVolatility[CurveId='EUR_SWPTN']")
     if vol_node is None: raise ValueError("MinimalSetup EUR swaption volatility definition is missing")
     required(vol_node,"./VolatilityType","Lognormal")

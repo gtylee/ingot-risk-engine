@@ -51,7 +51,7 @@ The selected matrix has 11 raw cases. It ran in Python 3.12.13 with QuantLib 1.4
 | --- | --- | --- |
 | `Legacy/Example_51/Input/ore.xml` | `EXECUTION_FAILURE`: `yield curve SEK-IN-USD has no supported quote helpers` | `NOT_REQUIRED` (original already requests NPV/cashflow) |
 | `CurveBuilding/Input/ore_discountratio_eur.xml` | `PARSE_UNSUPPORTED`: active `curves` analytic | `PARSE_UNSUPPORTED`: market configuration `default` is not defined |
-| `MinimalSetup/Input/ore.xml` | `PARSE_UNSUPPORTED`: active `curves` analytic | `PARSE_UNSUPPORTED`: market configuration `libor` is not defined |
+| `MinimalSetup/Input/ore.xml` | `PARSE_UNSUPPORTED`: active `curves` analytic | `PARSE_UNSUPPORTED`: runner reported market configuration `libor` undefined; pinned ORE `marketimpl.cpp` falls back to `default`, so this is a parser limitation rather than an ORE configuration blocker |
 | `Exposure/Input/ore_fx.xml` | `PARSE_UNSUPPORTED`: active `curves` analytic | `PARSE_UNSUPPORTED`: unsupported `fxoption` trade |
 | `Exposure/Input/ore_fra.xml` | `PARSE_UNSUPPORTED`: active `curves` analytic | `PARSE_UNSUPPORTED`: unsupported `forwardrateagreement` trade |
 | `Exposure/Input/ore_capfloor.xml` | `PARSE_UNSUPPORTED`: active `curves` analytic | `PARSE_UNSUPPORTED`: USD cap/floor is outside current currency slice |

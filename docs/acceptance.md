@@ -7,7 +7,9 @@ Independent native ORE and INGOT executions in separate raw-input-only case copi
 ## Second-slice integration checkpoint — 4 Dec 2026
 
 The existing EUR acceptance fixture now explicitly selects its declared
-`default` market configuration (the previous `libor` selector did not exist).
+`default` market configuration. The pinned ORE engine also resolves the original
+`libor` selector through its fallback to `default`; the fixture change avoided
+an INGOT parser limitation.
 Fresh native ORE 1.8.15 and INGOT runs still pass for its NPV and all 60
 cashflows. Unit coverage passes for typed deliverable FX valuation and mixed
 portfolio domain validation. The market compiler currently requires explicit

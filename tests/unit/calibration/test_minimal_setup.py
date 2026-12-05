@@ -22,7 +22,7 @@ def inputs(tmp_path):
     data={
         "ore.xml":"<ORE><Setup><Parameter name='asofDate'>2016-02-05</Parameter></Setup><Markets><Parameter name='lgmcalibration'>libor</Parameter></Markets></ORE>",
         "simulation.xml":"<Simulation><CrossAssetModel><DomesticCcy>EUR</DomesticCcy><InterestRateModels><LGM ccy='EUR'><CalibrationType>Bootstrap</CalibrationType><Volatility><VolatilityType>Hagan</VolatilityType></Volatility><Reversion><ReversionType>HullWhite</ReversionType></Reversion><CalibrationSwaptions><Expiries>1Y,2Y,4Y,6Y,8Y,10Y,12Y,14Y,16Y,18Y,19Y</Expiries><Terms>19Y,18Y,16Y,14Y,12Y,10Y,8Y,6Y,4Y,2Y,1Y</Terms></CalibrationSwaptions></LGM></InterestRateModels></CrossAssetModel></Simulation>",
-        "todaysmarket.xml":"<TodaysMarket><DiscountingCurves id='default'><DiscountingCurve currency='EUR'>Yield/EUR/EUR1D</DiscountingCurve></DiscountingCurves><IndexForwardingCurves id='default'><Index name='EUR-EURIBOR-6M'>Yield/EUR/EUR6M</Index><Index name='EUR-EONIA'>Yield/EUR/EUR1D</Index></IndexForwardingCurves><SwapIndexCurves id='default'><SwapIndex name='EUR-CMS-1Y'><Discounting>EUR-EONIA</Discounting></SwapIndex><SwapIndex name='EUR-CMS-30Y'><Discounting>EUR-EONIA</Discounting></SwapIndex></SwapIndexCurves></TodaysMarket>",
+        "todaysmarket.xml":"<TodaysMarket><Configuration id='default'><DiscountingCurvesId>default</DiscountingCurvesId><YieldCurvesId>default</YieldCurvesId></Configuration><DiscountingCurves id='default'><DiscountingCurve currency='EUR'>Yield/EUR/EUR1D</DiscountingCurve></DiscountingCurves><IndexForwardingCurves id='default'><Index name='EUR-EURIBOR-6M'>Yield/EUR/EUR6M</Index><Index name='EUR-EONIA'>Yield/EUR/EUR1D</Index></IndexForwardingCurves><SwapIndexCurves id='default'><SwapIndex name='EUR-CMS-1Y'><Discounting>EUR-EONIA</Discounting></SwapIndex><SwapIndex name='EUR-CMS-30Y'><Discounting>EUR-EONIA</Discounting></SwapIndex></SwapIndexCurves><SwaptionVolatilities id='default'><SwaptionVolatility currency='EUR'>SwaptionVolatility/EUR/EUR_SWPTN</SwaptionVolatility></SwaptionVolatilities></TodaysMarket>",
         "curveconfig.xml":"<CurveConfiguration><SwaptionVolatilities><SwaptionVolatility><CurveId>EUR_SWPTN</CurveId><Dimension>ATM</Dimension><VolatilityType>Lognormal</VolatilityType><Extrapolation>Flat</Extrapolation><DayCounter>Actual/365 (Fixed)</DayCounter><Calendar>TARGET</Calendar><BusinessDayConvention>Following</BusinessDayConvention><OptionTenors>1Y</OptionTenors><SwapTenors>1Y</SwapTenors><ShortSwapIndexBase>EUR-CMS-1Y</ShortSwapIndexBase><SwapIndexBase>EUR-CMS-30Y</SwapIndexBase></SwaptionVolatility></SwaptionVolatilities></CurveConfiguration>",
         "conventions.xml":"<Conventions><SwapIndex><Id>EUR-CMS-1Y</Id><Conventions>EUR-6M-SWAP-CONVENTIONS</Conventions></SwapIndex><SwapIndex><Id>EUR-CMS-30Y</Id><Conventions>EUR-6M-SWAP-CONVENTIONS</Conventions></SwapIndex><Swap><Id>EUR-6M-SWAP-CONVENTIONS</Id><FixedCalendar>TARGET</FixedCalendar><FixedFrequency>Annual</FixedFrequency><FixedConvention>MF</FixedConvention><FixedDayCounter>A365</FixedDayCounter><Index>EUR-EURIBOR-6M</Index></Swap></Conventions>",
         "market_20160205_flat.txt":"20160205 SWAPTION/RATE_LNVOL/EUR/1Y/1Y/ATM 0.1\n",
@@ -80,7 +80,9 @@ def test_missing_quote_or_wrong_curve_binding_fails_closed(tmp_path):
 def test_all_eleven_at_par_targets_match_independent_ql_swaption_helpers(tmp_path):
     basket=build_minimal_eur_surface_basket(inputs(tmp_path),curve(.02,"discount"),curve(.021,"projection"))
     original=ql.Settings.instance().evaluationDate
+    original_at_par=ql.IborCoupon.usingAtParCoupons()
     try:
+        ql.IborCoupon.createAtParCoupons()
         asof=ql.Date(5,2,2016)
         ql.Settings.instance().evaluationDate=asof
         discount=ql.YieldTermStructureHandle(ql.FlatForward(asof,.02,ql.Actual360(),ql.Continuous))
@@ -102,6 +104,8 @@ def test_all_eleven_at_par_targets_match_independent_ql_swaption_helpers(tmp_pat
             assert abs(helper.marketValue()-target)<1e-12
     finally:
         ql.Settings.instance().evaluationDate=original
+        if original_at_par: ql.IborCoupon.createAtParCoupons()
+        else: ql.IborCoupon.createIndexedCoupons()
 
 
 @pytest.mark.parametrize("filename,old,new,expected",[
@@ -109,6 +113,8 @@ def test_all_eleven_at_par_targets_match_independent_ql_swaption_helpers(tmp_pat
     ("curveconfig.xml","<SwapIndexBase>EUR-CMS-30Y</SwapIndexBase>","<SwapIndexBase>EUR-CMS-1Y</SwapIndexBase>","SwapIndexBase=EUR-CMS-30Y"),
     ("todaysmarket.xml","<Discounting>EUR-EONIA</Discounting>","<Discounting>EUR-EURIBOR-6M</Discounting>","Discounting=EUR-EONIA"),
     ("conventions.xml","<Conventions>EUR-6M-SWAP-CONVENTIONS</Conventions>","<Conventions>EUR-3M-SWAP-CONVENTIONS</Conventions>","Conventions=EUR-6M-SWAP-CONVENTIONS"),
+    ("todaysmarket.xml","SwaptionVolatility/EUR/EUR_SWPTN","SwaptionVolatility/EUR/OTHER","SwaptionVolatility/EUR/EUR_SWPTN"),
+    ("todaysmarket.xml","<DiscountingCurvesId>default</DiscountingCurvesId>","<DiscountingCurvesId>other</DiscountingCurvesId>","DiscountingCurvesId=default"),
 ])
 def test_material_selection_mutations_are_rejected(tmp_path,filename,old,new,expected):
     root=inputs(tmp_path)
