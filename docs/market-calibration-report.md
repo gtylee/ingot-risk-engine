@@ -22,7 +22,18 @@ The original MinimalSetup `ore.xml` does not disable today's-market
 calibration reporting. Pinned ORE defaults to enabled and includes other
 market objects and a separate helper cash-flow report. INGOT's current
 `BuiltMarket` does not hold all native helper cash flows, report pillar
-configuration, index forwards, volatility calibration, or default-curve
-calibration metadata. Therefore this module is a checked subreport contract,
-and the complete original default report remains gated. It is not connected
-to the CLI. No native ORE executable or historical output was used.
+configuration, index forwards, or volatility calibration. The raw market
+selection resolves to four distinct yield curves (`EUR1D`, `GBP1D`, `EUR6M`,
+`GBP6M`), one FX volatility surface (`EURGBP`), and two swaption volatility
+surfaces. `MinimalCalibrationManifest.from_raw_todaysmarket` derives those
+IDs from the raw XML and `require_complete` rejects absent computed objects.
+The full-report gate continues to reject even a nominally complete object map
+until the volatility and helper-cashflow sections have executable serializers.
+
+`render_calibration_cashflows` covers the pinned 24-column yield-helper
+cash-flow schema using already computed typed rows, with native column order,
+ten decimal places on most numeric fields, four on notional, and `#N/A` for
+explicitly absent optional values. It requires every requested curve to have
+supplied rows. It does not calculate helper cash flows. The complete original
+default report remains gated and is not connected to the CLI. No native ORE
+executable or historical output was used.
