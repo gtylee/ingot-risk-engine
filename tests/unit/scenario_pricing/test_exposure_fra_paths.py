@@ -47,7 +47,7 @@ def test_zero_vol_t0_fixing_payment_and_maturity():
     for trade, value in source.npv_eur.items():
         assert result.marks_eur[trade][0, 0] == pytest.approx(value, abs=1e-7)
         assert result.marks_eur[trade][-1, 0] == 0
-        assert result.deflated_gain(trade, paths)[-1, 0] == pytest.approx(value, abs=1e-6)
+        assert result.deflated_gain(trade, source, paths)[-1, 0] == pytest.approx(value, abs=1e-6)
     fra = next(row for row in source.cashflows if row.trade_id == "fra1")
     assert ("fra1", 0, fra.payment_date, fra.fixing_date) in result.locked_coupon_events
     pay = result.dates.index(fra.payment_date)
@@ -70,7 +70,7 @@ def test_stochastic_fx_deflated_gain_family_mean_within_five_standard_errors():
     source, curves, models, paths = _case(.15, 2500)
     result = price_exposure_fra_supplied_paths(source, paths, curves, models)
     for trade, value in source.npv_eur.items():
-        gain = result.deflated_gain(trade, paths)
+        gain = result.deflated_gain(trade, source, paths)
         for row in gain:
             se = np.std(row, ddof=1) / np.sqrt(row.size)
             assert abs(np.mean(row) - value) <= 5 * se + 1e-6
@@ -96,4 +96,12 @@ def test_path_binding_rejects_changed_curve_and_stochastic_rate_model():
         price_exposure_fra_supplied_paths(source, alt_paths, curves, stochastic)
     result = price_exposure_fra_supplied_paths(source, paths, curves, models)
     with pytest.raises(ValueError, match="matching scenario identity"):
-        result.deflated_gain("fra1", replace(paths, identity=alt_paths.identity))
+        result.deflated_gain("fra1", source, replace(paths, identity=alt_paths.identity))
+    with pytest.raises(ValueError, match="matching source valuation"):
+        result.deflated_gain("fra1", replace(source, cashflows=source.cashflows[:-1]), paths)
+    with pytest.raises(ValueError, match="matching source valuation"):
+        result.deflated_gain("fra1", replace(source, simulation_market=replace(
+            source.simulation_market, source_sha256="different-simulation-xml")), paths)
+    with pytest.raises(ValueError, match="matching scenario identity, model, curves, and grid"):
+        result.deflated_gain("fra1", source,
+                             replace(paths, model_fingerprints=("wrong", paths.model_fingerprints[1])))

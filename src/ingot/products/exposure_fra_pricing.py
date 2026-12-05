@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 from math import isfinite, log
 from pathlib import Path
 from types import MappingProxyType
@@ -13,6 +14,7 @@ import QuantLib as ql
 
 from ingot.market_builders.exposure_assembly import (
     ExposureMarketAssembly, assemble_exposure_market)
+from ingot.market_builders.exposure_simulation_market import ExposureSimulationMarket
 
 
 class ExposureFraPricingError(ValueError):
@@ -43,10 +45,35 @@ class ExposureFraPricingDiagnostic:
     max_independent_rate_residual: float
     unfulfilled_analytics: tuple[str, ...]
     scope: str = "deterministic_pricing_only_original_ore_xml_requests_curves_simulation_xva"
-    curve_kind: str = "ordinary_pricing"
+    simulation_market: ExposureSimulationMarket | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "npv_eur", MappingProxyType(dict(self.npv_eur)))
+        if self.simulation_market is not None:
+            if (self.simulation_market.asof != self.market.asof
+                    or not self.simulation_market.source_sha256
+                    or set(self.simulation_market.source_curve_fingerprints) != {
+                        "discount:EUR", "discount:USD", "index:EUR-EURIBOR-6M", "index:USD-FedFunds"
+                    }):
+                raise ValueError("sampled FRA valuation market is incomplete or mismatched")
+
+    @property
+    def curve_kind(self) -> str:
+        return "source_resampled_simulation_t0" if self.simulation_market else "ordinary_pricing"
+
+    @property
+    def valuation_role(self):
+        return self.simulation_market.pricing if self.simulation_market else self.market.roles["pricing"]
+
+    @property
+    def valuation_digest(self) -> str:
+        """Bind raw source bytes, valuation basis, sampled curve values and priced rows."""
+        basis = self.simulation_market
+        payload = (tuple(sorted(self.market.source_sha256.items())), self.curve_kind,
+                   basis.source_sha256 if basis else None,
+                   tuple(sorted(basis.source_curve_fingerprints.items())) if basis else None,
+                   self.cashflows, tuple(sorted(self.npv_eur.items())))
+        return sha256(repr(payload).encode("utf-8")).hexdigest()
 
 
 def _qd(value: date) -> ql.Date:
@@ -90,8 +117,10 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
         raise ExposureFraPricingError("only the unchanged Exposure FRA entrypoint is supported")
     if simulation_market_t0:
         from ingot.market_builders.exposure_simulation_market import build_exposure_fra_simulation_market
-        pricing = build_exposure_fra_simulation_market(market).pricing
+        sampled_market = build_exposure_fra_simulation_market(market)
+        pricing = sampled_market.pricing
     else:
+        sampled_market = None
         pricing = market.roles["pricing"]
     if pricing.missing:
         raise ExposureFraPricingError(f"pricing market dependencies missing: {pricing.missing}")
@@ -215,8 +244,7 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
         )
         return ExposureFraPricingDiagnostic(market, tuple(rows), npvs,
                                             max(residuals, default=0.0), unfulfilled,
-                                            curve_kind=("source_resampled_simulation_t0" if simulation_market_t0
-                                                        else "ordinary_pricing"))
+                                            simulation_market=sampled_market)
     finally:
         ql.Settings.instance().evaluationDate = old_date
 

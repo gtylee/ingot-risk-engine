@@ -43,6 +43,14 @@ def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
     ordinary = price_original_exposure_fra(SOURCE)
     t0 = price_original_exposure_fra(SOURCE, simulation_market_t0=True)
     assert t0.market is not ordinary.market
+    assert ordinary.curve_kind == "ordinary_pricing"
+    assert ordinary.simulation_market is None
+    assert ordinary.valuation_role is ordinary.market.roles["pricing"]
+    assert t0.curve_kind == "source_resampled_simulation_t0"
+    assert t0.simulation_market is not None
+    assert t0.valuation_role is t0.simulation_market.pricing
+    assert t0.simulation_market.source_sha256 == "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
+    assert len(t0.valuation_digest) == 64 and t0.valuation_digest != ordinary.valuation_digest
     assert any(abs(t0.npv_eur[k] - ordinary.npv_eur[k]) > 100 for k in t0.npv_eur)
     for trade, value in t0.npv_eur.items():
         with (RECORDED / f"exposure_trade_{trade}.csv").open(newline="") as stream:

@@ -25,12 +25,24 @@ class ExposureFraPathValues:
     marks_eur: Mapping[str, np.ndarray]
     paid_eur: Mapping[str, np.ndarray]
     locked_coupon_events: tuple[tuple[str, int, date, date], ...]
+    source_valuation_digest: str
+    simulation_xml_sha256: str
+    model_spec_fingerprint: str
+    model_fingerprints: tuple[str, str]
+    curve_fingerprints: tuple[str, str]
+    grid_model_times: tuple[float, ...]
     scope: str = "source_resampled_t0_supplied_paths_zero_rate_volatility"
 
     def __post_init__(self) -> None:
         shape = (len(self.dates), len(self.identity.path_ids))
         if not self.dates or self.dates[0] != self.identity.clock_reference_date:
             raise ValueError("FRA path dates must start at the scenario reference date")
+        if (any(not isinstance(value, str) or not value for value in (
+                self.source_valuation_digest, self.simulation_xml_sha256,
+                self.model_spec_fingerprint, *self.model_fingerprints, *self.curve_fingerprints))
+                or len(self.model_fingerprints) != 2 or len(self.curve_fingerprints) != 2
+                or len(self.grid_model_times) != len(self.dates)):
+            raise ValueError("FRA path provenance and model grid are required")
         for name in ("marks_eur", "paid_eur"):
             values = {}
             for key, value in getattr(self, name).items():
@@ -41,9 +53,23 @@ class ExposureFraPathValues:
                 values[key] = array
             object.__setattr__(self, name, MappingProxyType(values))
 
-    def deflated_gain(self, trade_id: str, paths: DomesticGaussianPaths) -> np.ndarray:
-        if paths.identity != self.identity or paths.grid.calendar_dates != self.dates:
-            raise ValueError("gain requires matching scenario identity and grid")
+    def assert_compatible(self, source: ExposureFraPricingDiagnostic,
+                          paths: DomesticGaussianPaths) -> None:
+        if (source.curve_kind != "source_resampled_simulation_t0"
+                or source.simulation_market is None
+                or source.valuation_digest != self.source_valuation_digest
+                or source.simulation_market.source_sha256 != self.simulation_xml_sha256):
+            raise ValueError("FRA path result requires matching source valuation and simulation XML")
+        if (paths.identity != self.identity or paths.grid.calendar_dates != self.dates
+                or paths.grid.model_times != self.grid_model_times
+                or paths.model_spec_fingerprint != self.model_spec_fingerprint
+                or paths.model_fingerprints != self.model_fingerprints
+                or paths.curve_fingerprints != self.curve_fingerprints):
+            raise ValueError("gain requires matching scenario identity, model, curves, and grid")
+
+    def deflated_gain(self, trade_id: str, source: ExposureFraPricingDiagnostic,
+                      paths: DomesticGaussianPaths) -> np.ndarray:
+        self.assert_compatible(source, paths)
         deflator = paths.domestic_deflator
         return self.marks_eur[trade_id] * deflator + np.cumsum(
             self.paid_eur[trade_id] * deflator, axis=0)
@@ -126,4 +152,7 @@ def price_exposure_fra_supplied_paths(
     for key in marks:
         if not np.allclose(marks[key][0], source.npv_eur[key], rtol=0, atol=1e-7):
             raise ValueError("source-resampled t0 mark differs from deterministic ledger")
-    return ExposureFraPathValues(dates, paths.identity, marks, paid, tuple(locked))
+    return ExposureFraPathValues(dates, paths.identity, marks, paid, tuple(locked),
+                                 source.valuation_digest, source.simulation_market.source_sha256,
+                                 paths.model_spec_fingerprint, paths.model_fingerprints,
+                                 paths.curve_fingerprints, paths.grid.model_times)
