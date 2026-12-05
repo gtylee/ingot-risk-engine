@@ -30,12 +30,14 @@ from .orchestration import (CalibratedRawXvaRun, RawScenarioSwapRun,
 
 @dataclass(frozen=True, slots=True)
 class RawNamedIndexXvaRun:
+    """Raw dual-curve swap XVA with SINGLE-CURVE PROXY LGM calibration."""
     xva: CalibratedRawXvaRun
     counterparty_credit: BootstrappedCreditCurve
     own_credit: BootstrappedCreditCurve
     funding: FundingResult
     projection_diagnostics: dict
     funding_source_digests: dict[str, str]
+    calibration_scope: str = "SINGLE-CURVE PROXY"
 
     @property
     def computed_metrics(self) -> dict[str, float]:
@@ -66,7 +68,9 @@ def price_raw_named_index_xva(
 ) -> RawNamedIndexXvaRun:
     """Price one raw EURIBOR-6M swap with separate quoted market roles.
 
-    The input fixtures may be synthetic quotes, but every model input is read
+    LGM swaption calibration uses the EUR discount curve alone: SINGLE-CURVE
+    PROXY. The separately quoted projection curve enters coupon valuation,
+    not swaption calibration. The input fixtures may be synthetic quotes, but every model input is read
     from a named raw file and retains its source digest. No report field is
     synthesized for an unavailable adjustment.
     """
@@ -90,8 +94,10 @@ def price_raw_named_index_xva(
             or any(leg.currency != "EUR" for leg in trade.legs)
             or next(leg for leg in trade.legs if leg.leg_type == "float").index.upper() != "EUR-EURIBOR-6M"):
         raise UnsupportedInputError("raw XVA requires one fixed and one EUR-EURIBOR-6M leg")
-    if trade.netting_set != counterparty_curve_id.removesuffix("-CDS") or own_obligor == trade.netting_set:
-        raise ValueError("counterparty curve must match trade netting set and own obligor must differ")
+    if (trade.counterparty != trade.netting_set
+            or trade.counterparty != counterparty_curve_id.removesuffix("-CDS")
+            or own_obligor in (trade.counterparty, trade.netting_set)):
+        raise ValueError("counterparty curve, legal counterparty and netting set must match; own obligor must differ")
     snapshot = load_market_snapshot(request)
     market = build_market(request, snapshot)
     discount_id = market.provenance.get("discount:EUR", {}).get("curve_id")
@@ -154,15 +160,15 @@ def price_raw_named_index_xva(
         return bootstrap_spread_cds(raw,
             discount_curves={configured: ql.YieldTermStructureHandle(market.discount_curves["EUR"])},
             discount_source_digests={configured: source_digest})
-    cp_curve = credit_curve(counterparty_curve_id, trade.netting_set)
+    cp_curve = credit_curve(counterparty_curve_id, trade.counterparty)
     own_curve = credit_curve(own_curve_id, own_obligor)
     if cp_curve.discount_source_digest != own_curve.discount_source_digest or cp_curve.discount_source_digest != source_digest:
         raise ValueError("credit discount source differs from simulated EUR curve")
     credit = credit_inputs_on_dates(cp_curve, own_curve, (asof,) + defaults,
-        counterparty_obligor=trade.netting_set, own_obligor=own_obligor,
+        counterparty_obligor=trade.counterparty, own_obligor=own_obligor,
         clock_id=cp_curve.day_count)
     xva = _assemble_uncollateralized_xva(scenario, request, credit, defaults, closes,
-                                         path_count, run_id, trade.netting_set, own_obligor)
+                                         path_count, run_id, trade.counterparty, own_obligor)
     funding_views, funding_digests = build_raw_funding_views(
         asof=asof, quote_file=funding_file, conventions_file=request.conventions_file,
         dates=dates)
@@ -171,7 +177,7 @@ def price_raw_named_index_xva(
         path_ids=paths.identity.path_ids, signed_marks=xva.marks.marks[0],
         numeraires=xva.numeraires.values, ois_curve=funding_views["OIS"],
         borrow_curve=funding_views["BORROW"], lend_curve=funding_views["LEND"],
-        counterparty_survival=cp_curve.survival(dates, obligor=trade.netting_set),
+        counterparty_survival=cp_curve.survival(dates, obligor=trade.counterparty),
         own_survival=own_curve.survival(dates, obligor=own_obligor))
     return RawNamedIndexXvaRun(xva, cp_curve, own_curve, fund,
                                projection_diagnostics, funding_digests)

@@ -46,6 +46,7 @@ def run():
 
 def test_raw_credit_projection_calibration_and_identity(run):
     scenario = run.xva.scenario
+    assert run.calibration_scope == "SINGLE-CURVE PROXY"
     discount = scenario.curves["EUR"]
     assert scenario.values.rate_projection_convention == "named-index-forward"
     assert scenario.calibration_result.source_curve_digest == source_curve_digest(discount)
@@ -100,22 +101,29 @@ def test_wrong_obligor_or_credit_curve_rejected(tmp_path):
         _run(counterparty_curve_id="BANK-CDS", path_count=2)
     copied = tmp_path / "Input"
     copytree(INPUT, copied)
+    portfolio = copied / "portfolio_swap.xml"
+    original_portfolio = portfolio.read_text()
+    portfolio.write_text(original_portfolio.replace(
+        "<CounterParty>CPTY_A</CounterParty>",
+        "<CounterParty>OTHER_LEGAL_ENTITY</CounterParty>"))
+    copied_inputs = dict(
+        ore_xml=copied / "ore.xml", projection_quote_file=copied / "ibor_projection_20260105.txt",
+        swaption_quote_file=copied / "swaption_quotes_20260105.txt",
+        credit_curveconfig_file=copied / "credit_curveconfig.xml",
+        credit_conventions_file=copied / "credit_conventions.xml",
+        credit_market_file=copied / "credit_market_20260105.txt",
+        funding_quote_file=copied / "funding_zero_20260105.txt", path_count=2)
+    with pytest.raises(ValueError, match="legal counterparty"):
+        _run(**copied_inputs)
+    portfolio.write_text(original_portfolio)
     config = (copied / "credit_curveconfig.xml").read_text().replace(
         "Yield/EUR/EUR6M", "Yield/EUR/OTHER")
     wrong = copied / "credit_curveconfig.xml"
     wrong.write_text(config)
     with pytest.raises(ValueError, match="configured discount curve"):
-        _run(ore_xml=copied / "ore.xml", projection_quote_file=copied / "ibor_projection_20260105.txt",
-             swaption_quote_file=copied / "swaption_quotes_20260105.txt",
-             credit_curveconfig_file=wrong, credit_conventions_file=copied / "credit_conventions.xml",
-             credit_market_file=copied / "credit_market_20260105.txt",
-             funding_quote_file=copied / "funding_zero_20260105.txt", path_count=2)
+        _run(**copied_inputs)
     config = (INPUT / "credit_curveconfig.xml").read_text().replace(
         "<Currency>EUR</Currency>", "<Currency>USD</Currency>", 1)
     wrong.write_text(config)
     with pytest.raises(ValueError, match="recovery quote|currency"):
-        _run(ore_xml=copied / "ore.xml", projection_quote_file=copied / "ibor_projection_20260105.txt",
-             swaption_quote_file=copied / "swaption_quotes_20260105.txt",
-             credit_curveconfig_file=wrong, credit_conventions_file=copied / "credit_conventions.xml",
-             credit_market_file=copied / "credit_market_20260105.txt",
-             funding_quote_file=copied / "funding_zero_20260105.txt", path_count=2)
+        _run(**copied_inputs)
