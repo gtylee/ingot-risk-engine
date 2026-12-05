@@ -30,6 +30,9 @@ class CashflowSpec:
     spread: float = 0.0
     fixing_date: date | None = None
     index_maturity_date: date | None = None
+    index_value_date: date | None = None
+    index_accrual: float | None = None
+    index_day_count: str | None = None
 
     def __post_init__(self) -> None:
         # Validate structural fields using the identical evaluated cashflow contract.
@@ -52,6 +55,21 @@ class CashflowSpec:
             _date(self.index_maturity_date, "index_maturity_date")
             if self.index is None:
                 raise ValueError("index_maturity_date requires a floating cashflow")
+        if self.index_value_date is not None:
+            _date(self.index_value_date, "index_value_date")
+            if (self.index is None or self.fixing_date is None
+                    or self.fixing_date > self.index_value_date
+                    or self.index_maturity_date is None
+                    or self.index_value_date >= self.index_maturity_date):
+                raise ValueError("index value/maturity dates require an ordered floating fixing")
+        if self.index_accrual is not None:
+            _finite(self.index_accrual, "index_accrual")
+            if self.index_accrual <= 0 or self.index_value_date is None:
+                raise ValueError("index accrual requires a positive named-index period")
+        if self.index_day_count is not None and (
+                self.index_accrual is None or not isinstance(self.index_day_count, str)
+                or not self.index_day_count.strip()):
+            raise ValueError("index day count requires a named-index accrual")
         _finite(self.spread, "spread")
 
 
@@ -78,6 +96,9 @@ class CompiledCashflow:
     fixing_date: date | None = None
     fixing_value: float | None = None
     fx_to_base: float = 1.0
+    index_value_date: date | None = None
+    index_maturity_date: date | None = None
+    index_accrual: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
@@ -109,3 +130,11 @@ class CompiledCashflow:
         _positive(self.fx_to_base, "fx_to_base")
         if self.fixing_value is not None:
             _finite(self.fixing_value, "fixing_value")
+        if self.index_value_date is not None:
+            _date(self.index_value_date, "index_value_date")
+        if self.index_maturity_date is not None:
+            _date(self.index_maturity_date, "index_maturity_date")
+        if self.index_accrual is not None:
+            _finite(self.index_accrual, "index_accrual")
+            if self.index_accrual <= 0:
+                raise ValueError("index_accrual must be positive")

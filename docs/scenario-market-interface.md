@@ -292,3 +292,39 @@ The credit bridge divides by `N(tau)` once and multiplies positive/negative
 path means by exact synthetic survival decrements and loss-given-default.
 No funding value adjustment is calculated. The quote and credit inputs are
 not a full native ORE XVA parity case.
+
+## Deterministic named-index DCF and separate projection role
+
+The default `evaluate_cashflows(..., projection_mode="contractual-accrual-period-forward")`
+retains the earlier contractual-period convention and its recorded parity
+outputs. The explicit `"named-index-forward"` mode compiles each supported
+IBOR fixing, value date, index maturity and index accrual separately from the
+coupon accrual and payment date. It uses the named index's projection curve for
+`(P_proj(value)/P_proj(index maturity)-1)/index accrual`, adds the spread once,
+multiplies by the leg's coupon accrual and signed notional, then discounts at
+the payment date on the currency discount curve. Historical fixings override
+projection; missing past or required today fixings fail. Paid flows on or
+before as-of are excluded in this mode. Raw stubs, EOM schedules and payment
+lags remain rejected by the raw trade adapter; manually compiled dated coupons
+can be valued only when the exact dates and accruals pass named-index checks.
+
+For the raw single-curve EUR test fixture, named-index DCF is
+`9050.127674660887` EUR and the preserved contractual-period value is
+`9048.993867165575` EUR. `build_raw_named_index_market` provides a separate,
+explicit opt-in bridge from ORE-format deposit, FRA and swap quote lines to
+the bounded dual-curve IBOR bootstrap. It requires a distinct projection
+curve ID, exact quote specifications and a quoted discount curve, checks every
+helper residual at `1e-10`, and records the raw quote digest. The example
+projection quote file is synthetic test input; it is not part of the fixture's
+original `ore.xml` market selection. The standard raw engine therefore keeps
+its historical curve selection and report parity.
+
+Before pathwise dual-curve valuation, derive the conditional joint payoff of
+an index fixing and its payment bond under one domestic LGM measure. Keep the
+initial projection-to-discount basis as dated input and evolve only the chosen
+stochastic factor; evaluate a pre-fixing coupon as the conditional expectation
+of `(fixing(T_f)+spread) P(T_f,T_pay)/N(T_f)` at the observation date. Lock the
+observed fixing at `T_f`, retain a separately dated payment, and test the
+Gaussian expectation against high-precision integration, the zero-volatility
+limit, and cum-dividend martingales. A current-date projection ratio times a
+payment bond is insufficient when the fixing and payment dates differ.

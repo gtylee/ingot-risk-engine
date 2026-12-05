@@ -6,6 +6,11 @@ from .fixings import _project_asof_fixing, _read_fixings
 from .build import _build_market_at_asof, build_market
 from .views import build_continuous_curve_view, build_model_clock_discount_views
 from .contracts import _schedules, compile_cashflow_specs, compile_capfloor_contracts, capfloor_calibration_specs
-from .evaluation import evaluate_cashflows, compile_cashflows
+from .raw_projection import build_raw_named_index_market
+from .evaluation import (CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD,
+                         evaluate_cashflows, compile_cashflows)
 
 __all__ = ['load_market_snapshot', 'build_market', 'build_continuous_curve_view', 'build_model_clock_discount_views', 'compile_cashflow_specs', 'compile_capfloor_contracts', 'capfloor_calibration_specs', 'evaluate_cashflows', 'compile_cashflows']
+__all__ += ['CONTRACTUAL_PERIOD_FORWARD', 'NAMED_INDEX_FORWARD']
+
+__all__ += ["build_raw_named_index_market"]

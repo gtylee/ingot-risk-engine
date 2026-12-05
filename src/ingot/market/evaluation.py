@@ -20,16 +20,22 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
+from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing
 from .build import build_market
 from .contracts import compile_cashflow_specs
 from .conventions import _date, _fx_adjusted_value_date
 from .snapshot import load_market_snapshot
+
+CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
+NAMED_INDEX_FORWARD = "named-index-forward"
 
 
 def evaluate_cashflows(
     request: RunRequest,
     specs: tuple[CashflowSpec, ...],
     built_market: BuiltMarket | None = None,
+    *,
+    projection_mode: str = CONTRACTUAL_PERIOD_FORWARD,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Evaluate schedules using explicit selected curves, fixings and FX spots.
 
@@ -39,6 +45,8 @@ def evaluate_cashflows(
     after the index rate is determined. Payment discounting uses the currency
     discount curve and contractual pay date.
     """
+    if projection_mode not in {CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD}:
+        raise ValueError("projection_mode must explicitly select contractual or named-index forwards")
     snapshot = None if built_market is not None else load_market_snapshot(request)
     market = built_market if built_market is not None else build_market(request, snapshot)
     if market.asof != request.context.asof:
@@ -103,18 +111,39 @@ def evaluate_cashflows(
                         raise ValueError(f"no supported forwarding curve configured for index {leg.index!r}")
                     forward_curve = market.forwarding_curves[leg.index]
                 for spec in specs_by_trade_leg.get((trade.trade_id, leg_no), []):
+                    if projection_mode == NAMED_INDEX_FORWARD and spec.pay_date <= request.context.asof:
+                        # New dated-index mode is ex-dividend at the valuation date.
+                        continue
                     coupon = spec.fixed_rate
                     fixing_value = None
                     if spec.index is not None:
                         fixing_date = spec.fixing_date
                         assert fixing_date is not None and forward_curve is not None
-                        fixing_value = market.fixings.get((spec.index, fixing_date))
-                        if fixing_date < request.context.asof and fixing_value is None:
-                            raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
-                        if fixing_value is None:
-                            df_start = forward_curve.discount(_date(spec.accrual_start))
-                            df_end = forward_curve.discount(_date(spec.accrual_end))
-                            fixing_value = (df_start / df_end - 1.0) / spec.accrual
+                        if projection_mode == NAMED_INDEX_FORWARD:
+                            try:
+                                named = compile_ibor_coupon(spec, coupon_day_count=leg.day_count,
+                                                            index_tenor=leg.tenor)
+                            except ValueError as exc:
+                                raise UnsupportedInputError(f"named-index coupon is unsupported: {exc}") from exc
+                            if (spec.index_value_date != named.index_dates.value_date
+                                    or spec.index_maturity_date != named.index_dates.maturity_date
+                                    or spec.index_accrual is None
+                                    or abs(spec.index_accrual - named.index_dates.index_accrual) > 1e-12
+                                    or spec.index_day_count != named.index_dates.convention.day_count):
+                                raise UnsupportedInputError("compiled named-index dates or accrual differ from index convention")
+                            fixing_value = raw_fixing(
+                                named, request.context.asof, market.fixings,
+                                lambda value_date: forward_curve.discount(_date(value_date)),
+                                today_policy="project" if request.imply_todays_fixings else "require",
+                            )
+                        else:
+                            fixing_value = market.fixings.get((spec.index, fixing_date))
+                            if fixing_date < request.context.asof and fixing_value is None:
+                                raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
+                            if fixing_value is None:
+                                df_start = forward_curve.discount(_date(spec.accrual_start))
+                                df_end = forward_curve.discount(_date(spec.accrual_end))
+                                fixing_value = (df_start / df_end - 1.0) / spec.accrual
                         coupon = fixing_value + spec.spread
                     assert coupon is not None
                     discount_factor = discount_curve.discount(_date(spec.pay_date))
@@ -123,12 +152,15 @@ def evaluate_cashflows(
                         spec.accrual_start, spec.accrual_end, spec.accrual, spec.notional,
                         coupon, spec.payer, spec.currency, discount_factor,
                         spec.fixing_date, fixing_value,
+                        index_value_date=spec.index_value_date,
+                        index_maturity_date=spec.index_maturity_date,
+                        index_accrual=spec.index_accrual,
                     ))
         return tuple(flows)
     finally:
         settings.evaluationDate = old_evaluation_date
 
 
-def compile_cashflows(request: RunRequest) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
+def compile_cashflows(request: RunRequest, *, projection_mode: str = CONTRACTUAL_PERIOD_FORWARD) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Compatibility facade: compile contractual schedules then evaluate markets."""
-    return evaluate_cashflows(request, compile_cashflow_specs(request))
+    return evaluate_cashflows(request, compile_cashflow_specs(request), projection_mode=projection_mode)

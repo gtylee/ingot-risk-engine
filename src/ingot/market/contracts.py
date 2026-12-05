@@ -20,6 +20,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
+from ingot.conventions.indices import resolve_index_dates
 from .conventions import _bday, _calendar, _date, _day_counter, _period, _pydate
 
 
@@ -56,19 +57,28 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
                 accrual = dc.yearFraction(_date(start), _date(end))
                 fixing_date = None
                 index_maturity_date = None
+                index_value_date = None
+                index_accrual = None
+                index_day_count = None
                 if leg.leg_type == "float":
                     fixing_date = _pydate(calendar.advance(_date(start), -leg.fixing_days,
                                                           ql.Days, ql.Preceding))
-                    if leg.index.upper() == "EUR-EURIBOR-6M":
-                        index = ql.Euribor6M()
-                        value_date = index.valueDate(_date(fixing_date))
-                        index_maturity_date = _pydate(index.maturityDate(value_date))
+                    if leg.index.upper() in {"EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
+                                              "GBP-LIBOR-3M", "GBP-LIBOR-6M"}:
+                        named = resolve_index_dates(leg.index, fixing_date)
+                        index_value_date = named.value_date
+                        index_maturity_date = named.maturity_date
+                        index_accrual = named.index_accrual
+                        index_day_count = named.convention.day_count
                 specs.append(CashflowSpec(
                     trade.trade_id, leg_no, cashflow_no, pay, start, end,
                     accrual, leg.notional, leg.payer, leg.currency,
                     fixed_rate=leg.fixed_rate, index=leg.index,
                     spread=leg.spread, fixing_date=fixing_date,
                     index_maturity_date=index_maturity_date,
+                    index_value_date=index_value_date,
+                    index_accrual=index_accrual,
+                    index_day_count=index_day_count,
                 ))
     return tuple(specs)
 
