@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import QuantLib as ql
@@ -10,7 +11,8 @@ from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.products.raw_capfloor_pricing import _source_fixings
 from ingot.scenario_pricing.capfloor import (
-    _constant_variance_source_vol, capfloor_to_trade_mark_cube, exposure_capfloor_scenario_curves,
+    _constant_variance_source_vol, _source_capfloor_vol_decay,
+    capfloor_to_trade_mark_cube, exposure_capfloor_scenario_curves,
     price_capfloor_paths, price_exposure_capfloor_paths)
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
@@ -79,11 +81,11 @@ def test_original_cap_floor_collar_cancel_exactly_on_shared_paths(scenario):
                                + by_id['collar_02'].paid_cashflows, 0.0,
                                rtol=0.0, atol=1e-9)
     assert by_id['cap_01'].volatility_convention == (
-        'rolling-source-term normal vols; LGM payment-measure forwards (USD diagnostic)')
+        'ConstantVariance remaining-tenor raw-source normal vols; LGM payment-measure forwards (USD diagnostic)')
     assert by_id['cap_01'].scope.startswith('USD single-rate path pricing diagnostic')
     assert by_id['cap_01'].source_surface == (
         'pinned_raw_QuantExt_Cubic_Cubic_mathematical_diagnostic')
-    assert len(by_id['cap_01'].source_sha256) == 7
+    assert len(by_id['cap_01'].source_sha256) == 8
     assert 'USD-IN-EUR' in by_id['cap_01'].discount_curve_provenance
     assert 'USD3M' in by_id['cap_01'].projection_curve_provenance
     cube = capfloor_to_trade_mark_cube(by_id['collar_02'])
@@ -158,14 +160,37 @@ def test_constant_variance_surface_uses_remaining_option_tenor(scenario):
     assembly,case,_fixings,_params,_paths = scenario
     surface = assembly.cubic_optionlet_diagnostic
     observation,fixing = date(2017,3,21),date(2018,3,21)
-    rolled = _constant_variance_source_vol(surface,case.asof,observation,fixing,.03)
+    rolled = _constant_variance_source_vol(surface,case.asof,observation,fixing,.03,
+                                           'ConstantVariance')
     source_fixing_tenor = surface.volatility(fixing,.03,extrapolate=True)
     original_asof_remaining_tenor = surface.volatility(
         case.asof + timedelta(days=(fixing-observation).days),.03,extrapolate=True)
-    assert rolled == pytest.approx(.00866835,abs=5e-9)
+    assert rolled == pytest.approx(.00767564,abs=5e-9)
     assert source_fixing_tenor == pytest.approx(.00866835,abs=5e-9)
     assert original_asof_remaining_tenor == pytest.approx(.00767564,abs=5e-9)
-    assert rolled != pytest.approx(original_asof_remaining_tenor,abs=1e-5)
+    assert rolled != pytest.approx(source_fixing_tenor,abs=1e-5)
+
+
+def test_unsupported_source_decay_mode_fails_closed(scenario,tmp_path):
+    assembly,case,fixings,params,paths = scenario
+    original_simulation,mode = _source_capfloor_vol_decay(case)
+    assert mode == 'ConstantVariance'
+    input_dir = tmp_path/'Input'
+    input_dir.mkdir()
+    copied_ore = input_dir/'ore_capfloor.xml'
+    copied_ore.write_bytes(case.source_paths[0].read_bytes())
+    copied_simulation = input_dir/original_simulation.name
+    simulation = ET.parse(original_simulation)
+    decay = simulation.find('.//CapFloorVolatilities/ReactionToTimeDecay')
+    assert decay is not None
+    decay.text = 'ForwardVariance'
+    simulation.write(copied_simulation)
+    changed_case = replace(case,source_paths=(copied_ore,*case.source_paths[1:]))
+    discount,projection = exposure_capfloor_scenario_curves(
+        assembly,paths.grid.calendar_dates)
+    with pytest.raises(ValueError,match='ConstantVariance decay only'):
+        price_capfloor_paths(changed_case,'cap_01',paths,discount,projection,params,
+            assembly.cubic_optionlet_diagnostic,historical_fixings=fixings)
 
 
 def test_at_par_rate_uses_index_value_to_fixing_end_accrual(scenario):

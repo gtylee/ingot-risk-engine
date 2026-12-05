@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from hashlib import sha256
 from math import erf, isfinite, sqrt
+from pathlib import Path
 from typing import Mapping
 
 import numpy as np
@@ -155,28 +156,56 @@ def _bachelier(forward: np.ndarray, strike: float, stddev: float, call: bool) ->
             else (strike-forward)*(1.0-cdf)+stddev*density)
 
 
+def _source_capfloor_vol_decay(case: RawUsdCapFloorCase) -> tuple[Path,str]:
+    """Read the selected simulation config's cap/floor volatility decay mode."""
+    ore_path = case.source_paths[0]
+    root = ET.parse(ore_path).getroot()
+    analytics = root.findall("./Analytics/Analytic[@type='simulation']")
+    if len(analytics) != 1:
+        raise ValueError("one selected simulation analytic is required for cap/floor vol decay")
+    analytic = analytics[0]
+    active = analytic.findall("./Parameter[@name='active']")
+    selected = analytic.findall("./Parameter[@name='simulationConfigFile']")
+    if (len(active) != 1 or (active[0].text or "").strip().upper() != "Y"
+            or len(selected) != 1 or not (selected[0].text or "").strip()):
+        raise ValueError("active simulation analytic must select one simulation config")
+    filename = (selected[0].text or "").strip()
+    if Path(filename).name != filename or filename in {".", ".."}:
+        raise ValueError("simulationConfigFile must be a file in the selected raw Input directory")
+    simulation_path = (ore_path.parent / filename).resolve()
+    if simulation_path.parent != ore_path.parent.resolve() or not simulation_path.is_file():
+        raise ValueError("selected simulation config must resolve within the raw Input directory")
+    simulation = ET.parse(simulation_path).getroot()
+    vol_groups = simulation.findall(".//CapFloorVolatilities")
+    if len(vol_groups) != 1:
+        raise ValueError("one cap/floor volatility simulation config is required")
+    decay_nodes = vol_groups[0].findall("./ReactionToTimeDecay")
+    if len(decay_nodes) != 1 or not (decay_nodes[0].text or "").strip():
+        raise ValueError("one explicit cap/floor ReactionToTimeDecay is required")
+    return simulation_path, (decay_nodes[0].text or "").strip()
+
+
 def _constant_variance_source_vol(surface, asof: date, observation: date,
-                                  fixing: date, strike: float) -> float:
-    """Map remaining expiry tenor onto the rolled source term coordinate.
+                                  fixing: date, strike: float,
+                                  decay_mode: str) -> float:
+    """Query the raw source surface using ConstantVariance remaining tenor.
 
-    The scenario observation advances the dynamic surface reference date.
-    To query the original source term surface, add elapsed time since its
-    market as-of to the remaining optionlet tenor. The resulting source
-    expiry is the contractual fixing date. The Bachelier variance below still
-    uses only the remaining time from observation to fixing. In this source
-    fixture, querying the remaining tenor from the *original* as-of instead
-    gives 0.00767564 rather than the rolling-coordinate value 0.00866835.
+    QuantExt DynamicOptionletVolatilityStructure forwards ``optionTime``
+    directly to its source surface in ``volatilityImpl``. Therefore the raw
+    source query is ``asof + (fixing - observation)``, not the original
+    contractual fixing date. The Bachelier standard deviation also uses the
+    remaining time from observation to fixing.
 
-    This is an explicit source-volatility convention for the USD path
-    diagnostic; the independently implemented QuantExt wrapper is not being
-    asserted as a full native scenario-pricing parity result. LGM alpha is
-    not substituted for the source normal volatility.
+    This implements only the source-volatility decay convention for the USD
+    diagnostic, not full native scenario valuation. Other decay modes are
+    rejected rather than silently treated as ConstantVariance.
     """
     if not asof <= observation < fixing:
         raise ValueError("dynamic normal vol needs an observation before its fixing")
-    elapsed = observation - asof
+    if decay_mode != "ConstantVariance":
+        raise ValueError("USD cap/floor path diagnostic supports ConstantVariance decay only")
     remaining = fixing - observation
-    source_expiry = asof + timedelta(days=elapsed.days + remaining.days)
+    source_expiry = asof + timedelta(days=remaining.days)
     return float(surface.volatility(source_expiry,strike,extrapolate=True))
 
 
@@ -202,6 +231,9 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
     if len(matches) != 1:
         raise ValueError("trade_id must select exactly one original raw contract")
     trade = matches[0]
+    simulation_config_path, decay_mode = _source_capfloor_vol_decay(case)
+    if decay_mode != "ConstantVariance":
+        raise ValueError("USD cap/floor path diagnostic supports ConstantVariance decay only")
     raw_trade = [node for node in ET.parse(case.source_paths[1]).getroot().findall('./Trade')
                  if node.get('id') == trade_id]
     payer_nodes = (raw_trade[0].findall('./CapFloorData/LegData/Payer')
@@ -382,7 +414,7 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                     pay_bond = model.conditional_bond(t,ptime,x,discount_curve)
                     for is_cap,strike,leg_sign in option_specs:
                         vol = _constant_variance_source_vol(optionlet_surface,asof,day,
-                                                            fixing,strike)
+                                                            fixing,strike,decay_mode)
                         if not isfinite(vol) or vol < 0:
                             raise ValueError("source normal optionlet volatility must be finite and non-negative")
                         unit = _bachelier(forward,strike,vol*sqrt(max(ftime-t,0.0)),is_cap)
@@ -394,6 +426,8 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                              zip(case.source_paths,case.source_sha256))
         conventions_path = case.source_paths[4].parent/'conventions.xml'
         source_files += ((str(conventions_path),sha256(conventions_path.read_bytes()).hexdigest()),)
+        source_files += ((str(simulation_config_path),
+                          sha256(simulation_config_path.read_bytes()).hexdigest()),)
         discount_provenance = (discount_curve.source.provenance
                                if isinstance(discount_curve,ModelClockCurveView)
                                else discount_curve.provenance)
@@ -401,7 +435,7 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                                  if isinstance(projection_curve,ModelClockCurveView)
                                  else projection_curve.provenance)
         return CapFloorPathValues(tuple(dates),values,paid,identity,trade_id,
-            "rolling-source-term normal vols; LGM payment-measure forwards (USD diagnostic)",
+            "ConstantVariance remaining-tenor raw-source normal vols; LGM payment-measure forwards (USD diagnostic)",
             surface_source,
             source_files,discount_provenance,projection_provenance)
     finally:
