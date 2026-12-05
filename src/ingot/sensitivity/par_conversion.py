@@ -13,7 +13,7 @@ from typing import Callable, Mapping
 
 import numpy as np
 
-from ingot.risk_factors import RiskFactorKey, RiskFactorRegistry
+from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 
 
 class ParConversionError(ValueError):
@@ -32,7 +32,7 @@ class ParJacobian:
         if (not raw or len(raw) != len(par) or len(set(raw)) != len(raw)
                 or len(set(par)) != len(par) or self.unit != "decimal_rate_per_decimal_rate"
                 or any(k.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE"}
-                       or k.qualifier not in {"EUR", "EUR-EURIBOR-6M"}
+                       or k.qualifier not in {"EUR", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M"}
                        for k in (*raw, *par))):
             raise ParConversionError("bounded EUR rate axes must be nonempty, square, and unique")
         if set(raw) != set(par):
@@ -62,7 +62,8 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
         definition = registry.resolve(key)
         if (definition.currency != "EUR" or definition.unit != "decimal"
                 or definition.domain != "interest_rate" or
-                definition.representation not in {"zero_rate", "market_rate"}):
+                definition.representation != "zero_rate" or
+                not isinstance(definition.source_key, BuiltNodeKey)):
             raise ParConversionError("unsupported node representation or unit")
         if (isinstance(raw_nodes[key], bool) or not isfinite(raw_nodes[key])
                 or isinstance(node_shifts[key], bool) or not isfinite(node_shifts[key])

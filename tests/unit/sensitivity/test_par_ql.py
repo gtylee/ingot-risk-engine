@@ -4,7 +4,7 @@ import numpy as np
 import QuantLib as ql
 import pytest
 
-from ingot.risk_factors import QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
+from ingot.risk_factors import BuiltNodeKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.par_conversion import (ParConversionError, convert_zero_to_par,
                                               extract_par_jacobian)
 
@@ -16,7 +16,7 @@ P = RiskFactorKey("INDEX_CURVE", "EUR-EURIBOR-6M", {"tenor": "2Y"})
 
 def registry():
     return RiskFactorRegistry(RiskFactorDefinition(k, "zero_rate", "decimal", "EUR",
-                                               "interest_rate", QuoteKey(str(i)))
+                                               "interest_rate", BuiltNodeKey(str(i)))
                               for i, k in enumerate((D, P)))
 
 
