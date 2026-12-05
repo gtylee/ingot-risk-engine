@@ -16,7 +16,8 @@ P = RiskFactorKey("INDEX_CURVE", "EUR-EURIBOR-6M", {"tenor": "2Y"})
 
 def registry():
     return RiskFactorRegistry(RiskFactorDefinition(k, "zero_rate", "decimal", "EUR",
-                                               "interest_rate", BuiltNodeKey(str(i)))
+                                               "interest_rate", BuiltNodeKey(
+                                                   f"node:{'EUR1D' if k == D else 'EUR6M'}:{'1Y' if k == D else '2Y'}"))
                               for i, k in enumerate((D, P)))
 
 

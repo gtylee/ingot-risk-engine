@@ -29,7 +29,9 @@ SOURCE = {
 
 def _registry(source_type=BuiltNodeKey):
     return RiskFactorRegistry(RiskFactorDefinition(k, "zero_rate", "decimal", "EUR",
-                                               "interest_rate", source_type(SOURCE[k])) for k in KEYS)
+                                               "interest_rate", source_type(
+                                                   f"node:{'EUR1D' if k in (D1, D3) else 'EUR3M'}:{k.coordinate_value('tenor')}"))
+                              for k in KEYS)
 
 
 def _instruments(nodes):
@@ -115,3 +117,21 @@ def test_source_quotes_cannot_masquerade_as_built_nodes():
     with pytest.raises(ParConversionError, match="unsupported node representation"):
         extract_par_jacobian(nodes, KEYS, {k: 1e-5 for k in KEYS},
                              lambda x: _instruments(x)[0], _registry(QuoteKey))
+    forged = RiskFactorRegistry(RiskFactorDefinition(k, "zero_rate", "decimal", "EUR",
+                                                    "interest_rate", BuiltNodeKey(SOURCE[k])) for k in KEYS)
+    with pytest.raises(ParConversionError, match="unsupported node representation"):
+        extract_par_jacobian(nodes, KEYS, {k: 1e-5 for k in KEYS},
+                             lambda x: _instruments(x)[0], forged)
+
+
+@pytest.mark.parametrize("bad", (
+    RiskFactorKey("DISCOUNT_CURVE", "EUR-EURIBOR-3M", {"tenor": "1Y"}),
+    RiskFactorKey("INDEX_CURVE", "EUR", {"tenor": "1Y"}),
+))
+def test_invalid_kind_qualifier_pair_rejected(bad):
+    with pytest.raises(ParConversionError, match="unsupported built curve node"):
+        extract_par_jacobian({bad: .02}, (bad,), {bad: 1e-5},
+                             lambda n: {bad: n[bad]},
+                             RiskFactorRegistry((RiskFactorDefinition(
+                                 bad, "zero_rate", "decimal", "EUR", "interest_rate",
+                                 BuiltNodeKey("node:EUR1D:1Y")),)))

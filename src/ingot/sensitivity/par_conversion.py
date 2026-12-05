@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
+import re
 from typing import Callable, Mapping
 
 import numpy as np
@@ -18,6 +19,21 @@ from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 
 class ParConversionError(ValueError):
     """The bounded conversion is ambiguous, ill-conditioned, or unsupported."""
+
+
+def _node_identity(key: RiskFactorKey) -> str:
+    curve = {("DISCOUNT_CURVE", "EUR"): "EUR1D",
+             ("INDEX_CURVE", "EUR-EURIBOR-3M"): "EUR3M",
+             ("INDEX_CURVE", "EUR-EURIBOR-6M"): "EUR6M"}.get((key.kind, key.qualifier))
+    coordinates = dict(key.coordinate)
+    if (curve is None or len(coordinates) != 1
+            or set(coordinates) not in ({"tenor"}, {"pillar"})
+            or key.coordinate_types[0][1] != "text"):
+        raise ParConversionError("unsupported built curve node kind, qualifier, or coordinate")
+    tenor = next(iter(coordinates.values()))
+    if not re.fullmatch(r"[1-9][0-9]*(?:D|W|M|Y)", tenor):
+        raise ParConversionError("unsupported built curve node tenor")
+    return f"node:{curve}:{tenor}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,10 +47,10 @@ class ParJacobian:
         raw, par = self.raw_keys, self.par_keys
         if (not raw or len(raw) != len(par) or len(set(raw)) != len(raw)
                 or len(set(par)) != len(par) or self.unit != "decimal_rate_per_decimal_rate"
-                or any(k.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE"}
-                       or k.qualifier not in {"EUR", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M"}
-                       for k in (*raw, *par))):
+                ):
             raise ParConversionError("bounded EUR rate axes must be nonempty, square, and unique")
+        for key in (*raw, *par):
+            _node_identity(key)
         if set(raw) != set(par):
             raise ParConversionError("ORE par and raw semantic key sets must be equal")
         if len(self.values) != len(raw) or any(len(row) != len(par) for row in self.values):
@@ -63,7 +79,8 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
         if (definition.currency != "EUR" or definition.unit != "decimal"
                 or definition.domain != "interest_rate" or
                 definition.representation != "zero_rate" or
-                not isinstance(definition.source_key, BuiltNodeKey)):
+                not isinstance(definition.source_key, BuiltNodeKey)
+                or definition.source_key.value != _node_identity(key)):
             raise ParConversionError("unsupported node representation or unit")
         if (isinstance(raw_nodes[key], bool) or not isfinite(raw_nodes[key])
                 or isinstance(node_shifts[key], bool) or not isfinite(node_shifts[key])
