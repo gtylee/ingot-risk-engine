@@ -81,3 +81,12 @@ QuantLib handle. Tests use the unchanged `minimal_eur_swap` and `fx_gbp_usd`
 fixtures, compare each up/down NPV against a separate raw market rebuild, and
 confirm cold, warm and fresh results agree. This raw pricing path does not run
 scenario, XVA, par conversion or model recalibration.
+
+The raw request driver requires an explicit `layout_version` and verifies that
+every supplied ORE type/name/index exactly matches `registry.encode` for its
+semantic key. It also checks family, qualifier and bucket against that key
+before building a market. The unchanged `minimal_eur_swap` and `fx_gbp_usd`
+fixtures have no sensitivity configuration or ORE risk-index layout, so their
+tests supply a versioned layout explicitly. A native MarketRisk sensitivity
+file contains keyed shifts and par conversion outside this bounded slice; it
+cannot be silently treated as the fixtures' risk layout.

@@ -27,6 +27,31 @@ class RawPricingSensitivity:
     result: RepricingResult
 
 
+def _verify_layout(shift: ResolvedShift, registry: RiskFactorRegistry,
+                   layout_version: str) -> None:
+    key = shift.key
+    if key.kind == "DISCOUNT_CURVE":
+        expected_type, expected_name = "discountcurve", key.qualifier
+        valid_bucket = key.coordinate_value("pillar") is not None
+    elif key.kind == "INDEX_CURVE":
+        expected_type, expected_name = "indexcurve", key.qualifier
+        valid_bucket = key.coordinate_value("tenor") is not None
+    elif key.kind == "FX_SPOT":
+        expected_type, expected_name = "fxspot", key.qualifier.replace("/", "")
+        valid_bucket = not key.coordinate
+    else:
+        raise UnsupportedSensitivityError("unsupported ORE factor family")
+    if (not valid_bucket or shift.label.ore_type.casefold() != expected_type
+            or shift.label.name.upper() != expected_name.upper()):
+        raise UnsupportedSensitivityError("ORE factor family, qualifier or bucket differs from semantic key")
+    try:
+        registered = registry.encode(key, layout_version)
+    except (KeyError, ValueError) as exc:
+        raise UnsupportedSensitivityError("factor is absent from requested ORE layout") from exc
+    if registered != shift.label:
+        raise UnsupportedSensitivityError("ORE factor label differs from explicit registry layout")
+
+
 def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapshot) -> str:
     if not isinstance(shift.source_key, QuoteKey):
         raise UnsupportedSensitivityError("built-node shifts cannot be converted to raw quote bumps")
@@ -64,7 +89,8 @@ def _source_quote_id(shift: ResolvedShift, registry: RiskFactorRegistry, snapsho
 
 
 def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
-                        registry: RiskFactorRegistry, compute_gamma: bool,
+                        registry: RiskFactorRegistry, layout_version: str,
+                        compute_gamma: bool,
                         trade_ids: Sequence[str] | None = None,
                         cache: MarketBuildCache | None = None) -> RawPricingSensitivity:
     """Bump selected raw quote IDs and independently rebuild and price each state.
@@ -73,8 +99,9 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     BuiltMarket and evaluated cashflows. No live QuantLib curve is cached.
     P&L is in the request's base currency per actual source-quote shift.
     """
-    if not isinstance(compute_gamma, bool) or not isinstance(registry, RiskFactorRegistry):
-        raise UnsupportedSensitivityError("explicit gamma flag and registry required")
+    if (not isinstance(compute_gamma, bool) or not isinstance(registry, RiskFactorRegistry)
+            or not isinstance(layout_version, str) or not layout_version.strip()):
+        raise UnsupportedSensitivityError("explicit gamma flag, registry and layout version required")
     request = read_request(Path(ore_xml))
     snapshot = load_market_snapshot(request)
     specs = tuple(shifts)
@@ -88,6 +115,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     source_ids: dict[RiskFactorKey, str] = {}
     actual: dict[RiskFactorKey, float] = {}
     for shift in specs:
+        _verify_layout(shift, registry, layout_version)
         qid = _source_quote_id(shift, registry, snapshot)
         if qid in source_ids.values():
             raise UnsupportedSensitivityError("one raw quote cannot have multiple sensitivity keys")

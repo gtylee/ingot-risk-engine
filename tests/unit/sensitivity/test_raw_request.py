@@ -72,7 +72,7 @@ def test_unchanged_raw_swap_source_quote_up_down_and_cache():
     request = read_request(SWAP)
     original = load_market_snapshot(request)
     cache = MarketBuildCache()
-    args = dict(shifts=shifts, registry=registry, compute_gamma=False,
+    args = dict(shifts=shifts, registry=registry, layout_version="raw-v1", compute_gamma=False,
                 trade_ids=(request.portfolio[0].trade_id,))
     cold = reprice_raw_request(SWAP, cache=cache, **args)
     warm = reprice_raw_request(SWAP, cache=cache, **args)
@@ -97,7 +97,7 @@ def test_unchanged_raw_fx_source_quote_report_units_and_reprice():
     registry, shifts = registry_for(FX)
     request = read_request(FX)
     selected = (request.portfolio[0].trade_id,)
-    result = reprice_raw_request(FX, shifts=shifts, registry=registry,
+    result = reprice_raw_request(FX, shifts=shifts, registry=registry, layout_version="raw-v1",
                                  compute_gamma=False, trade_ids=selected)
     factor = result.result.factors[0]
     qid = factor.shift.source_key.value
@@ -114,7 +114,36 @@ def test_raw_source_mismatch_and_built_node_rejected_before_pricing():
     registry, shifts = registry_for(SWAP)
     with pytest.raises(UnsupportedSensitivityError, match="built-node"):
         reprice_raw_request(SWAP, shifts=(replace(shifts[0], source_key=BuiltNodeKey("curve")),),
-                            registry=registry, compute_gamma=False)
+                            registry=registry, layout_version="raw-v1", compute_gamma=False)
     with pytest.raises(UnsupportedSensitivityError, match="differs from registered"):
         reprice_raw_request(SWAP, shifts=(replace(shifts[0], source_key=QuoteKey("ZERO/MISSING")),),
-                            registry=registry, compute_gamma=False)
+                            registry=registry, layout_version="raw-v1", compute_gamma=False)
+
+
+@pytest.mark.parametrize("forged", (
+    OREFactorLabel("DiscountCurve", "USD", 99),
+    OREFactorLabel("DiscountCurve", "EUR", 99),
+    OREFactorLabel("IndexCurve", "EUR", 0),
+    OREFactorLabel("FXSpot", "EURGBP", 0),
+))
+def test_forged_ore_label_rejected_before_market_build(forged):
+    registry, shifts = registry_for(SWAP)
+    cache = MarketBuildCache()
+    with pytest.raises(UnsupportedSensitivityError, match="ORE factor"):
+        reprice_raw_request(SWAP, shifts=(replace(shifts[0], label=forged),),
+                            registry=registry, layout_version="raw-v1",
+                            compute_gamma=False, cache=cache)
+    assert cache.misses == 0
+
+
+def test_layout_version_is_mandatory_and_bucket_semantics_checked():
+    registry, shifts = registry_for(SWAP)
+    with pytest.raises(TypeError, match="layout_version"):
+        reprice_raw_request(SWAP, shifts=shifts, registry=registry, compute_gamma=False)
+    with pytest.raises(UnsupportedSensitivityError, match="requested ORE layout"):
+        reprice_raw_request(SWAP, shifts=shifts, registry=registry,
+                            layout_version="wrong", compute_gamma=False)
+    mismatched = replace(shifts[0], key=RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"}))
+    with pytest.raises(UnsupportedSensitivityError, match="requested ORE layout"):
+        reprice_raw_request(SWAP, shifts=(mismatched,), registry=registry,
+                            layout_version="raw-v1", compute_gamma=False)
