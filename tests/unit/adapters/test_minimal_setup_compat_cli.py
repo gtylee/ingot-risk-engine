@@ -27,8 +27,9 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
     assert [x[0] for x in manifest['blocked_analytics']]==['simulation','xva']
     with (output/'ingot_compatibility_cube.csv').open() as stream:
         rows=list(csv.DictReader(stream))
-    assert len(rows)==81000
-    assert rows[0]['Sample']=='1' and rows[0]['Date']=='2016-08-05'
+    assert len(rows)==81001
+    assert rows[0]['Sample']=='0' and rows[0]['Date']=='2016-02-05'
+    assert rows[1]['Sample']=='1' and rows[1]['Date']=='2016-08-05'
     assert rows[-1]['Sample']=='1000' and rows[-1]['Date']=='2056-08-07'
     assert all(row['ValueUnit']=='EUR/numeraire' for row in rows[:10])
     with (output/'ingot_compatibility_exposure.csv').open() as stream:

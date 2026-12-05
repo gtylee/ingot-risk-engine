@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 from hashlib import sha256
 from io import StringIO
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -55,11 +56,13 @@ def run_minimal_setup_compatibility_cli(
             or len(result.paths.identity.path_ids)!=1000):
         raise ArithmeticError("deterministic report and 1000-path compatibility run differ")
     dates=result.paths.grid.calendar_dates
-    cube_rows=(("Swap_20y","CPTY_A",i,day.isoformat(),path+1,0,
-                format(float(result.cube_marks_eur[i,path]),".15g"),
-                "EUR/numeraire")
-               for i,day in enumerate(dates[1:],start=1)
-               for path in range(1000))
+    cube_rows=chain((("Swap_20y","CPTY_A",0,dates[0].isoformat(),0,0,
+                      format(result.ordinary_t0,".15g"),"EUR/numeraire"),),
+                    (("Swap_20y","CPTY_A",i,day.isoformat(),path+1,0,
+                      format(float(result.cube_marks_eur[i,path]),".15g"),
+                      "EUR/numeraire")
+                     for i,day in enumerate(dates[1:],start=1)
+                     for path in range(1000)))
     exposure_rows=((day.isoformat(),format(t,".15g"),
                     format(result.exposures.epe[i],".15g"),
                     format(result.exposures.ene[i],".15g"),
