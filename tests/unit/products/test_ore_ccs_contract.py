@@ -47,14 +47,18 @@ def test_original_trade_terms_and_reset_schedule(original):
     assert eur[1].cashflow_spec is None
     assert eur[1].reset_notional.fixing_date == date(2016, 8, 3)
     assert eur[1].reset_notional.foreign_amount == 100_000_000
+    assert eur[1].reset_notional.source_fx_index == "FX-ECB-EUR-USD"
+    assert eur[1].reset_notional.resolved_fx_index == "FX-ECB-USD-EUR"
     assert eur[1].spread == 0.015
+    assert sum(len(c.coupons) for c in book.contracts) == 185
+    assert sum(len(c.principal_events) for c in book.contracts) == 50
 
 
 def test_hand_calculated_principal_ledger_with_synthetic_fx(original):
     _, _, book = original
     reset = book.contracts[2]
     keyed_fx = {
-        (e.reset_notional.fx_index, e.reset_notional.fixing_date): 0.9
+        (e.reset_notional.source_fx_index, e.reset_notional.fixing_date): 1.20
         for e in reset.principal_events if e.reset_notional is not None
     }
     ledger = {(trade, event): (pay, currency, amount)
@@ -64,9 +68,10 @@ def test_hand_calculated_principal_ledger_with_synthetic_fx(original):
         date(2016, 2, 5), "EUR", 88_312_931.57)
     assert ledger[(trade, f"{trade}:1:1:end")] == (
         date(2016, 8, 5), "EUR", -88_312_931.57)
-    assert ledger[(trade, f"{trade}:1:2:start")] == (
-        date(2016, 8, 5), "EUR", 90_000_000.0)
-    assert ledger[(trade, f"{trade}:1:2:end")][2] == -90_000_000.0
+    assert ledger[(trade, f"{trade}:1:2:start")][:2] == (
+        date(2016, 8, 5), "EUR")
+    assert ledger[(trade, f"{trade}:1:2:start")][2] == pytest.approx(83_333_333.33333333)
+    assert ledger[(trade, f"{trade}:1:2:end")][2] == pytest.approx(-83_333_333.33333333)
     assert ledger[(trade, f"{trade}:0:1:start")][2] == -100_000_000.0
     assert ledger[(trade, f"{trade}:0:1:end")][2] == 100_000_000.0
     with pytest.raises(ValueError, match="FX-reset principal"):
