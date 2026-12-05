@@ -50,15 +50,14 @@ def build_raw_ore_imm_futures_segment(curve_config_file: Path,
     _fields(node, {"CurveId", "CurveDescription", "Currency", "DiscountCurve", "Segments",
                    "InterpolationVariable", "InterpolationMethod", "YieldCurveDayCounter", "Tolerance"},
             {"CurveId", "Currency", "DiscountCurve", "Segments", "InterpolationVariable",
-             "InterpolationMethod", "YieldCurveDayCounter"}, "future curve")
+             "InterpolationMethod", "YieldCurveDayCounter", "Tolerance"}, "future curve")
     tolerance = node.findtext("Tolerance")
-    if tolerance is not None:
-        try:
-            parsed_tolerance = float(tolerance)
-        except ValueError as exc:
-            raise UnsupportedInputError("invalid futures bootstrap tolerance") from exc
-        if not isfinite(parsed_tolerance) or not 0 < parsed_tolerance <= 1e-10:
-            raise UnsupportedInputError("unsupported futures bootstrap tolerance")
+    try:
+        parsed_tolerance = float(tolerance)
+    except (TypeError, ValueError) as exc:
+        raise UnsupportedInputError("invalid futures bootstrap tolerance") from exc
+    if parsed_tolerance != 1e-12:
+        raise UnsupportedInputError("unsupported futures bootstrap tolerance; only the pinned 1e-12 value is admitted")
     if (node.findtext("Currency") or "").strip() != "USD":
         raise UnsupportedInputError("only the pinned USD ED futures segment is supported")
     segments = list(node.findall("./Segments/*"))

@@ -44,3 +44,8 @@ are rejected because the bounded helper uses its maturity pillar. The pinned
 ORE source test verifies SHA-256 hashes of the curve config, conventions and
 market quote bytes before checking contractual prices; a changed external
 fixture cannot silently pass as the reviewed configuration.
+The selected curve's `Tolerance` must be present and equal the pinned
+`1e-12` value; the current builder does not accept arbitrary ORE bootstrap
+accuracy settings. The pinned-source test locates Engine under
+`~/Documents/Engine` by default, or `INGOT_PINNED_ORE_ENGINE` when set, and
+checks all three file hashes before using their bytes.
