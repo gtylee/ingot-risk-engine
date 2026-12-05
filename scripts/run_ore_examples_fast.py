@@ -251,6 +251,8 @@ def _validated_input_directory(entrypoint: Path, case_root: Path,
         for name, value in analytic["parameters"].items():
             if not inventory._is_file_parameter(name, value) or inventory._is_output_parameter(name, value):
                 continue
+            if name.lower() in inventory.RUNTIME_INTERMEDIATE_PARAMETERS:
+                continue
             path = _path_inside_staging(input_root, value, staging_root,
                                         f"Analytics.{analytic['type']}.{name}")
             if not path.is_file():
