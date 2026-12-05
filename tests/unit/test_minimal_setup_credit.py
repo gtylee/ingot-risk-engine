@@ -6,7 +6,7 @@ from pathlib import Path
 import QuantLib as ql
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 
 SOURCE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')

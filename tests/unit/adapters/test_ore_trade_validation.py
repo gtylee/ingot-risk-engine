@@ -4,7 +4,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
 
 
 ROOT = Path(__file__).resolve().parents[2] / "fixtures"

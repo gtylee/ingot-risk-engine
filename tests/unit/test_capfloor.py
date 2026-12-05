@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.capfloor import (
     CapFloorCalibrationSpec,
     CapFloorMarket,

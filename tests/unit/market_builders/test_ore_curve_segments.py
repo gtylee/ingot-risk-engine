@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.curve_segments import (build_raw_ore_imm_futures_segment,
                                          reject_unsupported_ore_basis_segment)
 

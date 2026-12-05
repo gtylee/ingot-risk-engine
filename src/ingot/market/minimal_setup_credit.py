@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup import _dated_zero_curve
 from ingot.market.minimal_setup_gbp_fx import _PINNED, _quote
 

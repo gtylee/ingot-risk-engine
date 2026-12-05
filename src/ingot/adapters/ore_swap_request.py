@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_run_validation import validate_run_configuration
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
-from ingot.market.eur_swap_curves import EurSwapMarketSources
+from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources
 from ingot.market_types import ResolvedMarketRole
 
 

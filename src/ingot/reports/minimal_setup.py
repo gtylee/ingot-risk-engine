@@ -15,7 +15,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup_diagnostic import (
     MinimalSetupMarketModelDiagnostic, run_minimal_setup_market_model_diagnostic)
 from ingot.reports.ore_csv import _maturity_time

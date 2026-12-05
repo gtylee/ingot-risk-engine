@@ -1,29 +1,16 @@
-"""Focused ORE market compilation and evaluation helpers."""
+"""Resolve source-bound raw ORE market inputs into typed snapshots."""
 from __future__ import annotations
-from bisect import bisect_left
-from calendar import monthrange
-from datetime import date, datetime
+from datetime import datetime
 from hashlib import sha256
-from math import exp, isfinite, log
-from pathlib import Path
-from typing import Mapping, Sequence
-import re
+from typing import Mapping
 import xml.etree.ElementTree as ET
-try:
-    import QuantLib as ql
-except ImportError as exc:
-    raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.curve_views import ContinuousCurveView
 from ingot.conventions.indices import resolve_index
-from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
-                          CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
-                          ValuationContext)
-from ingot.market_types import (BuiltMarket, CurveQuoteSpec, MarketSnapshot,
-                                IndexOverrideSpec, ResolvedMarketRole, SelectedCurveSpec,
+from ingot.domain import FXForward, RunRequest
+from ingot.market_types import (CurveQuoteSpec, MarketSnapshot, IndexOverrideSpec,
+                                ResolvedMarketRole, SelectedCurveSpec,
                                 ZeroRateConventionSpec)
-from ingot.scenario_identity import canonical_day_counter
 
 
 def _yield_reference(reference: str, label: str) -> tuple[str, str]:

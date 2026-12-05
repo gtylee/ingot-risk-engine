@@ -6,13 +6,16 @@ from typing import Mapping, Sequence
 import json
 import numpy as np
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
 from ingot.calibration import CalibrationResult
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.domain import CashflowSpec, Swap
-from ingot.market import (build_continuous_curve_view, build_model_clock_discount_views, build_market,
-                          compile_cashflow_specs, load_market_snapshot)
+from ingot.market import (build_continuous_curve_view, build_model_clock_discount_views,
+                          compile_cashflow_specs)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_pricing import (CONTRACTUAL_PERIOD_FORWARD, FixingKey,
                                     SwapPathValues, price_swap_paths)
@@ -92,7 +95,7 @@ def price_raw_eur_swap_scenarios(
         raise UnsupportedInputError(
             "raw scenario fixture must explicitly map EUR discounting and EURIBOR-6M to one curve"
         )
-    market = build_market(request, snapshot)
+    market = build_source_bound_market(request, snapshot)
     if set(market.discount_curves) != {"EUR"} or set(market.forwarding_curves) != {"EUR-EURIBOR-6M"}:
         raise UnsupportedInputError("raw scenario market must contain only the configured EUR discount/index curve")
 
@@ -223,7 +226,7 @@ def price_raw_calibrated_eur_swap_xva(
     schedule = CloseoutSchedule(defaults, closes)
     request = read_request(source)
     snapshot = load_market_snapshot(request)
-    market = build_market(request, snapshot)
+    market = build_source_bound_market(request, snapshot)
     curve = build_model_clock_discount_views(market, ("EUR",), (market.asof,))["EUR"]
     quotes = parse_ore_swaption_quotes(quote_file, market.asof, tuple(quote_specs), curve, convention)
     instruments = tuple(compile_instrument(q, market.asof, curve, convention) for q in quotes)

@@ -13,7 +13,7 @@ try:
     import QuantLib as ql
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.curve_views import ContinuousCurveView
 from ingot.conventions.indices import make_index, make_overnight_index, resolve_index
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
@@ -125,7 +125,12 @@ def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
                 if index_based_text in {"true", "yes", "1"}:
                     index_name = _required_text(conv, "Index", convention_id)
                     try:
-                        index_id = resolve_index(index_name, tenor=tenor).name
+                        try:
+                            named = resolve_index(index_name)
+                        except ValueError:
+                            named = resolve_index(index_name, tenor=tenor)
+                        index_id = (named.name if named.overnight
+                                    else resolve_index(index_name, tenor=tenor).name)
                     except ValueError as exc:
                         raise UnsupportedInputError(
                             f"unsupported deposit index {index_name!r} for tenor {tenor!r}: {exc}") from exc

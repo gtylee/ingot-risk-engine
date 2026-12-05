@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.reports.minimal_setup import (
     _analytic_contract, render_original_minimal_setup_reports)
 

@@ -14,11 +14,9 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
-from ingot.adapters.ore_market_selection import (
-    MarketSelectionError,
-    resolve_pricing_configuration,
-)
+from ingot.errors import UnsupportedInputError
+from ingot.errors import MarketSelectionError
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.market_graph import DependencyEdge, DependencyNode, MarketDependencyGraph
 from ingot.market_types import ResolvedMarketRole
 
@@ -332,7 +330,7 @@ def _worker() -> None:
 def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
            market_bytes: bytes, mapping_bytes: bytes, role_data: tuple[str, ...],
            required_indices: tuple[str, ...]) -> EurSwapCurveClosure:
-    command = (sys.executable, "-c", "from ingot.market.eur_swap_curves import _worker; _worker()")
+    command = (sys.executable, "-c", "from ingot.adapters.ore_eur_swap_curves import _worker; _worker()")
     arguments = (asof, curve_bytes, convention_bytes, market_bytes, mapping_bytes,
                  role_data, required_indices)
     child = subprocess.run(command, input=pickle.dumps(arguments), capture_output=True, check=False)

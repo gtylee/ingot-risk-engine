@@ -8,9 +8,11 @@ from dataclasses import replace
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_market_build import compile_source_cashflows
 from ingot.domain import CompiledCashflow
-from ingot.market import compile_cashflow_specs, compile_cashflows
+from ingot.market import compile_cashflow_specs
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "minimal_eur_swap" / "Input" / "ore.xml"
@@ -36,7 +38,7 @@ def test_minimal_fixture_is_raw_only_and_enables_only_npv_cashflow():
 
 def test_market_compiles_fresh_60_period_cashflows():
     request = read_request(FIXTURE)
-    flows = compile_cashflows(request)
+    flows = compile_source_cashflows(request)
     assert len(flows) == 60
     fixed, floating = [f for f in flows if f.leg_no == 0], [f for f in flows if f.leg_no == 1]
     assert len(fixed) == 20
@@ -74,7 +76,7 @@ def test_raw_only_multi_swap_and_fx_fixtures_parse_and_evaluate():
 
     fx = read_request(fixture_root / "fx_gbp_usd" / "Input" / "ore.xml")
     assert len(fx.portfolio) == 6
-    evaluated = compile_cashflows(fx)
+    evaluated = compile_source_cashflows(fx)
     assert len(evaluated) == 6
     assert all(not isinstance(flow, CompiledCashflow) for flow in evaluated)
     assert {trade.bought_currency for trade in fx.portfolio} == {"GBP", "USD"}

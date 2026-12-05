@@ -6,11 +6,8 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.errors import MarketSelectionError
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
-
-
-class MarketSelectionError(ValueError):
-    """A raw market selector is ambiguous or lacks a declared dependency."""
 
 
 ROLES = frozenset({"pricing", "lgmcalibration", "fxcalibration", "eqcalibration",
@@ -152,4 +149,4 @@ def resolve_pricing_configuration(market_file: Path, requested: str) -> Resolved
     return resolve_market_roles(root, market_file)["pricing"]
 
 
-__all__ = ["MarketSelectionError", "resolve_market_roles", "resolve_pricing_configuration"]
+__all__ = ["resolve_market_roles", "resolve_pricing_configuration"]

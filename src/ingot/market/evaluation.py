@@ -13,18 +13,15 @@ try:
     import QuantLib as ql
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
-from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.market_types import BuiltMarket
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing
-from .build import build_market
-from .contracts import compile_cashflow_specs
 from .conventions import _date, _fx_adjusted_value_date
-from .snapshot import load_market_snapshot
 
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
@@ -33,7 +30,7 @@ NAMED_INDEX_FORWARD = "named-index-forward"
 def evaluate_cashflows(
     request: RunRequest,
     specs: tuple[CashflowSpec, ...],
-    built_market: BuiltMarket | None = None,
+    built_market: BuiltMarket,
     *,
     projection_mode: str = CONTRACTUAL_PERIOD_FORWARD,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
@@ -47,8 +44,9 @@ def evaluate_cashflows(
     """
     if projection_mode not in {CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD}:
         raise ValueError("projection_mode must explicitly select contractual or named-index forwards")
-    snapshot = None if built_market is not None else load_market_snapshot(request)
-    market = built_market if built_market is not None else build_market(request, snapshot)
+    if not isinstance(built_market, BuiltMarket):
+        raise ValueError("market evaluation requires a prebuilt typed market")
+    market = built_market
     if market.asof != request.context.asof:
         raise ValueError("built market asof does not match valuation context")
     settings = ql.Settings.instance()
@@ -56,11 +54,11 @@ def evaluate_cashflows(
     settings.evaluationDate = _date(request.context.asof)
     try:
         config = request.market_configuration
-        discounts = (snapshot.currency_discount_curves if snapshot is not None else {
+        discounts = {
             key.split(":", 1)[1]: str(info["curve_id"])
             for key, info in market.provenance.items()
             if key.startswith("discount:") and "curve_id" in info
-        })
+        }
         fx_spots_asof = market.fx_spots_asof
         specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
         for spec in specs:
@@ -159,8 +157,3 @@ def evaluate_cashflows(
         return tuple(flows)
     finally:
         settings.evaluationDate = old_evaluation_date
-
-
-def compile_cashflows(request: RunRequest, *, projection_mode: str = CONTRACTUAL_PERIOD_FORWARD) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
-    """Compatibility facade: compile contractual schedules then evaluate markets."""
-    return evaluate_cashflows(request, compile_cashflow_specs(request), projection_mode=projection_mode)

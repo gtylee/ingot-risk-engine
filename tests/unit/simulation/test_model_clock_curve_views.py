@@ -7,9 +7,10 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.curve_views import ModelClockCurveView, curve_fingerprint
-from ingot.market import (build_market, build_model_clock_discount_views,
-                          load_market_snapshot)
+from ingot.market import build_model_clock_discount_views
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
 
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3] / "tests/fixtures"
 
 def _market(case):
     request = read_request(ROOT / case / "Input/ore.xml")
-    return build_market(request, load_market_snapshot(request))
+    return build_source_bound_market(request, load_market_snapshot(request))
 
 
 def _ql_date(value):

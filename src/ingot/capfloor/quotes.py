@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Mapping
 import QuantLib as ql
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from .conventions import _period
 
 

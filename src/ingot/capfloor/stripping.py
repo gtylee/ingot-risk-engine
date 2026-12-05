@@ -3,7 +3,7 @@ from __future__ import annotations
 from math import sqrt
 import QuantLib as ql
 from QuantLib.QuantLib import _MakeCapFloor
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import make_index, resolve_index
 from .conventions import _calendar, _convention, _day_counter, _period, _qldate, _pydate
 from .quotes import CapFloorCalibrationSpec, _quote_rows

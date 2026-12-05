@@ -6,9 +6,11 @@ from pathlib import Path
 import pytest
 
 from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
 from ingot.funding import calculate_funding
-from ingot.market import build_market, build_model_clock_discount_views, load_market_snapshot
+from ingot.market import build_model_clock_discount_views
 from ingot.scenario_identity import ScenarioIdentity
 
 
@@ -102,7 +104,7 @@ def test_contract_mismatch_fails(change, match):
 def test_raw_shared_model_clock_uses_source_dated_discounts_and_roles():
     folder = Path(__file__).resolve().parents[2] / "fixtures/scenario_eur_swap/Input"
     request = read_request(folder / "ore.xml")
-    market = build_market(request, load_market_snapshot(request))
+    market = build_source_bound_market(request, load_market_snapshot(request))
     dates = (market.asof, market.asof + timedelta(days=90), market.asof + timedelta(days=180))
     ois = build_model_clock_discount_views(market, ("EUR",), dates)["EUR"]
     assert isinstance(ois, ModelClockCurveView)

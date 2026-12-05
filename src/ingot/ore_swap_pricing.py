@@ -13,7 +13,7 @@ from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.cashflows.ore_swap import (DatedSwapCouponValue, dated_inputs_from_market_closure,
                                       evaluate_ore_swap_leg)
 from ingot.cashflows.schedules import compile_schedule
-from ingot.market.eur_swap_curves import build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import build_eur_swap_curve_closure
 
 
 @dataclass(frozen=True, slots=True)

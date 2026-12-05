@@ -7,11 +7,13 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError, _parse_leg, read_request
+from ingot.adapters.ore_input import _parse_leg, read_request
+from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.conventions.daycounts import year_fraction
 from ingot.market import (CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD,
-                          build_market, compile_cashflow_specs, evaluate_cashflows,
-                          load_market_snapshot)
+                          compile_cashflow_specs, evaluate_cashflows)
 from ingot.pricing import price
 
 RAW = Path(__file__).resolve().parents[2] / "tests/fixtures/scenario_eur_swap/Input/ore.xml"
@@ -24,7 +26,7 @@ def _qld(value):
 
 def _raw():
     request = read_request(RAW)
-    market = build_market(request, load_market_snapshot(request))
+    market = build_source_bound_market(request, load_market_snapshot(request))
     return request, market, compile_cashflow_specs(request)
 
 
@@ -173,7 +175,7 @@ def test_six_raw_swap_cases_keep_261_dated_flows():
     total = 0
     for name, expected_rows in cases.items():
         request = read_request(root / name / "Input/ore.xml")
-        market = build_market(request, load_market_snapshot(request))
+        market = build_source_bound_market(request, load_market_snapshot(request))
         flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
         result = price(request.context, request.portfolio, flows, market)
         assert len(flows) == expected_rows, name

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import QuantLib as ql
 
-from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 from ingot.market_types import ResolvedMarketRole
 
 

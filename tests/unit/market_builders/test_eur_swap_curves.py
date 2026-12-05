@@ -7,9 +7,9 @@ import sys
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 
 
 SOURCE = Path.home() / "Documents/Engine/Examples/Input"
@@ -98,7 +98,7 @@ import hashlib, sys
 import QuantLib as ql
 from pathlib import Path
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.market.eur_swap_curves import _build, EurSwapMarketSources, build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import _build, EurSwapMarketSources, build_eur_swap_curve_closure
 source = Path(sys.argv[1])
 sources = EurSwapMarketSources(source/'curveconfig.xml', source/'conventions.xml',
                                source/'market_20160205.txt', source/'todaysmarket.xml')

@@ -2,7 +2,7 @@
 from __future__ import annotations
 from math import erf, exp, isfinite, pi, sqrt
 import QuantLib as ql
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.domain import ValuationContext
 from .conventions import _qldate
 from .contracts import CapFloorContract, CapFloorOptionletValue, CapFloorValuation

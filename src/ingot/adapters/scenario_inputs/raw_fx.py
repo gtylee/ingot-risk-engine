@@ -9,12 +9,15 @@ from typing import Mapping, Sequence
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.curve_views import ModelClockCurveView
 from ingot.domain import EvaluatedFXForward, FXForward
-from ingot.market import (build_market, build_model_clock_discount_views,
+from ingot.market import (build_model_clock_discount_views,
                           compile_cashflow_specs, evaluate_cashflows,
-                          load_market_snapshot)
+                          )
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_pricing.fx import FXForwardPathValues, price_fx_forward_paths
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, ScenarioPaths,
@@ -71,7 +74,7 @@ def price_raw_gbpusd_forward_scenarios(
             or not {"FX/RATE/EUR/GBP", "FX/RATE/EUR/USD"}.issubset(snapshot.quote_values)
             or not {"GBP", "USD"}.issubset(snapshot.currency_discount_curves)):
         raise UnsupportedInputError("raw GBP/USD slice requires both quoted EUR crosses and currency discount curves")
-    market = build_market(request, snapshot)
+    market = build_source_bound_market(request, snapshot)
     rows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
     evaluated = tuple(row for row in rows if row.trade_id == trade_id)
     if len(evaluated) != 1 or not isinstance(evaluated[0], EvaluatedFXForward):

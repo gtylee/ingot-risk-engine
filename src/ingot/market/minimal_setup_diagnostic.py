@@ -11,7 +11,7 @@ from math import fsum, isfinite
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup import (MinimalSetupActualCurveBasket,
                                         build_minimal_setup_actual_eur_basket)
 from ingot.market.minimal_setup_gbp_fx import (MinimalSetupGbpFxClosure,

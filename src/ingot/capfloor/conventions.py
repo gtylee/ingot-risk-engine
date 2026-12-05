@@ -2,7 +2,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 import QuantLib as ql
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 
 
 def _pydate(value: ql.Date) -> date:

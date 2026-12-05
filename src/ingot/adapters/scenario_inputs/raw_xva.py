@@ -8,7 +8,10 @@ from typing import Sequence
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.calibration import (LGMCalibrationSpec, SwaptionConvention, calibrate_lgm,
@@ -17,9 +20,9 @@ from ingot.credit.bootstrap import (BootstrappedCreditCurve, bootstrap_spread_cd
                                     credit_inputs_on_dates)
 from ingot.domain import Swap
 from ingot.funding.kernel import FundingResult, calculate_funding
-from ingot.market import (build_market, build_model_clock_discount_views,
+from ingot.market import (build_model_clock_discount_views,
                           build_model_clock_projection_view, build_raw_named_index_market,
-                          compile_cashflow_specs, load_market_snapshot)
+                          compile_cashflow_specs)
 from ingot.market.raw_funding import build_raw_funding_views
 from ingot.scenario_pricing import price_named_index_swap_paths
 from ingot.simulation import MultiCcyLgmParams, SimulationConfig, SimulationGrid, simulate
@@ -99,7 +102,7 @@ def price_raw_named_index_xva(
             or own_obligor in (trade.counterparty, trade.netting_set)):
         raise ValueError("counterparty curve, legal counterparty and netting set must match; own obligor must differ")
     snapshot = load_market_snapshot(request)
-    market = build_market(request, snapshot)
+    market = build_source_bound_market(request, snapshot)
     discount_id = market.provenance.get("discount:EUR", {}).get("curve_id")
     if not discount_id or set(market.discount_curves) != {"EUR"}:
         raise UnsupportedInputError("one configured EUR discount source is required")

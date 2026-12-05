@@ -4,8 +4,9 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_market_selection import (MarketSelectionError,
-    resolve_market_roles, resolve_pricing_configuration)
+from ingot.adapters.ore_market_selection import (resolve_market_roles,
+                                                 resolve_pricing_configuration)
+from ingot.errors import MarketSelectionError
 
 
 ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples")

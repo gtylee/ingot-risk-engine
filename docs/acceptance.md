@@ -29,9 +29,9 @@ The market compiler now rolls settlement-date FX spots back to the valuation
 date using the selected currency discount curves.
 
 `compile_cashflow_specs()` now builds contractual schedules without reading
-market quotes. `evaluate_cashflows()` applies fixings, forward and discount
-curves, and FX conversion. `compile_cashflows()` remains the compatibility
-entry point. QuantLib's evaluation date is restored in a `finally` block.
+market quotes. `evaluate_cashflows()` consumes a prebuilt typed market.
+`compile_source_cashflows()` is the source adapter convenience path. QuantLib's
+evaluation date is restored in a `finally` block.
 
 ## Calibrated-market milestone — 4 Dec 2026
 

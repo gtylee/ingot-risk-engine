@@ -16,7 +16,7 @@ from ingot.engine import run
 from ingot.ore_swap_pricing import _source_digest, price_configured_eur_swaps
 from ingot.reports.ore_swap import render_ore_swap_reports
 from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
-from ingot.market.eur_swap_curves import build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import build_eur_swap_curve_closure
 
 
 CASE = Path("/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51")

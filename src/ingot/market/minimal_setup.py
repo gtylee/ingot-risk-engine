@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market_graph import DependencyNode, MarketDependencyGraph
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView

@@ -14,14 +14,11 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg, Trade, ValuationContext
+from ingot.errors import UnsupportedInputError
 from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_market_selection import resolve_pricing_configuration
-
-
-class UnsupportedInputError(ValueError):
-    """The requested ORE file uses a feature outside the validated subset."""
 
 
 def _xml(path: Path) -> ET.Element:

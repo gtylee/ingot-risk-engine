@@ -8,7 +8,7 @@ from shutil import copy2
 import QuantLib as ql
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup import (build_minimal_setup_actual_eur_basket,
                                         build_minimal_setup_eur_closure,
                                         minimal_setup_model_views)

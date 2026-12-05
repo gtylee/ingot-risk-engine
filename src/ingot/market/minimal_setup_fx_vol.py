@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup import build_minimal_setup_eur_closure
 from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
 

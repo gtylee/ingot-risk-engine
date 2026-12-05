@@ -5,7 +5,9 @@ import shutil
 import pytest
 
 from ingot.adapters.ore_input import read_request
-from ingot.market import build_market, compile_cashflow_specs, evaluate_cashflows, load_market_snapshot
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.market.build import build_market_from_snapshot
+from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market import NAMED_INDEX_FORWARD
 from ingot.market_graph import MarketBuildCache
 from ingot.ore_definitions import parse_sensitivity_xml
@@ -64,7 +66,7 @@ def independent_price(ore_xml, qid, bumped, trade_ids):
                     for name, entries in snapshot.curve_quotes.items()}
     fx = {pair: values[f"FX/RATE/{pair[0]}/{pair[1]}"] for pair in snapshot.fx_spots}
     changed = replace(snapshot, quote_values=values, curve_quotes=curve_quotes, fx_spots=fx)
-    market = build_market(request, changed)
+    market = build_market_from_snapshot(request, changed)
     flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
     priced = price(request.context, request.portfolio, flows, market)
     return sum(priced.npvs[trade_id] for trade_id in trade_ids)
@@ -218,7 +220,7 @@ def test_raw_false_coupon_policy_reprices_base_and_bumps_from_named_index(tmp_pa
                          layout_version="raw-v1", compute_gamma=False))
             assert ql.IborCoupon.usingAtParCoupons() == hostile
         assert results[0].result == results[1].result
-        market = build_market(request, snapshot)
+        market = build_market_from_snapshot(request, snapshot)
         flows = evaluate_cashflows(request, compile_cashflow_specs(request), market,
                                    projection_mode=NAMED_INDEX_FORWARD)
         independently = price(request.context, request.portfolio, flows, market)

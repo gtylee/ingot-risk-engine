@@ -6,8 +6,10 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
-from ingot.market import build_market, load_market_snapshot
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/minimal_eur_swap/Input"
@@ -39,7 +41,7 @@ def test_unselected_curve_quote_is_not_validated_or_built(tmp_path):
     snapshot = load_market_snapshot(request)
     assert snapshot.curve_quotes == expected.curve_quotes
     assert "UNUSED" not in snapshot.curve_quotes
-    market = build_market(request, snapshot)
+    market = build_source_bound_market(request, snapshot)
     assert set(market.discount_curves) == set(expected.currency_discount_curves)
 
 
@@ -67,7 +69,7 @@ def test_selected_curve_definition_and_quote_identifier_are_required(tmp_path):
 
 def test_direct_zero_convention_rename_preserves_exact_curve(tmp_path):
     original = read_request(FIXTURE / "ore.xml")
-    baseline = build_market(original, load_market_snapshot(original))
+    baseline = build_source_bound_market(original, load_market_snapshot(original))
     baseline_value = baseline.discount_curves["EUR"].discount(ql.Date(8, 2, 2017))
 
     ore = _copy(tmp_path)
@@ -87,7 +89,7 @@ def test_direct_zero_convention_rename_preserves_exact_curve(tmp_path):
     convention_tree.write(conventions)
 
     request = read_request(ore)
-    renamed = build_market(request, load_market_snapshot(request))
+    renamed = build_source_bound_market(request, load_market_snapshot(request))
     assert renamed.discount_curves["EUR"].discount(ql.Date(8, 2, 2017)) == pytest.approx(
         baseline_value, abs=1e-15, rel=0.0)
 
@@ -113,7 +115,7 @@ def test_direct_zero_extrapolation_flag_is_respected(tmp_path):
     ET.SubElement(eur1d, "Extrapolation").text = "false"
     tree.write(config)
     request = read_request(ore)
-    market = build_market(request, load_market_snapshot(request))
+    market = build_source_bound_market(request, load_market_snapshot(request))
     with pytest.raises(RuntimeError):
         market.discount_curves["EUR"].discount(ql.Date(10, 2, 2017))
 
@@ -164,7 +166,7 @@ def test_snapshot_rejects_raw_quote_mutation_before_curve_build(tmp_path):
         "ZERO/RATE/EUR/EUR1D/A360/1Y 0.020",
         "ZERO/RATE/EUR/EUR1D/A360/1Y 0.025"), encoding="utf-8")
     with pytest.raises(UnsupportedInputError, match="market snapshot differs from the currently selected"):
-        build_market(request, snapshot)
+        build_source_bound_market(request, snapshot)
 
 
 def test_alternate_valid_discount_curve_reference_is_accepted(tmp_path):
@@ -176,7 +178,7 @@ def test_alternate_valid_discount_curve_reference_is_accepted(tmp_path):
     tree.write(market_config)
     request = read_request(ore)
     snapshot = load_market_snapshot(request)
-    market = build_market(request, snapshot)
+    market = build_source_bound_market(request, snapshot)
     assert snapshot.currency_discount_curves["EUR"] == "EUR6M"
     assert market.provenance["discount:EUR"]["object_reference"] == "Yield/EUR/EUR6M"
     assert market.discount_curves["EUR"].discount(ql.Date(8, 2, 2017)) > 0
@@ -218,7 +220,7 @@ def test_direct_zero_roll_and_end_of_month_follow_selected_convention(tmp_path):
         rows.append("20200131 ZERO/RATE/EUR/EUR1D/A360/1M 0.021")
         market_data.write_text("\n".join(rows) + "\n", encoding="utf-8")
         request = read_request(ore)
-        return build_market(request, load_market_snapshot(request)).discount_curves["EUR"].dates()[1]
+        return build_source_bound_market(request, load_market_snapshot(request)).discount_curves["EUR"].dates()[1]
 
     following = max_date("following", "Following", False)
     preceding = max_date("preceding", "Preceding", False)

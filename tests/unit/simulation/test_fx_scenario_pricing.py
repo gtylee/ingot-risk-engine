@@ -7,8 +7,9 @@ import pytest
 
 from ingot.curve_views import ContinuousCurveView
 from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_market_build import build_source_bound_market, compile_source_cashflows
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.domain import EvaluatedFXForward, FXForward
-from ingot.market import build_market, compile_cashflows, load_market_snapshot
 from ingot.scenario_pricing import path_fx_rate, price_fx_forward_paths
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
@@ -150,8 +151,8 @@ def test_raw_gbp_usd_lifecycle_uses_one_settlement_date_per_pair():
     source = (Path(__file__).resolve().parents[3]
               / "tests/fixtures/fx_gbp_usd/Input/ore.xml")
     request = read_request(source)
-    market = build_market(request, load_market_snapshot(request))
-    evaluated = {row.trade_id: row for row in compile_cashflows(request)}
+    market = build_source_bound_market(request, load_market_snapshot(request))
+    evaluated = {row.trade_id: row for row in compile_source_cashflows(request)}
     assert len(request.portfolio) == len(evaluated) == 6
     expected_dates = {"1Y": date(2017, 2, 8),
                       "2Y": date(2018, 2, 7),

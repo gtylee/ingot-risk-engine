@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 from ingot.market_builders.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure

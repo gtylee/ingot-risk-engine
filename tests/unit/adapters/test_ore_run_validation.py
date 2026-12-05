@@ -5,9 +5,10 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_run_validation import validate_run_configuration
-from ingot.market import compile_cashflows
+from ingot.adapters.ore_market_build import compile_source_cashflows
 from ingot.pricing import price
 
 
@@ -74,10 +75,10 @@ def test_none_and_disable_observation_modes_preserve_supported_pricing(tmp_path)
     def with_disable(root):
         ET.SubElement(root.find("./Markets"), "Parameter", name="sensitivity").text = "default"
     disable = _run(tmp_path / "disable", edit_ore=with_disable)
-    expected_flows = compile_cashflows(baseline)
+    expected_flows = compile_source_cashflows(baseline)
     expected = price(baseline, expected_flows)
     for request in (none, disable):
-        flows = compile_cashflows(request)
+        flows = compile_source_cashflows(request)
         assert flows == expected_flows
         assert price(request, flows) == expected
 

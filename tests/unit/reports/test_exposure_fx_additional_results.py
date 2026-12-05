@@ -10,7 +10,8 @@ import xml.etree.ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError, _parse_portfolio
+from ingot.adapters.ore_input import _parse_portfolio
+from ingot.errors import UnsupportedInputError
 from ingot.domain import RunRequest, ValuationContext
 from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.adapters.report_inputs.exposure_fx_forward import (

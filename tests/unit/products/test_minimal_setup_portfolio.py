@@ -8,7 +8,7 @@ import pytest
 
 from ingot.products.minimal_setup_portfolio import (
     _ibor_projection_dates, value_original_minimal_setup_portfolio)
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 
 
 NATIVE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")

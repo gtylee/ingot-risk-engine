@@ -6,7 +6,7 @@ from shutil import copy2
 
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup_diagnostic import run_minimal_setup_market_model_diagnostic
 
 NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')

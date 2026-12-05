@@ -1,6 +1,6 @@
 # Configured EUR curve closure
 
-`ingot.market.eur_swap_curves.build_eur_swap_curve_closure` accepts raw ORE
+`ingot.adapters.ore_eur_swap_curves.build_eur_swap_curve_closure` accepts raw ORE
 curve, convention, market-data, and TodayMarket inputs plus a resolved
 `pricing` market role. It takes the selected discounting and index-forwarding
 section IDs and curve references from that role. The builder does not assume

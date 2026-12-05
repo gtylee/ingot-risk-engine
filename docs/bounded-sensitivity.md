@@ -73,7 +73,8 @@ warm and fresh market outputs.
 source-quote sensitivities. It reads the existing `RunRequest` and selected
 `MarketSnapshot`, resolves each `QuoteKey` to an exact direct-zero curve quote
 or oriented FX spot, bumps that source value, and independently calls
-`build_market`, `evaluate_cashflows`, and `price` for base, up, and down states.
+`build_market_from_snapshot`, `evaluate_cashflows`, and `price` for base, up,
+and down states.
 The result carries the selected trade IDs and base-currency P&L unit; each
 factor retains its ORE label, source quote ID, quote unit and actual shift.
 The cache holds only immutable selected quote data, never a `BuiltMarket` or

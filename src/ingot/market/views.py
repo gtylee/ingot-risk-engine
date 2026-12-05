@@ -13,7 +13,7 @@ try:
     import QuantLib as ql
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,

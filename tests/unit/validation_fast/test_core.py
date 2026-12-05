@@ -317,7 +317,8 @@ def test_ported_pythonore_raw_fixture_manifest_and_xml_are_complete():
 
 def test_imported_eur_swap_seed_rejects_unsupported_active_analytics(tmp_path):
     import shutil
-    from ingot.adapters.ore_input import UnsupportedInputError, read_request
+    from ingot.adapters.ore_input import read_request
+    from ingot.errors import UnsupportedInputError
 
     repo = Path(__file__).resolve().parents[3]
     fixture = repo / "tests/fixtures/fast_validation/pythonore_ported/eur_swap/Input"

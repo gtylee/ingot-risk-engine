@@ -13,7 +13,7 @@ try:
     import QuantLib as ql
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
@@ -24,7 +24,6 @@ from ingot.scenario_identity import canonical_day_counter
 from .conventions import _date, _fx_spot_convention
 from .curves import _make_curve
 from .fixings import _project_asof_fixing, _read_fixings
-from .snapshot import _yield_reference, load_market_snapshot
 
 
 def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
@@ -38,9 +37,6 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         raise ValueError("market snapshot asof does not match valuation context")
     if snapshot.base_currency != request.context.base_currency:
         raise ValueError("market snapshot base currency does not match valuation context")
-    if snapshot != load_market_snapshot(request):
-        raise UnsupportedInputError(
-            "market snapshot differs from the currently selected role, configuration, or raw quotes")
     if snapshot.selected_market_role is None:
         raise UnsupportedInputError("market snapshot lacks its resolved full TodayMarket role")
     curve_names = dict(snapshot.index_forward_curves)
@@ -50,15 +46,14 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         raise UnsupportedInputError("selected curve specs differ from resolved market roles")
     for currency, curve_id in snapshot.currency_discount_curves.items():
         reference = snapshot.selected_market_role.objects["DiscountingCurves"].values.get(currency)
-        source_currency, selected_id = _yield_reference(reference, "discount")
-        if (source_currency != currency or selected_id != curve_id
+        if (reference != f"Yield/{currency}/{curve_id}"
                 or snapshot.curve_specs[curve_id].currency != currency):
             raise UnsupportedInputError("discount curve binding changed after selection")
     for index, curve_id in snapshot.index_forward_curves.items():
         reference = snapshot.selected_market_role.objects["IndexForwardingCurves"].values.get(index)
-        source_currency, selected_id = _yield_reference(reference, "index-forwarding")
-        if (source_currency != resolve_index(index).currency or selected_id != curve_id
-                or snapshot.curve_specs[curve_id].currency != source_currency):
+        currency = resolve_index(index).currency
+        if (reference != f"Yield/{currency}/{curve_id}"
+                or snapshot.curve_specs[curve_id].currency != currency):
             raise UnsupportedInputError("index forwarding curve binding changed after selection")
     curves = {curve_id: _make_curve(request, snapshot.curve_specs[curve_id], snapshot.quote_values)
               for curve_id in curve_ids}
@@ -154,8 +149,8 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
                        fx_asof, fixings, provenance)
 
 
-def build_market(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
-    """Build curves and as-of FX values while restoring QuantLib's global date.
+def build_market_from_snapshot(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
+    """Build typed selected curves while restoring QuantLib's global date.
 
     Raw FX spots are quoted for the pair's spot settlement date. The stored
     as-of spot rolls that value back with ``S_asof = S_spot * DF_quote / DF_base``.

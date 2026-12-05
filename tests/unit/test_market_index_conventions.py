@@ -6,12 +6,12 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 import pytest
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import make_index
 from ingot.domain import RunRequest, Swap, SwapLeg, ValuationContext
 from ingot.market.contracts import compile_cashflow_specs, compile_capfloor_contracts
 from ingot.market.curves import _make_helper_curve
-from ingot.market.snapshot import _curve_build_specs
+from ingot.adapters.ore_market_snapshot import _curve_build_specs
 from ingot.market_types import IndexOverrideSpec
 from ingot.market.conventions import _fx_spot_convention
 from ingot.market.fixings import _project_asof_fixing

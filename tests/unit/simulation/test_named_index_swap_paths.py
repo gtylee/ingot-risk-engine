@@ -7,13 +7,15 @@ import numpy as np
 import pytest
 
 from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import CashflowSpec
-from ingot.market import (NAMED_INDEX_FORWARD, build_market,
+from ingot.market import (NAMED_INDEX_FORWARD,
                           build_model_clock_discount_views,
                           build_model_clock_projection_view,
                           build_raw_named_index_market, compile_cashflow_specs,
-                          evaluate_cashflows, load_market_snapshot)
+                          evaluate_cashflows)
 from ingot.conventions.daycounts import year_fraction
 from ingot.conventions.indices import resolve_index_dates
 from ingot.scenario_pricing import to_trade_mark_cube
@@ -31,7 +33,7 @@ QUOTES = (("MM/RATE/EUR/2D/6M", "deposit", "6M"),
 
 def _setup(alpha=0., paths=8, seed=19):
     request = read_request(INPUT / "ore.xml")
-    market = build_market(request, load_market_snapshot(request))
+    market = build_source_bound_market(request, load_market_snapshot(request))
     market, bootstrap = build_raw_named_index_market(
         market, "EUR-EURIBOR-6M", INPUT / "ibor_projection_20260105.txt",
         QUOTES, projection_curve_id="EUR6M-PROJECTION")

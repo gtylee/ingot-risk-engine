@@ -8,11 +8,13 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_market_build import build_source_bound_market
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, strip_normal_optionlets
 from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
-from ingot.market import (build_market, capfloor_calibration_specs,
+from ingot.market import (capfloor_calibration_specs,
                            compile_capfloor_contracts, compile_cashflow_specs,
-                           evaluate_cashflows, load_market_snapshot,
+                           evaluate_cashflows,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
@@ -47,7 +49,7 @@ def run(ore_xml: Path):
         return result
     request = read_request(Path(ore_xml))
     snapshot = load_market_snapshot(request)
-    built_market = build_market(request, snapshot)
+    built_market = build_source_bound_market(request, snapshot)
     specs = compile_cashflow_specs(request)
     flows = evaluate_cashflows(request, specs, built_market,
                                projection_mode=_trade_coupon_projection(Path(ore_xml)))

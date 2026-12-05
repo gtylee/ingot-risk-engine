@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.market_builders.futures import FutureQuote, build_imm_future_snapshot
 
 

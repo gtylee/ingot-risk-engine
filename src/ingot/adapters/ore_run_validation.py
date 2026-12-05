@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from .ore_market_selection import MarketSelectionError, resolve_market_roles
+from ingot.errors import MarketSelectionError
+from .ore_market_selection import resolve_market_roles
 
 
 class UnsupportedRunConfiguration(ValueError):

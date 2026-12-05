@@ -8,7 +8,7 @@ import QuantLib as ql
 import pytest
 
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
+from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 from ingot.risk_factors import BuiltNodeKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.par_conversion import convert_zero_to_par, extract_par_jacobian
 

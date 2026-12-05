@@ -12,7 +12,7 @@ path order, and the point at which discounting occurs.
 | Add or reject a pricing XML feature | `src/ingot/adapters/ore_input.py` | Convert supported input into domain values; do not price in the adapter. |
 | Parse ORE simulation definitions | `src/ingot/ore_definitions/` | Preserve XML fields as immutable definitions and report capability blockers; do not imply parsed XML is executable. |
 | Add an immutable request/result field | `src/ingot/domain.py` | Validate units, dates and mutually exclusive contract fields. |
-| Add a market mapping or supported curve recipe | `src/ingot/market.py`, `market_types.py` | Keep QuantLib and raw-file reads in market construction; preserve quote provenance. |
+| Add a market mapping or supported curve recipe | `src/ingot/adapters/ore_market_snapshot.py`, `src/ingot/market/` | Resolve source roles and quote provenance in the adapter; keep typed curve construction in the market layer. |
 | Change deterministic signed amounts | `src/ingot/pricing.py` | Operate on evaluated flows and explicit context only. |
 | Change cap/floor stripping or valuation | `src/ingot/capfloor/` | Keep term quotes distinct from optionlet vols and keep index/coupon accrual separate. |
 | Change report shape or CSV fields | `src/ingot/reports/ore_csv.py` | Update its explicit schema and external comparator tolerance declarations together. |
@@ -26,8 +26,8 @@ path order, and the point at which discounting occurs.
 | Maintain fast external validation | `src/ingot/validation/fast/`, `scripts/compare_pythonore.py`, `scripts/benchmark_pythonore.py` | Keep pinned PythonORE lanes, schemas, provenance and benchmark checks outside pricing/runtime. |
 
 Normal deterministic flow is `read_request -> load_market_snapshot ->
-build_market -> compile_cashflow_specs -> evaluate_cashflows -> price ->
-write_reports`. `engine.run` owns this order. A schedule spec stores contractual
+build_source_bound_market -> compile_cashflow_specs -> evaluate_cashflows -> price ->
+write_reports`. Raw market selection and validation live in adapters; `engine.run` owns this order. A schedule spec stores contractual
 dates and terms; a compiled cashflow additionally stores a selected coupon,
 fixing value and payment discount factor.
 

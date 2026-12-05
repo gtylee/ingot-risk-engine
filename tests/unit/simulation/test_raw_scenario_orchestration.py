@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.errors import UnsupportedInputError
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
                             aggregate_exposures, compute_cva_dva, deflate_marks,
                             numeraire_paths_from_scenario)

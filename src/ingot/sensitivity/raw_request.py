@@ -10,8 +10,10 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_input import read_request
-from ingot.market import (build_market, compile_cashflow_specs, evaluate_cashflows,
-                          load_market_snapshot, CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.market import (compile_cashflow_specs, evaluate_cashflows,
+                          CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
+from ingot.market.build import build_market_from_snapshot
 from ingot.market_graph import DependencyNode, MarketBuildCache, MarketDependencyGraph
 from ingot.market_graph.cache import stable_digest
 from ingot.pricing import price
@@ -195,7 +197,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         market_snapshot = replace(snapshot, quote_values=values["quotes"],
                                   curve_quotes=curve_quotes, fx_spots=values["fx"])
         with coupon_mode(curves_at_par):
-            built = build_market(request, market_snapshot)
+            built = build_market_from_snapshot(request, market_snapshot)
         with coupon_mode(use_at_par):
             flows = evaluate_cashflows(request, cashflow_specs, built,
                     projection_mode=(CONTRACTUAL_PERIOD_FORWARD if use_at_par else NAMED_INDEX_FORWARD))
