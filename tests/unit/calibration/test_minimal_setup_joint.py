@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup_joint import (
+from ingot.calibration.minimal_setup.joint import (
     calibrate_minimal_setup_joint,
     cross_cclgm_fx_variance,
 )
-from ingot.calibration.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.calibration.minimal_setup.gbp import build_minimal_gbp_swaption_basket
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.lgm_coordinates import effective_alpha

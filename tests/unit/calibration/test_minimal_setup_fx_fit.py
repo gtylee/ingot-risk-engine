@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup_fx_fit import (bootstrap_gaussian_fx_sigmas,
+from ingot.calibration.minimal_setup.fx_fit import (bootstrap_gaussian_fx_sigmas,
     gaussian_fx_option_price)
-import ingot.calibration.minimal_setup_fx_fit as fx_fit_module
+import ingot.calibration.minimal_setup.fx_fit as fx_fit_module
 from ingot.curve_views import ContinuousCurveView
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.simulation.domestic_transition import DomesticGaussianSpec

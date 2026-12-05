@@ -21,7 +21,7 @@ CHILD=r'''import importlib.util,json,math,sys
 from datetime import date
 import QuantLib as ql
 from ingot.curve_views import ContinuousCurveView
-from ingot.calibration import SwaptionQuote,SwaptionConvention,compile_instrument,price_swaption_diagnostics
+from ingot.calibration import SwaptionQuote,SwaptionConvention,SwaptionModelProfile,compile_instrument,price_swaption_diagnostics
 from ingot.simulation import LGMParams,LGM1F
 path,pin,source_blob=sys.argv[1:4]
 sp=importlib.util.spec_from_file_location("pinned_pythonore_lgm",path)
@@ -45,7 +45,8 @@ def time_from_date(d):return (d-asof).days/365.
 curve=ContinuousCurveView(reference_date=asof,day_counter="ACT/365F",interpolation="FlatForward",horizon=40.,
  provenance="pinned-pythonore-gsr-flat-2pct",time_from_date=time_from_date,
  _discount_time=lambda t:math.exp(-.02*t),interpolation_knots=((0.,1.),(40.,math.exp(-.8))))
-conv=SwaptionConvention(fixed_frequency="1Y",calendar="TARGET",business_day_convention="ModifiedFollowing",fixed_day_count="30/360 BOND BASIS",model_day_count="ACT/365F",smile_policy="flat_normal")
+profile=SwaptionModelProfile("EUR","TARGET","EUR-CMS-30Y","EUR-EURIBOR-6M")
+conv=SwaptionConvention(profile=profile,fixed_frequency="1Y",business_day_convention="ModifiedFollowing",fixed_day_count="30/360 BOND BASIS",model_day_count="ACT/365F",smile_policy="flat_normal")
 inst=compile_instrument(q,asof,curve,conv);params=LGMParams.constant(alpha=alpha,kappa=kappa,model_reference_date=asof,
  model_day_counter="ACT/365F",provenance="manual-pinned-gsr-diagnostic")
 if (sw.type()==ql.VanillaSwap.Payer)!=q.payer: raise AssertionError("INGOT quote direction does not match the pinned basket")

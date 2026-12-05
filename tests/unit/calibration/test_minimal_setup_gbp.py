@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import pytest
 
-from ingot.calibration.minimal_setup_gbp import (build_minimal_gbp_swaption_basket,
+from ingot.calibration.minimal_setup.gbp import (build_minimal_gbp_swaption_basket,
                                                  fit_minimal_gbp_ingot_lgm)
 from ingot.calibration.lgm import calibrate_lgm, price_swaption
-from ingot.calibration.swaption import normal_vol_from_price, source_curve_digest
-from ingot.calibration.types import LGMCalibrationSpec
+from ingot.calibration.lgm.swaption import normal_vol_from_price, source_curve_digest
+from ingot.calibration.lgm.types import LGMCalibrationSpec
 from ingot.simulation.lgm import LGMParams
 
 
@@ -36,7 +36,7 @@ def test_pinned_gbp_basket_reprices_all_eleven_targets():
     assert len(basket.targets[-1].fixed_payments) == 2
     assert len(basket.targets[-1].floating_payments) == 4
     assert max(abs(x.price - x.independent_price) for x in basket.targets) < 1e-12
-    assert all(i.convention.currency == "GBP" and i.convention.floating_fixing_days == 0
+    assert all(i.convention.profile.currency == "GBP" and i.convention.floating_fixing_days == 0
                and i.convention.floating_day_count == "ACT/365F" for i in basket.instruments)
     assert all(i.quote.payer is False for i in basket.instruments)
     assert all(i.convention.floating_frequency == "6M" for i in basket.instruments[:-1])

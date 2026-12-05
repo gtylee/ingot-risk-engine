@@ -238,6 +238,6 @@ def fit_minimal_eurgbp_fx_sigma(
         correlation, er.calibration_digest, gr.calibration_digest)
 
 
-MinimalFxGaussianFit.__module__ = "ingot.calibration.minimal_setup_fx_fit"
+MinimalFxGaussianFit.__module__ = __name__
 for _function in (gaussian_fx_option_price, bootstrap_gaussian_fx_sigmas, fit_minimal_eurgbp_fx_sigma):
-    _function.__module__ = "ingot.calibration.minimal_setup_fx_fit"
+    _function.__module__ = __name__

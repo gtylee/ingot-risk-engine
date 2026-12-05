@@ -8,14 +8,19 @@ import pytest
 
 from ingot.calibration import (LGMCalibrationSpec, SwaptionQuote, bachelier_price,
                               calibrate_lgm, compile_instrument, normal_vol_from_price,
+                              compile_lgm_basket,
                               price_swaption, price_swaption_diagnostics, SwaptionQuoteSpec,
-                              parse_ore_swaption_quotes, SwaptionConvention, source_curve_digest)
+                              parse_ore_swaption_quotes, SwaptionConvention, SwaptionModelProfile,
+                              source_curve_digest)
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
 from ingot.simulation.domestic_transition import DomesticGaussianSpec, domestic_transition
 CLOCK="ACT/365F"
-CONV=SwaptionConvention(model_day_count=CLOCK,smile_policy="flat_normal")
+EUR_PROFILE=SwaptionModelProfile("EUR","TARGET","EUR-CMS-30Y","EUR-EURIBOR-6M")
+def eur_convention(**kwargs):
+    return SwaptionConvention(profile=EUR_PROFILE, **kwargs)
+CONV=eur_convention(model_day_count=CLOCK,smile_policy="flat_normal")
 
 
 def compile_q(q,asof,curve,convention=CONV):
@@ -198,8 +203,8 @@ def test_future_fixing_conditional_coupon_matches_independent_gaussian_transitio
 def test_volatility_quote_clock_is_independent_of_model_clock():
     asof=date(2026,3,11); curve=FlatCurve(asof)
     q=quote("clock-separated",date(2027,3,11))
-    annual=compile_q(q,asof,curve,SwaptionConvention(model_day_count="ACT/365F",smile_policy="flat_normal"))
-    short=compile_q(q,asof,curve,SwaptionConvention(model_day_count="ACT/360",smile_policy="flat_normal"))
+    annual=compile_q(q,asof,curve,eur_convention(model_day_count="ACT/365F",smile_policy="flat_normal"))
+    short=compile_q(q,asof,curve,eur_convention(model_day_count="ACT/360",smile_policy="flat_normal"))
     assert annual.schedule==short.schedule and annual.floating_schedule==short.floating_schedule
     assert annual.curve_discounts==short.curve_discounts
     assert annual.quote_expiry_time==short.quote_expiry_time==1.0
@@ -284,29 +289,77 @@ def test_ore_quote_parser_reads_explicit_raw_atm_matrix():
         parse_ore_swaption_quotes(fixture,asof,[SwaptionQuoteSpec("4Y","5Y")],curve,CONV)
 
 
+def test_configured_usd_profile_compiles_and_selects_currency_quote_keys():
+    asof=date(2026,3,11); curve=FlatCurve(asof)
+    short=SwaptionConvention(profile=SwaptionModelProfile(
+        "USD","US,UK","USD-CMS-1Y","USD-LIBOR-3M"),
+        fixed_frequency="6M",fixed_day_count="30/360",model_day_count=CLOCK,
+        floating_frequency="3M",floating_day_count="ACT/360",floating_fixing_days=2,
+        smile_policy="flat_normal")
+    long=replace(short,profile=SwaptionModelProfile(
+        "USD","US,UK","USD-CMS-30Y","USD-LIBOR-3M"))
+    fixture=Path(__file__).parents[2]/"fixtures"/"calibration"/"usd_normal_swaption_quotes.txt"
+    quotes=parse_ore_swaption_quotes(fixture,asof,
+        [SwaptionQuoteSpec("1Y","5Y"),SwaptionQuoteSpec("2Y","5Y")],
+        curve,[short,long])
+    assert [quote.quote_id for quote in quotes] == ["USD-1Yx5Y-ATM","USD-2Yx5Y-ATM"]
+    assert [quote.normal_volatility for quote in quotes] == [.009,.0095]
+    instruments=compile_lgm_basket(quotes,asof,curve,curve,[short,long])
+    assert [instrument.convention.profile.swap_index_name for instrument in instruments] == [
+        "USD-CMS-1Y","USD-CMS-30Y"]
+    assert all(instrument.convention.profile.currency=="USD" for instrument in instruments)
+    assert all(instrument.forward>0 and instrument.annuity>0 for instrument in instruments)
+
+
+def test_currency_profile_and_raw_quote_mismatches_fail_closed():
+    with pytest.raises(ValueError,match="swap index currency"):
+        SwaptionModelProfile("USD","US","GBP-CMS-30Y","USD-LIBOR-3M")
+    with pytest.raises(ValueError,match="floating index currency"):
+        SwaptionModelProfile("USD","US","USD-CMS-30Y","GBP-LIBOR-3M")
+    with pytest.raises(TypeError,match="missing 1 required positional argument: 'profile'"):
+        SwaptionConvention()  # type: ignore[call-arg]
+    asof=date(2026,3,11); curve=FlatCurve(asof)
+    usd=SwaptionConvention(profile=SwaptionModelProfile(
+        "USD","US","USD-CMS-30Y","USD-LIBOR-3M"),
+        floating_frequency="3M",floating_day_count="ACT/360",smile_policy="flat_normal")
+    other=SwaptionConvention(profile=SwaptionModelProfile(
+        "EUR","TARGET","EUR-CMS-30Y","EUR-EURIBOR-6M"))
+    fixture=Path(__file__).parents[2]/"fixtures"/"calibration"/"usd_normal_swaption_quotes.txt"
+    with pytest.raises(ValueError,match="missing normal swaption quote USD"):
+        parse_ore_swaption_quotes(fixture,asof,[SwaptionQuoteSpec("3Y","5Y")],curve,usd)
+    with pytest.raises(ValueError,match="one ORE swaption basket"):
+        compile_lgm_basket([quote("a",date(2027,3,11)),quote("b",date(2028,3,11))],
+            asof,curve,curve,[usd,other])
+    jpy=SwaptionConvention(profile=SwaptionModelProfile(
+        "JPY","UK","JPY-CMS-30Y","JPY-LIBOR-3M"),
+        floating_frequency="3M",floating_day_count="ACT/360",smile_policy="flat_normal")
+    with pytest.raises(ValueError,match="unsupported configured floating index"):
+        compile_q(quote("unsupported-index",date(2027,3,11)),asof,curve,jpy)
+
+
 def test_explicit_schedule_daycount_frequency_lag_and_negative_rate():
     asof=date(2026,3,11); expiry=date(2027,3,11); start=date(2027,3,15); end=date(2030,3,15)
     q=SwaptionQuote("lagged",expiry,start,end,None,.009)
     annual_curve=FlatCurve(asof,day_counter=CLOCK)
     semi_curve=FlatCurve(asof,day_counter="ACT/360")
-    annual=compile_q(q,asof,annual_curve,SwaptionConvention(fixed_frequency="1Y",fixed_day_count="ACT/365F",model_day_count=CLOCK))
-    semi=compile_q(q,asof,semi_curve,SwaptionConvention(fixed_frequency="6M",fixed_day_count="30/360",model_day_count="ACT/360"))
+    annual=compile_q(q,asof,annual_curve,eur_convention(fixed_frequency="1Y",fixed_day_count="ACT/365F",model_day_count=CLOCK))
+    semi=compile_q(q,asof,semi_curve,eur_convention(fixed_frequency="6M",fixed_day_count="30/360",model_day_count="ACT/360"))
     assert annual.schedule.accrual_starts[0]==start and annual.quote.strike==annual.forward
     assert len(annual.schedule.payment_dates)==3 and len(semi.schedule.payment_dates)==6
     assert annual.expiry_time==1.0 and semi.expiry_time==365/360
-    neg=compile_q(SwaptionQuote("negative",expiry,start,end,None,.009),asof,FlatCurve(asof,-.005,day_counter=CLOCK),SwaptionConvention(model_day_count=CLOCK))
+    neg=compile_q(SwaptionQuote("negative",expiry,start,end,None,.009),asof,FlatCurve(asof,-.005,day_counter=CLOCK),eur_convention(model_day_count=CLOCK))
     assert neg.forward<0 and neg.quote.strike<0 and neg.target_price>0
 
 
 def test_unsupported_smile_and_model_parameters_fail_closed():
     asof=date(2026,3,11); q=quote("offset",date(2027,3,11))
     with pytest.raises(ValueError,match="flat_normal"):
-        compile_q(q,asof,FlatCurve(asof,day_counter=CLOCK),SwaptionConvention(model_day_count=CLOCK))
+        compile_q(q,asof,FlatCurve(asof,day_counter=CLOCK),eur_convention(model_day_count=CLOCK))
     for kwargs in ({"kappa_times":(1.0,)},{"shift":0.1},{"scaling":2.0}):
         with pytest.raises(ValueError): spec(asof,**kwargs)
     with pytest.raises(ValueError,match="flat_normal"):
         parse_ore_swaption_quotes("20260311 SWAPTION/RATE_NVOL/EUR/1Y/5Y/ATM 0.008",asof,
-                                  [SwaptionQuoteSpec("1Y","5Y","0.03")],FlatCurve(asof,day_counter=CLOCK),SwaptionConvention(model_day_count=CLOCK))
+                                  [SwaptionQuoteSpec("1Y","5Y","0.03")],FlatCurve(asof,day_counter=CLOCK),eur_convention(model_day_count=CLOCK))
 
 
 def test_failed_solver_is_not_adapted_and_unbracketed_fit_raises():
@@ -331,7 +384,7 @@ def test_clock_curve_provenance_and_public_price_gates_are_enforced():
     instrument=compile_q(SwaptionQuote("q",q.expiry,q.swap_start,q.swap_end,q.strike,vol),asof,curve)
     result=calibrate_lgm([instrument],spec(asof,curve=curve),curve)
     wrong_clock_curve=FlatCurve(asof,day_counter="ACT/360")
-    wrong_clock_inst=compile_q(q,asof,wrong_clock_curve,SwaptionConvention(model_day_count="ACT/360",smile_policy="flat_normal"))
+    wrong_clock_inst=compile_q(q,asof,wrong_clock_curve,eur_convention(model_day_count="ACT/360",smile_policy="flat_normal"))
     with pytest.raises(ValueError,match="single declared model day counter"):
         calibrate_lgm([wrong_clock_inst],spec(asof,curve=wrong_clock_curve,model_day_counter=CLOCK),wrong_clock_curve)
     other_curve=FlatCurve(asof,.025)
@@ -371,8 +424,10 @@ def test_pinned_pythonore_receiver_basket_contract_price_without_refitting_alpha
     asof=date.fromisoformat(mkt["asof"]); curve=FlatCurve(asof,mkt["flat_continuous_rate"])
     payer=mkt["direction"]=="payer"
     quote=SwaptionQuote("EUR-1Yx5Y-ATM",date.fromisoformat(mkt["expiry"]),date.fromisoformat(mkt["swap_start"]),date.fromisoformat(mkt["swap_end"]),mkt["strike"],mkt["normal_volatility"],payer=payer)
-    convention=SwaptionConvention(**fixture["convention"])
-    inst=compile_q(quote,asof,curve,convention)
+    fixture_convention=dict(fixture["convention"])
+    profile=SwaptionModelProfile(**fixture_convention.pop("profile"))
+    configured_convention=SwaptionConvention(profile=profile,**fixture_convention)
+    inst=compile_q(quote,asof,curve,configured_convention)
     assert not quote.payer and mkt["direction"]=="receiver"
     assert inst.schedule.payment_dates==tuple(date.fromisoformat(x) for x in fixture["basket"]["fixed_payment_dates"])
     assert inst.forward==pytest.approx(fixture["basket"]["forward"],abs=1e-13)
@@ -408,7 +463,7 @@ def test_zero_vol_payer_receiver_parity_on_regular_and_adjusted_euribor_periods(
     asof=date(2026,3,11); expiry=date(2027,3,11); start=date(2027,3,15)
     end=date(2032,3,15) if irregular else date(2029,3,15)
     curve=NonFlatCurve(asof,day_counter=model_clock)
-    convention=SwaptionConvention(fixed_frequency="1Y",fixed_day_count=fixed_day_count,model_day_count=model_clock,smile_policy="flat_normal")
+    convention=eur_convention(fixed_frequency="1Y",fixed_day_count=fixed_day_count,model_day_count=model_clock,smile_policy="flat_normal")
     atm=compile_q(SwaptionQuote("parity-atm",expiry,start,end,None,0.0),asof,curve,convention)
     strike=atm.forward+.0008
     params=LGMParams.constant(alpha=0.0,kappa=.03,model_reference_date=asof,

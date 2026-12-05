@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.calibration.minimal_setup_ore_prorata import fit_minimal_eur_ore_convention
+from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 
 

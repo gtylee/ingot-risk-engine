@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup_ore_prorata import (
+from ingot.calibration.minimal_setup.ore_prorata import (
     compile_prorata_cashflows, fit_minimal_eur_ore_convention,
     price_prorata_swaption)
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket

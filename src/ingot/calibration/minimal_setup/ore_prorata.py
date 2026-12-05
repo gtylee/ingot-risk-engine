@@ -49,7 +49,7 @@ def _normal(x: float) -> float:
 def compile_prorata_cashflows(inst: SwaptionInstrument, discount_curve,
                               projection_curve) -> ProRataCashflows:
     """Map float/discount basis to adjacent fixed payments like QuantExt."""
-    if (inst.convention.currency != "EUR" or inst.convention.coupon_projection != "at_par"
+    if (inst.convention.profile.currency != "EUR" or inst.convention.coupon_projection != "at_par"
             or inst.convention.fixed_frequency != "1Y"
             or inst.convention.floating_frequency != "6M"
             or inst.source_curve_digest != source_curve_digest(discount_curve)
@@ -238,4 +238,4 @@ def fit_minimal_eur_ore_convention(actual: MinimalSetupActualCurveBasket,
 
 for _value in (ProRataCashflows, MinimalEurOreConventionFit, compile_prorata_cashflows,
                price_prorata_swaption, fit_minimal_eur_ore_convention):
-    _value.__module__ = "ingot.calibration.minimal_setup_ore_prorata"
+    _value.__module__ = __name__

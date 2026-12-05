@@ -101,5 +101,5 @@ def fit_minimal_setup_ingot_lgm(actual: MinimalSetupActualCurveBasket,
                                 tuple(i.expiry_time for i in instruments[:-1]),initial[0],residuals)
 
 
-MinimalSetupIngotFit.__module__ = "ingot.calibration.minimal_setup_fit"
-fit_minimal_setup_ingot_lgm.__module__ = "ingot.calibration.minimal_setup_fit"
+MinimalSetupIngotFit.__module__ = __name__
+fit_minimal_setup_ingot_lgm.__module__ = __name__

@@ -10,7 +10,10 @@ import numpy as np
 from ingot.curve_views import curve_fingerprint
 from ingot.scenario_identity import canonical_day_counter
 
-from ingot.calibration.lgm.types import FixedSchedule, FloatingCoupon, SwaptionConvention, SwaptionInstrument, SwaptionQuote
+from ingot.calibration.lgm.types import (
+    FixedSchedule, FloatingCoupon, SwaptionConvention, SwaptionInstrument,
+    SwaptionQuote, _conventions_for_basket,
+)
 
 
 class DateDiscountCurve(Protocol):
@@ -37,6 +40,60 @@ def _discount_date(curve: DateDiscountCurve, value: date) -> float:
     return float(curve.discount_date(value))
 
 
+def _calendar_from_name(name: str):
+    """Resolve the ORE calendar aliases used by the supported index profiles."""
+    import QuantLib as ql
+    normalized = name.strip().upper().replace(" ", "")
+    if normalized == "TARGET":
+        return ql.TARGET()
+    if normalized in {"US", "US-SET"}:
+        return ql.UnitedStates(ql.UnitedStates.Settlement)
+    if normalized in {"UK", "GB", "GBLO"}:
+        return ql.UnitedKingdom(ql.UnitedKingdom.Settlement)
+    if normalized in {"US,UK", "UK,US"}:
+        return ql.JointCalendar(
+            ql.UnitedStates(ql.UnitedStates.Settlement),
+            ql.UnitedKingdom(ql.UnitedKingdom.Settlement),
+        )
+    raise ValueError(f"unsupported configured calendar {name!r}")
+
+
+def _configured_ibor_index(profile):
+    """Build the explicitly named standard Ibor index for a resolved profile."""
+    import QuantLib as ql
+    parts = profile.floating_index_name.split("-")
+    if len(parts) != 3:
+        raise ValueError(f"unsupported configured floating index {profile.floating_index_name!r}")
+    currency, family, tenor = parts
+    if currency != profile.currency:
+        raise ValueError("configured floating-index currency differs from model profile")
+    try:
+        period = ql.Period(tenor)
+    except Exception as exc:
+        raise ValueError(f"unsupported configured Ibor tenor {tenor!r}") from exc
+    factories = {
+        ("EUR", "EURIBOR"): ql.Euribor,
+        ("USD", "LIBOR"): ql.USDLibor,
+        ("GBP", "LIBOR"): ql.GBPLibor,
+    }
+    factory = factories.get((currency, family))
+    if factory is None:
+        raise ValueError(f"unsupported configured floating index {profile.floating_index_name!r}")
+    index = factory(period)
+    if index.currency().code().upper() != profile.currency:
+        raise ValueError("QuantLib Ibor index currency differs from the configured model profile")
+    return index
+
+
+def _day_counter_key(value: str) -> str:
+    normalized = canonical_day_counter(value).upper().replace(" ", "")
+    if normalized in {"ACT/360", "ACTUAL/360"}:
+        return "ACT/360"
+    if normalized in {"ACT/365F", "ACT/365", "ACTUAL/365", "ACTUAL/365(FIXED)"}:
+        return "ACT/365F"
+    raise ValueError(f"unsupported configured floating day count {value!r}")
+
+
 def bachelier_price(forward: float, strike: float, volatility: float, expiry: float, annuity: float, payer: bool = True) -> float:
     """Unit-notional normal-model option price, discounted by the annuity."""
     if volatility < 0 or expiry < 0 or annuity <= 0 or not all(map(isfinite, (forward, strike, volatility, expiry, annuity))):
@@ -53,31 +110,33 @@ def bachelier_price(forward: float, strike: float, volatility: float, expiry: fl
 def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurve, convention: SwaptionConvention, *, projection_curve: DateDiscountCurve | None = None) -> SwaptionInstrument:
     """Compile the contractual schedule and derive forward/annuity from dates."""
     import QuantLib as ql
-    if convention.currency != "EUR":
-        raise ValueError("GBP requires the explicit MinimalSetup GBP swap-index compiler")
+    profile = convention.profile
     if quote.expiry < asof: raise ValueError("expired swaption quote")
     if asof!=curve.reference_date: raise ValueError("instrument asof must equal the source curve reference date")
     if projection_curve is not None and (projection_curve.reference_date!=asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)):
         raise ValueError("projection curve reference date or clock differs from discount curve")
-    curve_day_counter=canonical_day_counter(curve.day_counter)
     source_digest=source_curve_digest(curve)
-    frequency, calendar, business_day_convention, day_count = convention.fixed_frequency, convention.calendar, convention.business_day_convention, convention.fixed_day_count
-    cal = {"TARGET": ql.TARGET}.get(calendar.upper())
-    if cal is None: raise ValueError(f"unsupported calendar {calendar!r}")
+    frequency, day_count = convention.fixed_frequency, convention.fixed_day_count
+    _calendar_from_name(profile.calendar)  # Reject profile calendars outside the supported ORE subset.
+    index = _configured_ibor_index(profile)
+    # ORE's QuantLib SwaptionHelper builds both swap legs using the selected
+    # Ibor index fixing calendar. The volatility-surface calendar is used to
+    # resolve the option expiry in the quote parser.
+    schedule_calendar = index.fixingCalendar()
     freq = {"1Y": ql.Period(1, ql.Years), "6M": ql.Period(6, ql.Months), "3M": ql.Period(3, ql.Months)}.get(frequency.upper())
     if freq is None: raise ValueError(f"unsupported fixed frequency {frequency!r}")
-    bdc = {"FOLLOWING": ql.Following, "MODIFIEDFOLLOWING": ql.ModifiedFollowing, "UNADJUSTED": ql.Unadjusted}.get(business_day_convention.replace(" ", "").upper())
-    if bdc is None: raise ValueError(f"unsupported business day convention {business_day_convention!r}")
+    bdc = {"FOLLOWING": ql.Following, "MODIFIEDFOLLOWING": ql.ModifiedFollowing, "UNADJUSTED": ql.Unadjusted}.get(convention.business_day_convention.replace(" ", "").upper())
+    if bdc is None: raise ValueError(f"unsupported business day convention {convention.business_day_convention!r}")
     dc = {"ACT/365F": ql.Actual365Fixed(), "ACT/360": ql.Actual360(), "30/360": ql.Thirty360(ql.Thirty360.USA),
           "30/360 BOND BASIS": ql.Thirty360(ql.Thirty360.BondBasis)}.get(day_count.upper())
     if dc is None: raise ValueError(f"unsupported fixed-leg day count {day_count!r}")
     def qdate(d): return ql.Date(d.day, d.month, d.year)
     def pydate(d): return date(d.year(), d.month(), d.dayOfMonth())
-    schedule = ql.Schedule(qdate(quote.swap_start), qdate(quote.swap_end), freq, cal(), bdc, bdc, ql.DateGeneration.Forward, False)
+    schedule = ql.Schedule(qdate(quote.swap_start), qdate(quote.swap_end), freq, schedule_calendar, bdc, bdc, ql.DateGeneration.Forward, False)
     dates = [date(d.year(), d.month(), d.dayOfMonth()) for d in schedule]
     starts, ends, pays, accruals = [], [], [], []
     for a, b in zip(dates, dates[1:]):
-        starts.append(a); ends.append(b); pays.append(date((ad := cal().adjust(qdate(b), bdc)).year(), ad.month(), ad.dayOfMonth()))
+        starts.append(a); ends.append(b); pays.append(date((ad := schedule_calendar.adjust(qdate(b), bdc)).year(), ad.month(), ad.dayOfMonth()))
         accruals.append(float(dc.yearFraction(qdate(a), qdate(b))))
     fs = FixedSchedule(tuple(starts), tuple(ends), tuple(pays), tuple(accruals), day_count)
     payment_dfs=tuple(_discount_date(curve,p) for p in pays)
@@ -91,17 +150,15 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     float_bdc={"FOLLOWING":ql.Following,"MODIFIEDFOLLOWING":ql.ModifiedFollowing,"UNADJUSTED":ql.Unadjusted}.get(convention.floating_business_day_convention.replace(" ","").upper())
     payment_bdc={"FOLLOWING":ql.Following,"MODIFIEDFOLLOWING":ql.ModifiedFollowing,"UNADJUSTED":ql.Unadjusted}.get(convention.floating_payment_convention.replace(" ","").upper())
     if float_bdc is None or payment_bdc is None: raise ValueError("unsupported floating schedule convention")
-    index_factories={"1M":ql.Euribor1M,"3M":ql.Euribor3M,"6M":ql.Euribor6M}
-    index=(ql.Euribor(ql.Period(12,ql.Months)) if convention.floating_frequency.upper()=="12M"
-           else index_factories[convention.floating_frequency.upper()]())
     if index.tenor()!=float_period: raise ValueError("floating index tenor does not match the declared frequency")
-    index_day_count=index.dayCounter().name().upper().replace(" ","")
-    declared_day_count=convention.floating_day_count.upper().replace(" ","")
-    if declared_day_count not in {"ACT/360","ACTUAL/360"}: raise ValueError("only Actual/360 Euribor accrual is supported")
-    if index.fixingDays()!=convention.floating_fixing_days or index_day_count!="ACTUAL/360":
-        raise ValueError("floating index metadata does not match the declared Euribor conventions")
-    if index.businessDayConvention()!=float_bdc: raise ValueError("floating index business-day convention does not match the declared convention")
-    float_schedule=ql.Schedule(qdate(quote.swap_start),qdate(quote.swap_end),float_period,cal(),float_bdc,float_bdc,ql.DateGeneration.Forward,False)
+    index_day_count=_day_counter_key(index.dayCounter().name())
+    declared_day_count=_day_counter_key(convention.floating_day_count)
+    if (index.fixingDays()!=convention.floating_fixing_days
+            or index_day_count != declared_day_count):
+        raise ValueError("floating index metadata differs from the configured model profile")
+    if index.businessDayConvention()!=float_bdc or bdc!=index.businessDayConvention():
+        raise ValueError("swap schedule business-day convention does not match the configured index")
+    float_schedule=ql.Schedule(qdate(quote.swap_start),qdate(quote.swap_end),float_period,schedule_calendar,float_bdc,float_bdc,ql.DateGeneration.Forward,False)
     float_leg=ql.IborLeg([1.0],float_schedule,index,paymentConvention=payment_bdc)
     floating=[]
     for cashflow in float_leg:
@@ -165,12 +222,14 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
 
 def compile_lgm_basket(quotes: tuple[SwaptionQuote, ...] | list[SwaptionQuote], asof: date,
                        discount_curve: DateDiscountCurve, projection_curve: DateDiscountCurve,
-                       convention: SwaptionConvention) -> tuple[SwaptionInstrument, ...]:
-    """Resolve a named-index dual-curve basket for the calibration bootstrap."""
+                       conventions: SwaptionConvention | tuple[SwaptionConvention, ...] | list[SwaptionConvention]) -> tuple[SwaptionInstrument, ...]:
+    """Resolve a dual-curve basket using one explicit profile per quote."""
     if not quotes or len({q.quote_id for q in quotes}) != len(quotes):
         raise ValueError("dual-curve basket requires non-empty unique quotes")
+    resolved_conventions = _conventions_for_basket(conventions, len(quotes))
     return tuple(compile_instrument(q,asof,discount_curve,convention,
-                                    projection_curve=projection_curve) for q in quotes)
+                                    projection_curve=projection_curve)
+                 for q, convention in zip(quotes, resolved_conventions))
 
 
 def normal_vol_from_price(price: float, forward: float, strike: float, expiry: float, annuity: float, payer: bool) -> float:
