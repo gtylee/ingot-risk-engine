@@ -39,10 +39,10 @@ def run(ore_xml: Path):
     Linear cashflows and cap/floor optionlets share the built market but use
     separate typed valuation paths before they are combined into one result.
     """
-    from ingot.adapters.ore_historical_request import historical_swap_contract
-    if historical_swap_contract(Path(ore_xml)):
-        from ingot.historical_pricing import price_historical_swaps
-        result = price_historical_swaps(Path(ore_xml))
+    from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
+    if requires_fixing_aware_swap_contract(Path(ore_xml)):
+        from ingot.ore_swap_pricing import price_configured_eur_swaps
+        result = price_configured_eur_swaps(Path(ore_xml))
         write_reports(result, result.request.output_dir, result.request.reports)
         return result
     request = read_request(Path(ore_xml))

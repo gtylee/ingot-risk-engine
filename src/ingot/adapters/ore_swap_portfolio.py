@@ -1,4 +1,4 @@
-"""Bounded Example51 leg parsing with leg-local historical fixing overrides."""
+"""Strict ORE swap-leg parsing with leg-local historical fixing overrides."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from ingot.adapters.ore_trade_validation import validate_leg
 
 
 @dataclass(frozen=True)
-class Example51Leg:
+class OreSwapLegSpec:
     trade_id: str
     leg_number: int
     terms: ScheduleTerms
@@ -36,7 +36,7 @@ def _text(node: ET.Element, path: str) -> str:
     return value.strip()
 
 
-def parse_example51_portfolio(xml: str) -> tuple[Example51Leg, ...]:
+def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
     root = ET.fromstring(xml)
     if root.tag != "Portfolio":
         raise ValueError("Portfolio root required")
@@ -47,11 +47,11 @@ def parse_example51_portfolio(xml: str) -> tuple[Example51Leg, ...]:
             raise ValueError("named Swap trade required")
         legs = trade.findall("./SwapData/LegData")
         if len(legs) != 2:
-            raise ValueError("Example51 swap needs two legs")
+            raise ValueError("a supported ORE swap needs two legs")
         for number, node in enumerate(legs, 1):
             kind = _text(node, "./LegType")
             if kind not in ("Fixed", "Floating"):
-                raise ValueError("unsupported Example51 leg type")
+                raise ValueError("unsupported ORE swap leg type")
             if _text(node, "./Payer").lower() not in ("true", "false"):
                 raise ValueError("Payer must be true or false")
             copy = deepcopy(node)
@@ -77,21 +77,21 @@ def parse_example51_portfolio(xml: str) -> tuple[Example51Leg, ...]:
                             raise ValueError("duplicate or nonfinite leg historical fixing")
                         overrides[day] = value
             if _text(node, "./Currency") != "EUR":
-                raise ValueError("Example51 leg currency must be EUR")
+                raise ValueError("supported ORE swap leg currency must be EUR")
             schedule = node.find("./ScheduleData/Rules")
             if schedule is None:
                 raise ValueError("rule schedule required")
             if (schedule.findtext("./EndOfMonth") or "").strip().lower() not in ("", "false", "n", "0"):
-                raise ValueError("end-of-month Example51 schedule is unsupported")
+                raise ValueError("end-of-month ORE swap schedule is unsupported")
             if any((schedule.findtext(f"./{name}") or "").strip() for name in ("FirstDate", "LastDate")):
-                raise ValueError("Example51 stub dates are unsupported")
+                raise ValueError("ORE swap stub dates are unsupported")
             fixed_rate = float(_text(node, "./FixedLegData/Rates/Rate")) if kind == "Fixed" else None
             index = _text(node, "./FloatingLegData/Index") if kind == "Floating" else None
             if index is not None and index not in ("EUR-EURIBOR-6M", "EUR-EONIA"):
-                raise ValueError("unsupported Example51 floating index")
+                raise ValueError("unsupported EUR ORE swap floating index")
             if floating is not None:
                 if (floating.findtext("./IsInArrears") or "false").strip().lower() not in ("false", "n", "0"):
-                    raise ValueError("in-arrears Example51 coupons are unsupported")
+                    raise ValueError("in-arrears ORE swap coupons are unsupported")
                 fixing_days = (floating.findtext("./FixingDays") or "").strip()
                 if index == "EUR-EURIBOR-6M" and fixing_days not in ("", "2"):
                     raise ValueError("EURIBOR6M fixing lag differs from named index")
@@ -107,9 +107,9 @@ def parse_example51_portfolio(xml: str) -> tuple[Example51Leg, ...]:
                 float(_text(node, "./Notionals/Notional")),
                 _text(node, "./Payer").lower() == "true", fixed_rate=fixed_rate,
                 index_name=index, spread=spread)
-            result.append(Example51Leg(trade_id, number, terms, tuple(sorted(overrides.items()))))
+            result.append(OreSwapLegSpec(trade_id, number, terms, tuple(sorted(overrides.items()))))
     if not result:
-        raise ValueError("no Example51 swap legs")
+        raise ValueError("no supported ORE swap legs")
     return tuple(result)
 
 

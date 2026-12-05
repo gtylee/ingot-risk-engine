@@ -209,12 +209,13 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
     quote_key_digests = {"USD-IN-EUR": cross.quote_key_sha256,
                          "USD1D/USD3M": usd.quote_key_sha256}
     if "EUR-EURIBOR-6M" in required_indexes:
-        eur6m = build_exposure_eur6m_closure(*sources[:3], paths["marketConfigFile"], asof)
+        eur6m = build_exposure_eur6m_closure(
+            *sources[:3], paths["marketConfigFile"], asof, roles["pricing"])
         source_hashes = dict(eur6m.source_sha256)
         cross_hashes = dict(cross.source_sha256)
-        for name, key in (("curveconfig.xml", "curveconfig"),
-                          ("conventions.xml", "conventions"),
-                          ("market_20160205.txt", "market")):
+        for name, key in (("curveConfigFile", "curveconfig"),
+                          ("conventionsFile", "conventions"),
+                          ("marketDataFile", "market")):
             if source_hashes[name] != cross_hashes[key]:
                 raise ExposureMarketAssemblyError(f"EUR6M and cross-currency {key} sources differ")
         available["Yield/EUR/EUR6M"] = eur6m.eur6m

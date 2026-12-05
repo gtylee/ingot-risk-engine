@@ -1,8 +1,8 @@
-"""Computed ORE-format rows for the bounded historical EUR swap result."""
+"""Computed ORE-format rows for configured source-bound EUR swap pricing."""
 from __future__ import annotations
 
 from math import isfinite
-from ingot.historical_pricing import HistoricalSwapPricingResult
+from ingot.ore_swap_pricing import ConfiguredEurSwapPricingResult
 from .ore_csv import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
 
 
@@ -12,9 +12,9 @@ def _num(value: float, places: int) -> str:
     return format(value, f".{places}f")
 
 
-def render_historical_swap_reports(result: HistoricalSwapPricingResult) -> dict[str, str]:
-    if not isinstance(result, HistoricalSwapPricingResult):
-        raise TypeError("typed historical swap pricing result required")
+def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str, str]:
+    if not isinstance(result, ConfiguredEurSwapPricingResult):
+        raise TypeError("typed configured EUR swap pricing result required")
     request = result.request
     legs = {(leg.trade_id, leg.leg_number): leg for leg in request.legs}
     npvs = dict(result.npvs)
@@ -45,7 +45,7 @@ def render_historical_swap_reports(result: HistoricalSwapPricingResult) -> dict[
                         rate - leg.terms.spread if fixing_date is not None else None)
         factor = value.discount_factor
         if accrual <= 0 or factor is None:
-            raise ValueError("historical report requires computed coupon accrual and discount")
+            raise ValueError("swap report requires computed coupon accrual and discount")
         if not isfinite(factor) or factor <= 0:
             raise ValueError("historical report discount factor is invalid")
         flow_rows.append({
@@ -69,7 +69,8 @@ def render_historical_swap_reports(result: HistoricalSwapPricingResult) -> dict[
             "CapVolatility": NA, "EffectiveFloorVolatility": NA,
             "EffectiveCapVolatility": NA,
         })
-    if len(flow_rows) != 308:
-        raise ValueError("historical report must contain exactly 308 unpaid coupons")
+    expected_unpaid = sum(not value.settled for value in result.coupons)
+    if len(flow_rows) != expected_unpaid:
+        raise ValueError("swap report unpaid coupon count differs from the priced contract")
     return {"npv": _csv(NPV_COLUMNS, npv_rows),
             "cashflow": _csv(FLOW_COLUMNS, flow_rows)}

@@ -1,4 +1,4 @@
-"""Pinned Exposure Euribor 6M projection from the shared original ORE inputs."""
+"""Configured Exposure Euribor 6M projection from raw ORE market sources."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,7 +8,8 @@ from pathlib import Path
 
 import QuantLib as ql
 
-from ingot.market.example51 import build_example51_eur_closure
+from ingot.adapters.ore_market_selection import ResolvedMarketRole
+from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 
 
 class ExposureEur6MSourceError(ValueError):
@@ -25,28 +26,22 @@ class ExposureEur6MClosure:
 
 
 def build_exposure_eur6m_closure(curveconfig: Path, conventions: Path, market: Path,
-                                 market_config: Path, asof: date) -> ExposureEur6MClosure:
-    """Reuse the verified shared EUR1D/EUR6M bootstrap and dated source knots.
-
-    Exposure and Example51 point at the same four raw files. The independent
-    Exposure EUR1D builder is checked against the shared source in assembly.
-    """
-    if asof != date(2016, 2, 5):
-        raise ExposureEur6MSourceError("only pinned 2016-02-05 Exposure snapshot is supported")
-    files = (Path(curveconfig), Path(conventions), Path(market), Path(market_config))
-    shared = files[0].parent
-    expected = tuple(shared / name for name in
-                     ("curveconfig.xml", "conventions.xml", "market_20160205.txt", "todaysmarket.xml"))
-    if tuple(path.resolve() for path in files) != tuple(path.resolve() for path in expected):
-        raise ExposureEur6MSourceError("Exposure EUR6M source paths differ from shared ORE input set")
-    closure = build_example51_eur_closure(shared)
+                                 market_config: Path, asof: date,
+                                 pricing_role: ResolvedMarketRole) -> ExposureEur6MClosure:
+    """Build the selected EUR6M role from the same raw pricing configuration."""
+    files = tuple(Path(path) for path in (curveconfig, conventions, market, market_config))
+    closure = build_eur_swap_curve_closure(
+        EurSwapMarketSources(*files), asof, pricing_role,
+        required_indices=("EUR-EURIBOR-6M",))
     actual_hashes = tuple((name, sha256(path.read_bytes()).hexdigest())
-                          for (name, _), path in zip(closure.source_hashes, files))
+                          for name, path in zip(
+                              ("curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile"),
+                              files))
     if actual_hashes != closure.source_hashes:
-        raise ExposureEur6MSourceError("Exposure EUR6M source hashes differ from bootstrap")
+        raise ExposureEur6MSourceError("Exposure EUR6M source hashes differ from the curve bootstrap")
     projection = closure.euribor_6m
-    if projection.curve_id != "EUR6M" or projection.day_counter != "A365F":
-        raise ExposureEur6MSourceError("shared EUR6M projection convention changed")
+    if projection.day_counter != "A365F":
+        raise ExposureEur6MSourceError("selected EUR6M projection day counter differs")
     residual = max(abs(value) for _, value in projection.residuals)
     if residual > 1e-10:
         raise ExposureEur6MSourceError(f"EUR6M helper reprice residual {residual}")

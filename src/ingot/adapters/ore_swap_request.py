@@ -1,4 +1,4 @@
-"""Strict ordinary ORE request boundary for supported historical EUR swaps."""
+"""Strict ORE request boundary for supported configured EUR swaps."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,18 +7,22 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_run_validation import validate_run_configuration
-from ingot.adapters.ore_example51 import Example51Leg, parse_example51_portfolio
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
+from ingot.market.eur_swap_curves import EurSwapMarketSources
+from ingot.adapters.ore_market_selection import ResolvedMarketRole
 
 
 @dataclass(frozen=True, slots=True)
-class HistoricalSwapRequest:
+class ConfiguredEurSwapRequest:
     asof: date
     base_currency: str
-    legs: tuple[Example51Leg, ...]
+    legs: tuple[OreSwapLegSpec, ...]
     counterparties: tuple[tuple[str, str, str], ...]
     input_dir: Path
     output_dir: Path
-    market_source_dir: Path
+    market_sources: EurSwapMarketSources
+    pricing_role: ResolvedMarketRole
     portfolio_file: Path
     fixing_file: Path
     reports: dict[str, str]
@@ -36,12 +40,12 @@ def _parameters(parent: ET.Element) -> dict[str, str]:
 
 def _regular(path: Path) -> Path:
     if path.is_symlink() or not path.is_file():
-        raise ValueError("historical swap inputs must be regular files")
+        raise ValueError("configured ORE swap inputs must be regular files")
     return path.resolve()
 
 
-def historical_swap_contract(ore_xml: Path) -> bool:
-    """Recognize supported contract terms, never a case name or file basename."""
+def requires_fixing_aware_swap_contract(ore_xml: Path) -> bool:
+    """Recognize fixing-sensitive EUR ORE swaps by product terms, never case name."""
     path = Path(ore_xml)
     try:
         root = ET.parse(path).getroot()
@@ -57,7 +61,7 @@ def historical_swap_contract(ore_xml: Path) -> bool:
                     for node in trades.findall(".//FloatingLegData/Index")))
 
 
-def read_historical_swap_request(ore_xml: Path) -> HistoricalSwapRequest:
+def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     path = _regular(Path(ore_xml))
     root = ET.parse(path).getroot()
     if root.tag != "ORE":
@@ -68,24 +72,21 @@ def read_historical_swap_request(ore_xml: Path) -> HistoricalSwapRequest:
     output_dir = (case_root / setup.get("outputPath", "Output")).resolve()
     validate_run_configuration(root, input_dir, output_dir)
     market = _parameters(root.find("Markets"))
-    if market.get("pricing") != "default":
-        raise ValueError("historical EUR closure requires the explicit default pricing market")
+    pricing_selector = market.get("pricing", "")
+    if not pricing_selector:
+        raise ValueError("supported EUR swaps require a pricing market selector")
     if setup.get("implyTodaysFixings", "N").upper() != "N":
         raise ValueError("historical EUR coupon policy requires implyTodaysFixings=N")
     asof = datetime.strptime(setup["asofDate"], "%Y-%m-%d").date()
-    if asof != date(2016, 2, 5):
-        raise ValueError("historical EUR curve closure requires its declared 2016-02-05 asof")
     portfolio = _regular(input_dir / setup["portfolioFile"])
     fixings = _regular(input_dir / setup["fixingDataFile"])
     source_paths = {key: _regular(input_dir / setup[key]) for key in
                     ("curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile", "pricingEnginesFile")}
-    market_dir = source_paths["curveConfigFile"].parent
-    required = {"curveConfigFile": "curveconfig.xml", "conventionsFile": "conventions.xml",
-                "marketDataFile": "market_20160205.txt", "marketConfigFile": "todaysmarket.xml",
-                "pricingEnginesFile": "pricingengine.xml"}
-    if any(source_paths[key] != market_dir / name for key, name in required.items()) or \
-       fixings != market_dir / "fixings_20160205.txt":
-        raise ValueError("declared historical swap market sources differ from the supported closure")
+    try:
+        pricing_role = resolve_pricing_configuration(source_paths["marketConfigFile"],
+                                                     pricing_selector)
+    except ValueError as exc:
+        raise ValueError(f"unsupported selected pricing market: {exc}") from exc
     engines = ET.parse(source_paths["pricingEnginesFile"]).getroot()
     swap = engines.find("./Product[@type='Swap']")
     if (engines.tag != "PricingEngines" or swap is None
@@ -93,24 +94,23 @@ def read_historical_swap_request(ore_xml: Path) -> HistoricalSwapRequest:
             ("DiscountedCashflows", "DiscountingSwapEngine")
             or any((section is not None and (list(section) or (section.text or "").strip()))
                    for section in (swap.find("ModelParameters"), swap.find("EngineParameters")))):
-        raise ValueError("unsupported historical swap pricing engine")
+        raise ValueError("unsupported EUR swap pricing engine")
     portfolio_root = ET.parse(portfolio).getroot()
-    legs = parse_example51_portfolio(portfolio.read_text())
+    legs = parse_ore_swap_portfolio(portfolio.read_text())
     trade_ids = {leg.trade_id for leg in legs}
-    if (len(legs) != 4 or len(trade_ids) != 2
-            or any(sum(leg.trade_id == trade_id for leg in legs) != 2 for trade_id in trade_ids)
-            or {leg.terms.index_name for leg in legs} != {None, "EUR-EURIBOR-6M", "EUR-EONIA"}):
-        raise ValueError("historical EUR closure requires two fixed/floating swap trades")
+    if (not trade_ids
+            or any(sum(leg.trade_id == trade_id for leg in legs) != 2 for trade_id in trade_ids)):
+        raise ValueError("each supported EUR swap must contain exactly two legs")
     counterparties = []
     for trade in portfolio_root.findall("./Trade"):
         trade_id = trade.get("id")
         cp = (trade.findtext("./Envelope/CounterParty") or "").strip()
         netting = (trade.findtext("./Envelope/NettingSetId") or "").strip()
         if not trade_id or not cp or not netting:
-            raise ValueError("historical swap trade envelope must identify counterparty and netting set")
+            raise ValueError("ORE swap trade envelope must identify counterparty and netting set")
         counterparties.append((trade_id, cp, netting))
-    if len(counterparties) != 2 or {name for name, _, _ in counterparties} != {leg.trade_id for leg in legs}:
-        raise ValueError("historical swap trade envelope and legs differ")
+    if len(counterparties) != len(trade_ids) or {name for name, _, _ in counterparties} != trade_ids:
+        raise ValueError("ORE swap trade envelope and leg identities differ")
     reports = {}
     base = "EUR"
     for analytic in root.findall("./Analytics/Analytic"):
@@ -121,9 +121,12 @@ def read_historical_swap_request(ore_xml: Path) -> HistoricalSwapRequest:
             if kind == "npv":
                 base = values.get("baseCurrency", "EUR").upper()
     if base != "EUR" or set(reports) != {"npv", "cashflow"}:
-        raise ValueError("historical EUR swaps require EUR NPV and cashflow analytics")
+        raise ValueError("supported EUR swaps require EUR NPV and cashflow analytics")
+    market_sources = EurSwapMarketSources(
+        source_paths["curveConfigFile"], source_paths["conventionsFile"],
+        source_paths["marketDataFile"], source_paths["marketConfigFile"])
     sources = (("ore.xml", path), ("portfolio", portfolio), ("fixings", fixings),
                *((key, source_paths[key]) for key in sorted(source_paths)))
-    return HistoricalSwapRequest(asof, base, legs, tuple(counterparties), input_dir,
-                                 output_dir, market_dir, portfolio, fixings, reports,
-                                 path, sources)
+    return ConfiguredEurSwapRequest(asof, base, legs, tuple(counterparties), input_dir,
+                                    output_dir, market_sources, pricing_role, portfolio,
+                                    fixings, reports, path, sources)
