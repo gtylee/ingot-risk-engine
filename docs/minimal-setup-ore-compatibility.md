@@ -42,7 +42,7 @@ The existing `ingot` command exposes the raw 1,000-path source route through
 an explicit compatibility option:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot.cli \
+PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot \
   /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml \
   --minimal-setup-compatibility \
   --pinned-input /private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input \
