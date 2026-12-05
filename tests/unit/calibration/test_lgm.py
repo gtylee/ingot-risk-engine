@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from dataclasses import replace
 import json
 from hashlib import sha256
 from math import exp, log
@@ -10,8 +11,9 @@ from ingot.calibration import (LGMCalibrationSpec, SwaptionQuote, bachelier_pric
                               price_swaption, price_swaption_diagnostics, SwaptionQuoteSpec,
                               parse_ore_swaption_quotes, SwaptionConvention, source_curve_digest)
 from ingot.adapters.lgm_calibration_input import to_lgm_params
-from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
+from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
+from ingot.simulation.domestic_transition import DomesticGaussianSpec, domestic_transition
 CLOCK="ACT/365F"
 CONV=SwaptionConvention(model_day_count=CLOCK,smile_policy="flat_normal")
 
@@ -120,7 +122,11 @@ def test_dual_curve_euribor_forward_zero_vol_and_source_binding():
 def test_dual_curve_three_bucket_synthetic_bootstrap():
     asof=date(2026,3,11); discount=FlatCurve(asof,.0275); projection=FlatCurve(asof,.0291)
     expiries=(date(2027,3,11),date(2028,3,13),date(2029,3,12))
-    raw=[quote(f"dual-{year}",expiry) for year,expiry in enumerate(expiries,1)]
+    raw=[]
+    for year,expiry in enumerate(expiries,1):
+        template=quote(f"dual-{year}",expiry)
+        raw.append(SwaptionQuote(template.quote_id,template.expiry,template.swap_start,
+                                 template.swap_end,None,template.normal_volatility))
     knots=tuple((expiry-asof).days/365. for expiry in expiries[:-1])
     truth=LGMParams(knots,(.009,.013,.011),(),(.03,),model_reference_date=asof,
                     model_day_counter=CLOCK,provenance="manual-dual-truth")
@@ -128,10 +134,10 @@ def test_dual_curve_three_bucket_synthetic_bootstrap():
     for q in raw:
         resolved=compile_instrument(q,asof,discount,CONV,projection_curve=projection)
         target=price_swaption(resolved,asof,discount,truth,projection_curve=projection)
-        vol=normal_vol_from_price(target,resolved.forward,q.strike,resolved.quote_expiry_time,
+        vol=normal_vol_from_price(target,resolved.forward,resolved.quote.strike,resolved.quote_expiry_time,
                                   resolved.annuity,q.payer)
         market.append(compile_instrument(SwaptionQuote(q.quote_id,q.expiry,q.swap_start,q.swap_end,
-                                                       q.strike,vol,q.payer),asof,discount,CONV,
+                                                       resolved.quote.strike,vol,q.payer),asof,discount,CONV,
                                          projection_curve=projection))
     calibration_spec=spec(asof,curve=discount,projection_curve_digest=source_curve_digest(projection))
     result=calibrate_lgm(market,calibration_spec,discount,projection_curve=projection)
@@ -140,8 +146,53 @@ def test_dual_curve_three_bucket_synthetic_bootstrap():
     assert max(abs(x) for x in result.quadrature_errors)<1e-9
     assert max(abs(x) for x in result.alpha_values)==pytest.approx(.013,rel=1e-4)
     assert all(abs(a-b)<1e-7 for a,b in zip(result.alpha_values,truth.alpha_values))
+    bound=to_lgm_params(result,simulation_curve=discount,
+                        simulation_projection_curve=projection,
+                        simulation_grid=bound_grid(asof,discount))
+    assert "projection_curve_sha256="+source_curve_digest(projection) in bound.provenance
+    with pytest.raises(ValueError,match="projection curve"):
+        to_lgm_params(result,simulation_curve=discount,
+                      simulation_projection_curve=FlatCurve(asof,.03),
+                      simulation_grid=bound_grid(asof,discount))
+    with pytest.raises(ValueError,match="projection curve presence"):
+        to_lgm_params(result,simulation_curve=discount,
+                      simulation_grid=bound_grid(asof,discount))
     with pytest.raises(ValueError,match="projection curve digest"):
         calibrate_lgm(market,calibration_spec,discount,projection_curve=FlatCurve(asof,.03))
+
+
+def test_future_fixing_conditional_coupon_matches_independent_gaussian_transition():
+    asof=date(2026,3,11); discount=FlatCurve(asof,.0275); projection=FlatCurve(asof,.0291)
+    q=quote("future-fixing",date(2027,3,11))
+    inst=compile_instrument(q,asof,discount,CONV,projection_curve=projection)
+    coupon=replace(inst.floating_schedule[1],payment_date=inst.floating_schedule[1].payment_date+timedelta(days=1))
+    assert coupon.fixing_date>q.expiry and coupon.index_maturity_date!=coupon.payment_date
+    params=manual_params(.01,.03,asof,CLOCK); model=LGM1F(params)
+    t=inst.expiry_time; f=(coupon.fixing_date-asof).days/365.; x=.001
+    zero=LGMParams.constant(0.,.03)
+    joint=DomesticGaussianSpec(params,zero,discount,discount,(),(0.,),
+                               ((1.,0.,0.),(0.,1.,0.),(0.,0.,1.)))
+    moments=domestic_transition(joint,t,f,x,0.)
+    mean_x,mean_j=moments.mean[0],moments.mean[2]
+    qxx=moments.covariance[0][0]; qjj=moments.covariance[2][2]; qxj=moments.covariance[0][2]
+    def mgf(linear):
+        return exp(-mean_j+linear*mean_x+.5*(qjj+linear*linear*qxx-2*linear*qxj))
+    def h(d): return model.H((d-asof).days/365.)
+    def p0(d): return discount.discount_date(d)
+    v,m,p=coupon.value_date,coupon.index_maturity_date,coupon.payment_date
+    hf=model.H(f); zf=model.zeta(f)
+    ratio=projection.discount_date(v)/projection.discount_date(m)*p0(m)/p0(v)
+    coefficient=p0(v)*p0(p)/(p0(m)*discount.discount(f))
+    coefficient*=exp(-.5*(h(v)**2+h(p)**2-h(m)**2-hf**2)*zf)
+    payment_coefficient=p0(p)/discount.discount(f)*exp(-.5*(h(p)**2-hf**2)*zf)
+    independent=(coupon.coupon_accrual/coupon.index_accrual)*(
+        ratio*coefficient*mgf(-h(v)-h(p)+h(m)+hf)
+        -payment_coefficient*mgf(-h(p)+hf))
+    bond=lambda d:model.conditional_bond(t,(d-asof).days/365.,x,discount)
+    convexity=exp((h(m)-h(v))*(h(m)-h(p))*(zf-model.zeta(t)))
+    direct=(coupon.coupon_accrual/coupon.index_accrual)*bond(p)*(
+        ratio*convexity*bond(v)/bond(m)-1)
+    assert abs(direct-independent)<1e-12
 
 
 def test_volatility_quote_clock_is_independent_of_model_clock():
@@ -201,7 +252,7 @@ def test_three_bucket_synthetic_calibration_recovers_piecewise_alpha():
         start=date(qs.year(),qs.month(),qs.dayOfMonth())
         qend=cal.adjust(ql.Date(start.day,start.month,start.year+5),ql.ModifiedFollowing)
         end=date(qend.year(),qend.month(),qend.dayOfMonth())
-        q=SwaptionQuote(f"q{n}",expiry,start,end,.02,.01)
+        q=SwaptionQuote(f"q{n}",expiry,start,end,None,.01)
         quotes.append(q); insts.append(compile_q(q,asof,curve))
     times=tuple(i.expiry_time for i in insts)
     truth=LGMParams(alpha_times=times[:-1],alpha_values=(.009,.010,.011,.012,.013,.014),kappa_times=(),kappa_values=(.03,),
@@ -209,8 +260,8 @@ def test_three_bucket_synthetic_calibration_recovers_piecewise_alpha():
     market=[]
     for q,i in zip(quotes,insts):
         value=price_swaption(i,asof,curve,truth)
-        vol=normal_vol_from_price(value,i.forward,q.strike,i.expiry_time,i.annuity,q.payer)
-        market.append(SwaptionQuote(q.quote_id,q.expiry,q.swap_start,q.swap_end,q.strike,vol,q.payer))
+        vol=normal_vol_from_price(value,i.forward,i.quote.strike,i.expiry_time,i.annuity,q.payer)
+        market.append(SwaptionQuote(q.quote_id,q.expiry,q.swap_start,q.swap_end,i.quote.strike,vol,q.payer))
     result=calibrate_lgm([compile_q(q,asof,curve) for q in market],spec(asof,curve=curve),curve)
     assert all(abs(got-want)<1e-7 for got,want in zip(result.alpha_values,truth.alpha_values))
     assert max(abs(x) for x in result.price_residuals)<1e-8
@@ -338,13 +389,15 @@ def test_pinned_pythonore_receiver_basket_contract_price_without_refitting_alpha
     alpha_before=params.alpha_values
     diag=price_swaption_diagnostics(inst,asof,curve,params,quadrature_order=320)
     assert params.alpha_values==alpha_before== (fixture["model"]["reported_constant_alpha"],)
-    assert diag.price==pytest.approx(fixture["reference"]["contract_convention_price_at_fixed_alpha"],abs=1e-12)
+    # Historical fixed-alpha diagnostic predates the fixing-to-exercise
+    # convexity correction. Preserve its value without treating it as parity.
+    assert fixture["reference"]["contract_convention_price_at_fixed_alpha"]-diag.price>5e-7
     assert fixture["reference"]["high_order_price_role"].startswith("fixed-alpha GSR engine-convention")
     # This gate holds alpha fixed at PythonORE's reported value. No parameter
     # is refit to the Gaussian1dSwaptionEngine output.
     assert abs(inst.target_price-fixture["market"]["market_price"])<=1e-8
-    assert abs(diag.price-fixture["reference"]["contract_convention_price_at_fixed_alpha"])<=1e-8
-    assert abs(diag.price-fixture["reference"]["high_order_price"])<=1e-8
+    assert diag.price==pytest.approx(0.014727661240188468,abs=1e-12)
+    assert abs(diag.price-fixture["reference"]["high_order_price"])>5e-7
     assert diag.quadrature_error<=1e-9
     assert diag.discounted_tail_bound<=1e-12
 

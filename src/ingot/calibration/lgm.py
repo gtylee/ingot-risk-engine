@@ -31,6 +31,16 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
         if projection_curve is None: return 1.0
         return (projection_curve.discount_date(value_date)/projection_curve.discount_date(maturity_date)
                 * curve.discount_date(maturity_date)/curve.discount_date(value_date))
+    basis=360.0 if inst.convention.model_day_count.upper()=="ACT/360" else 365.0
+    def fixing_convexity(coupon) -> float:
+        """Exercise-conditional value of a fixing made after exercise."""
+        fixing_time=(coupon.fixing_date-asof).days/basis
+        if fixing_time < t-1e-14: raise ValueError("floating fixing precedes swaption exercise")
+        variance=max(0.0,model.zeta(fixing_time)-zeta)
+        h_value=model.H((coupon.value_date-asof).days/basis)
+        h_maturity=model.H((coupon.index_maturity_date-asof).days/basis)
+        h_payment=model.H((coupon.payment_date-asof).days/basis)
+        return exp((h_maturity-h_value)*(h_maturity-h_payment)*variance)
     def signed_z(z):
         x = sqrt(zeta)*z
         annuity = sum(a*bond(p, x) for a,p in zip(inst.schedule.accrual_fractions, inst.schedule.payment_dates))
@@ -41,7 +51,7 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
             value=bond(coupon.value_date,x)
             maturity=bond(coupon.index_maturity_date,x)
             payment=bond(coupon.payment_date,x)
-            forward=(projection_ratio(coupon.value_date,coupon.index_maturity_date)*value/maturity-1.0)/coupon.index_accrual
+            forward=(projection_ratio(coupon.value_date,coupon.index_maturity_date)*fixing_convexity(coupon)*value/maturity-1.0)/coupon.index_accrual
             floating+=(forward*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*payment
         return floating-inst.quote.strike*annuity
     def payoff_z(z):
@@ -80,7 +90,6 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
     # Since payoff/N is bounded by the sum of absolute discounted bond terms,
     # compute a direct Gaussian tail bound for the omitted weighted payoff.
     def sf(x): return 0.5*erfc(x/sqrt(2.0))
-    basis=360.0 if inst.convention.model_day_count.upper()=="ACT/360" else 365.0
     tail_bound=0.0
     def add_tail_bound(coefficient: float, linear_h: float, quadratic_h: float):
         nonlocal tail_bound
@@ -95,7 +104,8 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
         p_maturity=curve.discount_date(coupon.index_maturity_date)
         p_payment=curve.discount_date(coupon.payment_date)
         coupon_scale=coupon.coupon_accrual/coupon.index_accrual
-        ratio_coefficient=coupon_scale*projection_ratio(coupon.value_date,coupon.index_maturity_date)*p_value*p_payment/p_maturity
+        ratio_coefficient=(coupon_scale*projection_ratio(coupon.value_date,coupon.index_maturity_date)
+                           *fixing_convexity(coupon)*p_value*p_payment/p_maturity)
         add_tail_bound(ratio_coefficient,h_value-h_maturity+h_payment,h_value*h_value-h_maturity*h_maturity+h_payment*h_payment)
         add_tail_bound(-coupon_scale*p_payment,h_payment,h_payment*h_payment)
         if coupon.spread:
@@ -190,6 +200,38 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
             else: hi=mid
         alpha_values.append((lo+hi)/2)
         alpha_times.append(inst.expiry_time)
+    # Later fixings depend on zeta(F)-zeta(T), hence an early swaption depends
+    # on later alpha buckets. The bracket bootstrap supplies a bounded initial
+    # point; refine the coupled basket with the complete schedule.
+    knots=tuple(alpha_times[:-1])
+    def basket_prices(values):
+        schedule=tuple(float(v) for v in values)
+        return np.asarray([_price(inst,spec.asof,curve,knots,schedule,spec.kappa,
+                                  spec.quadrature_order,projection_curve)
+                           for inst in instruments])
+    values=np.asarray(alpha_values,dtype=float)
+    targets=np.asarray([inst.target_price for inst in instruments])
+    for _ in range(min(12,spec.bracket_steps//4) if spec.bracket_steps>=32 else 0):
+        residual=basket_prices(values)-targets
+        if np.max(np.abs(residual))<1e-11: break
+        jacobian=np.empty((len(values),len(values)))
+        for j in range(len(values)):
+            bumped=values.copy()
+            bump=min(max(1e-6,1e-3*values[j]),(spec.max_alpha-values[j])/2)
+            if bump<=0: break
+            bumped[j]+=bump
+            jacobian[:,j]=(basket_prices(bumped)-basket_prices(values))/bump
+        else:
+            step=np.linalg.lstsq(jacobian,-residual,rcond=None)[0]
+            accepted=False
+            for fraction in (1.,.5,.25,.125,.0625):
+                candidate=values+fraction*step
+                if (np.all(candidate>=0) and np.all(candidate<=spec.max_alpha)
+                        and np.max(np.abs(basket_prices(candidate)-targets))<np.max(np.abs(residual))):
+                    values=candidate;accepted=True;break
+            if accepted: continue
+        break
+    alpha_values=list(map(float,values))
     # Last alpha value is an extrapolation beyond the final calibration expiry.
     params = LGMParams(alpha_times=tuple(alpha_times[:-1]),alpha_values=tuple(alpha_values),kappa_times=(),kappa_values=(spec.kappa,),
                        shift=0.0,scaling=1.0,model_reference_date=spec.asof,
