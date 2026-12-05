@@ -449,6 +449,36 @@ def populate_fx_forward_additional_results(
     spot = market.fx_spots_asof[spot_key]
     if isinstance(spot, bool) or not isinstance(spot, (int, float)) or not isfinite(spot) or spot <= 0:
         raise ValueError("FX additional-results spot must be positive and finite")
+
+    def market_fx_to_base(currency: str) -> float:
+        """Resolve each currency factor from this market's base and FX quotes."""
+        base = market.base_currency
+        if currency == base:
+            return 1.0
+        base_per_currency = (base, currency)
+        currency_per_base = (currency, base)
+        if base_per_currency in market.fx_spots_asof:
+            return 1.0 / market.fx_spots_asof[base_per_currency]
+        if currency_per_base in market.fx_spots_asof:
+            return market.fx_spots_asof[currency_per_base]
+        raise ValueError(
+            f"FX additional results require source FX from {currency} to market base {base}"
+        )
+
+    expected_bought_fx_to_base = market_fx_to_base(bought)
+    expected_sold_fx_to_base = market_fx_to_base(sold)
+    if not isclose(evaluated.bought_fx_to_base, expected_bought_fx_to_base,
+                   rel_tol=1e-12, abs_tol=1e-14):
+        raise ValueError(
+            f"evaluated {bought} FX-to-base factor does not match market base "
+            f"{market.base_currency} and source FX"
+        )
+    if not isclose(evaluated.sold_fx_to_base, expected_sold_fx_to_base,
+                   rel_tol=1e-12, abs_tol=1e-14):
+        raise ValueError(
+            f"evaluated {sold} FX-to-base factor does not match market base "
+            f"{market.base_currency} and source FX"
+        )
     evaluated_spot = evaluated.bought_fx_to_base / evaluated.sold_fx_to_base
     if not isclose(float(spot), evaluated_spot, rel_tol=1e-12, abs_tol=1e-14):
         raise ValueError("FX spot does not match the evaluated currency-to-base factors")

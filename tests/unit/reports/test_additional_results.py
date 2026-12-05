@@ -370,3 +370,41 @@ def test_raw_exposure_fx_forward_adapter_rejects_unbound_or_inconsistent_market_
     )
     with pytest.raises(ValueError, match="require direct market spot"):
         populate_fx_forward_additional_results(trade, evaluated, no_direct_spot)
+
+
+def test_raw_exposure_fx_results_reject_fx_to_base_scale_drift_before_report_join():
+    import QuantLib as ql
+
+    from ingot.domain import EvaluatedFXForward, ValuationContext
+    from ingot.market_types import BuiltMarket
+    from ingot.pricing import price
+
+    trade = _raw_exposure_fx_forward()
+    asof, pay_date = date(2016, 2, 5), date(2026, 3, 3)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    ql_pay = ql.Date(pay_date.day, pay_date.month, pay_date.year)
+    eur = ql.FlatForward(ql_asof, 0.02, ql.Actual365Fixed())
+    usd = ql.FlatForward(ql_asof, 0.04, ql.Actual365Fixed())
+    spot = 1.13
+    market = BuiltMarket(asof, "EUR", {"EUR": eur, "USD": usd}, {},
+                         {("EUR", "USD"): spot}, {}, {})
+    good = EvaluatedFXForward(
+        trade.trade_id, eur.discount(ql_pay), usd.discount(ql_pay),
+        1.0, 1.0 / spot, "USD", "EUR", trade.bought_amount, pay_date,
+    )
+    # Both factors are doubled, so their ratio still matches the direct EUR/USD
+    # source spot. Pricing would nevertheless double the base-currency NPV.
+    bad = EvaluatedFXForward(
+        trade.trade_id, good.bought_discount_factor, good.sold_discount_factor,
+        2.0 * good.bought_fx_to_base, 2.0 * good.sold_fx_to_base,
+        good.npv_currency, good.notional_currency, good.notional, pay_date,
+    )
+    context = ValuationContext(asof, "EUR")
+    good_priced = price(context, (trade,), (good,), market)
+    bad_priced = price(context, (trade,), (bad,), market)
+    assert bad_priced.npvs[trade.trade_id] == pytest.approx(
+        2.0 * good_priced.npvs[trade.trade_id], rel=1e-14, abs=1e-9,
+    )
+
+    with pytest.raises(ValueError, match="evaluated EUR FX-to-base factor.*market base EUR"):
+        populate_fx_forward_additional_results(trade, bad, market)
