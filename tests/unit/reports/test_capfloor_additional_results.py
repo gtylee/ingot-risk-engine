@@ -60,8 +60,14 @@ def test_raw_source_prices_feed_the_full_cap_floor_collar_field_manifest(report)
     assert "caps" not in results["floor_01"].trade_data
     assert len(results["collar_02"].trade_data["capletVols"].value) == 42
     assert len(results["collar_02"].trade_data["floorletVols"].value) == 42
-    assert "effectiveCapletVols" not in results["collar_02"].trade_data
-    assert "effectiveFloorletVols" not in results["collar_02"].trade_data
+    assert results["cap_01"].trade_data["effectiveCapletVols"].value == ()
+    assert results["cap_01"].trade_data["effectiveCapletVols"].preserve_empty_vector
+    assert "effectiveFloorletVols" not in results["cap_01"].trade_data
+    assert results["floor_01"].trade_data["effectiveFloorletVols"].value == ()
+    assert results["floor_01"].trade_data["effectiveFloorletVols"].preserve_empty_vector
+    assert "effectiveCapletVols" not in results["floor_01"].trade_data
+    assert results["collar_02"].trade_data["effectiveCapletVols"].value == ()
+    assert results["collar_02"].trade_data["effectiveFloorletVols"].value == ()
 
 
 def test_rendered_rows_use_only_source_fields_and_selected_npv_precision():
@@ -73,7 +79,19 @@ def test_rendered_rows_use_only_source_fields_and_selected_npv_precision():
     assert any(line.startswith("cap_01,caps[0],double,") for line in lines)
     assert any(line.startswith("cap_01,capletVols[0],double,") for line in lines)
     assert any(line.startswith("cap_01,capletAmounts[0],double,") for line in lines)
-    assert not any("effectiveCapletVols" in line or "optionletPV" in line for line in lines)
+    assert "cap_01,effectiveCapletVols[0],double," in lines
+    assert "floor_01,effectiveFloorletVols[0],double," in lines
+    assert "collar_02,effectiveCapletVols[0],double," in lines
+    assert "collar_02,effectiveFloorletVols[0],double," in lines
+    assert len(lines) == 1625  # header plus all 1,624 source-defined result rows
+    assert not any("optionletPV" in line for line in lines)
+
+
+def test_empty_vector_serialization_is_explicit_and_double_only():
+    with pytest.raises(ValueError, match="only an explicitly preserved vector_double"):
+        NativeAdditionalResult("vector_date", (), preserve_empty_vector=True)
+    with pytest.raises(ValueError, match="applies only to an empty vector"):
+        NativeAdditionalResult("vector_double", (0.1,), preserve_empty_vector=True)
 
 
 def test_additional_report_manifest_rejects_unknown_fields_and_bad_types(report):
@@ -91,6 +109,15 @@ def test_additional_report_manifest_rejects_unknown_fields_and_bad_types(report)
         original.trade_id, bad_type, {}, multiplier=original.multiplier)
     with pytest.raises(ValueError, match="type differs"):
         ExposureCapFloorAdditionalReport(report.pricing, (invalid_set, *report.result_sets[1:]))
+
+    bad_empty_vector = dict(original.trade_data)
+    bad_empty_vector["rates"] = NativeAdditionalResult(
+        "vector_double", (), preserve_empty_vector=True)
+    invalid_set = NativeAdditionalResultSet(
+        original.trade_id, bad_empty_vector, {}, multiplier=original.multiplier)
+    with pytest.raises(ValueError, match="limited to source effective"):
+        ExposureCapFloorAdditionalReport(
+            report.pricing, (invalid_set, *report.result_sets[1:]))
 
 
 def test_additional_report_rejects_empty_or_duplicate_trade_coverage(report):

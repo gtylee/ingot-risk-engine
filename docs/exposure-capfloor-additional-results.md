@@ -61,11 +61,13 @@ based on the pinned source implementations of `CapFloor::additionalData`,
 * A cap is reported with its source naked caplet values; a floor uses its
   source naked floorlet values. The collar's stripped coupon rate and amount
   follow the source convention `floorlet - caplet`.
-* The pinned ordinary Ibor-coupon branch does not define
-  `effectiveCapletVols` or `effectiveFloorletVols`; the adapter does not add
-  them. It also does not invent an `optionletPV` field. Discounted USD/EUR
-  trade PVs are available on `report.pricing.trades`, not under a fabricated
-  additional-results key.
+* The pinned ordinary Ibor-coupon branch stores empty
+  `effectiveCapletVols` and `effectiveFloorletVols` vectors for the applicable
+  cap and floor option types. The writer serializes each as a blank `[0]`
+  row, which the adapter preserves using an explicit empty `vector_double`
+  marker restricted to those two fields. It does not invent an `optionletPV`
+  field. Discounted USD/EUR trade PVs are available on
+  `report.pricing.trades`, not under a fabricated additional-results key.
 
 The source checks and typed allowlist are enforced in
 [`capfloor.py`](../src/ingot/reports/capfloor.py). The raw valuation and its
@@ -89,19 +91,16 @@ QuantLib Bachelier formula to a maximum absolute difference of
 `2.17e-18`.
 
 After raw pricing was complete, the generated additional-results rows were
-compared with the locally stored reference CSV. Of 1,624 stored rows, 1,620
-source-defined rows matched by key and text; there were no generated-only
-keys. The four stored-only rows were `effectiveCapletVols[0]` for the cap and
-collar and `effectiveFloorletVols[0]` for the floor and collar. Those fields
-are not emitted by the pinned ordinary Ibor-coupon branch, so this adapter
-intentionally omits them.
-
-The main observed numerical differences were in the stored `indexFixings`
-vector: `indexFixings[8]` differed by `5.0069463e-05` and
-`indexFixings[32]` by `2.5444881e-05`; other checked entries differed by less
-than `8e-7`. These are recorded observations, not an attributed cause. The
-archived file's exact producer/version provenance was not established here.
-No native C++ ORE executable was run for this result.
+compared with the locally stored reference CSV. All 1,624 rows now have
+matching keys, including the four applicable blank `effectiveCapletVols[0]`
+and `effectiveFloorletVols[0]` rows. Of the compared values, 1,302 were exact
+text matches, four empty-vector values matched as blank, and 318 numeric
+values differed at the report precision. Six
+`indexFixings` entries differed by more than `1e-6`; the largest observed
+gap was `5.0069463e-05` at `indexFixings[8]`, followed by `2.5444881e-05` at
+`indexFixings[32]`. These are recorded observations, not an attributed cause.
+The archived file's exact producer/version provenance was not established
+here. No native C++ ORE executable was run for this result.
 
 ## Separate bounded scenario marks
 

@@ -55,10 +55,12 @@ _TRADE_VECTOR_TYPES = {
     "effectiveCaps": "vector_double",
     "capletVols": "vector_double",
     "capletAmounts": "vector_double",
+    "effectiveCapletVols": "vector_double",
     "floors": "vector_double",
     "effectiveFloors": "vector_double",
     "floorletVols": "vector_double",
     "floorletAmounts": "vector_double",
+    "effectiveFloorletVols": "vector_double",
 }
 _REQUIRED_TRADE_FIELDS = frozenset(_TRADE_SCALAR_TYPES) | frozenset({
     "amounts", "paymentDates", "currentNotionals", "rates", "fixingDates",
@@ -99,6 +101,12 @@ class ExposureCapFloorAdditionalReport:
                 expected_type = _TRADE_SCALAR_TYPES.get(key, _TRADE_VECTOR_TYPES.get(key))
                 if value.result_type != expected_type:
                     raise ValueError(f"CapFloor additional-results type differs for {key}")
+                if value.preserve_empty_vector and key not in {
+                    "effectiveCapletVols", "effectiveFloorletVols",
+                }:
+                    raise ValueError(
+                        "empty-vector preservation is limited to source effective cap/floor volatility fields"
+                    )
         object.__setattr__(self, "result_sets", result_sets)
 
 
@@ -279,6 +287,12 @@ def _result_set(case: RawUsdCapFloorCase, trade: RawUsdCapFloorTrade,
             if not all(isfinite(float(value)) for value in values):
                 raise ValueError(f"nonfinite {key} in raw cap/floor results")
             data[key] = _typed(kind, tuple(values))
+    if trade.cap_strike is not None:
+        data["effectiveCapletVols"] = NativeAdditionalResult(
+            "vector_double", (), preserve_empty_vector=True)
+    if trade.floor_strike is not None:
+        data["effectiveFloorletVols"] = NativeAdditionalResult(
+            "vector_double", (), preserve_empty_vector=True)
     return NativeAdditionalResultSet(trade.trade_id, data, {}, multiplier=float(trade.position))
 
 

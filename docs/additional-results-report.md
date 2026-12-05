@@ -62,9 +62,13 @@ Required values must be supplied from priced artifacts. Empty placeholder
 reports, nonfinite numbers, incorrect types, and duplicate trade IDs fail
 closed. For native-type rows, matrix, array, currency, map-valued results,
 boolean vectors, and vector strings containing delimiters are not accepted.
-The pinned QuantLib null-real sentinel is emitted as an empty scalar or vector
-value; a null `CashFlowResults` amount follows the native `? currency @ date`
-format.
+Empty native vectors are rejected by default. An explicit
+`preserve_empty_vector=True` marker supports only an empty `vector_double`,
+which the pinned writer serializes as one blank `double` row at index `[0]`.
+The original Exposure cap/floor adapter narrows this marker to the source
+`effectiveCapletVols` and `effectiveFloorletVols` fields. The pinned QuantLib
+null-real sentinel is emitted as an empty scalar or vector value; a null
+`CashFlowResults` amount follows the native `? currency @ date` format.
 
 **Remaining blockers for native completeness:** The typed native serializer
 does not implement nested additional instruments or a product/engine field

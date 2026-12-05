@@ -255,6 +255,7 @@ class NativeAdditionalResult:
 
     result_type: str
     value: object
+    preserve_empty_vector: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.result_type, str):
@@ -264,10 +265,20 @@ class NativeAdditionalResult:
             "vector_double", "vector_date", "vector_string", "vector_cashflows",
         }:
             raise ValueError(f"unsupported native additional-results type {self.result_type!r}")
+        if type(self.preserve_empty_vector) is not bool:
+            raise ValueError("preserve_empty_vector must be boolean")
         if self.result_type.startswith("vector_"):
-            if not isinstance(self.value, (tuple, list)) or not self.value:
+            if not isinstance(self.value, (tuple, list)):
+                raise ValueError(f"{self.result_type} must be a sequence")
+            if self.preserve_empty_vector and self.result_type != "vector_double":
+                raise ValueError("only an explicitly preserved vector_double may be empty")
+            if self.preserve_empty_vector and self.value:
+                raise ValueError("preserve_empty_vector applies only to an empty vector")
+            if not self.value and not self.preserve_empty_vector:
                 raise ValueError(f"{self.result_type} must be a nonempty sequence")
             object.__setattr__(self, "value", tuple(self.value))
+        elif self.preserve_empty_vector:
+            raise ValueError("preserve_empty_vector requires vector_double")
         _format_native_value(self.value, self.result_type, 6, "additional result")
 
 
@@ -554,6 +565,13 @@ def _native_result_rows(
     if kind.startswith("vector_"):
         result_type = kind.removeprefix("vector_")
         values = result.value
+        if not values:
+            if not result.preserve_empty_vector or kind != "vector_double":
+                raise ValueError(f"{key} empty vector is not enabled by its typed contract")
+            # The pinned writer turns an empty Any vector into an empty string,
+            # then emits the first split item as ResultId key[0] with a blank
+            # value. Keep this exceptional behavior explicit and type-bounded.
+            return ((result_type, ""),)
         rendered = _format_native_value(values, kind, precision, key)
         tokens = rendered.split(", ")
         if len(tokens) != len(values):
