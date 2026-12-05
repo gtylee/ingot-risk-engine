@@ -268,7 +268,7 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
     if any(v is not None and abs(v)>spec.implied_vol_tolerance for v in iv_res): failures.append("implied normal volatility residual exceeded")
     quote_digest=sha256(repr(tuple((i.quote,i.convention,i.schedule,i.floating_schedule) for i in instruments)).encode("utf-8")).hexdigest()
     status="converged" if success else "; ".join(failures)
-    provenance=("INGOT analytic Gaussian quadrature; resolved dated instruments; raw normal quotes; "
+    provenance=("INGOT analytic Gaussian quadrature; resolved dated instruments; normal-price targets; "
                 f"source_curve_sha256={spec.source_curve_digest};projection_curve_sha256={spec.projection_curve_digest or 'single-curve'};quote_sha256={quote_digest}")
     calibration_digest=sha256(repr((spec,quote_digest,params.alpha_times,params.alpha_values,model_prices,residuals,status)).encode("utf-8")).hexdigest()
     return CalibrationResult(alpha_times=params.alpha_times,alpha_values=params.alpha_values,kappa=spec.kappa,
