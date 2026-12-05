@@ -37,6 +37,13 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
     if len(curves) != 1:
         raise ValueError("exactly one named DefaultCurve is required")
     curve = curves[0]
+    allowed_curve = {"CurveId", "CurveDescription", "Currency", "Type", "DiscountCurve",
+                     "DayCounter", "RecoveryRate", "Quotes", "Conventions", "Extrapolation"}
+    if any(child.tag not in allowed_curve for child in curve):
+        raise ValueError("unsupported material DefaultCurve field")
+    tags = [child.tag for child in curve]
+    if len(tags) != len(set(tags)):
+        raise ValueError("duplicate DefaultCurve declaration")
     def required(node, tag):
         value = node.findtext(tag)
         if value is None or not value.strip():
@@ -70,6 +77,14 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
                    if node.findtext("Id") == convention_id]
     if len(conventions) != 1:
         raise ValueError("exactly one named CDS convention is required")
+    allowed_convention = {"Id", "SettlementDays", "Calendar", "Frequency",
+                          "PaymentConvention", "Rule", "DayCounter", "SettlesAccrual",
+                          "PaysAtDefaultTime"}
+    if any(child.tag not in allowed_convention for child in conventions[0]):
+        raise ValueError("unsupported material CDS convention field")
+    convention_tags = [child.tag for child in conventions[0]]
+    if len(convention_tags) != len(set(convention_tags)):
+        raise ValueError("duplicate CDS convention declaration")
     fields = ("SettlementDays", "Calendar", "Frequency", "PaymentConvention",
               "Rule", "DayCounter", "SettlesAccrual", "PaysAtDefaultTime")
     convention = tuple((name, required(conventions[0], name)) for name in fields)

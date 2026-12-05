@@ -34,13 +34,16 @@ def _day_count(value: str):
 class BootstrappedCreditCurve:
     obligor: str
     curve_id: str
+    currency: str
     asof: date
     recovery: float
     day_count: str
     discount_curve_id: str
+    discount_source_digest: str
     pillar_dates: tuple[date, ...]
     pillar_survival: tuple[float, ...]
     quote_residuals: tuple[float, ...]
+    instrument_residuals: tuple[float, ...]
     source_digests: tuple[tuple[str, str], ...]
     extrapolation: bool
     def survival(self, dates: Sequence[date], *, obligor: str) -> tuple[float, ...]:
@@ -71,6 +74,7 @@ class BootstrappedCreditCurve:
 
 
 def bootstrap_spread_cds(raw: RawCreditInputs, *, discount_curves: Mapping[str, object],
+                         discount_source_digests: Mapping[str, str],
                          quote_tolerance: float = 1e-10) -> BootstrappedCreditCurve:
     if not isinstance(raw, RawCreditInputs):
         raise ValueError("raw SpreadCDS inputs required")
@@ -78,6 +82,10 @@ def bootstrap_spread_cds(raw: RawCreditInputs, *, discount_curves: Mapping[str, 
         raise ValueError("quote tolerance must be in (0, 1e-8]")
     if raw.discount_curve_id not in discount_curves:
         raise ValueError(f"missing configured discount curve {raw.discount_curve_id}")
+    digest = discount_source_digests.get(raw.discount_curve_id)
+    if not isinstance(digest, str) or len(digest) != 64 or \
+       any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError("configured discount curve source digest is required")
     discount = discount_curves[raw.discount_curve_id]
     if not isinstance(discount, ql.YieldTermStructureHandle):
         raise ValueError("configured discount curve must be a QuantLib handle")
@@ -127,14 +135,40 @@ def bootstrap_spread_cds(raw: RawCreditInputs, *, discount_curves: Mapping[str, 
         residuals = tuple(float(h.impliedQuote()) - float(h.quote().value()) for h in helpers)
         if any(abs(x) > quote_tolerance for x in residuals):
             raise ValueError("CDS helper repricing exceeds quote tolerance")
+        # Construct separate trade instruments, rather than trusting only the
+        # helper's own impliedQuote. Their premium, protection and accrual
+        # rebate legs must independently balance at each raw spread.
+        probability = ql.DefaultProbabilityTermStructureHandle(curve)
+        independent = []
+        for key, spread in raw.quotes:
+            tenor = ql.Period(int(key.rsplit("/", 1)[-1][:-1]), ql.Years)
+            maturity = ql.cdsMaturity(_qdate(raw.asof), tenor, ql.DateGeneration.CDS2015)
+            schedule = ql.Schedule(_qdate(raw.asof), maturity, ql.Period(ql.Quarterly),
+                                   ql.WeekendsOnly(), ql.Following, ql.Unadjusted,
+                                   ql.DateGeneration.CDS2015, False)
+            protection_start = ql.WeekendsOnly().advance(_qdate(raw.asof), settlement, ql.Days)
+            instrument = ql.CreditDefaultSwap(
+                ql.Protection.Buyer, 1.0, spread, schedule, ql.Following,
+                coupon_dc, conv["SettlesAccrual"].lower() == "true",
+                conv["PaysAtDefaultTime"].lower() == "true", protection_start)
+            instrument.setPricingEngine(ql.MidPointCdsEngine(probability, raw.recovery, discount))
+            leg_balance = (instrument.couponLegNPV() + instrument.defaultLegNPV() +
+                           instrument.accrualRebateNPV())
+            if not isfinite(leg_balance) or abs(leg_balance) > quote_tolerance:
+                raise ValueError("independent CDS premium/protection legs do not balance")
+            independent.append(float(instrument.fairSpread()) - spread)
+        if any(abs(x) > quote_tolerance for x in independent):
+            raise ValueError("independent premium/protection repricing exceeds quote tolerance")
         if any(not 0 < p <= 1 for p in probabilities) or \
            any(a < b for a, b in zip(probabilities, probabilities[1:])):
             raise ValueError("survival curve must be positive and nonincreasing")
         if raw.extrapolation:
             curve.enableExtrapolation()
-        return BootstrappedCreditCurve(raw.obligor, raw.curve_id, raw.asof, raw.recovery,
-                                       name, raw.discount_curve_id, pillars, probabilities,
-                                       residuals, raw.source_digests, raw.extrapolation)
+        return BootstrappedCreditCurve(raw.obligor, raw.curve_id, raw.currency,
+                                       raw.asof, raw.recovery, name, raw.discount_curve_id,
+                                       digest, pillars, probabilities,
+                                       residuals, tuple(independent), raw.source_digests,
+                                       raw.extrapolation)
     finally:
         settings.evaluationDate = previous
 
@@ -146,11 +180,16 @@ def credit_inputs_on_dates(counterparty: BootstrappedCreditCurve,
     """Sample two named curves into the existing exposure credit contract."""
     if counterparty_obligor == own_obligor or counterparty.asof != own.asof:
         raise ValueError("distinct obligors with matching credit asof are required")
+    if counterparty.currency != own.currency:
+        raise ValueError("credit curve currencies must match")
     if not dates or dates[0] != counterparty.asof:
         raise ValueError("credit grid must begin at curve asof")
     return CreditInputs(tuple(dates),
                         counterparty.survival(dates, obligor=counterparty_obligor),
                         own.survival(dates, obligor=own_obligor),
                         counterparty.recovery, own.recovery, clock_id,
-                        f"SpreadCDS:{counterparty.curve_id}:{own.curve_id}:"
-                        f"{counterparty.source_digests}:{own.source_digests}")
+                        f"SpreadCDS:{counterparty.currency}:"
+                        f"{counterparty.curve_id}:{counterparty.discount_curve_id}:"
+                        f"{counterparty.discount_source_digest}:{counterparty.source_digests}:"
+                        f"{own.curve_id}:{own.discount_curve_id}:"
+                        f"{own.discount_source_digest}:{own.source_digests}")
