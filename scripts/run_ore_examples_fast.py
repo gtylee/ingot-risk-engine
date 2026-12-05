@@ -620,6 +620,20 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
                 case_result["pythonore_reference_lanes"] = {
                     "status": "NOT_RUN",
                     "reason": "no complete original or derived INGOT pricing report manifest"}
+            original_complete = original.get("status") == "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+            original_reason = (original.get("parse", {}).get("error")
+                               or original.get("stage_error")
+                               or original.get("input_path_error")
+                               or original.get("status"))
+            case_result["requested_analytic_outcomes"] = {
+                kind: {"status": ("SUPPORTED_COMPLETE" if original_complete else
+                                  "EXECUTION_FAILURE" if original.get("status") == "EXECUTION_FAILURE"
+                                  else "UNSUPPORTED"),
+                       "reason": None if original_complete else original_reason}
+                for kind in case_result["requested_analytics"]
+            }
+            case_result["derived_pricing_status"] = (
+                derived.get("status") if derived else "NOT_REQUIRED")
             records.append(case_result)
 
     status_counts = Counter(
