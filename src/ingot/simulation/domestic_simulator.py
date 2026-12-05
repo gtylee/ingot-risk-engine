@@ -7,7 +7,7 @@ from typing import Mapping
 import numpy as np
 
 from ingot.curve_views import curve_fingerprint
-from ingot.scenario_identity import ScenarioIdentity
+from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 from .domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from .domestic_transition import DomesticGaussianSpec, domestic_transition
 from .grid import SimulationGrid
@@ -41,6 +41,9 @@ def simulate_domestic(params: MultiCcyLgmParams, curves: Mapping[str, DiscountCu
            or p.model_day_counter is not None and p.model_day_counter != grid.model_clock
            for p in params.ir_params.values()):
         raise ValueError("model clock differs from scenario grid")
+    if any(canonical_day_counter(curves[c].day_counter) != grid.model_clock
+           for c in (domestic, foreign)):
+        raise ValueError("curve clock differs from scenario grid")
     fingerprints = tuple(curve_fingerprint(curves[c], grid.calendar_dates, grid.model_times)
                          for c in (domestic, foreign))
     for c in (domestic, foreign):

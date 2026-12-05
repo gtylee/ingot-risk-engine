@@ -86,6 +86,19 @@ def test_antithetic_first_step_innovations_cancel():
     assert np.allclose(spot_innovation[:5],-spot_innovation[5:],atol=1e-14)
 
 
+def test_curve_clock_label_must_match_even_when_date_mapping_matches():
+    paths,params,curves,stream=setup(paths=11)
+    asof=paths.grid.calendar_dates[0]
+    wrong=ContinuousCurveView(asof,"ACT/360","FlatForward",3.,"USD",
+                              lambda d:(d-asof).days/365.,lambda t:exp(-.017*t))
+    with pytest.raises(ValueError,match="curve clock"):
+        simulate_domestic(params,{"EUR":curves["EUR"],"USD":wrong},1.09,
+                          paths.grid,stream,"EUR","USD",run_id="bad-clock")
+    valid=simulate_domestic(params,curves,1.09,paths.grid,stream,
+                            "EUR","USD",run_id="valid-clock")
+    assert np.array_equal(valid.log_fx_spot,paths.log_fx_spot)
+
+
 def test_stochastic_deliverable_forward_settlement_and_deflation():
     paths,params,curves,_=setup(paths=12000)
     settlement=paths.grid.calendar_dates[-1]
