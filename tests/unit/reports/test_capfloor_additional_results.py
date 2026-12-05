@@ -1,0 +1,121 @@
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ingot.reports.additional_results import NativeAdditionalResult, NativeAdditionalResultSet
+from ingot.reports.capfloor import (
+    ExposureCapFloorAdditionalReport,
+    build_exposure_capfloor_additional_results,
+    build_exposure_capfloor_scenario_mark_cubes,
+    render_exposure_capfloor_additional_results,
+)
+
+
+ORE = Path(
+    "/private/tmp/pythonore-native-coverage-20261204-final/"
+    "exposure_capfloor_xva/native/Examples/Exposure/Input/ore_capfloor.xml"
+)
+
+
+@pytest.fixture(scope="module")
+def report():
+    if not ORE.exists():
+        pytest.skip("pinned original Exposure source unavailable")
+    return build_exposure_capfloor_additional_results(ORE)
+
+
+def test_raw_source_prices_feed_the_full_cap_floor_collar_field_manifest(report):
+    assert report.pricing.scope == "original_contracts_source_market_deterministic_pricing_only"
+    assert report.pricing.max_independent_unit_value_error < 1e-12
+    prices = {row.trade_id: row for row in report.pricing.trades}
+    results = {row.trade_id: row for row in report.result_sets}
+    assert set(prices) == set(results) == {"cap_01", "floor_01", "collar_02"}
+    assert prices["cap_01"].usd_npv == pytest.approx(-33040.494948997621, abs=5e-7)
+    assert prices["floor_01"].usd_npv == pytest.approx(17982.499505528165, abs=5e-7)
+    assert prices["collar_02"].usd_npv == pytest.approx(15057.995443469454, abs=5e-7)
+
+    for trade_id, result in results.items():
+        data = result.trade_data
+        assert result.instrument_results == {}
+        assert result.coupon_results == {}
+        assert data["PricingConfigProductType"].value == ("CapFloor_as_Swap", "Swap")
+        assert data["PricingConfigModel"].value == "DiscountedCashflows"
+        assert data["PricingConfigEngine"].value == "DiscountingSwapEngine"
+        assert len(data["fixingDates"].value) == 43
+        assert len(data["paymentDates"].value) == 43
+        assert len(data["indexFixings"].value) == 43
+        assert len(data["rates"].value) == len(data["amounts"].value) == 43
+        assert len(data["currentNotionals"].value) == len(data["spreads"].value) == 43
+        assert "optionletPV" not in data
+
+    assert len(results["cap_01"].trade_data["capletVols"].value) == 42
+    assert len(results["cap_01"].trade_data["capletAmounts"].value) == 42
+    assert len(results["cap_01"].trade_data["caps"].value) == 42
+    assert "floors" not in results["cap_01"].trade_data
+    assert len(results["floor_01"].trade_data["floorletVols"].value) == 42
+    assert len(results["floor_01"].trade_data["floorletAmounts"].value) == 42
+    assert len(results["floor_01"].trade_data["floors"].value) == 42
+    assert "caps" not in results["floor_01"].trade_data
+    assert len(results["collar_02"].trade_data["capletVols"].value) == 42
+    assert len(results["collar_02"].trade_data["floorletVols"].value) == 42
+    assert "effectiveCapletVols" not in results["collar_02"].trade_data
+    assert "effectiveFloorletVols" not in results["collar_02"].trade_data
+
+
+def test_rendered_rows_use_only_source_fields_and_selected_npv_precision():
+    csv = render_exposure_capfloor_additional_results(ORE)
+    lines = csv.splitlines()
+    assert lines[0] == "#TradeId,ResultId,ResultType,ResultValue"
+    assert any(line.startswith("cap_01,fixingDates[0],date,") for line in lines)
+    assert any(line.startswith("cap_01,indexFixings[0],double,") for line in lines)
+    assert any(line.startswith("cap_01,caps[0],double,") for line in lines)
+    assert any(line.startswith("cap_01,capletVols[0],double,") for line in lines)
+    assert any(line.startswith("cap_01,capletAmounts[0],double,") for line in lines)
+    assert not any("effectiveCapletVols" in line or "optionletPV" in line for line in lines)
+
+
+def test_additional_report_manifest_rejects_unknown_fields_and_bad_types(report):
+    original = report.result_sets[0]
+    bad = dict(original.trade_data)
+    bad["optionletPV"] = NativeAdditionalResult("double", 1.0)
+    invalid_set = NativeAdditionalResultSet(
+        original.trade_id, bad, {}, multiplier=original.multiplier)
+    with pytest.raises(ValueError, match="source manifest"):
+        ExposureCapFloorAdditionalReport(report.pricing, (invalid_set, *report.result_sets[1:]))
+
+    bad_type = dict(original.trade_data)
+    bad_type["fixingDates"] = NativeAdditionalResult("vector_string", ("2026-01-01",))
+    invalid_set = NativeAdditionalResultSet(
+        original.trade_id, bad_type, {}, multiplier=original.multiplier)
+    with pytest.raises(ValueError, match="type differs"):
+        ExposureCapFloorAdditionalReport(report.pricing, (invalid_set, *report.result_sets[1:]))
+
+
+def test_additional_report_rejects_empty_or_duplicate_trade_coverage(report):
+    with pytest.raises(ValueError, match="cover the computed raw"):
+        ExposureCapFloorAdditionalReport(report.pricing, ())
+    duplicated = (report.result_sets[0], report.result_sets[1], report.result_sets[0])
+    with pytest.raises(ValueError, match="cover the computed raw"):
+        ExposureCapFloorAdditionalReport(report.pricing, duplicated)
+
+
+def test_bounded_scenario_marks_remain_separate_report_inputs(monkeypatch):
+    from ingot.scenario_pricing import capfloor as scenario_capfloor
+
+    observed = {}
+    values = (SimpleNamespace(trade_id="cap_01"), SimpleNamespace(trade_id="floor_01"))
+    monkeypatch.setattr(scenario_capfloor, "price_exposure_capfloor_paths",
+        lambda assembly, paths, params, *, historical_fixings: (
+            observed.update(assembly=assembly, paths=paths, params=params,
+                            fixings=historical_fixings) or values))
+    monkeypatch.setattr(scenario_capfloor, "capfloor_to_trade_mark_cube",
+        lambda value: SimpleNamespace(trade_ids=(value.trade_id,)))
+    fixings = {date(2016, 1, 4): .01}
+    cubes = build_exposure_capfloor_scenario_mark_cubes(
+        "assembly", "paths", "params", historical_fixings=fixings)
+    assert tuple(cube.trade_ids for cube in cubes) == (("cap_01",), ("floor_01",))
+    assert observed == {
+        "assembly": "assembly", "paths": "paths", "params": "params", "fixings": fixings,
+    }
