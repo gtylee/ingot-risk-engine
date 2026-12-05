@@ -63,6 +63,58 @@ def test_named_index_raw_value_and_legacy_contractual_value_are_distinct():
         evaluate_cashflows(request, specs, market, projection_mode="guess")
 
 
+def test_default_and_engine_route_use_named_index_dates(monkeypatch):
+    from ingot import engine
+
+    request, market, specs = _raw()
+    default_flows = evaluate_cashflows(request, specs, market)
+    named_flows = evaluate_cashflows(request, specs, market,
+                                     projection_mode=NAMED_INDEX_FORWARD)
+    assert default_flows == named_flows
+    future = next(flow for flow in default_flows
+                  if flow.fixing_date and flow.fixing_date > request.context.asof)
+    assert future.index_value_date is not None
+    assert future.index_maturity_date is not None
+    assert future.index_accrual is not None
+    monkeypatch.setattr(engine, "write_reports", lambda *args: None)
+    result = engine.run(RAW)
+    assert result.valuations[0].npv_local == pytest.approx(9050.127674660887, abs=1e-9)
+
+
+def test_default_fails_closed_on_unsupported_named_index():
+    request, market, specs = _raw()
+    floating = next(spec for spec in specs if spec.index is not None)
+    unsupported = replace(floating, index="EUR-EURIBOR-1M")
+    named_market = replace(market, forwarding_curves={
+        **market.forwarding_curves,
+        "EUR-EURIBOR-1M": market.forwarding_curves["EUR-EURIBOR-6M"],
+    })
+    with pytest.raises(UnsupportedInputError, match="named-index coupon is unsupported"):
+        evaluate_cashflows(request, (unsupported,), named_market)
+
+
+def test_six_raw_swap_cases_keep_261_dated_flows():
+    root = Path(__file__).resolve().parents[1] / "fixtures"
+    cases = {
+        "minimal_eur_swap": 60,
+        "eur_ois_bootstrap": 60,
+        "validation/swap_2y_payer": 6,
+        "validation/swap_5y_receiver_spread": 15,
+        "validation/swap_10y_payer_spread": 30,
+        "validation/swap_30y_receiver": 90,
+    }
+    total = 0
+    for name, expected_rows in cases.items():
+        request = read_request(root / name / "Input/ore.xml")
+        market = build_market(request, load_market_snapshot(request))
+        flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
+        result = price(request.context, request.portfolio, flows, market)
+        assert len(flows) == expected_rows, name
+        assert len(result.valuations) == 1, name
+        total += len(flows)
+    assert total == 261
+
+
 def test_discount_and_projection_shocks_are_independent():
     request, market, specs = _raw()
     base, base_flows = _pv(request, market, specs, NAMED_INDEX_FORWARD)

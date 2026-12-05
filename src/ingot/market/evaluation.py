@@ -35,7 +35,7 @@ def evaluate_cashflows(
     specs: tuple[CashflowSpec, ...],
     built_market: BuiltMarket | None = None,
     *,
-    projection_mode: str = CONTRACTUAL_PERIOD_FORWARD,
+    projection_mode: str = NAMED_INDEX_FORWARD,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Evaluate schedules using explicit selected curves, fixings and FX spots.
 
@@ -161,6 +161,6 @@ def evaluate_cashflows(
         settings.evaluationDate = old_evaluation_date
 
 
-def compile_cashflows(request: RunRequest, *, projection_mode: str = CONTRACTUAL_PERIOD_FORWARD) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
+def compile_cashflows(request: RunRequest, *, projection_mode: str = NAMED_INDEX_FORWARD) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Compatibility facade: compile contractual schedules then evaluate markets."""
     return evaluate_cashflows(request, compile_cashflow_specs(request), projection_mode=projection_mode)

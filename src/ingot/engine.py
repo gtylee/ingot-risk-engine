@@ -11,7 +11,8 @@ from ingot.capfloor import CapFloorMarket, price_capfloor, strip_normal_optionle
 from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
 from ingot.market import (build_market, capfloor_calibration_specs,
                            compile_capfloor_contracts, compile_cashflow_specs,
-                           evaluate_cashflows, load_market_snapshot)
+                           evaluate_cashflows, load_market_snapshot,
+                           NAMED_INDEX_FORWARD)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
 
@@ -34,7 +35,8 @@ def run(ore_xml: Path):
     snapshot = load_market_snapshot(request)
     built_market = build_market(request, snapshot)
     specs = compile_cashflow_specs(request)
-    flows = evaluate_cashflows(request, specs, built_market)
+    flows = evaluate_cashflows(request, specs, built_market,
+                               projection_mode=NAMED_INDEX_FORWARD)
     linear_trades = tuple(t for t in request.portfolio if not isinstance(t, CapFloorTrade))
     linear_result = price(request.context, linear_trades, flows, built_market)
 
