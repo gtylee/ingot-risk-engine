@@ -8,7 +8,8 @@ import QuantLib as ql
 import pytest
 
 from ingot.products.raw_capfloor import (price_raw_usd_capfloor,
-                                         read_raw_usd_capfloor_case)
+                                         read_raw_usd_capfloor_case,
+                                         SuppliedCapFloorMarketRoles)
 
 
 ORIGINAL = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples")
@@ -22,6 +23,11 @@ def test_original_capfloor_selectors_and_complete_selected_quote_grid():
     assert (case.pricing_market, case.vol_curve_id, case.vol_type, case.index,
             case.discount_curve_id) == ("xois_eur", "USD_CF_N", "Normal",
                                        "USD-LIBOR-3M", "Yield/USD/USD1D")
+    assert (case.pricing_discount_curve_id, case.projection_curve_id,
+            case.vol_mapping_id, case.input_type, case.settlement_days,
+            case.interpolation_method) == (
+            "Yield/USD/USD-IN-EUR", "Yield/USD/USD3M", "default (implicit)",
+            "TermVolatilities (implicit)", 0, "BicubicSpline (implicit)")
     assert len(case.expiries) == 12 and len(case.strikes) == 19
     assert case.selected_quote_count == 228
     assert [(t.trade_id, t.option_type, t.position, t.cap_strike, t.floor_strike)
@@ -43,6 +49,66 @@ def test_original_selector_mutation_fails_closed(tmp_path):
         read_raw_usd_capfloor_case(folder / "ore_capfloor.xml")
 
 
+def _copied_case(tmp_path):
+    exposure = tmp_path / "Examples/Exposure/Input"
+    shared = tmp_path / "Examples/Input"
+    exposure.mkdir(parents=True)
+    shared.mkdir(parents=True)
+    root = ET.parse(ORE).getroot()
+    setup = {x.get("name"): x.text.strip() for x in root.findall("./Setup/Parameter")}
+    shutil.copy(ORE, exposure / "ore_capfloor.xml")
+    shutil.copy(ORE.parent / setup["portfolioFile"], exposure / setup["portfolioFile"])
+    for field in ("curveConfigFile", "marketConfigFile", "marketDataFile", "pricingEnginesFile"):
+        name = Path(setup[field]).name
+        shutil.copy(ORIGINAL / "Input" / name, shared / name)
+    return exposure / "ore_capfloor.xml", exposure, shared
+
+
+@pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
+@pytest.mark.parametrize("file,locator,value,expected", [
+    ("marketConfigFile", "./DiscountingCurves[@id='xois_eur']/DiscountingCurve[@currency='USD']",
+     "Yield/USD/USD1D", "trade discount mapping"),
+    ("marketConfigFile", "./IndexForwardingCurves[@id='default']/Index[@name='USD-LIBOR-3M']",
+     "Yield/USD/USD1D", "projection mapping"),
+    ("marketConfigFile", "./CapFloorVolatilities[@id='default']/CapFloorVolatility[@currency='USD']",
+     "CapFloorVolatility/USD/OTHER", "volatility mapping"),
+    ("curveConfigFile", ".//CapFloorVolatility[CurveId='USD_CF_N']/InputType",
+     "CapletVolatilities", "InputType"),
+])
+def test_original_selected_market_mutations_fail_closed(tmp_path, file, locator, value, expected):
+    ore, _, shared = _copied_case(tmp_path)
+    setup = {x.get("name"): x.text.strip() for x in ET.parse(ore).getroot().findall("./Setup/Parameter")}
+    path = shared / Path(setup[file]).name
+    tree = ET.parse(path)
+    node = tree.getroot().find(locator)
+    if node is None and file == "curveConfigFile":
+        node = ET.SubElement(next(x for x in tree.getroot().findall(".//CapFloorVolatility")
+                                  if x.findtext("CurveId") == "USD_CF_N"), "InputType")
+    assert node is not None
+    node.text = value
+    tree.write(path)
+    with pytest.raises(ValueError, match=expected):
+        read_raw_usd_capfloor_case(ore)
+
+
+@pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
+def test_original_paths_and_duplicate_schedule_rule_fail_closed(tmp_path):
+    ore, exposure, _ = _copied_case(tmp_path)
+    tree = ET.parse(ore)
+    tree.getroot().find("./Setup/Parameter[@name='inputPath']").text = "../Input"
+    tree.write(ore)
+    with pytest.raises(ValueError, match="inputPath"):
+        read_raw_usd_capfloor_case(ore)
+    shutil.copy(ORE, ore)
+    portfolio = next(x for x in exposure.iterdir() if x.name != "ore_capfloor.xml")
+    tree = ET.parse(portfolio)
+    rules = tree.getroot().find("./Trade/CapFloorData/LegData/ScheduleData/Rules")
+    ET.SubElement(rules, "Rule").text = "Forward"
+    tree.write(portfolio)
+    with pytest.raises(ValueError, match="duplicate cap/floor schedule"):
+        read_raw_usd_capfloor_case(ore)
+
+
 def _synthetic_market(asof):
     q = ql.Date(asof.day, asof.month, asof.year)
     discount = ql.YieldTermStructureHandle(ql.FlatForward(q, .02, ql.Actual365Fixed()))
@@ -51,6 +117,11 @@ def _synthetic_market(asof):
         q, ql.UnitedStates(ql.UnitedStates.Settlement), ql.Following,
         .01, ql.Actual365Fixed(), ql.Normal))
     return discount, forward, vol
+
+
+ROLES = SuppliedCapFloorMarketRoles("synthetic:flat-pricing-discount",
+    "synthetic:flat-projection", "synthetic:constant-normal-optionlet",
+    "unbuilt:source-stripping-discount", "derived_test_only")
 
 
 def _derived_trade(kind, position):
@@ -72,13 +143,14 @@ def test_derived_ql_cap_floor_collar_parity_and_position_sign():
         trade = _derived_trade(kind, 1)
         values[kind] = price_raw_usd_capfloor(trade, asof=asof,
             discount_curve=discount, forwarding_curve=forward,
-            optionlet_volatility=vol, historical_fixings={})
+            optionlet_volatility=vol, historical_fixings={}, market_roles=ROLES)
         assert values[kind].source == "caller_supplied_ql_market"
+        assert values[kind].market_roles == ROLES
     assert values["collar"].signed_npv == pytest.approx(
         values["cap"].signed_npv - values["floor"].signed_npv, abs=1e-8)
     short = price_raw_usd_capfloor(_derived_trade("cap", -1), asof=asof,
         discount_curve=discount, forwarding_curve=forward,
-        optionlet_volatility=vol, historical_fixings={})
+        optionlet_volatility=vol, historical_fixings={}, market_roles=ROLES)
     assert short.signed_npv == pytest.approx(-values["cap"].signed_npv, abs=1e-12)
 
 
@@ -88,8 +160,73 @@ def test_supplied_market_reference_and_future_fixing_fail_closed():
     with pytest.raises(ValueError, match="references"):
         price_raw_usd_capfloor(trade, asof=date(2026, 2, 6),
             discount_curve=discount, forwarding_curve=forward,
-            optionlet_volatility=vol, historical_fixings={})
+            optionlet_volatility=vol, historical_fixings={}, market_roles=ROLES)
     with pytest.raises(ValueError, match="historical_fixings"):
         price_raw_usd_capfloor(trade, asof=date(2026, 2, 5),
             discount_curve=discount, forwarding_curve=forward,
-            optionlet_volatility=vol, historical_fixings={date(2026, 2, 6): .01})
+            optionlet_volatility=vol, historical_fixings={date(2026, 2, 6): .01},
+            market_roles=ROLES)
+
+
+@pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
+def test_original_missing_fixing_rejected_even_with_hostile_global_history():
+    trade = read_raw_usd_capfloor_case(ORE).trades[0]
+    asof = date(2016, 2, 5)
+    discount, forward, vol = _synthetic_market(asof)
+    index = ql.USDLibor(ql.Period("3M"), forward)
+    old_date = ql.Settings.instance().evaluationDate
+    old_today = ql.Settings.instance().enforcesTodaysHistoricFixings
+    ql.Settings.instance().evaluationDate = ql.Date(5, 2, 2016)
+    ql.Settings.instance().enforcesTodaysHistoricFixings = False
+    index.addFixing(ql.Date(21, 12, 2015), .012, True)
+    try:
+        with pytest.raises(ValueError, match="2015-12-21"):
+            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+                forwarding_curve=forward, optionlet_volatility=vol,
+                historical_fixings={}, market_roles=ROLES)
+        with pytest.raises(ValueError, match="pre-existing USD-LIBOR"):
+            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+                forwarding_curve=forward, optionlet_volatility=vol,
+                historical_fixings={date(2015, 12, 21): .012}, market_roles=ROLES)
+        assert ql.Settings.instance().enforcesTodaysHistoricFixings is False
+        assert index.hasHistoricalFixing(ql.Date(21, 12, 2015))
+    finally:
+        index.clearFixings()
+        ql.Settings.instance().evaluationDate = old_date
+        ql.Settings.instance().enforcesTodaysHistoricFixings = old_today
+
+
+@pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
+def test_original_contracts_with_explicit_fixing_and_synthetic_market():
+    case = read_raw_usd_capfloor_case(ORE)
+    discount, forward, vol = _synthetic_market(case.asof)
+    results = [price_raw_usd_capfloor(trade, asof=case.asof,
+               discount_curve=discount, forwarding_curve=forward,
+               optionlet_volatility=vol,
+               historical_fixings={date(2015, 12, 21): .012}, market_roles=ROLES)
+               for trade in case.trades]
+    assert [x.signed_npv for x in results] == pytest.approx(
+        [-58624.19088498072, 22648.712510596328, 35975.478374384365], abs=1e-7)
+    assert results[2].signed_npv == pytest.approx(
+        -results[0].signed_npv - results[1].signed_npv, abs=1e-8)
+
+
+def test_today_fixing_requires_explicit_value_and_restores_setting():
+    trade = _derived_trade("cap", 1)
+    asof = date(2027, 9, 21)
+    discount, forward, vol = _synthetic_market(asof)
+    old = ql.Settings.instance().enforcesTodaysHistoricFixings
+    ql.Settings.instance().enforcesTodaysHistoricFixings = False
+    try:
+        with pytest.raises(ValueError, match="2027-09-21"):
+            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+                forwarding_curve=forward, optionlet_volatility=vol,
+                historical_fixings={}, market_roles=ROLES)
+        with pytest.raises(ValueError, match="today fixing policy"):
+            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+                forwarding_curve=forward, optionlet_volatility=vol,
+                historical_fixings={}, market_roles=ROLES,
+                today_fixing_policy="forecast")
+        assert ql.Settings.instance().enforcesTodaysHistoricFixings is False
+    finally:
+        ql.Settings.instance().enforcesTodaysHistoricFixings = old
