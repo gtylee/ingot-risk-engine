@@ -66,7 +66,8 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                         or definition.domain != "interest_rate" or not isinstance(definition.source_key, QuoteKey)):
                     raise UnsupportedSensitivityError("EUR zero-rate quote representation required")
             elif kind == "INDEX_CURVE":
-                if (definition.key.qualifier != "EUR-EURIBOR-6M" or definition.representation != "market_rate"
+                if (definition.key.qualifier != "EUR-EURIBOR-6M"
+                        or definition.representation not in {"market_rate", "zero_rate"}
                         or definition.unit != "decimal" or definition.currency != "EUR"
                         or definition.domain != "interest_rate" or not isinstance(definition.source_key, QuoteKey)):
                     raise UnsupportedSensitivityError("EURIBOR-6M raw market-rate quote required")

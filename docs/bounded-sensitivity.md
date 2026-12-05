@@ -68,3 +68,16 @@ quotes and cannot be selected for a shift. A quoted rate of `0.0` remains an
 active helper and is rebuilt normally. This prevents an omitted helper from
 producing a false zero delta or gamma; the zero-rate regression compares cold,
 warm and fresh market outputs.
+
+`reprice_raw_request` connects unchanged supported raw ORE pricing inputs to
+source-quote sensitivities. It reads the existing `RunRequest` and selected
+`MarketSnapshot`, resolves each `QuoteKey` to an exact direct-zero curve quote
+or oriented FX spot, bumps that source value, and independently calls
+`build_market`, `evaluate_cashflows`, and `price` for base, up, and down states.
+The result carries the selected trade IDs and base-currency P&L unit; each
+factor retains its ORE label, source quote ID, quote unit and actual shift.
+The cache holds only immutable selected quote data, never a `BuiltMarket` or
+QuantLib handle. Tests use the unchanged `minimal_eur_swap` and `fx_gbp_usd`
+fixtures, compare each up/down NPV against a separate raw market rebuild, and
+confirm cold, warm and fresh results agree. This raw pricing path does not run
+scenario, XVA, par conversion or model recalibration.

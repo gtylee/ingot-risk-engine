@@ -1,0 +1,120 @@
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ingot.adapters.ore_input import read_request
+from ingot.market import build_market, compile_cashflow_specs, evaluate_cashflows, load_market_snapshot
+from ingot.market_graph import MarketBuildCache
+from ingot.ore_definitions import parse_sensitivity_xml
+from ingot.pricing import price
+from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayoutEntry,
+                                QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
+from ingot.sensitivity.raw_request import reprice_raw_request
+from ingot.sensitivity.resolver import UnsupportedSensitivityError, resolve_sensitivity
+
+
+ROOT = Path(__file__).resolve().parents[2] / "fixtures"
+SWAP = ROOT / "minimal_eur_swap/Input/ore.xml"
+FX = ROOT / "fx_gbp_usd/Input/ore.xml"
+
+
+def registry_for(ore_xml):
+    request = read_request(ore_xml)
+    snapshot = load_market_snapshot(request)
+    if ore_xml == SWAP:
+        discount = RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "1Y"})
+        index = RiskFactorKey("INDEX_CURVE", "EUR-EURIBOR-6M", {"tenor": "1Y"})
+        discount_qid = snapshot.curve_quotes[snapshot.currency_discount_curves["EUR"]][0][0]
+        index_qid = snapshot.curve_quotes[snapshot.index_forward_curves["EUR-EURIBOR-6M"]][0][0]
+        registry = RiskFactorRegistry((
+            RiskFactorDefinition(discount, "zero_rate", "decimal", "EUR", "interest_rate", QuoteKey(discount_qid)),
+            RiskFactorDefinition(index, "zero_rate", "decimal", "EUR", "interest_rate", QuoteKey(index_qid))),
+            (ORELayout("raw-v1", (
+                ORELayoutEntry(OREFactorLabel("DiscountCurve", "EUR", 0), discount),
+                ORELayoutEntry(OREFactorLabel("IndexCurve", "EUR-EURIBOR-6M", 0), index))),))
+        xml = '''<SensitivityAnalysis><DiscountCurves><DiscountCurve ccy="EUR">
+        <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme>
+        <ShiftTenors>1Y</ShiftTenors></DiscountCurve></DiscountCurves><IndexCurves>
+        <IndexCurve index="EUR-EURIBOR-6M"><ShiftType>Absolute</ShiftType>
+        <ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme>
+        <ShiftTenors>1Y</ShiftTenors></IndexCurve></IndexCurves>
+        <ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
+        return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    spot = RiskFactorKey("FX_SPOT", "EUR/GBP")
+    registry = RiskFactorRegistry((RiskFactorDefinition(spot, "spot", "quote_per_base", "EUR", "fx",
+                                                      QuoteKey("FX/RATE/EUR/GBP")),),
+                                  (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("FXSpot", "EURGBP", 0), spot),)),))
+    xml = '''<SensitivityAnalysis><FxSpots><FxSpot ccypair="EURGBP">
+    <ShiftType>Relative</ShiftType><ShiftSize>0.01</ShiftSize>
+    <ShiftScheme>Central</ShiftScheme></FxSpot></FxSpots>
+    <ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
+    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+
+
+def independent_price(ore_xml, qid, bumped, trade_ids):
+    request = read_request(ore_xml)
+    snapshot = load_market_snapshot(request)
+    values = dict(snapshot.quote_values)
+    values[qid] = bumped
+    curve_quotes = {name: tuple((quote_id, values[quote_id]) for quote_id, _ in entries)
+                    for name, entries in snapshot.curve_quotes.items()}
+    fx = {pair: values[f"FX/RATE/{pair[0]}/{pair[1]}"] for pair in snapshot.fx_spots}
+    changed = replace(snapshot, quote_values=values, curve_quotes=curve_quotes, fx_spots=fx)
+    market = build_market(request, changed)
+    flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
+    priced = price(request.context, request.portfolio, flows, market)
+    return sum(priced.npvs[trade_id] for trade_id in trade_ids)
+
+
+def test_unchanged_raw_swap_source_quote_up_down_and_cache():
+    registry, shifts = registry_for(SWAP)
+    request = read_request(SWAP)
+    original = load_market_snapshot(request)
+    cache = MarketBuildCache()
+    args = dict(shifts=shifts, registry=registry, compute_gamma=False,
+                trade_ids=(request.portfolio[0].trade_id,))
+    cold = reprice_raw_request(SWAP, cache=cache, **args)
+    warm = reprice_raw_request(SWAP, cache=cache, **args)
+    clean = reprice_raw_request(SWAP, **args)
+    assert cold.currency == "EUR" and cold.asof == request.context.asof
+    assert [(s.npv, s.fingerprint) for s in cold.result.scenarios] == [
+        (s.npv, s.fingerprint) for s in warm.result.scenarios] == [
+        (s.npv, s.fingerprint) for s in clean.result.scenarios]
+    assert all(s.reused == 1 for s in warm.result.scenarios)
+    assert [s.direction for s in cold.result.scenarios] == ["base", "up", "down", "up", "down"]
+    for factor in cold.result.factors:
+        qid = factor.shift.source_key.value
+        base_value = original.quote_values[qid]
+        up = independent_price(SWAP, qid, base_value + factor.actual_shift, cold.trade_ids)
+        down = independent_price(SWAP, qid, base_value - factor.actual_shift, cold.trade_ids)
+        assert factor.delta_pnl == pytest.approx((up - down) / 2, abs=1e-8)
+        assert factor.shift.unit == "decimal" and factor.gamma_pnl is None
+    assert original.quote_values == load_market_snapshot(request).quote_values
+
+
+def test_unchanged_raw_fx_source_quote_report_units_and_reprice():
+    registry, shifts = registry_for(FX)
+    request = read_request(FX)
+    selected = (request.portfolio[0].trade_id,)
+    result = reprice_raw_request(FX, shifts=shifts, registry=registry,
+                                 compute_gamma=False, trade_ids=selected)
+    factor = result.result.factors[0]
+    qid = factor.shift.source_key.value
+    base = load_market_snapshot(request).quote_values[qid]
+    assert result.currency == "EUR" and result.trade_ids == selected
+    assert factor.shift.unit == "quote_per_base"
+    assert factor.actual_shift == pytest.approx(0.0075)
+    assert factor.delta_pnl == pytest.approx((
+        independent_price(FX, qid, base + factor.actual_shift, selected)
+        - independent_price(FX, qid, base - factor.actual_shift, selected)) / 2, abs=1e-10)
+
+
+def test_raw_source_mismatch_and_built_node_rejected_before_pricing():
+    registry, shifts = registry_for(SWAP)
+    with pytest.raises(UnsupportedSensitivityError, match="built-node"):
+        reprice_raw_request(SWAP, shifts=(replace(shifts[0], source_key=BuiltNodeKey("curve")),),
+                            registry=registry, compute_gamma=False)
+    with pytest.raises(UnsupportedSensitivityError, match="differs from registered"):
+        reprice_raw_request(SWAP, shifts=(replace(shifts[0], source_key=QuoteKey("ZERO/MISSING")),),
+                            registry=registry, compute_gamma=False)

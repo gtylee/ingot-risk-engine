@@ -81,6 +81,7 @@ def reprice_raw_dual_curve(*, asof: date, shifts: Sequence[ResolvedShift],
         if (spec.key not in base or
                 (spec.key.kind == "INDEX_CURVE" and spec.key not in active_index_factors)
                 or not isinstance(spec.source_key, QuoteKey)
+                or (spec.key.kind == "INDEX_CURVE" and spec.representation != "market_rate")
                 or spec.kind not in {"absolute", "relative"}
                 or spec.scheme not in {"forward", "backward", "central"}
                 or registry.resolve(spec.key).source_key != spec.source_key):
