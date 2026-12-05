@@ -2,20 +2,28 @@
 
 The implementation uses exact Gaussian exponential moments under the supplied
 EUR domestic account measure. FX reset amounts and at-par index coupons stay
-path dependent through their fixing dates; no native ORE output is consumed.
+path dependent through their fixing dates. Projection curves and fixing data
+are bound to the pinned raw Exposure inputs. Native scenario-date FX settlement
+parity remains gated because supplied paths carry no scenario yield curves.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 from math import exp, isfinite
 from types import MappingProxyType
+from pathlib import Path
 from typing import Mapping
 
 import numpy as np
 import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
+from ingot.market_builders.exposure_assembly import (ExposureMarketAssembly,
+    _PINNED_FIXINGS_SHA256)
+from ingot.market_builders.exposure_usd import ExposureUsdSources
+from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.domestic_transition import (DomesticGaussianSpec,
@@ -61,6 +69,9 @@ class ExposureCCSPathValues:
     model_spec_fingerprint: str
     model_fingerprints: tuple[str, str]
     curve_fingerprints: tuple[str, str]
+    projection_curve_fingerprints: tuple[tuple[str, str], ...]
+    path_arrays_fingerprint: str
+    domestic_deflator: np.ndarray
     source_sha256: tuple[tuple[str, str], ...]
     scope: str = "source_ccs_gaussian_path_exposure_no_native_xva_acceptance"
 
@@ -78,8 +89,17 @@ class ExposureCCSPathValues:
         if (not self.dates or self.identity.clock_reference_date != self.dates[0]
                 or self.identity.measure != DOMESTIC_BANK_ACCOUNT
                 or len(self.model_fingerprints) != 2 or len(self.curve_fingerprints) != 2
-                or not self.model_spec_fingerprint or set(self.marks_eur) != set(self.paid_eur)):
+                or len(self.projection_curve_fingerprints) != 3
+                or {key for key, _ in self.projection_curve_fingerprints} != {
+                    "EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M"}
+                or not self.model_spec_fingerprint or len(self.path_arrays_fingerprint) != 64
+                or set(self.marks_eur) != set(self.paid_eur)):
             raise ValueError("CCS path values require the source domestic identity")
+        deflator = np.array(self.domestic_deflator, dtype=float, copy=True)
+        if deflator.shape != shape or not np.isfinite(deflator).all() or np.any(deflator <= 0):
+            raise ValueError("CCS result requires its original positive domestic deflator")
+        deflator.setflags(write=False)
+        object.__setattr__(self, "domestic_deflator", deflator)
         if any(len(row.local_amount) != len(self.identity.path_ids)
                or len(row.paid_amount_eur) != len(self.identity.path_ids)
                for row in self.ledger):
@@ -90,10 +110,11 @@ class ExposureCCSPathValues:
                 or paths.model_spec_fingerprint != self.model_spec_fingerprint
                 or paths.model_fingerprints != self.model_fingerprints
                 or paths.curve_fingerprints != self.curve_fingerprints
+                or _path_arrays_fingerprint(paths) != self.path_arrays_fingerprint
                 or trade_id not in self.marks_eur):
-            raise ValueError("CCS gains require matching identity, models, curves and grid")
-        gain = self.marks_eur[trade_id] * paths.domestic_deflator
-        gain = gain + np.cumsum(self.paid_eur[trade_id] * paths.domestic_deflator, axis=0)
+            raise ValueError("CCS gains require the exact priced path arrays and original domestic account")
+        gain = self.marks_eur[trade_id] * self.domestic_deflator
+        gain = gain + np.cumsum(self.paid_eur[trade_id] * self.domestic_deflator, axis=0)
         gain.setflags(write=False)
         return gain
 
@@ -101,8 +122,23 @@ class ExposureCCSPathValues:
 _FX_WEIGHT = np.array((0.0, 0.0, 1.0, -1.0, 1.0))
 
 
+def _path_arrays_fingerprint(paths: DomesticGaussianPaths) -> str:
+    digest = sha256()
+    for name in ("rate_domestic", "rate_foreign", "log_domestic_account",
+                 "log_foreign_account", "log_fx_spot"):
+        values = np.ascontiguousarray(getattr(paths, name), dtype=np.float64)
+        digest.update(name.encode("ascii"))
+        digest.update(repr(values.shape).encode("ascii"))
+        digest.update(values.tobytes())
+    return digest.hexdigest()
+
+
 def _qd(day: date) -> ql.Date:
     return ql.Date.from_date(day)
+
+
+def _py(day: ql.Date) -> date:
+    return date(day.year(), day.month(), day.dayOfMonth())
 
 
 def _index(name: str):
@@ -113,6 +149,36 @@ def _index(name: str):
         return constructors[name]()
     except KeyError as exc:
         raise ExposureCCSPathError(f"unsupported floating index {name}") from exc
+
+
+def _source_fixings(source_market: ExposureMarketAssembly
+                    ) -> tuple[dict[tuple[str, date], float], str, Path]:
+    input_dir = (source_market.entrypoint.parent / "../../Input").resolve()
+    path = input_dir / "fixings_20160205.txt"
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ExposureCCSPathError("pinned Exposure fixing file is unavailable") from exc
+    digest = sha256(raw).hexdigest()
+    if (digest != _PINNED_FIXINGS_SHA256
+            or source_market.source_sha256.get("fixingDataFile") != digest):
+        raise ExposureCCSPathError("Exposure historical fixings differ from pinned raw source")
+    result = {}
+    for line in raw.decode("utf-8").splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1] not in {
+                "EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M",
+                "FX-ECB-EUR-USD"}:
+            continue
+        try:
+            key = (fields[1], date.fromisoformat(fields[0]))
+            value = float(fields[2])
+        except ValueError as exc:
+            raise ExposureCCSPathError("malformed pinned historical fixing") from exc
+        if key in result or key[1] > source_market.asof or not isfinite(value):
+            raise ExposureCCSPathError(f"duplicate, future or invalid raw fixing {key}")
+        result[key] = value
+    return result, digest, path
 
 
 def _build_spec(models: MultiCcyLgmParams,
@@ -130,7 +196,9 @@ def _build_spec(models: MultiCcyLgmParams,
 def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
               models: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve],
               projections: Mapping[str, DiscountCurve], initial_fx_spot: float,
-              observed_fixings: Mapping[tuple[str, date], float]) -> tuple[dict[date, int], DomesticGaussianSpec]:
+              source_market: ExposureMarketAssembly
+              ) -> tuple[dict[date, int], DomesticGaussianSpec,
+                         dict[tuple[str, date], float], tuple[tuple[str, str], ...], str]:
     if (set(models.ir_params) != {"EUR", "USD"} or set(models.fx_vols) != {"USD/EUR"}
             or paths.identity.measure != DOMESTIC_BANK_ACCOUNT
             or paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
@@ -146,6 +214,15 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
     if (book.source_sha256 != _PORTFOLIO_SHA256
             or book.fx_convention_sha256 != _CONVENTIONS_SHA256):
         raise ExposureCCSPathError("the pinned ORE Exposure CCS source hashes are required")
+    if (source_market.entrypoint.stem != "ore_ccs"
+            or source_market.asof != paths.grid.calendar_dates[0]
+            or source_market.source_sha256.get("portfolioFile") != book.source_sha256
+            or source_market.source_sha256.get("conventionsFile") != book.fx_convention_sha256):
+        raise ExposureCCSPathError("pinned raw Exposure CCS market inputs are required")
+    expected_missing = ("pricing:IndexForwardingCurves:USD-LIBOR-6M:Yield/USD/USD6M",)
+    if source_market.roles["pricing"].missing != expected_missing:
+        raise ExposureCCSPathError("Exposure CCS selected pricing dependencies differ")
+    observed_fixings, fixing_source_sha256, _ = _source_fixings(source_market)
     if (paths.model_spec_fingerprint != model_spec_fingerprint(models)
             or paths.model_fingerprints != tuple(parameter_fingerprint(models.ir_params[c])
                                                    for c in ("EUR", "USD"))):
@@ -167,8 +244,67 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
         if curve.reference_date != dates[0] or curve.day_counter != "ACT/365F":
             raise ExposureCCSPathError(f"{key} projection curve clock differs from paths")
     if (not isfinite(initial_fx_spot) or initial_fx_spot <= 0
-            or not np.allclose(paths.fx_spot[0], initial_fx_spot, rtol=0, atol=1e-12)):
+            or not np.allclose(paths.fx_spot[0], initial_fx_spot, rtol=0, atol=1e-12)
+            or not np.isclose(initial_fx_spot,
+                              source_market.roles["pricing"].local_to_eur("USD"),
+                              rtol=0, atol=1e-12)):
         raise ExposureCCSPathError("path FX must be EUR per USD and match the declared source spot")
+    source_discounts = source_market.roles["pricing"].discount_curves
+    projection_source = dict(source_market.roles["pricing"].index_curves)
+    input_dir = (source_market.entrypoint.parent / "../../Input").resolve()
+    usd6 = build_exposure_usd6m_closure(ExposureUsdSources(
+        input_dir / "curveconfig.xml", input_dir / "conventions.xml",
+        input_dir / "market_20160205.txt", source_market.asof))
+    projection_source["USD-LIBOR-6M"] = usd6.usd6m
+    fx_calendar = ql.JointCalendar(ql.TARGET(),
+        ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom())
+    projection_dates = set(dates)
+    projection_dates.add(_py(fx_calendar.advance(fx_calendar.adjust(_qd(dates[0])),
+                                                 2, ql.Days)))
+    for contract in book.contracts:
+        for coupon in contract.coupons:
+            if (coupon.payment_date <= dates[0] or coupon.index is None
+                    or coupon.fixing_date is None or coupon.fixing_date <= dates[0]):
+                continue
+            index = _index(coupon.index)
+            fixing = _qd(coupon.fixing_date)
+            value_date = index.valueDate(fixing)
+            end_date = index.fixingCalendar().advance(
+                index.fixingCalendar().advance(_qd(coupon.accrual_end), -2, ql.Days),
+                index.fixingDays(), ql.Days)
+            projection_dates.update((_py(value_date), _py(end_date)))
+        for event in contract.principal_events:
+            if (event.payment_date > dates[0] and event.reset_notional is not None
+                    and event.reset_notional.fixing_date > dates[0]):
+                fixing = _qd(event.reset_notional.fixing_date)
+                projection_dates.add(_py(fx_calendar.advance(fixing, 2, ql.Days)))
+    projection_dates_tuple = tuple(sorted(projection_dates))
+    for currency in ("EUR", "USD"):
+        source_curve = source_discounts[currency]
+        for day in projection_dates_tuple:
+            time = curves[currency].time_from_date(day)
+            expected_df = float(source_curve.discount(_qd(day)))
+            actual_df = float(curves[currency].discount(time))
+            if not np.isclose(actual_df, expected_df, rtol=1e-10, atol=1e-12):
+                raise ExposureCCSPathError(
+                    f"{currency} path discount curve differs from pinned raw market at {day}")
+    projection_fingerprints = []
+    for key, curve in sorted(projections.items()):
+        source_curve = projection_source[key]
+        if (curve.reference_date != dates[0] or curve.day_counter != "ACT/365F"
+                or source_curve.referenceDate() != _qd(dates[0])):
+            raise ExposureCCSPathError(f"{key} projection curve clock differs from pinned source")
+        for day in projection_dates_tuple:
+            time = curve.time_from_date(day)
+            expected_df = float(source_curve.discount(_qd(day)))
+            actual_df = float(curve.discount(time))
+            if not np.isclose(actual_df, expected_df, rtol=1e-10, atol=1e-12):
+                raise ExposureCCSPathError(
+                    f"{key} projection differs from pinned raw market at {day}")
+        fingerprint = curve_fingerprint(
+            curve, projection_dates_tuple,
+            tuple(curve.time_from_date(day) for day in projection_dates_tuple))
+        projection_fingerprints.append((key, fingerprint))
     date_index = {day: i for i, day in enumerate(dates)}
     needed = {dates[0]}
     for contract in book.contracts:
@@ -205,14 +341,8 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
                     and (coupon.index, coupon.fixing_date) not in observed_fixings):
                 raise ExposureCCSPathError(
                     f"missing historical index fixing {(coupon.index, coupon.fixing_date)}")
-    if any(not isinstance(key, tuple) or len(key) != 2
-           or not isinstance(key[0], str) or not key[0]
-           or not isinstance(key[1], date) for key in observed_fixings):
-        raise ExposureCCSPathError("observed fixing keys must be (index, date)")
-    if any(not isinstance(value, (int, float)) or not isfinite(value)
-           for value in observed_fixings.values()):
-        raise ExposureCCSPathError("observed source fixing must be finite")
-    return date_index, _build_spec(models, curves)
+    return (date_index, _build_spec(models, curves), observed_fixings,
+            tuple(projection_fingerprints), fixing_source_sha256)
 
 
 def _projection_rate_terms(coupon: CCSCoupon, projection: DiscountCurve,
@@ -352,7 +482,12 @@ def _event_rate(coupon: CCSCoupon, row: int, date_index: Mapping[date, int],
 def _fx_reset_adjustments(book: CCSContractBook,
                           curves: Mapping[str, DiscountCurve],
                           asof: date) -> dict[date, float]:
-    """Align model-time FX spots with ORE's fixing-date/value-date convention."""
+    """Align the t0 model spot with ORE's fixing-date/value-date convention.
+
+    The correction uses pinned as-of USD/EUR source curves. A scenario-date ORE
+    fixing comparison needs scenario discount curves, which domestic path objects
+    do not carry; this frozen correction does not claim that parity.
+    """
     calendar = ql.JointCalendar(ql.TARGET(),
         ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom())
     reference = _qd(asof)
@@ -384,7 +519,7 @@ def price_exposure_ccs_paths(
     book: CCSContractBook, paths: DomesticGaussianPaths,
     models: MultiCcyLgmParams, discount_curves: Mapping[str, DiscountCurve],
     projection_curves: Mapping[str, DiscountCurve], *, initial_fx_spot: float,
-    observed_fixings: Mapping[tuple[str, date], float],
+    source_market: ExposureMarketAssembly,
 ) -> ExposureCCSPathValues:
     """Price source CCS flows pathwise under the EUR domestic bank account.
 
@@ -393,8 +528,9 @@ def price_exposure_ccs_paths(
     covariance between their reset fixing, index fixing and payment numeraire.
     The result is a path valuation diagnostic; it does not calculate CVA/XVA.
     """
-    indices, spec = _validate(book, paths, models, discount_curves,
-                              projection_curves, initial_fx_spot, observed_fixings)
+    indices, spec, observed_fixings, projection_fingerprints, fixing_source_sha256 = _validate(
+        book, paths, models, discount_curves, projection_curves, initial_fx_spot,
+        source_market)
     dates, times = paths.grid.calendar_dates, paths.grid.model_times
     asof = dates[0]
     reset_adjustments = _fx_reset_adjustments(book, discount_curves, asof)
@@ -542,5 +678,8 @@ def price_exposure_ccs_paths(
 
     return ExposureCCSPathValues(dates, paths.identity, marks, paid, tuple(ledger),
         paths.model_spec_fingerprint, paths.model_fingerprints, paths.curve_fingerprints,
-        (("portfolio_ccs.xml", book.source_sha256),
-         ("fx_conventions.xml", book.fx_convention_sha256)))
+        projection_fingerprints, _path_arrays_fingerprint(paths), paths.domestic_deflator,
+        tuple(sorted({**source_market.source_sha256,
+                      "portfolio_ccs.xml": book.source_sha256,
+                      "fx_conventions.xml": book.fx_convention_sha256,
+                      "fixings_20160205.txt": fixing_source_sha256}.items())))

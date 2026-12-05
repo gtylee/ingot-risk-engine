@@ -1,5 +1,6 @@
 """Stochastic source CCS path economics and domestic-measure gain checks."""
 from datetime import date, timedelta
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 
@@ -60,15 +61,9 @@ def setup():
     projections = {name: view(f"projection:{name}", curve)
                    for name, curve in pricing.index_curves.items()}
     projections["USD-LIBOR-6M"] = view("projection:USD-LIBOR-6M", usd6.usd6m)
-    fixings = {}
-    for line in (shared / "fixings_20160205.txt").read_text().splitlines():
-        fields = line.split()
-        if len(fields) == 3 and fields[1] in {
-                "EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M", "FX-ECB-EUR-USD"}:
-            fixings[fields[1], date.fromisoformat(fields[0])] = float(fields[2])
     spot = pricing.local_to_eur("USD")
     deterministic = price_original_exposure_ccs(ENTRY)
-    return book, curves, projections, fixings, spot, deterministic
+    return book, curves, projections, market, spot, deterministic
 
 
 def _paths(setup, *, alpha: float, fx_vol: float, count: int = 4):
@@ -105,10 +100,10 @@ def _paths(setup, *, alpha: float, fx_vol: float, count: int = 4):
 
 
 def test_zero_vol_limit_matches_independent_deterministic_ccs(setup):
-    book, curves, projections, fixings, spot, deterministic = setup
+    book, curves, projections, market, spot, deterministic = setup
     models, paths = _paths(setup, alpha=0.0, fx_vol=0.0)
     values = price_exposure_ccs_paths(book, paths, models, curves, projections,
-                                      initial_fx_spot=spot, observed_fixings=fixings)
+                                      initial_fx_spot=spot, source_market=market)
     for trade, npv in deterministic.npv_eur.items():
         np.testing.assert_allclose(values.marks_eur[trade][0], npv, rtol=0, atol=2e-6)
         assert np.max(np.abs(values.marks_eur[trade]
@@ -117,10 +112,10 @@ def test_zero_vol_limit_matches_independent_deterministic_ccs(setup):
 
 
 def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
-    book, curves, projections, fixings, spot, _ = setup
+    book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.004, fx_vol=0.08, count=8)
     values = price_exposure_ccs_paths(book, paths, models, curves, projections,
-                                      initial_fx_spot=spot, observed_fixings=fixings)
+                                      initial_fx_spot=spot, source_market=market)
     trade = "XCCY_Swap_EUR_USD_RESET"
     first_reset = next(c for c in book.contracts[2].coupons
                        if c.leg_no == 1 and c.number == 2)
@@ -167,13 +162,19 @@ def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
     gain = values.deflated_gain(trade, paths)
     assert gain.shape == paths.fx_spot.shape
     assert np.isfinite(gain).all()
+    doubled_account = replace(paths, log_domestic_account=2.0 * paths.log_domestic_account)
+    assert doubled_account.identity == paths.identity
+    assert doubled_account.model_spec_fingerprint == paths.model_spec_fingerprint
+    assert doubled_account.curve_fingerprints == paths.curve_fingerprints
+    with pytest.raises(ValueError, match="exact priced path arrays"):
+        values.deflated_gain(trade, doubled_account)
 
 
 def test_deflated_ccs_gain_is_a_martingale_within_sampling_error(setup):
-    book, curves, projections, fixings, spot, _ = setup
+    book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.002, fx_vol=0.04, count=512)
     values = price_exposure_ccs_paths(book, paths, models, curves, projections,
-                                      initial_fx_spot=spot, observed_fixings=fixings)
+                                      initial_fx_spot=spot, source_market=market)
     gain = values.deflated_gain("XCCY_Swap_EUR_USD_RESET", paths)
     reference = float(gain[0].mean())
     for day in (date(2016, 8, 5), date(2018, 2, 5), date(2021, 2, 5)):
@@ -185,18 +186,16 @@ def test_deflated_ccs_gain_is_a_martingale_within_sampling_error(setup):
 
 
 def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
-    book, curves, projections, fixings, spot, _ = setup
+    book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.0, fx_vol=0.0)
     wrong_orientation = MultiCcyLgmParams(models.ir_params,
         {"EUR/USD": ((), (0.0,))}, models.correlation)
     with pytest.raises(ExposureCCSPathError, match="EUR/USD paths"):
         price_exposure_ccs_paths(book, paths, wrong_orientation, curves, projections,
-                                 initial_fx_spot=spot, observed_fixings=fixings)
-    missing = dict(fixings)
-    first_historical = next(c for c in book.contracts[0].coupons
-                            if c.payment_date > ASOF and c.index is not None
-                            and c.fixing_date <= ASOF)
-    missing.pop((first_historical.index, first_historical.fixing_date))
-    with pytest.raises(ExposureCCSPathError, match="missing historical index fixing"):
+                                 initial_fx_spot=spot, source_market=market)
+    source_hashes = dict(market.source_sha256)
+    source_hashes["fixingDataFile"] = "0" * 64
+    unbound_fixing_source = replace(market, source_sha256=source_hashes)
+    with pytest.raises(ExposureCCSPathError, match="historical fixings differ"):
         price_exposure_ccs_paths(book, paths, models, curves, projections,
-                                 initial_fx_spot=spot, observed_fixings=missing)
+                                 initial_fx_spot=spot, source_market=unbound_fixing_source)
