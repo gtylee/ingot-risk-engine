@@ -1,18 +1,23 @@
 """Source-backed raw Exposure EUR/USD additional-results report adapter."""
 from copy import deepcopy
 from datetime import date
+from math import log
 from pathlib import Path
 import shutil
+from statistics import NormalDist
 import xml.etree.ElementTree as ET
 
 import pytest
+import QuantLib as ql
 
 from ingot.adapters.ore_input import UnsupportedInputError, _parse_portfolio
 from ingot.domain import RunRequest, ValuationContext
 from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.reports.additional_results import render_configured_additional_results
 from ingot.reports.exposure_fx_additional_results import (
+    ExposureFxOptionPopulation,
     ExposureFxAdditionalResultsError,
+    populate_exposure_fx_option_additional_results,
     populate_exposure_fx_forward_additional_results,
 )
 
@@ -58,6 +63,10 @@ def _request(
         market_configuration,
         {"npv": "npv.csv"},
     )
+
+
+def _empty_request(tmp_path: Path) -> RunRequest:
+    return _request(tmp_path, ())
 
 
 def test_original_exposure_fx_forward_uses_source_curves_fx_and_reports_npv(tmp_path):
@@ -119,7 +128,7 @@ def test_original_exposure_fx_forward_uses_source_curves_fx_and_reports_npv(tmp_
     assert "FXFWD_EURUSD_10Y,fairForwardRate,double,1.352818343682" in csv
 
 
-def test_original_exposure_unsupported_options_and_expired_forward_fail_closed(tmp_path):
+def test_original_exposure_option_terms_are_read_only_by_scoped_adapter(tmp_path):
     raw_portfolio = RAW_EXPOSURE / "portfolio_fx.xml"
     all_source_forwards = _raw_forward_subset(
         tmp_path, {"FXFWD_EURUSD_10Y", "FXFWD_MATURING"},
@@ -133,10 +142,131 @@ def test_original_exposure_unsupported_options_and_expired_forward_fail_closed(t
     with pytest.raises(UnsupportedInputError, match="unsupported trade type 'fxoption'"):
         _parse_portfolio(raw_portfolio)
 
-    expired = _raw_forward_subset(tmp_path, {"FXFWD_MATURING"})
-    assert expired[0].maturity == ASOF
-    with pytest.raises(ExposureFxAdditionalResultsError, match="settled at the valuation date"):
-        populate_exposure_fx_forward_additional_results(_request(tmp_path, expired))
+    options = populate_exposure_fx_option_additional_results(_empty_request(tmp_path))
+    assert tuple(value.trade_id for value in options.evaluations) == (
+        "FX_CALL_OPTION_EURUSD_10Y", "FX_PUT_OPTION_EURUSD_10Y", "FX_CALL_MATURING",
+    )
+    trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
+    with pytest.raises(ExposureFxAdditionalResultsError, match="empty typed portfolio"):
+        populate_exposure_fx_option_additional_results(_request(tmp_path, (trade,)))
+
+
+def test_original_fx_option_adapter_rejects_changed_pricing_engine(tmp_path):
+    source_input = tmp_path / "Examples" / "Input"
+    source_exposure = tmp_path / "Examples" / "Exposure" / "Input"
+    source_input.mkdir(parents=True)
+    source_exposure.mkdir(parents=True)
+    shutil.copyfile(RAW_INPUT / "todaysmarket.xml", source_input / "todaysmarket.xml")
+    shutil.copyfile(RAW_EXPOSURE / "ore_fx.xml", source_exposure / "ore_fx.xml")
+    shutil.copyfile(RAW_EXPOSURE / "portfolio_fx.xml", source_exposure / "portfolio_fx.xml")
+    engine_path = source_input / "pricingengine.xml"
+    engine = ET.parse(RAW_INPUT / "pricingengine.xml")
+    engine.find("./Product[@type='FxOption']/Engine").text = "FdBlackScholesVanillaEngine"
+    engine.write(engine_path, encoding="utf-8", xml_declaration=True)
+
+    request = _request(
+        tmp_path,
+        (),
+        input_dir=source_exposure,
+        market_config_file=source_input / "todaysmarket.xml",
+    )
+    with pytest.raises(ExposureFxAdditionalResultsError, match="pricingengine.xml differs from pinned"):
+        populate_exposure_fx_option_additional_results(request)
+
+
+def test_same_day_source_fx_forward_has_native_expired_engine_results_and_zero_npv(tmp_path):
+    trade = _raw_forward_subset(tmp_path, {"FXFWD_MATURING"})[0]
+    assert trade.maturity == ASOF
+    population = populate_exposure_fx_forward_additional_results(_request(tmp_path, (trade,)))
+
+    assert population.evaluations[0].maturity == ASOF
+    assert population.pricing.npvs[trade.trade_id] == 0.0
+    assert population.pricing.valuations[0].npv_local == 0.0
+    assert population.pricing.valuations[0].npv_base == 0.0
+    assert dict(population.rows[0].instrument_results) == {
+        "fairForwardRate": 1.1,
+        "currency[1]": "USD",
+        "currency[2]": "EUR",
+    }
+    config_path = Path(__file__).parents[2] / "fixtures" / "additional_results" / "ore_fx_npv.xml"
+    csv = render_configured_additional_results(
+        parse_npv_report_config(config_path), population.rows,
+    )
+    assert "FXFWD_MATURING,fairForwardRate,double,1.100000000000" in csv
+    assert "FXFWD_MATURING,instMultiplier,double,1.000000000000" in csv
+    assert "FXFWD_MATURING,cashFlowResults[0]" not in csv
+
+
+def test_original_source_options_use_ql_garman_kohlhagen_and_native_additional_results(tmp_path):
+    population = populate_exposure_fx_option_additional_results(_empty_request(tmp_path))
+    assert isinstance(population, ExposureFxOptionPopulation)
+    call, put, expired = population.evaluations
+    assert (call.expiry, call.strike, call.npv_currency, call.expired) == (
+        date(2026, 3, 1), 1.1, "USD", False,
+    )
+    assert (put.expiry, put.strike, put.npv_currency, put.expired) == (
+        date(2026, 3, 1), 1.1, "USD", False,
+    )
+    assert (expired.expiry, expired.strike, expired.npv_currency, expired.expired) == (
+        ASOF, 1.0, "USD", True,
+    )
+    assert call.npv_local == pytest.approx(288852.4527052442, abs=1e-8, rel=1e-12)
+    assert put.npv_local == pytest.approx(85737.73606130417, abs=1e-8, rel=1e-12)
+    assert expired.npv_local == expired.npv_base == 0.0
+
+    call_row, put_row, expired_row = population.rows
+    assert call_row.multiplier == put_row.multiplier == 1_000_000.0
+    assert call_row.instrument_results["spot"] == 1.132337
+    assert call_row.instrument_results["strike"] == 1.1
+    assert call_row.instrument_results["volatility"] == pytest.approx(0.13628, abs=1e-14)
+    assert call_row.instrument_results["timeToExpiry"] == pytest.approx(10.073972602739726, abs=1e-14)
+    assert call_row.instrument_results["cashFlowResults"][0].currency == ""
+    assert call_row.instrument_results["cashFlowResults"][0].pay_date == date(2026, 3, 1)
+    assert dict(expired_row.instrument_results) == {}
+
+    # Independent Garman-Kohlhagen value in USD using source spot, both
+    # selected pricing curves, the raw 10Y ATM volatility, and the exact expiry.
+    ql_expiry = ql.Date(1, 3, 2026)
+    eur_df = float(population.market.discount_curves["EUR"].discount(ql_expiry))
+    usd_df = float(population.market.discount_curves["USD"].discount(ql_expiry))
+    forward = 1.132337 * eur_df / usd_df
+    sigma = 0.13628
+    t = 10.073972602739726
+    stdev = sigma * t ** 0.5
+    d1 = (log(forward / 1.1) + 0.5 * sigma * sigma * t) / stdev
+    d2 = d1 - stdev
+    normal = NormalDist()
+    call_unit = usd_df * (forward * normal.cdf(d1) - 1.1 * normal.cdf(d2))
+    put_unit = usd_df * (1.1 * normal.cdf(-d2) - forward * normal.cdf(-d1))
+    assert call.npv_local == pytest.approx(call_unit * 1_000_000, abs=1e-8, rel=1e-12)
+    assert put.npv_local == pytest.approx(put_unit * 1_000_000, abs=1e-8, rel=1e-12)
+
+    config_path = Path(__file__).parents[2] / "fixtures" / "additional_results" / "ore_fx_npv.xml"
+    csv = render_configured_additional_results(parse_npv_report_config(config_path), population.rows)
+    assert "FX_CALL_OPTION_EURUSD_10Y,isdaBaseProduct,string,Vanilla Option" in csv
+    assert "FX_CALL_OPTION_EURUSD_10Y,instMultiplier,double,1000000.000000000000" in csv
+    assert "FX_CALL_OPTION_EURUSD_10Y,spot,double,1.132337000000" in csv
+    assert "FX_CALL_OPTION_EURUSD_10Y,cashFlowResults[0],cashflows," in csv
+    assert "FX_CALL_MATURING,instMultiplier" not in csv
+
+
+def test_fx_option_adapter_restores_quantlib_global_settings(tmp_path):
+    settings = ql.Settings.instance()
+    previous_eval = settings.evaluationDate
+    previous_events = settings.includeReferenceDateEvents
+    previous_cashflows = settings.includeTodaysCashFlows
+    settings.evaluationDate = ql.Date(31, 12, 1999)
+    settings.includeReferenceDateEvents = True
+    settings.includeTodaysCashFlows = True
+    try:
+        populate_exposure_fx_option_additional_results(_empty_request(tmp_path))
+        assert settings.evaluationDate == ql.Date(31, 12, 1999)
+        assert settings.includeReferenceDateEvents is True
+        assert settings.includeTodaysCashFlows is True
+    finally:
+        settings.evaluationDate = previous_eval
+        settings.includeReferenceDateEvents = previous_events
+        settings.includeTodaysCashFlows = previous_cashflows
 
 
 def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tmp_path):

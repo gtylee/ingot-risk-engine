@@ -57,6 +57,19 @@ _FX_ENGINE = {
     "applicableDiscountFactor": "double", "currentNotional": "double",
     "notionalCurrency": "string", "cashFlowResults": "vector_cashflows",
 }
+_FX_ENGINE_MINIMUM = frozenset({"fairForwardRate", "currency[1]", "currency[2]"})
+_FX_OPTION_TRADE = {
+    "isdaAssetClass": "string", "isdaBaseProduct": "string",
+    "isdaSubProduct": "string", "isdaTransaction": "string",
+    "boughtCurrency": "string", "boughtAmount": "double",
+    "soldCurrency": "string", "soldAmount": "double",
+}
+_FX_OPTION_ENGINE = {
+    "spot": "double", "dividendDiscount": "double", "riskFreeDiscount": "double",
+    "forward": "double", "strike": "double", "volatility": "double",
+    "timeToExpiry": "double", "discountFactor": "double",
+    "cashFlowResults": "vector_cashflows",
+}
 _PRODUCTS = {
     "Swap": ("DiscountingSwapEngine", _SWAP_TRADE, {}, frozenset({
         "startDate", "isdaAssetClass", "isdaBaseProduct",
@@ -70,11 +83,11 @@ _PRODUCTS = {
         "isdaAssetClass", "isdaBaseProduct", "isdaSubProduct", "isdaTransaction",
         "soldCurrency", "boughtCurrency", "soldAmount", "boughtAmount",
         "valueDate", "payDate", "settlement",
-    }), frozenset({
-        "fairForwardRate", "currency[1]", "currency[2]", "fxSpot",
-        "discountFactor[1]", "discountFactor[2]", "legNPV[1]", "legNPV[2]",
-        "currentNotional", "notionalCurrency", "cashFlowResults",
-    })),
+    }), _FX_ENGINE_MINIMUM),
+    "FxOption": ("AnalyticEuropeanEngine", _FX_OPTION_TRADE, _FX_OPTION_ENGINE, frozenset({
+        "isdaAssetClass", "isdaBaseProduct", "isdaSubProduct", "isdaTransaction",
+        "boughtCurrency", "boughtAmount", "soldCurrency", "soldAmount",
+    }), frozenset(_FX_OPTION_ENGINE)),
 }
 
 
@@ -90,10 +103,11 @@ class AdditionalCashflowResult:
         if (isinstance(self.amount, bool) or not isinstance(self.amount, (int, float))
                 or not isfinite(self.amount)):
             raise ValueError("cashFlowResults amount must be a finite double")
-        if (not isinstance(self.currency, str) or len(self.currency) != 3
-                or not self.currency.isascii() or not self.currency.isalpha()
-                or self.currency != self.currency.upper()):
-            raise ValueError("cashFlowResults currency must be a three-letter code")
+        if (not isinstance(self.currency, str)
+                or (self.currency and (len(self.currency) != 3 or not self.currency.isascii()
+                                       or not self.currency.isalpha()
+                                       or self.currency != self.currency.upper()))):
+            raise ValueError("cashFlowResults currency must be empty or a three-letter code")
         if isinstance(self.pay_date, datetime) or not isinstance(self.pay_date, date):
             raise ValueError("cashFlowResults pay_date must be a date")
         object.__setattr__(self, "amount", float(self.amount))
@@ -126,7 +140,11 @@ class AdditionalTradeResults:
         unknown_instrument = set(instrument) - set(instrument_keys)
         if unknown_trade or unknown_instrument:
             raise ValueError(f"unsupported additional result key(s): {sorted(unknown_trade | unknown_instrument)}")
-        missing = (required_trade - set(trade)) | (required_instrument - set(instrument))
+        required_instrument_keys = required_instrument
+        if self.product == "FxOption" and not instrument:
+            # QuantLib's expired option setup returns zero NPV and no engine map.
+            required_instrument_keys = frozenset()
+        missing = (required_trade - set(trade)) | (required_instrument_keys - set(instrument))
         if missing:
             raise ValueError(f"missing required additional result key(s): {sorted(missing)}")
         if self.product == "Swap" and trade["notionalCurrency[1]"] != trade["notionalCurrency[2]"]:
@@ -146,7 +164,11 @@ class AdditionalTradeResults:
                 raise ValueError("fixed swap leg cannot carry floating index results")
         if self.product == "FxForward" and trade["settlement"] != "Physical":
             raise ValueError("only physical FX forward additional results are supported")
-        expected_taxonomy = ("Interest Rate", "IR Swap") if self.product == "Swap" else ("Foreign Exchange", "Forward")
+        expected_taxonomy = {
+            "Swap": ("Interest Rate", "IR Swap"),
+            "FxForward": ("Foreign Exchange", "Forward"),
+            "FxOption": ("Foreign Exchange", "Vanilla Option"),
+        }[self.product]
         if (trade["isdaAssetClass"], trade["isdaBaseProduct"]) != expected_taxonomy:
             raise ValueError("additional-results ISDA taxonomy does not match the product")
         for key in required_trade:
@@ -167,11 +189,21 @@ class AdditionalTradeResults:
             else:
                 _format(value, instrument_keys[key], 6, key)
         if self.product == "FxForward":
+            keys = set(instrument)
+            required_live_keys = set(_FX_ENGINE) - {"applicableDiscountFactor"}
+            if keys != _FX_ENGINE_MINIMUM and keys not in (
+                    required_live_keys, set(_FX_ENGINE)):
+                raise ValueError("FX forward engine results must be complete for live or same-day settlement")
+            if keys != _FX_ENGINE_MINIMUM:
+                cashflows = instrument["cashFlowResults"]
+                if (len(cashflows) != 2 or {flow.currency for flow in cashflows} !=
+                        {trade["soldCurrency"], trade["boughtCurrency"]}
+                        or any(flow.pay_date != trade["payDate"] for flow in cashflows)):
+                    raise ValueError("physical FX cashFlowResults must contain both pay-date currencies")
+        if self.product == "FxOption" and instrument:
             cashflows = instrument["cashFlowResults"]
-            if (len(cashflows) != 2 or {flow.currency for flow in cashflows} !=
-                    {trade["soldCurrency"], trade["boughtCurrency"]}
-                    or any(flow.pay_date != trade["payDate"] for flow in cashflows)):
-                raise ValueError("physical FX cashFlowResults must contain both pay-date currencies")
+            if len(cashflows) != 1 or cashflows[0].currency != "":
+                raise ValueError("live FX option CashFlowResults must match the native unit expected-flow record")
         _format(self.multiplier, "double", 6, "instMultiplier")
         object.__setattr__(self, "trade_data", MappingProxyType(trade))
         object.__setattr__(self, "instrument_results", MappingProxyType(instrument))
@@ -439,8 +471,8 @@ def populate_fx_forward_additional_results(
         raise ValueError("FX additional results require FXForward, EvaluatedFXForward, and BuiltMarket inputs")
     pay_date = evaluated.maturity
     if (evaluated.trade_id != trade.trade_id or pay_date is None or pay_date < trade.maturity
-            or pay_date <= market.asof or evaluated.npv_currency != trade.sold_currency):
-        raise ValueError("FX forward evaluation must match an unsettled physical trade and sold-currency NPV")
+            or pay_date < market.asof or evaluated.npv_currency != trade.sold_currency):
+        raise ValueError("FX forward evaluation must match a physical trade settling today or later and sold-currency NPV")
 
     bought, sold = trade.bought_currency, trade.sold_currency
     spot_key = (bought, sold)  # Native builder requests forCcy + domCcy.
@@ -497,6 +529,30 @@ def populate_fx_forward_additional_results(
     for currency, curve in ((bought, bought_curve), (sold, sold_curve)):
         if curve.referenceDate().to_date() != market.asof:
             raise ValueError(f"{currency} discount curve reference date does not match the market asof")
+    trade_data = {
+        "isdaAssetClass": "Foreign Exchange",
+        "isdaBaseProduct": "Forward",
+        "isdaSubProduct": "",
+        "isdaTransaction": "",
+        "soldCurrency": sold,
+        "boughtCurrency": bought,
+        "soldAmount": trade.sold_amount,
+        "boughtAmount": trade.bought_amount,
+        "valueDate": trade.maturity,
+        "payDate": pay_date,
+        "settlement": "Physical",
+    }
+    if pay_date == market.asof:
+        # The pinned engine sets these before checking its event date. Under
+        # its default QuantLib Settings, a same-day payment has occurred.
+        return AdditionalTradeResults(
+            trade.trade_id, "FxForward", "DiscountingFxForwardEngine", trade_data,
+            {
+                "fairForwardRate": trade.sold_amount / trade.bought_amount,
+                "currency[1]": sold,
+                "currency[2]": bought,
+            }, multiplier,
+        )
     discount_factors = {
         bought: (float(bought_curve.discount(ql_asof)), float(bought_curve.discount(ql_pay_date))),
         sold: (float(sold_curve.discount(ql_asof)), float(sold_curve.discount(ql_pay_date))),
@@ -518,19 +574,6 @@ def populate_fx_forward_additional_results(
     else:
         current_notional, notional_currency = trade.bought_amount, bought
 
-    trade_data = {
-        "isdaAssetClass": "Foreign Exchange",
-        "isdaBaseProduct": "Forward",
-        "isdaSubProduct": "",
-        "isdaTransaction": "",
-        "soldCurrency": sold,
-        "boughtCurrency": bought,
-        "soldAmount": trade.sold_amount,
-        "boughtAmount": trade.bought_amount,
-        "valueDate": trade.maturity,
-        "payDate": pay_date,
-        "settlement": "Physical",
-    }
     instrument_results = {
         "fairForwardRate": fair_forward,
         "currency[1]": sold,
