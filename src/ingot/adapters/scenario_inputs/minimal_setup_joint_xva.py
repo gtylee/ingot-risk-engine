@@ -34,7 +34,7 @@ from ingot.adapters.product_inputs.minimal_setup_portfolio import (
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, parameter_fingerprint
-from ingot.simulation.minimal_setup_joint_paths import (
+from ingot.adapters.scenario_inputs.minimal_setup_joint_paths import (
     MinimalSetupJointPaths,
     simulate_minimal_setup_joint,
 )

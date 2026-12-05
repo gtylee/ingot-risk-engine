@@ -8,11 +8,14 @@ import numpy as np
 import pytest
 
 from ingot.curve_views import ContinuousCurveView
+from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
 from ingot.simulation.cross_asset_lgm import (
     CrossAssetLgmSpec, FxLgmFactor, cross_asset_fx_variance,
     cross_asset_transition,
 )
+from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGMParams
+from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
 ASOF = date(2026, 1, 2)
@@ -80,3 +83,31 @@ def test_fx_mean_requires_dated_curves_while_variance_does_not():
     with pytest.raises(ValueError, match="explicit dated curves"):
         cross_asset_transition(variance_only, 0.0, 1.3)
     assert cross_asset_fx_variance(variance_only, 1.3) > 0
+
+
+def test_generic_path_kernel_relabels_currencies_without_changing_seeded_paths():
+    grid = SimulationGrid((ASOF, date(2026, 7, 2), date(2027, 4, 2)),
+        (0.0, 0.5, 1.25), "Actual/Actual (ISDA)")
+
+    def simulate(currencies):
+        spec = _spec(currencies)
+        stream = SobolBridgeStream(19, grid.model_times, spec.factor_order,
+            tuple(range(8)), "domestic_cross_asset")
+        paths = simulate_cross_asset_paths(spec, grid, stream, 6,
+            initial_rate_states={code: 0.0 for code in currencies},
+            initial_fx_spots={spec.fx_factors[0].pair: 1.37})
+        return spec, paths
+
+    source, source_paths = simulate(("USD", "CAD"))
+    _, relabelled_paths = simulate(("CHF", "AUD"))
+    np.testing.assert_array_equal(source_paths.rate("USD"), relabelled_paths.rate("CHF"))
+    np.testing.assert_array_equal(source_paths.rate("CAD"), relabelled_paths.rate("AUD"))
+    np.testing.assert_array_equal(source_paths.fx_log_spot("CADUSD"),
+                                  relabelled_paths.fx_log_spot("AUDCHF"))
+    np.testing.assert_array_equal(source_paths.fx_log_spot("CADUSD")[0],
+                                  np.full(6, np.log(1.37)))
+    with pytest.raises(ValueError, match="cover the model"):
+        simulate_cross_asset_paths(source, source_paths.grid,
+            SobolBridgeStream(19, grid.model_times, source.factor_order,
+                tuple(range(8)), "domestic_cross_asset"), 4,
+            initial_rate_states={"USD": 0.0, "CAD": 0.0}, initial_fx_spots={})

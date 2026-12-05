@@ -11,11 +11,11 @@ import numpy as np
 from ingot.curve_views import ContinuousCurveView, curve_fingerprint
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.cross_asset_lgm import (
-    CrossAssetLgmSpec, FxLgmFactor, cross_asset_transition,
+    CrossAssetLgmSpec, FxLgmFactor,
 )
-from ingot.simulation.gaussian_integrals import psd_factor
+from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
 from ingot.simulation.grid import SimulationGrid
-from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint
+from ingot.simulation.lgm import LGMParams, parameter_fingerprint
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
@@ -145,13 +145,6 @@ def _cross_asset_spec(calibration: _JointCalibration,
         process_clock or calibration.process_clock)
 
 
-def _transition_moments(calibration: _JointCalibration,
-                         start: float, end: float) -> tuple[np.ndarray, np.ndarray]:
-    """Source test hook delegating exact moments to the generic LGM kernel."""
-    moments = cross_asset_transition(_cross_asset_spec(calibration), start, end)
-    return np.asarray(moments.mean), np.asarray(moments.covariance)
-
-
 def _check_source(calibration: _JointCalibration,
                   source: _ResolvedPathInput, path_count: int) -> None:
     if not isinstance(calibration, _JointCalibration):
@@ -191,37 +184,10 @@ def simulate_minimal_setup_joint(
         raise ValueError("joint path run_id must be nonempty")
     grid, stream = source.grid, source.stream
     spec = _cross_asset_spec(calibration, source.model.cross_asset, grid.model_clock)
-    draws = stream.draws(path_count=path_count)
-    n_dates = len(grid.model_times)
-    states = {currency: np.zeros((n_dates, path_count), dtype=float)
-              for currency in spec.currencies}
-    fx_states = {factor.pair: np.empty((n_dates, path_count), dtype=float)
-                 for factor in spec.fx_factors}
-    for factor in spec.fx_factors:
-        fx_states[factor.pair][0] = log(calibration.gbpeur_spot)
-    models = {currency: LGM1F(params) for currency, params in spec.rate_params}
-
-    for step, (start, end) in enumerate(zip(grid.model_times, grid.model_times[1:])):
-        moments = cross_asset_transition(spec, start, end)
-        covariance = np.asarray(moments.covariance)
-        try:
-            # ORE's NoSalvaging process uses the lower-triangular source order.
-            factor = np.linalg.cholesky(covariance)
-        except np.linalg.LinAlgError:
-            factor = psd_factor(covariance)
-        innovations = factor @ draws[step, :factor.shape[1], :]
-        for rate_index, currency in enumerate(spec.currencies):
-            states[currency][step + 1] = (states[currency][step]
-                + moments.mean[rate_index] + innovations[rate_index])
-        for fx_index, fx_factor in enumerate(spec.fx_factors):
-            base, quote = fx_factor.base_currency, fx_factor.quote_currency
-            domestic_change = models[quote].H(end) - models[quote].H(start)
-            foreign_change = models[base].H(end) - models[base].H(start)
-            row = len(spec.currencies) + fx_index
-            fx_states[fx_factor.pair][step + 1] = (
-                fx_states[fx_factor.pair][step] + moments.mean[row]
-                + domestic_change * states[quote][step]
-                - foreign_change * states[base][step] + innovations[row])
+    path_set = simulate_cross_asset_paths(spec, grid, stream, path_count,
+        initial_rate_states={currency: 0.0 for currency in spec.currencies},
+        initial_fx_spots={factor.pair: calibration.gbpeur_spot
+                          for factor in spec.fx_factors})
 
     dates = grid.calendar_dates
     eur_currency, gbp_currency = calibration.eur_fit.currency, calibration.gbp_fit.currency
@@ -230,13 +196,14 @@ def simulate_minimal_setup_joint(
     eur_curve_fp = curve_fingerprint(calibration.eur_curve, dates, eur_curve_times)
     gbp_curve_fp = curve_fingerprint(calibration.gbp_curve, dates, gbp_curve_times)
     identity = ScenarioIdentity(run_id, eur_currency, eur_currency, calibration.measure,
-        dates[0], grid.model_clock, tuple(range(path_count)))
-    return MinimalSetupJointPaths(grid, identity, states[eur_currency], states[gbp_currency],
-        fx_states[spec.fx_factors[0].pair], calibration.gbpeur_spot,
+        dates[0], grid.model_clock, path_set.path_ids)
+    return MinimalSetupJointPaths(grid, identity, path_set.rate(eur_currency),
+        path_set.rate(gbp_currency), path_set.fx_log_spot(spec.fx_factors[0].pair),
+        calibration.gbpeur_spot,
         parameter_fingerprint(calibration.eur_params),
         parameter_fingerprint(calibration.gbp_params), eur_curve_fp, gbp_curve_fp,
-        calibration.fit_fingerprint, stream.algorithm, stream.seed,
-        source.source_simulation_sha256, stream.factor_order, calibration.measure)
+        calibration.fit_fingerprint, path_set.stream_algorithm, path_set.stream_seed,
+        source.source_simulation_sha256, path_set.factor_order, path_set.measure)
 
 
 __all__ = ["MinimalSetupJointPaths", "simulate_minimal_setup_joint"]

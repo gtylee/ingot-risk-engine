@@ -15,14 +15,13 @@ from ingot.calibration.minimal_setup.joint import (
 )
 from ingot.calibration.minimal_setup.gbp import build_minimal_gbp_swaption_basket
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.adapters.scenario_inputs.minimal_setup_joint_paths import (
+    _cross_asset_spec, simulate_minimal_setup_joint,
+)
 from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.lgm_coordinates import effective_alpha
 from ingot.simulation.cross_asset_lgm import (
     CrossAssetLgmSpec, FxLgmFactor, cross_asset_transition,
-)
-from ingot.simulation.minimal_setup_joint_paths import (
-    _transition_moments,
-    simulate_minimal_setup_joint,
 )
 from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
 from ingot.simulation.sobol_bridge import SobolBridgeStream
@@ -104,8 +103,9 @@ def test_pinned_crosscclgm_target_prices_independent_black_reprice(joint):
             joint.gbp_params, joint.fx_fit.sigma_times, joint.fx_fit.sigma_values,
             joint.model_correlation)
         assert variance == pytest.approx(joint.fx_fit.model_variances[i], abs=1e-12)
-        _, independent_process_covariance = _transition_moments(
-            joint, 0.0, target.eur_time)
+        independent_process_covariance = cross_asset_transition(
+            _cross_asset_spec(joint), 0.0, target.eur_time).covariance
+        independent_process_covariance = np.asarray(independent_process_covariance)
         assert independent_process_covariance[2, 2] == pytest.approx(variance, abs=2e-12)
         option = ql.Option.Call if joint.fx_fit.option_types[i] == "Call" else ql.Option.Put
         price = ql.blackFormula(option, joint.fx_fit.strikes[i],
@@ -179,7 +179,8 @@ def _independent_process_moments(joint, start: float, end: float):
 
 def test_exact_transition_matches_independent_native_formula_and_fx_carry(joint):
     start, end = 0.9, 1.2  # crosses the EUR ACT/360 calibration knot in process time
-    mean, covariance = _transition_moments(joint, start, end)
+    moments = cross_asset_transition(_cross_asset_spec(joint), start, end)
+    mean, covariance = np.asarray(moments.mean), np.asarray(moments.covariance)
     expected_mean, expected_covariance = _independent_process_moments(joint, start, end)
     assert mean == pytest.approx(expected_mean, abs=2e-12, rel=2e-12)
     assert covariance == pytest.approx(expected_covariance, abs=2e-12, rel=2e-12)

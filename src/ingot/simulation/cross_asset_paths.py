@@ -1,0 +1,132 @@
+"""Generic path generation for an ordered LGM/FX model and resolved stream."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite, log
+from typing import Mapping
+
+import numpy as np
+
+from .cross_asset_lgm import CrossAssetLgmSpec, cross_asset_transition
+from .gaussian_integrals import psd_factor
+from .grid import SimulationGrid
+from .lgm import LGM1F
+from .sobol_bridge import SobolBridgeStream
+
+
+@dataclass(frozen=True, slots=True)
+class CrossAssetPaths:
+    """Immutable currency-keyed factor paths before scenario adaptation."""
+
+    grid: SimulationGrid
+    measure: str
+    factor_order: tuple[str, ...]
+    rate_states: tuple[tuple[str, np.ndarray], ...]
+    fx_log_spots: tuple[tuple[str, np.ndarray], ...]
+    path_ids: tuple[int, ...]
+    stream_algorithm: str
+    stream_seed: int
+
+    def __post_init__(self) -> None:
+        n_dates, n_paths = len(self.grid.model_times), len(self.path_ids)
+        rates = tuple(code for code, _ in self.rate_states)
+        fx_pairs = tuple(pair for pair, _ in self.fx_log_spots)
+        expected_factors = tuple(f"IR:{code}" for code in rates) + tuple(
+            f"FX:{pair}" for pair in fx_pairs)
+        if (not self.measure or not self.factor_order
+                or self.factor_order != expected_factors
+                or len(rates) != len(set(rates)) or len(fx_pairs) != len(set(fx_pairs))
+                or not self.path_ids or len(self.path_ids) != len(set(self.path_ids))
+                or not self.stream_algorithm or isinstance(self.stream_seed, bool)
+                or not isinstance(self.stream_seed, int) or self.stream_seed < 0):
+            raise ValueError("invalid ordered cross-asset path identity")
+        for field in ("rate_states", "fx_log_spots"):
+            normalized = []
+            for key, source in getattr(self, field):
+                values = np.array(source, dtype=float, copy=True)
+                if values.shape != (n_dates, n_paths) or not np.isfinite(values).all():
+                    raise ValueError(f"cross-asset {field} must be finite [date,path]")
+                values.setflags(write=False)
+                normalized.append((key, values))
+            object.__setattr__(self, field, tuple(normalized))
+
+    def rate(self, currency: str) -> np.ndarray:
+        try:
+            return dict(self.rate_states)[currency.upper()]
+        except KeyError as exc:
+            raise KeyError(f"no simulated LGM rate state for {currency}") from exc
+
+    def fx_log_spot(self, pair: str) -> np.ndarray:
+        try:
+            return dict(self.fx_log_spots)[pair.upper()]
+        except KeyError as exc:
+            raise KeyError(f"no simulated FX log spot for {pair}") from exc
+
+
+def simulate_cross_asset_paths(
+    spec: CrossAssetLgmSpec,
+    grid: SimulationGrid,
+    stream: SobolBridgeStream,
+    path_count: int,
+    *,
+    initial_rate_states: Mapping[str, float],
+    initial_fx_spots: Mapping[str, float],
+) -> CrossAssetPaths:
+    """Simulate ordered LGM states and FX log spots from explicit initial data."""
+    if (isinstance(path_count, bool) or not isinstance(path_count, int)
+            or path_count <= 0 or path_count > len(stream.path_ids)):
+        raise ValueError("path count must be a positive prefix of the resolved stream")
+    if (grid.model_clock != spec.process_clock
+            or tuple(stream.model_times) != tuple(grid.model_times)
+            or tuple(stream.factor_order) != spec.factor_order
+            or len(grid.model_times) < 2):
+        raise ValueError("cross-asset model, grid, and random stream identity differ")
+    raw_rates = tuple(initial_rate_states.items())
+    raw_fx = tuple(initial_fx_spots.items())
+    rate_initial = {code.upper(): float(value) for code, value in raw_rates}
+    fx_initial = {pair.upper(): float(value) for pair, value in raw_fx}
+    expected_rates = set(spec.currencies)
+    expected_fx = {factor.pair for factor in spec.fx_factors}
+    if (len(rate_initial) != len(raw_rates) or len(fx_initial) != len(raw_fx)
+            or set(rate_initial) != expected_rates or set(fx_initial) != expected_fx
+            or not all(isfinite(value) for value in rate_initial.values())
+            or not all(isfinite(value) and value > 0 for value in fx_initial.values())):
+        raise ValueError("explicit LGM initial states and oriented FX spots must cover the model")
+
+    n_dates = len(grid.model_times)
+    states = {currency: np.full((n_dates, path_count), rate_initial[currency], dtype=float)
+              for currency in spec.currencies}
+    fx_states = {pair: np.full((n_dates, path_count), log(fx_initial[pair]), dtype=float)
+                 for pair in expected_fx}
+    models = {currency: LGM1F(params) for currency, params in spec.rate_params}
+    draws = stream.draws(path_count=path_count)
+    for step, (start, end) in enumerate(zip(grid.model_times, grid.model_times[1:])):
+        moments = cross_asset_transition(spec, start, end)
+        covariance = np.asarray(moments.covariance, dtype=float)
+        try:
+            # The ordered Cholesky factor preserves the source's Sobol prefix.
+            factor = np.linalg.cholesky(covariance)
+        except np.linalg.LinAlgError:
+            factor = psd_factor(covariance)
+        innovations = factor @ draws[step, :factor.shape[1], :]
+        for rate_index, currency in enumerate(spec.currencies):
+            states[currency][step + 1] = (states[currency][step]
+                + moments.mean[rate_index] + innovations[rate_index])
+        for fx_index, fx_factor in enumerate(spec.fx_factors):
+            base, quote = fx_factor.base_currency, fx_factor.quote_currency
+            domestic_change = models[quote].H(end) - models[quote].H(start)
+            foreign_change = models[base].H(end) - models[base].H(start)
+            row = len(spec.currencies) + fx_index
+            fx_states[fx_factor.pair][step + 1] = (
+                fx_states[fx_factor.pair][step] + moments.mean[row]
+                + domestic_change * states[quote][step]
+                - foreign_change * states[base][step] + innovations[row])
+
+    path_ids = tuple(stream.path_ids[:path_count])
+    return CrossAssetPaths(grid, spec.measure, spec.factor_order,
+        tuple((currency, states[currency]) for currency in spec.currencies),
+        tuple((factor.pair, fx_states[factor.pair]) for factor in spec.fx_factors),
+        path_ids, stream.algorithm, stream.seed)
+
+
+__all__ = ["CrossAssetPaths", "simulate_cross_asset_paths"]
