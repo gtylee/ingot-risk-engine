@@ -1,0 +1,23 @@
+# Bounded ORE curves report contract
+
+The source is pinned ORE `bf423b2bfe863914618ff8062a28c58038a0d0ab`, specifically `OREAnalytics/orea/app/reportwriter.cpp::writeCurves`, `pricinganalytic.cpp`, `inputparameters.hpp`, `OREData/ored/utilities/dategrid.cpp`, and `todaysmarketparameters.cpp`. No C++ executable was run. The original 11-case inventory is pinned to the same commit.
+
+## Source contract
+
+ORE `writeCurves` writes `#Tenor,Date`, followed in order by the selected configuration's **discount** curves, named **yield** curves, **index forwarding** curves, **zero-inflation fixing** series, and **default-curve survival** series. Keys within each role follow the source map order. Yield and index entries are discount factors at each sampled date; inflation entries are index fixings; default entries are survival probabilities. FX spot is not a curves-report column. These different units cannot be placed in a single generic discount-factor map.
+
+The selected `curves.configuration` can differ from `Markets.pricing`. ORE's `default` configuration installs default IDs for every market object, then overlays any explicitly declared IDs. A missing `*Id` in the default configuration therefore does not mean the corresponding object is absent. The report must cover every selected source mapping unless ORE's `continueOnError` behavior is deliberately modeled; this candidate never skips a missing column.
+
+All ten active-curves requests in the selected 11-case matrix use `grid=240,1M` and `configuration=default`. ORE's `DateGrid` advances each tenor from the valuation date with the `TARGET` calendar and `Following` convention, normalizes twelve months to `1Y`, and removes calendar-adjusted duplicate dates. The default calendar is `TARGET`. ORE prints curve values to 15 fixed decimal places. An original MinimalSetup recorded report starts `#Tenor,Date,EUR,GBP,...` with `1M,2016-03-07,...` for its 2016-02-05 as-of date.
+
+For seven of the selected requests, the source market configuration requests **37 columns**: 5 discount, 4 yield, 17 index, 6 inflation, and 5 credit. MinimalSetup requests 12: 2 discount, 2 yield, 5 index, and 3 credit. `CurveBuilding/ore_discountratio_eur.xml` names a curves configuration absent from its source market XML; `MarketRisk/ore_sensi.xml` references a missing selected yield section. Those last two are explicit source-configuration blockers under the pinned inputs.
+
+## INGOT candidate and integration boundary
+
+`CurvesRequest.from_parameters(...)` parses the active analytic settings. `render_requested_curves(asof, request, market_config_xml, built_market, built_configuration=...)` returns a complete `curves.csv` string only when the selected source object set consists entirely of provenance-matched discount and index curves in the supplied typed `BuiltMarket`. It checks the as-of and market selection, validates every source mapping, samples the exact bounded TARGET grid, and rejects unsupported yield, inflation, credit, missing, or mismatched curves before returning CSV. No curve bootstrap, CLI wiring, or market construction is added. Existing original 11-case market objects do **not** yet satisfy this API, so this commit does not claim a newly accepted original curves analytic.
+
+`outputTodaysMarketCalibration=Y` requests an additional market-calibration report path in pinned ORE, separate from `curves.csv`. `CurvesRequest` preserves that flag, defaulting to ORE's `true`. The renderer rejects that request until the additional report exists; it only renders `curves.csv` for an explicit `N`. It cannot satisfy a full original request with calibration output by itself.
+
+Four original Exposure cases with `npv.additionalResults=Y` also request a **separate** `additional_results` report in pinned `pricinganalytic.cpp`. `additionalResultsReportPrecision=12` controls values in that report, whose columns are `TradeId,ResultId,ResultType,ResultValue`; these flags do not add columns to `npv.csv`. The minimal adapter follow-up is to parse the flags, retain them on a typed report request, and render the separate report from actual computed instrument additional data. If that data is unavailable, reject the additional report rather than dropping the flags. The inspected selected Exposure requests with these flags are `ore_fx.xml`, `ore_capfloor.xml`, `ore_ccs.xml`, and `ore_swaption.xml`.
+
+Focused tests exercise the 240-month normalized TARGET dates, ordered header and fixed precision, provenance mismatch, unsupported credit role, and unsupported grid/parameters. Existing original acceptance and six-swap gates are unchanged by this reporting-only candidate.
