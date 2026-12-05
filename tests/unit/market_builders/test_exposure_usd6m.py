@@ -1,0 +1,74 @@
+from dataclasses import replace
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+
+import QuantLib as ql
+import pytest
+
+from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.market_builders.exposure_usd6m import (
+    ExposureUsd6mSourceError, build_exposure_usd6m_closure, _basis_fair)
+
+
+INPUT = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Input')
+SOURCES = ExposureUsdSources(INPUT/'curveconfig.xml', INPUT/'conventions.xml',
+                             INPUT/'market_20160205.txt')
+
+
+@pytest.fixture(scope='module')
+def closure():
+    if not SOURCES.curveconfig.exists():
+        pytest.skip('pinned Exposure source snapshot unavailable')
+    return build_exposure_usd6m_closure(SOURCES)
+
+
+def test_raw_curve_roles_pillars_and_quote_repricing(closure):
+    assert closure.scope == 'pinned_raw_USD6M_projection_helper_diagnostic'
+    assert len(closure.pillars) == 21
+    assert [p.kind for p in closure.pillars].count('Deposit') == 5
+    assert [p.kind for p in closure.pillars].count('FRA') == 2
+    assert [p.kind for p in closure.pillars].count('Tenor Basis Swap') == 14
+    assert len({p.key for p in closure.pillars}) == 21
+    assert max(abs(p.residual) for p in closure.pillars) < 1e-10
+    assert all(a.maturity < b.maturity for a,b in zip(closure.pillars,closure.pillars[1:]))
+    assert closure.pillars[-1].maturity == date(2046,2,9)
+    assert all(p.quote < 0 for p in closure.pillars[7:])  # spread on USD3M receive leg
+    assert dict(closure.source_sha256) == {name:sha256(getattr(SOURCES,name).read_bytes()).hexdigest()
+                                           for name in ('curveconfig','conventions','market')}
+    usd = build_exposure_usd_closure(SOURCES)
+    for role in ('usd1d','usd3m'):
+        a,b = getattr(closure,role),getattr(usd,role)
+        assert tuple(a.dates()) == tuple(b.dates())
+        assert tuple(a.discounts()) == pytest.approx(tuple(b.discounts()), abs=0)
+    assert closure.usd6m.discount(ql.Date(9,2,2046)) > 0
+
+
+def test_basis_implied_spread_repriced_from_frozen_curve(closure):
+    old = ql.Settings.instance().evaluationDate
+    old_mode = ql.IborCoupon.usingAtParCoupons()
+    try:
+        ql.Settings.instance().evaluationDate = ql.Date(5,2,2016)
+        ql.IborCoupon.createAtParCoupons()
+        for pillar in closure.pillars[7:]:
+            tenor = ql.Period(pillar.key.rsplit('/',1)[1])
+            maturity, implied = _basis_fair(tenor,closure.usd6m,closure.usd3m,
+                                            closure.usd1d,ql.Date(5,2,2016))
+            assert date(maturity.year(),maturity.month(),maturity.dayOfMonth()) == pillar.maturity
+            assert implied == pytest.approx(pillar.quote, abs=1e-10)
+    finally:
+        ql.Settings.instance().evaluationDate = old
+        if old_mode: ql.IborCoupon.createAtParCoupons()
+        else: ql.IborCoupon.createIndexedCoupons()
+
+
+def test_source_pin_and_date_fail_closed(tmp_path):
+    if not SOURCES.curveconfig.exists():
+        pytest.skip('pinned Exposure source snapshot unavailable')
+    with pytest.raises(ExposureUsd6mSourceError, match='only pinned'):
+        build_exposure_usd6m_closure(replace(SOURCES,asof=date(2016,2,8)))
+    altered = tmp_path/'curveconfig.xml'
+    altered.write_bytes(SOURCES.curveconfig.read_bytes().replace(b'<CurveId>USD6M</CurveId>',
+        b'<CurveId>USD6M-CHANGED</CurveId>'))
+    with pytest.raises(ExposureUsd6mSourceError, match='curveconfig differs'):
+        build_exposure_usd6m_closure(replace(SOURCES,curveconfig=altered))
