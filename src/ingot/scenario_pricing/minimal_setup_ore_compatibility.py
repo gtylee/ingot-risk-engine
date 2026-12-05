@@ -50,6 +50,9 @@ class OreCompatibilityPaths:
         shape=(len(self.grid.calendar_dates),len(self.identity.path_ids))
         state=np.array(self.rate_states["EUR"],dtype=float,copy=True)
         nums=np.array(self.numeraires,dtype=float,copy=True)
+        asof=self.identity.clock_reference_date
+        qasof=ql.Date(asof.day,asof.month,asof.year)
+        clock=ql.ActualActual(ql.ActualActual.ISDA)
         if (self.grid.model_clock!="ACT/ACT-ISDA" or self.source_curve_clock!="ACT/360"
                 or self.identity.day_counter!=self.grid.model_clock
                 or self.identity.measure!="LGM" or self.identity.base_currency!="EUR"
@@ -59,8 +62,10 @@ class OreCompatibilityPaths:
                 or not np.isfinite(state).all() or not np.isfinite(nums).all()
                 or np.any(nums<=0) or not np.all(nums[0]==1)
                 or len(self.source_curve_times)!=shape[0]
-                or any(abs(t-(d-self.identity.clock_reference_date).days/360.)>1e-14
+                or any(not np.isfinite(t) or abs(t-(d-asof).days/360.)>1e-14
                        for d,t in zip(self.grid.calendar_dates,self.source_curve_times))
+                or any(abs(t-clock.yearFraction(qasof,ql.Date(d.day,d.month,d.year)))>1e-14
+                       for d,t in zip(self.grid.calendar_dates,self.grid.model_times))
                 or set(self.model_fingerprints)!={"EUR"}
                 or set(self.curve_fingerprints)!={"EUR"}
                 or len(self.stream_fingerprint)!=64):

@@ -38,6 +38,25 @@ separate 1,000-path source-count run has no corresponding recorded cube in
 this Git object. It produced CVA €19,958.5839074 and DVA €24,672.5481113.
 The original joint GBP/FX scenario market and report routing remain separate.
 
+The existing `ingot` command exposes the raw 1,000-path source route through
+an explicit compatibility option:
+
+```sh
+PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot.cli \
+  /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml \
+  --minimal-setup-compatibility \
+  --pinned-input /private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input \
+  --diagnostic-output /private/tmp/ingot-minimal-setup-cli
+```
+
+It validates the unchanged original and companion source inputs before
+publishing `npv.csv`, `flows.csv`, `curves.csv`, and separate
+`ingot_compatibility_*` cube, exposure, and manifest files. The cube column
+states `EUR/numeraire`; the manifest records ACT/ACT-ISDA process time,
+ACT/360 source curve time, source/model/stream fingerprints, requested
+analytics, and unavailable report details. This option is diagnostic. The
+one-argument CLI remains closed for the original simulation and XVA request.
+
 The earlier [sampled-tenor diagnosis](minimal-setup-expected-output-diagnosis.md)
 measured raw mark values against deflated cube values on an ACT/360 process
 grid. Those residuals remain useful as evidence of the coordinate and unit
