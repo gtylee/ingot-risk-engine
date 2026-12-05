@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ingot.scenario_pricing.minimal_setup_native_coordinate import (
+from ingot.adapters.scenario_inputs.minimal_setup_native_coordinate import (
     run_minimal_setup_native_coordinate_eur)
 from ingot.simulation.lgm import LGM1F, LGMParams
 

@@ -26,8 +26,8 @@ from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths
 from ingot.scenario_identity import canonical_day_counter
 from ingot.scenario_identity import ScenarioIdentity
 
-from ingot.scenario_pricing.capfloor_types import CapFloorPathValues
-from ingot.scenario_pricing.capfloor_market import (Curve, _pydate, _bachelier,
+from ingot.adapters.scenario_inputs.capfloor_types import CapFloorPathValues
+from ingot.adapters.scenario_inputs.capfloor_market import (Curve, _pydate, _bachelier,
     _source_capfloor_vol_decay, _constant_variance_source_vol)
 
 def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,

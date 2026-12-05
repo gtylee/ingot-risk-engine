@@ -23,7 +23,7 @@ from ingot.simulation.minimal_setup_joint_paths import (
     simulate_minimal_setup_joint,
 )
 from ingot.simulation.sobol_bridge import SobolBridgeStream
-from ingot.scenario_pricing.minimal_setup_joint_xva import run_minimal_setup_joint_xva
+from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import run_minimal_setup_joint_xva
 from ingot.reports.minimal_setup_xva import (
     postprocess_minimal_setup_joint,
     render_minimal_setup_joint_cubes,

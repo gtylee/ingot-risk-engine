@@ -47,5 +47,6 @@ class CapFloorPathValues:
 def capfloor_to_trade_mark_cube(result: CapFloorPathValues) -> TradeMarkCube:
     """Adapt USD path values into canonical raw exposure-cube order."""
     return TradeMarkCube((result.trade_id,), result.dates,
-        (tuple(map(tuple, result.values.T)),), "USD", result.identity.day_counter,
+        (tuple(map(tuple, result.values.T)),), result.identity.base_currency,
+        result.identity.day_counter,
         result.identity.path_ids, result.identity)

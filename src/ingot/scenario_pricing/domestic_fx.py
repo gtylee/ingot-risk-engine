@@ -9,6 +9,7 @@ import numpy as np
 
 from ingot.curve_views import curve_fingerprint
 from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.lgm import DiscountCurve, LGM1F, LGMParams, parameter_fingerprint
 
@@ -22,9 +23,13 @@ class DomesticFXForwardValues:
     deflated_cashflows: np.ndarray
     trade_id: str
     settlement_date: date
-    identity: object
+    identity: ScenarioIdentity
 
     def __post_init__(self):
+        dates = tuple(self.dates)
+        if (not dates or dates[0] != self.identity.clock_reference_date
+                or not self.trade_id or self.settlement_date not in dates):
+            raise ValueError("domestic FX values require an identity, trade, and settlement grid date")
         shape = (len(self.dates), len(self.identity.path_ids))
         for name in ("marks", "paid_cashflows", "deflated_marks", "deflated_cashflows"):
             value = np.array(getattr(self, name), dtype=float, copy=True)
@@ -32,6 +37,7 @@ class DomesticFXForwardValues:
                 raise ValueError(f"{name} must be a finite [date,path] array")
             value.setflags(write=False)
             object.__setattr__(self, name, value)
+        object.__setattr__(self, "dates", dates)
 
 
 def price_domestic_fx_forward(trade: FXForward, evaluated: EvaluatedFXForward,
@@ -43,7 +49,9 @@ def price_domestic_fx_forward(trade: FXForward, evaluated: EvaluatedFXForward,
         raise TypeError("contractual and evaluated FX forward inputs are required")
     domestic, foreign = paths.domestic_currency, paths.foreign_currency
     currencies = {domestic, foreign}
-    if (trade.trade_id != evaluated.trade_id or evaluated.maturity is None
+    if (paths.identity.base_currency != domestic
+            or paths.identity.measure_currency != domestic
+            or trade.trade_id != evaluated.trade_id or evaluated.maturity is None
             or {trade.bought_currency, trade.sold_currency} != currencies
             or set(models) != currencies or set(curves) != currencies):
         raise ValueError("FX contract, models, and curves must identify the path currency pair")

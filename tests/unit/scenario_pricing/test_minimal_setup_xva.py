@@ -8,8 +8,8 @@ import QuantLib as ql
 
 from ingot.exposure import numeraire_paths_from_date_path
 from ingot.calibration.minimal_setup_gbp import build_minimal_gbp_swaption_basket
-from ingot.scenario_pricing.minimal_setup_swap import price_minimal_setup_swap_paths
-from ingot.scenario_pricing.minimal_setup_xva import _extended_gbp_curve, run_minimal_setup_swap_xva
+from ingot.adapters.scenario_inputs.minimal_setup_swap import price_minimal_setup_swap_paths
+from ingot.adapters.scenario_inputs.minimal_setup_xva import _extended_gbp_curve, run_minimal_setup_swap_xva
 from ingot.simulation import LGMParams, MultiCcyLgmParams
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.random_streams import RandomStreamSpec

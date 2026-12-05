@@ -4,7 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ingot.scenario_pricing.raw_fx import price_raw_gbpusd_forward_scenarios
+from ingot.adapters.scenario_inputs.raw_fx import price_raw_gbpusd_forward_scenarios
+from ingot.scenario_pricing.fx import path_fx_rate, price_fx_forward_paths
 
 SOURCE = Path(__file__).resolve().parents[3] / "tests/fixtures/gbp_usd_ois_bootstrap/Input/ore.xml"
 MID = date(2016, 8, 5)
@@ -54,6 +55,15 @@ def test_raw_market_forward_carry_signed_payment_and_gain_martingale():
 def test_zero_volatility_is_deterministic_and_wrong_inputs_reject():
     result = run(path_count=7, fx_volatility_assumption=0)
     spot0 = result.paths.fx_spots["GBP/USD"][0, 0]
+    assert result.values.identity.base_currency == "USD"
+    assert result.values.identity.measure_currency == "USD"
+    np.testing.assert_array_equal(path_fx_rate(result.paths, "GBP", "USD"),
+                                  result.paths.fx_spots["GBP/USD"])
+    np.testing.assert_array_equal(path_fx_rate(result.paths, "USD", "GBP"),
+                                  1.0 / result.paths.fx_spots["GBP/USD"])
+    with pytest.raises(ValueError, match="exactly the oriented currency pair"):
+        price_fx_forward_paths(result.trade, result.evaluated, result.paths,
+                               {"USD": result.curves["USD"]})
     for i, t in enumerate(result.paths.grid.model_times):
         expected = (spot0 * result.curves["GBP"].discount(t)
                     / result.curves["USD"].discount(t))

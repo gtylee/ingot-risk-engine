@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from ingot.scenario_pricing.domestic_fx import price_domestic_fx_forward
-from ingot.scenario_pricing.raw_stochastic_fx import price_raw_stochastic_gbpusd_forward
+from ingot.adapters.scenario_inputs.raw_stochastic_fx import price_raw_stochastic_gbpusd_forward
 from ingot.simulation import LGMParams
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT
 
@@ -33,7 +33,10 @@ def run(**changes):
 def test_raw_stochastic_rate_fx_gain_settlement_and_provenance():
     result = run()
     assert result.paths.identity.measure == DOMESTIC_BANK_ACCOUNT
+    assert result.paths.identity.base_currency == "USD"
     assert result.paths.identity.measure_currency == "USD"
+    assert result.paths.foreign_currency == "GBP"
+    assert result.values.identity == result.paths.identity
     assert result.values.settlement_date == result.evaluated.maturity == date(2017, 2, 8)
     assert result.values.settlement_date != result.trade.maturity
     assert result.spot_quote_ids == ("FX/RATE/EUR/GBP", "FX/RATE/EUR/USD")
@@ -85,3 +88,6 @@ def test_wrong_model_clock_currency_and_source_fingerprint_reject():
     with pytest.raises(ValueError, match="source model or curve"):
         price_domestic_fx_forward(result.trade, result.evaluated, result.paths,
                                   result.models, wrong_curves)
+    with pytest.raises(ValueError, match="models, and curves"):
+        price_domestic_fx_forward(result.trade, result.evaluated, result.paths,
+                                  result.models, {"USD": result.curves["USD"]})

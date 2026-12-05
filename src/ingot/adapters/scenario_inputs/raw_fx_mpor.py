@@ -19,9 +19,9 @@ from ingot.exposure.closeout import (CloseoutCreditAdjustment, DefaultProbabilit
                                      DeflatedCloseoutPaths, deflate_closeout_paths,
                                      integrate_closeout_credit)
 from ingot.exposure.lifecycle_credit import BoundNettingCredit
-from ingot.scenario_pricing.raw_fx_credit import (RawStochasticFxCreditRun,
+from ingot.adapters.scenario_inputs.raw_fx_credit import (RawStochasticFxCreditRun,
                                                    bind_stochastic_fx_exposure_credit)
-from ingot.scenario_pricing.raw_stochastic_fx import RawStochasticGbpUsdForwardRun
+from ingot.adapters.scenario_inputs.raw_stochastic_fx import RawStochasticGbpUsdForwardRun
 
 
 @dataclass(frozen=True, slots=True)

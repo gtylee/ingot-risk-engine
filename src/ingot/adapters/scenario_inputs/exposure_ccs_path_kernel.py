@@ -33,8 +33,8 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerp
 from ingot.products.ore_ccs_contract import (CCSCoupon, CCSContractBook,
     CCSPrincipalEvent, _CONVENTIONS_SHA256, _PORTFOLIO_SHA256)
 
-from ingot.scenario_pricing.exposure_ccs_path_types import ExposureCCSPathError
-from ingot.scenario_pricing.exposure_ccs_path_source import _qd, _py, _index
+from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
+from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _qd, _py, _index
 
 _FX_WEIGHT = np.array((0.0, 0.0, 1.0, -1.0, 1.0))
 

@@ -10,7 +10,7 @@ from ingot.calibration import SwaptionConvention, SwaptionQuoteSpec, source_curv
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.curve_views import ModelClockCurveView
 from ingot.exposure import CreditInputs
-from ingot.scenario_pricing.orchestration import (price_raw_calibrated_eur_swap_xva,
+from ingot.adapters.scenario_inputs.orchestration import (price_raw_calibrated_eur_swap_xva,
                                                     price_raw_eur_swap_scenarios)
 from ingot.simulation import LGMParams
 

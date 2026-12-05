@@ -20,7 +20,7 @@ from ingot.reports.minimal_setup_xva import (
     postprocess_minimal_setup,
 )
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.minimal_setup_xva import run_minimal_setup_swap_xva
+from ingot.adapters.scenario_inputs.minimal_setup_xva import run_minimal_setup_swap_xva
 
 
 ASOF = date(2016, 2, 5)

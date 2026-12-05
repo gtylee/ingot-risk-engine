@@ -218,7 +218,7 @@ def test_benchmark_grid_uses_canonical_curve_clock_and_exact_dates():
 
 def test_raw_eur_component_manifest_is_closed_and_verified():
     import hashlib
-    from ingot.scenario_pricing.orchestration import price_raw_eur_swap_scenarios
+    from ingot.adapters.scenario_inputs.orchestration import price_raw_eur_swap_scenarios
 
     repo = Path(__file__).resolve().parents[3]
     manifest = json.loads((repo / "tests/fixtures/fast_validation/raw_eur_component_manifest.json").read_text())

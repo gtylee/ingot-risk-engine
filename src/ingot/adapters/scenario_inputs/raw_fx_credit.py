@@ -10,7 +10,7 @@ from ingot.exposure import (DeflatedExposureProfiles, DiscountedMarkCube,
                             XvaResult, aggregate_exposures, compute_cva_dva,
                             deflate_marks, numeraire_paths_from_date_path)
 from ingot.exposure.lifecycle_credit import BoundNettingCredit
-from ingot.scenario_pricing.raw_stochastic_fx import RawStochasticGbpUsdForwardRun
+from ingot.adapters.scenario_inputs.raw_stochastic_fx import RawStochasticGbpUsdForwardRun
 
 
 @dataclass(frozen=True, slots=True)
