@@ -7,6 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 
 
@@ -17,7 +18,9 @@ def main() -> None:
     args = parser.parse_args()
     actual = build_minimal_setup_actual_eur_basket(args.source_input,
                                                      through_date=date(2041,1,1))
-    fit = fit_minimal_eur_ore_convention(actual,args.source_input,max_alpha=.2)
+    model_configuration = resolve_minimal_setup_lgm_calibration(
+        args.source_input,"EUR",actual.discount.source.day_counter)
+    fit = fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
     print("maximum target price residual",max(abs(x) for x in fit.price_residuals))
     for time, alpha in zip((*fit.alpha_times,
                             (actual.basket.instruments[-1].quote.expiry-date(2016,2,5)).days/360.),

@@ -101,8 +101,8 @@ def test_actual_gbp_eleven_target_ingot_fit():
 
 
 @pytest.mark.parametrize("filename,old,new,expected", [
-    ("simulation.xml", "<Strikes/>", "<Strikes>0.01</Strikes>", "ATM basket"),
-    ("simulation.xml", '<LGM ccy="default">', '<LGM ccy="other">', "default GBP LGM"),
+    ("simulation.xml", "<Strikes/>", "<Strikes>0.01</Strikes>", "reviewed ORE pin"),
+    ("simulation.xml", '<LGM ccy="default">', '<LGM ccy="other">', "missing for GBP and default"),
     ("todaysmarket.xml", "SwaptionVolatility/GBP/GBP_SWPTN",
      "SwaptionVolatility/GBP/OTHER", "pinned source"),
     ("curveconfig.xml", "<VolatilityType>Normal</VolatilityType>",

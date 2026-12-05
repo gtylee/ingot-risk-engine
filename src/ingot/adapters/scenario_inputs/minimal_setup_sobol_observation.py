@@ -17,6 +17,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
     aggregate_exposures, deflate_marks, numeraire_paths_from_scenario)
@@ -206,14 +207,16 @@ def run_minimal_setup_sobol_observation(native_input: Path, pythonore_input: Pat
     contract=value_original_minimal_setup_portfolio(native_input,pythonore_input)
     actual=build_minimal_setup_actual_eur_basket(native_input,
         through_date=date(2080,12,31) if market_view=="sampled_tenors" else date(2060,12,31))
-    fit=fit_minimal_eur_ore_convention(actual,native_input,max_alpha=.2)
+    model_configuration=resolve_minimal_setup_lgm_calibration(
+        native_input,"EUR",actual.discount.source.day_counter)
+    fit=fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
     observations=_observations(native_input,contract.asof)
     stream=_source_stream(native_input,observations,contract.asof,path_count,fit.source_simulation_sha256)
     if market_view=="sampled_tenors":
         pinned_sampled_tenors((native_input/"simulation.xml").read_bytes())
     dates=(contract.asof,)+observations
     grid=SimulationGrid(dates,stream.model_times,"ACT/360")
-    params=LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
+    params=LGMParams(fit.alpha_times,fit.alpha_values,(),(fit.kappa,),
         model_reference_date=contract.asof,model_day_counter="ACT/360",
         provenance=f"minimal-setup-ore-prorata:{fit.source_simulation_sha256}:{fit.source_curve_digest}")
     model=LGM1F(params)

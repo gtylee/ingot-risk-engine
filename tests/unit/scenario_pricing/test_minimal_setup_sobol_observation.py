@@ -49,10 +49,13 @@ def _source_curve():
 def test_ore_stream_increment_is_exact_first_factor_and_credit_is_seeded():
     result=_run(50)
     from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
+    from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
     from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
     actual=build_minimal_setup_actual_eur_basket(NATIVE,through_date=date(2060,12,31))
-    fit=fit_minimal_eur_ore_convention(actual,NATIVE,max_alpha=.2)
-    params=LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
+    model_configuration=resolve_minimal_setup_lgm_calibration(
+        NATIVE,"EUR",actual.discount.source.day_counter)
+    fit=fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
+    params=LGMParams(fit.alpha_times,fit.alpha_values,(),(fit.kappa,),
         model_reference_date=date(2016,2,5),model_day_counter='ACT/360')
     model=LGM1F(params)
     stream=_source_stream(NATIVE,result.paths.grid.calendar_dates[1:],

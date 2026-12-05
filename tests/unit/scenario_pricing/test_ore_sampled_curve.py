@@ -6,6 +6,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.adapters.scenario_inputs.ore_sampled_curve import OreSampledCurve, pinned_sampled_tenors
 from ingot.adapters.scenario_inputs.minimal_setup_sobol_observation import run_minimal_setup_sobol_observation
@@ -18,8 +19,10 @@ PYTHONORE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
 
 def test_source_tenor_nodes_and_log_interpolation_are_distinct_from_direct_bond():
     actual=build_minimal_setup_actual_eur_basket(NATIVE,through_date=date(2080,12,31))
-    fit=fit_minimal_eur_ore_convention(actual,NATIVE,max_alpha=.2)
-    model=LGM1F(LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
+    model_configuration=resolve_minimal_setup_lgm_calibration(
+        NATIVE,"EUR",actual.discount.source.day_counter)
+    fit=fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
+    model=LGM1F(LGMParams(fit.alpha_times,fit.alpha_values,(),(fit.kappa,),
         model_reference_date=date(2016,2,5),model_day_counter='ACT/360'))
     tenors=pinned_sampled_tenors((NATIVE/'simulation.xml').read_bytes())
     day=date(2021,2,5)

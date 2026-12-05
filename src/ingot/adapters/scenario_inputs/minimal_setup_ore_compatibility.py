@@ -17,6 +17,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
     aggregate_exposures, deflate_marks, numeraire_paths_from_date_path)
@@ -112,7 +113,9 @@ def run_minimal_setup_ore_compatibility(native_input: Path, pinned_input: Path,
     native_input,pinned_input=Path(native_input),Path(pinned_input)
     contract=value_original_minimal_setup_portfolio(native_input,pinned_input)
     actual=build_minimal_setup_actual_eur_basket(native_input,through_date=date(2080,12,31))
-    fit=fit_minimal_eur_ore_convention(actual,native_input,max_alpha=.2)
+    model_configuration=resolve_minimal_setup_lgm_calibration(
+        native_input,"EUR",actual.discount.source.day_counter)
+    fit=fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
     observations=_observations(native_input,contract.asof)
     source_stream=_source_stream(native_input,observations,contract.asof,path_count,
                                  fit.source_simulation_sha256)

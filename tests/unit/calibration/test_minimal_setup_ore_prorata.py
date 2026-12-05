@@ -1,14 +1,16 @@
 from datetime import date
 from math import exp, pi, sqrt
 from pathlib import Path
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup.ore_prorata import (
-    compile_prorata_cashflows, fit_minimal_eur_ore_convention,
-    price_prorata_swaption)
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
+from ingot.calibration.lgm.pro_rata import (
+    compile_pro_rata_cashflows, price_pro_rata_swaption)
+from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.simulation.lgm import LGM1F, LGMParams
 
@@ -23,7 +25,9 @@ def actual():
 
 @pytest.fixture(scope="module")
 def fit(actual):
-    return fit_minimal_eur_ore_convention(actual,SOURCE,max_alpha=.2)
+    configuration = resolve_minimal_setup_lgm_calibration(
+        SOURCE, "EUR", actual.discount.source.day_counter)
+    return fit_minimal_eur_ore_convention(actual,configuration,max_alpha=.2)
 
 
 def test_source_clock_and_eleven_market_prices(actual,fit):
@@ -48,7 +52,7 @@ def test_prorata_corrections_recover_ql_floating_pv_and_zero_alpha_parity(actual
         q_discount = ql.YieldTermStructureHandle(source_discount)
         q_projection = ql.YieldTermStructureHandle(source_projection)
         for inst,(expiry,term) in zip(actual.basket.instruments,actual.basket.observation.requested_basket):
-            cash = compile_prorata_cashflows(inst,actual.discount,actual.projection)
+            cash = compile_pro_rata_cashflows(inst,actual.discount,actual.projection)
             helper = ql.SwaptionHelper(ql.Period(expiry),ql.Period(term),
                 ql.QuoteHandle(ql.SimpleQuote(actual.basket.observation.source_volatility)),
                 ql.Euribor6M(q_projection),ql.Period(1,ql.Years),ql.Actual365Fixed(),
@@ -62,7 +66,8 @@ def test_prorata_corrections_recover_ql_floating_pv_and_zero_alpha_parity(actual
                          +sum(s*d for s,d in zip(cash.fixed_amount_corrections,
                                                    cash.fixed_discounts)))
             assert mapped_pv == pytest.approx(actual_pv, abs=1e-12)
-            zero = price_prorata_swaption(inst,cash,inst.asof,(),(0.,))
+            zero = price_pro_rata_swaption(inst,cash,(),(0.,),
+                model_clock="ACT/360",kappa=0.03)
             assert zero < 1e-12
     finally:
         ql.Settings.instance().evaluationDate = original
@@ -71,12 +76,12 @@ def test_prorata_corrections_recover_ql_floating_pv_and_zero_alpha_parity(actual
 
 
 def test_analytic_payoff_matches_independent_gaussian_quadrature(actual,fit):
-    model = LGM1F(LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
+    model = LGM1F(LGMParams(fit.alpha_times,fit.alpha_values,(),(fit.kappa,),
         model_reference_date=date(2016,2,5),model_day_counter="ACT/360"))
     nodes,weights = np.polynomial.legendre.leggauss(128)
     for inst in (actual.basket.instruments[0],actual.basket.instruments[5],
                  actual.basket.instruments[-1]):
-        cash = compile_prorata_cashflows(inst,actual.discount,actual.projection)
+        cash = compile_pro_rata_cashflows(inst,actual.discount,actual.projection)
         t = (inst.quote.expiry-inst.asof).days/360.
         zeta = model.zeta(t)
         std = sqrt(zeta)
@@ -106,18 +111,25 @@ def test_analytic_payoff_matches_independent_gaussian_quadrature(actual,fit):
             zs = (a+b)/2.+(b-a)*nodes/2.
             integral += (b-a)/2.*sum(w*payoff(float(z))*exp(-z*z/2.)/sqrt(2*pi)
                                       for z,w in zip(zs,weights))
-        priced = price_prorata_swaption(inst,cash,inst.asof,fit.alpha_times,fit.alpha_values)
+        priced = price_pro_rata_swaption(inst,cash,fit.alpha_times,fit.alpha_values,
+            model_clock=fit.model_clock,kappa=fit.kappa)
         assert priced == pytest.approx(integral, abs=1e-11)
 
 
 def test_wrong_clock_or_mapping_source_fails_closed(actual,tmp_path):
     inst = actual.basket.instruments[0]
-    cash = compile_prorata_cashflows(inst,actual.discount,actual.projection)
-    with pytest.raises(ValueError,match="ACT/360"):
-        price_prorata_swaption(inst,cash,inst.asof,(),(.01,),model_clock="ACT/365F")
+    cash = compile_pro_rata_cashflows(inst,actual.discount,actual.projection)
+    with pytest.raises(ValueError,match="unsupported explicit"):
+        price_pro_rata_swaption(inst,cash,(),(.01,),model_clock="ACT/ACT",kappa=.03)
+    configuration = resolve_minimal_setup_lgm_calibration(
+        SOURCE,"EUR",actual.discount.source.day_counter)
+    with pytest.raises(ValueError,match="proRata"):
+        fit_minimal_eur_ore_convention(actual,
+            replace(configuration,float_spread_mapping="nextCoupon"),max_alpha=.2)
     source = tmp_path/"simulation.xml"
     source.write_text((SOURCE/"simulation.xml").read_text().replace(
         "<ReversionType>HullWhite</ReversionType>",
         "<ReversionType>Hagan</ReversionType>",1))
-    with pytest.raises(ValueError,match="simulation XML differs"):
-        fit_minimal_eur_ore_convention(actual,tmp_path,max_alpha=.2)
+    with pytest.raises(ValueError,match="reviewed ORE pin"):
+        resolve_minimal_setup_lgm_calibration(
+            tmp_path,"EUR",actual.discount.source.day_counter)

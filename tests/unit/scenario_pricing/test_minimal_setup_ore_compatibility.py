@@ -10,6 +10,7 @@ import QuantLib as ql
 from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.adapters.product_inputs.minimal_setup_portfolio import value_original_minimal_setup_portfolio
 from ingot.adapters.scenario_inputs.minimal_setup_ore_compatibility import (
     run_minimal_setup_ore_compatibility)
@@ -57,7 +58,9 @@ def test_repricing_rejects_bypassed_split_clock_metadata():
     result=_run(50)
     paths=result.paths
     actual=build_minimal_setup_actual_eur_basket(NATIVE,through_date=date(2080,12,31))
-    fit=fit_minimal_eur_ore_convention(actual,NATIVE,max_alpha=.2)
+    model_configuration=resolve_minimal_setup_lgm_calibration(
+        NATIVE,"EUR",actual.discount.source.day_counter)
+    fit=fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
     model=LGM1F(LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
         model_reference_date=date(2016,2,5),model_day_counter='ACT/360',
         provenance=f'minimal-ore-compat:{fit.source_simulation_sha256}:{fit.source_curve_digest}'))

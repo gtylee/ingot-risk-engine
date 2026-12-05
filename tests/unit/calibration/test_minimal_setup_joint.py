@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import date
 from math import log
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,10 +17,14 @@ from ingot.calibration.minimal_setup.gbp import build_minimal_gbp_swaption_baske
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.lgm_coordinates import effective_alpha
+from ingot.simulation.cross_asset_lgm import (
+    CrossAssetLgmSpec, FxLgmFactor, cross_asset_transition,
+)
 from ingot.simulation.minimal_setup_joint_paths import (
     _transition_moments,
     simulate_minimal_setup_joint,
 )
+from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
     postprocess_minimal_setup_joint,
@@ -48,6 +51,12 @@ def test_pinned_minimalsetup_eur_gbp_and_cross_currency_baskets(joint):
     assert max(map(abs, joint.eur_fit.price_residuals)) <= 1e-8
     assert max(map(abs, joint.gbp_fit.price_residuals)) <= 1e-8
     assert max(map(abs, joint.fx_fit.price_residuals)) <= 1e-8
+    assert joint.eur_fit.alpha_values[0] == pytest.approx(.002723325977822455, abs=1e-10)
+    assert joint.eur_fit.alpha_values[-1] == pytest.approx(.004543448635407187, abs=1e-10)
+    assert joint.gbp_fit.alpha_values[0] == pytest.approx(.0019592890950792105, abs=1e-10)
+    assert joint.gbp_fit.alpha_values[-1] == pytest.approx(.0032972321233461317, abs=1e-10)
+    assert joint.fx_fit.sigma_values[0] == pytest.approx(.12930888291915732, abs=1e-10)
+    assert joint.fx_fit.sigma_values[-1] == pytest.approx(.12613327580079953, abs=1e-10)
     assert joint.eur_fit.model_clock == "ACT/360"
     assert joint.gbp_fit.model_clock == "ACT/365F"
     assert joint.fx_fit.eur_model_clock == "ACT/360"
@@ -185,11 +194,14 @@ def test_exact_transition_matches_independent_native_formula_and_fx_carry(joint)
     zero_params_gbp = LGMParams.constant(0.0, 0.03,
         model_reference_date=joint.gbp_params.model_reference_date,
         model_day_counter="ACT/365F", provenance="manual-zero-vol")
-    deterministic = SimpleNamespace(eur_params=zero_params_eur, gbp_params=zero_params_gbp,
-        fx_fit=SimpleNamespace(sigma_times=(), sigma_values=(0.0,)),
-        model_correlation=joint.model_correlation, eur_curve=joint.eur_curve,
-        gbp_curve=joint.gbp_curve)
-    carry_mean, carry_covariance = _transition_moments(deterministic, start, end)
+    deterministic = CrossAssetLgmSpec("EUR", ("EUR", "GBP"),
+        (("EUR", zero_params_eur), ("GBP", zero_params_gbp)),
+        (("EUR", joint.eur_curve), ("GBP", joint.gbp_curve)),
+        (FxLgmFactor("GBP", "EUR", (), (0.0,)),), joint.model_correlation,
+        "LGM", "Actual/Actual (ISDA)")
+    carry_moments = cross_asset_transition(deterministic, start, end)
+    carry_mean = np.asarray(carry_moments.mean)
+    carry_covariance = np.asarray(carry_moments.covariance)
     expected_carry = log(joint.gbp_curve.discount(end) / joint.gbp_curve.discount(start)
                          * joint.eur_curve.discount(start) / joint.eur_curve.discount(end))
     assert carry_mean == pytest.approx((0.0, 0.0, expected_carry), abs=1e-14)
@@ -197,7 +209,10 @@ def test_exact_transition_matches_independent_native_formula_and_fx_carry(joint)
 
 
 def test_joint_paths_use_exact_source_actual_actual_sobol_eur_prefix(joint):
-    paths = simulate_minimal_setup_joint(joint, ENGINE, path_count=50)
+    path_input = build_minimal_setup_joint_path_input(ENGINE,
+        asof=joint.eur_fit.model_reference_date, path_count=1000,
+        expected_simulation_sha256=dict(joint.source_hashes)["engine/simulation.xml"])
+    paths = simulate_minimal_setup_joint(joint, path_input, path_count=50)
     assert len(paths.grid.calendar_dates) == 82
     assert paths.grid.calendar_dates[-1] == date(2056, 8, 7)
     assert paths.grid.model_clock == "Actual/Actual (ISDA)"
@@ -228,8 +243,11 @@ def test_joint_paths_reject_different_source_process_xml(joint, tmp_path):
     modified.mkdir()
     raw = (ENGINE / "simulation.xml").read_text()
     (modified / "simulation.xml").write_text(raw.replace("<Seed>42</Seed>", "<Seed>43</Seed>"))
-    with pytest.raises(ValueError, match="calibration and process simulation XML differ"):
-        simulate_minimal_setup_joint(joint, modified, path_count=8)
+    with pytest.raises(ValueError, match="reviewed ORE pin"):
+        bad_input = build_minimal_setup_joint_path_input(modified,
+            asof=joint.eur_fit.model_reference_date, path_count=8,
+            expected_simulation_sha256=dict(joint.source_hashes)["engine/simulation.xml"])
+        simulate_minimal_setup_joint(joint, bad_input, path_count=8)
 
 
 def test_joint_pathwise_swap_xva_binds_source_and_emits_ore_cube_schema(joint):

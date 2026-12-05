@@ -14,6 +14,8 @@ from ingot.calibration.minimal_setup.joint import (
     MinimalSetupJointCalibration,
     calibrate_minimal_setup_joint,
 )
+from ingot.adapters.model_inputs.cross_asset import MINIMAL_SETUP_SIMULATION_SHA256
+from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure.kernels import NettingAssignments, TradeMarkCube
 from ingot.market.minimal_setup import (
@@ -42,7 +44,6 @@ from .minimal_setup_xva import _observations
 
 _ORE_SHA256 = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
 _NORMALIZED_ORE_SHA256 = "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98"
-_SIMULATION_SHA256 = "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c"
 _SOURCE_FILES = (
     "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
     "todaysmarket.xml", "market_20160205_flat.txt", "fixings_20160205.txt",
@@ -207,7 +208,7 @@ def run_minimal_setup_joint_xva(
     native_hashes, companion_hashes = _source_hashes(native), _source_hashes(companion)
     native_map, companion_map = dict(native_hashes), dict(companion_hashes)
     if (native_map["ore.xml"] != _ORE_SHA256
-            or native_map["simulation.xml"] != _SIMULATION_SHA256
+            or native_map["simulation.xml"] != MINIMAL_SETUP_SIMULATION_SHA256
             or companion_map["ore.xml"] != _NORMALIZED_ORE_SHA256
             or any(native_map[name] != companion_map[name]
                    for name in set(_SOURCE_FILES) - {"ore.xml"})):
@@ -223,9 +224,9 @@ def run_minimal_setup_joint_xva(
         raise TypeError("source-bound MinimalSetup joint calibration required")
     calibration_sources = dict(calibration.source_hashes)
     if (calibration_sources.get("engine/ore.xml") != native_map["ore.xml"]
-            or calibration_sources.get("engine/simulation.xml") != _SIMULATION_SHA256
+            or calibration_sources.get("engine/simulation.xml") != MINIMAL_SETUP_SIMULATION_SHA256
             or calibration_sources.get("pythonore-pin/ore.xml") != companion_map["ore.xml"]
-            or calibration_sources.get("pythonore-pin/simulation.xml") != _SIMULATION_SHA256
+            or calibration_sources.get("pythonore-pin/simulation.xml") != MINIMAL_SETUP_SIMULATION_SHA256
             or any(calibration_sources.get(f"engine/{name}") != native_map[name]
                    for name in _CURVE_FILES)
             or any(calibration_sources.get(f"pythonore-pin/{name}") != companion_map[name]
@@ -236,8 +237,11 @@ def run_minimal_setup_joint_xva(
                    for name in _CURVE_FILES)):
         raise ValueError("MinimalSetup trade and calibrated EUR/GBP market sources differ")
 
+    path_input = build_minimal_setup_joint_path_input(native,
+        asof=contract.asof, path_count=path_count,
+        expected_simulation_sha256=calibration_sources["engine/simulation.xml"])
     paths = simulate_minimal_setup_joint(
-        calibration, native, path_count=path_count, run_id=run_id)
+        calibration, path_input, path_count=path_count, run_id=run_id)
     expected_grid = (contract.asof, *_observations(native, contract.asof))
     if paths.grid.calendar_dates != expected_grid:
         raise ValueError("joint scenario grid differs from the original 81-step observation grid")

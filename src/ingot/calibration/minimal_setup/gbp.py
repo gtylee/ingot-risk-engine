@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.calibration.lgm.swaption import bachelier_price, source_curve_digest
 from ingot.calibration.lgm import calibrate_lgm, price_swaption_diagnostics
 from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, SwaptionConvention,
@@ -84,51 +85,15 @@ def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwa
             ((0.0, 1.0), (pillar_time, nodes[1][1])))
     discount_view = dated_view("GBP1D", closure.gbp1d)
     projection_view = dated_view("GBP6M", closure.gbp6m)
-    simulation_file = root / "simulation.xml"
-    if simulation_file.is_symlink() or not simulation_file.is_file():
-        raise ValueError("regular MinimalSetup simulation.xml is required")
-    simulation_bytes = simulation_file.read_bytes()
-    simulation = ET.fromstring(simulation_bytes)
     def require(node: ET.Element, path: str, expected: str) -> None:
         found = node.findall(path)
         if len(found) != 1 or (found[0].text or "").strip() != expected:
             raise ValueError(f"GBP calibration requires {path}={expected}")
-    require(simulation, "./CrossAssetModel/DomesticCcy", "EUR")
-    currencies = tuple((n.text or "").strip() for n in simulation.findall("./CrossAssetModel/Currencies/Currency"))
-    if currencies != ("EUR", "GBP"):
-        raise ValueError("MinimalSetup simulation currency set differs")
-    if simulation.find("./CrossAssetModel/InterestRateModels/LGM[@ccy='GBP']") is not None:
-        raise ValueError("explicit GBP LGM override needs separate convention resolution")
-    lgm = simulation.find("./CrossAssetModel/InterestRateModels/LGM[@ccy='default']")
-    if lgm is None:
-        raise ValueError("default GBP LGM configuration is missing")
-    for path, expected in (("./CalibrationType", "Bootstrap"),
-                           ("./Volatility/Calibrate", "Y"),
-                           ("./Volatility/VolatilityType", "Hagan"),
-                           ("./Volatility/ParamType", "Piecewise"),
-                           ("./Reversion/Calibrate", "N"),
-                           ("./Reversion/ReversionType", "HullWhite"),
-                           ("./Reversion/ParamType", "Constant"),
-                           ("./Reversion/InitialValue", "0.03"),
-                           ("./ParameterTransformation/ShiftHorizon", "0.0"),
-                           ("./ParameterTransformation/Scaling", "1.0")):
-        require(lgm, path, expected)
-    if (lgm.findtext("./Reversion/TimeGrid") or "").strip():
-        raise ValueError("constant GBP reversion needs an empty TimeGrid")
-    if (tuple(float(x.strip()) for x in lgm.findtext("./Volatility/TimeGrid", "").split(",") if x.strip())
-            != (1., 2., 3., 4., 5., 7., 10.)
-            or tuple(float(x.strip()) for x in lgm.findtext("./Volatility/InitialValue", "").split(",") if x.strip())
-            != (.01,) * 8):
-        raise ValueError("default GBP LGM volatility grid or initial alpha differs")
-    def tenors(path: str) -> tuple[str, ...]:
-        value = lgm.findtext(path)
-        if value is None:
-            raise ValueError(f"missing GBP basket {path}")
-        return tuple(s.strip() for s in value.split(","))
-    expiries, terms = tenors("./CalibrationSwaptions/Expiries"), tenors("./CalibrationSwaptions/Terms")
-    if (len(expiries) != 11 or len(terms) != 11 or not all(expiries) or not all(terms)
-            or (lgm.findtext("./CalibrationSwaptions/Strikes") or "").strip()):
-        raise ValueError("unsupported GBP ATM basket selection")
+    model_configuration = resolve_minimal_setup_lgm_calibration(
+        root, "GBP", discount_view.day_counter)
+    expiries = model_configuration.calibration_expiries
+    terms = model_configuration.calibration_terms
+    simulation_digest = model_configuration.source_simulation_sha256
 
     files = {name: ET.fromstring((root / name).read_bytes())
              for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml")}
@@ -261,7 +226,7 @@ def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwa
     return MinimalGbpSwaptionBasket(tuple(targets), tuple(instruments),
         discount_view, projection_view, observation_id, observation,
         "QuantLib ConstantSwaptionVolatility normal ATM",
-        closure.source_hashes + (("simulation.xml", sha256(simulation_bytes).hexdigest()),))
+        closure.source_hashes + (("simulation.xml", simulation_digest),))
 
 
 def fit_minimal_gbp_ingot_lgm(basket: MinimalGbpSwaptionBasket, *, max_alpha: float,

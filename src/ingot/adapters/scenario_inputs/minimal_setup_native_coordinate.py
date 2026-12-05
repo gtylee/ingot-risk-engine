@@ -15,6 +15,7 @@ import QuantLib as ql
 
 from ingot.calibration.minimal_setup.ore_prorata import (
     MinimalEurOreConventionFit, fit_minimal_eur_ore_convention)
+from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
                             aggregate_exposures, deflate_marks,
@@ -135,11 +136,13 @@ def run_minimal_setup_native_coordinate_eur(
     native_input, pythonore_input = Path(native_input), Path(pythonore_input)
     contract = value_original_minimal_setup_portfolio(native_input,pythonore_input)
     actual = build_minimal_setup_actual_eur_basket(native_input, through_date=date(2060,12,31))
-    fit = fit_minimal_eur_ore_convention(actual,native_input,max_alpha=.2)
+    model_configuration = resolve_minimal_setup_lgm_calibration(
+        native_input,"EUR",actual.discount.source.day_counter)
+    fit = fit_minimal_eur_ore_convention(actual,model_configuration,max_alpha=.2)
     alpha = fit.alpha_values if alpha_override is None else tuple(alpha_override)
     if len(alpha) != len(fit.alpha_values):
         raise ValueError("alpha override must retain the source knot schedule")
-    params = LGMParams(fit.alpha_times,alpha,(),(.03,),
+    params = LGMParams(fit.alpha_times,alpha,(),(fit.kappa,),
         model_reference_date=contract.asof,model_day_counter="ACT/360",
         provenance=f"minimal-setup-ore-prorata:{fit.source_simulation_sha256}:{fit.source_curve_digest}")
     observations = _observations(native_input,contract.asof)
