@@ -45,32 +45,54 @@ def test_pinned_source_quote_units_selection_and_pillar_dates():
     assert abs(c.usd_in_eur.discount(ql.Date(9,2,2026))-c.eur1d.discount(ql.Date(9,2,2026)))>1e-3
 
 
-def test_independent_fx_forward_parity_and_mtm_swap_repricing():
+def test_independent_fx_forward_parity_and_native_style_reset_cashflows():
     c=build_exposure_usd_in_eur_closure(SOURCES)
     for p in c.pillars[:4]:
         maturity=ql.Date.from_date(p.maturity)
         fwd=c.spot_eur_usd*c.eur1d.discount(maturity)/c.usd_in_eur.discount(maturity)
         assert abs((fwd-c.spot_eur_usd)-p.quote/10000)<8e-14,p.key
     previous=ql.Settings.instance().evaluationDate
+    previous_mode=ql.IborCoupon.usingAtParCoupons()
     ql.Settings.instance().evaluationDate=ql.Date(5,2,2016)
+    ql.IborCoupon.createAtParCoupons()
     try:
-        cal=_cal(); spot=cal.advance(ql.Date(5,2,2016),2,ql.Days)
+        cal=_cal(); reference=cal.advance(ql.Date(5,2,2016),2,ql.Days)
+        E,D=c.eur1d.discount,c.usd_in_eur.discount
+        assert abs(D(reference)/E(reference)-0.9998945024624873)<1e-14
+        naive_first=c.spot_eur_usd*E(reference)/D(reference)
+        assert abs(naive_first-1.1324564713690697)<1e-12
         eur_index=ql.Euribor(ql.Period(3,ql.Months),ql.YieldTermStructureHandle(c.eur3m))
         usd_index=ql.USDLibor(ql.Period(3,ql.Months),ql.YieldTermStructureHandle(c.usd3m))
-        engine=ql.DiscountingMtMCrossCurrencyBasisSwapEngine(ql.USDCurrency(),
-            ql.YieldTermStructureHandle(c.usd_in_eur),ql.EURCurrency(),
-            ql.YieldTermStructureHandle(c.eur1d),ql.QuoteHandle(ql.SimpleQuote(c.spot_eur_usd)))
         for p in c.pillars[4:]:
             tenor=ql.Period(p.key.rsplit('/',1)[1])
-            schedule=ql.Schedule(spot,spot+tenor,ql.Period(3,ql.Months),cal,
+            schedule=ql.Schedule(reference,reference+tenor,ql.Period(3,ql.Months),cal,
                 ql.ModifiedFollowing,ql.ModifiedFollowing,ql.DateGeneration.Backward,False)
-            swap=ql.MtMCrossCurrencyBasisSwap(ql.MtMCrossCurrencyBasisSwap.PayFxBaseCurrency,
-                1,ql.EURCurrency(),schedule,eur_index,0,1,
-                c.spot_eur_usd,ql.USDCurrency(),schedule,usd_index,0,1,False)
-            swap.setPricingEngine(engine)
-            assert abs(swap.fairFxBaseSpread()-p.quote)<3e-16,p.key
+            eur_leg=[ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,eur_index)]
+            usd_leg=[ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,usd_index)]
+            # Separate signed payment ledger: constant EUR principal and coupons;
+            # reset USD principal out/in at every accrual boundary plus coupons.
+            eur_payments=[(-1.0,reference),(1.0,schedule[-1])]
+            usd_payments=[]
+            spread_annuity=0.0
+            for e_coupon,u_coupon in zip(eur_leg,usd_leg):
+                start,end=e_coupon.accrualStartDate(),e_coupon.accrualEndDate()
+                fixing=cal.advance(start,-2,ql.Days)
+                assert cal.advance(fixing,2,ql.Days)==start
+                reset_fx=c.spot_eur_usd*E(start)*D(reference)/(D(start)*E(reference))
+                if start==reference:
+                    assert abs(reset_fx-c.spot_eur_usd)<1e-15
+                eur_payments.append((e_coupon.amount(),e_coupon.date()))
+                usd_payments.extend(((-reset_fx,start),(reset_fx,end),
+                                     (reset_fx*u_coupon.amount(),u_coupon.date())))
+                spread_annuity+=e_coupon.accrualPeriod()*E(e_coupon.date())
+            pv_eur=sum(amount*E(payment) for amount,payment in eur_payments)
+            pv_usd=sum(amount*D(payment) for amount,payment in usd_payments)
+            implied=(pv_usd/c.spot_eur_usd-pv_eur)/spread_annuity
+            assert abs(implied-p.quote)<1e-12,p.key
     finally:
         ql.Settings.instance().evaluationDate=previous
+        if previous_mode: ql.IborCoupon.createAtParCoupons()
+        else: ql.IborCoupon.createIndexedCoupons()
 
 
 def test_rejects_unpinned_fx_input_and_asof(tmp_path):

@@ -115,6 +115,37 @@ def _calendar() -> ql.Calendar:
                             ql.UnitedKingdom())
 
 
+def _native_style_spread(eur_discount: ql.YieldTermStructure,
+                         usd_discount: ql.YieldTermStructure,
+                         eur_coupons: tuple, usd_coupons: tuple,
+                         reset_reference: ql.Date, calendar: ql.Calendar,
+                         spot_eur_usd: float) -> float:
+    """Cashflow PV with QuantExt FxIndex two-day value-date normalization.
+
+    The USD leg resets from EUR notional 1 at each accrual start; principal
+    exchanges occur at every start/end. The EUR leg has constant notional 1.
+    """
+    if len(eur_coupons) != len(usd_coupons) or not eur_coupons:
+        raise ExposureUsdInEurSourceError('basis legs have incompatible coupons')
+    E, D = eur_discount.discount, usd_discount.discount
+    initial, final = eur_coupons[0].accrualStartDate(), eur_coupons[-1].accrualEndDate()
+    pv_eur = -E(initial)+E(final)
+    eur_spread_annuity = 0.0
+    pv_usd = 0.0
+    for ec, uc in zip(eur_coupons,usd_coupons):
+        start, end = ec.accrualStartDate(), ec.accrualEndDate()
+        if (start, end) != (uc.accrualStartDate(), uc.accrualEndDate()):
+            raise ExposureUsdInEurSourceError('basis coupon dates differ')
+        fixing = calendar.advance(start,-2,ql.Days)
+        if calendar.advance(fixing,2,ql.Days) != start:
+            raise ExposureUsdInEurSourceError('FX reset value date differs from accrual start')
+        reset_notional = spot_eur_usd*E(start)/D(start)*D(reset_reference)/E(reset_reference)
+        pv_eur += ec.amount()*E(ec.date())
+        eur_spread_annuity += ec.accrualPeriod()*E(ec.date())
+        pv_usd += reset_notional*(uc.amount()*D(uc.date())-D(start)+D(end))
+    return (pv_usd/spot_eur_usd-pv_eur)/eur_spread_annuity
+
+
 def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
     quotes = _validate(s)
     source_args = (s.curveconfig, s.conventions, s.market, s.asof)
@@ -127,26 +158,54 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
     cal = _calendar()
     collateral = ql.YieldTermStructureHandle(eur.eur1d)
     spot = ql.QuoteHandle(ql.SimpleQuote(quotes[_SPOT]))
-    helpers = []
+    fx_helpers = []
     for key in _FX:
         h = ql.FxSwapRateHelper(ql.QuoteHandle(ql.SimpleQuote(quotes[key]/10000)), spot,
             ql.Period(key.rsplit('/',1)[1]), 0, cal, ql.Following, False, True, collateral)
-        helpers.append(('FX Forward', key, h))
+        fx_helpers.append((key, h))
+    raw_fx = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,
+                                           [h for _,h in fx_helpers], ql.Actual365Fixed())
+    raw_fx.discount(fx_helpers[-1][1].latestDate())
+    pillars = [ExposureUsdInEurPillar('FX Forward',key,quotes[key],_date(h.latestDate()),
+        h.impliedQuote()-quotes[key]/10000) for key,h in fx_helpers]
+    dates = [ql.Settings.instance().evaluationDate]+[h.latestDate() for _,h in fx_helpers]
+    dfs = [1.0]+[raw_fx.discount(h.latestDate()) for _,h in fx_helpers]
     eur_index = ql.Euribor(ql.Period(3,ql.Months),ql.YieldTermStructureHandle(eur.eur3m))
     usd_index = ql.USDLibor(ql.Period(3,ql.Months),ql.YieldTermStructureHandle(usd.usd3m))
+    reset_reference = cal.advance(ql.Settings.instance().evaluationDate, 2, ql.Days)
     for key in _BASIS:
-        h = ql.MtMCrossCurrencyBasisSwapRateHelper(ql.QuoteHandle(ql.SimpleQuote(quotes[key])),
-            ql.Period(key.rsplit('/',1)[1]), 2, cal, ql.ModifiedFollowing, False,
-            eur_index, usd_index, collateral, True, True, False)
-        helpers.append(('MtM basis', key, h))
-    raw = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,
-                                        [h for _,_,h in helpers], ql.Actual365Fixed())
-    raw.discount(helpers[-1][2].latestDate())
-    pillars = tuple(ExposureUsdInEurPillar(kind,key,quotes[key],_date(h.latestDate()),
-        h.impliedQuote()-(quotes[key]/10000 if kind=='FX Forward' else quotes[key])) for kind,key,h in helpers)
-    curve = ql.DiscountCurve([ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in helpers],
-                             [1.0]+[raw.discount(h.latestDate()) for _,_,h in helpers],ql.Actual365Fixed())
+        tenor = ql.Period(key.rsplit('/',1)[1])
+        schedule = ql.Schedule(reset_reference, reset_reference+tenor, ql.Period(3,ql.Months),
+            cal, ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
+        eur_coupons = tuple(ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,eur_index))
+        usd_coupons = tuple(ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,usd_index))
+        maturity = schedule[-1]
+        def residual(last_df: float) -> float:
+            trial = ql.DiscountCurve(dates+[maturity],dfs+[last_df],ql.Actual365Fixed())
+            trial.enableExtrapolation()
+            return _native_style_spread(eur.eur1d,trial,eur_coupons,usd_coupons,
+                                        reset_reference,cal,quotes[_SPOT])-quotes[key]
+        lo, hi = 1e-6, 3.0
+        flo, fhi = residual(lo), residual(hi)
+        if flo*fhi > 0:
+            raise ExposureUsdInEurSourceError(f'cannot bracket native-style basis pillar {key}')
+        for _ in range(75):
+            mid = (lo+hi)/2
+            fmid = residual(mid)
+            if flo*fmid <= 0:
+                hi = mid
+            else:
+                lo, flo = mid, fmid
+        solved = (lo+hi)/2
+        gap = residual(solved)
+        if abs(gap) > 1e-12:
+            raise ExposureUsdInEurSourceError(f'basis pillar residual too large {key}: {gap}')
+        dates.append(maturity)
+        dfs.append(solved)
+        pillars.append(ExposureUsdInEurPillar('MtM basis',key,quotes[key],_date(maturity),gap))
+    curve = ql.DiscountCurve(dates,dfs,ql.Actual365Fixed())
     curve.enableExtrapolation()
+    pillars = tuple(pillars)
     return ExposureUsdInEurClosure(s.asof,curve,eur.eur1d,eur.eur3m,usd.usd3m,quotes[_SPOT],pillars,
         eur.source_sha256,sha256('\n'.join(p.key for p in pillars).encode()).hexdigest())
 
