@@ -1,6 +1,6 @@
 from dataclasses import replace
 from datetime import date
-from math import exp, sqrt
+from math import exp, inf, nan, sqrt
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +9,7 @@ import QuantLib as ql
 
 from ingot.calibration.minimal_setup_fx_fit import (bootstrap_gaussian_fx_sigmas,
     gaussian_fx_option_price)
+import ingot.calibration.minimal_setup_fx_fit as fx_fit_module
 from ingot.curve_views import ContinuousCurveView
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.simulation.domestic_transition import DomesticGaussianSpec
@@ -85,3 +86,47 @@ def test_synthetic_three_bucket_sigma_recovery_and_fail_closed():
     with pytest.raises(ValueError, match="positive semidefinite"):
         DomesticGaussianSpec(domestic,foreign,d,f,(),(.1,),
             ((1.,1.2,0.),(1.2,1.,0.),(0.,0.,1.)))
+
+
+@pytest.mark.parametrize("field,value", [
+    ("target_eur_per_gbp", nan), ("target_eur_per_gbp", inf),
+    ("target_eur_per_gbp", -inf), ("gbpeur_spot", nan),
+    ("strike_atmf", inf), ("date_forward", nan),
+    ("helper_forward", inf), ("quoted_vol", nan),
+    ("eur_time", inf), ("independent_eur_per_gbp", nan),
+    ("residual_eur_per_gbp", inf),
+])
+def test_nonfinite_fx_target_fields_are_rejected(field, value):
+    target = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets[0]
+    domestic, foreign = rates()
+    with pytest.raises(ValueError, match="nonfinite or invalid market inputs"):
+        bootstrap_gaussian_fx_sigmas((replace(target, **{field: value}),), ASOF,
+            domestic, foreign, curve(.02,"domestic"), curve(.025,"foreign"),
+            CORRELATION, max_sigma=.4)
+
+
+def test_nonfinite_model_price_is_rejected(monkeypatch):
+    target = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets[0]
+    domestic, foreign = rates()
+    monkeypatch.setattr(fx_fit_module, "gaussian_fx_option_price",
+                        lambda *args, **kwargs: (nan, nan, nan, nan))
+    with pytest.raises(ArithmeticError, match="nonfinite FX model price"):
+        bootstrap_gaussian_fx_sigmas((target,), ASOF, domestic, foreign,
+            curve(.02,"domestic"), curve(.025,"foreign"), CORRELATION,
+            max_sigma=.4)
+
+
+def test_nonfinite_final_diagnostic_is_rejected(monkeypatch):
+    target = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets[0]
+    domestic, foreign = rates()
+    calls = 0
+    def fake_price(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return ((target.target_eur_per_gbp, .01, .98, 1.2) if calls <= 50
+                else (target.target_eur_per_gbp, nan, .98, 1.2))
+    monkeypatch.setattr(fx_fit_module, "gaussian_fx_option_price", fake_price)
+    with pytest.raises(ArithmeticError, match="nonfinite calibrated FX price or diagnostic"):
+        bootstrap_gaussian_fx_sigmas((target,), ASOF, domestic, foreign,
+            curve(.02,"domestic"), curve(.025,"foreign"), CORRELATION,
+            max_sigma=.4)

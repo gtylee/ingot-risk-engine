@@ -17,11 +17,14 @@ FX spot distribution as a risk-neutral forward. The source correlation is
 `rho(EUR,GBP)=0.3`; both rate/FX correlations are zero. A non-PSD correlation
 matrix is rejected by the transition kernel.
 
-There are six priced options but the source ORE sigma grid declares seven
-knots and eight values. The INGOT fit therefore declares its own identifiable
-parameterization: one nonnegative sigma for each interval ending at a quoted
-expiry, with a flat final tail. It does not claim to recover ORE's eight
-sigma parameters. On the original source premiums, using separately fitted
+The source XML declares seven sigma knots and eight initial values, but
+`FxBsBuilder` overrides that grid during bootstrap: it uses the six option
+expiries as six buckets (`fxbsbuilder.cpp`, lines 116–120). INGOT likewise
+fits one nonnegative sigma per interval ending at a quoted expiry, using its
+explicit ACT/365F model clock. ORE derives its bucket times from the domestic
+yield curve, so the two time grids are not identified as equal. INGOT holds
+the last sigma flat beyond 10Y; this is an explicit tail assumption rather
+than an observed quote. On the original source premiums, using separately fitted
 EUR and GBP rates, the six sigmas are approximately `0.1302039424,
 0.1297360326, 0.1293376493, 0.1289309929, 0.1285023050,
 0.1270282372`. Maximum absolute unit-premium residual is `2.78e-16`,

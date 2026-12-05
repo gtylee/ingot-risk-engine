@@ -119,6 +119,18 @@ def bootstrap_gaussian_fx_sigmas(
     """Bootstrap positive sigma buckets at dated expiries and reprice them."""
     if not targets or not isfinite(max_sigma) or max_sigma <= 0 or bracket_steps < 24:
         raise ValueError("nonempty FX targets, positive sigma bound and at least 24 steps required")
+    for target in targets:
+        fields = (target.gbpeur_spot, target.strike_atmf, target.target_eur_per_gbp,
+                  target.date_forward, target.helper_forward, target.quoted_vol,
+                  target.eur_time, target.independent_eur_per_gbp,
+                  target.residual_eur_per_gbp)
+        if (not all(isfinite(value) for value in fields)
+                or any(value <= 0 for value in fields[:2])
+                or target.target_eur_per_gbp < 0
+                or any(value <= 0 for value in (target.date_forward,
+                    target.helper_forward, target.quoted_vol, target.eur_time))
+                or target.independent_eur_per_gbp < 0):
+            raise ValueError(f"FX target {target.tenor} has nonfinite or invalid market inputs")
     times = tuple((target.expiry - asof).days / 365. for target in targets)
     if any(t <= 0 for t in times) or any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("FX target model expiry times must increase")
@@ -131,19 +143,29 @@ def bootstrap_gaussian_fx_sigmas(
             return gaussian_fx_option_price(spec, times[i], target.gbpeur_spot,
                 target.strike_atmf)[0]
         lo, hi = 0., max_sigma
-        if evaluate(lo) - target.target_eur_per_gbp > 1e-10 or evaluate(hi) - target.target_eur_per_gbp < -1e-10:
+        low_price, high_price = evaluate(lo), evaluate(hi)
+        if not all(isfinite(value) for value in (low_price, high_price)):
+            raise ArithmeticError(f"nonfinite FX model price at {target.tenor}")
+        if low_price - target.target_eur_per_gbp > 1e-10 or high_price - target.target_eur_per_gbp < -1e-10:
             raise ValueError(f"FX sigma root unbracketed at {target.tenor}")
         for _ in range(bracket_steps):
             mid = (lo + hi) / 2.
-            if evaluate(mid) < target.target_eur_per_gbp:
+            mid_price = evaluate(mid)
+            if not isfinite(mid_price):
+                raise ArithmeticError(f"nonfinite FX model price at {target.tenor}")
+            if mid_price < target.target_eur_per_gbp:
                 lo = mid
             else:
                 hi = mid
         sigmas.append((lo + hi) / 2.)
+    if any(not isfinite(sigma) or sigma < 0 for sigma in sigmas):
+        raise ArithmeticError("nonfinite or negative calibrated FX sigma")
     spec = DomesticGaussianSpec(domestic_params, foreign_params,
         domestic_curve, foreign_curve, times[:-1], tuple(sigmas), correlation)
     priced = tuple(gaussian_fx_option_price(spec, time, target.gbpeur_spot,
         target.strike_atmf) for time, target in zip(times, targets))
+    if any(not all(isfinite(value) for value in row) for row in priced):
+        raise ArithmeticError("nonfinite calibrated FX price or diagnostic")
     return times, tuple(sigmas), priced
 
 
@@ -156,8 +178,9 @@ def fit_minimal_eurgbp_fx_sigma(
     """Fit six priced FX options conditional on separately calibrated rates.
 
     One sigma is fitted over each interval ending at a quoted expiry; the
-    final sigma is flat beyond 10Y. ORE's seven-knot/eight-value source grid
-    is underdetermined by six options and is not silently treated as fitted.
+    final sigma is flat beyond 10Y. ORE's FxBsBuilder also replaces the
+    declared input grid with option-expiry buckets when bootstrapping, but
+    uses its own domestic curve time mapping.
     """
     if (not isinstance(fx_targets, MinimalFxVolClosure)
             or not isinstance(eur_actual, MinimalSetupActualCurveBasket)
@@ -203,7 +226,10 @@ def fit_minimal_eurgbp_fx_sigma(
         for row, time in zip(priced, times))
     forward_errors = tuple(row[3] - target.date_forward
         for row, target in zip(priced, fx_targets.targets))
-    if (max(abs(x) for x in residuals) > 1e-8
+    if (not all(isfinite(x) for x in (*sigmas, *prices, *residuals,
+                                    *discount_errors, *forward_errors,
+                                    *(row[1] for row in priced)))
+            or max(abs(x) for x in residuals) > 1e-8
             or max(abs(x) for x in discount_errors) > 1e-10
             or max(abs(x) for x in forward_errors) > 1e-10):
         raise ArithmeticError("FX target, domestic discount, or converted forward fails reprice")
