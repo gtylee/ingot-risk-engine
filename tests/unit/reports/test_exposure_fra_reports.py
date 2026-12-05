@@ -1,0 +1,69 @@
+"""Source-bound report rows for the original Exposure FRA request."""
+import csv
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+
+import pytest
+
+from ingot.reports.exposure_fra import (
+    COMPLETE,
+    INACTIVE,
+    UNSUPPORTED,
+    ExposureFraAnalyticStatus,
+    ExposureFraReportBundle,
+    render_original_exposure_fra_reports,
+)
+from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
+
+
+ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+
+
+@pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")
+def test_original_fra_reports_are_source_bound_and_preserve_incomplete_analytics():
+    bundle = render_original_exposure_fra_reports(ORIGINAL)
+    assert bundle.source_entrypoint_sha256 == sha256(ORIGINAL.read_bytes()).hexdigest()
+    assert bundle.valuation_digest
+    assert len(bundle.market_source_sha256) >= 8
+    assert set(bundle.reports) == {"npv.csv", "flows.csv"}
+    assert not bundle.requested_analytics_complete
+
+    status = {item.analytic: item for item in bundle.statuses}
+    assert status["npv"].status == COMPLETE and status["npv"].row_count == 4
+    assert status["cashflow"].status == COMPLETE and status["cashflow"].row_count == 61
+    assert status["curves"].status == UNSUPPORTED
+    assert len(status["curves"].blockers) >= 30
+    assert status["simulation"].status == UNSUPPORTED
+    assert "1000 SobolBrownianBridge" in status["simulation"].blockers[0]
+    assert status["xva"].status == UNSUPPORTED
+    assert status["initialMargin"].status == INACTIVE
+
+    npv_reader = csv.DictReader(StringIO(bundle.reports["npv.csv"]))
+    assert tuple(npv_reader.fieldnames or ()) == NPV_COLUMNS
+    npv_rows = list(npv_reader)
+    assert [row["#TradeId"] for row in npv_rows] == [
+        "averageOIS", "averageOIS1", "averageOIS2", "fra1"]
+    by_trade = {row["#TradeId"]: row for row in npv_rows}
+    assert float(by_trade["fra1"]["NPV(Base)"]) == pytest.approx(-1_375_389.075484, abs=1e-6)
+    assert by_trade["averageOIS"]["NpvCurrency"] == "USD"
+    assert by_trade["fra1"]["NpvCurrency"] == "EUR"
+
+    flow_reader = csv.DictReader(StringIO(bundle.reports["flows.csv"]))
+    assert tuple(flow_reader.fieldnames or ()) == FLOW_COLUMNS
+    flow_rows = list(flow_reader)
+    assert len(flow_rows) == 61
+    assert [row["#TradeId"] for row in flow_rows[:30]] == ["averageOIS"] * 30
+    fra_row = next(row for row in flow_rows if row["#TradeId"] == "fra1")
+    assert fra_row["CashflowNo"] == "1"
+    assert fra_row["LegNo"] == "0"
+    assert fra_row["PayDate"] == "2016-10-28"
+    assert fra_row["FlowType"] == "InterestProjected"
+    assert fra_row["Currency"] == "EUR"
+
+
+def test_report_bundle_rejects_unsafe_names_and_missing_unsupported_blocker():
+    with pytest.raises(ValueError, match="blocker"):
+        ExposureFraAnalyticStatus("curves", True, UNSUPPORTED, "curves.csv", None)
+    with pytest.raises(ValueError, match="safe relative paths"):
+        ExposureFraReportBundle("a" * 64, {}, "b" * 64, {"../npv.csv": "data"}, ())
