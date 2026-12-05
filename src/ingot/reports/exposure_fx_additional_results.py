@@ -30,6 +30,12 @@ from ingot.reports.additional_results import (
     populate_fx_forward_additional_results,
 )
 
+_EXPOSURE_FX_SOURCE_SHA256 = {
+    "portfolio": "c0003e6b9d4f4701a0a39a6bd0a6aab30f89b6dddc1059ab55eee0762f9e0660",
+    "ore_fx": "762cf6cec5b1f67135c99e606986b8073ad3454ad815d70e6fad094412088cb3",
+    "pricingengine": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
+}
+
 
 class ExposureFxAdditionalResultsError(ValueError):
     """The raw Exposure FX report request is outside the supported slice."""
@@ -163,6 +169,113 @@ def _market_fx_to_base(market: BuiltMarket, currency: str) -> float:
     )
 
 
+def _required_text(node: ET.Element, path: str, label: str) -> str:
+    value = node.findtext(path)
+    if value is None or not value.strip():
+        raise ExposureFxAdditionalResultsError(f"pinned FX portfolio is missing {label}")
+    return value.strip()
+
+
+def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward], str]:
+    path = request.input_dir / "portfolio_fx.xml"
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is unavailable") from exc
+    digest = sha256(raw).hexdigest()
+    if digest != _EXPOSURE_FX_SOURCE_SHA256["portfolio"]:
+        raise ExposureFxAdditionalResultsError("portfolio_fx.xml differs from pinned original Exposure FX input")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is invalid") from exc
+    if root.tag != "Portfolio":
+        raise ExposureFxAdditionalResultsError("pinned original FX portfolio must have a Portfolio root")
+    source_trades: dict[str, FXForward] = {}
+    for node in root.findall("./Trade"):
+        kind = (node.findtext("./TradeType") or "").strip().lower()
+        if kind != "fxforward":
+            continue
+        trade_id = node.get("id", "").strip()
+        envelope = node.find("./Envelope")
+        data = node.find("./FxForwardData")
+        if not trade_id or envelope is None or data is None:
+            raise ExposureFxAdditionalResultsError("pinned FX forward has incomplete source terms")
+        counterparty = _required_text(envelope, "./CounterParty", "counterparty")
+        netting_set = (envelope.findtext("./NettingSetId") or counterparty).strip()
+        try:
+            value_date = date.fromisoformat(_required_text(data, "./ValueDate", "value date"))
+            trade = FXForward(
+                trade_id,
+                counterparty,
+                netting_set,
+                value_date,
+                _required_text(data, "./BoughtCurrency", "bought currency"),
+                float(_required_text(data, "./BoughtAmount", "bought amount")),
+                _required_text(data, "./SoldCurrency", "sold currency"),
+                float(_required_text(data, "./SoldAmount", "sold amount")),
+            )
+        except (TypeError, ValueError) as exc:
+            raise ExposureFxAdditionalResultsError(f"invalid pinned FX forward terms for {trade_id}") from exc
+        if trade_id in source_trades:
+            raise ExposureFxAdditionalResultsError(f"duplicate pinned FX trade id {trade_id}")
+        source_trades[trade_id] = trade
+    if tuple(source_trades) != ("FXFWD_EURUSD_10Y", "FXFWD_MATURING"):
+        raise ExposureFxAdditionalResultsError("pinned source portfolio FX-forward membership changed")
+    for trade in request.portfolio:
+        if source_trades.get(trade.trade_id) != trade:
+            raise ExposureFxAdditionalResultsError(
+                f"request FX forward {trade.trade_id} does not exactly match portfolio_fx.xml"
+            )
+    return source_trades, digest
+
+
+def _validate_source_engine(request: RunRequest) -> tuple[str, str]:
+    ore_path = request.input_dir / "ore_fx.xml"
+    try:
+        ore_raw = ore_path.read_bytes()
+    except OSError as exc:
+        raise ExposureFxAdditionalResultsError("pinned original ore_fx.xml is unavailable") from exc
+    ore_digest = sha256(ore_raw).hexdigest()
+    if ore_digest != _EXPOSURE_FX_SOURCE_SHA256["ore_fx"]:
+        raise ExposureFxAdditionalResultsError("ore_fx.xml differs from pinned original Exposure FX input")
+    try:
+        ore_root = ET.fromstring(ore_raw)
+    except ET.ParseError as exc:
+        raise ExposureFxAdditionalResultsError("pinned original ore_fx.xml is invalid") from exc
+    setup = ore_root.find("./Setup")
+    if setup is None:
+        raise ExposureFxAdditionalResultsError("pinned ore_fx.xml is missing Setup")
+    configured = _required_text(setup, "./Parameter[@name='pricingEnginesFile']", "pricing engine path")
+    engine_path = (request.input_dir / configured).resolve()
+    expected_path = (request.market_config_file.parent / "pricingengine.xml").resolve()
+    if engine_path != expected_path:
+        raise ExposureFxAdditionalResultsError("request pricing engine path differs from pinned ore_fx.xml")
+    try:
+        engine_raw = engine_path.read_bytes()
+    except OSError as exc:
+        raise ExposureFxAdditionalResultsError("pinned pricingengine.xml is unavailable") from exc
+    engine_digest = sha256(engine_raw).hexdigest()
+    if engine_digest != _EXPOSURE_FX_SOURCE_SHA256["pricingengine"]:
+        raise ExposureFxAdditionalResultsError("pricingengine.xml differs from pinned original Exposure FX engine config")
+    try:
+        engine_root = ET.fromstring(engine_raw)
+    except ET.ParseError as exc:
+        raise ExposureFxAdditionalResultsError("pinned pricingengine.xml is invalid") from exc
+    products = [node for node in engine_root.findall("./Product") if node.get("type") == "FxForward"]
+    if len(products) != 1:
+        raise ExposureFxAdditionalResultsError("pinned pricingengine.xml must select one FxForward engine")
+    product = products[0]
+    if (product.attrib != {"type": "FxForward"}
+            or [child.tag for child in product] != ["Model", "ModelParameters", "Engine", "EngineParameters"]
+            or product.findtext("./Model", "").strip() != "DiscountedCashflows"
+            or product.findtext("./Engine", "").strip() != "DiscountingFxForwardEngine"
+            or any(list(product.find(tag)) or (product.findtext(tag) or "").strip()
+                   for tag in ("./ModelParameters", "./EngineParameters"))):
+        raise ExposureFxAdditionalResultsError("FxForward pricing engine differs from DiscountingFxForwardEngine source config")
+    return ore_digest, engine_digest
+
+
 def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXForward, ...]:
     result = []
     for trade in request.portfolio:
@@ -268,6 +381,8 @@ def populate_exposure_fx_forward_additional_results(
         raise ExposureFxAdditionalResultsError(
             f"unsupported non-FxForward trade(s) in raw FX report request: {unsupported}"
         )
+    _, portfolio_digest = _validate_source_portfolio(request)
+    ore_digest, engine_digest = _validate_source_engine(request)
     source = ExposureUsdInEurSources(
         request.curve_config_file,
         request.conventions_file,
@@ -287,5 +402,9 @@ def populate_exposure_fx_forward_additional_results(
         for trade, evaluated in zip(request.portfolio, evaluations, strict=True)
     )
     return ExposureFxAdditionalResultsPopulation(
-        closure.source_sha256, market, evaluations, pricing, rows,
+        tuple(sorted((*closure.source_sha256,
+                      ("portfolio", portfolio_digest),
+                      ("ore_fx", ore_digest),
+                      ("pricingengine", engine_digest)))),
+        market, evaluations, pricing, rows,
     )

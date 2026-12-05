@@ -1,7 +1,8 @@
 """Source-backed raw Exposure EUR/USD additional-results report adapter."""
-from datetime import date
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
+import shutil
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -36,17 +37,24 @@ def _raw_forward_subset(tmp_path: Path, trade_ids: set[str]):
     return _parse_portfolio(path)
 
 
-def _request(tmp_path: Path, trades, *, market_configuration: str = "xois_eur") -> RunRequest:
+def _request(
+    tmp_path: Path,
+    trades,
+    *,
+    market_configuration: str = "xois_eur",
+    input_dir: Path = RAW_EXPOSURE,
+    market_config_file: Path = RAW_INPUT / "todaysmarket.xml",
+) -> RunRequest:
     return RunRequest(
         ValuationContext(ASOF, "EUR"),
         tuple(trades),
-        RAW_EXPOSURE,
+        input_dir,
         tmp_path / "Output",
         RAW_INPUT / "market_20160205.txt",
         RAW_INPUT / "fixings_20160205.txt",
         RAW_INPUT / "curveconfig.xml",
         RAW_INPUT / "conventions.xml",
-        RAW_INPUT / "todaysmarket.xml",
+        market_config_file,
         market_configuration,
         {"npv": "npv.csv"},
     )
@@ -73,6 +81,9 @@ def test_original_exposure_fx_forward_uses_source_curves_fx_and_reports_npv(tmp_
         "curveconfig": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f",
         "conventions": "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef",
         "market": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
+        "ore_fx": "762cf6cec5b1f67135c99e606986b8073ad3454ad815d70e6fad094412088cb3",
+        "portfolio": "c0003e6b9d4f4701a0a39a6bd0a6aab30f89b6dddc1059ab55eee0762f9e0660",
+        "pricingengine": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
     }
 
     evaluated = population.evaluations[0]
@@ -126,6 +137,39 @@ def test_original_exposure_unsupported_options_and_expired_forward_fail_closed(t
     assert expired[0].maturity == ASOF
     with pytest.raises(ExposureFxAdditionalResultsError, match="settled at the valuation date"):
         populate_exposure_fx_forward_additional_results(_request(tmp_path, expired))
+
+
+def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tmp_path):
+    from dataclasses import replace
+
+    trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
+    mutated = replace(trade, bought_amount=trade.bought_amount + 1.0)
+    with pytest.raises(ExposureFxAdditionalResultsError, match="does not exactly match portfolio_fx.xml"):
+        populate_exposure_fx_forward_additional_results(_request(tmp_path, (mutated,)))
+
+
+def test_caller_mutated_original_fx_engine_is_rejected(tmp_path):
+    source_input = tmp_path / "Examples" / "Input"
+    source_exposure = tmp_path / "Examples" / "Exposure" / "Input"
+    source_input.mkdir(parents=True)
+    source_exposure.mkdir(parents=True)
+    shutil.copyfile(RAW_INPUT / "todaysmarket.xml", source_input / "todaysmarket.xml")
+    shutil.copyfile(RAW_EXPOSURE / "ore_fx.xml", source_exposure / "ore_fx.xml")
+    shutil.copyfile(RAW_EXPOSURE / "portfolio_fx.xml", source_exposure / "portfolio_fx.xml")
+    engine_path = source_input / "pricingengine.xml"
+    engine = ET.parse(RAW_INPUT / "pricingengine.xml")
+    engine.find("./Product[@type='FxForward']/Engine").text = "AnalyticEuropeanEngine"
+    engine.write(engine_path, encoding="utf-8", xml_declaration=True)
+
+    trades = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})
+    request = _request(
+        tmp_path,
+        trades,
+        input_dir=source_exposure,
+        market_config_file=source_input / "todaysmarket.xml",
+    )
+    with pytest.raises(ExposureFxAdditionalResultsError, match="pricingengine.xml differs from pinned"):
+        populate_exposure_fx_forward_additional_results(request)
 
 
 def test_fx_additional_results_require_source_selected_xois_eur_curves(tmp_path):
