@@ -4,7 +4,8 @@ from math import exp
 import pytest
 import QuantLib as ql
 
-from ingot.cashflows.ql_evaluation import HistoricalIborCashflow, evaluate_historical_ibor
+from ingot.cashflows.ql_evaluation import (DatedDiscountCurveInput,
+                                            HistoricalIborCashflow, evaluate_historical_ibor)
 
 
 @pytest.mark.parametrize("name,basis,fixing_date", [
@@ -139,3 +140,36 @@ def test_today_published_fixing_is_coupon_applied_even_for_short_stub():
                                      today_fixing="historical")
     assert value.fixing == value.index_fixing == .03
     assert value.amount == pytest.approx(1_000_000 * 31 / 360 * (1.5 * .03 + .001), abs=1e-10)
+
+
+def test_nonflat_dated_forward_knots_match_independent_ql_coupon():
+    asof = date(2026, 3, 17)
+    knots = ((asof, 1.0), (date(2026, 4, 17), .998),
+             (date(2026, 10, 17), .984))
+    forward = DatedDiscountCurveInput(asof, "EUR6M", "fixture:forward", "A365F", knots)
+    discount = DatedDiscountCurveInput(asof, "EUR1D", "fixture:discount", "A365F",
+                                       ((asof, 1.0), (date(2026, 10, 17), .99)))
+    cashflow = HistoricalIborCashflow("EUR-EURIBOR-6M", date(2026, 3, 20),
+                                      date(2026, 9, 21), date(2026, 9, 21),
+                                      1_000_000, "Actual/360", gearing=1.2, spread=.001)
+    value = evaluate_historical_ibor(cashflow, asof=asof, historical_fixings={},
+                                     forward_flat_rate=None, discount_flat_rate=None,
+                                     forward_curve=forward, discount_curve=discount,
+                                     today_fixing="projected")
+    qd = lambda day: ql.Date(day.day, day.month, day.year)
+    old = ql.Settings.instance().evaluationDate
+    try:
+        ql.Settings.instance().evaluationDate = qd(asof)
+        direct_curve = ql.DiscountCurve([qd(day) for day, _ in knots],
+                                        [df for _, df in knots], ql.Actual365Fixed(),
+                                        ql.NullCalendar(), ql.LogLinear())
+        index = ql.Euribor6M(ql.YieldTermStructureHandle(direct_curve))
+        direct = ql.IborCoupon(qd(cashflow.payment_date), cashflow.nominal,
+                               qd(cashflow.accrual_start), qd(cashflow.accrual_end),
+                               index.fixingDays(), index, cashflow.gearing,
+                               cashflow.spread, dayCounter=ql.Actual360())
+        ql.setCouponPricer(ql.Leg([direct]), ql.BlackIborCouponPricer())
+        assert value.fixing == pytest.approx(direct.indexFixing(), abs=1e-12)
+        assert value.amount == pytest.approx(direct.amount(), abs=1e-10)
+    finally:
+        ql.Settings.instance().evaluationDate = old

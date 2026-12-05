@@ -1,19 +1,32 @@
 from copy import deepcopy
 from datetime import date
-from math import prod
+from math import exp, prod
 from pathlib import Path
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import pytest
+import QuantLib as ql
 
 from ingot.adapters.ore_example51 import parse_example51_portfolio, parse_global_fixings
-from ingot.cashflows.example51 import evaluate_example51_leg
+from ingot.cashflows.example51 import evaluate_example51_leg, dated_inputs_from_closure
+from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 
 
 ENGINE = Path("/Users/gordonlee/Documents/Engine")
 PORTFOLIO = ENGINE / "Examples/Legacy/Example_51/Input/portfolio_swap.xml"
 GLOBAL = ENGINE / "Examples/Input/fixings_20160205.txt"
 ASOF = date(2016, 2, 5)
+
+
+def curves(asof=ASOF):
+    end = date(2036, 2, 5)
+    years = (end - asof).days / 365
+    discount = DatedDiscountCurveInput(asof, "EUR1D", "fixture:eur1d",
+                                       "A365F", ((asof, 1.0), (end, exp(-.01 * years))))
+    forward = DatedDiscountCurveInput(asof, "EUR6M", "fixture:eur6m",
+                                      "A365F", ((asof, 1.0), (end, exp(-.012 * years))))
+    return discount, forward
 
 
 def fixture():
@@ -23,7 +36,7 @@ def fixture():
 def evaluate(leg, global_fixings, number):
     return evaluate_example51_leg(
         leg, asof=ASOF, global_fixings=global_fixings,
-        forward_flat_rate=.01, discount_flat_rate=.01,
+        discount_curve=curves()[0], euribor_6m_curve=curves()[1],
         today_fixing="projected", coupon_numbers=[number])[0]
 
 
@@ -88,3 +101,101 @@ def test_missing_global_history_and_duplicate_override_fail():
         '<Fixing fixingDate="2015-08-28">0.05</Fixing><Fixing fixingDate="2015-08-28">0.02</Fixing>')
     with pytest.raises(ValueError, match="duplicate"):
         parse_example51_portfolio(xml)
+
+
+def test_all_320_example51_coupons_and_payment_boundary():
+    legs, global_fixings = fixture()
+    discount, forward = curves()
+    values = [value for leg in legs for value in evaluate_example51_leg(
+        leg, asof=ASOF, global_fixings=global_fixings, discount_curve=discount,
+        euribor_6m_curve=forward, today_fixing="projected")]
+    assert len(values) == 320
+    assert sum(value.settled for value in values) == 12
+    assert sum(not value.settled for value in values) == 308
+    assert all(value.signed_npv == 0 for value in values if value.settled)
+    assert all(value.payment_date >= ASOF for value in values if not value.settled)
+    assert {value.discount_source_identity for value in values} == {"fixture:eur1d"}
+    assert {value.forward_source_identity for value in values} == {"fixture:eur1d", "fixture:eur6m"}
+
+
+@pytest.mark.parametrize("fragment,error", [
+    ("<IsInArrears>false</IsInArrears>", "in-arrears"),
+    ("<FixingDays>2</FixingDays>", "fixing lag"),
+])
+def test_unsupported_ibor_economics_rejected(fragment, error):
+    xml = PORTFOLIO.read_text()
+    if "IsInArrears" in fragment:
+        xml = xml.replace(fragment, "<IsInArrears>true</IsInArrears>")
+    else:
+        xml = xml.replace(fragment, "<FixingDays>0</FixingDays>")
+    with pytest.raises(ValueError, match=error):
+        parse_example51_portfolio(xml)
+
+
+def test_fixed_coupon_ql_amount_accrual_and_payment_inclusion():
+    legs, global_fixings = fixture()
+    fixed = legs[0]
+    value = evaluate(fixed, global_fixings, 1)
+    qd = lambda day: ql.Date(day.day, day.month, day.year)
+    ql_coupon = ql.FixedRateCoupon(qd(value.payment_date), 10_000_000, .009851,
+                                   ql.Thirty360(ql.Thirty360.USA),
+                                   qd(value.accrual_start), qd(value.accrual_end))
+    assert value.signed_amount == pytest.approx(ql_coupon.amount(), abs=1e-9)
+    assert value.signed_accrued_amount == pytest.approx(ql_coupon.accruedAmount(qd(ASOF)), abs=1e-9)
+    payment_asof = date(2016, 3, 1)
+    discount, forward = curves(payment_asof)
+    kwargs = dict(asof=payment_asof, global_fixings=global_fixings,
+                  discount_curve=discount, euribor_6m_curve=forward,
+                  today_fixing="projected", coupon_numbers=[1])
+    excluded = evaluate_example51_leg(fixed, **kwargs)[0]
+    included = evaluate_example51_leg(fixed, **kwargs, include_settled_payment=True)[0]
+    assert excluded.settled and excluded.signed_npv == 0
+    assert not included.settled
+    assert included.signed_npv == pytest.approx(included.signed_amount, abs=1e-10)
+
+
+def test_dated_nonflat_discount_matches_independent_ql_curve():
+    legs, global_fixings = fixture()
+    middle, end = date(2017, 2, 5), date(2036, 2, 5)
+    discount = DatedDiscountCurveInput(ASOF, "EUR1D", "test:nonflat",
+                                       "A365F", ((ASOF, 1.0), (middle, .98), (end, .65)))
+    forward = curves()[1]
+    value = evaluate_example51_leg(legs[0], asof=ASOF, global_fixings=global_fixings,
+                                   discount_curve=discount, euribor_6m_curve=forward,
+                                   today_fixing="projected", coupon_numbers=[1])[0]
+    qd = lambda day: ql.Date(day.day, day.month, day.year)
+    ql_curve = ql.DiscountCurve([qd(day) for day, _ in discount.knots],
+                                [df for _, df in discount.knots], ql.Actual365Fixed(),
+                                ql.NullCalendar(), ql.LogLinear())
+    assert value.signed_npv == pytest.approx(value.signed_amount * ql_curve.discount(qd(value.payment_date)), abs=1e-10)
+
+
+def test_floating_day_count_carries_and_stub_dates_fail_closed():
+    xml = PORTFOLIO.read_text()
+    altered = xml.replace("<DayCounter>A360</DayCounter>", "<DayCounter>A365</DayCounter>", 1)
+    legs = parse_example51_portfolio(altered)
+    global_fixings = parse_global_fixings(GLOBAL.read_text())
+    value = evaluate(legs[1], global_fixings, 2)
+    assert value.signed_amount == pytest.approx(-10_000_000 * 182 / 365 * .05, abs=1e-9)
+    stub = xml.replace("<FirstDate/>", "<FirstDate>2015-06-01</FirstDate>", 1)
+    with pytest.raises(ValueError, match="stub dates"):
+        parse_example51_portfolio(stub)
+    last_stub = xml.replace("<LastDate/>", "<LastDate>2034-06-01</LastDate>", 1)
+    with pytest.raises(ValueError, match="stub dates"):
+        parse_example51_portfolio(last_stub)
+
+
+def test_parallel_snapshot_shape_preserves_knots_and_source_binding():
+    discount, forward = curves()
+    closure = SimpleNamespace(asof=ASOF, graph_digest="graph-digest",
+                              source_hashes=(("curveconfig.xml", "a" * 64),),
+                              discount=SimpleNamespace(curve_id="EUR1D", day_counter="A365F",
+                                                       knots=discount.knots),
+                              euribor_6m=SimpleNamespace(curve_id="EUR6M", day_counter="A365F",
+                                                          knots=forward.knots))
+    actual_discount, actual_forward = dated_inputs_from_closure(closure)
+    assert actual_discount.knots == discount.knots
+    assert actual_forward.knots == forward.knots
+    assert actual_discount.extrapolation and not actual_forward.extrapolation
+    assert "EUR1D" in actual_discount.source_identity
+    assert actual_discount.source_identity != actual_forward.source_identity

@@ -83,10 +83,20 @@ def parse_example51_portfolio(xml: str) -> tuple[Example51Leg, ...]:
                 raise ValueError("rule schedule required")
             if (schedule.findtext("./EndOfMonth") or "").strip().lower() not in ("", "false", "n", "0"):
                 raise ValueError("end-of-month Example51 schedule is unsupported")
+            if any((schedule.findtext(f"./{name}") or "").strip() for name in ("FirstDate", "LastDate")):
+                raise ValueError("Example51 stub dates are unsupported")
             fixed_rate = float(_text(node, "./FixedLegData/Rates/Rate")) if kind == "Fixed" else None
             index = _text(node, "./FloatingLegData/Index") if kind == "Floating" else None
             if index is not None and index not in ("EUR-EURIBOR-6M", "EUR-EONIA"):
                 raise ValueError("unsupported Example51 floating index")
+            if floating is not None:
+                if (floating.findtext("./IsInArrears") or "false").strip().lower() not in ("false", "n", "0"):
+                    raise ValueError("in-arrears Example51 coupons are unsupported")
+                fixing_days = (floating.findtext("./FixingDays") or "").strip()
+                if index == "EUR-EURIBOR-6M" and fixing_days not in ("", "2"):
+                    raise ValueError("EURIBOR6M fixing lag differs from named index")
+                if index == "EUR-EONIA" and fixing_days not in ("", "0"):
+                    raise ValueError("EONIA fixing lag is unsupported")
             spread = float(node.findtext("./FloatingLegData/Spreads/Spread") or 0)
             terms = ScheduleTerms(
                 _date(_text(schedule, "./StartDate")), _date(_text(schedule, "./EndDate")),
