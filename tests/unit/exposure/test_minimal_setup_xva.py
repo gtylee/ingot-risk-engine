@@ -186,6 +186,61 @@ def test_wrong_actual360_last_coupon_variant_is_rejected(source_market):
         MinimalSetupCreditCurves(changed, (ASOF, date(2017, 3, 20)))
 
 
+def test_curve_tail_tampering_is_rejected_at_every_requested_sample(source_market):
+    class SurvivalTail:
+        def __init__(self, curve, pivot, multiplier):
+            self.curve = curve
+            self.pivot = pivot
+            self.multiplier = multiplier
+
+        def referenceDate(self):
+            return self.curve.referenceDate()
+
+        def hazardRate(self, day):
+            return self.curve.hazardRate(day)
+
+        def survivalProbability(self, day):
+            value = self.curve.survivalProbability(day)
+            return value * self.multiplier if day.to_date() > self.pivot else value
+
+    class DiscountTail:
+        def __init__(self, curve, pivot, multiplier):
+            self.curve = curve
+            self.pivot = pivot
+            self.multiplier = multiplier
+
+        def referenceDate(self):
+            return self.curve.referenceDate()
+
+        def dayCounter(self):
+            return self.curve.dayCounter()
+
+        def discount(self, day):
+            value = self.curve.discount(day)
+            return value * self.multiplier if day.to_date() > self.pivot else value
+
+    tail = date(2036, 2, 5)
+    qtail = ql.Date.from_date(tail)
+    source_bank_survival = source_market.bank.survivalProbability(qtail)
+    assert source_bank_survival == pytest.approx(0.71307915, abs=1e-8)
+    target_bank_survival = 0.51820089
+    changed_bank = SurvivalTail(
+        source_market.bank, date(2017, 3, 20),
+        target_bank_survival / source_bank_survival)
+    assert changed_bank.survivalProbability(qtail) == pytest.approx(
+        target_bank_survival, abs=1e-12)
+    changed_credit = replace(source_market, bank=changed_bank)
+    with pytest.raises(ValueError, match="BANK survival sample differs from independent source rebuild"):
+        MinimalSetupCreditCurves(changed_credit, (ASOF, date(2017, 3, 20), tail))
+
+    changed_funding = DiscountTail(source_market.funding_lend,
+                                   date(2017, 2, 7), 0.9)
+    changed_discount = replace(source_market, funding_lend=changed_funding,
+                               funding_borrow=changed_funding)
+    with pytest.raises(ValueError, match="EUR1D discount sample differs from independent source rebuild"):
+        MinimalSetupDiscountFactors(changed_discount, (ASOF, date(2017, 2, 7), tail))
+
+
 def test_exact_path_result_is_used_and_tampering_is_rejected(source_run):
     result = postprocess_minimal_setup(source_run)
     assert result.requested_samples == 1000
@@ -230,7 +285,7 @@ def test_wrong_source_settings_or_discount_role_fail_closed(synthetic_components
     market = source_market
     changed_market = replace(market, funding_lend=market.cds_discount,
                              funding_borrow=market.cds_discount)
-    with pytest.raises(ValueError, match="source discount curve"):
+    with pytest.raises(ValueError, match="EUR1D discount sample differs"):
         MinimalSetupDiscountFactors(changed_market, (ASOF, date(2017, 3, 20)))
     with pytest.raises(ValueError, match="valuation-first date grid"):
         MinimalSetupDiscountFactors(source_market,

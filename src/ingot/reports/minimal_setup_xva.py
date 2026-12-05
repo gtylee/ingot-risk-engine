@@ -152,7 +152,53 @@ def _source_market_digest(market: MinimalSetupCreditFundingClosure,
     return sha256(repr(payload).encode("utf-8")).hexdigest()
 
 
-def _validate_source_market(market: MinimalSetupCreditFundingClosure) -> None:
+def _rebuild_pinned_curve_samples(sample_dates: tuple[date, ...]):
+    """Independently rebuild and sample the pinned curves while their as-of is fixed."""
+    anchor = _qldate(ASOF)
+    target = ql.TARGET()
+    spot = target.advance(anchor, 2, ql.Days, ql.Following)
+    maturity = target.advance(spot, ql.Period(1, ql.Years), ql.Following)
+    accrual = ql.Actual360().yearFraction(anchor, maturity)
+
+    def zero_curve(quote: float) -> ql.YieldTermStructure:
+        discount = 1.0 / (1.0 + quote * accrual)
+        curve = ql.DiscountCurve((anchor, maturity), (1.0, discount),
+                                 ql.Actual360(), target, ql.LogLinear())
+        curve.enableExtrapolation()
+        return curve
+
+    funding = zero_curve(_SOURCE_QUOTES["ZERO/RATE/EUR/EUR1D/A360/1Y"])
+    cds_discount = zero_curve(_SOURCE_QUOTES["ZERO/RATE/EUR/EUR6M/A360/1Y"])
+    previous_evaluation_date = ql.Settings.instance().evaluationDate
+    try:
+        ql.Settings.instance().evaluationDate = anchor
+        helper = ql.SpreadCdsHelper(
+            _SOURCE_QUOTES["CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y"],
+            ql.Period(1, ql.Years), 0, ql.WeekendsOnly(), ql.Quarterly,
+            ql.ModifiedFollowing, ql.DateGeneration.TwentiethIMM, ql.Actual360(),
+            _SOURCE_QUOTES["RECOVERY_RATE/RATE/BANK/SR/EUR"],
+            ql.YieldTermStructureHandle(cds_discount), True, True,
+            lastPeriodDayCounter=ql.Actual360(True))
+        bank = ql.PiecewiseFlatHazardRate(anchor, [helper], ql.Actual365Fixed())
+        bank.enableExtrapolation()
+        cpty = ql.FlatHazardRate(
+            anchor, ql.QuoteHandle(ql.SimpleQuote(
+                _SOURCE_QUOTES["HAZARD_RATE/RATE/CPTY_A/SR/EUR/1Y"])), ql.Actual365Fixed())
+        cpty.enableExtrapolation()
+        bank_hazard = float(bank.hazardRate(_qldate(_BANK_PILLAR)))
+        samples = tuple((day,
+                         float(bank.survivalProbability(_qldate(day))),
+                         float(cpty.survivalProbability(_qldate(day))),
+                         float(funding.discount(_qldate(day))),
+                         float(cds_discount.discount(_qldate(day))))
+                        for day in sample_dates)
+    finally:
+        ql.Settings.instance().evaluationDate = previous_evaluation_date
+    return bank_hazard, samples
+
+
+def _validate_source_market(market: MinimalSetupCreditFundingClosure,
+                            sample_dates: tuple[date, ...] = ()) -> None:
     if not isinstance(market, MinimalSetupCreditFundingClosure):
         raise TypeError("source-built MinimalSetup credit/funding closure required")
     if (market.asof != ASOF
@@ -180,16 +226,27 @@ def _validate_source_market(market: MinimalSetupCreditFundingClosure) -> None:
                                 0.9812446949543379, rel_tol=0.0, abs_tol=1e-13)):
         raise ValueError("MinimalSetup BANK/CPTY curves differ from the source CDS and hazard construction")
 
-    calendar = ql.TARGET()
-    spot = calendar.advance(anchor, 2, ql.Days, ql.Following)
-    maturity = calendar.advance(spot, ql.Period(1, ql.Years), ql.Following)
-    accrual = ql.Actual360().yearFraction(anchor, maturity)
-    for curve, quote in ((market.funding_lend, 0.02), (market.cds_discount, 0.021)):
-        expected = 1.0 / (1.0 + quote * accrual)
-        if (curve.referenceDate() != anchor or curve.dayCounter().name() != "Actual/360"
-                or not math.isclose(curve.discount(maturity), expected,
-                                    rel_tol=0.0, abs_tol=1e-14)):
-            raise ValueError("MinimalSetup source discount curve or Actual/360 convention differs")
+    target = ql.TARGET()
+    spot = target.advance(anchor, 2, ql.Days, ql.Following)
+    funding_pillar = target.advance(spot, ql.Period(1, ql.Years), ql.Following).to_date()
+    check_dates = tuple(dict.fromkeys((ASOF, _BANK_PILLAR, _CPTY_PILLAR,
+                                       funding_pillar, *sample_dates)))
+    bank_hazard, expected_samples = _rebuild_pinned_curve_samples(check_dates)
+    if not math.isclose(bank_hazard, _BANK_HAZARD, rel_tol=0.0, abs_tol=1e-14):
+        raise ValueError("independent BANK CDS rebuild differs from the pinned Actual/360(True) quote")
+    if any(curve.referenceDate() != anchor or curve.dayCounter().name() != "Actual/360"
+           for curve in (market.funding_lend, market.cds_discount)):
+        raise ValueError("MinimalSetup source discount curve or Actual/360 convention differs")
+
+    for day, expected_bank_survival, expected_cpty_survival, expected_funding, expected_cds_discount in expected_samples:
+        qday = _qldate(day)
+        for label, actual, expected in (
+                ("BANK survival", market.bank.survivalProbability(qday), expected_bank_survival),
+                ("CPTY_A survival", market.cpty_a.survivalProbability(qday), expected_cpty_survival),
+                ("EUR1D discount", market.funding_lend.discount(qday), expected_funding),
+                ("EUR6M CDS discount", market.cds_discount.discount(qday), expected_cds_discount)):
+            if not math.isclose(float(actual), float(expected), rel_tol=0.0, abs_tol=2e-13):
+                raise ValueError(f"MinimalSetup {label} sample differs from independent source rebuild at {day}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,12 +258,12 @@ class MinimalSetupCreditCurves:
     source: MinimalSetupSource = MINIMAL_SETUP_SOURCE
 
     def __post_init__(self) -> None:
-        _validate_source_market(self.market)
         dates = tuple(self.dates)
         if (self.source != MINIMAL_SETUP_SOURCE or not dates or dates[0] != ASOF
                 or any(type(day) is not date for day in dates)
                 or any(a >= b for a, b in zip(dates, dates[1:]))):
             raise ValueError("MinimalSetup source credit curves require the exact valuation-first date grid")
+        _validate_source_market(self.market, dates)
         object.__setattr__(self, "dates", dates)
 
     @property
@@ -234,12 +291,12 @@ class MinimalSetupDiscountFactors:
     source: MinimalSetupSource = MINIMAL_SETUP_SOURCE
 
     def __post_init__(self) -> None:
-        _validate_source_market(self.market)
         dates = tuple(self.dates)
         if (self.source != MINIMAL_SETUP_SOURCE or not dates or dates[0] != ASOF
                 or any(type(day) is not date for day in dates)
                 or any(a >= b for a, b in zip(dates, dates[1:]))):
             raise ValueError("MinimalSetup EUR1D factors require the exact valuation-first date grid")
+        _validate_source_market(self.market, dates)
         object.__setattr__(self, "dates", dates)
 
     @property
