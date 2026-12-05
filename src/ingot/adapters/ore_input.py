@@ -17,6 +17,7 @@ from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg, Tr
 from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
+from .ore_market_selection import resolve_pricing_configuration
 
 
 class UnsupportedInputError(ValueError):
@@ -318,14 +319,11 @@ def read_request(ore_xml: Path) -> RunRequest:
     if base_currency != "EUR":
         raise UnsupportedInputError(f"initial acceptance slice only supports EUR base currency, got {base_currency}")
 
-    cfg = _xml(market_config)
     markets = root.find("./Markets")
     if markets is None:
         raise ValueError("ORE input is missing Markets configuration")
     configured_market = _param(markets, "pricing")
-    config = cfg.find(f"./Configuration[@id='{configured_market}']")
-    if config is None:
-        raise UnsupportedInputError(f"selected pricing market configuration {configured_market!r} is not defined")
+    resolve_pricing_configuration(market_config, configured_market)
     market_configuration = configured_market
 
     imply_today_text = _param(setup, "implyTodaysFixings", "N").strip().upper()

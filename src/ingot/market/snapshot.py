@@ -14,6 +14,7 @@ try:
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
@@ -24,37 +25,23 @@ from .curves import _curve_quote_ids
 
 
 def _selected_mappings(request: RunRequest) -> tuple[dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
-    root = ET.parse(request.market_config_file).getroot()
-    config = request.market_configuration
+    pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
     discounts: dict[str, str] = {}
     forwards: dict[str, str] = {}
     spots: dict[tuple[str, str], str] = {}
     for section, target in (("DiscountingCurves", discounts), ("IndexForwardingCurves", forwards)):
-        node = root.find(f"./{section}[@id='{config}']")
-        if node is None:
-            continue
-        for child in node:
-            key = child.attrib.get("currency") if section == "DiscountingCurves" else child.attrib.get("name")
-            ref = (child.text or "").strip()
-            if not key or not ref.startswith("Yield/"):
-                continue
-            if key in target:
-                raise ValueError(f"duplicate {section} mapping for {key!r} in {config!r}")
+        for key, ref in pricing.objects[section].values.items():
+            if not ref.startswith("Yield/"):
+                raise UnsupportedInputError(f"unsupported {section} curve reference {ref!r}")
             parts = ref.split("/")
             if len(parts) != 3 or not parts[1] or not parts[2]:
                 raise UnsupportedInputError(f"unsupported curve reference {ref!r}")
             target[key.upper() if section == "DiscountingCurves" else key] = parts[2]
-    spot_node = root.find(f"./FxSpots[@id='{config}']")
-    if spot_node is not None:
-        for child in spot_node.findall("./FxSpot"):
-            pair = (child.attrib.get("pair") or "").strip().upper()
-            ref = (child.text or "").strip()
-            if len(pair) != 6 or not pair.isalpha() or not ref:
-                raise UnsupportedInputError(f"invalid FX spot mapping {ET.tostring(child, encoding='unicode')}")
-            key = (pair[:3], pair[3:])
-            if key in spots:
-                raise ValueError(f"duplicate FX spot mapping {pair!r}")
-            spots[key] = ref
+    for raw_pair, ref in pricing.objects["FxSpots"].values.items():
+        pair = raw_pair.upper()
+        if len(pair) != 6 or not pair.isalpha() or not ref:
+            raise UnsupportedInputError(f"invalid FX spot mapping {raw_pair!r}")
+        spots[pair[:3], pair[3:]] = ref
     return discounts, forwards, spots
 
 

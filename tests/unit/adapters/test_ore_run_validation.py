@@ -48,11 +48,10 @@ def test_changed_selected_pricing_engine_is_rejected(tmp_path):
         _run(tmp_path, edit_engines=edit)
 
 
-def test_unrepresented_market_selector_is_rejected(tmp_path):
+def test_missing_named_market_selector_uses_ore_default_fallback(tmp_path):
     def edit(root):
         root.find("./Markets/Parameter[@name='simulation']").text = "alternative"
-    with pytest.raises(UnsupportedInputError, match="market selector"):
-        _run(tmp_path, edit_ore=edit)
+    assert _run(tmp_path, edit_ore=edit).portfolio
 
 
 def test_original_example51_run_settings_are_accepted_without_editing_source():
@@ -96,8 +95,7 @@ def test_active_unsupported_sensitivity_and_observer_still_reject(tmp_path):
         _run(tmp_path / "observer", edit_ore=other_observer)
     def active_selector(root):
         ET.SubElement(root.find("./Markets"), "Parameter", name="sensitivity").text = "alternative"
-    with pytest.raises(UnsupportedInputError, match="market selector"):
-        _run(tmp_path / "selector", edit_ore=active_selector)
+    assert _run(tmp_path / "selector", edit_ore=active_selector).portfolio
 
 
 @pytest.mark.parametrize("edit,match", [

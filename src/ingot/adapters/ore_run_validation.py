@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from .ore_market_selection import MarketSelectionError, resolve_market_roles
+
 
 class UnsupportedRunConfiguration(ValueError):
     """A selected raw run setting is not represented by INGOT."""
@@ -30,9 +32,11 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
     market_values = _parameters(markets, "Markets")
     if not market_values.get("pricing"):
         raise UnsupportedRunConfiguration("Markets pricing selector is required")
-    for name, value in market_values.items():
-        if name != "pricing" and (name not in {"lgmcalibration", "fxcalibration", "simulation", "sensitivity"} or value != "default"):
-            raise UnsupportedRunConfiguration(f"unrepresented market selector {name}={value!r}")
+    market_file = (input_dir / setup_values.get("marketConfigFile", "")).resolve()
+    try:
+        resolve_market_roles(root, market_file)
+    except MarketSelectionError as exc:
+        raise UnsupportedRunConfiguration(str(exc)) from exc
     observation_model = setup_values.get("observationModel", "Disable").lower()
     if observation_model not in {"disable", "none"}:
         raise UnsupportedRunConfiguration("observationModel must be Disable or None for deterministic pricing")
