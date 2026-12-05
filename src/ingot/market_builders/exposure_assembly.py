@@ -17,6 +17,8 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import ResolvedMarketRole, resolve_market_roles
+from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _selected_columns
+from .exposure_eur6m import build_exposure_eur6m_closure
 from .exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from .exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
 
@@ -46,6 +48,7 @@ class ExposureMarketAssembly:
     source_sha256: Mapping[str, str]
     curve_quote_key_sha256: Mapping[str, str]
     product_types: tuple[str, ...]
+    curve_report_blockers: tuple[str, ...]
 
     def __post_init__(self) -> None:
         for name in ("roles", "source_sha256", "curve_quote_key_sha256"):
@@ -86,6 +89,37 @@ def _requirements(portfolio: Path) -> tuple[set[str], set[str], set[str], set[st
     return currencies, indexes, pairs, kinds
 
 
+def _curves_report_blockers(run_root: ET.Element, market_config: Path,
+                            available: Mapping[str, ql.YieldTermStructure]) -> tuple[str, ...]:
+    analytics = run_root.findall("./Analytics/Analytic[@type='curves']")
+    if not analytics:
+        return ()
+    if len(analytics) != 1:
+        return ("curves analytic is duplicated",)
+    parameters = {}
+    for node in analytics[0].findall("Parameter"):
+        name = node.get("name", "")
+        if not name or name in parameters:
+            return (f"curves parameter {name!r} is missing or duplicated",)
+        parameters[name] = (node.text or "").strip()
+    if parameters.get("active", "N").upper() != "Y":
+        return ()
+    try:
+        request = CurvesRequest.from_parameters(parameters)
+        columns = _selected_columns(market_config.read_bytes(), request.configuration)
+    except (UnsupportedCurvesReport, ET.ParseError) as exc:
+        return (str(exc),)
+    missing = []
+    if request.output_todays_market_calibration:
+        missing.append("curves: requested todays-market calibration report is unavailable")
+    for role, name, reference in columns:
+        if role not in {"discount", "index"}:
+            missing.append(f"curves: unsupported {role} object {name}:{reference}")
+        elif reference not in available:
+            missing.append(f"curves: unbuilt {role} object {name}:{reference}")
+    return tuple(missing)
+
+
 def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
     """Build supported source curves, then bind required objects per ORE role.
 
@@ -117,6 +151,19 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         "Yield/USD/USD3M": cross.usd3m,
         "Yield/USD/USD-IN-EUR": cross.usd_in_eur,
     }
+    quote_key_digests = {"USD-IN-EUR": cross.quote_key_sha256,
+                         "USD1D/USD3M": usd.quote_key_sha256}
+    if "EUR-EURIBOR-6M" in required_indexes:
+        eur6m = build_exposure_eur6m_closure(*sources[:3], paths["marketConfigFile"], asof)
+        source_hashes = dict(eur6m.source_sha256)
+        cross_hashes = dict(cross.source_sha256)
+        for name, key in (("curveconfig.xml", "curveconfig"),
+                          ("conventions.xml", "conventions"),
+                          ("market_20160205.txt", "market")):
+            if source_hashes[name] != cross_hashes[key]:
+                raise ExposureMarketAssemblyError(f"EUR6M and cross-currency {key} sources differ")
+        available["Yield/EUR/EUR6M"] = eur6m.eur6m
+        quote_key_digests["EUR6M"] = sha256("\n".join(eur6m.quote_ids).encode()).hexdigest()
     spots = {"FX/EUR/USD": cross.spot_eur_usd}
     role_markets = {}
     for role_name, selected in roles.items():
@@ -155,9 +202,9 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
                                                     bound_spot, tuple(missing))
     digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
     digests["oreXml"] = sha256(entrypoint.read_bytes()).hexdigest()
+    blockers = _curves_report_blockers(root, paths["marketConfigFile"], available)
     return ExposureMarketAssembly(entrypoint, asof, role_markets, digests,
-                                  {"USD-IN-EUR": cross.quote_key_sha256,
-                                   "USD1D/USD3M": usd.quote_key_sha256}, tuple(sorted(kinds)))
+                                  quote_key_digests, tuple(sorted(kinds)), blockers)
 
 
 __all__ = ["ExposureMarketAssembly", "ExposureMarketAssemblyError",
@@ -179,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         "product_types": assembly.product_types,
         "source_sha256": dict(assembly.source_sha256),
         "curve_quote_key_sha256": dict(assembly.curve_quote_key_sha256),
+        "curve_report_blockers": assembly.curve_report_blockers,
         "roles": {name: {
             "requested_selector": role.selector.requested_configuration,
             "selected_configuration": role.selector.selected_configuration,

@@ -3,6 +3,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
+import QuantLib as ql
 
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 
@@ -24,17 +25,24 @@ def test_fx_pricing_and_calibration_use_distinct_usd_curves():
     assert not calibration.missing
     assert len(result.source_sha256["marketDataFile"]) == 64
     assert len(result.curve_quote_key_sha256["USD-IN-EUR"]) == 64
+    assert "curves: requested todays-market calibration report is unavailable" in result.curve_report_blockers
+    assert any("unbuilt discount object CHF" in issue for issue in result.curve_report_blockers)
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fra.xml").is_file(), reason="pinned ORE source unavailable")
-def test_fra_names_exact_missing_eur6m_projection():
+def test_fra_binds_source_built_eur6m_projection():
     result = assemble_exposure_market(INPUT / "ore_fra.xml")
     for role in ("pricing", "lgmcalibration", "simulation"):
         bound = result.roles[role]
         assert set(bound.discount_curves) == {"EUR", "USD"}
-        assert set(bound.index_curves) == {"USD-FedFunds"}
+        assert set(bound.index_curves) == {"USD-FedFunds", "EUR-EURIBOR-6M"}
         assert bound.index_curves["USD-FedFunds"] is result.roles["lgmcalibration"].discount_curves["USD"]
-        assert bound.missing == (f"{role}:IndexForwardingCurves:EUR-EURIBOR-6M:Yield/EUR/EUR6M",)
+        assert not bound.missing
+    assert len(result.curve_quote_key_sha256["EUR6M"]) == 64
+    projection = result.roles["pricing"].index_curves["EUR-EURIBOR-6M"]
+    assert projection.discount(ql.Date(1, 3, 2036)) > 0
+    assert result.curve_report_blockers
+    assert any("unsupported credit object" in issue for issue in result.curve_report_blockers)
 
 
 @pytest.mark.skipif(not (INPUT / "ore_capfloor.xml").is_file(), reason="pinned ORE source unavailable")
