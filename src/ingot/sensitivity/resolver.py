@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions
 from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, QuoteKey, RiskFactorKey, RiskFactorRegistry
@@ -16,6 +17,7 @@ class ResolvedShift:
     key: RiskFactorKey
     label: OREFactorLabel
     source_key: QuoteKey | BuiltNodeKey
+    source_role: str
     representation: str
     unit: str
     currency: str | None
@@ -25,9 +27,30 @@ class ResolvedShift:
     scheme: str
 
 
-_FAMILIES = {"DiscountCurves": ("DISCOUNT_CURVE", "DiscountCurve"),
-             "IndexCurves": ("INDEX_CURVE", "IndexCurve"),
-             "FxSpots": ("FX_SPOT", "FXSpot")}
+@dataclass(frozen=True, slots=True)
+class _SourceProfile:
+    factor_kind: str
+    ore_type: str
+    source_role: str
+    qualifier_attribute: str
+    coordinate: str | None
+    representations: tuple[str, ...]
+    unit: str
+    domain: str
+
+
+# Keep the supported source profiles aligned with the ORE sensitivity sections
+# and pricing-market roles. The bounded profiles are discount zero-rate quotes,
+# index zero-rate or market-rate quotes, and oriented FX spot quotes.
+_PROFILES = {
+    "DiscountCurves": _SourceProfile("DISCOUNT_CURVE", "DiscountCurve", "DiscountingCurves",
+                                     "ccy", "pillar", ("zero_rate",), "decimal", "interest_rate"),
+    "IndexCurves": _SourceProfile("INDEX_CURVE", "IndexCurve", "IndexForwardingCurves",
+                                  "index", "tenor", ("zero_rate", "market_rate"), "decimal", "interest_rate"),
+    "FxSpots": _SourceProfile("FX_SPOT", "FXSpot", "FxSpots",
+                              "ccypair", None, ("spot",), "quote_per_base", "fx"),
+}
+_CURRENCY = re.compile(r"[A-Z]{3}\Z")
 
 
 def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFactorRegistry,
@@ -43,38 +66,46 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
     resolved = []
     seen: set[RiskFactorKey] = set()
     for shift in definitions.shifts:
-        if shift.family not in _FAMILIES or shift.par_conversion_xml is not None:
+        profile = _PROFILES.get(shift.family)
+        if profile is None or shift.par_conversion_xml is not None:
             raise UnsupportedSensitivityError(f"unsupported sensitivity family or par conversion: {shift.family}")
         if shift.keyed_shift_types or shift.keyed_shift_sizes or shift.keyed_shift_schemes or shift.strikes or shift.expiries or shift.terms:
             raise UnsupportedSensitivityError("keyed or multidimensional shifts are unsupported")
-        kind, ore_type = _FAMILIES[shift.family]
-        buckets = shift.tenors if kind in {"DISCOUNT_CURVE", "INDEX_CURVE"} else (None,)
+        kind = profile.factor_kind
+        if shift.qualifier_attribute != profile.qualifier_attribute:
+            raise UnsupportedSensitivityError("ORE sensitivity qualifier differs from source profile")
+        buckets = shift.tenors if profile.coordinate is not None else (None,)
         for bucket in buckets:
-            coordinate = ({"pillar": bucket} if kind == "DISCOUNT_CURVE" else
-                          {"tenor": bucket} if kind == "INDEX_CURVE" else None)
+            coordinate = {profile.coordinate: bucket} if profile.coordinate is not None else None
             try:
                 definition = registry.resolve(kind, shift.qualifier, coordinate)
                 label = registry.encode(definition.key, layout_version)
             except (KeyError, ValueError) as exc:
                 raise UnsupportedSensitivityError(f"unresolved factor {shift.qualifier}/{bucket}") from exc
-            if label.ore_type.casefold() != ore_type.casefold() or definition.key in seen:
+            if label.ore_type.casefold() != profile.ore_type.casefold() or definition.key in seen:
                 raise UnsupportedSensitivityError("ORE label mismatch or duplicate sensitivity bucket")
             seen.add(definition.key)
             if kind == "DISCOUNT_CURVE":
-                if (definition.key.qualifier != "EUR" or definition.representation != "zero_rate"
-                        or definition.unit != "decimal" or definition.currency != "EUR"
-                        or definition.domain != "interest_rate" or not isinstance(definition.source_key, QuoteKey)):
-                    raise UnsupportedSensitivityError("EUR zero-rate quote representation required")
+                currency = shift.qualifier.upper()
+                if (not _CURRENCY.fullmatch(currency) or shift.qualifier != currency
+                        or definition.key.qualifier != currency or definition.currency != currency):
+                    raise UnsupportedSensitivityError("discount curve currency differs from its ORE qualifier")
             elif kind == "INDEX_CURVE":
-                if (definition.key.qualifier != "EUR-EURIBOR-6M"
-                        or definition.representation not in {"market_rate", "zero_rate"}
-                        or definition.unit != "decimal" or definition.currency != "EUR"
-                        or definition.domain != "interest_rate" or not isinstance(definition.source_key, QuoteKey)):
-                    raise UnsupportedSensitivityError("EURIBOR-6M raw market-rate quote required")
-            elif (definition.representation != "spot" or definition.unit != "quote_per_base"
-                  or definition.domain != "fx" or not isinstance(definition.source_key, QuoteKey)):
-                raise UnsupportedSensitivityError("oriented FX spot quote representation required")
+                currency = (shift.qualifier.split("-", 1)[0]).upper()
+                if (not _CURRENCY.fullmatch(currency) or definition.currency != currency
+                        or definition.key.qualifier != shift.qualifier):
+                    raise UnsupportedSensitivityError("index currency differs from its configured index key")
+            else:
+                raw_pair = shift.qualifier.upper()
+                if (len(raw_pair) != 6 or not raw_pair.isascii() or not raw_pair.isalpha()
+                        or definition.key.qualifier != f"{raw_pair[:3]}/{raw_pair[3:]}"
+                        or definition.currency is None or not _CURRENCY.fullmatch(definition.currency)):
+                    raise UnsupportedSensitivityError("FX pair or reporting currency differs from source profile")
+            if (definition.representation not in profile.representations or definition.unit != profile.unit
+                    or definition.domain != profile.domain or not isinstance(definition.source_key, QuoteKey)):
+                raise UnsupportedSensitivityError("unsupported representation, unit, domain, or raw quote source")
             resolved.append(ResolvedShift(definition.key, label, definition.source_key,
+                                          profile.source_role,
                                           definition.representation, definition.unit, definition.currency,
                                           definition.domain, shift.shift_size, shift.shift_type.lower(),
                                           shift.shift_scheme.lower()))

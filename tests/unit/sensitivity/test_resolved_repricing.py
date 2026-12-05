@@ -79,6 +79,29 @@ def test_fail_closed_unresolved_par_and_built_node():
         resolve_sensitivity(parse_sensitivity_xml(par), registry(), "v1")
 
 
+def test_alternate_currency_requires_explicit_currency_and_source_profile():
+    xml = '''<SensitivityAnalysis><DiscountCurves><DiscountCurve ccy="USD">
+    <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Forward</ShiftScheme>
+    <ShiftTenors>1Y</ShiftTenors></DiscountCurve></DiscountCurves></SensitivityAnalysis>'''
+    key = RiskFactorKey("DISCOUNT_CURVE", "USD", {"pillar": "1Y"})
+    layout = ORELayout("usd-v1", (ORELayoutEntry(OREFactorLabel("DiscountCurve", "USD", 0), key),))
+    source_registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "zero_rate", "decimal", "USD", "interest_rate", QuoteKey("ZERO/RATE/USD/USD1D/A360/1Y")),),
+        (layout,))
+    shifts = resolve_sensitivity(parse_sensitivity_xml(xml), source_registry, "usd-v1")
+    assert len(shifts) == 1
+    assert shifts[0].source_role == "DiscountingCurves"
+    assert shifts[0].currency == "USD"
+
+    wrong_currency = RiskFactorRegistry((RiskFactorDefinition(
+        key, "zero_rate", "decimal", "EUR", "interest_rate", QuoteKey("ZERO/RATE/USD/USD1D/A360/1Y")),),
+        (layout,))
+    with pytest.raises(UnsupportedSensitivityError, match="currency"):
+        resolve_sensitivity(parse_sensitivity_xml(xml), wrong_currency, "usd-v1")
+    with pytest.raises(UnsupportedSensitivityError, match="unresolved"):
+        resolve_sensitivity(parse_sensitivity_xml(xml), RiskFactorRegistry(), "usd-v1")
+
+
 def test_gamma_central_uses_two_bumps_and_fx_orientation_is_exact():
     xml = XML.replace("<ShiftScheme>Forward</ShiftScheme>", "<ShiftScheme>Central</ShiftScheme>")
     definitions = parse_sensitivity_xml(xml.replace("<ComputeGamma>false</ComputeGamma>",

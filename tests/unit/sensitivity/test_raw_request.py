@@ -113,6 +113,53 @@ def test_unchanged_raw_fx_source_quote_report_units_and_reprice():
         - independent_price(FX, qid, base - factor.actual_shift, selected)) / 2, abs=1e-10)
 
 
+def _discount_sensitivity(ore_xml, currency, quote_id):
+    key = RiskFactorKey("DISCOUNT_CURVE", currency, {"pillar": "1Y"})
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "zero_rate", "decimal", currency, "interest_rate", QuoteKey(quote_id)),),
+        (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("DiscountCurve", currency, 0), key),)),))
+    xml = f'''<SensitivityAnalysis><DiscountCurves><DiscountCurve ccy="{currency}">
+    <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme>
+    <ShiftTenors>1Y</ShiftTenors></DiscountCurve></DiscountCurves>
+    <ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
+    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+
+
+def test_alternate_currency_discount_quote_uses_selected_ore_role():
+    request = read_request(FX)
+    snapshot = load_market_snapshot(request)
+    usd_curve = snapshot.currency_discount_curves["USD"]
+    quote_id = snapshot.curve_quotes[usd_curve][0][0]
+    registry, shifts = _discount_sensitivity(FX, "USD", quote_id)
+    assert shifts[0].source_role == "DiscountingCurves"
+    assert shifts[0].currency == "USD"
+    selected = (request.portfolio[0].trade_id,)
+    result = reprice_raw_request(FX, shifts=shifts, registry=registry, layout_version="raw-v1",
+                                 compute_gamma=False, trade_ids=selected)
+    factor = result.result.factors[0]
+    base = snapshot.quote_values[quote_id]
+    assert factor.actual_shift == pytest.approx(0.0001)
+    assert factor.delta_pnl == pytest.approx((
+        independent_price(FX, quote_id, base + factor.actual_shift, selected)
+        - independent_price(FX, quote_id, base - factor.actual_shift, selected)) / 2, abs=1e-10)
+
+
+def test_missing_currency_role_and_forged_role_fail_closed():
+    request = read_request(FX)
+    snapshot = load_market_snapshot(request)
+    eur_quote = snapshot.curve_quotes[snapshot.currency_discount_curves["EUR"]][0][0]
+    registry, unconfigured = _discount_sensitivity(FX, "JPY", eur_quote)
+    with pytest.raises(UnsupportedSensitivityError, match="configured ORE market role"):
+        reprice_raw_request(FX, shifts=unconfigured, registry=registry, layout_version="raw-v1",
+                            compute_gamma=False)
+
+    registry, usd = _discount_sensitivity(
+        FX, "USD", snapshot.curve_quotes[snapshot.currency_discount_curves["USD"]][0][0])
+    with pytest.raises(UnsupportedSensitivityError, match="source role"):
+        reprice_raw_request(FX, shifts=(replace(usd[0], source_role="IndexForwardingCurves"),),
+                            registry=registry, layout_version="raw-v1", compute_gamma=False)
+
+
 def test_raw_source_mismatch_and_built_node_rejected_before_pricing():
     registry, shifts = registry_for(SWAP)
     with pytest.raises(UnsupportedSensitivityError, match="built-node"):
