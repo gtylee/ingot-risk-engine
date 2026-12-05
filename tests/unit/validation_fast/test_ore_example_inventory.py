@@ -140,6 +140,108 @@ def test_file_parameter_classifier_does_not_treat_boolean_flags_as_paths():
     assert inventory._is_file_parameter("sensitivityConfigFile", "sensitivity.xml")
 
 
+def test_exact_source_minimal_setup_routes_before_generic_parser(monkeypatch,tmp_path):
+    from ingot.adapters import minimal_setup_compat_cli
+
+    entrypoint=tmp_path/'Input'/'ore.xml'
+    entrypoint.parent.mkdir()
+    entrypoint.write_text('<ORE/>',encoding='utf-8')
+    monkeypatch.setattr(minimal_setup_compat_cli,"is_original_minimal_setup_ore",
+                        lambda path: True)
+
+    result=runner._parse_probe(entrypoint)
+
+    assert result["status"]=="ROUTED_MINIMAL_SETUP_DIAGNOSTIC"
+    assert "exact raw MinimalSetup" in result["reason"]
+
+
+def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
+    from hashlib import sha256
+    from ingot.adapters import minimal_setup_compat_cli
+    from ingot.cli import main
+
+    source_input = Path(runner.DEFAULT_ORE_ROOT) / "Examples/MinimalSetup/Input"
+    if any(not (source_input / name).is_file()
+           for name in minimal_setup_compat_cli._SOURCE_FILES):
+        pytest.skip("pinned raw MinimalSetup input is not available")
+
+    entrypoint = tmp_path / "MinimalSetup" / "Input" / "ore.xml"
+    entrypoint.parent.mkdir(parents=True)
+    for name in minimal_setup_compat_cli._SOURCE_FILES:
+        (entrypoint.parent / name).write_bytes((source_input / name).read_bytes())
+    assert main([str(entrypoint)]) == 2
+
+    active = runner._analytics_from_file(entrypoint)
+    output = entrypoint.parent.parent / "Output"
+    staged_hashes = {
+        f"Examples/MinimalSetup/Input/{name}": sha256(
+            (entrypoint.parent / name).read_bytes()).hexdigest()
+        for name in minimal_setup_compat_cli._SOURCE_FILES
+    }
+    shared_pricing_engine = Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml"
+    staged_hashes["Examples/Input/pricingengine.xml"] = sha256(
+        shared_pricing_engine.read_bytes()).hexdigest()
+    parsed, full = runner._validate_minimal_setup_partial_outputs(
+        output, entrypoint, active, staged_hashes)
+    assert parsed["ordinary_request_complete"] is False
+    assert full["complete"] is False
+    assert parsed["native_ore_executable_run"] is False
+    assert parsed["reference_outputs_read"] is False
+
+    def reject_mutation(filename, mutate, message):
+        path = output / filename
+        original = path.read_bytes()
+        temporary = path.with_name(f".{path.name}.mutation")
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as source, \
+                    temporary.open("w", encoding="utf-8", newline="") as target:
+                reader = csv.reader(source, strict=True)
+                writer = csv.writer(target, lineterminator="\n")
+                for row_number, row in enumerate(reader):
+                    changed = mutate(row_number, row)
+                    if changed is not None:
+                        writer.writerow(changed)
+            temporary.replace(path)
+            with pytest.raises(ValueError, match=message):
+                runner._validate_minimal_setup_partial_outputs(
+                    output, entrypoint, active, staged_hashes)
+        finally:
+            temporary.unlink(missing_ok=True)
+            path.write_bytes(original)
+
+    reject_mutation("npv.csv", lambda index, row: ["TradeId", *row[1:]] if index == 0 else row,
+                    "header differs")
+    reject_mutation("flows.csv", lambda index, row: row[:-1] if index == 1 else row,
+                    "width differs")
+    reject_mutation("todaysmarketcalibration.csv",
+                    lambda index, row: None if index == 222 else row,
+                    "row count")
+
+    with (output / "todaysmarketcalibration.csv").open(
+            "r", encoding="utf-8-sig", newline="") as stream:
+        calibration_reader = csv.reader(stream)
+        next(calibration_reader)
+        first_key = next(calibration_reader)[:6]
+    with (output / "todaysmarketcalibration.csv").open(
+            "r", encoding="utf-8-sig", newline="") as stream:
+        calibration_reader = csv.reader(stream)
+        next(calibration_reader)
+        first_double_row = next(
+            index for index, row in enumerate(calibration_reader, start=1)
+            if row[6] == "double")
+    reject_mutation(
+        "todaysmarketcalibration.csv",
+        lambda index, row: [*first_key, *row[6:]] if index == 2 else row,
+        "duplicates report key")
+    reject_mutation(
+        "todaysmarketcalibration.csv",
+        lambda index, row: [*row[:7], "NaN"] if index == first_double_row else row,
+        "non-finite numeric ResultValue")
+    reject_mutation(
+        "ingot_compatibility_cube.csv",
+        lambda index, row: [*row[:6], "Infinity", *row[7:]] if index == 1 else row,
+        "non-finite numeric Value")
+
 def test_exercise_fee_classification_excludes_unrelated_upfront_fees():
     assert inventory._is_exercise_penalty_or_fee({"tag": "ExerciseFees"})
     assert inventory._is_exercise_penalty_or_fee({"tag": "ExerciseFeeSettlementPeriod"})

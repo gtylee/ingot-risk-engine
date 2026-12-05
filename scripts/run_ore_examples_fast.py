@@ -60,6 +60,45 @@ DATE_FIELDS = {"npv": {"Maturity"},
 OPTIONAL_DATE_ABSENCE = {"cashflow": {"fixingDate"}}
 OPTIONAL_EMPTY_TEXT = {"npv": {"NettingSet", "CounterParty"}}
 OPTIONAL_TEXT_ABSENCE = {"npv": {"NpvCurrency", "NotionalCurrency"}}
+MINIMAL_SETUP_PARTIAL_NPV_COLUMNS = (
+    "#TradeId", "TradeType", "Maturity", "MaturityTime", "NPV", "NpvCurrency",
+    "NPV(Base)", "BaseCurrency", "Notional", "NotionalCurrency", "Notional(Base)",
+    "NettingSet", "CounterParty",
+)
+MINIMAL_SETUP_PARTIAL_FLOW_COLUMNS = (
+    "#TradeId", "Type", "CashflowNo", "LegNo", "PayDate", "FlowType", "Amount",
+    "Currency", "Coupon", "Accrual", "AccrualStartDate", "AccrualEndDate",
+    "AccruedAmount", "fixingDate", "fixingValue", "Notional", "DiscountFactor",
+    "PresentValue", "FXRate(Local-Base)", "PresentValue(Base)", "BaseCurrency",
+    "FloorStrike", "CapStrike", "FloorVolatility", "CapVolatility",
+)
+MINIMAL_SETUP_PARTIAL_CURVE_COLUMNS = (
+    "#Tenor", "Date", "EUR", "GBP", "BANK_EUR_BORROW", "BANK_EUR_LEND",
+    "EUR-EONIA", "EUR-EURIBOR-6M", "GBP-LIBOR-3M", "GBP-LIBOR-6M",
+    "GBP-SONIA", "BANK", "CPTY_A", "CPTY_B",
+)
+MINIMAL_SETUP_PARTIAL_CALIBRATION_COLUMNS = (
+    "#MarketObjectType", "MarketObjectId", "ResultId", "ResultKey1", "ResultKey2",
+    "ResultKey3", "ResultType", "ResultValue",
+)
+MINIMAL_SETUP_PARTIAL_CALIBRATION_CASHFLOW_COLUMNS = (
+    "#MarketObjectType", "MarketObjectId", "PillarDate", "RateHelperType", "MdLabel",
+    "CashflowNo", "LegNo", "PayDate", "FlowType", "Amount", "Currency", "Coupon",
+    "Accrual", "AccrualStartDate", "AccrualEndDate", "AccruedAmount", "fixingDate",
+    "fixingValue", "Notional", "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
+    "PresentValue(Base)", "BaseCurrency",
+)
+MINIMAL_SETUP_PARTIAL_CUBE_COLUMNS = (
+    "TradeId", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value", "ValueUnit",
+)
+MINIMAL_SETUP_PARTIAL_EXPOSURE_COLUMNS = (
+    "Date", "ProcessTime", "EPE", "ENE", "PFE", "ValueUnit",
+)
+MINIMAL_SETUP_PARTIAL_RAW_INPUTS = frozenset({
+    "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
+    "todaysmarket.xml", "market_20160205_flat.txt", "fixings_20160205.txt",
+    "netting.xml", "portfolio_swap.xml", "pricingengine.xml",
+})
 
 sys.path.insert(0, str(REPO / "scripts"))
 import ore_example_inventory as inventory  # noqa: E402
@@ -457,6 +496,10 @@ def _parse_probe(entrypoint: Path) -> dict[str, Any]:
                     "route": "historical_swap_contract"}
         return {"status": "ROUTED_HISTORICAL_CONTRACT",
                 "reason": "ordinary engine selects the historical swap request boundary"}
+    from ingot.adapters.minimal_setup_compat_cli import is_original_minimal_setup_ore
+    if is_original_minimal_setup_ore(entrypoint):
+        return {"status": "ROUTED_MINIMAL_SETUP_DIAGNOSTIC",
+                "reason": "exact raw MinimalSetup selects the source-bound partial CLI route"}
     try:
         request = read_request(entrypoint)
         return {"status": "PARSED", "active_reports": sorted(request.reports),
@@ -485,6 +528,392 @@ def _run(command: list[str], cwd: Path, env: dict[str, str], timeout: int) -> di
                 "error": f"{type(exc).__name__}: {exc}"}
 
 
+def _partial_csv_rows(output_root: Path, filename: str,
+                      expected_columns: tuple[str, ...],
+                      expected_row_count: int) -> list[list[str]]:
+    path = output_root / filename
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"MinimalSetup partial report is missing or unsafe: {filename}")
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.reader(stream, strict=True)
+            header = next(reader, None)
+            if tuple(header or ()) != expected_columns:
+                raise ValueError(f"{filename} header differs from the bounded source schema")
+            rows = []
+            for row_number, row in enumerate(reader, start=2):
+                if len(row) != len(expected_columns):
+                    raise ValueError(
+                        f"{filename} row {row_number} width differs from its header")
+                rows.append(row)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise ValueError(f"{filename} is not valid CSV: {type(exc).__name__}: {exc}") from exc
+    if len(rows) != expected_row_count:
+        raise ValueError(
+            f"{filename} row count {len(rows)} differs from expected {expected_row_count}")
+    return rows
+
+
+def _partial_number(value: str, filename: str, row_number: int, column: str,
+                    *, allow_na: bool = False) -> float | None:
+    if allow_na and value == "#N/A":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{filename} row {row_number} has invalid numeric {column}") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{filename} row {row_number} has non-finite numeric {column}")
+    return number
+
+
+def _partial_date(value: str, filename: str, row_number: int, column: str,
+                  *, allow_na: bool = False) -> date | None:
+    if allow_na and value == "#N/A":
+        return None
+    try:
+        result = date.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{filename} row {row_number} has invalid date {column}") from exc
+    if result.isoformat() != value:
+        raise ValueError(f"{filename} row {row_number} has noncanonical date {column}")
+    return result
+
+
+def _partial_unique_keys(rows: list[list[str]], filename: str,
+                         key_indices: tuple[int, ...], *, allow_empty: bool = False) -> None:
+    seen = set()
+    for row_number, row in enumerate(rows, start=2):
+        key = tuple(row[index] for index in key_indices)
+        if not allow_empty and any(not value.strip() for value in key):
+            raise ValueError(f"{filename} row {row_number} has an empty key")
+        if key in seen:
+            raise ValueError(f"{filename} row {row_number} duplicates report key {key}")
+        seen.add(key)
+
+
+def _validate_minimal_setup_partial_reports(
+    output_root: Path, asof: date, metrics: dict[str, float],
+) -> None:
+    npv_rows = _partial_csv_rows(output_root, "npv.csv",
+                                 MINIMAL_SETUP_PARTIAL_NPV_COLUMNS, 1)
+    _partial_unique_keys(npv_rows, "npv.csv", (0,))
+    npv = npv_rows[0]
+    if (npv[0] != "Swap_20y" or npv[1] != "Swap" or npv[5] != "EUR"
+            or npv[7] != "EUR" or npv[9] != "EUR"
+            or npv[11] != "CPTY_A" or npv[12] != "CPTY_A"):
+        raise ValueError("npv.csv trade, currency or netting fields differ from MinimalSetup")
+    maturity = _partial_date(npv[2], "npv.csv", 2, "Maturity")
+    if maturity is None or maturity <= asof:
+        raise ValueError("npv.csv maturity must follow the source as-of date")
+    maturity_time = _partial_number(npv[3], "npv.csv", 2, "MaturityTime")
+    npv_value = _partial_number(npv[4], "npv.csv", 2, "NPV")
+    npv_base = _partial_number(npv[6], "npv.csv", 2, "NPV(Base)")
+    notional = _partial_number(npv[8], "npv.csv", 2, "Notional")
+    notional_base = _partial_number(npv[10], "npv.csv", 2, "Notional(Base)")
+    if (maturity_time is None or maturity_time <= 0
+            or npv_value is None or npv_base is None or notional is None
+            or notional_base is None
+            or abs(npv_value - metrics["ordinary_npv"]) > 5.1e-7
+            or abs(npv_value - npv_base) > 1e-12
+            or abs(notional - 10_000_000.0) > 5e-3
+            or abs(notional_base - 10_000_000.0) > 5e-3):
+        raise ValueError("npv.csv numeric values differ from the source-bound MinimalSetup result")
+
+    flow_rows = _partial_csv_rows(output_root, "flows.csv",
+                                  MINIMAL_SETUP_PARTIAL_FLOW_COLUMNS, 60)
+    _partial_unique_keys(flow_rows, "flows.csv", (0, 3, 2))
+    for row_number, row in enumerate(flow_rows, start=2):
+        if (row[0] != "Swap_20y" or row[1] != "Swap" or row[7] != "EUR"
+                or row[20] != "EUR" or row[5] not in {"Interest", "InterestProjected"}
+                or any(not value for value in row)):
+            raise ValueError(f"flows.csv row {row_number} trade fields differ from MinimalSetup")
+        cashflow_no = row[2]
+        leg_no = row[3]
+        if (not re.fullmatch(r"[0-9]+", cashflow_no)
+                or not re.fullmatch(r"[0-9]+", leg_no)
+                or int(cashflow_no) < 1 or int(leg_no) not in {0, 1}):
+            raise ValueError(f"flows.csv row {row_number} has an invalid cashflow key")
+        pay_date = _partial_date(row[4], "flows.csv", row_number, "PayDate")
+        start_date = _partial_date(row[10], "flows.csv", row_number, "AccrualStartDate")
+        end_date = _partial_date(row[11], "flows.csv", row_number, "AccrualEndDate")
+        fixing_date = _partial_date(row[13], "flows.csv", row_number, "fixingDate", allow_na=True)
+        if (pay_date is None or start_date is None or end_date is None
+                or start_date >= end_date or pay_date != end_date):
+            raise ValueError(f"flows.csv row {row_number} schedule dates are invalid")
+        numeric = {
+            "Amount": _partial_number(row[6], "flows.csv", row_number, "Amount"),
+            "Coupon": _partial_number(row[8], "flows.csv", row_number, "Coupon"),
+            "Accrual": _partial_number(row[9], "flows.csv", row_number, "Accrual"),
+            "AccruedAmount": _partial_number(row[12], "flows.csv", row_number, "AccruedAmount"),
+            "fixingValue": _partial_number(row[14], "flows.csv", row_number,
+                                            "fixingValue", allow_na=True),
+            "Notional": _partial_number(row[15], "flows.csv", row_number, "Notional"),
+            "DiscountFactor": _partial_number(row[16], "flows.csv", row_number,
+                                               "DiscountFactor"),
+            "PresentValue": _partial_number(row[17], "flows.csv", row_number,
+                                             "PresentValue"),
+            "FXRate(Local-Base)": _partial_number(row[18], "flows.csv", row_number,
+                                                  "FXRate(Local-Base)"),
+            "PresentValue(Base)": _partial_number(row[19], "flows.csv", row_number,
+                                                  "PresentValue(Base)"),
+        }
+        if any(value is None for key, value in numeric.items() if key != "fixingValue"):
+            raise ValueError(f"flows.csv row {row_number} has an invalid numeric value")
+        if ((fixing_date is None) != (numeric["fixingValue"] is None)
+                or (fixing_date is None) != (row[5] == "Interest")
+                or any(row[index] != "#N/A" for index in (21, 22, 23, 24))):
+            raise ValueError(f"flows.csv row {row_number} fixing or option fields are invalid")
+        accrual = numeric["Accrual"]
+        notional = numeric["Notional"]
+        discount = numeric["DiscountFactor"]
+        fx = numeric["FXRate(Local-Base)"]
+        present_value = numeric["PresentValue"]
+        present_value_base = numeric["PresentValue(Base)"]
+        if (accrual is None or accrual <= 0 or notional is None
+                or abs(notional - 10_000_000.0) > 5e-5 or discount is None
+                or not 0 < discount <= 1.00000001 or fx is None or abs(fx - 1.0) > 1e-12
+                or present_value is None or present_value_base is None
+                or abs(present_value_base - present_value * fx) > 2e-8):
+            raise ValueError(f"flows.csv row {row_number} violates numeric schedule invariants")
+
+    curve_rows = _partial_csv_rows(output_root, "curves.csv",
+                                   MINIMAL_SETUP_PARTIAL_CURVE_COLUMNS, 240)
+    _partial_unique_keys(curve_rows, "curves.csv", (0, 1))
+    previous_date = None
+    for row_number, row in enumerate(curve_rows, start=2):
+        if not row[0]:
+            raise ValueError(f"curves.csv row {row_number} has an empty tenor")
+        current_date = _partial_date(row[1], "curves.csv", row_number, "Date")
+        if current_date is None or (previous_date is not None and current_date <= previous_date):
+            raise ValueError(f"curves.csv row {row_number} dates are not strictly increasing")
+        previous_date = current_date
+        for column, value in zip(MINIMAL_SETUP_PARTIAL_CURVE_COLUMNS[2:], row[2:]):
+            number = _partial_number(value, "curves.csv", row_number, column)
+            if number is None or not 0 < number <= 1.00000001:
+                raise ValueError(f"curves.csv row {row_number} has invalid value for {column}")
+
+
+def _validate_minimal_setup_partial_calibration(output_root: Path) -> None:
+    rows = _partial_csv_rows(
+        output_root, "todaysmarketcalibration.csv",
+        MINIMAL_SETUP_PARTIAL_CALIBRATION_COLUMNS, 222)
+    _partial_unique_keys(rows, "todaysmarketcalibration.csv", (0, 1, 2, 3, 4, 5),
+                         allow_empty=True)
+    expected_counts = {
+        ("yieldCurve", "EUR1D"): 44,
+        ("yieldCurve", "GBP1D"): 44,
+        ("yieldCurve", "EUR6M"): 58,
+        ("yieldCurve", "GBP6M"): 58,
+        ("fxVol", "EURGBP"): 10,
+        ("irVol", "SwaptionVolatility/EUR/EUR_SWPTN"): 4,
+        ("irVol", "SwaptionVolatility/GBP/GBP_SWPTN"): 4,
+    }
+    counts: Counter[tuple[str, str]] = Counter()
+    for row_number, row in enumerate(rows, start=2):
+        object_type, object_id, result_type, value_type = row[0], row[1], row[6], row[7]
+        if not object_type or not object_id or not row[2]:
+            raise ValueError(f"todaysmarketcalibration.csv row {row_number} has an empty identity")
+        counts[(object_type, object_id)] += 1
+        if result_type == "double":
+            _partial_number(value_type, "todaysmarketcalibration.csv", row_number, "ResultValue")
+        elif result_type == "bool":
+            if value_type not in {"true", "false"}:
+                raise ValueError(
+                    f"todaysmarketcalibration.csv row {row_number} has invalid boolean ResultValue")
+        elif result_type == "string":
+            if not value_type.strip():
+                raise ValueError(
+                    f"todaysmarketcalibration.csv row {row_number} has empty string ResultValue")
+        else:
+            raise ValueError(
+                f"todaysmarketcalibration.csv row {row_number} has unsupported ResultType")
+    if dict(counts) != expected_counts:
+        raise ValueError("todaysmarketcalibration.csv object row counts differ from source contract")
+    _partial_csv_rows(output_root, "todaysmarketcalibration_cashflows.csv",
+                      MINIMAL_SETUP_PARTIAL_CALIBRATION_CASHFLOW_COLUMNS, 0)
+
+
+def _validate_minimal_setup_partial_diagnostics(
+    output_root: Path, asof: date, path_count: int, metrics: dict[str, float],
+) -> tuple[date, ...]:
+    date_count = 82
+    cube_rows = _partial_csv_rows(output_root, "ingot_compatibility_cube.csv",
+                                  MINIMAL_SETUP_PARTIAL_CUBE_COLUMNS,
+                                  1 + (date_count - 1) * path_count)
+    sample_ids = [set() for _ in range(date_count)]
+    date_by_index: dict[int, date] = {}
+    seen = set()
+    t0_value = None
+    for row_number, row in enumerate(cube_rows, start=2):
+        if row[0] != "Swap_20y" or row[1] != "CPTY_A" or row[7] != "EUR/numeraire":
+            raise ValueError(f"ingot_compatibility_cube.csv row {row_number} identity/unit differs")
+        if not re.fullmatch(r"[0-9]+", row[2]) or not re.fullmatch(r"[0-9]+", row[4]) \
+                or not re.fullmatch(r"[0-9]+", row[5]):
+            raise ValueError(f"ingot_compatibility_cube.csv row {row_number} has invalid integer keys")
+        date_index, sample, depth = int(row[2]), int(row[4]), int(row[5])
+        if not 0 <= date_index < date_count or depth != 0:
+            raise ValueError(f"ingot_compatibility_cube.csv row {row_number} key is out of range")
+        if (date_index == 0 and sample != 0) or (date_index > 0 and not 1 <= sample <= path_count):
+            raise ValueError(f"ingot_compatibility_cube.csv row {row_number} sample is out of range")
+        key = (row[0], row[1], date_index, sample, depth)
+        if key in seen:
+            raise ValueError(f"ingot_compatibility_cube.csv row {row_number} duplicates key {key}")
+        seen.add(key)
+        current_date = _partial_date(row[3], "ingot_compatibility_cube.csv",
+                                     row_number, "Date")
+        if current_date is None:
+            raise ValueError(f"ingot_compatibility_cube.csv row {row_number} has no date")
+        if date_index in date_by_index and date_by_index[date_index] != current_date:
+            raise ValueError(f"ingot_compatibility_cube.csv date index {date_index} is inconsistent")
+        date_by_index[date_index] = current_date
+        sample_ids[date_index].add(sample)
+        mark = _partial_number(row[6], "ingot_compatibility_cube.csv", row_number, "Value")
+        if date_index == 0:
+            t0_value = mark
+    if set(date_by_index) != set(range(date_count)) or date_by_index[0] != asof:
+        raise ValueError("ingot_compatibility_cube.csv date index coverage differs from source grid")
+    ordered_dates = tuple(date_by_index[index] for index in range(date_count))
+    if any(left >= right for left, right in zip(ordered_dates, ordered_dates[1:])):
+        raise ValueError("ingot_compatibility_cube.csv dates are not strictly increasing")
+    if sample_ids[0] != {0} or any(
+            sample_ids[index] != set(range(1, path_count + 1))
+            for index in range(1, date_count)):
+        raise ValueError("ingot_compatibility_cube.csv sample keys are incomplete")
+    if t0_value is None or abs(t0_value - metrics["scenario_t0"]) > 1e-10:
+        raise ValueError("ingot_compatibility_cube.csv t0 differs from the partial manifest")
+
+    exposure_rows = _partial_csv_rows(output_root, "ingot_compatibility_exposure.csv",
+                                      MINIMAL_SETUP_PARTIAL_EXPOSURE_COLUMNS, date_count)
+    seen_dates = set()
+    process_times = []
+    for row_number, row in enumerate(exposure_rows, start=2):
+        current_date = _partial_date(row[0], "ingot_compatibility_exposure.csv",
+                                     row_number, "Date")
+        if current_date is None or current_date in seen_dates or row[5] != "EUR/numeraire":
+            raise ValueError(f"ingot_compatibility_exposure.csv row {row_number} has invalid key/unit")
+        seen_dates.add(current_date)
+        process_time = _partial_number(row[1], "ingot_compatibility_exposure.csv",
+                                       row_number, "ProcessTime")
+        epe = _partial_number(row[2], "ingot_compatibility_exposure.csv", row_number, "EPE")
+        ene = _partial_number(row[3], "ingot_compatibility_exposure.csv", row_number, "ENE")
+        pfe = _partial_number(row[4], "ingot_compatibility_exposure.csv", row_number, "PFE")
+        if (process_time is None or epe is None or ene is None or pfe is None
+                or min(epe, ene, pfe) < 0):
+            raise ValueError(f"ingot_compatibility_exposure.csv row {row_number} has invalid values")
+        process_times.append(process_time)
+    if (tuple(sorted(seen_dates)) != ordered_dates or process_times[0] != 0.0
+            or any(left >= right for left, right in zip(process_times, process_times[1:]))):
+        raise ValueError("ingot_compatibility_exposure.csv dates or process times differ from grid")
+    expected_epe0 = max(metrics["scenario_t0"], 0.0)
+    expected_ene0 = max(-metrics["scenario_t0"], 0.0)
+    first_exposure = exposure_rows[0]
+    if (abs(float(first_exposure[2]) - expected_epe0) > 1e-10
+            or abs(float(first_exposure[3]) - expected_ene0) > 1e-10
+            or abs(float(first_exposure[4]) - expected_epe0) > 1e-10):
+        raise ValueError("ingot_compatibility_exposure.csv t0 profile differs from the cube")
+    return ordered_dates
+
+
+def _validate_minimal_setup_partial_outputs(
+    output_root: Path, entrypoint: Path, active: list[dict[str, Any]],
+    staged_input_sha256: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate the exact-source partial route without accepting it as full."""
+    path = output_root / "ingot_compatibility_xva.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("exact-source MinimalSetup partial manifest is missing or unsafe")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("MinimalSetup partial manifest must be a JSON object")
+    source_sha = sha256_bytes(entrypoint.read_bytes())
+    expected_requested = tuple(item["type"] for item in active)
+    blocked = manifest.get("blocked_analytics")
+    if not isinstance(blocked, list) or any(
+            not isinstance(item, list) or len(item) != 2
+            or not all(isinstance(value, str) and value for value in item)
+            for item in blocked):
+        raise ValueError("MinimalSetup partial manifest has invalid blocked analytics")
+    blocked_by_type = {item[0]: item[1] for item in blocked}
+    calibration = manifest.get("market_calibration_manifest")
+    expected_calibration = {
+        "yield_curve_ids": ["EUR1D", "GBP1D", "EUR6M", "GBP6M"],
+        "fx_vol_ids": ["EURGBP"],
+        "ir_vol_ids": ["SwaptionVolatility/EUR/EUR_SWPTN",
+                        "SwaptionVolatility/GBP/GBP_SWPTN"],
+        "helper_cashflow_rows": 0,
+    }
+    metrics = manifest.get("metrics_eur")
+    required_metrics = ("ordinary_npv", "scenario_t0", "cva", "dva_diagnostic_not_requested")
+    raw_hashes = manifest.get("raw_input_sha256")
+    source_hashes = manifest.get("source_hashes")
+    digest_values = (list(raw_hashes.values()) if isinstance(raw_hashes, dict) else [])
+    digest_values += (list(source_hashes.values()) if isinstance(source_hashes, dict) else [])
+    if (manifest.get("schema") != "ingot-minimal-setup-ordinary-cli-diagnostic-v1"
+            or manifest.get("source_ore_xml_sha256") != source_sha
+            or manifest.get("run_id") != f"minimal-setup-ordinary:{source_sha}:1000:42"
+            or tuple(manifest.get("requested_analytics", ())) != expected_requested
+            or manifest.get("ordinary_request_complete") is not False
+            or tuple(manifest.get("computed_deterministic_reports", ()))
+            != ("npv", "cashflow", "curves")
+            or tuple(manifest.get("computed_market_calibration_reports", ()))
+            != ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
+            or len(blocked_by_type) != len(blocked)
+            or set(blocked_by_type) != {"simulation", "xva"}
+            or any(not reason for reason in blocked_by_type.values())
+            or calibration != expected_calibration
+            or manifest.get("unavailable_report_details") != []
+            or manifest.get("path_count") != 1000 or manifest.get("seed") != 42
+            or manifest.get("native_ore_executable_run") is not False
+            or manifest.get("reference_outputs_read") is not False
+            or not isinstance(metrics, dict)
+            or any(not isinstance(metrics.get(key), (int, float))
+                   or isinstance(metrics.get(key), bool)
+                   or not math.isfinite(float(metrics[key])) for key in required_metrics)
+            or metrics.get("cva", -1) < 0 or metrics.get("dva_diagnostic_not_requested", -1) < 0
+            or abs(float(metrics.get("ordinary_npv", 0))
+                   - float(metrics.get("scenario_t0", 0))) > 1e-8
+            or not isinstance(raw_hashes, dict) or raw_hashes.get("ore.xml") != source_sha
+            or not isinstance(source_hashes, dict)
+            or not isinstance(manifest.get("raw_mark_cube_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("raw_mark_cube_sha256", ""))
+            or not isinstance(manifest.get("deflated_cube_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("deflated_cube_sha256", ""))
+            or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                   for digest in digest_values)
+            or manifest.get("process_clock") != "ACT/ACT-ISDA"
+            or manifest.get("calibration_clock") != "ACT/360"
+            or manifest.get("source_curve_clock") != "ACT/360"
+            or manifest.get("source_observation_grid") != "81x6M EUR/GBP; EUR state only"
+            or not isinstance(manifest.get("computed_pathwise_diagnostic"), str)
+            or "GBP/FX not valued" not in manifest["computed_pathwise_diagnostic"]
+            or not isinstance(manifest.get("report_status"), str)
+            or "native joint simulation and XVA reports remain gated"
+               not in manifest["report_status"]):
+        raise ValueError("MinimalSetup partial manifest differs from the bounded source contract")
+    if staged_input_sha256 is not None:
+        if (set(raw_hashes) != MINIMAL_SETUP_PARTIAL_RAW_INPUTS
+                or any(staged_input_sha256.get(
+                    f"Examples/MinimalSetup/Input/{name}") != digest
+                       for name, digest in raw_hashes.items())):
+            raise ValueError("MinimalSetup partial manifest raw input hashes differ from staged source")
+
+    setup = ET.parse(entrypoint).getroot()
+    asof_text = (setup.findtext("./Setup/Parameter[@name='asofDate']") or "").strip()
+    asof = _partial_date(asof_text, "ore.xml", 1, "asofDate")
+    if asof is None:
+        raise ValueError("MinimalSetup source as-of date is missing")
+    typed_metrics = {key: float(metrics[key]) for key in required_metrics}
+    _validate_minimal_setup_partial_reports(output_root, asof, typed_metrics)
+    _validate_minimal_setup_partial_calibration(output_root)
+    _validate_minimal_setup_partial_diagnostics(
+        output_root, asof, int(manifest["path_count"]), typed_metrics)
+    full_manifest = build_report_manifest(output_root, active)
+    if full_manifest.get("complete") is not False:
+        raise ValueError("partial MinimalSetup route unexpectedly passed the full report manifest")
+    return manifest, full_manifest
+
+
 def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Path,
                 python: Path, timeout: int, *, derived: bool,
                 compare_recorded: bool = False) -> dict[str, Any]:
@@ -510,7 +939,8 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
     if parse["status"] == "PARSE_UNSUPPORTED":
         payload["status"] = "PARSE_UNSUPPORTED"
         return payload
-    if parse["status"] not in {"PARSED", "ROUTED_HISTORICAL_CONTRACT"}:
+    if parse["status"] not in {"PARSED", "ROUTED_HISTORICAL_CONTRACT",
+                               "ROUTED_MINIMAL_SETUP_DIAGNOSTIC"}:
         payload["status"] = "EXECUTION_FAILURE"
         return payload
     try:
@@ -525,6 +955,24 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
     command = [str(python), "-m", "ingot", str(entry_rel)]
     run = _run(command, case_root, env, timeout)
     payload["execution"] = run
+    if parse["status"] == "ROUTED_MINIMAL_SETUP_DIAGNOSTIC":
+        if run.get("exit_code") != 2:
+            payload["status"] = "EXECUTION_FAILURE"
+            payload["error"] = "exact-source MinimalSetup partial route must exit 2 until full analytics are supported"
+            return payload
+        try:
+            partial_manifest, full_manifest = _validate_minimal_setup_partial_outputs(
+                output_root, entrypoint, active, staged.get("staged_input_sha256"))
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            payload["status"] = "INCOMPLETE_REPORT_MANIFEST"
+            payload["manifest_error"] = f"{type(exc).__name__}: {exc}"
+            return payload
+        payload["status"] = "INCOMPLETE_REQUESTED_ANALYTICS"
+        payload["accepted_as_full_example"] = False
+        payload["partial_diagnostic_validated"] = True
+        payload["partial_diagnostic_manifest"] = partial_manifest
+        payload["report_manifest"] = full_manifest
+        return payload
     if run.get("exit_code") != 0:
         payload["status"] = "EXECUTION_FAILURE"
         return payload
@@ -700,13 +1148,40 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
                                or original.get("stage_error")
                                or original.get("input_path_error")
                                or original.get("status"))
-            case_result["requested_analytic_outcomes"] = {
-                kind: {"status": ("SUPPORTED_COMPLETE" if original_complete else
-                                  "EXECUTION_FAILURE" if original.get("status") == "EXECUTION_FAILURE"
-                                  else "UNSUPPORTED"),
-                       "reason": None if original_complete else original_reason}
-                for kind in case_result["requested_analytics"]
-            }
+            if original.get("status") == "INCOMPLETE_REQUESTED_ANALYTICS":
+                partial = original["partial_diagnostic_manifest"]
+                blocked = dict(partial["blocked_analytics"])
+                report_by_analytic = {
+                    item.get("analytic"): item
+                    for item in original.get("report_manifest", {}).get("reports", [])
+                }
+                outcomes = {}
+                for kind in case_result["requested_analytics"]:
+                    if kind in blocked:
+                        status, reason = "BLOCKED_BY_SCOPE", blocked[kind]
+                    elif kind in report_by_analytic and report_by_analytic[kind].get("status") == "PASS":
+                        status, reason = (
+                            "REPORT_SCHEMA_PASS_IN_PARTIAL_RUN",
+                            "this report schema passes; the full requested manifest remains incomplete")
+                    elif kind in report_by_analytic:
+                        item = report_by_analytic[kind]
+                        detail = "; ".join(item.get("validation_errors", []))
+                        if not detail:
+                            detail = str(item.get("key_status") or item.get("status")
+                                         or "report validation incomplete")
+                        status, reason = "REPORT_SCHEMA_INCOMPLETE", detail
+                    else:
+                        status, reason = "UNSUPPORTED", original_reason
+                    outcomes[kind] = {"status": status, "reason": reason}
+                case_result["requested_analytic_outcomes"] = outcomes
+            else:
+                case_result["requested_analytic_outcomes"] = {
+                    kind: {"status": ("SUPPORTED_COMPLETE" if original_complete else
+                                      "EXECUTION_FAILURE" if original.get("status") == "EXECUTION_FAILURE"
+                                      else "UNSUPPORTED"),
+                           "reason": None if original_complete else original_reason}
+                    for kind in case_result["requested_analytics"]
+                }
             case_result["derived_pricing_status"] = (
                 derived.get("status") if derived else "NOT_REQUIRED")
             records.append(case_result)
@@ -723,6 +1198,7 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
         "status": "PASS" if all(
             lane.get("status") in {"PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST",
                                     "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST",
+                                    "INCOMPLETE_REQUESTED_ANALYTICS",
                                     "EXECUTION_FAILURE", "NOT_REQUIRED"}
             for case in records for lane in [case.get("ingot_original", {}),
                                              case.get("ingot_derived_pricing_only", {})]
@@ -731,7 +1207,8 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
         "harness_completed": all(
             case.get("ingot_original", {}).get("status") in {
                 "PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST",
-                "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST", "EXECUTION_FAILURE"
+                "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST",
+                "INCOMPLETE_REQUESTED_ANALYTICS", "EXECUTION_FAILURE"
             } for case in records
         ),
         "numerical_acceptance_status": (
