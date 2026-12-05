@@ -1,0 +1,9 @@
+# Stochastic domestic-measure paths
+
+`simulate_domestic` samples the exact five-coordinate Gaussian transition in `domestic_transition` for one foreign/domestic currency pair. The spot input and output are domestic currency units per one foreign unit. The run carries `ScenarioIdentity.measure = DOMESTIC_BANK_ACCOUNT`, separate from the existing `LGM` and `QUOTE_CURRENCY` modes. The existing `simulate` API is unchanged.
+
+The stream contract is NumPy PCG64 with explicit seed, path IDs, time steps, and factor order `domestic_rate, foreign_rate, domestic_account, foreign_account, fx`. Every step consumes five independent normal rows; the rank-aware covariance factor uses only the required leading rows. Thus singular transitions have no diagonal jitter and replay remains deterministic. The two integrated account logs and the FX log increment use the same joint draw.
+
+`price_domestic_fx_forward` values the signed deliverable legs at the evaluated contract's resolved settlement date. Before settlement it uses conditional domestic and foreign LGM bonds, converts the foreign leg with the simulated spot, and deflates marks and settlement cashflows by the simulated domestic bank account. On settlement the mark is ex-dividend and the cashflow records the physical exchange in domestic units. It validates the evaluated spot, curve discount factors, source model/curve fingerprints, exact grid settlement, and currency orientation.
+
+The seeded tests check first-step Gaussian moments, replay, deterministic and singular limits, domestic and converted foreign bond/account martingales within five sample standard errors, and forward cashflow/deflation. This is a domestic bank-account measure implementation; it does not claim path parity with ORE's default LGM measure. Native ORE tests and product integrations beyond this FX forward are not part of this change.
