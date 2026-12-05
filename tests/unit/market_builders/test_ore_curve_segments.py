@@ -1,4 +1,5 @@
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -10,11 +11,18 @@ from ingot.market.curve_segments import (build_raw_ore_imm_futures_segment,
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/OREData/test/input/yieldcurve/mm_future/before_ibor_start")
 ROOT = Path(__file__).resolve().parents[3]
+PINNED_HASHES = {
+    "curveconfig.xml": "0f737670298697e22d5d5152b0fdfcdc9ea48fb6f2f1d61ac6f6b97914c0b2ad",
+    "conventions.xml": "9b9b2bf102a5e0a7102a1bc7710559fb31a1b6e35ea9726149dd15cef13084aa",
+    "market.txt": "87df1cf6f83143d7b865813b75cef5463cf23308179b4dc9aa8e004cc3fa0440",
+}
 
 
 def test_pinned_ore_usd_mm_future_segment_and_source_quote_ids():
     if not SOURCE.is_dir():
         pytest.skip("pinned ORE source fixture is unavailable")
+    for name, expected in PINNED_HASHES.items():
+        assert sha256((SOURCE / name).read_bytes()).hexdigest() == expected
     result = build_raw_ore_imm_futures_segment(
         SOURCE / "curveconfig.xml", SOURCE / "conventions.xml", SOURCE / "market.txt",
         curve_id="USD-LIBOR-3M", asof=date(2020, 8, 18))
@@ -40,4 +48,40 @@ def test_unsupported_ore_future_quote_unit_fails_before_bootstrap(tmp_path):
     with pytest.raises(UnsupportedInputError, match="quote ID, unit"):
         build_raw_ore_imm_futures_segment(
             changed, SOURCE / "conventions.xml", SOURCE / "market.txt",
+            curve_id="USD-LIBOR-3M", asof=date(2020, 8, 18))
+
+
+@pytest.mark.parametrize("old,new,reason", [
+    ("<ProjectionCurve>USD-LIBOR-3M</ProjectionCurve>",
+     "<ProjectionCurve>USD-LIBOR-3M</ProjectionCurve><PillarChoice>StartDate</PillarChoice>",
+     "PillarChoice"),
+    ("<InterpolationMethod>LogLinear</InterpolationMethod>",
+     "<InterpolationMethod>LogLinear</InterpolationMethod><InterpolationMethod>LogLinear</InterpolationMethod>",
+     "duplicate future curve"),
+    ("<Tolerance>0.000000000001</Tolerance>",
+     "<Tolerance>0.01</Tolerance>", "bootstrap tolerance"),
+])
+def test_material_future_options_and_duplicate_curve_fields_fail(tmp_path, old, new, reason):
+    if not SOURCE.is_dir():
+        pytest.skip("pinned ORE source fixture is unavailable")
+    changed = tmp_path / "curveconfig.xml"
+    text = (SOURCE / "curveconfig.xml").read_text()
+    assert old in text
+    changed.write_text(text.replace(old, new))
+    with pytest.raises(UnsupportedInputError, match=reason):
+        build_raw_ore_imm_futures_segment(
+            changed, SOURCE / "conventions.xml", SOURCE / "market.txt",
+            curve_id="USD-LIBOR-3M", asof=date(2020, 8, 18))
+
+
+def test_duplicate_future_convention_field_fails(tmp_path):
+    if not SOURCE.is_dir():
+        pytest.skip("pinned ORE source fixture is unavailable")
+    changed = tmp_path / "conventions.xml"
+    text = (SOURCE / "conventions.xml").read_text()
+    changed.write_text(text.replace("<Index>USD-LIBOR-3M</Index>",
+                                    "<Index>USD-LIBOR-3M</Index><Index>USD-LIBOR-3M</Index>"))
+    with pytest.raises(UnsupportedInputError, match="duplicate Future convention"):
+        build_raw_ore_imm_futures_segment(
+            SOURCE / "curveconfig.xml", changed, SOURCE / "market.txt",
             curve_id="USD-LIBOR-3M", asof=date(2020, 8, 18))

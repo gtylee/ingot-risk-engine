@@ -38,3 +38,9 @@ before bootstrap. The repo's EUR 3M/6M ORE basis configuration uses
 `Tenor Basis Two Swaps`; `reject_unsupported_ore_basis_segment` identifies
 that mismatch explicitly. Raw basis ingestion remains unsupported because
 its contractual helper is not the Ibor–Ibor helper above.
+The raw selector checks an exact allowlist of selected curve, segment and
+Future-convention fields. Explicit pillar choices, including `StartDate`,
+are rejected because the bounded helper uses its maturity pillar. The pinned
+ORE source test verifies SHA-256 hashes of the curve config, conventions and
+market quote bytes before checking contractual prices; a changed external
+fixture cannot silently pass as the reviewed configuration.

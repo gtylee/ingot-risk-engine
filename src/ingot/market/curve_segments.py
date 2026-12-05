@@ -16,6 +16,13 @@ from ingot.market_builders.futures import FutureQuote, build_imm_future_snapshot
 _QUOTE = re.compile(r"MM_FUTURE/PRICE/(EUR|GBP|USD)/(\d{4})-(\d{2})/([^/]+)/3M")
 
 
+def _fields(node: ET.Element, allowed: set[str], required: set[str], scope: str) -> None:
+    tags = [child.tag for child in node]
+    if (len(tags) != len(set(tags)) or set(tags) - allowed or required - set(tags)
+            or node.attrib):
+        raise UnsupportedInputError(f"unsupported or duplicate {scope} field")
+
+
 def _xml(path: Path) -> ET.Element:
     source = Path(path)
     if source.is_symlink() or not source.is_file():
@@ -40,10 +47,31 @@ def build_raw_ore_imm_futures_segment(curve_config_file: Path,
     if len(nodes) != 1:
         raise UnsupportedInputError("ORE curve ID must select exactly one yield curve")
     node = nodes[0]
+    _fields(node, {"CurveId", "CurveDescription", "Currency", "DiscountCurve", "Segments",
+                   "InterpolationVariable", "InterpolationMethod", "YieldCurveDayCounter", "Tolerance"},
+            {"CurveId", "Currency", "DiscountCurve", "Segments", "InterpolationVariable",
+             "InterpolationMethod", "YieldCurveDayCounter"}, "future curve")
+    tolerance = node.findtext("Tolerance")
+    if tolerance is not None:
+        try:
+            parsed_tolerance = float(tolerance)
+        except ValueError as exc:
+            raise UnsupportedInputError("invalid futures bootstrap tolerance") from exc
+        if not isfinite(parsed_tolerance) or not 0 < parsed_tolerance <= 1e-10:
+            raise UnsupportedInputError("unsupported futures bootstrap tolerance")
+    if (node.findtext("Currency") or "").strip() != "USD":
+        raise UnsupportedInputError("only the pinned USD ED futures segment is supported")
     segments = list(node.findall("./Segments/*"))
     if len(segments) != 1 or segments[0].tag != "Simple" or segments[0].findtext("Type") != "Future":
         raise UnsupportedInputError("only a pure MM Future segment is supported")
     segment = segments[0]
+    _fields(segment, {"Type", "Quotes", "Conventions", "ProjectionCurve", "PillarChoice"},
+            {"Type", "Quotes", "Conventions", "ProjectionCurve"}, "future segment")
+    if segment.find("PillarChoice") is not None:
+        raise UnsupportedInputError("explicit futures PillarChoice is unsupported")
+    quotes_node = segment.find("Quotes")
+    if quotes_node is None or quotes_node.attrib or any(child.tag != "Quote" for child in quotes_node):
+        raise UnsupportedInputError("unsupported futures Quotes field")
     if ((node.findtext("DiscountCurve") or "").strip() != curve_id
             or (segment.findtext("ProjectionCurve") or "").strip() != curve_id
             or (node.findtext("InterpolationVariable") or "").strip() != "Discount"
@@ -56,8 +84,9 @@ def build_raw_ore_imm_futures_segment(curve_config_file: Path,
     convention_id = (segment.findtext("Conventions") or "").strip()
     convention = [c for c in _xml(conventions_file).findall("./Future")
                   if (c.findtext("Id") or "").strip() == convention_id]
-    if len(convention) != 1 or set(child.tag for child in convention[0]) != {"Id", "Index"}:
+    if len(convention) != 1:
         raise UnsupportedInputError("future convention must resolve one named index and IMM rule")
+    _fields(convention[0], {"Id", "Index"}, {"Id", "Index"}, "Future convention")
     index_name = (convention[0].findtext("Index") or "").strip()
     if index_name != curve_id:
         raise UnsupportedInputError("future convention index differs from selected projection curve")
@@ -100,6 +129,8 @@ def build_raw_ore_imm_futures_segment(curve_config_file: Path,
         quotes.append(FutureQuote(quote_id, index_name, imm, values[quote_id]))
     if not quotes:
         raise UnsupportedInputError("future segment has no quotes")
+    if set(values) != {quote.quote_id for quote in quotes}:
+        raise UnsupportedInputError("market quote IDs differ from selected futures segment")
     return build_imm_future_snapshot(asof, tuple(quotes), index_name=index_name,
                                      curve_day_count=clock)
 
