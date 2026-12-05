@@ -1,5 +1,5 @@
 """Raw ORE market compilation, preserving the public market API."""
-from .conventions import _date, _pydate, _continuous_day_count_time, _period, _calendar, _bday, _day_counter, _fx_adjusted_value_date, _fx_spot_convention, _overnight_index
+from .conventions import _date, _pydate, _continuous_day_count_time, _period, _calendar, _bday, _day_counter, _fx_adjusted_value_date, _fx_spot_convention
 from .curves import _make_helper_curve, _make_curve, _curve_quote_ids
 from .snapshot import _selected_mappings, load_market_snapshot
 from .fixings import _project_asof_fixing, _read_fixings

@@ -18,30 +18,21 @@ from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
+from ingot.conventions.indices import make_index
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from .conventions import _date, _overnight_index, _period
+from .conventions import _date
 
 
 def _project_asof_fixing(index_name: str, asof: date,
                          forwarding_curve: ql.YieldTermStructure) -> float:
     """Project an as-of fixing from an explicitly supported index and curve."""
-    handle = ql.YieldTermStructureHandle(forwarding_curve)
-    key = index_name.upper()
-    if key == "EUR-EURIBOR-3M":
-        index = ql.Euribor3M(handle)
-    elif key == "EUR-EURIBOR-6M":
-        index = ql.Euribor6M(handle)
-    elif key in {"USD-LIBOR-3M", "USD-LIBOR-6M"}:
-        period = _period(key.rsplit("-", 1)[-1])
-        index = ql.USDLibor(period, handle)
-    elif key in {"GBP-LIBOR-3M", "GBP-LIBOR-6M"}:
-        period = _period(key.rsplit("-", 1)[-1])
-        index = ql.GBPLibor(period, handle)
-    elif key in {"EUR-EONIA", "EUR-ESTER", "EUR-ESTR", "GBP-SONIA", "USD-SOFR", "USD-FEDFUNDS"}:
-        index = _overnight_index(key)
-    else:
-        raise UnsupportedInputError(f"cannot imply as-of fixing for unsupported index {index_name!r}")
+    try:
+        index = make_index(index_name, forwarding_curve=forwarding_curve)
+    except ValueError as exc:
+        raise UnsupportedInputError(
+            f"cannot imply as-of fixing for unsupported index {index_name!r}: {exc}"
+        ) from exc
     fixing_date = _date(asof)
     value_date = index.valueDate(fixing_date)
     maturity_date = index.maturityDate(value_date)

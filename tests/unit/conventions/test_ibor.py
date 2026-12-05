@@ -4,7 +4,8 @@ import QuantLib as ql
 import pytest
 
 from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing, signed_coupon_amount
-from ingot.conventions.indices import resolve_index, resolve_index_dates
+from ingot.conventions.indices import (make_index, make_overnight_index,
+                                       resolve_index, resolve_index_dates)
 from ingot.domain import CashflowSpec
 
 
@@ -33,7 +34,9 @@ def test_eur_and_gbp_index_conventions_match_quantlib_primitives():
     for name, native in (("EUR-EURIBOR-3M", ql.Euribor3M()),
                          ("EUR-EURIBOR-6M", ql.Euribor6M()),
                          ("GBP-LIBOR-3M", ql.GBPLibor(ql.Period("3M"))),
-                         ("GBP-LIBOR-6M", ql.GBPLibor(ql.Period("6M")))):
+                         ("GBP-LIBOR-6M", ql.GBPLibor(ql.Period("6M")),),
+                         ("USD-LIBOR-3M", ql.USDLibor(ql.Period("3M"))),
+                         ("USD-LIBOR-6M", ql.USDLibor(ql.Period("6M")))):
         info = resolve_index(name)
         assert info.fixing_days == native.fixingDays()
         assert info.fixing_calendar == native.fixingCalendar().name()
@@ -46,13 +49,32 @@ def test_eur_and_gbp_index_conventions_match_quantlib_primitives():
         assert dates.index_accrual == pytest.approx(native.dayCounter().yearFraction(value, maturity))
 
 
+def test_shared_index_factory_keeps_overnight_and_term_conventions_separate():
+    for name, currency, day_count in (("EUR-EONIA", "EUR", "Actual/360"),
+                                      ("GBP-SONIA", "GBP", "Actual/365 (Fixed)"),
+                                      ("USD-SOFR", "USD", "Actual/360"),
+                                      ("USD-FEDFUNDS", "USD", "Actual/360")):
+        convention = resolve_index(name)
+        index = make_overnight_index(name)
+        assert convention.overnight
+        assert convention.currency == currency
+        assert convention.fixing_calendar == index.fixingCalendar().name()
+        assert convention.day_count == day_count
+        assert index.currency().code() == currency
+    assert make_index("EUR-EURIBOR", tenor="6M").name() == ql.Euribor6M().name()
+    with pytest.raises(ValueError, match="tenor is required"):
+        make_index("EUR-EURIBOR")
+    with pytest.raises(ValueError, match="does not accept a tenor"):
+        make_overnight_index("USD-SOFR", tenor="1D")
+
+
 def test_tenor_mismatch_holiday_and_unsupported_index_fail_closed():
     with pytest.raises(ValueError, match="tenor mismatch"):
         resolve_index("EUR-EURIBOR-6M", tenor="3M")
     with pytest.raises(ValueError, match="valid .* fixing date"):
         resolve_index_dates("EUR-EURIBOR-6M", date(2025, 12, 25))
     with pytest.raises(ValueError, match="unsupported index"):
-        resolve_index("USD-SOFR")
+        resolve_index("CHF-NOT-A-REGISTERED-INDEX")
 
 
 @pytest.mark.parametrize("end", [date(2025, 4, 7), date(2025, 10, 6)])
