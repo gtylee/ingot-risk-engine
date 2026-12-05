@@ -113,6 +113,9 @@ def _requirements(portfolio: Path) -> tuple[set[str], set[str], set[str], set[st
             pairs.add(bought + sold)
     if not kinds:
         raise ExposureMarketAssemblyError("Portfolio has no trades")
+    # NPV reporting is in the original EUR base currency, so every non-EUR
+    # local currency also requires a source FX conversion even without an FX trade.
+    pairs.update("EUR" + currency for currency in currencies if currency != "EUR")
     return currencies, indexes, pairs, kinds
 
 
