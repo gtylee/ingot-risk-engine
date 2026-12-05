@@ -4,6 +4,7 @@ from math import sqrt
 import QuantLib as ql
 from QuantLib.QuantLib import _MakeCapFloor
 from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.conventions.indices import make_index, resolve_index
 from .conventions import _calendar, _convention, _day_counter, _period, _qldate, _pydate
 from .quotes import CapFloorCalibrationSpec, _quote_rows
 from .surface import CapFloorMarket, NormalOptionletSurface, _LinearOptionletAdapter
@@ -135,26 +136,21 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
         raise ValueError("snapshot and built market as-of dates differ")
     index_key = spec.index.upper()
     try:
-        discount_curve = built_market.discount_curves[spec.index[:3].upper()]
+        index_convention = resolve_index(index_key, tenor=spec.rate_period)
+    except ValueError as exc:
+        raise UnsupportedInputError(
+            f"unsupported cap/floor index and rate period {spec.index}/{spec.rate_period}: {exc}"
+        ) from exc
+    if index_convention.overnight:
+        raise UnsupportedInputError(f"cap/floor index {spec.index!r} must be a term index")
+    try:
+        discount_curve = built_market.discount_curves[index_convention.currency]
         forward_curve = built_market.forwarding_curves[index_key]
     except KeyError as exc:
         raise UnsupportedInputError(f"missing explicit discount/forward curve for cap/floor index {spec.index!r}") from exc
     calendar, convention, dc = _calendar(spec.calendar), _convention(spec.business_day_convention), _day_counter(spec.day_counter)
-    period = _period(spec.rate_period)
-    if index_key == "EUR-EURIBOR-6M" and period == ql.Period(6, ql.Months):
-        index = ql.Euribor6M(ql.YieldTermStructureHandle(forward_curve))
-    elif index_key == "EUR-EURIBOR-3M" and period == ql.Period(3, ql.Months):
-        index = ql.Euribor3M(ql.YieldTermStructureHandle(forward_curve))
-    elif index_key == "USD-LIBOR-3M" and period == ql.Period(3, ql.Months):
-        index = ql.USDLibor(period, ql.YieldTermStructureHandle(forward_curve))
-    elif index_key == "USD-LIBOR-6M" and period == ql.Period(6, ql.Months):
-        index = ql.USDLibor(period, ql.YieldTermStructureHandle(forward_curve))
-    elif index_key == "GBP-LIBOR-3M" and period == ql.Period(3, ql.Months):
-        index = ql.GBPLibor(period, ql.YieldTermStructureHandle(forward_curve))
-    elif index_key == "GBP-LIBOR-6M" and period == ql.Period(6, ql.Months):
-        index = ql.GBPLibor(period, ql.YieldTermStructureHandle(forward_curve))
-    else:
-        raise UnsupportedInputError(f"unsupported cap/floor index and rate period {spec.index}/{spec.rate_period}")
+    index = make_index(index_key, tenor=spec.rate_period,
+                       forwarding_curve=forward_curve)
     expiries, points = _quote_rows(snapshot, spec)
     strikes = sorted({k for row in points.values() for k in row})
     for i, expiry in enumerate(expiries):

@@ -200,3 +200,26 @@ def test_capfloor_pricing_scopes_quantlib_evaluation_date_to_asof():
         market, capfloor_market)
     assert result.optionlets[0].volatility >= 0.0
     assert ql.Settings.instance().evaluationDate == previous
+
+
+def test_optionlet_stripping_resolves_non_eur_index_currency_and_factory():
+    asof = date(2016, 2, 5)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    curve = ql.FlatForward(ql_asof, 0.02, ql.Actual365Fixed())
+    curve.enableExtrapolation()
+    quotes = {
+        f"CAPFLOOR/RATE_NVOL/GBP/{expiry}/3M/{strike}": vol
+        for expiry in ("1Y", "2Y", "3Y")
+        for strike, vol in ((0.01, 0.01), (0.02, 0.012), (0.03, 0.016))
+    }
+    snapshot = SimpleNamespace(asof=asof, quote_values=quotes)
+    market = SimpleNamespace(
+        asof=asof, discount_curves={"GBP": curve},
+        forwarding_curves={"GBP-LIBOR-3M": curve}, fx_spots_asof={}, fixings={},
+    )
+    spec = CapFloorCalibrationSpec(
+        "GBP-LIBOR-3M", "GBP_CF_N", "3M", "UK", "Following", "A365F",
+    )
+    surface = strip_normal_optionlets(snapshot, market, spec).surface("GBP-LIBOR-3M")
+    assert surface.fixing_dates
+    assert surface.index == "GBP-LIBOR-3M"

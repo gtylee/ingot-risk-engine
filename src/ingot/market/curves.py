@@ -15,12 +15,51 @@ except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.curve_views import ContinuousCurveView
+from ingot.conventions.indices import make_index, make_overnight_index, resolve_index
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from .conventions import _bday, _calendar, _date, _day_counter, _overnight_index, _period
+from .conventions import _bday, _calendar, _date, _day_counter, _period
+
+
+def _required_text(node: ET.Element, field: str, convention_id: str) -> str:
+    value = (node.findtext(f"./{field}") or "").strip()
+    if not value:
+        raise UnsupportedInputError(
+            f"convention {convention_id!r} requires explicit {field}"
+        )
+    return value
+
+
+def _source_calendar(name: str | None, *, fallback: ql.Calendar | None = None) -> ql.Calendar | None:
+    if not name or not name.strip():
+        return fallback
+    names = tuple(item.strip() for item in name.split(",") if item.strip())
+    if not names:
+        return fallback
+    calendars = [_calendar(item) for item in names]
+    result = calendars[0]
+    for calendar in calendars[1:]:
+        result = ql.JointCalendar(result, calendar, ql.JoinHolidays)
+    return result
+
+
+def _deposit_index(index_name: str, tenor: str) -> ql.IborIndex:
+    try:
+        try:
+            convention = resolve_index(index_name)
+        except ValueError:
+            convention = resolve_index(index_name, tenor=tenor)
+        if convention.overnight:
+            return make_index(convention.name)
+        convention = resolve_index(index_name, tenor=tenor)
+        return make_index(convention.name)
+    except ValueError as exc:
+        raise UnsupportedInputError(
+            f"unsupported deposit index {index_name!r} for tenor {tenor!r}: {exc}"
+        ) from exc
 
 
 def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
@@ -39,7 +78,7 @@ def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
                   for qid_node in segment.findall("./Quotes/Quote")
                   if (qid := (qid_node.text or "").strip())}
     helpers = []
-    index_cache: dict[str, ql.OvernightIndex] = {}
+    index_cache: dict[str, ql.IborIndex] = {}
     asof = _date(request.context.asof)
     settings = ql.Settings.instance()
     old_date = settings.evaluationDate
@@ -55,55 +94,141 @@ def _make_helper_curve(request: RunRequest, curve_node: ET.Element,
                 raise UnsupportedInputError(f"unsupported helper segment {segment_type!r} in {curve_id}")
             quote = ql.QuoteHandle(ql.SimpleQuote(float(quote_values[quote_id])))
             parts = quote_id.split("/")
-            currency = parts[2].upper() if len(parts) > 2 else ""
+            if len(parts) < 5 or not parts[-1].strip():
+                raise UnsupportedInputError(f"unsupported helper quote identifier {quote_id!r}")
+            tenor = parts[-1].strip()
+            period = _period(tenor)
             if segment_type == "Deposit":
                 conv = next((n for n in conventions.findall("./Deposit")
                              if (n.findtext("./Id") or "").strip() == convention_id), None)
                 if conv is None:
                     raise UnsupportedInputError(f"missing deposit convention {convention_id!r}")
-                index_name = (conv.findtext("./Index") or "").strip()
-                index = index_cache.setdefault(index_name, _overnight_index(index_name))
-                tenor = parts[-1]
-                fixing_days = int(re.match(r"(\d+)D$", parts[-2].upper()).group(1)) if len(parts) >= 6 and re.match(r"(\d+)D$", parts[-2].upper()) else 0
-                helpers.append(ql.DepositRateHelper(quote, _period(tenor), fixing_days,
-                    index.fixingCalendar(), index.businessDayConvention(), index.endOfMonth(), index.dayCounter()))
+                start_match = re.fullmatch(r"(\d+)D", parts[-2].strip().upper())
+                if start_match is None:
+                    raise UnsupportedInputError(
+                        f"deposit quote {quote_id!r} must encode a day-based forward start"
+                    )
+                forward_start_days = int(start_match.group(1))
+                index_based_text = _required_text(conv, "IndexBased", convention_id).lower()
+                if index_based_text in {"true", "yes", "1"}:
+                    index_name = _required_text(conv, "Index", convention_id)
+                    cache_key = index_name.upper()
+                    if cache_key not in index_cache:
+                        index_cache[cache_key] = _deposit_index(index_name, tenor)
+                    index = index_cache[cache_key]
+                    helpers.append(ql.DepositRateHelper(
+                        quote, period, forward_start_days, index.fixingCalendar(),
+                        index.businessDayConvention(), index.endOfMonth(), index.dayCounter()
+                    ))
+                elif index_based_text in {"false", "no", "0"}:
+                    calendar_name = _required_text(conv, "Calendar", convention_id)
+                    convention_name = _required_text(conv, "Convention", convention_id)
+                    eom_text = _required_text(conv, "EOM", convention_id).lower()
+                    if eom_text in {"true", "yes", "1"}:
+                        eom = True
+                    elif eom_text in {"false", "no", "0"}:
+                        eom = False
+                    else:
+                        raise UnsupportedInputError(
+                            f"invalid EOM value {eom_text!r} in deposit convention {convention_id!r}"
+                        )
+                    day_counter_name = _required_text(conv, "DayCounter", convention_id)
+                    settlement_days_text = _required_text(conv, "SettlementDays", convention_id)
+                    try:
+                        settlement_days = int(settlement_days_text)
+                    except ValueError as exc:
+                        raise UnsupportedInputError(
+                            f"invalid SettlementDays in deposit convention {convention_id!r}"
+                        ) from exc
+                    if settlement_days < 0:
+                        raise UnsupportedInputError(
+                            f"invalid SettlementDays in deposit convention {convention_id!r}"
+                        )
+                    helpers.append(ql.DepositRateHelper(
+                        quote, period, forward_start_days,
+                        _source_calendar(calendar_name), _bday(convention_name), eom,
+                        _day_counter(day_counter_name),
+                    ))
+                else:
+                    raise UnsupportedInputError(
+                        f"invalid IndexBased value {index_based_text!r} in deposit convention {convention_id!r}"
+                    )
             else:
                 conv = next((n for n in conventions.findall("./OIS")
                              if (n.findtext("./Id") or "").strip() == convention_id), None)
                 if conv is None:
                     raise UnsupportedInputError(f"missing OIS convention {convention_id!r}")
-                index_name = (conv.findtext("./Index") or "").strip()
-                if index_name:
-                    index = index_cache.setdefault(index_name, _overnight_index(index_name))
-                else:
-                    # Older market identifiers omit the index; currency-to-index mapping
-                    # is deliberately limited to the standard overnight families.
-                    index = _overnight_index({"EUR": "EUR-EONIA", "GBP": "GBP-SONIA", "USD": "USD-SOFR"}.get(currency, ""))
-                spot_lag_text = conv.findtext("./SpotLag")
-                spot_lag = int(spot_lag_text) if spot_lag_text else (2 if currency == "EUR" else 0)
+                index_name = _required_text(conv, "Index", convention_id)
+                cache_key = index_name.upper()
+                if cache_key not in index_cache:
+                    try:
+                        index_cache[cache_key] = make_overnight_index(index_name)
+                    except ValueError as exc:
+                        raise UnsupportedInputError(
+                            f"unsupported OIS index {index_name!r} in convention {convention_id!r}: {exc}"
+                        ) from exc
+                index = index_cache[cache_key]
+                spot_lag_text = _required_text(conv, "SpotLag", convention_id)
+                try:
+                    spot_lag = int(spot_lag_text)
+                except ValueError as exc:
+                    raise UnsupportedInputError(
+                        f"invalid SpotLag in OIS convention {convention_id!r}"
+                    ) from exc
+                if spot_lag < 0:
+                    raise UnsupportedInputError(
+                        f"invalid SpotLag in OIS convention {convention_id!r}"
+                    )
                 payment_lag_text = conv.findtext("./PaymentLag")
-                payment_lag = int(payment_lag_text) if payment_lag_text else 0
+                try:
+                    payment_lag = int(payment_lag_text.strip()) if payment_lag_text else 0
+                except ValueError as exc:
+                    raise UnsupportedInputError(
+                        f"invalid PaymentLag in OIS convention {convention_id!r}"
+                    ) from exc
+                if payment_lag < 0:
+                    raise UnsupportedInputError(
+                        f"invalid PaymentLag in OIS convention {convention_id!r}"
+                    )
                 frequency_name = (conv.findtext("./FixedFrequency") or "Annual").strip().lower()
                 frequency = {"annual": ql.Annual, "semiannual": ql.Semiannual,
                              "quarterly": ql.Quarterly, "monthly": ql.Monthly}.get(frequency_name)
                 if frequency is None:
                     raise UnsupportedInputError(f"unsupported OIS payment frequency {frequency_name!r}")
                 payment_conv = _bday((conv.findtext("./FixedPaymentConvention") or "Following").strip())
-                fixed_conv = _bday((conv.findtext("./FixedConvention") or "ModifiedFollowing").strip())
-                fixed_dc = _day_counter((conv.findtext("./FixedDayCounter") or "A360").strip())
-                fixed_calendar = index.fixingCalendar()
+                fixed_conv = _bday((conv.findtext("./FixedConvention") or "Following").strip())
+                fixed_dc = _day_counter(_required_text(conv, "FixedDayCounter", convention_id))
+                fixed_calendar = _source_calendar(
+                    conv.findtext("./FixedCalendar"), fallback=index.fixingCalendar()
+                )
+                payment_calendar = _source_calendar(conv.findtext("./PaymentCalendar"))
                 rule_name = (conv.findtext("./Rule") or "Backward").strip().lower()
                 rule = {"backward": ql.DateGeneration.Backward,
                         "forward": ql.DateGeneration.Forward}.get(rule_name)
                 if rule is None:
                     raise UnsupportedInputError(f"unsupported OIS schedule rule {rule_name!r}")
                 eom_text = (conv.findtext("./EOM") or "false").strip().lower()
-                eom = eom_text in {"true", "1", "yes"}
-                helpers.append(ql.OISRateHelper(spot_lag, _period(parts[-1]), quote, index,
-                    paymentLag=payment_lag, paymentConvention=payment_conv,
-                    paymentFrequency=frequency, paymentCalendar=index.fixingCalendar(),
-                    endOfMonth=eom, fixedCalendar=fixed_calendar,
-                    convention=fixed_conv, fixedDayCount=fixed_dc, rule=rule))
+                if eom_text in {"true", "1", "yes"}:
+                    eom = True
+                elif eom_text in {"false", "0", "no"}:
+                    eom = False
+                else:
+                    raise UnsupportedInputError(
+                        f"invalid EOM value {eom_text!r} in OIS convention {convention_id!r}"
+                    )
+                helper_args = {
+                    "paymentLag": payment_lag,
+                    "paymentConvention": payment_conv,
+                    "paymentFrequency": frequency,
+                    "endOfMonth": eom,
+                    "fixedCalendar": fixed_calendar,
+                    "convention": fixed_conv,
+                    "fixedDayCount": fixed_dc,
+                    "rule": rule,
+                }
+                if payment_calendar is not None:
+                    helper_args["paymentCalendar"] = payment_calendar
+                helpers.append(ql.OISRateHelper(spot_lag, period, quote, index, **helper_args))
         if not helpers:
             raise UnsupportedInputError(f"curve {curve_id} has no available supported bootstrap quotes")
         dc = _day_counter((curve_node.findtext("./YieldCurveDayCounter") or "A365F").strip())

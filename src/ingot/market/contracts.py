@@ -20,7 +20,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from ingot.conventions.indices import resolve_index_dates
+from ingot.conventions.indices import make_index, resolve_index, resolve_index_dates
 from .conventions import _bday, _calendar, _date, _day_counter, _period, _pydate
 
 
@@ -61,15 +61,32 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
                 index_accrual = None
                 index_day_count = None
                 if leg.leg_type == "float":
-                    fixing_date = _pydate(calendar.advance(_date(start), -leg.fixing_days,
-                                                          ql.Days, ql.Preceding))
-                    if leg.index.upper() in {"EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
-                                              "GBP-LIBOR-3M", "GBP-LIBOR-6M"}:
+                    try:
+                        convention = resolve_index(leg.index)
+                        if convention.overnight:
+                            raise ValueError("overnight indexes are not supported by this term-swap compiler")
+                        index = make_index(leg.index)
+                    except ValueError as exc:
+                        raise UnsupportedInputError(
+                            f"unsupported floating index {leg.index!r}: {exc}"
+                        ) from exc
+                    fixing_calendar = index.fixingCalendar()
+                    start_date = _date(start)
+                    fixing_qld = (index.fixingDate(start_date)
+                                  if leg.fixing_days == index.fixingDays()
+                                  else fixing_calendar.advance(start_date, -leg.fixing_days,
+                                                               ql.Days, ql.Preceding))
+                    fixing_date = _pydate(fixing_qld)
+                    try:
                         named = resolve_index_dates(leg.index, fixing_date)
-                        index_value_date = named.value_date
-                        index_maturity_date = named.maturity_date
-                        index_accrual = named.index_accrual
-                        index_day_count = named.convention.day_count
+                    except ValueError as exc:
+                        raise UnsupportedInputError(
+                            f"cannot resolve fixing date for {leg.index!r}: {exc}"
+                        ) from exc
+                    index_value_date = named.value_date
+                    index_maturity_date = named.maturity_date
+                    index_accrual = named.index_accrual
+                    index_day_count = named.convention.day_count
                 specs.append(CashflowSpec(
                     trade.trade_id, leg_no, cashflow_no, pay, start, end,
                     accrual, leg.notional, leg.payer, leg.currency,
@@ -94,23 +111,36 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
     from ingot.capfloor import CapFloorContract, CapFloorOptionlet
 
     contracts = []
-    supported_index = {"EUR-EURIBOR-6M": (ql.Euribor6M, ql.Actual360)}
     for trade in trades:
         try:
-            index_factory, index_dc_factory = supported_index[trade.index.upper()]
-        except KeyError as exc:
-            raise UnsupportedInputError(f"unsupported cap/floor index {trade.index!r}") from exc
+            convention = resolve_index(trade.index, tenor=trade.index_period)
+            if convention.overnight:
+                raise ValueError("overnight indexes are not supported for cap/floor optionlets")
+            index = make_index(convention.name)
+        except ValueError as exc:
+            raise UnsupportedInputError(
+                f"unsupported cap/floor index {trade.index!r}: {exc}"
+            ) from exc
+        index_dc = _day_counter(trade.index_day_count)
+        if index_dc.name() != index.dayCounter().name():
+            raise UnsupportedInputError(
+                f"cap/floor index day count {trade.index_day_count!r} does not match "
+                f"registered {trade.index!r} convention {index.dayCounter().name()!r}"
+            )
         calendar = _calendar(trade.calendar)
         schedule = ql.Schedule(_date(trade.start), _date(trade.end), _period(trade.index_period),
             calendar, _bday(trade.convention), _bday(trade.term_convention),
             ql.DateGeneration.Forward, False)
         dates = [_pydate(d) for d in schedule]
-        index = index_factory()
-        index_dc = index_dc_factory()
         coupon_dc = _day_counter(trade.coupon_day_count)
         rows = []
         for start, end in zip(dates, dates[1:]):
-            fixing = _pydate(index.fixingDate(_date(start)))
+            start_date = _date(start)
+            fixing_qld = (index.fixingDate(start_date)
+                          if trade.fixing_days == index.fixingDays()
+                          else index.fixingCalendar().advance(start_date, -trade.fixing_days,
+                                                              ql.Days, ql.Preceding))
+            fixing = _pydate(fixing_qld)
             pay = _pydate(calendar.adjust(_date(end), _bday(trade.convention)))
             rows.append(CapFloorOptionlet(
                 fixing, pay, start, end,

@@ -110,27 +110,32 @@ def _fx_spot_convention(request: RunRequest, pair: tuple[str, str]) -> tuple[int
         target = (node.findtext("./TargetCurrency") or "").strip().upper()
         if {source, target} != set(pair):
             continue
-        spot_days = int((node.findtext("./SpotDays") or "0").strip())
-        names = [name.strip() for name in (node.findtext("./AdvanceCalendar") or "TARGET").split(",")]
+        convention_id = (node.findtext("./Id") or "").strip()
+        spot_days_text = (node.findtext("./SpotDays") or "").strip()
+        if not spot_days_text:
+            raise UnsupportedInputError(
+                f"FX convention {convention_id!r} requires explicit SpotDays"
+            )
+        try:
+            spot_days = int(spot_days_text)
+            points_factor = float((node.findtext("./PointsFactor") or "").strip())
+        except ValueError as exc:
+            raise UnsupportedInputError(
+                f"invalid SpotDays or PointsFactor in FX convention {convention_id!r}"
+            ) from exc
+        if spot_days < 0 or not isfinite(points_factor):
+            raise UnsupportedInputError(
+                f"invalid SpotDays or PointsFactor in FX convention {convention_id!r}"
+            )
+        calendar_text = (node.findtext("./AdvanceCalendar") or "").strip()
+        if not calendar_text:
+            return spot_days, ql.NullCalendar()
+        names = [name.strip() for name in calendar_text.split(",") if name.strip()]
+        if not names:
+            return spot_days, ql.NullCalendar()
         calendars = [_calendar(name) for name in names]
         calendar = calendars[0]
         for other in calendars[1:]:
             calendar = ql.JointCalendar(calendar, other, ql.JoinHolidays)
         return spot_days, calendar
     raise UnsupportedInputError(f"no explicit FX convention for {pair[0]}/{pair[1]}")
-
-
-def _overnight_index(index_name: str) -> ql.OvernightIndex:
-    key = index_name.strip().upper()
-    factories = {
-        "EUR-EONIA": lambda: ql.Eonia(),
-        "EUR-ESTER": lambda: ql.Estr(),
-        "EUR-ESTR": lambda: ql.Estr(),
-        "GBP-SONIA": lambda: ql.Sonia(),
-        "USD-SOFR": lambda: ql.Sofr(),
-        "USD-FEDFUNDS": lambda: ql.FedFunds(),
-    }
-    try:
-        return factories[key]()
-    except KeyError as exc:
-        raise UnsupportedInputError(f"unsupported overnight index {index_name!r}") from exc
