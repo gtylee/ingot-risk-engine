@@ -7,12 +7,13 @@ import QuantLib as ql
 
 from ingot.reports.market_calibration_full import (
     MARKET_CALIBRATION_CASHFLOWS_FILENAME, CalibrationCashflow,
-    MinimalCalibrationManifest, render_calibration_cashflows,
+    render_calibration_cashflows,
 )
-from ingot.reports.minimal_setup_calibration import (
+from ingot.adapters.report_inputs.minimal_setup_calibration import (
     build_minimal_setup_default_calibration_reports,
     build_minimal_setup_default_yield_calibrations,
 )
+from ingot.adapters.report_inputs.minimal_setup_calibration_manifest import MinimalCalibrationManifest
 
 
 SOURCE = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input/todaysmarket.xml")
@@ -106,10 +107,11 @@ def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
     assert report.helper_cashflows_csv.splitlines() == [
         "#MarketObjectType,MarketObjectId,PillarDate,RateHelperType,MdLabel,CashflowNo,LegNo,PayDate,FlowType,Amount,Currency,Coupon,Accrual,AccrualStartDate,AccrualEndDate,AccruedAmount,fixingDate,fixingValue,Notional,DiscountFactor,PresentValue,FXRate(Local-Base),PresentValue(Base),BaseCurrency"]
     curves = build_minimal_setup_default_yield_calibrations(engine, gbp)
-    with pytest.raises(ValueError, match="source-proven direct-zero"):
+    with pytest.raises(ValueError, match="complete computed"):
         render_calibration_cashflows((), required_curve_ids=manifest.yield_curve_ids)
     empty_rows = render_calibration_cashflows(
-        (), required_curve_ids=manifest.yield_curve_ids, direct_zero_curves=curves)
+        (), required_curve_ids=manifest.yield_curve_ids,
+        empty_curve_ids=tuple(item.curve.curve_id for item in curves if item.recipe == "direct-zero"))
     assert empty_rows == report.helper_cashflows_csv
     yield_map = {item.curve.curve_id: item for item in curves}
     fx_map = {item.market_object_id: item for item in report.volatility_objects
@@ -148,5 +150,5 @@ def test_helper_rows_fail_closed_on_missing_curves_or_uncomputed_values():
         replace(_row(), currency_code="unknown")
     with pytest.raises(ValueError, match="finite"):
         replace(_row(), amount=float("nan"))
-    with pytest.raises(ValueError, match="source-proven direct-zero"):
+    with pytest.raises(ValueError, match="complete computed"):
         render_calibration_cashflows((), required_curve_ids=("EUR1D",))

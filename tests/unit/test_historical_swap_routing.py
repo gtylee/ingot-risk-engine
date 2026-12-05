@@ -15,7 +15,7 @@ from ingot.adapters.ore_swap_request import (requires_fixing_aware_swap_contract
 from ingot.engine import run
 from ingot.ore_swap_pricing import _source_digest, price_configured_eur_swaps
 from ingot.reports.ore_swap import render_ore_swap_reports
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 from ingot.adapters.ore_eur_swap_curves import build_eur_swap_curve_closure
 
 

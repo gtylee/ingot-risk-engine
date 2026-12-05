@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from math import isfinite
 
+from ingot.reports.curves import CurveReportColumn, CurveReportValues
 from ingot.reports.ore_curves_request import CurvesRequest
 
 ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
@@ -153,8 +154,9 @@ class CurveBuildingCurvesCoverage:
             result += (self.market_calibration_blocker,)
         return result
 
-    def render_curves_csv(self) -> str:
-        """Render the complete curves.csv, independent of the companion report."""
-        from ingot.reports.curvebuilding_rendering import render_curves_csv
-
-        return render_curves_csv(self)
+    @property
+    def report_values(self) -> CurveReportValues:
+        """Return generic values for the report renderer, without source metadata."""
+        return CurveReportValues(self.grid, tuple(
+            CurveReportColumn(column.name, column.values, column.blocker)
+            for column in self.columns))

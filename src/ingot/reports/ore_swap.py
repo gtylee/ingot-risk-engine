@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from math import isfinite
 from ingot.ore_swap_pricing import ConfiguredEurSwapPricingResult
-from .ore_csv import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
+from .ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
 
 
 def _num(value: float, places: int) -> str:

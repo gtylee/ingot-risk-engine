@@ -8,7 +8,10 @@ import QuantLib as ql
 
 from ingot.reports.market_calibration import (
     MARKET_CALIBRATION_FILENAME, CalibrationHelper, YieldCalibration,
-    discount_calibration_from_built_market, render_yield_calibration_report,
+    render_yield_calibration_report,
+)
+from ingot.adapters.report_inputs.minimal_setup_calibration_market import (
+    discount_calibration_from_built_market,
 )
 
 

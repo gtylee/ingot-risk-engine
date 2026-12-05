@@ -8,7 +8,13 @@ import QuantLib as ql
 
 from ingot.market_types import BuiltMarket
 from ingot.reports.ore_curves_request import (CurvesRequest, UnsupportedCurvesReport,
-                                              _grid, render_requested_curves)
+                                              _grid)
+from ingot.adapters.report_inputs.ore_curves import build_requested_curve_report_values
+from ingot.reports.curves import render_curves_csv
+
+
+def _render_requested(*args, **kwargs):
+    return render_curves_csv(build_requested_curve_report_values(*args, **kwargs))
 
 
 ASOF = date(2016, 2, 5)
@@ -43,7 +49,7 @@ def test_target_grid_order_dates_tenors_and_fixed_precision():
                                              "grid": "240,1M",
                                              "outputTodaysMarketCalibration": "N"})
     assert not request.output_todays_market_calibration
-    text = render_requested_curves(ASOF, request, SOURCE, market(), built_configuration="default")
+    text = _render_requested(ASOF, request, SOURCE, market(), built_configuration="default")
     rows = list(csv.reader(StringIO(text)))
     assert rows[0] == ["#Tenor", "Date", "EUR", "EUR-EURIBOR-6M"]
     assert len(rows) == 241
@@ -58,29 +64,29 @@ def test_target_grid_order_dates_tenors_and_fixed_precision():
 def test_rejects_missing_or_wrong_source_and_other_report_object_roles():
     request = CurvesRequest("default", "2,1M", output_todays_market_calibration=False)
     with pytest.raises(UnsupportedCurvesReport, match="built source"):
-        render_requested_curves(ASOF, request, SOURCE,
+        _render_requested(ASOF, request, SOURCE,
                                 replace(market(), provenance={"discount:EUR": {"curve_id": "WRONG"},
                                                               "forward:EUR-EURIBOR-6M": {"curve_id": "EUR6M"}}),
                                 built_configuration="default")
     with pytest.raises(UnsupportedCurvesReport, match="selection differs"):
-        render_requested_curves(ASOF, request, SOURCE, market(), built_configuration="xois_eur")
+        _render_requested(ASOF, request, SOURCE, market(), built_configuration="xois_eur")
     with_credit = SOURCE.replace("</TodaysMarket>", """<DefaultCurves id="default">
       <DefaultCurve name="BANK">Default/EUR/BANK</DefaultCurve>
     </DefaultCurves></TodaysMarket>""")
     with pytest.raises(UnsupportedCurvesReport, match="requested credit object"):
-        render_requested_curves(ASOF, request, with_credit, market(), built_configuration="default")
+        _render_requested(ASOF, request, with_credit, market(), built_configuration="default")
 
 
 def test_rejects_undeclared_grid_and_report_parameters():
     with pytest.raises(UnsupportedCurvesReport, match="not active"):
         CurvesRequest.from_parameters({"configuration": "default", "grid": "2,1M"})
     with pytest.raises(UnsupportedCurvesReport, match="todays-market calibration"):
-        render_requested_curves(ASOF, CurvesRequest("default", "2,1M"), SOURCE,
+        _render_requested(ASOF, CurvesRequest("default", "2,1M"), SOURCE,
                                 market(), built_configuration="default")
     with pytest.raises(UnsupportedCurvesReport, match="unrepresented curves parameter"):
         CurvesRequest.from_parameters({"active": "Y", "unknown": "Y"})
     with pytest.raises(UnsupportedCurvesReport, match="bounded uniform TARGET"):
-        render_requested_curves(ASOF, CurvesRequest("default", "ALPHA",
+        _render_requested(ASOF, CurvesRequest("default", "ALPHA",
                                                     output_todays_market_calibration=False), SOURCE,
                                 market(), built_configuration="default")
 
@@ -110,7 +116,7 @@ def test_each_role_uses_source_map_name_order_not_xml_order():
                                 "forward:A-INDEX": {"curve_id": "A"}})
     request = CurvesRequest.from_parameters({"active": "Y", "grid": "1,1M",
                                              "outputTodaysMarketCalibration": "N"})
-    rows = list(csv.reader(StringIO(render_requested_curves(
+    rows = list(csv.reader(StringIO(_render_requested(
         ASOF, request, source, built, built_configuration="default"))))
     assert rows[0] == ["#Tenor", "Date", "EUR", "USD", "A-INDEX", "Z-INDEX"]
 

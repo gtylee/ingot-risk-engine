@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from ingot.errors import UnsupportedInputError
-from ingot.reports.minimal_setup import (
+from ingot.adapters.report_inputs.minimal_setup_reports import (
     _analytic_contract, render_original_minimal_setup_reports)
 
 

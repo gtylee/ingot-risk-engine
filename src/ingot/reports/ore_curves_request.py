@@ -1,8 +1,4 @@
-"""Source-faithful bounded ORE curves.csv request over an already built market.
-
-This module never bootstraps curves or edits a market selection. Unsupported
-requested objects fail before a partial CSV can be returned.
-"""
+"""Typed ORE curves request and bounded TARGET date-grid specification."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,10 +8,6 @@ from typing import Mapping
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
-
-from ingot.market_types import BuiltMarket
-from ingot.reports.schema import csv_report, format_number, number
-
 
 class UnsupportedCurvesReport(ValueError):
     """The complete selected ORE curve report cannot be made from this market."""
@@ -173,49 +165,3 @@ def _grid(asof: date, spec: CurvesRequest) -> tuple[tuple[str, date], ...]:
     if not result:
         raise UnsupportedCurvesReport("curve report grid has no future dates")
     return tuple(result)
-
-
-def render_requested_curves(asof: date, request: CurvesRequest, market_config_xml: bytes | str,
-                            market: BuiltMarket, *, built_configuration: str) -> str:
-    """Return the complete curves.csv for supported selected objects only.
-
-    The caller must separately handle ORE's optional market-calibration report;
-    ``output_todays_market_calibration`` is retained on the request for that gate.
-    """
-    if not isinstance(request, CurvesRequest) or not isinstance(market, BuiltMarket):
-        raise TypeError("typed curves request and built market required")
-    if request.output_todays_market_calibration:
-        raise UnsupportedCurvesReport("requested todays-market calibration report is not available")
-    if market.asof != asof or request.configuration != built_configuration:
-        raise UnsupportedCurvesReport("curve report selection differs from built market selection or asof")
-    selected = _selected_columns(market_config_xml, request.configuration)
-    curves = {}
-    for role, name, reference in selected:
-        if role not in {"discount", "index"}:
-            raise UnsupportedCurvesReport(f"requested {role} object {name!r} is not in BuiltMarket")
-        parts = reference.split("/")
-        if len(parts) != 3 or parts[0] != "Yield" or not parts[1] or not parts[2]:
-            raise UnsupportedCurvesReport(f"unsupported curve reference {reference!r}")
-        provenance_key = f"discount:{name}" if role == "discount" else f"forward:{name}"
-        curve = (market.discount_curves.get(name) if role == "discount"
-                 else market.forwarding_curves.get(name))
-        if curve is None or market.provenance.get(provenance_key, {}).get("curve_id") != parts[2]:
-            raise UnsupportedCurvesReport(f"requested {role} curve {name!r} has no matching built source")
-        if role == "discount" and parts[1] != name:
-            raise UnsupportedCurvesReport(f"discount currency differs from source {reference!r}")
-        curves[name] = curve
-    dates = _grid(asof, request)
-    rows: list[tuple[str, ...]] = []
-    for tenor, sampled in dates:
-        qdate = ql.Date(sampled.day, sampled.month, sampled.year)
-        values = []
-        for _, name, _ in selected:
-            try:
-                value = number(float(curves[name].discount(qdate)), name)
-                if value <= 0:
-                    raise ValueError("nonpositive discount factor")
-                values.append(format_number(value, 15))
-            except Exception as exc:
-                raise UnsupportedCurvesReport(f"could not sample curve {name!r} on {sampled}") from exc
-        rows.append((tenor, sampled.isoformat(), *values))
-    return csv_report(("Tenor", "Date", *(name for _, name, _ in selected)), rows)

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Mapping
 
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 
 SCHEMA_VERSION = 1
 

@@ -10,91 +10,32 @@ contract.
 """
 from __future__ import annotations
 
-import csv
-import io
 import os
 from pathlib import Path
 import tempfile
-from datetime import date
-from calendar import isleap
 
 from ingot.domain import PricingResult
 from ingot.domain import CapFloorTrade, FXForward, Swap
-
-NPV_COLUMNS = (
-    "#TradeId", "TradeType", "Maturity", "MaturityTime", "NPV",
-    "NpvCurrency", "NPV(Base)", "BaseCurrency", "Notional",
-    "NotionalCurrency", "Notional(Base)", "NettingSet", "CounterParty",
+from ingot.reports.ore_csv_schema import (
+    FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time, _num,
 )
-FLOW_COLUMNS = (
-    "#TradeId", "Type", "CashflowNo", "LegNo", "PayDate", "FlowType",
-    "Amount", "Currency", "Coupon", "Accrual", "AccrualStartDate",
-    "AccrualEndDate", "AccruedAmount", "fixingDate", "fixingValue",
-    "Notional", "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
-    "PresentValue(Base)", "BaseCurrency", "FloorStrike", "CapStrike",
-    "FloorVolatility", "CapVolatility",
-    "EffectiveFloorVolatility", "EffectiveCapVolatility",
-)
-NA = "#N/A"
-
-
-def _num(value: float) -> str:
-    return format(float(value), ".15g")
-
-
-def _maturity_time(start: date, end: date) -> float:
-    """Actual/Actual (ISDA) maturity coordinate used in the ORE NPV report."""
-    if end < start:
-        return -_maturity_time(end, start)
-    fraction = 0.0
-    while start.year < end.year:
-        boundary = date(start.year + 1, 1, 1)
-        fraction += (boundary - start).days / (366 if isleap(start.year) else 365)
-        start = boundary
-    return fraction + (end - start).days / (366 if isleap(start.year) else 365)
-
-
-def _csv(columns: tuple[str, ...], rows: list[dict[str, object]]) -> str:
-    stream = io.StringIO(newline="")
-    writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="raise", lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(rows)
-    return stream.getvalue()
 
 
 def _render_npv(result: PricingResult) -> str:
     """Render one NPV row per trade using typed local/base valuations."""
-    flows_by_trade: dict[str, list] = {}
-    for priced in result.cashflows:
-        flows_by_trade.setdefault(priced.flow.trade_id, []).append(priced.flow)
     valuations = {valuation.trade_id: valuation for valuation in result.valuations}
     rows = []
     for trade in result.trades:
         valuation = valuations.get(trade.trade_id)
-        flows = flows_by_trade.get(trade.trade_id, [])
-        if valuation is not None:
-            maturity = valuation.maturity
-            currency = valuation.npv_currency
-            npv = valuation.npv_local
-            npv_base = valuation.npv_base
-            notional = valuation.notional
-            notional_currency = valuation.notional_currency
-            notional_base = valuation.notional_base
-        else:
-            # Backward-compatible path for the first slice's hand-built unit
-            # fixtures. Production engine results provide explicit valuations.
-            if not isinstance(trade, Swap):
-                raise ValueError(f"missing typed valuation for trade {trade.trade_id!r}")
-            maturity = max((flow.pay_date for flow in flows), default=max(leg.end for leg in trade.legs))
-            currencies = {leg.currency for leg in trade.legs}
-            notionals = [abs(leg.notional) for leg in trade.legs]
-            currency = next(iter(currencies)) if len(currencies) == 1 else NA
-            npv = result.npvs[trade.trade_id]
-            same_base = currency == result.context.base_currency
-            npv_base = npv if same_base else None
-            notional = max(notionals, default=0.0)
-            notional_currency = currency
-            notional_base = notional if same_base else None
+        if valuation is None:
+            raise ValueError(f"missing typed valuation for trade {trade.trade_id!r}")
+        maturity = valuation.maturity
+        currency = valuation.npv_currency
+        npv = valuation.npv_local
+        npv_base = valuation.npv_base
+        notional = valuation.notional
+        notional_currency = valuation.notional_currency
+        notional_base = valuation.notional_base
         rows.append({
             "#TradeId": trade.trade_id,
             "TradeType": "Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxForward",

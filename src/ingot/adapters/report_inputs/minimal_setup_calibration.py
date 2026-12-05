@@ -1,7 +1,6 @@
 """Build the complete supported MinimalSetup default market report from raw inputs."""
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
@@ -19,13 +18,15 @@ from ingot.reports.market_calibration import (
     YieldCalibration, render_yield_calibration_report,
 )
 from ingot.reports.market_calibration_full import (
-    MinimalCalibrationManifest, render_calibration_cashflows,
+    combine_calibration_reports, render_calibration_cashflows,
 )
 from ingot.reports.market_calibration_vols import (
-    VolatilityCalibrationObject, build_minimal_setup_volatility_calibration_objects,
-    render_volatility_calibration_rows,
+    VolatilityCalibrationObject, render_volatility_calibration_rows,
 )
-from ingot.reports.schema import csv_report
+from ingot.adapters.report_inputs.minimal_setup_calibration_manifest import MinimalCalibrationManifest
+from ingot.adapters.report_inputs.minimal_setup_volatility import (
+    build_minimal_setup_volatility_calibration_objects,
+)
 
 
 _REPORT_PERIODS = (
@@ -239,17 +240,6 @@ def build_minimal_setup_default_yield_calibrations(
     return result
 
 
-def _combine_csv_reports(reports: tuple[str, ...], columns: tuple[str, ...]) -> str:
-    rows: list[tuple[str, ...]] = []
-    header = "#" + ",".join(columns)
-    for report in reports:
-        lines = report.splitlines()
-        if not lines or lines[0] != header:
-            raise ValueError("report CSV header differs from the requested combined schema")
-        rows.extend(tuple(row) for row in csv.reader(lines[1:]))
-    return csv_report(columns, rows)
-
-
 def build_minimal_setup_default_calibration_reports(
     engine_input: str | Path, gbp_input: str | Path,
 ) -> MinimalSetupDefaultCalibrationReports:
@@ -276,11 +266,10 @@ def build_minimal_setup_default_calibration_reports(
         required_curve_ids=manifest.yield_curve_ids)
     vol_csv = render_volatility_calibration_rows(vols,
         required_fx_ids=manifest.fx_vol_ids, required_ir_ids=manifest.ir_vol_ids)
-    market_csv = _combine_csv_reports((yield_csv, vol_csv),
+    market_csv = combine_calibration_reports((yield_csv, vol_csv),
         ("MarketObjectType", "MarketObjectId", "ResultId", "ResultKey1",
          "ResultKey2", "ResultKey3", "ResultType", "ResultValue"))
     cashflow_csv = render_calibration_cashflows(
-        (), required_curve_ids=manifest.yield_curve_ids,
-        direct_zero_curves=yields)
+        (), required_curve_ids=manifest.yield_curve_ids, empty_curve_ids=direct_zero_ids)
     return MinimalSetupDefaultCalibrationReports(market_csv, cashflow_csv,
                                                   yields, vols, manifest)

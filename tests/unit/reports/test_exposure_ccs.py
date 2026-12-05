@@ -15,7 +15,7 @@ from ingot.adapters.report_inputs.exposure_ccs_report import (
 from ingot.adapters.report_inputs.exposure_ccs_types import (
     ExposureCCSReportError,
 )
-from ingot.reports.ore_csv import FLOW_COLUMNS
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS
 
 
 ENTRY = Path(

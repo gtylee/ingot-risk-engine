@@ -22,7 +22,7 @@ import QuantLib as ql
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
 
 class ExposureEuropeanSwaptionError(ValueError):
     """The pinned Exposure European swaption slice cannot be represented."""

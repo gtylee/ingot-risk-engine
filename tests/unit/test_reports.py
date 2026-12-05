@@ -5,9 +5,11 @@ from pathlib import Path
 import pytest
 
 from ingot.domain import (
-    CompiledCashflow, PricingResult, PricedCashflow, Swap, SwapLeg, ValuationContext,
+    CompiledCashflow, PricingResult, PricedCashflow, Swap, SwapLeg, TradeValuation,
+    ValuationContext,
 )
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS, _maturity_time, write_reports
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, _maturity_time
+from ingot.reports.ore_csv import write_reports
 
 
 def sample_result():
@@ -18,7 +20,11 @@ def sample_result():
     flow = CompiledCashflow("S1", 0, 1, date(2026, 1, 2), date(2025, 1, 2), date(2026, 1, 2),
                             1.0, 1_000_000.0, -0.03, True, "EUR", 0.97)
     priced = PricedCashflow(flow, -30_000.0, -29_100.0)
-    return PricingResult(context, (trade,), (priced,), {"S1": -29_100.0})
+    valuation = TradeValuation(
+        "S1", -29_100.0, "EUR", -29_100.0, 1_000_000.0, "EUR", 1_000_000.0,
+        date(2026, 1, 2),
+    )
+    return PricingResult(context, (trade,), (priced,), {"S1": -29_100.0}, (valuation,))
 
 
 def test_native_ore_report_headers_and_calculated_rows(tmp_path):
@@ -53,6 +59,13 @@ def test_unsupported_report_fails_before_creating_output(tmp_path):
     with pytest.raises(ValueError, match="unsupported report"):
         write_reports(sample_result(), output, {"npv": "npv.csv", "xva": "xva.csv"})
     assert not output.exists()
+
+
+def test_npv_report_requires_explicit_typed_valuation():
+    result = sample_result()
+    unvalued = PricingResult(result.context, result.trades, result.cashflows, result.npvs)
+    with pytest.raises(ValueError, match="missing typed valuation"):
+        write_reports(unvalued, Path("unused"), {"npv": "npv.csv"})
 
 
 def test_report_path_traversal_rejected_before_writing(tmp_path):

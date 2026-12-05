@@ -12,7 +12,7 @@ from ingot.validation.fast import (
     TimingResult, Status, bond_price, compare_numeric, fx_forward, h_function,
     numeraire, zeta_function, REPORT_SCHEMAS,
 )
-from ingot.reports.ore_csv import NPV_COLUMNS
+from ingot.reports.ore_csv_schema import NPV_COLUMNS
 from ingot.simulation import LGM1F, LGMParams
 from ingot.validation.compare import ComparisonError, compare_csv
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts/compare_pythonore.py"

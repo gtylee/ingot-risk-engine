@@ -23,8 +23,8 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraPricingDiagnostic,
     price_original_exposure_fra,
 )
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
-from ingot.reports.original_curves import inspect_original_curves_report
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
+from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 from ingot.adapters.report_inputs.exposure_fra_source import _active, _active_analytics, _fixed, _parameter, _raw_metadata, _relative_output
 from ingot.adapters.report_inputs.exposure_fra_types import COMPLETE, ExposureFraAnalyticStatus, ExposureFraReportBundle, ExposureFraReportError, INACTIVE, UNSUPPORTED
 

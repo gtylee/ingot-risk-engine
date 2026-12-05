@@ -5,13 +5,13 @@ from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.reports.curvebuilding_contracts import (
+from ingot.adapters.report_inputs.curvebuilding_contracts import (
     CURVEBUILDING_CASES,
     ORE_SOURCE_COMMIT,
     CurveBuildingColumn,
     CurveBuildingCurvesCoverage,
 )
-from ingot.reports.curvebuilding_source_contracts import (
+from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _PINNED_CASES,
     _SHARED_INPUT_HASHES,
     _check_hash,
@@ -21,7 +21,7 @@ from ingot.reports.curvebuilding_source_contracts import (
     _raw_file,
     _selected_columns,
 )
-from ingot.reports.curvebuilding_candidates import _sample_curve, _verified_candidates
+from ingot.adapters.report_inputs.curvebuilding_candidates import _sample_curve, _verified_candidates
 from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _grid
 
 def inspect_curvebuilding_curves_report(

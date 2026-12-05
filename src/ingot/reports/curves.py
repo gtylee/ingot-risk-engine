@@ -1,39 +1,64 @@
-"""ORE-format curve report contract for already computed discount factors."""
+"""Typed curve report values and ORE-compatible curves.csv rendering."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Mapping, Sequence
+from math import isfinite
 
-from ingot.reports.schema import csv_report, day, format_number, name, number
+from ingot.reports.schema import csv_report, format_number
 
 
 @dataclass(frozen=True, slots=True)
-class CurveRow:
-    tenor: str
-    date: date
-    discounts: Mapping[str, float]
+class CurveReportColumn:
+    name: str
+    values: tuple[float, ...] | None
+    unavailable_reason: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("curve report column name is required")
+        if self.values is None:
+            if not self.unavailable_reason:
+                raise ValueError("unavailable curve report columns need a reason")
+            return
+        values = tuple(float(value) for value in self.values)
+        if self.unavailable_reason or any(not isfinite(value) or value <= 0 for value in values):
+            raise ValueError("computed curve report columns need positive finite values")
+        object.__setattr__(self, "values", values)
 
 
-def render_curves(asof: date, curve_names: Sequence[str], rows: Sequence[CurveRow]) -> str:
-    """Serialize ordered curve grid rows; no curve calibration is performed."""
-    day(asof)
-    columns = tuple(name(item, "curve name") for item in curve_names)
-    if not columns or len(set(columns)) != len(columns):
-        raise ValueError("curve names must be non-empty and unique")
-    if not rows:
-        raise ValueError("curve report needs computed rows")
-    output: list[tuple[str, ...]] = []
-    previous = asof
-    for row in rows:
-        if not isinstance(row, CurveRow) or day(row.date) <= previous:
-            raise ValueError("curve dates must increase after asof")
-        previous = row.date
-        if set(row.discounts) != set(columns):
-            raise ValueError("curve row must contain exactly the named curves")
-        tenor = name(row.tenor, "curve tenor")
-        values = tuple(format_number(number(row.discounts[key], key)) for key in columns)
-        if any(row.discounts[key] <= 0 for key in columns):
-            raise ValueError("discount factors must be positive")
-        output.append((tenor, row.date.isoformat(), *values))
-    return csv_report(("Tenor", "Date", *columns), output)
+@dataclass(frozen=True, slots=True)
+class CurveReportValues:
+    grid: tuple[tuple[str, date], ...]
+    columns: tuple[CurveReportColumn, ...]
+
+    def __post_init__(self) -> None:
+        grid, columns = tuple(self.grid), tuple(self.columns)
+        if (not grid or not columns
+                or any(not isinstance(column, CurveReportColumn) for column in columns)
+                or any(not isinstance(label, str) or not label
+                                           or not isinstance(day, date)
+                                           for label, day in grid)
+                or any(right[1] <= left[1] for left, right in zip(grid, grid[1:]))
+                or len({column.name for column in columns}) != len(columns)
+                or any(column.values is not None and len(column.values) != len(grid)
+                       for column in columns)):
+            raise ValueError("curve report values do not match a complete date grid")
+        object.__setattr__(self, "grid", grid)
+        object.__setattr__(self, "columns", columns)
+
+
+def render_curves_csv(report: CurveReportValues) -> str:
+    """Render all selected curve columns, refusing partial source coverage."""
+    if not isinstance(report, CurveReportValues):
+        raise TypeError("typed curve report values are required")
+    blocked = tuple(column for column in report.columns if column.values is None)
+    if blocked:
+        first = blocked[0]
+        raise ValueError(f"complete curves.csv unavailable; {first.name}: {first.unavailable_reason}")
+    rows = [
+        (tenor, sampled.isoformat(), *(format_number(column.values[index], 15)
+                                      for column in report.columns))
+        for index, (tenor, sampled) in enumerate(report.grid)
+    ]
+    return csv_report(("Tenor", "Date", *(column.name for column in report.columns)), rows)

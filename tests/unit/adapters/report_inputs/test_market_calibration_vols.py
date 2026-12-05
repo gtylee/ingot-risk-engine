@@ -4,8 +4,10 @@ from dataclasses import replace
 import pytest
 
 from ingot.reports.market_calibration_vols import (
-    VolatilityCalibrationObject, build_minimal_setup_volatility_calibration_objects,
-    render_volatility_calibration_rows,
+    VolatilityCalibrationObject, render_volatility_calibration_rows,
+)
+from ingot.adapters.report_inputs.minimal_setup_volatility import (
+    build_minimal_setup_volatility_calibration_objects,
 )
 
 

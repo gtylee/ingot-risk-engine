@@ -3,10 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from ingot.reports.original_curves import (
+from ingot.adapters.report_inputs.original_curves import (
     ORE_SOURCE_COMMIT, ORIGINAL_CURVES_CASES, CurvesColumnCoverage,
     inspect_original_curves_report,
 )
+from ingot.reports.curves import render_curves_csv
 from ingot.reports.ore_curves_request import UnsupportedCurvesReport
 
 
@@ -59,8 +60,8 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
             else:
                 assert column.blocker
                 assert not column.source_hashes
-        with pytest.raises(UnsupportedCurvesReport, match="complete selected curves.csv unavailable"):
-            report.render_curves_csv()
+        with pytest.raises(ValueError, match="complete curves.csv unavailable"):
+            render_curves_csv(report.report_values)
 
 
 def test_curves_coverage_cannot_claim_values_without_matching_source_evidence():

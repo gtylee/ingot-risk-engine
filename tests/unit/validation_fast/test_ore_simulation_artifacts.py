@@ -5,13 +5,14 @@ import gzip
 from datetime import date, timedelta
 from io import StringIO
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from ingot.exposure.kernels import DiscountedMarkCube
-from ingot.reports.minimal_setup_simulation import _render_npv_cube
+from ingot.reports.minimal_setup_simulation import (
+    NpvCubeReportValues, render_npv_cube_report,
+)
 from ingot.adapters.report_inputs.minimal_setup_xva_joint import render_minimal_setup_joint_cubes
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.validation.fast.ore_simulation_artifacts import (
@@ -137,18 +138,12 @@ def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tm
     numeraires[1, 0] = 3.0
     marks[1, 1] = 0.23456789
     numeraires[1, 1] = 2.0
-    run = SimpleNamespace(
-        contract=SimpleNamespace(asof=asof, trade_id="Swap_20y", npv=100.123456789),
-        paths=SimpleNamespace(
-            grid=SimpleNamespace(calendar_dates=dates),
-            identity=SimpleNamespace(path_ids=paths)),
-        raw_marks_eur=marks,
-        numeraires_eur=numeraires,
-    )
-
-    payload = _render_npv_cube(
-        run, "<Simulation><Parameters/></Simulation>",
-        store_flows=False, store_credit_state_npvs=0)
+    report_values = NpvCubeReportValues(
+        asof, "Swap_20y", 100.123456789, tuple(dates[1:]), paths,
+        tuple(tuple(float(value) for value in row) for row in marks),
+        tuple(tuple(float(value) for value in row) for row in numeraires),
+        "<Simulation><Parameters/></Simulation>", False, 0)
+    payload = render_npv_cube_report(report_values)
     path = tmp_path / "cube.csv.gz"
     path.write_bytes(payload)
     cube = read_ore_npv_cube(path)
@@ -160,7 +155,7 @@ def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tm
     assert expected_negative < 0 < expected_positive
     assert np.all(cube.values[0, -1, :, 0] == 0.0)
     assert cube.data_rows == 3  # t0 plus two nonzero first-date marks only
-    assert cube.t0_values[0] == float(format(run.contract.npv, ".9g"))
+    assert cube.t0_values[0] == float(format(report_values.npv_t0, ".9g"))
     assert cube.store_flows is False and cube.store_credit_state_npvs == 0
 
 

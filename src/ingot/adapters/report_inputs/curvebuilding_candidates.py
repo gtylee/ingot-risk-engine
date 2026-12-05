@@ -18,7 +18,7 @@ from ingot.market_builders.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 from ingot.market_builders.curvebuilding_raw import CurveBuildingRawSources, build_curvebuilding_raw_curves
-from ingot.reports.curvebuilding_source_contracts import (
+from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _curve_nodes,
     _normal_form,
     _reference,

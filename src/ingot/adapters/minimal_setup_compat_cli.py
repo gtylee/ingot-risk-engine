@@ -19,11 +19,11 @@ from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import (
     MARKET_CALIBRATION_CASHFLOWS_FILENAME,
 )
-from ingot.reports.minimal_setup import render_original_minimal_setup_reports
-from ingot.reports.minimal_setup_calibration import (
+from ingot.adapters.report_inputs.minimal_setup_reports import render_original_minimal_setup_reports
+from ingot.adapters.report_inputs.minimal_setup_calibration import (
     build_minimal_setup_default_calibration_reports,
 )
-from ingot.reports.minimal_setup_simulation import (
+from ingot.adapters.report_inputs.minimal_setup_simulation import (
     _ORE_SOURCE_COMMIT as MINIMAL_SETUP_SIMULATION_IO_COMMIT,
     render_minimal_setup_simulation_artifacts,
 )

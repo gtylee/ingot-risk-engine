@@ -3,11 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from ingot.reports.curvebuilding import (
+from ingot.adapters.report_inputs.curvebuilding import (
     CURVEBUILDING_CASES,
     ORE_SOURCE_COMMIT,
     inspect_curvebuilding_curves_report,
 )
+from ingot.reports.curves import render_curves_csv
 from ingot.reports.ore_curves_request import UnsupportedCurvesReport
 
 
@@ -95,10 +96,10 @@ def test_original_curvebuilding_requests_have_raw_builder_coverage():
                 assert column.blocker
                 assert not column.source_hashes
         if blocked_count:
-            with pytest.raises(UnsupportedCurvesReport, match="complete selected"):
-                report.render_curves_csv()
+            with pytest.raises(ValueError, match="complete curves.csv unavailable"):
+                render_curves_csv(report.report_values)
         else:
-            rows = report.render_curves_csv().splitlines()
+            rows = render_curves_csv(report.report_values).splitlines()
             assert len(rows) == 241
             assert rows[0].split(",") == ["#Tenor", "Date", *(column.name for column in report.columns)]
 
@@ -161,7 +162,7 @@ def test_curvebuilding_entrypoint_and_source_identity_fail_closed(tmp_path):
 
 
 def test_coverage_types_reject_unsubstantiated_values_and_empty_blockers():
-    from ingot.reports.curvebuilding import CurveBuildingColumn
+    from ingot.adapters.report_inputs.curvebuilding import CurveBuildingColumn
 
     with pytest.raises(ValueError, match="computed curves column"):
         CurveBuildingColumn("discount", "EUR", "Yield/EUR/EUR1D", (1.0,), (), "")

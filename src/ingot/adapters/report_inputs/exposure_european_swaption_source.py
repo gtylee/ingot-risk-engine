@@ -22,7 +22,7 @@ import QuantLib as ql
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
 from ingot.adapters.report_inputs.exposure_european_swaption_types import EuropeanSwaptionContract, ExposureEuropeanSwaptionError, _PINNED_SHA256, _SUPPORTED_EUROPEAN_IDS
 
 def _read_setup_paths(ore_xml: Path) -> tuple[ET.Element, dict[str, Path]]:

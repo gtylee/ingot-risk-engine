@@ -21,7 +21,7 @@ from ingot.market_builders.exposure_assembly import ExposureMarketAssembly, asse
 from ingot.reports.ore_curves_request import (
     CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
 )
-from ingot.reports.schema import csv_report, format_number
+from ingot.reports.curves import CurveReportColumn, CurveReportValues
 
 
 ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
@@ -133,19 +133,12 @@ class OriginalCurvesReportCoverage:
     def complete_original_request_available(self) -> bool:
         return self.complete_curves_csv_available and not self.market_calibration_blocker
 
-    def render_curves_csv(self) -> str:
-        """Render the complete native curves.csv or fail without partial rows."""
-        if self.blocked_columns:
-            first = self.blocked_columns[0]
-            raise UnsupportedCurvesReport(
-                f"complete selected curves.csv unavailable; first blocker: "
-                f"{first.role} {first.name} ({first.reference}): {first.blocker}")
-        rows = []
-        for index, (tenor, sampled) in enumerate(self.grid):
-            rows.append((tenor, sampled.isoformat(), *(
-                format_number(column.values[index], 15) for column in self.columns
-                if column.values is not None)))
-        return csv_report(("Tenor", "Date", *(column.name for column in self.columns)), rows)
+    @property
+    def report_values(self) -> CurveReportValues:
+        """Return generic values for the report renderer, without source metadata."""
+        return CurveReportValues(self.grid, tuple(
+            CurveReportColumn(column.name, column.values, column.blocker)
+            for column in self.columns))
 
 
 def _setup_parameter(root: ET.Element, key: str) -> str:
@@ -193,8 +186,8 @@ def inspect_original_curves_report(ore_xml_path: str | Path) -> OriginalCurvesRe
     """Inspect one of the six original cases using only verified raw builders.
 
     The returned object can carry values for source-built curve columns even
-    when the full report remains blocked. `render_curves_csv()` never emits a
-    partial report.
+    when the full report remains blocked. Generic CSV rendering refuses to
+    emit partial output.
     """
     entrypoint = Path(ore_xml_path)
     ore_bytes = entrypoint.read_bytes()

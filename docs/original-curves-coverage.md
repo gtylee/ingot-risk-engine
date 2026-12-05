@@ -16,15 +16,17 @@ adjust onto an already sampled date while retaining the first tenor. A uniform
 other explicit day tenors are added to the as-of date and calendar-adjusted.
 Unsupported calendars and non-uniform named grids fail closed.
 
-`inspect_original_curves_report` examines six unchanged raw inputs from the
+`ingot.adapters.report_inputs.original_curves.inspect_original_curves_report`
+examines six unchanged raw inputs from the
 pinned ORE Exposure examples, plus the original collateral MPOR `ore.xml` from
 the pinned PythonORE examples. It uses the existing verified Exposure market
 builders where available, source input hashes, the raw selected market
 configuration, and the original analytic grid. It does not run ORE or PythonORE
 and does not read their recorded outputs. Per-column coverage contains sampled
 values only when a source-built curve matches the selected raw market reference;
-unsupported selected columns carry a blocker. `render_curves_csv()` refuses
-the entire file if any selected column is unsupported.
+unsupported selected columns carry a blocker. The adapter exposes generic
+values as `coverage.report_values`; `ingot.reports.curves.render_curves_csv`
+refuses the entire file if any selected column is unsupported.
 
 For each original request, the default configuration selects 37 curves and
 requests a 240-month TARGET grid. The verified builders currently source these

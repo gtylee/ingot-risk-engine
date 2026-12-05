@@ -16,33 +16,35 @@ directly, with no compatibility facade.
 | Exposure FX forwards and options | `exposure_fx_types.py`, `exposure_fx_source.py`, `exposure_fx_market.py`, `exposure_fx_forward.py`, `exposure_fx_option.py` |
 | Original cap/floor additional results | `exposure_capfloor_additional_results.py` |
 | Original FRA deterministic reports | `exposure_fra_types.py`, `exposure_fra_source.py`, `exposure_fra_reports.py` |
+| Original Exposure curves source assembly | `adapters/report_inputs/original_curves.py` |
+| CurveBuilding source selection and candidate builders | `adapters/report_inputs/curvebuilding.py`, `curvebuilding_candidates.py`, `curvebuilding_contracts.py`, `curvebuilding_source_contracts.py` |
+| MinimalSetup deterministic report inputs | `adapters/report_inputs/minimal_setup_reports.py` |
+| MinimalSetup yield and volatility calibration assembly | `adapters/report_inputs/minimal_setup_calibration.py`, `minimal_setup_calibration_manifest.py`, `minimal_setup_calibration_market.py`, `minimal_setup_volatility.py` |
+| MinimalSetup simulation artifact input assembly | `adapters/report_inputs/minimal_setup_simulation.py` |
+| Generic rawcube and aggregation-data serialization | `reports/minimal_setup_simulation.py` |
+| Selected built-market curve report values | `adapters/report_inputs/ore_curves.py` |
+| Generic curve CSV data and rendering | `reports/curves.py`, `reports/minimal_setup.py` |
+| Generic calibration CSV schemas and rendering | `reports/market_calibration.py`, `market_calibration_vols.py`, `market_calibration_full.py` |
 | Reusable additional-result schemas and formatting | `reports/additional_result_values.py`, `additional_result_events.py`, `additional_result_schema.py`, `additional_result_serialization.py` |
 | Source-specific generic FX-forward result population | `adapters/report_inputs/fx_forward_additional_results.py` |
 
 Each new Python source file is below 20,000 bytes; the largest is the
-European swaption source parser at 17,567 bytes. No pricing convention or
+European swaption source parser at 17,624 bytes. No pricing convention or
 report value was changed. Focused report tests passed, and the CCS, cap/floor,
 and European swaption CSVs compared byte-for-byte with output generated from
 the pre-refactor `41efdba` checkout.
 
-## Remaining source-bound report modules
+## Remaining migration debt
 
-These files still interpret pinned source inputs or build example-specific
-report bundles and are candidates for a later move into
-`adapters/report_inputs/`:
+`reports/ore_curves_request.py` parses
+the ORE curves analytic and market mappings; `market_builders/exposure_assembly.py`
+still imports that request contract. Move the parser to `ore_definitions` or an
+adapter after migrating that caller. These are the remaining raw-source
+dependency in `reports/` identified by this pass.
 
-* `reports/minimal_setup.py`, `minimal_setup_calibration.py`, and
-  `minimal_setup_simulation.py` handle the pinned MinimalSetup reports.
-* `reports/market_calibration_full.py` and `market_calibration_vols.py`
-  assemble source-bound calibration report rows.
-* `reports/original_curves.py` and `ore_curves_request.py` inspect selected
-  original ORE curve report requests.
-
-The `reports/curvebuilding*.py` modules were not changed because the separate
-CurveBuilding workstream owns their removal candidates.
-
-Reusable report contracts remaining in `reports/` include `schema.py`,
-`ore_csv.py`, the additional-result schemas and serializer, `curves.py`,
-`exposure.py`, and `xva.py`. `market_calibration.py` and `historical_swap.py`
-consume computed metadata or values rather than opening the pinned example
-entrypoints.
+Reusable renderers remaining in `reports/` consume typed row or value data and
+do not open source files. The protected
+`adapters/report_inputs/exposure_european_swaption_valuation.py` still imports
+the ORE CSV column constants and maturity-time helper from `reports.ore_csv`;
+that import boundary needs migration in the product lane before the schema
+helpers can be removed from the module.

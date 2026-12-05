@@ -27,7 +27,7 @@ from ingot.adapters.product_inputs.ore_ccs import UnsupportedCCSContract, compil
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathValues
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv import FLOW_COLUMNS, NA, _csv
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
 from ingot.adapters.report_inputs.exposure_ccs_ledger import _cashflow_rows
 from ingot.adapters.report_inputs.exposure_ccs_results import _additional_results, _source_analytics, _source_asof, _source_day_counters
 from ingot.adapters.report_inputs.exposure_ccs_types import ExposureCCSReportError, ExposureCCSReportPopulation

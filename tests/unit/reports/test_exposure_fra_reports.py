@@ -14,7 +14,7 @@ from ingot.adapters.report_inputs.exposure_fra_types import (
     ExposureFraAnalyticStatus,
     ExposureFraReportBundle,
 )
-from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 
 
 ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")

@@ -4,11 +4,11 @@ The source is pinned ORE bf423b2bfe863914618ff8062a28c58038a0d0ab. This route re
 
 ## Integration API
 
-Call ingot.reports.curvebuilding.inspect_curvebuilding_curves_report(ore_xml_path) with the path to either original ore_discountratio_eur.xml or ore_consistency_ois.xml.
+Call `ingot.adapters.report_inputs.curvebuilding.inspect_curvebuilding_curves_report(ore_xml_path)` with the path to either original `ore_discountratio_eur.xml` or `ore_consistency_ois.xml`.
 
-The returned CurveBuildingCurvesCoverage contains the parsed CurvesRequest, selected market configuration, as-of date, report grid, source hashes and one CurveBuildingColumn per selected ORE curve object. Computed columns contain 240 discount-factor values on the original 240,1M TARGET grid. Unsupported columns have a blocker and carry no source-value claim.
+The returned `CurveBuildingCurvesCoverage` contains the parsed `CurvesRequest`, selected market configuration, as-of date, report grid, source hashes and one `CurveBuildingColumn` per selected ORE curve object. Computed columns contain 240 discount-factor values on the original 240,1M TARGET grid. Unsupported columns have a blocker and carry no source-value claim. Its `report_values` property provides the typed values accepted by the generic renderer in `ingot.reports.curves`.
 
-complete_curves_csv_available indicates that every selected column was computed. render_curves_csv() returns the complete native-style CSV only when that condition holds; otherwise it raises UnsupportedCurvesReport without emitting partial output. The requested today's-market calibration companion is reported separately through market_calibration_blocker and complete_original_request_available.
+`complete_curves_csv_available` indicates that every selected column was computed. Call `render_curves_csv(coverage.report_values)` from `ingot.reports.curves` to get the complete native-style CSV; the renderer raises `ValueError` rather than emitting partial output. The requested today's-market calibration companion is reported separately through `market_calibration_blocker` and `complete_original_request_available`.
 
 ## Raw case coverage
 
