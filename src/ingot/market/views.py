@@ -28,6 +28,7 @@ def _build_source_discount_curve_view(
     currency: str,
     dates: Sequence[date],
     index: str | None = None,
+    projection_index: str | None = None,
 ) -> ContinuousCurveView:
     """Expose an explicitly shared discount/projection curve on continuous time.
 
@@ -39,7 +40,10 @@ def _build_source_discount_curve_view(
     currency = currency.upper()
     if currency not in market.discount_curves:
         raise UnsupportedInputError(f"missing discount curve for {currency}")
-    discount_provenance = market.provenance.get(f"discount:{currency}")
+    if projection_index is not None and index is not None:
+        raise ValueError("source view must select one discount or projection role")
+    discount_provenance = market.provenance.get(
+        f"forward:{projection_index}" if projection_index is not None else f"discount:{currency}")
     if not discount_provenance:
         raise UnsupportedInputError("continuous scenario curve requires explicit raw curve provenance")
     discount_id = discount_provenance.get("curve_id")
@@ -50,7 +54,12 @@ def _build_source_discount_curve_view(
         forward_provenance = market.provenance.get(f"forward:{index}")
         if not forward_provenance or discount_id != forward_provenance.get("curve_id"):
             raise UnsupportedInputError("single-curve scenario requires matching discount and forwarding CurveId values")
-    curve = market.discount_curves[currency]
+    if projection_index is not None:
+        if projection_index not in market.forwarding_curves or projection_index[:3] != currency:
+            raise UnsupportedInputError("named projection curve must match its currency")
+        curve = market.forwarding_curves[projection_index]
+    else:
+        curve = market.discount_curves[currency]
     if index is not None and curve is not market.forwarding_curves[index]:
         raise UnsupportedInputError("discount and forwarding curves must be the same built market object")
     if curve.referenceDate() != _date(market.asof):
@@ -58,7 +67,8 @@ def _build_source_discount_curve_view(
     recipes = {discount_provenance.get("recipe")}
     if forward_provenance is not None:
         recipes.add(forward_provenance.get("recipe"))
-    if not recipes.issubset({"direct-zero", "simple-overnight-deposit-ois"}):
+    if not recipes.issubset({"direct-zero", "simple-overnight-deposit-ois",
+                              "separate-deposit-fra-swap-projection"}):
         raise UnsupportedInputError("continuous scenario adapter supports only log-linear discount curves")
     dates = tuple(dates)
     if not dates or dates[0] != market.asof or any(b <= a for a, b in zip(dates, dates[1:])):
@@ -161,3 +171,27 @@ def build_model_clock_discount_views(
                    - raw_curve.discount(_date(value_date), False)) > 1e-12:
                 raise ValueError("model-clock date mapping fails to recover source curve")
     return result
+
+
+def build_model_clock_projection_view(
+    market: BuiltMarket, index_name: str, dates: Sequence[date],
+    *, model_day_counter: str = "ACT/365F",
+) -> ModelClockCurveView:
+    """Expose one quoted IBOR projection pseudo discount on the model clock.
+
+    This is a deterministic initial-forward input, not a tradable bond curve.
+    The source quote role and its dated knots remain distinct from discounting.
+    """
+    if canonical_day_counter(model_day_counter) != "ACT/365F":
+        raise UnsupportedInputError("shared model projection clock must be ACT/365F")
+    key = index_name.upper()
+    currency = key[:3]
+    source = _build_source_discount_curve_view(
+        market, currency, tuple(dates), projection_index=key)
+    raw_curve = market.forwarding_curves[key]
+    dated_knots = tuple((_pydate(node_date), float(df)) for node_date, df in raw_curve.nodes())
+    view = ModelClockCurveView(source, dated_knots, model_day_counter)
+    for value_date in dates:
+        if abs(view.discount_date(value_date) - raw_curve.discount(_date(value_date), False)) > 1e-12:
+            raise ValueError("model projection view fails to recover the source curve")
+    return view

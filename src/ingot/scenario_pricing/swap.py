@@ -6,7 +6,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from ingot.curve_views import ContinuousCurveView, curve_fingerprint
+from ingot.curve_views import ContinuousCurveView, ModelClockCurveView, curve_fingerprint
 from ingot.domain import CashflowSpec
 from ingot.exposure import TradeMarkCube
 from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths,
@@ -160,3 +160,143 @@ def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "E
     return TradeMarkCube((trade_id,), result.dates, (tuple(map(tuple, result.values.T)),),
                          currency.upper(), result.identity.day_counter,
                          result.identity.path_ids, result.identity)
+
+
+def price_named_index_swap_paths(
+    specs: Sequence[CashflowSpec], paths: ScenarioPaths,
+    discount_curve: ContinuousCurveView | ModelClockCurveView,
+    projection_curve: ContinuousCurveView | ModelClockCurveView,
+    params: LGMParams, *,
+    observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None,
+) -> SwapPathValues:
+    """Value EURIBOR-6M coupons with a dated deterministic projection basis.
+
+    The projection pseudo discount fixes the t0 index forwards, but is never
+    used as a tradable conditional bond. For an unfixed coupon, the domestic
+    payment-bond measure gives an exact Gaussian ratio adjustment
+    exp((H(M)-H(V))*(H(M)-H(P))*(zeta(F)-zeta(t))).
+    """
+    from ingot.conventions.daycounts import year_fraction
+    from ingot.conventions.indices import resolve_index_dates
+    from .types import NAMED_INDEX_FORWARD
+
+    if (paths.measure != "LGM" or paths.base_currency != "EUR"
+            or paths.measure_currency != "EUR" or paths.fx_spots
+            or set(paths.rate_states) != {"EUR"}
+            or set(paths.curve_fingerprints) != {"EUR"}
+            or set(paths.model_fingerprints) != {"EUR"}):
+        raise ValueError("named-index valuation requires one domestic EUR LGM path set")
+    if (discount_curve.reference_date != paths.identity.clock_reference_date
+            or projection_curve.reference_date != paths.identity.clock_reference_date
+            or discount_curve.day_counter != paths.identity.day_counter
+            or projection_curve.day_counter != paths.identity.day_counter):
+        raise ValueError("discount and projection model clocks must match scenario identity")
+    if (paths.model_fingerprints["EUR"] != parameter_fingerprint(params)
+            or paths.model_spec_fingerprint != model_spec_fingerprint(
+                MultiCcyLgmParams({"EUR": params}, {}, ((1.0,),)))):
+        raise ValueError("LGM parameters differ from simulated paths")
+    grid = paths.grid.calendar_dates
+    times = paths.grid.model_times
+    if paths.curve_fingerprints["EUR"] != curve_fingerprint(discount_curve, grid, times):
+        raise ValueError("discount curve differs from the simulated path source")
+    for curve in (discount_curve, projection_curve):
+        if any(abs(curve.time_from_date(day) - t) > 1e-12
+               for day, t in zip(grid, times)):
+            raise ValueError("dated curve mapping differs from scenario model times")
+    projection_identity = curve_fingerprint(
+        projection_curve, (grid[0],), (0.0,))
+    asof = grid[0]
+    rows = tuple(row for row in specs if row.pay_date > asof)
+    if not rows or len({row.trade_id for row in rows}) != 1:
+        raise ValueError("named-index path valuation requires one active trade")
+    if len({_fixing_key(row) for row in rows}) != len(rows):
+        raise ValueError("named-index coupon IDs must be unique")
+    for row in rows:
+        if row.currency != "EUR" or row.pay_date < row.accrual_end:
+            raise ValueError("named-index EUR payment must follow coupon accrual")
+        if row.index is None:
+            continue
+        if row.index.upper() != "EUR-EURIBOR-6M" or row.fixing_date is None:
+            raise ValueError("named-index path valuation supports EUR-EURIBOR-6M only")
+        named = resolve_index_dates(row.index, row.fixing_date, tenor="6M")
+        if (row.index_value_date != named.value_date
+                or row.index_maturity_date != named.maturity_date
+                or row.index_accrual is None
+                or abs(row.index_accrual - named.index_accrual) > 1e-12
+                or row.index_day_count != named.convention.day_count
+                or row.coupon_day_count is None
+                or abs(row.accrual - year_fraction(row.coupon_day_count,
+                                                   row.accrual_start, row.accrual_end)) > 1e-12):
+            raise ValueError("named-index or coupon dates and accrual differ from source conventions")
+    required = {asof}
+    for row in rows:
+        required.update(day for day in (row.fixing_date, row.accrual_start,
+                                         row.accrual_end, row.pay_date)
+                        if day is not None and day >= asof)
+    if not required.issubset(grid):
+        raise ValueError("scenario grid omits a fixing, accrual or payment event")
+    npath = len(paths.identity.path_ids)
+    floating = {_fixing_key(row): row for row in rows if row.index is not None}
+    raw_fixings: dict[FixingKey, np.ndarray] = {}
+    for key, value in dict(observed_fixings or {}).items():
+        if key not in floating or floating[key].fixing_date > asof:
+            raise ValueError("observed index fixing must identify an active past or today coupon")
+        raw_fixings[key] = _raw_fixing(value, npath, key)
+    if any(row.fixing_date <= asof and key not in raw_fixings
+           for key, row in floating.items()):
+        raise ValueError("missing historical named-index fixing")
+    model = LGM1F(params)
+    date_index = {day: i for i, day in enumerate(grid)}
+    values = np.zeros((len(grid), npath))
+    paid = np.zeros_like(values)
+    paid_detail: dict[FixingKey, tuple[float, ...]] = {}
+    for di, day in enumerate(grid):
+        t, x = times[di], paths.rate_states["EUR"][di]
+        for row in rows:
+            if row.pay_date < day:
+                continue
+            sign = -1.0 if row.payer else 1.0
+            if row.fixed_rate is not None:
+                rate = np.full(npath, row.fixed_rate)
+            else:
+                key = _fixing_key(row)
+                if row.fixing_date <= day and key in raw_fixings:
+                    index_rate = raw_fixings[key]
+                elif row.fixing_date < day:
+                    raise ValueError(f"missing locked named-index fixing {key}")
+                else:
+                    v = discount_curve.time_from_date(row.index_value_date)
+                    m = discount_curve.time_from_date(row.index_maturity_date)
+                    f = discount_curve.time_from_date(row.fixing_date)
+                    p = discount_curve.time_from_date(row.pay_date)
+                    if not t <= f <= v < m or p < t:
+                        raise ValueError("named-index fixing, value, maturity or payment order is invalid")
+                    basis = ((projection_curve.discount_date(row.index_value_date)
+                              / projection_curve.discount_date(row.index_maturity_date))
+                             / (discount_curve.discount_date(row.index_value_date)
+                                / discount_curve.discount_date(row.index_maturity_date)))
+                    ratio = (model.conditional_bond(t, v, x, discount_curve)
+                             / model.conditional_bond(t, m, x, discount_curve))
+                    variance = model.zeta(f) - model.zeta(t)
+                    adjustment = (1.0 if row.fixing_date == day else
+                                  np.exp((model.H(m) - model.H(v))
+                                         * (model.H(m) - model.H(p)) * variance))
+                    index_rate = (basis * ratio * adjustment - 1.0) / row.index_accrual
+                    if row.fixing_date == day:
+                        raw_fixings[key] = np.array(index_rate, copy=True)
+                rate = index_rate + row.spread
+            amount = sign * row.notional * row.accrual * rate
+            if not np.isfinite(amount).all():
+                raise ValueError("named-index coupon amount must be finite")
+            if row.pay_date == day:
+                paid[di] += amount
+                paid_detail[_fixing_key(row)] = tuple(float(value) for value in amount)
+            else:
+                pay_time = times[date_index[row.pay_date]]
+                values[di] += amount * model.conditional_bond(t, pay_time, x, discount_curve)
+    mismatches = tuple((_fixing_key(row), row.accrual_end, row.index_maturity_date)
+                       for row in rows if row.index is not None
+                       and row.accrual_end != row.index_maturity_date)
+    return SwapPathValues(grid, values, paid, paths.identity, rows[0].trade_id,
+                          NAMED_INDEX_FORWARD, mismatches, tuple(paid_detail.items()),
+                          projection_identity)

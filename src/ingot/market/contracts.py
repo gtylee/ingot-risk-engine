@@ -79,6 +79,7 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
                     index_value_date=index_value_date,
                     index_accrual=index_accrual,
                     index_day_count=index_day_count,
+                    coupon_day_count=leg.day_count,
                 ))
     return tuple(specs)
 

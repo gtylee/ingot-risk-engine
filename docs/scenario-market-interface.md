@@ -336,3 +336,30 @@ observed fixing at `T_f`, retain a separately dated payment, and test the
 Gaussian expectation against high-precision integration, the zero-volatility
 limit, and cum-dividend martingales. A current-date projection ratio times a
 payment bond is insufficient when the fixing and payment dates differ.
+
+## Named-index conditional LGM coupon
+
+`price_named_index_swap_paths` keeps the old contractual-period path pricer
+separate. For the named-index path, a projection pseudo discount supplies the
+dated initial ratio `P_proj(0,V)/P_proj(0,M)` only. It is **not** a tradable
+bond. Let `F` be fixing, `V` index value, `M` index maturity, `P` payment,
+`d` the domestic discount curve, and `B` the initial projection-to-discount
+ratio adjustment. Before fixing, the conditional ratio under the domestic
+payment-bond measure is
+
+`B × P_d(t,V)/P_d(t,M) × exp[(H(M)-H(V))(H(M)-H(P))(ζ(F)-ζ(t))]`.
+
+The index rate subtracts one and divides by the index accrual. The signed
+coupon uses its separate coupon accrual and spread once, then multiplies by
+the domestic `P_d(t,P)`. At fixing the ratio is realized and locked; later
+marks use that fixing and the payment bond. At payment the signed amount moves
+to the paid ledger and leaves the ex-dividend mark. The formula reduces to
+the initial named-index DCF when volatility is zero and to a difference of
+tradable domestic bonds when projection equals discount and `P=M`.
+
+The raw IBOR quote bridge now checks the economic fields of each quote ID
+against the helper: deposit settlement lag and index tenor, FRA start/end
+months, and swap settlement lag, index tenor and maturity. A declared helper
+cannot silently price a different ORE quote ID. This still does not claim
+native stochastic ORE parity; the independent Gaussian quadrature and
+cum-dividend tests cover the current bounded one-factor implementation.

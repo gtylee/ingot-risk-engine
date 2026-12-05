@@ -13,6 +13,7 @@ from ingot.scenario_identity import ScenarioIdentity
 
 FixingKey = tuple[str, int, int]
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
+NAMED_INDEX_FORWARD = "named-index-forward"
 
 @dataclass(frozen=True, slots=True)
 class SwapPathValues:
@@ -30,6 +31,7 @@ class SwapPathValues:
     rate_projection_convention: str | None
     index_period_mismatches: tuple[tuple[FixingKey, date, date], ...]
     paid_coupon_cashflows: tuple[tuple[FixingKey, tuple[float, ...]], ...] = ()
+    projection_curve_identity: str | None = None
 
     def __post_init__(self):
         dates = tuple(self.dates)
@@ -47,10 +49,16 @@ class SwapPathValues:
         object.__setattr__(self, "values", values)
         object.__setattr__(self, "paid_cashflows", paid)
         mismatches = tuple(self.index_period_mismatches)
-        if self.rate_projection_convention not in {None, CONTRACTUAL_PERIOD_FORWARD}:
+        if self.rate_projection_convention not in {None, CONTRACTUAL_PERIOD_FORWARD,
+                                                   NAMED_INDEX_FORWARD}:
             raise ValueError("unsupported floating-rate projection convention")
-        if mismatches and self.rate_projection_convention != CONTRACTUAL_PERIOD_FORWARD:
-            raise ValueError("irregular index periods require the contractual-period forward convention")
+        if mismatches and self.rate_projection_convention not in {
+                CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD}:
+            raise ValueError("irregular index periods require an explicit projection convention")
+        if (self.rate_projection_convention == NAMED_INDEX_FORWARD
+                and (not isinstance(self.projection_curve_identity, str)
+                     or not self.projection_curve_identity)):
+            raise ValueError("named-index path results require projection curve identity")
         object.__setattr__(self, "index_period_mismatches", mismatches)
         detail = tuple((tuple(key), tuple(float(x) for x in amounts))
                        for key, amounts in self.paid_coupon_cashflows)

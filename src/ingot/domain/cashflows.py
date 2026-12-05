@@ -33,6 +33,7 @@ class CashflowSpec:
     index_value_date: date | None = None
     index_accrual: float | None = None
     index_day_count: str | None = None
+    coupon_day_count: str | None = None
 
     def __post_init__(self) -> None:
         # Validate structural fields using the identical evaluated cashflow contract.
@@ -70,6 +71,9 @@ class CashflowSpec:
                 self.index_accrual is None or not isinstance(self.index_day_count, str)
                 or not self.index_day_count.strip()):
             raise ValueError("index day count requires a named-index accrual")
+        if self.coupon_day_count is not None and (
+                not isinstance(self.coupon_day_count, str) or not self.coupon_day_count.strip()):
+            raise ValueError("coupon day count must be a non-empty string")
         _finite(self.spread, "spread")
 
 
