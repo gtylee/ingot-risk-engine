@@ -14,7 +14,18 @@ evaluator. EONIA uses an isolated QuantLib `OvernightIndexedCoupon`, with
 actual daily fixing dates, compounded weekend weights, and partial accrued
 amount at valuation. Paid coupons retain their signed amount and dates while
 their NPV is zero. Fixed amounts and accrued amounts use QuantLib's
-`FixedRateCoupon`, including the exact 30/360 convention.
+`FixedRateCoupon`, using the existing `day_counter()` resolver for every
+accepted fixed-leg alias. Unsupported day counts fail; none default to A365.
+
+Each coupon result retains its QuantLib coupon rate, accrual fraction,
+notional, and the discount factor used for an unsettled payment. IBOR rows
+retain the applied fixing date and value. An overnight coupon retains its
+daily fixing dates and values; its single fixing date/value fields are null
+because no single overnight fixing represents the compound coupon. Fixed
+rows likewise have null fixing fields. Settled rows have a null discount
+factor and a computed zero NPV. Currency and projected-interest status are
+carried for the cashflow report; report-only option fields and base-currency
+conversion remain outside this evaluator.
 
 The evaluator takes dated log-linear EUR1D discount/EONIA and EUR6M forward
 views with source identities, curve day count, extrapolation policy, and

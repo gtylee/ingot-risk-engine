@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date
 from math import exp, prod
 from pathlib import Path
@@ -11,6 +12,7 @@ import QuantLib as ql
 from ingot.adapters.ore_example51 import parse_example51_portfolio, parse_global_fixings
 from ingot.cashflows.example51 import evaluate_example51_leg, dated_inputs_from_closure
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
+from ingot.conventions.daycounts import day_counter
 
 
 ENGINE = Path("/Users/gordonlee/Documents/Engine")
@@ -199,3 +201,48 @@ def test_parallel_snapshot_shape_preserves_knots_and_source_binding():
     assert actual_discount.extrapolation and not actual_forward.extrapolation
     assert "EUR1D" in actual_discount.source_identity
     assert actual_discount.source_identity != actual_forward.source_identity
+
+
+@pytest.mark.parametrize("alias", ["A360", "ACT/360", "Actual/360", "A365", "30/360",
+                                      "30U/360", "30E/360", "ACT/ACT.ISDA"])
+def test_fixed_coupon_all_accepted_day_count_aliases(alias):
+    legs, global_fixings = fixture()
+    leg = replace(legs[0], terms=replace(legs[0].terms, coupon_day_count=alias))
+    value = evaluate(leg, global_fixings, 1)
+    qd = lambda day: ql.Date(day.day, day.month, day.year)
+    direct = ql.FixedRateCoupon(qd(value.payment_date), value.notional, .009851,
+                                day_counter(alias), qd(value.accrual_start), qd(value.accrual_end))
+    assert value.signed_amount == pytest.approx(direct.amount(), abs=1e-9)
+    assert value.signed_accrued_amount == pytest.approx(direct.accruedAmount(qd(ASOF)), abs=1e-9)
+    assert value.accrual_fraction == pytest.approx(direct.accrualPeriod(), abs=1e-14)
+    assert value.coupon_rate == .009851
+    assert value.currency == "EUR" and value.flow_type == "Interest"
+    assert value.fixing_date is value.fixing_value is None
+    assert value.discount_factor is not None
+    assert value.signed_npv == pytest.approx(value.signed_amount * value.discount_factor, abs=1e-9)
+
+
+def test_unknown_fixed_day_count_fails_without_fallback():
+    legs, _ = fixture()
+    with pytest.raises(ValueError, match="unsupported day count"):
+        replace(legs[0].terms, coupon_day_count="UNKNOWN")
+
+
+def test_floating_report_fields_are_computed_or_nullable():
+    legs, global_fixings = fixture()
+    ibor = evaluate(legs[1], global_fixings, 2)
+    assert ibor.fixing_date == date(2015, 8, 28)
+    assert ibor.fixing_value == .05
+    assert ibor.coupon_rate == .05
+    assert ibor.accrual_fraction == pytest.approx(182 / 360)
+    assert ibor.notional == 10_000_000
+    assert ibor.currency == "EUR" and ibor.flow_type == "Interest"
+    assert ibor.discount_factor is not None
+    assert ibor.signed_npv == pytest.approx(ibor.signed_amount * ibor.discount_factor, abs=1e-9)
+    ois = evaluate(legs[3], global_fixings, 12)
+    assert ois.fixing_date is ois.fixing_value is None
+    assert ois.flow_type == "InterestProjected"
+    assert len(ois.overnight_fixing_dates) == len(ois.overnight_fixing_values) > 10
+    assert ois.coupon_rate == pytest.approx(ois.signed_amount / (-ois.notional * ois.accrual_fraction), abs=1e-12)
+    paid = evaluate(legs[3], global_fixings, 11)
+    assert paid.settled and paid.discount_factor is None

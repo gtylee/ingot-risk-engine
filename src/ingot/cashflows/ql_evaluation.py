@@ -76,6 +76,7 @@ class QLCashflowValue:
     npv: float
     swap_engine_npv: float
     accrual_fraction: float
+    discount_factor: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +107,9 @@ class QLOvernightValue:
     npv: float
     fixing_dates: tuple[date, ...]
     index_fixings: tuple[float, ...]
+    coupon_rate: float
+    accrual_fraction: float
+    discount_factor: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +205,8 @@ def evaluate_historical_eonia(
     result = json.loads(process.stdout)
     return QLOvernightValue(result["amount"], result["accrued_amount"], result["npv"],
                             tuple(date.fromisoformat(day) for day in result["fixing_dates"]),
-                            tuple(result["index_fixings"]))
+                            tuple(result["index_fixings"]), result["coupon_rate"],
+                            result["accrual_fraction"], result["discount_factor"])
 
 
 def evaluate_historical_ibor(
@@ -252,7 +257,7 @@ def evaluate_historical_ibor(
                            value["index_fixing"], value["coupon_rate"],
                            value["amount"], value["accrued_amount"],
                            value["npv"], value["swap_engine_npv"],
-                           value["accrual_fraction"])
+                           value["accrual_fraction"], value["discount_factor"])
 
 
 def _worker() -> None:
@@ -308,7 +313,9 @@ def _worker() -> None:
               "coupon_rate": float(coupon.rate()),
               "amount": amount, "accrued_amount": accrued,
               "npv": npv, "swap_engine_npv": engine_npv,
-              "accrual_fraction": float(dc.yearFraction(start, end, ref_start, ref_end))}
+              "accrual_fraction": float(coupon.accrualPeriod()),
+              "discount_factor": (float(discount.discount(payment)) if payment >= asof and
+                                  (payment > asof or data["include_settled"]) else None)}
     print(json.dumps(output))
 
 
@@ -347,7 +354,11 @@ def _overnight_worker() -> None:
     npv = float(ql.CashFlows.npv(ql.Leg([coupon]), discount, data["include_settled"], asof, asof))
     print(json.dumps({"amount": amount, "accrued_amount": accrued, "npv": npv,
                       "fixing_dates": [day.ISO() for day in dates],
-                      "index_fixings": list(map(float, coupon.indexFixings()))}))
+                      "index_fixings": list(map(float, coupon.indexFixings())),
+                      "coupon_rate": float(coupon.rate()),
+                      "accrual_fraction": float(coupon.accrualPeriod()),
+                      "discount_factor": (float(discount.discount(payment)) if payment >= asof and
+                                          (payment > asof or data["include_settled"]) else None)}))
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:

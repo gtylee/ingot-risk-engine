@@ -12,6 +12,7 @@ import QuantLib as ql
 from collections.abc import Mapping, Sequence
 
 from ingot.adapters.ore_example51 import Example51Leg
+from ingot.conventions.daycounts import day_counter
 from .schedules import compile_schedule
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
                             DatedDiscountCurveInput, evaluate_historical_ibor,
@@ -33,6 +34,16 @@ class Example51CouponValue:
     fixing_source: str
     discount_source_identity: str
     forward_source_identity: str
+    coupon_rate: float
+    accrual_fraction: float
+    notional: float
+    fixing_date: date | None
+    fixing_value: float | None
+    discount_factor: float | None
+    overnight_fixing_dates: tuple[date, ...] = ()
+    overnight_fixing_values: tuple[float, ...] = ()
+    currency: str = "EUR"
+    flow_type: str = "Interest"
 
 
 def _discount(curve: DatedDiscountCurveInput, day: date) -> float:
@@ -45,20 +56,18 @@ def _discount(curve: DatedDiscountCurveInput, day: date) -> float:
         return 1.0
     right = min(max(bisect_left(dates, day), 1), len(dates) - 1)
     left = right - 1
-    basis = 360 if curve.day_count in ("A360", "Actual/360") else 365
     fraction = (day - dates[left]).days / (dates[right] - dates[left]).days
     return exp(log(dfs[left]) + fraction * (log(dfs[right]) - log(dfs[left])))
 
 
-def _fixed_amount_accrued(coupon, terms, asof: date) -> tuple[float, float]:
+def _fixed_amount_accrued(coupon, terms, asof: date) -> tuple[float, float, float, float]:
     def qd(day):
         return ql.Date(day.day, day.month, day.year)
-    dc = (ql.Thirty360(ql.Thirty360.USA) if terms.coupon_day_count.upper() in ("30/360", "T360")
-          else ql.Actual360() if terms.coupon_day_count.upper() in ("A360", "ACT/360")
-          else ql.Actual365Fixed())
+    dc = day_counter(terms.coupon_day_count)
     fixed = ql.FixedRateCoupon(qd(coupon.payment_date), terms.notional, terms.fixed_rate,
                                dc, qd(coupon.accrual_start), qd(coupon.accrual_end))
-    return float(fixed.amount()), float(fixed.accruedAmount(qd(asof)))
+    return (float(fixed.amount()), float(fixed.accruedAmount(qd(asof))),
+            float(fixed.rate()), float(fixed.accrualPeriod()))
 
 
 def _floating_day_count(value: str) -> str:
@@ -120,9 +129,13 @@ def evaluate_example51_leg(
         start, end, payment = coupon.accrual_start, coupon.accrual_end, coupon.payment_date
         settled = payment < asof or (payment == asof and not include_settled_payment)
         if index_name is None:
-            raw_amount, raw_accrued = _fixed_amount_accrued(coupon, terms, asof)
+            raw_amount, raw_accrued, coupon_rate, accrual = _fixed_amount_accrued(coupon, terms, asof)
             amount, accrued = sign * raw_amount, sign * raw_accrued
-            npv = 0.0 if settled else amount * _discount(discount_curve, payment)
+            df = None if settled else _discount(discount_curve, payment)
+            npv = 0.0 if settled else amount * df
+            fixing_date = fixing_value = None
+            overnight_dates = overnight_values = ()
+            flow_type = "Interest"
             source = "fixed"
         elif index_name == "EUR-EURIBOR-6M":
             cashflow = HistoricalIborCashflow(index_name, start, end, payment,
@@ -137,6 +150,13 @@ def evaluate_example51_leg(
                                              include_settled_payment=include_settled_payment)
             amount, npv = sign * value.amount, sign * value.npv
             accrued = sign * value.accrued_amount
+            coupon_rate, accrual = value.coupon_rate, value.accrual_fraction
+            fixing_date, fixing_value = value.fixing_date, value.fixing
+            df = value.discount_factor
+            overnight_dates = overnight_values = ()
+            flow_type = ("InterestProjected" if value.fixing_date > asof or
+                         (value.fixing_date == asof and today_fixing == "projected")
+                         else "Interest")
             source = "override" if value.fixing_date in override else (
                 "global" if value.fixing_date in history else "projected")
         else:
@@ -151,6 +171,13 @@ def evaluate_example51_leg(
                                               today_fixing=today_fixing,
                                               include_settled_payment=include_settled_payment)
             amount, accrued, npv = sign * value.amount, sign * value.accrued_amount, sign * value.npv
+            coupon_rate, accrual = value.coupon_rate, value.accrual_fraction
+            fixing_date = fixing_value = None
+            df = value.discount_factor
+            overnight_dates, overnight_values = value.fixing_dates, value.index_fixings
+            flow_type = ("InterestProjected" if any(
+                day > asof or (day == asof and today_fixing == "projected")
+                for day in overnight_dates) else "Interest")
             source = "override" if any(day in override for day in value.fixing_dates) else (
                 "global" if any(day in history for day in value.fixing_dates) else "projected")
         result.append(Example51CouponValue(leg.trade_id, leg.leg_number, coupon.number,
@@ -158,5 +185,9 @@ def evaluate_example51_leg(
                                            npv, settled, source,
                                            discount_curve.source_identity,
                                            (euribor_6m_curve.source_identity if index_name == "EUR-EURIBOR-6M"
-                                            else discount_curve.source_identity)))
+                                            else discount_curve.source_identity),
+                                           coupon_rate, accrual, terms.notional,
+                                           fixing_date, fixing_value, df,
+                                           overnight_dates, overnight_values,
+                                           "EUR", flow_type))
     return tuple(result)
