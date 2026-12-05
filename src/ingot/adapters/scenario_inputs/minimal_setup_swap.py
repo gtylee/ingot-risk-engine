@@ -7,7 +7,7 @@ from hashlib import sha256
 
 import numpy as np
 
-from ingot.calibration.swaption import source_curve_digest
+from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.curve_views import curve_fingerprint
 from ingot.market.minimal_setup import MinimalSetupActualCurveBasket
 from ingot.products.minimal_setup_portfolio import MinimalSetupPortfolioDiagnostic

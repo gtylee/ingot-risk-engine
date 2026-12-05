@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup_ore_prorata import (
+from ingot.calibration.minimal_setup.ore_prorata import (
     MinimalEurOreConventionFit, fit_minimal_eur_ore_convention)
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,

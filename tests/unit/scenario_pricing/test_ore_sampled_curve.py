@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup_ore_prorata import fit_minimal_eur_ore_convention
+from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.adapters.scenario_inputs.ore_sampled_curve import OreSampledCurve, pinned_sampled_tenors
 from ingot.adapters.scenario_inputs.minimal_setup_sobol_observation import run_minimal_setup_sobol_observation

@@ -129,15 +129,15 @@ def test_additional_report_rejects_empty_or_duplicate_trade_coverage(report):
 
 
 def test_bounded_scenario_marks_remain_separate_report_inputs(monkeypatch):
-    from ingot.scenario_pricing import capfloor as scenario_capfloor
+    from ingot.adapters.scenario_inputs import capfloor_types, capfloor_exposure
 
     observed = {}
     values = (SimpleNamespace(trade_id="cap_01"), SimpleNamespace(trade_id="floor_01"))
-    monkeypatch.setattr(scenario_capfloor, "price_exposure_capfloor_paths",
+    monkeypatch.setattr(capfloor_exposure, "price_exposure_capfloor_paths",
         lambda assembly, paths, params, *, historical_fixings: (
             observed.update(assembly=assembly, paths=paths, params=params,
                             fixings=historical_fixings) or values))
-    monkeypatch.setattr(scenario_capfloor, "capfloor_to_trade_mark_cube",
+    monkeypatch.setattr(capfloor_types, "capfloor_to_trade_mark_cube",
         lambda value: SimpleNamespace(trade_ids=(value.trade_id,)))
     fixings = {date(2016, 1, 4): .01}
     cubes = build_exposure_capfloor_scenario_mark_cubes(

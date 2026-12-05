@@ -16,7 +16,7 @@ from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
 from ingot.calibration.minimal_setup import (MinimalEurSurfaceBasket,
                                              build_minimal_eur_surface_basket)
-from ingot.calibration.swaption import source_curve_digest
+from ingot.calibration.lgm.swaption import source_curve_digest
 
 
 @dataclass(frozen=True, slots=True)

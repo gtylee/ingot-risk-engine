@@ -9,7 +9,7 @@ import QuantLib as ql
 
 from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
-from ingot.calibration.minimal_setup_ore_prorata import fit_minimal_eur_ore_convention
+from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.products.minimal_setup_portfolio import value_original_minimal_setup_portfolio
 from ingot.adapters.scenario_inputs.minimal_setup_ore_compatibility import (
     run_minimal_setup_ore_compatibility)

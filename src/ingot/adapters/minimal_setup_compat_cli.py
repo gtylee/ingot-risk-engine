@@ -27,7 +27,7 @@ from ingot.reports.minimal_setup_simulation import (
     _ORE_SOURCE_COMMIT as MINIMAL_SETUP_SIMULATION_IO_COMMIT,
     render_minimal_setup_simulation_artifacts,
 )
-from ingot.scenario_pricing.minimal_setup_ore_compatibility import (
+from ingot.adapters.scenario_inputs.minimal_setup_ore_compatibility import (
     run_minimal_setup_ore_compatibility)
 
 
@@ -217,7 +217,7 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
             native,companion)
         from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
             postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
-        from ingot.scenario_pricing.minimal_setup_joint_xva import (
+        from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import (
             run_minimal_setup_joint_xva)
         joint_run=run_minimal_setup_joint_xva(
             native,companion,path_count=1000,run_id=run_id)

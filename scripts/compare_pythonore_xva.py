@@ -22,9 +22,9 @@ RAW = REPO / "tests/fixtures/scenario_eur_swap/Input"
 sys.path.insert(0, str(REPO / "src"))
 
 from ingot.adapters.lgm_calibration_input import to_lgm_params  # noqa: E402
-from ingot.calibration import SwaptionConvention, SwaptionQuoteSpec  # noqa: E402
+from ingot.calibration import SwaptionConvention, SwaptionModelProfile, SwaptionQuoteSpec  # noqa: E402
 from ingot.exposure import CreditInputs  # noqa: E402
-from ingot.scenario_pricing.orchestration import price_raw_calibrated_eur_swap_xva  # noqa: E402
+from ingot.adapters.scenario_inputs.orchestration import price_raw_calibrated_eur_swap_xva  # noqa: E402
 from ingot.simulation.lgm import LGM1F  # noqa: E402
 from ingot.validation.fast import source_hash  # noqa: E402
 
@@ -84,7 +84,9 @@ def main() -> int:
             ingot_root / "Input/ore.xml",
             swaption_quote_file=ingot_root / "Input/swaption_quotes_20260105.txt",
             quote_specs=(SwaptionQuoteSpec("1Y", "5Y"),),
-            convention=SwaptionConvention(model_day_count="ACT/365F", smile_policy="flat_normal"),
+            convention=SwaptionConvention(
+                profile=SwaptionModelProfile("EUR", "TARGET", "EUR-CMS-1Y", "EUR-EURIBOR-6M"),
+                model_day_count="ACT/365F", smile_policy="flat_normal"),
             kappa=.03, observation_dates=(date(2028, 1, 7),),
             default_dates=(default,), closeout_dates=(close,),
             margin_observation_dates=(date(2026, 10, 5),),

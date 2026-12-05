@@ -256,7 +256,7 @@ def test_single_trade_index_and_payment_scope_fails_closed():
     rows=specs()
     with pytest.raises(ValueError,match="exactly one trade"):
         price_contractual((replace(rows[0],trade_id="other"),rows[1]),paths,{"EUR":curve},model)
-    with pytest.raises(ValueError,match="unsupported floating index"):
+    with pytest.raises(ValueError,match="currency must match scenario currency"):
         price_contractual((rows[0],replace(rows[1],index="USD-LIBOR-3M")),paths,{"EUR":curve},model)
     with pytest.raises(ValueError,match="delayed payment"):
         price_contractual((replace(rows[0],pay_date=date(2026,1,2)),rows[1]),paths,{"EUR":curve},model)

@@ -5,7 +5,8 @@ from shutil import copytree
 import numpy as np
 import pytest
 
-from ingot.calibration import SwaptionConvention, SwaptionQuoteSpec, source_curve_digest
+from ingot.calibration import (SwaptionConvention, SwaptionModelProfile,
+                               SwaptionQuoteSpec, source_curve_digest)
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.curve_views import ModelClockCurveView
 from dataclasses import replace
@@ -28,7 +29,9 @@ def _run(**overrides):
         projection_quote_specs=QUOTES, projection_curve_id="EUR6M-PROJECTION",
         swaption_quote_file=INPUT / "swaption_quotes_20260105.txt",
         swaption_quote_specs=(SwaptionQuoteSpec("1Y", "5Y"),),
-        convention=SwaptionConvention(model_day_count="ACT/365F", smile_policy="flat_normal"),
+        convention=SwaptionConvention(
+            profile=SwaptionModelProfile("EUR", "TARGET", "EUR-CMS-1Y", "EUR-EURIBOR-6M"),
+            model_day_count="ACT/365F", smile_policy="flat_normal"),
         kappa=.03, credit_curveconfig_file=INPUT / "credit_curveconfig.xml",
         credit_conventions_file=INPUT / "credit_conventions.xml",
         credit_market_file=INPUT / "credit_market_20260105.txt",

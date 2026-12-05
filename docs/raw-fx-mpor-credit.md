@@ -1,6 +1,6 @@
 # Sourced USD credit and FX settlement MPOR
 
-`ingot.scenario_pricing.raw_fx_mpor` binds two explicitly named USD
+`ingot.adapters.scenario_inputs.raw_fx_mpor` binds two explicitly named USD
 `SpreadCDS` inputs to the same raw USD discount curve used by a stochastic
 GBP/USD forward run. The parser requires constructed, date-prefixed CDS spread
 and recovery quotes, exact convention XML, and a matching discount CurveId.

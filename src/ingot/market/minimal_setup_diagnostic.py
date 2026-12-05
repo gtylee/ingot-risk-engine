@@ -20,7 +20,7 @@ from ingot.market.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
                                                build_minimal_setup_credit_funding_closure)
 from ingot.market.minimal_setup_fx_vol import (MinimalFxVolClosure,
                                                build_minimal_setup_eurgbp_fx_vol)
-from ingot.calibration.minimal_setup_gbp import (MinimalGbpSwaptionBasket,
+from ingot.calibration.minimal_setup.gbp import (MinimalGbpSwaptionBasket,
                                                  build_minimal_gbp_swaption_basket)
 from ingot.products.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
                                                     _selected_source_files,

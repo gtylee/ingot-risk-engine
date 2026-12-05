@@ -3,7 +3,7 @@
 Run from the local INGOT checkout with QuantLib 1.44 installed:
 
 ```bash
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot.scenario_pricing.minimal_setup_xva \
+PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot.adapters.scenario_inputs.minimal_setup_xva \
   /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input \
   /private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input \
   --paths 512 --seed 42 --run-id minimal-source-512

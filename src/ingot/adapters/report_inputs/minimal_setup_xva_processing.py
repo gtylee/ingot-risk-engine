@@ -324,7 +324,7 @@ def postprocess_minimal_setup(run: "MinimalSetupSwapXvaDiagnostic") -> MinimalSe
     The source has inactive CSA and zero MPOR, so closeout uses same-date marks.
     Although ``dva=N``, source ORE emits DVA when ``dvaName=BANK`` is selected.
     """
-    from ingot.scenario_pricing.minimal_setup_xva import MinimalSetupSwapXvaDiagnostic
+    from ingot.adapters.scenario_inputs.minimal_setup_xva import MinimalSetupSwapXvaDiagnostic
 
     if not isinstance(run, MinimalSetupSwapXvaDiagnostic):
         raise TypeError("MinimalSetup post-processing requires MinimalSetupSwapXvaDiagnostic")

@@ -35,7 +35,7 @@ def postprocess_minimal_setup_joint(
     LGM measure. Source credit curves are sampled by date; their probabilities
     are passed to the endpoint kernel with the same date-clock identity.
     """
-    from ingot.scenario_pricing.minimal_setup_joint_xva import MinimalSetupJointXvaRun
+    from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import MinimalSetupJointXvaRun
 
     if not isinstance(run, MinimalSetupJointXvaRun):
         raise TypeError("MinimalSetup joint XVA post-processing requires its typed source run")

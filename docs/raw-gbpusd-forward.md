@@ -1,6 +1,6 @@
 # Raw GBP/USD forward scenario slice
 
-`ingot.scenario_pricing.raw_fx.price_raw_gbpusd_forward_scenarios` selects one
+`ingot.adapters.scenario_inputs.raw_fx.price_raw_gbpusd_forward_scenarios` selects one
 deliverable GBP-bought, USD-sold forward from an ORE input directory. It reads
 raw EUR/GBP and EUR/USD spot quotes, rolls them to the valuation date using
 their configured conventions, and uses their ratio for USD per GBP. The

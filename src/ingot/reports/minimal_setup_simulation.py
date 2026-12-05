@@ -19,7 +19,7 @@ import numpy as np
 import QuantLib as ql
 
 if TYPE_CHECKING:
-    from ingot.scenario_pricing.minimal_setup_joint_xva import MinimalSetupJointXvaRun
+    from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import MinimalSetupJointXvaRun
 
 
 _ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"

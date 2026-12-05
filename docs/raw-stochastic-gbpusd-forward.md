@@ -1,6 +1,6 @@
 # Raw GBP/USD forward with stochastic rates
 
-`ingot.scenario_pricing.raw_stochastic_fx` binds the same raw ORE GBP/USD
+`ingot.adapters.scenario_inputs.raw_stochastic_fx` binds the same raw ORE GBP/USD
 forward, EUR/GBP and EUR/USD spot quotes, resolved settlement, and GBP/USD
 discount curves as the deterministic-rate raw FX adapter. It then uses the
 validated `simulate_domestic` five-coordinate Gaussian sampler under the USD

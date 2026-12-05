@@ -150,8 +150,8 @@ def compile_schedule(terms: ScheduleTerms, *, dated_notionals: object = None,
         payment = payment_calendar.advance(end, terms.payment_lag, ql.Days, pay_convention)
         index_dates = None
         if terms.index_name is not None:
-            from ingot.conventions.indices import _index
-            index = _index(terms.index_name)
+            from ingot.conventions.indices import make_index
+            index = make_index(terms.index_name)
             fixing = _pydate(index.fixingDate(start))
             index_dates = resolve_index_dates(terms.index_name, fixing)
         result.append(ScheduleCoupon(number, _pydate(raw_start), _pydate(raw_end),

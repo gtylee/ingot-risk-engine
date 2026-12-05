@@ -1,6 +1,6 @@
 # Ordinary exposure and credit for stochastic GBP/USD forward
 
-`ingot.scenario_pricing.raw_fx_credit` adapts one validated stochastic USD
+`ingot.adapters.scenario_inputs.raw_fx_credit` adapts one validated stochastic USD
 bank-account forward run to the existing identity-bound exposure kernel. It
 constructs a raw USD mark cube, sets the numeraire to the simulated USD bank
 account, and deflates the marks exactly once. The existing exposure kernel

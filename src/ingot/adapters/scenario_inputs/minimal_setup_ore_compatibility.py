@@ -16,7 +16,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup_ore_prorata import fit_minimal_eur_ore_convention
+from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
     aggregate_exposures, deflate_marks, numeraire_paths_from_date_path)

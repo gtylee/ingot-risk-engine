@@ -6,7 +6,8 @@ import json
 import numpy as np
 import pytest
 
-from ingot.calibration import SwaptionConvention, SwaptionQuoteSpec, source_curve_digest
+from ingot.calibration import (SwaptionConvention, SwaptionModelProfile,
+                               SwaptionQuoteSpec, source_curve_digest)
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.curve_views import ModelClockCurveView
 from ingot.exposure import CreditInputs
@@ -18,7 +19,9 @@ INPUT = Path(__file__).resolve().parents[3] / "tests/fixtures/scenario_eur_swap/
 ASOF = date(2026, 1, 5)
 DEFAULT = date(2027, 1, 6)
 PAYMENT = date(2027, 1, 7)
-CONVENTION = SwaptionConvention(model_day_count="ACT/365F", smile_policy="flat_normal")
+CONVENTION = SwaptionConvention(
+    profile=SwaptionModelProfile("EUR", "TARGET", "EUR-CMS-1Y", "EUR-EURIBOR-6M"),
+    model_day_count="ACT/365F", smile_policy="flat_normal")
 
 
 def _run(*, close=PAYMENT, cp_survival=.98, own_survival=.99,

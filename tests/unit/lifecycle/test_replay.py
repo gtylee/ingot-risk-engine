@@ -160,6 +160,7 @@ def test_fx_settlement_resolves_from_native_convention_adjusted_value_date(tmp_p
     convention_file.write_text(
         "<Conventions><FX><SourceCurrency>EUR</SourceCurrency>"
         "<TargetCurrency>USD</TargetCurrency><SpotDays>2</SpotDays>"
+        "<PointsFactor>10000</PointsFactor>"
         "<AdvanceCalendar>TARGET</AdvanceCalendar></FX></Conventions>")
     trade = FXForward("FX_CONVENTION", "CP", "NS", date(2025, 1, 3),
                       "EUR", 1_000_000, "USD", 1_080_000)

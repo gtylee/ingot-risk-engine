@@ -48,7 +48,7 @@ def _source_curve():
 
 def test_ore_stream_increment_is_exact_first_factor_and_credit_is_seeded():
     result=_run(50)
-    from ingot.calibration.minimal_setup_ore_prorata import fit_minimal_eur_ore_convention
+    from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
     from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
     actual=build_minimal_setup_actual_eur_basket(NATIVE,through_date=date(2060,12,31))
     fit=fit_minimal_eur_ore_convention(actual,NATIVE,max_alpha=.2)

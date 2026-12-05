@@ -334,9 +334,8 @@ def build_exposure_capfloor_scenario_mark_cubes(
     Scenario marks are not serialized into additional_results.csv because the
     pinned deterministic CapFloor route defines no pathwise result fields.
     """
-    from ingot.scenario_pricing.capfloor import (
-        capfloor_to_trade_mark_cube, price_exposure_capfloor_paths,
-    )
+    from ingot.adapters.scenario_inputs.capfloor_types import capfloor_to_trade_mark_cube
+    from ingot.adapters.scenario_inputs.capfloor_exposure import price_exposure_capfloor_paths
     values = price_exposure_capfloor_paths(
         assembly, paths, params, historical_fixings=historical_fixings)
     cubes = tuple(capfloor_to_trade_mark_cube(value) for value in values)

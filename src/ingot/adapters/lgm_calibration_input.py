@@ -1,6 +1,6 @@
 """Explicit adapter from calibration results to simulation model parameters."""
-from ingot.calibration.types import CalibrationResult
-from ingot.calibration.swaption import DateDiscountCurve, source_curve_digest
+from ingot.calibration.lgm.types import CalibrationResult
+from ingot.calibration.lgm.swaption import DateDiscountCurve, source_curve_digest
 from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation import LGMParams, SimulationGrid
 

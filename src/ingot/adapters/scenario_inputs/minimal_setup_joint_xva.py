@@ -10,7 +10,7 @@ from typing import Mapping
 
 import numpy as np
 
-from ingot.calibration.minimal_setup_joint import (
+from ingot.calibration.minimal_setup.joint import (
     MinimalSetupJointCalibration,
     calibrate_minimal_setup_joint,
 )

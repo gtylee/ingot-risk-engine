@@ -16,7 +16,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from ingot.calibration.minimal_setup_joint import (
+from ingot.calibration.minimal_setup.joint import (
     MinimalSetupJointCalibration,
 )
 from ingot.curve_views import curve_fingerprint
