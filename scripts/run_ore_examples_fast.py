@@ -56,7 +56,10 @@ OPTIONAL_NUMERIC_ABSENCE = {
                  "EffectiveFloorVolatility", "EffectiveCapVolatility"},
 }
 DATE_FIELDS = {"npv": {"Maturity"},
-               "cashflow": {"PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"}}
+               "cashflow": {"PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"},
+               "curves": {"Date"},
+               "market_calibration_cashflows": {
+                   "PillarDate", "PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"}}
 OPTIONAL_DATE_ABSENCE = {"cashflow": {"fixingDate"}}
 OPTIONAL_EMPTY_TEXT = {"npv": {"NettingSet", "CounterParty"}}
 OPTIONAL_TEXT_ABSENCE = {"npv": {"NpvCurrency", "NotionalCurrency"}}
@@ -71,6 +74,7 @@ MINIMAL_SETUP_PARTIAL_FLOW_COLUMNS = (
     "AccruedAmount", "fixingDate", "fixingValue", "Notional", "DiscountFactor",
     "PresentValue", "FXRate(Local-Base)", "PresentValue(Base)", "BaseCurrency",
     "FloorStrike", "CapStrike", "FloorVolatility", "CapVolatility",
+    "EffectiveFloorVolatility", "EffectiveCapVolatility",
 )
 MINIMAL_SETUP_PARTIAL_CURVE_COLUMNS = (
     "#Tenor", "Date", "EUR", "GBP", "BANK_EUR_BORROW", "BANK_EUR_LEND",
@@ -145,13 +149,16 @@ def _source_provenance() -> dict[str, Any]:
 
 
 def _report_contract_manifest(cases: list[dict[str, Any]]) -> dict[str, Any]:
-    analytic_types = sorted({analytic["type"] for case in cases
-                             for analytic in case.get("active_analytics", [])})
+    schema_names = {analytic["type"] for case in cases
+                    for analytic in case.get("active_analytics", [])}
+    for case in cases:
+        schema_names.update(spec.get("schema_name", spec["analytic"])
+                            for spec in _report_specs(case.get("active_analytics", [])))
     result = {}
-    for analytic in analytic_types:
-        schema = REPORT_SCHEMAS.get(analytic)
-        result[analytic] = ({**schema.to_dict(), "status": "DECLARED"}
-                            if schema else {"status": "UNDECLARED"})
+    for schema_name in sorted(schema_names):
+        schema = REPORT_SCHEMAS.get(schema_name)
+        result[schema_name] = ({**schema.to_dict(), "status": "DECLARED"}
+                               if schema else {"status": "UNDECLARED"})
     return result
 
 
@@ -313,6 +320,37 @@ def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]
         for name, value in sorted(analytic["parameters"].items()):
             if inventory._is_report_file_parameter(name, value):
                 specs.append({"analytic": analytic["type"], "parameter": name, "file": value})
+        if analytic["type"] == "curves":
+            parameters = analytic["parameters"]
+            if "outputFileName" not in parameters:
+                specs.append({"analytic": "curves", "parameter": "outputFileName",
+                              "file": "curves.csv"})
+            elif not parameters["outputFileName"].strip():
+                specs.append({
+                    "analytic": "curves", "parameter": "outputFileName",
+                    "file": "curves.csv",
+                    "configuration_error": "curves outputFileName cannot be empty",
+                })
+            elif not any(spec.get("analytic") == "curves"
+                         and spec.get("parameter") == "outputFileName" for spec in specs):
+                specs.append({"analytic": "curves", "parameter": "outputFileName",
+                              "file": parameters["outputFileName"]})
+            calibration_output = analytic["parameters"].get("outputTodaysMarketCalibration", "Y")
+            if calibration_output in {"Y", "YES", "TRUE", "True", "true", "1"}:
+                specs.extend((
+                    {"analytic": "curves", "parameter": "outputTodaysMarketCalibration",
+                     "file": "todaysmarketcalibration.csv", "schema_name": "market_calibration"},
+                    {"analytic": "curves", "parameter": "outputTodaysMarketCalibration",
+                     "file": "todaysmarketcalibration_cashflows.csv",
+                     "schema_name": "market_calibration_cashflows"},
+                ))
+            elif calibration_output not in {"N", "NO", "FALSE", "False", "false", "0"}:
+                specs.append({
+                    "analytic": "curves", "parameter": "outputTodaysMarketCalibration",
+                    "file": "todaysmarketcalibration.csv",
+                    "configuration_error": (
+                        "curves outputTodaysMarketCalibration is not a native ORE boolean"),
+                })
     return specs
 
 
@@ -329,8 +367,28 @@ def _validate_report_rows(analytic: str, schema: Any,
                 errors.append(f"row {number}: missing {column}")
                 continue
             value = value.strip()
-            if column in schema.numeric:
-                if value == "#N/A" and column in OPTIONAL_NUMERIC_ABSENCE.get(analytic, set()):
+            if schema.typed_value and column == schema.typed_value[1]:
+                type_name = row.get(schema.typed_value[0], "").strip()
+                if type_name == "double":
+                    try:
+                        numeric = float(value)
+                    except ValueError:
+                        errors.append(f"row {number}: invalid numeric {column}={value!r}")
+                    else:
+                        if not math.isfinite(numeric):
+                            errors.append(f"row {number}: non-finite numeric {column}={value!r}")
+                elif type_name == "bool":
+                    if value not in {"true", "false"}:
+                        errors.append(f"row {number}: invalid boolean {column}={value!r}")
+                elif type_name == "string":
+                    if not value:
+                        errors.append(f"row {number}: missing string {column}")
+                else:
+                    errors.append(f"row {number}: unsupported result type {type_name!r}")
+            elif column in schema.numeric:
+                if (value == "#N/A" and (
+                        column in schema.optional_numeric_fields
+                        or column in OPTIONAL_NUMERIC_ABSENCE.get(analytic, set()))):
                     continue
                 try:
                     numeric = float(value)
@@ -339,7 +397,9 @@ def _validate_report_rows(analytic: str, schema: Any,
                     continue
                 if not math.isfinite(numeric):
                     errors.append(f"row {number}: non-finite numeric {column}={value!r}")
-            elif column in DATE_FIELDS.get(analytic, set()):
+            elif column in DATE_FIELDS.get(schema.name, DATE_FIELDS.get(analytic, set())):
+                if value == "#N/A" and column in schema.optional_date_fields:
+                    continue
                 if value == "#N/A" and column in OPTIONAL_DATE_ABSENCE.get(analytic, set()):
                     continue
                 try:
@@ -351,23 +411,37 @@ def _validate_report_rows(analytic: str, schema: Any,
             elif column in {"CashflowNo", "LegNo"}:
                 if not re.fullmatch(r"[0-9]+", value):
                     errors.append(f"row {number}: invalid integer key {column}={value!r}")
-            elif not value and column not in OPTIONAL_EMPTY_TEXT.get(analytic, set()):
+            elif (not value and column not in OPTIONAL_EMPTY_TEXT.get(analytic, set())
+                  and column not in schema.allow_empty_key_fields):
                 errors.append(f"row {number}: missing required {column}")
             elif value == "#N/A" and column not in OPTIONAL_TEXT_ABSENCE.get(analytic, set()):
                 errors.append(f"row {number}: unsupported absence {column}")
     return errors
 
 
-def build_report_manifest(output_root: Path, active_analytics: list[dict[str, Any]]) -> dict[str, Any]:
+def build_report_manifest(
+    output_root: Path, active_analytics: list[dict[str, Any]], *,
+    source_proven_empty_reports: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     specs = _report_specs(active_analytics)
     report_items: list[dict[str, Any]] = []
     missing: list[dict[str, str]] = []
     issues: list[str] = []
+    used_source_empty_exceptions: set[str] = set()
     analytics_with_reports = {item["analytic"] for item in specs}
     for analytic in sorted({item["type"] for item in active_analytics}):
         if analytic not in analytics_with_reports:
             issues.append(f"active analytic {analytic!r} declares no output report filename")
+    allowed_empty_names = {
+        item["file"] for item in specs
+        if item.get("schema_name") == "market_calibration_cashflows"
+    }
+    if not source_proven_empty_reports.issubset(allowed_empty_names):
+        issues.append("source-proven empty report exception is outside the selected helper report")
     for spec in specs:
+        if "configuration_error" in spec:
+            issues.append(spec["configuration_error"])
+            continue
         name = Path(spec["file"])
         lexical_candidate = Path(os.path.abspath(output_root / name))
         if (name.is_absolute() or ".." in name.parts
@@ -407,29 +481,40 @@ def build_report_manifest(output_root: Path, active_analytics: list[dict[str, An
             report_items.append(item)
             continue
         item.update({"columns": list(columns), "row_count": len(rows)})
-        schema = REPORT_SCHEMAS.get(spec["analytic"])
+        schema_name = spec.get("schema_name", spec["analytic"])
+        schema = REPORT_SCHEMAS.get(schema_name)
         if schema is None:
             item["key_columns"] = "UNDECLARED"
             item["key_status"] = "UNSUPPORTED_ANALYTIC_SCHEMA"
-            issues.append(f"no declared report/key contract for {spec['analytic']!r}")
+            issues.append(f"no declared report/key contract for {schema_name!r}")
         elif columns != schema.columns:
             item["key_columns"] = list(schema.keys)
             item["key_status"] = "HEADER_MISMATCH"
             issues.append(f"{spec['file']!r} header does not match schema v{schema.version}")
         else:
             item["key_columns"] = list(schema.keys)
-            row_errors = _validate_report_rows(spec["analytic"], schema, rows)
+            row_errors = _validate_report_rows(schema.name, schema, rows)
             key_rows = [tuple(row.get(key) or "" for key in schema.keys) for row in rows]
             unique = len(set(key_rows)) == len(key_rows)
-            nonempty = all(all(value.strip() for value in key) for key in key_rows)
+            required_keys = set(schema.keys) - set(schema.allow_empty_key_fields)
+            nonempty = all(all((bool(value.strip()) if key in required_keys else True)
+                               for key, value in zip(schema.keys, key)) for key in key_rows)
             item["key_status"] = "PASS" if unique and nonempty else "MISSING_OR_DUPLICATE_KEYS"
             item["validation_errors"] = row_errors[:20]
-            item["status"] = "PASS" if unique and nonempty and rows and not row_errors else "INCOMPLETE"
+            source_empty_exception = spec["file"] in source_proven_empty_reports
+            if source_empty_exception and not rows:
+                item["empty_report_exception"] = "source-proven empty helper report"
+                used_source_empty_exceptions.add(spec["file"])
+            item["status"] = (
+                "PASS" if unique and nonempty
+                and (rows or schema.allow_empty or source_empty_exception) and not row_errors
+                else "INCOMPLETE")
             if item["status"] != "PASS":
                 issues.append(f"{spec['file']!r} is empty or has invalid rows/keys")
         report_items.append(item)
     complete = bool(specs) and not missing and not issues and all(x["status"] == "PASS" for x in report_items)
     return {"complete": complete, "expected_report_count": len(specs), "missing": missing,
+            "source_proven_empty_reports": sorted(used_source_empty_exceptions),
             "issues": issues, "reports": report_items}
 
 
@@ -667,7 +752,7 @@ def _validate_minimal_setup_partial_reports(
             raise ValueError(f"flows.csv row {row_number} has an invalid numeric value")
         if ((fixing_date is None) != (numeric["fixingValue"] is None)
                 or (fixing_date is None) != (row[5] == "Interest")
-                or any(row[index] != "#N/A" for index in (21, 22, 23, 24))):
+                or any(row[index] != "#N/A" for index in (21, 22, 23, 24, 25, 26))):
             raise ValueError(f"flows.csv row {row_number} fixing or option fields are invalid")
         accrual = numeric["Accrual"]
         notional = numeric["Notional"]
@@ -913,7 +998,9 @@ def _validate_minimal_setup_partial_outputs(
     _validate_minimal_setup_partial_calibration(output_root)
     _validate_minimal_setup_partial_diagnostics(
         output_root, asof, int(manifest["path_count"]), typed_metrics)
-    full_manifest = build_report_manifest(output_root, active)
+    full_manifest = build_report_manifest(
+        output_root, active,
+        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}))
     if full_manifest.get("complete") is not False:
         raise ValueError("partial MinimalSetup route unexpectedly passed the full report manifest")
     return manifest, full_manifest
@@ -1164,25 +1251,29 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
             if original.get("status") == "INCOMPLETE_REQUESTED_ANALYTICS":
                 partial = original["partial_diagnostic_manifest"]
                 blocked = dict(partial["blocked_analytics"])
-                report_by_analytic = {
-                    item.get("analytic"): item
-                    for item in original.get("report_manifest", {}).get("reports", [])
-                }
+                report_by_analytic: dict[str, list[dict[str, Any]]] = {}
+                for item in original.get("report_manifest", {}).get("reports", []):
+                    report_by_analytic.setdefault(item.get("analytic", ""), []).append(item)
                 outcomes = {}
                 for kind in case_result["requested_analytics"]:
                     if kind in blocked:
                         status, reason = "BLOCKED_BY_SCOPE", blocked[kind]
-                    elif kind in report_by_analytic and report_by_analytic[kind].get("status") == "PASS":
-                        status, reason = (
-                            "REPORT_SCHEMA_PASS_IN_PARTIAL_RUN",
-                            "this report schema passes; the full requested manifest remains incomplete")
                     elif kind in report_by_analytic:
-                        item = report_by_analytic[kind]
-                        detail = "; ".join(item.get("validation_errors", []))
-                        if not detail:
-                            detail = str(item.get("key_status") or item.get("status")
-                                         or "report validation incomplete")
-                        status, reason = "REPORT_SCHEMA_INCOMPLETE", detail
+                        reports = report_by_analytic[kind]
+                        failed = [item for item in reports if item.get("status") != "PASS"]
+                        if not failed:
+                            status, reason = (
+                                "REPORT_SCHEMA_PASS_IN_PARTIAL_RUN",
+                                "all reports for this analytic pass schema checks; the full requested manifest remains incomplete")
+                        else:
+                            details = []
+                            for item in failed:
+                                detail = "; ".join(item.get("validation_errors", []))
+                                if not detail:
+                                    detail = str(item.get("key_status") or item.get("status")
+                                                 or "report validation incomplete")
+                                details.append(f"{item.get('file', '<unknown>')}: {detail}")
+                            status, reason = "REPORT_SCHEMA_INCOMPLETE", "; ".join(details)
                     else:
                         status, reason = "UNSUPPORTED", original_reason
                     outcomes[kind] = {"status": status, "reason": reason}

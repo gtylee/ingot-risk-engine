@@ -27,6 +27,14 @@ def test_original_report_bundle_has_computed_pricing_and_all_curve_roles():
     flows=_rows(bundle.reports['flows.csv'])
     curves=_rows(bundle.reports['curves.csv'])
     assert len(npv)==1 and len(flows)==60 and len(curves)==240
+    assert tuple(flows[0])==(
+        '#TradeId','Type','CashflowNo','LegNo','PayDate','FlowType','Amount','Currency',
+        'Coupon','Accrual','AccrualStartDate','AccrualEndDate','AccruedAmount','fixingDate',
+        'fixingValue','Notional','DiscountFactor','PresentValue','FXRate(Local-Base)',
+        'PresentValue(Base)','BaseCurrency','FloorStrike','CapStrike','FloorVolatility',
+        'CapVolatility','EffectiveFloorVolatility','EffectiveCapVolatility')
+    assert all(row['EffectiveFloorVolatility']==row['EffectiveCapVolatility']=='#N/A'
+               for row in flows)
     assert npv[0]['#TradeId']=='Swap_20y'
     assert npv[0]['NPV']=='1335.214177'
     assert npv[0]['Maturity']=='2036-03-03'

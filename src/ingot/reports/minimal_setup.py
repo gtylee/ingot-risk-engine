@@ -45,7 +45,8 @@ _FLOW_COLUMNS=("TradeId","Type","CashflowNo","LegNo","PayDate","FlowType",
     "Amount","Currency","Coupon","Accrual","AccrualStartDate","AccrualEndDate",
     "AccruedAmount","fixingDate","fixingValue","Notional","DiscountFactor",
     "PresentValue","FXRate(Local-Base)","PresentValue(Base)","BaseCurrency",
-    "FloorStrike","CapStrike","FloorVolatility","CapVolatility")
+    "FloorStrike","CapStrike","FloorVolatility","CapVolatility",
+    "EffectiveFloorVolatility","EffectiveCapVolatility")
 
 
 @dataclass(frozen=True,slots=True)
@@ -126,7 +127,7 @@ def _render_flows(market: MinimalSetupMarketModelDiagnostic) -> str:
             f"{row.index_fixing:.10f}" if row.index_fixing is not None else NA,
             "10000000.0000",f"{row.discount_factor:.10f}",
             f"{row.present_value:.10f}","1.0000000000",
-            f"{row.present_value:.10f}","EUR",NA,NA,NA,NA))
+            f"{row.present_value:.10f}","EUR",NA,NA,NA,NA,NA,NA))
     return csv_report(_FLOW_COLUMNS,result)
 
 

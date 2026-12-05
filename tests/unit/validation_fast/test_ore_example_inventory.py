@@ -185,6 +185,17 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         output, entrypoint, active, staged_hashes)
     assert parsed["ordinary_request_complete"] is False
     assert full["complete"] is False
+    report_status = {item["file"]: item["status"] for item in full["reports"]}
+    assert report_status == {
+        "npv.csv": "PASS",
+        "flows.csv": "PASS",
+        "curves.csv": "PASS",
+        "todaysmarketcalibration.csv": "PASS",
+        "todaysmarketcalibration_cashflows.csv": "PASS",
+    }
+    helper_report = next(item for item in full["reports"]
+                         if item["file"] == "todaysmarketcalibration_cashflows.csv")
+    assert helper_report["empty_report_exception"] == "source-proven empty helper report"
     assert parsed["native_ore_executable_run"] is False
     assert parsed["reference_outputs_read"] is False
 
@@ -381,13 +392,115 @@ def test_report_acceptance_requires_declared_headers_and_unique_keys(tmp_path):
     assert any("traverses a symlink" in issue for issue in linked["issues"])
 
 
+def test_curves_and_market_calibration_reports_have_declared_native_contracts(tmp_path):
+    from ingot.validation.fast import REPORT_SCHEMAS
+
+    output = tmp_path / "Output"
+    output.mkdir()
+    curves = REPORT_SCHEMAS["curves"]
+    curve_row = {column: "0.999" for column in curves.columns}
+    curve_row.update({"#Tenor": "1M", "Date": "2025-02-03"})
+    with (output / "curves.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=curves.columns)
+        writer.writeheader()
+        writer.writerow(curve_row)
+
+    calibration = REPORT_SCHEMAS["market_calibration"]
+    calibration_rows = [
+        {"#MarketObjectType": "yieldCurve", "MarketObjectId": "EUR1D",
+         "ResultId": "discountFactor", "ResultKey1": "2025-02-03",
+         "ResultKey2": "", "ResultKey3": "", "ResultType": "double",
+         "ResultValue": "0.999"},
+        {"#MarketObjectType": "yieldCurve", "MarketObjectId": "EUR1D",
+         "ResultId": "isInterpolated", "ResultKey1": "", "ResultKey2": "",
+         "ResultKey3": "", "ResultType": "bool", "ResultValue": "true"},
+        {"#MarketObjectType": "yieldCurve", "MarketObjectId": "EUR1D",
+         "ResultId": "dayCounter", "ResultKey1": "", "ResultKey2": "",
+         "ResultKey3": "", "ResultType": "string", "ResultValue": "Actual/360"},
+    ]
+    with (output / "todaysmarketcalibration.csv").open(
+            "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=calibration.columns)
+        writer.writeheader()
+        writer.writerows(calibration_rows)
+
+    helper_cashflows = REPORT_SCHEMAS["market_calibration_cashflows"]
+    with (output / "todaysmarketcalibration_cashflows.csv").open(
+            "w", newline="", encoding="utf-8") as handle:
+        csv.writer(handle).writerow(helper_cashflows.columns)
+
+    active = [{"type": "curves", "parameters": {"outputFileName": "curves.csv"}}]
+    manifest = runner.build_report_manifest(output, active)
+    assert manifest["complete"] is False
+    helper_item = next(item for item in manifest["reports"]
+                       if item["file"] == "todaysmarketcalibration_cashflows.csv")
+    assert helper_item["status"] == "INCOMPLETE"
+    manifest = runner.build_report_manifest(
+        output, active,
+        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}))
+    assert manifest["complete"] is True
+    assert manifest["expected_report_count"] == 3
+    assert {item["file"]: item["status"] for item in manifest["reports"]} == {
+        "curves.csv": "PASS",
+        "todaysmarketcalibration.csv": "PASS",
+        "todaysmarketcalibration_cashflows.csv": "PASS",
+    }
+    defaulted_name = runner.build_report_manifest(
+        output, [{"type": "curves", "parameters": {}}],
+        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}))
+    assert defaulted_name["complete"] is True
+    empty_name = runner.build_report_manifest(
+        output, [{"type": "curves", "parameters": {"outputFileName": ""}}],
+        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}))
+    assert empty_name["complete"] is False
+    assert any("outputFileName cannot be empty" in issue for issue in empty_name["issues"])
+
+    calibration_rows[0]["ResultValue"] = "NaN"
+    with (output / "todaysmarketcalibration.csv").open(
+            "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=calibration.columns)
+        writer.writeheader()
+        writer.writerows(calibration_rows)
+    rejected = runner.build_report_manifest(output, active)
+    assert rejected["complete"] is False
+    calibration_item = next(item for item in rejected["reports"]
+                            if item["file"] == "todaysmarketcalibration.csv")
+    assert calibration_item["validation_errors"]
+
+    calibration_rows[0]["ResultValue"] = "0.999"
+    calibration_rows.append(dict(calibration_rows[0]))
+    with (output / "todaysmarketcalibration.csv").open(
+            "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=calibration.columns)
+        writer.writeheader()
+        writer.writerows(calibration_rows)
+    duplicate = runner.build_report_manifest(output, active)
+    assert duplicate["complete"] is False
+    duplicate_calibration = next(item for item in duplicate["reports"]
+                                 if item["file"] == "todaysmarketcalibration.csv")
+    assert duplicate_calibration["key_status"] == "MISSING_OR_DUPLICATE_KEYS"
+
+    invalid_flag = runner.build_report_manifest(
+        output, [{"type": "curves", "parameters": {
+            "outputFileName": "curves.csv", "outputTodaysMarketCalibration": "maybe"}}])
+    assert invalid_flag["complete"] is False
+    assert any("not a native ORE boolean" in issue for issue in invalid_flag["issues"])
+
+
 def test_runner_report_records_contract_and_effective_source_hash():
     contracts = runner._report_contract_manifest([
-        {"active_analytics": [{"type": "npv"}, {"type": "sensitivity"}]}
+        {"active_analytics": [
+            {"type": "npv", "parameters": {}},
+            {"type": "sensitivity", "parameters": {}},
+            {"type": "curves", "parameters": {"outputFileName": "curves.csv"}},
+        ]}
     ])
     assert contracts["npv"]["status"] == "DECLARED"
     assert contracts["npv"]["version"] >= 1
     assert contracts["npv"]["keys"] == ["#TradeId"]
+    assert contracts["curves"]["status"] == "DECLARED"
+    assert contracts["market_calibration"]["status"] == "DECLARED"
+    assert contracts["market_calibration_cashflows"]["allow_empty"] is False
     assert contracts["sensitivity"]["status"] == "UNDECLARED"
 
     source = runner._source_provenance()

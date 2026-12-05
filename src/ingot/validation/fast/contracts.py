@@ -23,11 +23,24 @@ class ReportSchema:
     columns: tuple[str, ...]
     keys: tuple[str, ...]
     numeric: Mapping[str, NumericField]
+    allow_empty: bool = False
+    allow_empty_key_fields: tuple[str, ...] = ()
+    typed_value: tuple[str, str] | None = None
+    optional_numeric_fields: tuple[str, ...] = ()
+    optional_date_fields: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
+        typed_columns = set(self.typed_value or ())
         return {"name": self.name, "version": self.version, "ordered_columns": list(self.columns),
                 "keys": list(self.keys), "numeric_fields": {k: asdict(v) for k, v in self.numeric.items()},
-                "exact_fields": [c for c in self.columns if c not in self.keys and c not in self.numeric]}
+                "exact_fields": [c for c in self.columns
+                                 if c not in self.keys and c not in self.numeric
+                                 and c not in typed_columns],
+                "allow_empty": self.allow_empty,
+                "allow_empty_key_fields": list(self.allow_empty_key_fields),
+                "typed_value": list(self.typed_value) if self.typed_value else None,
+                "optional_numeric_fields": list(self.optional_numeric_fields),
+                "optional_date_fields": list(self.optional_date_fields)}
 
 
 # These allowlists come from the baseline native report contract in
@@ -59,10 +72,52 @@ FLOW_FIELDS = {
     "EffectiveCapVolatility": NumericField("rate", 5e-11),
 }
 
+# Exact selected-column profile emitted for the pinned MinimalSetup curves request.
+CURVE_COLUMNS = (
+    "#Tenor", "Date", "EUR", "GBP", "BANK_EUR_BORROW", "BANK_EUR_LEND",
+    "EUR-EONIA", "EUR-EURIBOR-6M", "GBP-LIBOR-3M", "GBP-LIBOR-6M",
+    "GBP-SONIA", "BANK", "CPTY_A", "CPTY_B",
+)
+CURVE_FIELDS = {
+    column: NumericField("dimensionless", 1e-12) for column in CURVE_COLUMNS[2:]
+}
+MARKET_CALIBRATION_COLUMNS = (
+    "#MarketObjectType", "MarketObjectId", "ResultId", "ResultKey1", "ResultKey2",
+    "ResultKey3", "ResultType", "ResultValue",
+)
+MARKET_CALIBRATION_CASHFLOW_COLUMNS = (
+    "#MarketObjectType", "MarketObjectId", "PillarDate", "RateHelperType", "MdLabel",
+    "CashflowNo", "LegNo", "PayDate", "FlowType", "Amount", "Currency", "Coupon",
+    "Accrual", "AccrualStartDate", "AccrualEndDate", "AccruedAmount", "fixingDate",
+    "fixingValue", "Notional", "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
+    "PresentValue(Base)", "BaseCurrency",
+)
+MARKET_CALIBRATION_CASHFLOW_FIELDS = {
+    column: NumericField("ORE helper cashflow value", 1e-10)
+    for column in (
+        "Amount", "Coupon", "Accrual", "AccruedAmount", "fixingValue", "Notional",
+        "DiscountFactor", "PresentValue", "FXRate(Local-Base)", "PresentValue(Base)",
+    )
+}
+
 REPORT_SCHEMAS = {
     "npv": ReportSchema("npv", SCHEMA_VERSION, NPV_COLUMNS, ("#TradeId",), NPV_FIELDS),
     "cashflow": ReportSchema("cashflow", SCHEMA_VERSION, FLOW_COLUMNS,
                              ("#TradeId", "LegNo", "CashflowNo"), FLOW_FIELDS),
+    "curves": ReportSchema("curves", SCHEMA_VERSION, CURVE_COLUMNS,
+                           ("#Tenor", "Date"), CURVE_FIELDS),
+    "market_calibration": ReportSchema(
+        "market_calibration", SCHEMA_VERSION, MARKET_CALIBRATION_COLUMNS,
+        ("#MarketObjectType", "MarketObjectId", "ResultId", "ResultKey1", "ResultKey2",
+         "ResultKey3"), {}, allow_empty_key_fields=("ResultKey1", "ResultKey2", "ResultKey3"),
+        typed_value=("ResultType", "ResultValue")),
+    "market_calibration_cashflows": ReportSchema(
+        "market_calibration_cashflows", SCHEMA_VERSION,
+        MARKET_CALIBRATION_CASHFLOW_COLUMNS,
+        ("#MarketObjectType", "MarketObjectId", "CashflowNo", "LegNo"),
+        MARKET_CALIBRATION_CASHFLOW_FIELDS,
+        optional_numeric_fields=tuple(MARKET_CALIBRATION_CASHFLOW_FIELDS),
+        optional_date_fields=("PillarDate", "AccrualStartDate", "AccrualEndDate", "fixingDate")),
 }
 
 assert set(NPV_FIELDS) <= set(NPV_COLUMNS)
