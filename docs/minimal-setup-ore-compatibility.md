@@ -61,8 +61,8 @@ exact packaged original by its raw XML digest. It derives the GBP/FX and credit
 builder input from those same raw files by validating all four `libor`
 selectors and changing only those selector values to the sole `default`
 configuration, with a required normalized XML digest. It then runs the
-existing 1,000-path INGOT XVA diagnostic and publishes supported deterministic
-reports plus `ingot_compatibility_xva.json` and
+existing 1,000-path ORE-coordinate compatibility XVA diagnostic and publishes
+supported deterministic reports plus `ingot_compatibility_xva.json` and
 `ingot_compatibility_exposure.csv` under the configured `Output` directory.
 Run it with:
 
@@ -76,6 +76,24 @@ today's-market calibration report gates. Its manifest sets
 `ordinary_request_complete` to false; these files do not claim unchanged ORE
 acceptance or native simulation parity. No companion checkout or expected
 output is read by this route.
+
+The ordinary route uses `run_minimal_setup_ore_compatibility`, which follows
+the source `simulation.xml`: Actual/Actual ISDA process times, ACT/360
+calibration and curve times, sampled-tenor discount/forward curves,
+pro-rata-calibrated EUR LGM, and the 81-step Sobol Brownian bridge stream
+(JoeKuoD7, Steps ordering, seed 42, 1,000 paths). Its raw and deflated cube
+array digests, source model/curve fingerprints, and stream fingerprint are
+written to the diagnostic manifest. The 50-path prefix regression verifies
+that those first paths and cube marks are identical to the first 50 paths in
+the 1,000-path run.
+
+The earlier €20,627.30 CVA came from the separate
+`run_minimal_setup_swap_xva` diagnostic: ACT/365F time, direct conditional
+curves, INGOT at-par model calibration, a union event grid, and a PCG64 stream.
+That result uses a different model and path sequence from the source-compatible
+route, so pathwise comparison across those two engines is not valid. The
+ordinary CLI now computes its source-compatible CVA from the same engine that
+produces the compatibility cube; the 1,000-path raw rerun is the parity check.
 
 The earlier [sampled-tenor diagnosis](minimal-setup-expected-output-diagnosis.md)
 measured raw mark values against deflated cube values on an ACT/360 process

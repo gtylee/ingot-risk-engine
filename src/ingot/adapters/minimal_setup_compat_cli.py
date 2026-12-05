@@ -16,7 +16,6 @@ from xml.etree import ElementTree as ET
 from ingot.reports.minimal_setup import render_original_minimal_setup_reports
 from ingot.scenario_pricing.minimal_setup_ore_compatibility import (
     run_minimal_setup_ore_compatibility)
-from ingot.scenario_pricing.minimal_setup_xva import run_minimal_setup_swap_xva
 
 
 _ORIGINAL_ORE_SHA="5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
@@ -100,13 +99,16 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     output_dir=Path(output_dir) if output_dir is not None else case_root/"Output"
     if output_dir.is_symlink():
         raise ValueError("MinimalSetup Output must not be a symlink")
+    run_id=f"minimal-setup-ordinary:{source_sha}:1000:42"
     with _packaged_default_selector_view(native) as companion:
         reports=render_original_minimal_setup_reports(native,companion)
-        xva=run_minimal_setup_swap_xva(native,companion,path_count=1000,seed=42,
-            run_id=f"minimal-setup-ordinary:{source_sha}:1000:42")
-    ordinary_npv=xva.contract.npv
-    scenario_t0=float(xva.values.marks_eur[0,0])
-    if abs(scenario_t0-ordinary_npv)>1e-8:
+        diagnostic=run_minimal_setup_ore_compatibility(native,companion,
+            path_count=1000,run_id=run_id)
+    ordinary_npv=diagnostic.ordinary_t0
+    scenario_t0=float(diagnostic.raw_marks_eur[0,0])
+    if (abs(scenario_t0-ordinary_npv)>1e-8
+            or diagnostic.paths.identity.run_id!=run_id
+            or diagnostic.paths.identity.path_ids!=tuple(range(1000))):
         raise ArithmeticError("ordinary report NPV and raw XVA t0 differ")
     result={
         "schema":"ingot-minimal-setup-ordinary-cli-diagnostic-v1",
@@ -122,27 +124,58 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "ordinary_request_complete":False,
         "requested_analytics":reports.requested_analytics,
         "computed_deterministic_reports":reports.report_analytics,
-        "computed_pathwise_diagnostic":xva.scope,
+        "computed_pathwise_diagnostic":diagnostic.scope,
         "blocked_analytics":reports.blocked_analytics,
         "unavailable_report_details":reports.unavailable_report_details,
         "path_count":1000,
         "seed":42,
-        "run_id":xva.paths.identity.run_id,
-        "source_hashes":dict(xva.source_hashes),
-        "metrics_eur":xva.computed_metrics,
-        "process_clock":"ACT/365F",
-        "report_status":"partial; original ORE simulation/XVA/calibration outputs are not native-equivalent",
+        "run_id":diagnostic.paths.identity.run_id,
+        "source_hashes":{**{f"raw-{name}":digest for name,digest in
+                             {name:sha256((native/name).read_bytes()).hexdigest()
+                              for name in _SOURCE_FILES}.items()},
+                         "source_simulation":diagnostic.source_simulation_sha256,
+                         "source_curve":diagnostic.paths.curve_fingerprints["EUR"],
+                         "source_model":diagnostic.paths.model_fingerprints["EUR"],
+                         "source_stream":diagnostic.paths.stream_fingerprint},
+        "raw_mark_cube_sha256":sha256(diagnostic.raw_marks_eur.tobytes(order="C")).hexdigest(),
+        "deflated_cube_sha256":sha256(diagnostic.cube_marks_eur.tobytes(order="C")).hexdigest(),
+        "metrics_eur":{"ordinary_npv":ordinary_npv,
+                        "scenario_t0":scenario_t0,
+                        "cva":diagnostic.xva.cva,
+                        "dva_diagnostic_not_requested":diagnostic.xva.dva},
+        "process_clock":"ACT/ACT-ISDA",
+        "calibration_clock":"ACT/360",
+        "source_curve_clock":"ACT/360",
+        "calibration_convention":"ORE EUR proRata floating-spread mapping; constant kappa 0.03",
+        "source_observation_grid":"81x6M EUR/GBP; EUR state only",
+        "market_view":"ORE sampled-tenor curves with separate process and source-curve clocks",
+        "random_stream":"SobolBrownianBridge / JoeKuoD7 / Steps / seed 42 from raw simulation.xml",
+        "report_status":"partial; source-compatible EUR diagnostic, full ORE simulation/XVA/calibration reports remain gated",
         "native_ore_executable_run":False,
         "reference_outputs_read":False,
     }
     content=dict(reports.reports)
     content["ingot_compatibility_xva.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
-    exposure=xva.exposures
+    dates=diagnostic.paths.grid.calendar_dates
+    process_times=diagnostic.paths.grid.model_times
+    cube_rows=chain((("Swap_20y","CPTY_A",0,dates[0].isoformat(),0,0,
+                      format(float(diagnostic.cube_marks_eur[0,0]),".15g"),
+                      "EUR/numeraire"),),
+                    (("Swap_20y","CPTY_A",i,day.isoformat(),path+1,0,
+                      format(float(diagnostic.cube_marks_eur[i,path]),".15g"),
+                      "EUR/numeraire")
+                     for i,day in enumerate(dates[1:],start=1)
+                     for path in range(1000)))
+    content["ingot_compatibility_cube.csv"]=_csv(
+        ("TradeId","NettingSet","DateIndex","Date","Sample","Depth","Value","ValueUnit"),
+        cube_rows)
+    exposure=diagnostic.exposures
     content["ingot_compatibility_exposure.csv"]=_csv(
         ("Date","ProcessTime","EPE","ENE","PFE","ValueUnit"),
-        ((day.isoformat(),format((day-xva.contract.asof).days/365.,".15g"),format(float(e),".15g"),
+        ((day.isoformat(),format(float(t),".15g"),format(float(e),".15g"),
           format(float(n),".15g"),format(float(q),".15g"),"EUR/numeraire")
-         for day,e,n,q in zip(exposure.dates,exposure.epe,exposure.ene,exposure.pfe)))
+         for day,t,e,n,q in zip(exposure.dates,process_times,
+                                 exposure.epe,exposure.ene,exposure.pfe)))
     output_dir.mkdir(parents=True,exist_ok=True)
     staged=[]
     try:
