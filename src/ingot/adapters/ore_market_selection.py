@@ -19,6 +19,7 @@ OBJECTS = {
     "IndexForwardingCurves": ("Index", "name"),
     "YieldCurves": ("YieldCurve", "name"),
     "FxSpots": ("FxSpot", "pair"),
+    "FxVolatilities": ("FxVolatility", "pair"),
     "SwaptionVolatilities": ("SwaptionVolatility", "currency"),
     "CapFloorVolatilities": ("CapFloorVolatility", "currency"),
     "DefaultCurves": ("DefaultCurve", "name"),
@@ -66,7 +67,7 @@ def _section(root: ET.Element, section: str, identifier: str) -> dict[str, tuple
             raise MarketSelectionError(f"unsupported {section} child in id={identifier!r}")
         raw_key = child.get(key_attribute, "").strip()
         key = raw_key
-        if section in {"DiscountingCurves", "FxSpots", "SwaptionVolatilities", "CapFloorVolatilities"}:
+        if section in {"DiscountingCurves", "FxSpots", "FxVolatilities", "SwaptionVolatilities", "CapFloorVolatilities"}:
             key = key.upper()
         value = (child.text or "").strip()
         if not key or not value or key in result:
@@ -78,7 +79,7 @@ def _section(root: ET.Element, section: str, identifier: str) -> dict[str, tuple
 def _overlay(section: str, default_id: str, section_id: str,
              fallback: dict[str, tuple[str, str]],
              chosen: dict[str, tuple[str, str]]) -> tuple[dict[str, str], dict[str, str]]:
-    if section in {"DiscountingCurves", "FxSpots"} and section_id != default_id:
+    if section in {"DiscountingCurves", "FxSpots", "FxVolatilities"} and section_id != default_id:
         for selected_key in chosen:
             for default_key in fallback:
                 if selected_key == default_key and chosen[selected_key][1] != fallback[default_key][1]:
