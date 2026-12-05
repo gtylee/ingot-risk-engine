@@ -11,8 +11,23 @@ from datetime import date, datetime
 from math import expm1, isfinite
 from typing import Sequence
 
-from ingot.curve_views import ContinuousCurveView
+from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
 from ingot.scenario_identity import ScenarioIdentity
+
+
+DatedCurveView = ContinuousCurveView | ModelClockCurveView
+
+
+@dataclass(frozen=True, slots=True)
+class FundingCurveRole:
+    """Preserve a curve's source and model-clock identity under its funding role."""
+
+    role: str
+    representation: str
+    source_identity: str
+    model_identity: str
+    source_day_counter: str
+    model_day_counter: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +44,7 @@ class FundingResult:
     fva: float
     survival_mode: str
     identity: ScenarioIdentity
+    curve_roles: tuple[FundingCurveRole, FundingCurveRole, FundingCurveRole]
 
 
 def _vector(values: Sequence[float], count: int, name: str) -> tuple[float, ...]:
@@ -38,10 +54,10 @@ def _vector(values: Sequence[float], count: int, name: str) -> tuple[float, ...]
     return result
 
 
-def _curve(curve: ContinuousCurveView, dates: tuple[date, ...],
+def _curve(curve: DatedCurveView, dates: tuple[date, ...],
            identity: ScenarioIdentity, name: str) -> tuple[float, ...]:
-    if not isinstance(curve, ContinuousCurveView):
-        raise ValueError(f"{name} must be a ContinuousCurveView")
+    if not isinstance(curve, (ContinuousCurveView, ModelClockCurveView)):
+        raise ValueError(f"{name} must be a supported dated curve view")
     if curve.reference_date != identity.clock_reference_date or curve.day_counter != identity.day_counter:
         raise ValueError(f"{name} reference date/clock must match scenario identity")
     values = tuple(curve.discount_date(d) for d in dates)
@@ -50,13 +66,25 @@ def _curve(curve: ContinuousCurveView, dates: tuple[date, ...],
     return values
 
 
+def _role(role: str, curve: DatedCurveView | None, ois_curve: DatedCurveView) -> FundingCurveRole:
+    view = curve if curve is not None else ois_curve
+    if isinstance(view, ModelClockCurveView):
+        source_id, model_id = view.source_identity, view.model_identity
+        source_clock = view.source_day_counter
+    else:
+        source_id = model_id = view.provenance
+        source_clock = view.day_counter
+    return FundingCurveRole(role, "dated_curve" if curve is not None else "spread_over_ois",
+                            source_id, model_id, source_clock, view.day_counter)
+
+
 def calculate_funding(
     *, identity: ScenarioIdentity, marks_identity: ScenarioIdentity,
     numeraire_identity: ScenarioIdentity, dates: Sequence[date], path_ids: Sequence[int | str],
     signed_marks: Sequence[Sequence[float]], numeraires: Sequence[Sequence[float]],
-    ois_curve: ContinuousCurveView,
-    borrow_curve: ContinuousCurveView | None = None,
-    lend_curve: ContinuousCurveView | None = None,
+    ois_curve: DatedCurveView,
+    borrow_curve: DatedCurveView | None = None,
+    lend_curve: DatedCurveView | None = None,
     borrow_spreads: Sequence[float] | None = None,
     lend_spreads: Sequence[float] | None = None,
     counterparty_survival: Sequence[float], own_survival: Sequence[float],
@@ -104,7 +132,7 @@ def calculate_funding(
     if any(not isfinite(t) or t <= 0 for t in dt):
         raise ValueError("OIS date clock must increase strictly")
 
-    def differential(curve: ContinuousCurveView | None, spreads: Sequence[float] | None, name: str):
+    def differential(curve: DatedCurveView | None, spreads: Sequence[float] | None, name: str):
         if curve is not None:
             dfs = _curve(curve, ds, identity, name)
             # Require the same date-to-time map, not merely the same clock name.
@@ -124,4 +152,7 @@ def calculate_funding(
     fba_terms = tuple(w * x * delta for w, x, delta in zip(weights, ene[1:], lend_diff))
     fca, fba = sum(fca_terms), sum(fba_terms)
     return FundingResult(ds, epe, ene, fca_terms, fba_terms, fca, fba, fca + fba,
-                         survival_mode, identity)
+                         survival_mode, identity,
+                         (_role("ois", ois_curve, ois_curve),
+                          _role("borrow", borrow_curve, ois_curve),
+                          _role("lend", lend_curve, ois_curve)))
