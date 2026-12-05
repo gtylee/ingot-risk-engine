@@ -23,7 +23,7 @@ from ingot.exposure.kernels import XvaResult, compute_cva_dva
 from ingot.market.minimal_setup import (MinimalSetupActualCurveBasket,
     build_minimal_setup_actual_eur_basket)
 from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
-from ingot.products.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
+from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
     value_original_minimal_setup_portfolio)
 from ingot.simulation.grid import SimulationConfig, SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint

@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
-from ingot.products.raw_capfloor_pricing import _source_fixings, price_original_exposure_capfloors
+from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.adapters.product_inputs.raw_capfloor_pricing import _source_fixings, price_original_exposure_capfloors
 
 
 ORE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_capfloor.xml')

@@ -30,8 +30,8 @@ from ingot.simulation.domestic_transition import (DomesticGaussianSpec,
     domestic_transition, innovation_cross_covariance)
 from ingot.simulation.lgm import DiscountCurve, LGM1F, parameter_fingerprint
 from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerprint
-from ingot.products.ore_ccs_contract import (CCSCoupon, CCSContractBook,
-    CCSPrincipalEvent, _CONVENTIONS_SHA256, _PORTFOLIO_SHA256)
+from ingot.products.ccs import CCSCoupon, CCSContractBook, CCSPrincipalEvent
+from ingot.adapters.product_inputs.ore_ccs import _CONVENTIONS_SHA256, _PORTFOLIO_SHA256
 
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
 

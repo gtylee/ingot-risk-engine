@@ -8,7 +8,7 @@ import QuantLib as ql
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.market_builders.exposure_simulation_market import (
     ExposureSimulationMarketError, build_exposure_fra_simulation_market)
-from ingot.products.exposure_fra_pricing import price_original_exposure_fra
+from ingot.adapters.product_inputs.exposure_fra_pricing import price_original_exposure_fra
 
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")

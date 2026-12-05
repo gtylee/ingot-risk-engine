@@ -30,8 +30,9 @@ from ingot.simulation.domestic_transition import (DomesticGaussianSpec,
     domestic_transition, innovation_cross_covariance)
 from ingot.simulation.lgm import DiscountCurve, LGM1F, parameter_fingerprint
 from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerprint
-from ingot.products.ore_ccs_contract import (CCSCoupon, CCSContractBook,
-    CCSPrincipalEvent, _CONVENTIONS_SHA256, _PORTFOLIO_SHA256)
+from ingot.products.ccs import CCSCoupon, CCSContractBook, CCSPrincipalEvent
+from ingot.products.gaussian_moments import gaussian_exponential_moment
+from ingot.adapters.product_inputs.ore_ccs import _CONVENTIONS_SHA256, _PORTFOLIO_SHA256
 
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
 from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _qd, _py, _index
@@ -130,19 +131,14 @@ class _MomentCache:
             variables.append((kind, end, weight, coefficient, mean, covariance))
         if not variables:
             return np.ones(len(self.paths.identity.path_ids))
-        log_mean = np.zeros(len(self.paths.identity.path_ids))
-        variance = 0.0
-        for _, _, _, coefficient, mean, _ in variables:
-            log_mean += coefficient * mean
+        means = np.stack([np.asarray(variable[4], dtype=float) for variable in variables], axis=-1)
+        coefficients = np.asarray([variable[3] for variable in variables], dtype=float)
+        covariance = np.zeros((len(variables), len(variables)))
         for i, (kind_a, end_a, wa, ca, _, cov_a) in enumerate(variables):
             for j, (kind_b, end_b, wb, cb, _, _) in enumerate(variables):
-                cov = (float(wa @ cov_a @ wb) if end_a == end_b
-                       else self._cov(t, end_a, wa, end_b, wb))
-                variance += ca * cb * cov
-        result = np.exp(log_mean + 0.5 * variance)
-        if not np.isfinite(result).all():
-            raise ExposureCCSPathError("nonfinite conditional CCS exponential moment")
-        return result
+                covariance[i, j] = (float(wa @ cov_a @ wb) if end_a == end_b
+                                    else self._cov(t, end_a, wa, end_b, wb))
+        return gaussian_exponential_moment(means, covariance, coefficients)
 
 def _event_rate(coupon: CCSCoupon, row: int, date_index: Mapping[date, int],
                 paths: DomesticGaussianPaths, projection: DiscountCurve,

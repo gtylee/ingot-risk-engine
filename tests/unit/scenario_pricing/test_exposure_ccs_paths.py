@@ -12,8 +12,8 @@ from ingot.curve_views import ContinuousCurveView
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.market_builders.exposure_usd import ExposureUsdSources
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
-from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
-from ingot.products.ore_ccs_contract import compile_exposure_ccs
+from ingot.adapters.product_inputs.exposure_ccs_pricing import price_original_exposure_ccs
+from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_pricing import price_exposure_ccs_paths
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
 from ingot.adapters.report_inputs.exposure_ccs_report import build_original_exposure_ccs_reports

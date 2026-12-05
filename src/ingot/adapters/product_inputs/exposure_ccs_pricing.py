@@ -18,7 +18,8 @@ import QuantLib as ql
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.market_builders.exposure_usd import ExposureUsdSources
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
-from ingot.products.ore_ccs_contract import compile_exposure_ccs
+from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+from ingot.products.ccs import signed_coupon_amount
 
 
 class ExposureCCSPricingError(ValueError):
@@ -205,7 +206,7 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
                                               market.asof, projections[coupon.index], fixings)
                     residuals.append(residual)
                     rate = forward + coupon.spread
-                signed = (-1 if coupon.payer else 1) * notional * coupon.accrual * rate
+                signed = signed_coupon_amount(notional, coupon.accrual, rate, coupon.payer)
                 df = (eur_discount if coupon.currency == "EUR" else usd_discount).discount(
                     _qd(coupon.payment_date))
                 fx = pricing.local_to_eur(coupon.currency)

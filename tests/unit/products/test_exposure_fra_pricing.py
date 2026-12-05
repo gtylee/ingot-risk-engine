@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.products.exposure_fra_pricing import price_original_exposure_fra
+from ingot.adapters.product_inputs.exposure_fra_pricing import price_original_exposure_fra
 
 
 ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")

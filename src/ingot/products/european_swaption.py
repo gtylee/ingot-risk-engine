@@ -11,6 +11,8 @@ from math import isfinite
 
 import QuantLib as ql
 
+from ingot.conventions.indices import make_index
+
 
 def _date(value: date, name: str) -> ql.Date:
     if isinstance(value, datetime) or not isinstance(value, date):
@@ -20,39 +22,63 @@ def _date(value: date, name: str) -> ql.Date:
 
 @dataclass(frozen=True, slots=True)
 class UnderlyingSwap:
-    """Constant-notional EUR fixed/6M Ibor swap with explicit schedules."""
+    """Constant-notional fixed/Ibor swap with resolved market conventions."""
 
     start_date: date
     end_date: date
     notional: float
     fixed_rate: float
     payer: bool
-    fixed_tenor: str = "1Y"
-    float_tenor: str = "6M"
-    calendar: str = "TARGET"
-    convention: str = "ModifiedFollowing"
-    fixed_day_count: str = "30/360"
-    float_day_count: str = "ACT/360"
-    fixing_days: int = 2
+    currency: str
+    index_name: str
+    fixed_tenor: str
+    float_tenor: str
+    fixed_calendar: ql.Calendar
+    float_calendar: ql.Calendar
+    index_calendar: ql.Calendar
+    fixed_convention: int
+    float_convention: int
+    payment_convention: int
+    fixed_day_count: ql.DayCounter
+    float_day_count: ql.DayCounter
+    fixing_days: int
+    schedule_rule: int = ql.DateGeneration.Forward
+    end_of_month: bool = False
 
     def __post_init__(self):
         _date(self.start_date, "swap start")
         _date(self.end_date, "swap end")
         if self.start_date >= self.end_date:
             raise ValueError("swap start must precede end")
-        if not isfinite(self.notional) or self.notional <= 0 or not isfinite(self.fixed_rate):
+        if (isinstance(self.notional, bool) or not isfinite(self.notional)
+                or self.notional <= 0 or not isfinite(self.fixed_rate)):
             raise ValueError("notional must be positive and fixed rate finite")
-        if not isinstance(self.payer, bool) or self.fixing_days < 0:
+        if (not isinstance(self.payer, bool) or isinstance(self.fixing_days, bool)
+                or not isinstance(self.fixing_days, int) or self.fixing_days < 0):
             raise ValueError("payer must be bool and fixing days nonnegative")
-        if (self.fixed_tenor, self.float_tenor, self.calendar, self.convention,
-                self.fixed_day_count, self.float_day_count) != (
-                "1Y", "6M", "TARGET", "ModifiedFollowing", "30/360", "ACT/360"):
-            raise ValueError("only TARGET annual fixed/6M Ibor schedules and declared day counts are supported")
+        if (not self.currency or not self.index_name or not self.fixed_tenor
+                or not self.float_tenor):
+            raise ValueError("currency, index and both schedule tenors must be explicit")
+        if any(not isinstance(calendar, ql.Calendar) for calendar in
+               (self.fixed_calendar, self.float_calendar, self.index_calendar)):
+            raise ValueError("schedule and index calendars must be resolved QuantLib calendars")
+        if any(not isinstance(day_count, ql.DayCounter) for day_count in
+               (self.fixed_day_count, self.float_day_count)):
+            raise ValueError("fixed and floating day counts must be resolved QuantLib values")
+        try:
+            ql.Period(self.fixed_tenor)
+            ql.Period(self.float_tenor)
+        except Exception as exc:
+            raise ValueError("unsupported swap tenor") from exc
+        if (isinstance(self.schedule_rule, bool)
+                or self.schedule_rule not in {ql.DateGeneration.Forward, ql.DateGeneration.Backward}
+                or not isinstance(self.end_of_month, bool)):
+            raise ValueError("unsupported schedule generation rule")
 
 
 @dataclass(frozen=True, slots=True)
 class Premium:
-    """Positive premium paid by a long option in underlying EUR currency."""
+    """Positive premium paid by a long option in underlying currency."""
 
     amount: float
     pay_date: date
@@ -116,7 +142,7 @@ class SwaptionPrice:
 def price_european_swaption(spec: EuropeanSwaptionSpec, *, asof: date,
                             discount_curve: ql.YieldTermStructureHandle,
                             forwarding_curve: ql.YieldTermStructureHandle) -> SwaptionPrice:
-    """Return signed EUR PV before exercise, restoring QuantLib evaluation date.
+    """Return signed underlying-currency PV before exercise.
 
     Exercise-day valuation needs an explicit event-time/exercise policy that
     this prerequisite does not carry. Post-expiry physical exercise can leave
@@ -147,19 +173,25 @@ def price_european_swaption(spec: EuropeanSwaptionSpec, *, asof: date,
             return SwaptionPrice(0.0, premium_pv, premium_pv, None, None)
         u = spec.underlying
         start, end, expiry = _date(u.start_date, "swap start"), _date(u.end_date, "swap end"), _date(spec.expiry, "expiry")
-        calendar = ql.TARGET()
-        convention = ql.ModifiedFollowing
-        fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), calendar,
-                                     convention, convention, ql.DateGeneration.Forward, False)
-        float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), calendar,
-                                     convention, convention, ql.DateGeneration.Forward, False)
-        index = ql.IborIndex("EUR-EURIBOR", ql.Period(6, ql.Months), u.fixing_days,
-                             ql.EURCurrency(), calendar, convention, False,
-                             ql.Actual360(), forwarding_curve)
+        index = make_index(u.index_name, forwarding_curve=forwarding_curve)
+        if (index.currency().code().upper() != u.currency.upper()
+                or index.tenor() != ql.Period(u.float_tenor)
+                or index.fixingCalendar().name() != u.index_calendar.name()
+                or index.fixingDays() != u.fixing_days):
+            raise ValueError("underlying currency, index, tenor, calendar or fixing lag do not agree")
+        if not all(isinstance(value, int) and not isinstance(value, bool) for value in (
+                u.fixed_convention, u.float_convention, u.payment_convention)):
+            raise ValueError("schedule and payment conventions must be resolved QuantLib values")
+        fixed_schedule = ql.Schedule(start, end, ql.Period(u.fixed_tenor), u.fixed_calendar,
+                                     u.fixed_convention, u.fixed_convention,
+                                     u.schedule_rule, u.end_of_month)
+        float_schedule = ql.Schedule(start, end, ql.Period(u.float_tenor), u.float_calendar,
+                                     u.float_convention, u.float_convention,
+                                     u.schedule_rule, u.end_of_month)
         swap = ql.VanillaSwap(ql.VanillaSwap.Payer if u.payer else ql.VanillaSwap.Receiver,
                               u.notional, fixed_schedule, u.fixed_rate,
-                              ql.Thirty360(ql.Thirty360.BondBasis), float_schedule,
-                              index, 0.0, ql.Actual360(), convention)
+                              u.fixed_day_count, float_schedule,
+                              index, 0.0, u.float_day_count, u.payment_convention)
         swap.setPricingEngine(ql.DiscountingSwapEngine(discount_curve))
         try:
             fair_rate = float(swap.fairRate())

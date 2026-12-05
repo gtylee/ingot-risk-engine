@@ -6,6 +6,7 @@ import pytest
 
 from ingot.products import (EuropeanSwaptionSpec, Premium, UnderlyingSwap,
                             price_european_swaption)
+from ingot.conventions.indices import make_index
 
 
 ASOF = date(2025, 1, 2)
@@ -21,11 +22,24 @@ def curves(asof=ASOF, rate=.025):
 
 
 def spec(**changes):
-    values = dict(underlying=UnderlyingSwap(START, END, 1_000_000, .03, True),
+    values = dict(underlying=underlying(),
                   expiry=EXPIRY, settlement="Physical", settlement_method="PhysicalOTC",
                   settlement_date=START, volatility_type="normal", volatility=.01)
     values.update(changes)
     return EuropeanSwaptionSpec(**values)
+
+
+def underlying(**changes):
+    values = dict(start_date=START, end_date=END, notional=1_000_000,
+        fixed_rate=.03, payer=True, currency="EUR", index_name="EUR-EURIBOR-6M",
+        fixed_tenor="1Y", float_tenor="6M", fixed_calendar=ql.TARGET(),
+        float_calendar=ql.TARGET(), index_calendar=ql.TARGET(),
+        fixed_convention=ql.ModifiedFollowing,
+        float_convention=ql.ModifiedFollowing, payment_convention=ql.ModifiedFollowing,
+        fixed_day_count=ql.Thirty360(ql.Thirty360.BondBasis),
+        float_day_count=ql.Actual360(), fixing_days=2)
+    values.update(changes)
+    return UnderlyingSwap(**values)
 
 
 def price(contract, asof=ASOF):
@@ -47,6 +61,13 @@ def test_engine_matches_independent_analytic_formula(volatility_type, volatility
         unit = ql.blackFormula(ql.Option.Call, .03, result.fair_rate,
                                volatility * maturity ** .5, 1.0, displacement)
     assert result.option_pv == pytest.approx(result.fixed_annuity * unit, rel=1e-11, abs=1e-8)
+
+
+def test_original_eur_convention_reference_value_is_unchanged():
+    result = price(spec(), ASOF)
+    assert result.option_pv == pytest.approx(9417.819421825125, abs=1e-9)
+    assert result.fair_rate == pytest.approx(.02532915784960091, abs=1e-14)
+    assert result.fixed_annuity == pytest.approx(4524663.853619948, abs=1e-8)
 
 
 def test_payer_receiver_parity_and_short_position():
@@ -150,3 +171,30 @@ def test_curve_date_mismatch_rejected():
     with pytest.raises(ValueError, match="reference dates"):
         price_european_swaption(spec(), asof=ASOF,
                                 discount_curve=discount, forwarding_curve=forward)
+
+
+def test_gbp_index_and_independent_discount_projection_curves_are_bound_explicitly():
+    index = make_index("GBP-LIBOR-6M")
+    gbp = underlying(currency="GBP", index_name="GBP-LIBOR-6M",
+        fixed_tenor="6M", fixed_calendar=ql.TARGET(),
+        float_calendar=index.fixingCalendar(), index_calendar=index.fixingCalendar(),
+        fixed_day_count=ql.Actual365Fixed(), float_day_count=ql.Actual360(),
+        fixing_days=index.fixingDays())
+    q_asof = ql.Date(ASOF.day, ASOF.month, ASOF.year)
+    discount = ql.YieldTermStructureHandle(ql.FlatForward(q_asof, .015, ql.Actual365Fixed()))
+    forwarding = ql.YieldTermStructureHandle(ql.FlatForward(q_asof, .035, ql.Actual365Fixed()))
+    result = price_european_swaption(spec(underlying=gbp), asof=ASOF,
+        discount_curve=discount, forwarding_curve=forwarding)
+    assert result.fair_rate > .02
+    assert result.option_pv > 0
+    same_curve = price_european_swaption(spec(underlying=gbp), asof=ASOF,
+        discount_curve=discount, forwarding_curve=discount)
+    assert result.fair_rate != pytest.approx(same_curve.fair_rate, abs=1e-6)
+
+
+def test_index_currency_or_schedule_calendar_mismatch_is_rejected():
+    mismatched = underlying(currency="GBP", index_name="GBP-LIBOR-6M")
+    discount, forwarding = curves()
+    with pytest.raises(ValueError, match="currency, index, tenor, calendar or fixing lag"):
+        price_european_swaption(spec(underlying=mismatched), asof=ASOF,
+            discount_curve=discount, forwarding_curve=forwarding)

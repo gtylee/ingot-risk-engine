@@ -7,24 +7,14 @@ Projection and trade payment discounting retain separate source curve roles.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, timedelta
 from hashlib import sha256
-from math import erf, isfinite, sqrt
-from pathlib import Path
-from typing import Mapping
+from math import isfinite
 
-import numpy as np
 import QuantLib as ql
-import xml.etree.ElementTree as ET
 
-from ingot.curve_views import ContinuousCurveView, ModelClockCurveView, curve_fingerprint
-from ingot.products.raw_capfloor import RawUsdCapFloorCase
-from ingot.exposure import TradeMarkCube
-from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths,
-                              model_spec_fingerprint, parameter_fingerprint)
-from ingot.scenario_identity import canonical_day_counter
-from ingot.scenario_identity import ScenarioIdentity
+from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
+from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
 
 Curve = ContinuousCurveView | ModelClockCurveView
 from ingot.adapters.scenario_inputs.capfloor_types import CapFloorPathValues
@@ -62,7 +52,6 @@ def exposure_capfloor_scenario_curves(assembly, dates) -> tuple[Curve,Curve]:
     those selected QL curves, then clock-mapped to ACT/365F for LGM paths.
     """
     from ingot.market_builders.exposure_assembly import ExposureMarketAssembly
-    from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
     if not isinstance(assembly, ExposureMarketAssembly) or "CapFloor" not in assembly.product_types:
         raise TypeError("source-bound Exposure cap/floor market assembly required")
     case = read_raw_usd_capfloor_case(assembly.entrypoint)
@@ -94,43 +83,6 @@ def exposure_capfloor_scenario_curves(assembly, dates) -> tuple[Curve,Curve]:
         for day in dates:
             curve.discount_date(day)
     return discount,projection
-
-def _bachelier(forward: np.ndarray, strike: float, stddev: float, call: bool) -> np.ndarray:
-    if stddev <= 0:
-        return np.maximum(forward-strike,0.0) if call else np.maximum(strike-forward,0.0)
-    z = (forward-strike)/stddev
-    cdf = .5*(1.0+np.vectorize(erf)(z/sqrt(2.0)))
-    density = np.exp(-.5*z*z)/sqrt(2.0*np.pi)
-    return ((forward-strike)*cdf+stddev*density if call
-            else (strike-forward)*(1.0-cdf)+stddev*density)
-
-def _source_capfloor_vol_decay(case: RawUsdCapFloorCase) -> tuple[Path,str]:
-    """Read the selected simulation config's cap/floor volatility decay mode."""
-    ore_path = case.source_paths[0]
-    root = ET.parse(ore_path).getroot()
-    analytics = root.findall("./Analytics/Analytic[@type='simulation']")
-    if len(analytics) != 1:
-        raise ValueError("one selected simulation analytic is required for cap/floor vol decay")
-    analytic = analytics[0]
-    active = analytic.findall("./Parameter[@name='active']")
-    selected = analytic.findall("./Parameter[@name='simulationConfigFile']")
-    if (len(active) != 1 or (active[0].text or "").strip().upper() != "Y"
-            or len(selected) != 1 or not (selected[0].text or "").strip()):
-        raise ValueError("active simulation analytic must select one simulation config")
-    filename = (selected[0].text or "").strip()
-    if Path(filename).name != filename or filename in {".", ".."}:
-        raise ValueError("simulationConfigFile must be a file in the selected raw Input directory")
-    simulation_path = (ore_path.parent / filename).resolve()
-    if simulation_path.parent != ore_path.parent.resolve() or not simulation_path.is_file():
-        raise ValueError("selected simulation config must resolve within the raw Input directory")
-    simulation = ET.parse(simulation_path).getroot()
-    vol_groups = simulation.findall(".//CapFloorVolatilities")
-    if len(vol_groups) != 1:
-        raise ValueError("one cap/floor volatility simulation config is required")
-    decay_nodes = vol_groups[0].findall("./ReactionToTimeDecay")
-    if len(decay_nodes) != 1 or not (decay_nodes[0].text or "").strip():
-        raise ValueError("one explicit cap/floor ReactionToTimeDecay is required")
-    return simulation_path, (decay_nodes[0].text or "").strip()
 
 def _constant_variance_source_vol(surface, asof: date, observation: date,
                                   fixing: date, strike: float,

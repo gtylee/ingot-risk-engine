@@ -34,7 +34,7 @@ from ingot.market.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
 from ingot.market.minimal_setup_fx_vol import (MinimalFxVolClosure,
     build_minimal_setup_eurgbp_fx_vol)
 from ingot.portfolio_cube import PortfolioValuationCube
-from ingot.products.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
+from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
     value_original_minimal_setup_portfolio)
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic

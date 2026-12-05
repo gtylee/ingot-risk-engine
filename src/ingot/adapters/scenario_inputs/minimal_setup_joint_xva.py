@@ -25,7 +25,7 @@ from ingot.market.minimal_setup_credit import (
     build_minimal_setup_credit_funding_closure,
 )
 from ingot.portfolio_cube import PortfolioValuationCube
-from ingot.products.minimal_setup_portfolio import (
+from ingot.adapters.product_inputs.minimal_setup_portfolio import (
     MinimalSetupPortfolioDiagnostic,
     value_original_minimal_setup_portfolio,
 )

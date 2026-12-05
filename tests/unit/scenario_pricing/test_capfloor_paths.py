@@ -8,11 +8,12 @@ import QuantLib as ql
 import pytest
 
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
-from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
-from ingot.products.raw_capfloor_pricing import _source_fixings
+from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.adapters.product_inputs.raw_capfloor import read_capfloor_vol_decay
+from ingot.adapters.product_inputs.raw_capfloor_pricing import _source_fixings
 from ingot.adapters.scenario_inputs.capfloor_exposure import price_exposure_capfloor_paths
 from ingot.adapters.scenario_inputs.capfloor_market import (
-    _constant_variance_source_vol, _source_capfloor_vol_decay,
+    _constant_variance_source_vol,
     exposure_capfloor_scenario_curves)
 from ingot.adapters.scenario_inputs.capfloor_pricing import price_capfloor_paths
 from ingot.adapters.scenario_inputs.capfloor_types import capfloor_to_trade_mark_cube
@@ -175,7 +176,7 @@ def test_constant_variance_surface_uses_remaining_option_tenor(scenario):
 
 def test_unsupported_source_decay_mode_fails_closed(scenario,tmp_path):
     assembly,case,fixings,params,paths = scenario
-    original_simulation,mode = _source_capfloor_vol_decay(case)
+    original_simulation,mode = read_capfloor_vol_decay(case)
     assert mode == 'ConstantVariance'
     input_dir = tmp_path/'Input'
     input_dir.mkdir()
@@ -269,7 +270,7 @@ def test_missing_or_changed_raw_inputs_and_alternate_vol_source_fail_closed(scen
     mutated_portfolio.write_text(raw_portfolio.read_text().replace(
         '<Payer>true</Payer>','<Payer>false</Payer>',1))
     source_paths = list(case.source_paths); source_paths[1] = mutated_portfolio
-    with pytest.raises(ValueError,match='Payer=true only'):
+    with pytest.raises(ValueError,match='source changed after contract compilation'):
         price_capfloor_paths(replace(case,source_paths=tuple(source_paths)),
             'cap_01',paths,discount,projection,params,
             assembly.cubic_optionlet_diagnostic,historical_fixings=fixings)

@@ -17,8 +17,8 @@ import QuantLib as ql
 from ingot.exposure import TradeMarkCube
 from ingot.market_builders.exposure_assembly import ExposureMarketAssembly
 from ingot.ore_definitions.npv import parse_npv_report_config
-from ingot.products.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade, read_raw_usd_capfloor_case
-from ingot.products.raw_capfloor_pricing import (
+from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade, read_raw_usd_capfloor_case
+from ingot.adapters.product_inputs.raw_capfloor_pricing import (
     RawCapFloorPricingDiagnostic, RawCapFloorTradePrice, price_original_exposure_capfloors,
 )
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)

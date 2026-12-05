@@ -1,8 +1,7 @@
-"""Bounded raw ORE USD cap/floor/collar contract and QuantLib pricing adapter.
+"""Bounded reader for the raw ORE USD cap/floor Exposure source.
 
-The original Exposure case also requests simulation and XVA. This module
-reads only its deterministic product and quote selectors; it does not build
-the source market or claim the original run's NPV/XVA output.
+This adapter accepts only the declared source shape and returns resolved
+product contracts plus raw market selectors and provenance.
 """
 from __future__ import annotations
 
@@ -14,6 +13,10 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
+
+from ingot.conventions.daycounts import day_counter
+from ingot.conventions.indices import make_index
+from ingot.products.capfloor import CapFloorContract
 
 
 def _date(text: str) -> date:
@@ -37,33 +40,15 @@ def _fields(node: ET.Element, expected: set[str], label: str) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class RawUsdCapFloorTrade:
-    trade_id: str
-    option_type: str
-    position: int
-    start: date
-    end: date
-    notional: float
-    cap_strike: float | None
-    floor_strike: float | None
+class RawUsdCapFloorTrade(CapFloorContract):
     counterparty: str
     netting_set: str
+    payer: bool
 
     def __post_init__(self):
-        if not self.trade_id or not self.counterparty or not self.netting_set:
-            raise ValueError("trade, counterparty and netting set IDs are required")
-        if self.option_type not in {"cap", "floor", "collar"} or self.position not in {-1, 1}:
-            raise ValueError("unsupported cap/floor type or position")
-        if (self.option_type == "cap") != (self.cap_strike is not None) and self.option_type != "collar":
-            raise ValueError("cap strike does not match option type")
-        if (self.option_type == "floor") != (self.floor_strike is not None) and self.option_type != "collar":
-            raise ValueError("floor strike does not match option type")
-        if self.option_type == "collar" and (self.cap_strike is None or self.floor_strike is None):
-            raise ValueError("collar requires cap and floor strikes")
-        if self.start >= self.end or not isfinite(self.notional) or self.notional <= 0:
-            raise ValueError("trade dates/notional are invalid")
-        if any(not isfinite(x) for x in (self.cap_strike, self.floor_strike) if x is not None):
-            raise ValueError("strikes must be finite")
+        super(RawUsdCapFloorTrade, self).__post_init__()
+        if not self.counterparty or not self.netting_set or not isinstance(self.payer, bool):
+            raise ValueError("trade envelope and payer direction are required")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,31 +73,46 @@ class RawUsdCapFloorCase:
     source_sha256: tuple[str, str, str, str, str, str]
 
 
-@dataclass(frozen=True, slots=True)
-class RawCapFloorPrice:
-    trade_id: str
-    currency: str
-    signed_npv: float
-    unsigned_ql_npv: float
-    market_roles: "SuppliedCapFloorMarketRoles"
-    source: str = "caller_supplied_ql_market"
+def read_capfloor_vol_decay(case: RawUsdCapFloorCase) -> tuple[Path, str]:
+    """Resolve the selected source simulation config and vol decay mode."""
+    ore_path = case.source_paths[0]
+    root = ET.parse(ore_path).getroot()
+    analytics = root.findall("./Analytics/Analytic[@type='simulation']")
+    if len(analytics) != 1:
+        raise ValueError("one selected simulation analytic is required for cap/floor vol decay")
+    analytic = analytics[0]
+    active = analytic.findall("./Parameter[@name='active']")
+    selected = analytic.findall("./Parameter[@name='simulationConfigFile']")
+    if (len(active) != 1 or (active[0].text or "").strip().upper() != "Y"
+            or len(selected) != 1 or not (selected[0].text or "").strip()):
+        raise ValueError("active simulation analytic must select one simulation config")
+    filename = (selected[0].text or "").strip()
+    if Path(filename).name != filename or filename in {".", ".."}:
+        raise ValueError("simulationConfigFile must be a file in the selected raw Input directory")
+    simulation_path = (ore_path.parent / filename).resolve()
+    if simulation_path.parent != ore_path.parent.resolve() or not simulation_path.is_file():
+        raise ValueError("selected simulation config must resolve within the raw Input directory")
+    simulation = ET.parse(simulation_path).getroot()
+    vol_groups = simulation.findall(".//CapFloorVolatilities")
+    if len(vol_groups) != 1:
+        raise ValueError("one cap/floor volatility simulation config is required")
+    decay_nodes = vol_groups[0].findall("./ReactionToTimeDecay")
+    if len(decay_nodes) != 1 or not (decay_nodes[0].text or "").strip():
+        raise ValueError("one explicit cap/floor ReactionToTimeDecay is required")
+    return simulation_path, (decay_nodes[0].text or "").strip()
 
 
-@dataclass(frozen=True, slots=True)
-class SuppliedCapFloorMarketRoles:
-    """Caller labels for actual handles; labels do not assert source calibration."""
-
-    pricing_discount: str
-    projection: str
-    optionlet_surface: str
-    stripping_discount: str
-    origin: str
-
-    def __post_init__(self):
-        if any(not isinstance(x, str) or not x.strip() for x in (
-                self.pricing_discount, self.projection, self.optionlet_surface,
-                self.stripping_discount, self.origin)):
-            raise ValueError("all supplied market provenance roles are required")
+def assert_raw_capfloor_sources_unchanged(case: RawUsdCapFloorCase) -> None:
+    """Reject stale typed contracts after any selected raw input changes."""
+    if len(case.source_paths) != len(case.source_sha256):
+        raise ValueError("raw cap/floor source identity is incomplete")
+    for path, expected in zip(case.source_paths, case.source_sha256):
+        try:
+            actual = sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ValueError(f"raw cap/floor source is unavailable: {path.name}") from exc
+        if actual != expected:
+            raise ValueError(f"raw cap/floor source changed after contract compilation: {path.name}")
 
 
 def read_raw_usd_capfloor_case(ore_xml: Path) -> RawUsdCapFloorCase:
@@ -287,10 +287,22 @@ def read_raw_usd_capfloor_case(ore_xml: Path) -> RawUsdCapFloorCase:
         envelope = trade.find("Envelope")
         if envelope is None:
             raise ValueError("trade Envelope required")
-        trades.append(RawUsdCapFloorTrade(trade.get("id", ""),
-                       "collar" if cap is not None and floor is not None else "cap" if cap is not None else "floor",
-                       position, _date(_one(rules, "StartDate")), _date(_one(rules, "EndDate")),
-                       amount, cap, floor, _one(envelope, "CounterParty"), _one(envelope, "NettingSetId")))
+        payer_value = _one(leg, "Payer").strip().lower()
+        if payer_value not in {"true", "false"}:
+            raise ValueError("cap/floor Payer must be true or false")
+        trades.append(RawUsdCapFloorTrade(
+            trade_id=trade.get("id", ""),
+            option_type="collar" if cap is not None and floor is not None else "cap" if cap is not None else "floor",
+            position=position, start=_date(_one(rules, "StartDate")), end=_date(_one(rules, "EndDate")),
+            notional=amount, cap_strike=cap, floor_strike=floor,
+            currency="USD", index_name="USD-LIBOR-3M", tenor="3M",
+            calendar=ql.UnitedStates(ql.UnitedStates.Settlement),
+            index_calendar=make_index("USD-LIBOR-3M").fixingCalendar(),
+            schedule_convention=ql.ModifiedFollowing, term_convention=ql.ModifiedFollowing,
+            payment_convention=ql.ModifiedFollowing, schedule_rule=ql.DateGeneration.Forward,
+            end_of_month=False, day_count=day_counter("ACT/360"), fixing_days=2,
+            gearing=1.0, spread=0.0, counterparty=_one(envelope, "CounterParty"),
+            netting_set=_one(envelope, "NettingSetId"), payer=payer_value == "true"))
     if not trades or len({x.trade_id for x in trades}) != len(trades):
         raise ValueError("selected portfolio must contain unique cap/floor trade IDs")
     sources = (ore_xml, portfolio, config, market_config, market_data, engines)
@@ -300,82 +312,3 @@ def read_raw_usd_capfloor_case(ore_xml: Path) -> RawUsdCapFloorCase:
                               "BicubicSpline (implicit)", expiries, strikes, len(selected),
                               tuple(trades), sources,
                               tuple(sha256(path.read_bytes()).hexdigest() for path in sources))
-
-
-def price_raw_usd_capfloor(trade: RawUsdCapFloorTrade, *, asof: date,
-                           discount_curve: ql.YieldTermStructureHandle,
-                           forwarding_curve: ql.YieldTermStructureHandle,
-                           optionlet_volatility: ql.OptionletVolatilityStructureHandle,
-                           historical_fixings: dict[date, float],
-                           market_roles: SuppliedCapFloorMarketRoles,
-                           today_fixing_policy: str = "require") -> RawCapFloorPrice:
-    """Price a supplied market with QL; caller bears all market provenance."""
-    q_asof = ql.Date(asof.day, asof.month, asof.year)
-    if today_fixing_policy != "require":
-        raise ValueError("today fixing policy must explicitly require supplied fixings")
-    try:
-        discount_curve.currentLink()
-        forwarding_curve.currentLink()
-        optionlet_volatility.currentLink()
-    except RuntimeError as exc:
-        raise ValueError("discount, forwarding and optionlet-vol handles are required") from exc
-    if (discount_curve.referenceDate() != q_asof or forwarding_curve.referenceDate() != q_asof
-            or optionlet_volatility.referenceDate() != q_asof):
-        raise ValueError("all supplied market references must equal asof")
-    if any(day > asof or not isfinite(float(value)) for day, value in historical_fixings.items()):
-        raise ValueError("historical_fixings must be finite and no later than asof")
-    old = ql.Settings.instance().evaluationDate
-    old_at_par = ql.IborCoupon.usingAtParCoupons()
-    old_today = ql.Settings.instance().enforcesTodaysHistoricFixings
-    index = None
-    added_fixings = False
-    try:
-        ql.Settings.instance().evaluationDate = q_asof
-        ql.Settings.instance().enforcesTodaysHistoricFixings = True
-        ql.IborCoupon.createIndexedCoupons()
-        calendar = ql.UnitedStates(ql.UnitedStates.Settlement)
-        start = ql.Date(trade.start.day, trade.start.month, trade.start.year)
-        end = ql.Date(trade.end.day, trade.end.month, trade.end.year)
-        schedule = ql.Schedule(start, end, ql.Period("3M"), calendar,
-                               ql.ModifiedFollowing, ql.ModifiedFollowing,
-                               ql.DateGeneration.Forward, False)
-        index = ql.USDLibor(ql.Period("3M"), forwarding_curve)
-        required = set()
-        for i in range(len(schedule) - 1):
-            fixing = index.fixingDate(schedule[i])
-            if schedule[i + 1] > q_asof and fixing <= q_asof:
-                required.add(date(fixing.year(), fixing.month(), fixing.dayOfMonth()))
-        missing = required - set(historical_fixings)
-        if missing:
-            raise ValueError("missing required historical USD-LIBOR fixing(s): "
-                             + ", ".join(day.isoformat() for day in sorted(missing)))
-        if historical_fixings and index.name() in ql.IndexManager.instance().histories():
-            raise ValueError("pre-existing USD-LIBOR fixing history prevents isolated caller fixings")
-        for day, value in historical_fixings.items():
-            index.addFixing(ql.Date(day.day, day.month, day.year), float(value))
-            added_fixings = True
-        leg = ql.IborLeg([trade.notional], schedule, index, ql.Actual360(),
-                         ql.ModifiedFollowing, [2], [1.], [0.],
-                         withIndexedCoupons=True)
-        if trade.option_type == "cap":
-            instrument = ql.Cap(leg, [trade.cap_strike])
-        elif trade.option_type == "floor":
-            instrument = ql.Floor(leg, [trade.floor_strike])
-        else:
-            instrument = ql.Collar(leg, [trade.cap_strike], [trade.floor_strike])
-        instrument.setPricingEngine(ql.BachelierCapFloorEngine(discount_curve,
-                                                                optionlet_volatility))
-        unsigned = float(instrument.NPV())
-        if not isfinite(unsigned):
-            raise ValueError("QuantLib cap/floor NPV is nonfinite")
-        return RawCapFloorPrice(trade.trade_id, "USD", trade.position * unsigned, unsigned,
-                                market_roles)
-    finally:
-        if added_fixings and index is not None:
-            index.clearFixings()
-        if old_at_par:
-            ql.IborCoupon.createAtParCoupons()
-        else:
-            ql.IborCoupon.createIndexedCoupons()
-        ql.Settings.instance().evaluationDate = old
-        ql.Settings.instance().enforcesTodaysHistoricFixings = old_today

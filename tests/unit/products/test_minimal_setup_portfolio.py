@@ -6,7 +6,7 @@ from shutil import copy2
 import QuantLib as ql
 import pytest
 
-from ingot.products.minimal_setup_portfolio import (
+from ingot.adapters.product_inputs.minimal_setup_portfolio import (
     _ibor_projection_dates, value_original_minimal_setup_portfolio)
 from ingot.errors import UnsupportedInputError
 

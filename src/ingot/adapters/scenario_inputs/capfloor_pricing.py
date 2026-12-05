@@ -7,28 +7,26 @@ Projection and trade payment discounting retain separate source curve roles.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, timedelta
 from hashlib import sha256
-from math import erf, isfinite, sqrt
-from pathlib import Path
+from math import isfinite, sqrt
 from typing import Mapping
 
 import numpy as np
 import QuantLib as ql
-import xml.etree.ElementTree as ET
 
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView, curve_fingerprint
-from ingot.products.raw_capfloor import RawUsdCapFloorCase
-from ingot.exposure import TradeMarkCube
+from ingot.adapters.product_inputs.raw_capfloor import (RawUsdCapFloorCase,
+    assert_raw_capfloor_sources_unchanged, read_capfloor_vol_decay)
+from ingot.products.capfloor import (bachelier_optionlet_unit_value,
+    capfloor_forward_from_bonds)
 from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths,
                               model_spec_fingerprint, parameter_fingerprint)
 from ingot.scenario_identity import canonical_day_counter
-from ingot.scenario_identity import ScenarioIdentity
 
 from ingot.adapters.scenario_inputs.capfloor_types import CapFloorPathValues
-from ingot.adapters.scenario_inputs.capfloor_market import (Curve, _pydate, _bachelier,
-    _source_capfloor_vol_decay, _constant_variance_source_vol)
+from ingot.adapters.scenario_inputs.capfloor_market import (Curve, _pydate,
+    _constant_variance_source_vol)
 
 def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                          paths: ScenarioPaths, discount_curve: Curve,
@@ -48,18 +46,15 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
     """
     if not isinstance(case, RawUsdCapFloorCase):
         raise TypeError("pinned raw cap/floor case is required")
+    assert_raw_capfloor_sources_unchanged(case)
     matches = [row for row in case.trades if row.trade_id == trade_id]
     if len(matches) != 1:
         raise ValueError("trade_id must select exactly one original raw contract")
     trade = matches[0]
-    simulation_config_path, decay_mode = _source_capfloor_vol_decay(case)
+    simulation_config_path, decay_mode = read_capfloor_vol_decay(case)
     if decay_mode != "ConstantVariance":
         raise ValueError("USD cap/floor path diagnostic supports ConstantVariance decay only")
-    raw_trade = [node for node in ET.parse(case.source_paths[1]).getroot().findall('./Trade')
-                 if node.get('id') == trade_id]
-    payer_nodes = (raw_trade[0].findall('./CapFloorData/LegData/Payer')
-                   if len(raw_trade) == 1 else [])
-    if len(payer_nodes) != 1 or (payer_nodes[0].text or '').strip().lower() != 'true':
+    if not trade.payer:
         raise ValueError("original Exposure cap/floor path adapter supports Payer=true only")
     position = trade.position
     cap_strike = trade.cap_strike
@@ -197,7 +192,7 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                 xv = rate_paths[fi]
                 pv = model.conditional_bond(ftime,discount_curve.time_from_date(value_date),xv,discount_curve)
                 pe = model.conditional_bond(ftime,discount_curve.time_from_date(forecast_end),xv,discount_curve)
-                locked = (basis*pv/pe-1.0)/index_accrual
+                locked = capfloor_forward_from_bonds(basis, pv, pe, 1.0, index_accrual)
             if not np.isfinite(locked).all():
                 raise ValueError("scenario fixed index rate must be finite")
             for di,(day,t) in enumerate(zip(dates,times)):
@@ -231,14 +226,16 @@ def price_capfloor_paths(case: RawUsdCapFloorCase, trade_id: str,
                     variance = model.zeta(ftime)-model.zeta(t)
                     adjustment = np.exp((model.H(etime)-model.H(vtime))
                         *(model.H(etime)-model.H(ptime))*variance)
-                    forward = (basis*pv/pe*adjustment-1.0)/index_accrual
+                    forward = capfloor_forward_from_bonds(
+                        basis, pv, pe, adjustment, index_accrual)
                     pay_bond = model.conditional_bond(t,ptime,x,discount_curve)
                     for is_cap,strike,leg_sign in option_specs:
                         vol = _constant_variance_source_vol(optionlet_surface,asof,day,
                                                             fixing,strike,decay_mode)
                         if not isfinite(vol) or vol < 0:
                             raise ValueError("source normal optionlet volatility must be finite and non-negative")
-                        unit = _bachelier(forward,strike,vol*sqrt(max(ftime-t,0.0)),is_cap)
+                        unit = bachelier_optionlet_unit_value(
+                            forward,strike,vol*sqrt(max(ftime-t,0.0)),is_cap)
                         values[di] += position*leg_sign*notional*accrual*pay_bond*unit
         if not np.isfinite(values).all() or not np.isfinite(paid).all():
             raise ValueError("cap/floor path marks must remain finite")

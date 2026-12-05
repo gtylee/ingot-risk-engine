@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from ingot.products.ore_ccs_contract import UnsupportedCCSContract, compile_exposure_ccs
+from ingot.adapters.product_inputs.ore_ccs import UnsupportedCCSContract, compile_exposure_ccs
 
 
 ORE = Path("/Users/gordonlee/Documents/Engine")

@@ -12,11 +12,11 @@ def price_exposure_capfloor_paths(assembly, paths: ScenarioPaths,
                                   ) -> tuple[CapFloorPathValues,...]:
     """Price all original Exposure cap/floor/collar trades on one path set."""
     from ingot.market_builders.exposure_assembly import ExposureMarketAssembly
-    from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
+    from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
     if not isinstance(assembly, ExposureMarketAssembly):
         raise TypeError("source-bound Exposure market assembly required")
     case = read_raw_usd_capfloor_case(assembly.entrypoint)
-    from ingot.products.raw_capfloor_pricing import _source_fixings
+    from ingot.adapters.product_inputs.raw_capfloor_pricing import _source_fixings
     source_fixings, _fixings_digest = _source_fixings(case)
     if (historical_fixings is not None
             and dict(historical_fixings) != source_fixings):

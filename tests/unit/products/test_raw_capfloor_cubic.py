@@ -6,8 +6,8 @@ import QuantLib as ql
 import pytest
 
 from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
-from ingot.products.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
+from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.adapters.product_inputs.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
 
 
 EXPOSURE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples')

@@ -15,6 +15,7 @@ import QuantLib as ql
 from ingot.market_builders.exposure_assembly import (
     ExposureMarketAssembly, assemble_exposure_market)
 from ingot.market_builders.exposure_simulation_market import ExposureSimulationMarket
+from ingot.products.fra import fra_settlement_amount
 
 
 class ExposureFraPricingError(ValueError):
@@ -186,7 +187,8 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
         residuals.append(residual)
         tau = euribor.dayCounter().yearFraction(start, end)
         strike, notional = float(_required(data, "Strike")), float(_required(data, "Notional"))
-        amount = notional * (forward - strike) * tau / (1.0 + forward * tau)
+        amount = fra_settlement_amount(notional, strike, forward, tau,
+                                       long=True, settled_in_advance=True)
         df = eur_discount.discount(start)
         rows.append(ExposureFraCashflow("fra1", 0, _pd(start), _pd(start), _pd(end),
                                         "EUR", amount, df, 1.0, amount * df,

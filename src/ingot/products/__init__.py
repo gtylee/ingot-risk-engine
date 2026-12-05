@@ -1,5 +1,10 @@
 """Bounded instrument wrappers over QuantLib."""
 
+from .capfloor import (CapFloorContract, CapFloorPrice, SuppliedCapFloorMarketRoles,
+                       bachelier_optionlet_unit_value, capfloor_forward_from_bonds,
+                       price_capfloor)
+from .fra import fra_settlement_amount
+
 from .european_swaption import (EuropeanSwaptionSpec, Premium, SwaptionPrice,
                                 UnderlyingSwap, price_european_swaption)
 from .bermudan_swaption import (BermudanPrice, BermudanSwaptionSpec,
@@ -10,6 +15,9 @@ from .coterminal_residual import (CoterminalResidualPrice, CoterminalResidualSpe
 
 __all__ = ["EuropeanSwaptionSpec", "Premium", "SwaptionPrice",
            "UnderlyingSwap", "price_european_swaption"]
+__all__ += ["CapFloorContract", "CapFloorPrice", "SuppliedCapFloorMarketRoles",
+            "bachelier_optionlet_unit_value", "capfloor_forward_from_bonds",
+            "price_capfloor", "fra_settlement_amount"]
 __all__ += ["BermudanPrice", "BermudanSwaptionSpec", "BermudanUnderlying",
             "ExerciseFee", "price_bermudan_swaption"]
 __all__ += ["CoterminalResidualPrice", "CoterminalResidualSpec",

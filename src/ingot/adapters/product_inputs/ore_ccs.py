@@ -1,19 +1,15 @@
-"""Bounded original ORE Exposure CCS schedules and symbolic principal ledger.
-
-The contract is market-independent. FX-reset principal and coupon notionals
-remain formulas until a caller supplies the exact indexed FX fixings.
-"""
+"""Pinned ORE CCS product-input adapter for the original Exposure sample."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
 from math import isfinite
-from typing import Mapping
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.products.ccs import (CCSCoupon, CCSContract, CCSContractBook,
+    CCSPrincipalEvent, ResetNotional)
 from ingot.domain.cashflows import CashflowSpec
 
 
@@ -87,92 +83,6 @@ def _fx_calendar() -> ql.Calendar:
     # FX-ECB-EUR-USD convention: TARGET,US,UK, SpotDays=2.
     return ql.JointCalendar(ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement),
                             ql.UnitedKingdom())
-
-
-@dataclass(frozen=True, slots=True)
-class ResetNotional:
-    foreign_currency: str
-    foreign_amount: float
-    source_fx_index: str  # FX-ECB-EUR-USD quotes USD per EUR
-    resolved_fx_index: str  # ORE resolves USD foreign into EUR domestic
-    fixing_date: date
-    domestic_currency: str
-
-    def amount(self, source_usd_per_eur: float) -> float:
-        return self.foreign_amount / _number(source_usd_per_eur, "source FX fixing", positive=True)
-
-
-@dataclass(frozen=True, slots=True)
-class CCSCoupon:
-    trade_id: str
-    leg_no: int
-    number: int
-    accrual_start: date
-    accrual_end: date
-    payment_date: date
-    accrual: float
-    currency: str
-    payer: bool
-    fixed_rate: float | None
-    index: str | None
-    spread: float
-    fixing_date: date | None
-    fixed_notional: float | None
-    reset_notional: ResetNotional | None
-    cashflow_spec: CashflowSpec | None
-
-
-@dataclass(frozen=True, slots=True)
-class CCSPrincipalEvent:
-    trade_id: str
-    leg_no: int
-    event_id: str
-    kind: str
-    payment_date: date
-    currency: str
-    payer: bool
-    leg_direction: int  # -1 at period start, +1 at period end before payer sign
-    fixed_notional: float | None
-    reset_notional: ResetNotional | None
-
-    def signed_amount(self, source_usd_per_eur: float | None = None) -> float:
-        if self.fixed_notional is not None:
-            amount = self.fixed_notional
-        elif self.reset_notional is not None and source_usd_per_eur is not None:
-            amount = self.reset_notional.amount(source_usd_per_eur)
-        else:
-            raise ValueError("FX-reset principal requires a keyed source USD-per-EUR fixing")
-        return self.leg_direction * (-1 if self.payer else 1) * amount
-
-
-@dataclass(frozen=True, slots=True)
-class CCSContract:
-    trade_id: str
-    counterparty: str
-    netting_set: str
-    coupons: tuple[CCSCoupon, ...]
-    principal_events: tuple[CCSPrincipalEvent, ...]
-    currencies: tuple[str, str]
-
-
-@dataclass(frozen=True, slots=True)
-class CCSContractBook:
-    contracts: tuple[CCSContract, ...]
-    source_sha256: str
-    fx_convention_sha256: str
-
-    def resolve_principal(self, fx_fixings: Mapping[tuple[str, date], float]
-                          ) -> tuple[tuple[str, str, date, str, float], ...]:
-        """Signed ledger keyed by source USD-per-EUR fixings; no valuation FX."""
-        rows = []
-        for contract in self.contracts:
-            for event in contract.principal_events:
-                reset = event.reset_notional
-                fixing = None if reset is None else fx_fixings.get(
-                    (reset.source_fx_index, reset.fixing_date))
-                rows.append((contract.trade_id, event.event_id, event.payment_date,
-                             event.currency, event.signed_amount(fixing)))
-        return tuple(rows)
 
 
 def _fx_convention(xml: bytes) -> str:
@@ -285,8 +195,11 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
                 fx_reset = None
                 if reset_node is not None and number > 1:
                     fx_fixing = _py(_fx_calendar().advance(left, -2, ql.Days))
-                    fx_reset = ResetNotional("USD", foreign_amount, "FX-ECB-EUR-USD",
-                                             "FX-ECB-USD-EUR", fx_fixing, "EUR")
+                    fx_reset = ResetNotional(foreign_currency="USD",
+                        foreign_amount=foreign_amount, source_fx_index="FX-ECB-EUR-USD",
+                        resolved_fx_index="FX-ECB-USD-EUR", fixing_date=fx_fixing,
+                        domestic_currency="EUR", fx_base_currency="EUR",
+                        fx_quote_currency="USD")
                 fixed_notional = notional if fx_reset is None else None
                 fixing = _py(ibor.fixingDate(left)) if ibor is not None else None
                 accrual = float(day_counter.yearFraction(left, right))

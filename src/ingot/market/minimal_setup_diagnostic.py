@@ -22,7 +22,7 @@ from ingot.market.minimal_setup_fx_vol import (MinimalFxVolClosure,
                                                build_minimal_setup_eurgbp_fx_vol)
 from ingot.calibration.minimal_setup.gbp import (MinimalGbpSwaptionBasket,
                                                  build_minimal_gbp_swaption_basket)
-from ingot.products.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
+from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
                                                     _selected_source_files,
                                                     value_original_minimal_setup_portfolio)
 

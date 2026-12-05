@@ -9,9 +9,10 @@ from typing import Mapping
 import numpy as np
 
 from ingot.curve_views import ContinuousCurveView, curve_fingerprint
+from ingot.cashflows.path_valuation import add_dated_cashflow_paths
 from ingot.market_builders.exposure_simulation_market import (
     build_exposure_fra_path_curves, build_exposure_fra_simulation_market)
-from ingot.products.exposure_fra_pricing import ExposureFraPricingDiagnostic
+from ingot.adapters.product_inputs.exposure_fra_pricing import ExposureFraPricingDiagnostic
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.lgm import LGMParams, parameter_fingerprint
@@ -163,6 +164,10 @@ def price_exposure_fra_supplied_paths(
     ndate, npath = paths.fx_spot.shape
     marks = {key: np.zeros((ndate, npath)) for key in source.npv_eur}
     paid = {key: np.zeros((ndate, npath)) for key in source.npv_eur}
+    discounts = {currency: np.asarray([
+        curves[currency].discount(time) for time in paths.grid.model_times], dtype=float)
+        for currency in {row.currency for row in source.cashflows}}
+    fx_paths = {"EUR": np.ones_like(paths.fx_spot), "USD": paths.fx_spot}
     locked: list[tuple[str, int, date, date]] = []
     for row in source.cashflows:
         lock_date = (row.fixing_date if row.trade_id == "fra1" else row.accrual_end) if row.projected_rate is not None else None
@@ -171,14 +176,10 @@ def price_exposure_fra_supplied_paths(
                 raise ValueError("coupon fixing or accrual occurs after payment")
             locked.append((row.trade_id, row.leg_number, row.payment_date, lock_date))
         pay_idx = date_index[row.payment_date]
-        local = row.amount_local
-        for di in range(pay_idx):
-            t, maturity = paths.grid.model_times[di], paths.grid.model_times[pay_idx]
-            bond = curves[row.currency].discount(maturity) / curves[row.currency].discount(t)
-            fx = paths.fx_spot[di] if row.currency == "USD" else 1.0
-            marks[row.trade_id][di] += local * bond * fx
-        fx_paid = paths.fx_spot[pay_idx] if row.currency == "USD" else 1.0
-        paid[row.trade_id][pay_idx] += local * fx_paid
+        add_dated_cashflow_paths(marks[row.trade_id], paid[row.trade_id],
+            payment_row=pay_idx, amount_local=row.amount_local,
+            discount_factors=discounts[row.currency],
+            fx_local_to_base=fx_paths[row.currency])
     for key in marks:
         if not np.allclose(marks[key][0], source.npv_eur[key], rtol=0, atol=1e-7):
             raise ValueError("source-resampled t0 mark differs from deterministic ledger")

@@ -23,7 +23,7 @@ from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
 from ingot.exposure.kernels import DeflatedExposureProfiles, XvaResult, compute_cva_dva
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
-from ingot.products.minimal_setup_portfolio import value_original_minimal_setup_portfolio
+from ingot.adapters.product_inputs.minimal_setup_portfolio import value_original_minimal_setup_portfolio
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint

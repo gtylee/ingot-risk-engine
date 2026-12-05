@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
+from ingot.adapters.product_inputs.exposure_ccs_pricing import price_original_exposure_ccs
 
 
 ENTRY = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_ccs.xml")

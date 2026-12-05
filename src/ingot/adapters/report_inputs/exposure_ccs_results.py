@@ -12,19 +12,18 @@ from pathlib import Path
 from typing import Mapping
 import xml.etree.ElementTree as ET
 import QuantLib as ql
-from ingot.products.exposure_ccs_pricing import (
+from ingot.adapters.product_inputs.exposure_ccs_pricing import (
     CCSValuedFlow,
     ExposureCCSDiagnostic,
     price_original_exposure_ccs,
 )
-from ingot.products.ore_ccs_contract import (
+from ingot.products.ccs import (
     CCSContract,
     CCSContractBook,
     CCSCoupon,
     CCSPrincipalEvent,
-    UnsupportedCCSContract,
-    compile_exposure_ccs,
 )
+from ingot.adapters.product_inputs.ore_ccs import UnsupportedCCSContract, compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathValues
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)

@@ -8,9 +8,8 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 import pytest
 
-from ingot.products.raw_capfloor import (price_raw_usd_capfloor,
-                                         read_raw_usd_capfloor_case,
-                                         SuppliedCapFloorMarketRoles)
+from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.products.capfloor import price_capfloor, SuppliedCapFloorMarketRoles
 
 
 ORIGINAL = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples")
@@ -39,6 +38,11 @@ def test_original_capfloor_selectors_and_complete_selected_quote_grid():
             ("cap_01", "cap", -1, .03, None),
             ("floor_01", "floor", 1, None, .005),
             ("collar_02", "collar", 1, .03, .005)]
+    trade = case.trades[0]
+    assert (trade.currency, trade.index_name, trade.tenor, trade.fixing_days) == (
+        "USD", "USD-LIBOR-3M", "3M", 2)
+    assert trade.calendar.name() == "US settlement"
+    assert trade.index_calendar.name() == "London stock exchange"
 
 
 @pytest.mark.skipif(not ORE.exists(), reason="pinned local original Exposure snapshot unavailable")
@@ -179,14 +183,14 @@ def test_derived_ql_cap_floor_collar_parity_and_position_sign():
     values = {}
     for kind in ("cap", "floor", "collar"):
         trade = _derived_trade(kind, 1)
-        values[kind] = price_raw_usd_capfloor(trade, asof=asof,
+        values[kind] = price_capfloor(trade, asof=asof,
             discount_curve=discount, forwarding_curve=forward,
             optionlet_volatility=vol, historical_fixings={}, market_roles=ROLES)
         assert values[kind].source == "caller_supplied_ql_market"
         assert values[kind].market_roles == ROLES
     assert values["collar"].signed_npv == pytest.approx(
         values["cap"].signed_npv - values["floor"].signed_npv, abs=1e-8)
-    short = price_raw_usd_capfloor(_derived_trade("cap", -1), asof=asof,
+    short = price_capfloor(_derived_trade("cap", -1), asof=asof,
         discount_curve=discount, forwarding_curve=forward,
         optionlet_volatility=vol, historical_fixings={}, market_roles=ROLES)
     assert short.signed_npv == pytest.approx(-values["cap"].signed_npv, abs=1e-12)
@@ -196,11 +200,11 @@ def test_supplied_market_reference_and_future_fixing_fail_closed():
     trade = _derived_trade("cap", 1)
     discount, forward, vol = _synthetic_market(date(2026, 2, 5))
     with pytest.raises(ValueError, match="references"):
-        price_raw_usd_capfloor(trade, asof=date(2026, 2, 6),
+        price_capfloor(trade, asof=date(2026, 2, 6),
             discount_curve=discount, forwarding_curve=forward,
             optionlet_volatility=vol, historical_fixings={}, market_roles=ROLES)
     with pytest.raises(ValueError, match="historical_fixings"):
-        price_raw_usd_capfloor(trade, asof=date(2026, 2, 5),
+        price_capfloor(trade, asof=date(2026, 2, 5),
             discount_curve=discount, forwarding_curve=forward,
             optionlet_volatility=vol, historical_fixings={date(2026, 2, 6): .01},
             market_roles=ROLES)
@@ -219,11 +223,11 @@ def test_original_missing_fixing_rejected_even_with_hostile_global_history():
     index.addFixing(ql.Date(21, 12, 2015), .012, True)
     try:
         with pytest.raises(ValueError, match="2015-12-21"):
-            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+            price_capfloor(trade, asof=asof, discount_curve=discount,
                 forwarding_curve=forward, optionlet_volatility=vol,
                 historical_fixings={}, market_roles=ROLES)
         with pytest.raises(ValueError, match="pre-existing USD-LIBOR"):
-            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+            price_capfloor(trade, asof=asof, discount_curve=discount,
                 forwarding_curve=forward, optionlet_volatility=vol,
                 historical_fixings={date(2015, 12, 21): .012}, market_roles=ROLES)
         assert ql.Settings.instance().enforcesTodaysHistoricFixings is False
@@ -238,7 +242,7 @@ def test_original_missing_fixing_rejected_even_with_hostile_global_history():
 def test_original_contracts_with_explicit_fixing_and_synthetic_market():
     case = read_raw_usd_capfloor_case(ORE)
     discount, forward, vol = _synthetic_market(case.asof)
-    results = [price_raw_usd_capfloor(trade, asof=case.asof,
+    results = [price_capfloor(trade, asof=case.asof,
                discount_curve=discount, forwarding_curve=forward,
                optionlet_volatility=vol,
                historical_fixings={date(2015, 12, 21): .012}, market_roles=ROLES)
@@ -257,11 +261,11 @@ def test_today_fixing_requires_explicit_value_and_restores_setting():
     ql.Settings.instance().enforcesTodaysHistoricFixings = False
     try:
         with pytest.raises(ValueError, match="2027-09-21"):
-            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+            price_capfloor(trade, asof=asof, discount_curve=discount,
                 forwarding_curve=forward, optionlet_volatility=vol,
                 historical_fixings={}, market_roles=ROLES)
         with pytest.raises(ValueError, match="today fixing policy"):
-            price_raw_usd_capfloor(trade, asof=asof, discount_curve=discount,
+            price_capfloor(trade, asof=asof, discount_curve=discount,
                 forwarding_curve=forward, optionlet_volatility=vol,
                 historical_fixings={}, market_roles=ROLES,
                 today_fixing_policy="forecast")
