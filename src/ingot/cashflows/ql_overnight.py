@@ -160,7 +160,9 @@ def _worker(payload):
         for fixing, tau in zip(rates, coupon.dt()):
             factor *= 1 + (fixing + payload["spread"]) * tau
         amount = payload["notional"] * payload["gearing"] * (factor - 1)
-        accrued = amount if asof >= qdate(payload["accrual_end"]) else 0.0
+        # QL includes accrued interest on the payment date, then clears it on
+        # later valuations. The payment date may move for lag or Following.
+        accrued = amount if qdate(payload["accrual_end"]) <= asof <= coupon.date() else 0.0
         rate = amount / payload["notional"] / coupon.accrualPeriod() if payload["notional"] else 0.0
     return dict(amount=sign * amount, accrued_amount=sign * accrued,
                 rate=rate, accrual_fraction=coupon.accrualPeriod(),

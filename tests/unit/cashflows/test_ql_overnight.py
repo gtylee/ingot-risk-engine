@@ -85,3 +85,39 @@ def test_reject_unrepresented_ore_policies_and_missing_fixings():
         spec(compound_spread_daily=True, spread=.01)
     with pytest.raises(ValueError, match="missing historical fixing"):
         value_ql_overnight_coupon(spec(), {})
+
+
+@pytest.mark.parametrize("spread,compound", [(0, False), (.01, False), (.01, True)])
+@pytest.mark.parametrize("lag,asof,expected_accrued", [
+    (0, TUE, True), (0, WED, False),
+    (1, TUE, True), (1, WED, True), (1, date(2026, 6, 11), False),
+])
+def test_accrued_amount_includes_payment_date_then_clears(spread, compound, lag,
+                                                          asof, expected_accrued):
+    out = value_ql_overnight_coupon(
+        spec(valuation_date=asof, spread=spread, compound_spread_daily=compound,
+             payment_lag_business_days=lag), {FRI: .03, MON: .04})
+    assert out.payment_date == (TUE if lag == 0 else WED)
+    assert out.accrued_amount == pytest.approx(out.amount if expected_accrued else 0,
+                                               abs=1e-10, rel=0)
+
+
+@pytest.mark.parametrize("spread,compound", [(0, False), (.01, False), (.01, True)])
+def test_following_adjusted_weekend_payment_boundary(spread, compound):
+    saturday, monday, tuesday = date(2026, 6, 13), date(2026, 6, 15), date(2026, 6, 16)
+    history = {FRI: .03, MON: .04, TUE: .04, WED: .04,
+               date(2026, 6, 11): .04, date(2026, 6, 12): .04}
+    base = spec(accrual_end=saturday, valuation_date=saturday,
+                spread=spread, compound_spread_daily=compound)
+    at_end = value_ql_overnight_coupon(replace(base, valuation_date=saturday), history)
+    on_pay = value_ql_overnight_coupon(replace(base, valuation_date=monday), history)
+    after_pay = value_ql_overnight_coupon(replace(base, valuation_date=tuesday), history)
+    assert at_end.payment_date == on_pay.payment_date == after_pay.payment_date == monday
+    assert at_end.accrued_amount == pytest.approx(at_end.amount, abs=1e-10, rel=0)
+    assert on_pay.accrued_amount == pytest.approx(on_pay.amount, abs=1e-10, rel=0)
+    assert after_pay.accrued_amount == 0
+
+
+def test_nonzero_daily_spread_partial_accrual_rejected():
+    with pytest.raises(ValueError, match="partial compounded-spread"):
+        spec(valuation_date=MON, spread=.01, compound_spread_daily=True)

@@ -20,6 +20,9 @@ curves, custom payment schedules, and unrepresented index/leg terms.
 For a nonzero daily compounded spread, the QuantLib 1.44 Python coupon binding
 omits the spread from its returned amount. The adapter uses QuantLib's resolved
 daily rates and day fractions to apply the declared product explicitly. Partial
-accrual of that specific mode is rejected. The existing pure overnight kernel
+accrual of that specific mode is rejected. Its accrued amount is the full
+product from accrual end through the QuantLib-adjusted payment date inclusive,
+and zero after payment; payment lag and Following adjustment are respected.
+The existing pure overnight kernel
 provides an independent arithmetic check for ordinary additive-spread coupons;
 neither route claims full ORE leg equivalence.
