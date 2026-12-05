@@ -69,9 +69,26 @@ class ExposureFraPricingDiagnostic:
     def valuation_digest(self) -> str:
         """Bind raw source bytes, valuation basis, sampled curve values and priced rows."""
         basis = self.simulation_market
+        sampled_inputs = None
+        if basis is not None:
+            role = basis.pricing
+            curves = []
+            for label, mapping in (("discount", role.discount_curves),
+                                   ("index", role.index_curves)):
+                for name, curve in sorted(mapping.items()):
+                    dates = tuple((day.year(), day.month(), day.dayOfMonth())
+                                  for day in curve.dates())
+                    discounts = tuple(float(curve.discount(day)) for day in curve.dates())
+                    reference = curve.referenceDate()
+                    curves.append((label, name, type(curve).__name__,
+                                   (reference.year(), reference.month(), reference.dayOfMonth()),
+                                   dates, discounts, curve.dayCounter().name(),
+                                   "source-sampled-LogLinearDiscount"))
+            sampled_inputs = (tuple(curves), tuple(sorted(role.fx_spots.items())))
         payload = (tuple(sorted(self.market.source_sha256.items())), self.curve_kind,
                    basis.source_sha256 if basis else None,
                    tuple(sorted(basis.source_curve_fingerprints.items())) if basis else None,
+                   sampled_inputs,
                    self.cashflows, tuple(sorted(self.npv_eur.items())))
         return sha256(repr(payload).encode("utf-8")).hexdigest()
 

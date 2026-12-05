@@ -105,3 +105,31 @@ def test_path_binding_rejects_changed_curve_and_stochastic_rate_model():
     with pytest.raises(ValueError, match="matching scenario identity, model, curves, and grid"):
         result.deflated_gain("fra1", source,
                              replace(paths, model_fingerprints=("wrong", paths.model_fingerprints[1])))
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_detached_gain_rejects_tampered_sampled_pricing_curve():
+    import QuantLib as ql
+
+    source, curves, models, paths = _case(0)
+    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    role = source.simulation_market.pricing
+    original = role.discount_curves["EUR"]
+    dates = list(original.dates())
+    values = [original.discount(day) for day in dates]
+    values[1] = .95122942450
+    tampered = ql.DiscountCurve(dates, values, original.dayCounter(),
+                                ql.NullCalendar(), ql.LogLinear())
+    tampered.enableExtrapolation()
+    changed_role = replace(role, discount_curves={**role.discount_curves, "EUR": tampered})
+    changed_source = replace(source, simulation_market=replace(
+        source.simulation_market, pricing=changed_role))
+    assert changed_source.valuation_digest != source.valuation_digest
+    with pytest.raises(ValueError, match="matching source valuation"):
+        result.deflated_gain("fra1", changed_source, paths)
+    changed_fx = replace(source, simulation_market=replace(
+        source.simulation_market,
+        pricing=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
+    assert changed_fx.valuation_digest != source.valuation_digest
+    with pytest.raises(ValueError, match="matching source valuation"):
+        result.deflated_gain("fra1", changed_fx, paths)
