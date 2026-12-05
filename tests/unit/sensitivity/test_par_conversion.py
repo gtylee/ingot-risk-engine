@@ -43,3 +43,16 @@ def test_rank_and_unit_guards():
     with pytest.raises(ParConversionError, match="positive decimal"):
         convert_zero_to_par(ParJacobian((R, S), (R, S), ((1.0, 0.0), (0.0, 1.0))),
                             args[0], args[1], {R: 0.0, S: 0.0001}, args[3])
+
+
+def test_ore_requires_same_semantic_keys_but_permutation_is_valid():
+    other = RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "2Y"})
+    with pytest.raises(ParConversionError, match="key sets must be equal"):
+        ParJacobian((R, S), (other, S), ((1.0, 0.0), (0.0, 1.0)))
+    # Rows [R,S], columns [S,R]. J maps par derivatives [5,4]
+    # to raw derivatives [13,19], preserving explicit factor identities.
+    jacobian = ParJacobian((R, S), (S, R), ((1.0, 2.0), (3.0, 1.0)))
+    out = convert_zero_to_par(jacobian, registry(), {R: 0.0013, S: 0.0019},
+                              {R: 0.0001, S: 0.0001},
+                              {R: 0.0003, S: 0.0004})
+    assert out == pytest.approx({R: 0.0012, S: 0.002}, abs=1e-14)

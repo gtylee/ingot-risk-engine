@@ -1,8 +1,9 @@
 """Bounded zero-to-par first-order conversion with explicit semantic axes.
 
 Pinned ORE ParSensitivityConverter stores J[raw, par] = d(par quote)/d(raw
-factor), divides zero P&L by its raw shift, then applies (J^T)^-1 and par
-shift sizes. We solve J^T x = raw derivatives without forming an inverse.
+factor), divides zero P&L by its raw shift, then applies the inverse of that
+stored transposed Jacobian and par shift sizes. We solve J x = raw derivatives
+without forming an inverse.
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ class ParJacobian:
                        or k.qualifier not in {"EUR", "EUR-EURIBOR-6M"}
                        for k in (*raw, *par))):
             raise ParConversionError("bounded EUR rate axes must be nonempty, square, and unique")
+        if set(raw) != set(par):
+            raise ParConversionError("ORE par and raw semantic key sets must be equal")
         if len(self.values) != len(raw) or any(len(row) != len(par) for row in self.values):
             raise ParConversionError("Jacobian shape differs from declared axes")
         if any(isinstance(x, bool) or not isfinite(x) for row in self.values for x in row):
@@ -73,7 +76,7 @@ def convert_zero_to_par(jacobian: ParJacobian, registry: RiskFactorRegistry,
         raise ParConversionError("Jacobian is rank deficient or ill-conditioned")
     derivatives = np.asarray([zero_pnl[k] / raw_shifts[k] for k in jacobian.raw_keys], dtype=float)
     try:
-        par_derivatives = np.linalg.solve(matrix.T, derivatives)
+        par_derivatives = np.linalg.solve(matrix, derivatives)
     except np.linalg.LinAlgError as exc:
         raise ParConversionError("Jacobian solve failed") from exc
     output = {key: float(par_derivatives[i] * par_shifts[key])
