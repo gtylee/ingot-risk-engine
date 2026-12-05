@@ -57,7 +57,9 @@ def bind_stochastic_fx_exposure_credit(
         raise ValueError("credit survival dates and clock must match scenario exposure grid")
     if credit_source_kind not in ("synthetic_nodes", "raw_typed"):
         raise ValueError("credit source kind must be synthetic_nodes or raw_typed")
-    if not bound_credit.credit.provenance.startswith(f"{credit_source_kind}:"):
+    expected_sources = (("synthetic_nodes:",) if credit_source_kind == "synthetic_nodes"
+                        else ("raw_typed:", "SpreadCDS:USD:"))
+    if not bound_credit.credit.provenance.startswith(expected_sources):
         raise ValueError("credit provenance must explicitly identify its source kind")
     values = scenario.values
     marks = TradeMarkCube((scenario.trade.trade_id,), dates,
