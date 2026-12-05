@@ -13,7 +13,7 @@ from ingot.simulation import LGM1F, LGMParams
 from ingot.scenario_identity import canonical_day_counter
 
 
-def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, alpha_times: tuple[float, ...], alpha_values: tuple[float, ...], kappa: float, order: int, tail_cutoff: float = 10.0) -> tuple[float,float]:
+def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, alpha_times: tuple[float, ...], alpha_values: tuple[float, ...], kappa: float, order: int, tail_cutoff: float = 10.0, projection_curve: DateDiscountCurve | None = None) -> tuple[float,float]:
     model = LGM1F(LGMParams(alpha_times=alpha_times,alpha_values=alpha_values,kappa_times=(),kappa_values=(kappa,),
                             model_reference_date=asof,model_day_counter=inst.convention.model_day_count,
                             provenance="manual-calibration-price"))
@@ -27,6 +27,10 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
         basis=360.0 if inst.convention.model_day_count.upper() == "ACT/360" else 365.0
         hm = model.H((maturity-asof).days/basis)
         return pm/p_exp * np.exp(-(hm-h_t)*x - 0.5*(hm*hm-h_t*h_t)*zeta)
+    def projection_ratio(value_date: date, maturity_date: date) -> float:
+        if projection_curve is None: return 1.0
+        return (projection_curve.discount_date(value_date)/projection_curve.discount_date(maturity_date)
+                * curve.discount_date(maturity_date)/curve.discount_date(value_date))
     def signed_z(z):
         x = sqrt(zeta)*z
         annuity = sum(a*bond(p, x) for a,p in zip(inst.schedule.accrual_fractions, inst.schedule.payment_dates))
@@ -37,7 +41,7 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
             value=bond(coupon.value_date,x)
             maturity=bond(coupon.index_maturity_date,x)
             payment=bond(coupon.payment_date,x)
-            forward=(value/maturity-1.0)/coupon.index_accrual
+            forward=(projection_ratio(coupon.value_date,coupon.index_maturity_date)*value/maturity-1.0)/coupon.index_accrual
             floating+=(forward*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*payment
         return floating-inst.quote.strike*annuity
     def payoff_z(z):
@@ -91,7 +95,7 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
         p_maturity=curve.discount_date(coupon.index_maturity_date)
         p_payment=curve.discount_date(coupon.payment_date)
         coupon_scale=coupon.coupon_accrual/coupon.index_accrual
-        ratio_coefficient=coupon_scale*p_value*p_payment/p_maturity
+        ratio_coefficient=coupon_scale*projection_ratio(coupon.value_date,coupon.index_maturity_date)*p_value*p_payment/p_maturity
         add_tail_bound(ratio_coefficient,h_value-h_maturity+h_payment,h_value*h_value-h_maturity*h_maturity+h_payment*h_payment)
         add_tail_bound(-coupon_scale*p_payment,h_payment,h_payment*h_payment)
         if coupon.spread:
@@ -102,15 +106,15 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
     return price,tail_bound
 
 
-def _price(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, alpha_times: tuple[float, ...], alpha_values: tuple[float, ...], kappa: float, order: int) -> float:
-    return _price_details(inst,asof,curve,alpha_times,alpha_values,kappa,order)[0]
+def _price(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, alpha_times: tuple[float, ...], alpha_values: tuple[float, ...], kappa: float, order: int, projection_curve: DateDiscountCurve | None = None) -> float:
+    return _price_details(inst,asof,curve,alpha_times,alpha_values,kappa,order,projection_curve=projection_curve)[0]
 
 
-def price_swaption(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, params: LGMParams, *, quadrature_order: int = 160) -> float:
-    return price_swaption_diagnostics(inst,asof,curve,params,quadrature_order=quadrature_order).price
+def price_swaption(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, params: LGMParams, *, quadrature_order: int = 160, projection_curve: DateDiscountCurve | None = None) -> float:
+    return price_swaption_diagnostics(inst,asof,curve,params,quadrature_order=quadrature_order,projection_curve=projection_curve).price
 
 
-def price_swaption_diagnostics(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, params: LGMParams, *, quadrature_order: int = 160, quadrature_tolerance: float = 1e-9, tail_tolerance: float = 1e-12) -> SwaptionPriceDiagnostics:
+def price_swaption_diagnostics(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurve, params: LGMParams, *, quadrature_order: int = 160, quadrature_tolerance: float = 1e-9, tail_tolerance: float = 1e-12, projection_curve: DateDiscountCurve | None = None) -> SwaptionPriceDiagnostics:
     if inst.asof != asof: raise ValueError("instrument asof does not match pricing asof")
     if params.model_reference_date!=asof: raise ValueError("LGM parameter reference date does not match instrument")
     if canonical_day_counter(inst.convention.model_day_count)!=params.model_day_counter: raise ValueError("LGM parameter model day counter does not match instrument")
@@ -118,26 +122,35 @@ def price_swaption_diagnostics(inst: SwaptionInstrument, asof: date, curve: Date
     if params.kappa_times: raise ValueError("piecewise kappa pricing is unsupported")
     if params.shift != 0.0: raise ValueError("shifted LGM pricing is unsupported")
     if params.scaling != 1.0: raise ValueError("scaled LGM pricing is unsupported")
-    _validate_curve(inst,curve)
+    _validate_curve(inst,curve,projection_curve)
     if quadrature_order<32: raise ValueError("quadrature_order must be at least 32")
-    low,tail_low=_price_details(inst,asof,curve,params.alpha_times,params.alpha_values,params.kappa_values[0],quadrature_order)
-    high,tail_high=_price_details(inst,asof,curve,params.alpha_times,params.alpha_values,params.kappa_values[0],2*quadrature_order)
+    low,tail_low=_price_details(inst,asof,curve,params.alpha_times,params.alpha_values,params.kappa_values[0],quadrature_order,projection_curve=projection_curve)
+    high,tail_high=_price_details(inst,asof,curve,params.alpha_times,params.alpha_values,params.kappa_values[0],2*quadrature_order,projection_curve=projection_curve)
     qerr=abs(high-low);tail=max(tail_low,tail_high)
     if qerr>quadrature_tolerance: raise ArithmeticError(f"swaption quadrature did not converge: {qerr:g} > {quadrature_tolerance:g}")
     if tail>tail_tolerance: raise ArithmeticError(f"weighted discounted payoff tail bound too large: {tail:g} > {tail_tolerance:g}")
     return SwaptionPriceDiagnostics(high,qerr,tail,quadrature_order,2*quadrature_order)
 
 
-def _validate_curve(inst: SwaptionInstrument, curve: DateDiscountCurve) -> None:
+def _validate_curve(inst: SwaptionInstrument, curve: DateDiscountCurve, projection_curve: DateDiscountCurve | None = None) -> None:
     if source_curve_digest(curve)!=inst.source_curve_digest:
         raise ValueError("source curve digest does not match resolved instrument")
     current=tuple(float(curve.discount_date(d)) for d in inst.curve_dates)
     if any(not isfinite(x) or x<=0 for x in current): raise ValueError("curve provenance discounts must be finite and positive")
     if any(abs(a-b)>1e-13*max(1.0,abs(b)) for a,b in zip(current,inst.curve_discounts)):
         raise ValueError("curve discount data does not match resolved instrument provenance")
+    if (projection_curve is None) != (inst.projection_curve_digest is None):
+        raise ValueError("projection curve presence differs from resolved instrument")
+    if projection_curve is not None:
+        if (projection_curve.reference_date!=inst.asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)
+                or source_curve_digest(projection_curve)!=inst.projection_curve_digest):
+            raise ValueError("projection curve source or clock differs from resolved instrument")
+        projection_values=tuple(float(projection_curve.discount_date(d)) for d in inst.curve_dates)
+        if any(abs(a-b)>1e-13*max(1.0,abs(b)) for a,b in zip(projection_values,inst.projection_discounts)):
+            raise ValueError("projection curve discount data differs from resolved instrument")
 
 
-def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionInstrument], spec: LGMCalibrationSpec, curve: DateDiscountCurve) -> CalibrationResult:
+def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionInstrument], spec: LGMCalibrationSpec, curve: DateDiscountCurve, *, projection_curve: DateDiscountCurve | None = None) -> CalibrationResult:
     """Bootstrap resolved instruments; contractual conventions are never defaulted or rebuilt."""
     instruments = tuple(instruments)
     if not instruments: raise ValueError("at least one resolved calibration instrument is required")
@@ -150,8 +163,10 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
     if any(i.convention.model_day_count != spec.model_day_counter for i in instruments): raise ValueError("basket instruments must use the single declared model day counter")
     if any(i.source_curve_digest != spec.source_curve_digest for i in instruments): raise ValueError("basket source curve digest does not match calibration spec")
     if source_curve_digest(curve)!=spec.source_curve_digest: raise ValueError("calibration source curve digest does not match supplied curve")
+    if (projection_curve is None) != (spec.projection_curve_digest is None): raise ValueError("calibration projection curve presence differs from spec")
+    if projection_curve is not None and source_curve_digest(projection_curve)!=spec.projection_curve_digest: raise ValueError("calibration projection curve digest differs from spec")
     if curve.reference_date!=spec.asof: raise ValueError("calibration reference date does not match source curve")
-    for inst in instruments: _validate_curve(inst,curve)
+    for inst in instruments: _validate_curve(inst,curve,projection_curve)
     if any(i.quote.strike != i.forward and i.convention.smile_policy != "flat_normal" for i in instruments): raise ValueError("off-ATM quote requires explicit flat_normal smile policy")
     instruments = tuple(sorted(instruments,key=lambda i:i.quote.expiry))
     if any(i.quote.expiry < spec.asof for i in instruments): raise ValueError("expired calibration instrument")
@@ -165,7 +180,7 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
         def fitted(alpha):
             vals = tuple(alpha_values + [float(alpha)])
             knots = tuple(alpha_times)
-            return _price(inst, spec.asof, curve, knots, vals, spec.kappa, spec.quadrature_order)
+            return _price(inst, spec.asof, curve, knots, vals, spec.kappa, spec.quadrature_order,projection_curve)
         lo, hi = 0.0, spec.max_alpha
         flo, fhi = fitted(lo)-target, fitted(hi)-target
         if flo > 1e-12 or fhi < -1e-12: raise ValueError(f"quote {inst.quote.quote_id!r} alpha root is unbracketed")
@@ -181,8 +196,8 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
                        model_day_counter=spec.model_day_counter,provenance="manual-calibration-fit")
     low=[]; high=[]; tails=[]
     for inst in instruments:
-        p1,t1=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,spec.kappa,spec.quadrature_order)
-        p2,t2=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,spec.kappa,2*spec.quadrature_order)
+        p1,t1=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,spec.kappa,spec.quadrature_order,projection_curve=projection_curve)
+        p2,t2=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,spec.kappa,2*spec.quadrature_order,projection_curve=projection_curve)
         low.append(p1); high.append(p2); tails.append(max(t1,t2))
     model_prices=tuple(high)
     residuals = tuple(m-i.target_price for m,i in zip(model_prices,instruments))
@@ -203,7 +218,7 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
     quote_digest=sha256(repr(tuple((i.quote,i.convention,i.schedule,i.floating_schedule) for i in instruments)).encode("utf-8")).hexdigest()
     status="converged" if success else "; ".join(failures)
     provenance=("INGOT analytic Gaussian quadrature; resolved dated instruments; raw normal quotes; "
-                f"source_curve_sha256={spec.source_curve_digest};quote_sha256={quote_digest}")
+                f"source_curve_sha256={spec.source_curve_digest};projection_curve_sha256={spec.projection_curve_digest or 'single-curve'};quote_sha256={quote_digest}")
     calibration_digest=sha256(repr((spec,quote_digest,params.alpha_times,params.alpha_values,model_prices,residuals,status)).encode("utf-8")).hexdigest()
     return CalibrationResult(alpha_times=params.alpha_times,alpha_values=params.alpha_values,kappa=spec.kappa,
                              model_reference_date=spec.asof,model_day_counter=spec.model_day_counter,
@@ -211,4 +226,5 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
                              calibration_digest=calibration_digest,instruments=instruments,model_prices=model_prices,
                              price_residuals=residuals,implied_vol_residuals=iv_res,quadrature_errors=qerr,
                              tail_bounds=tuple(tails),success=success,status=status,
-                             provenance=f"{provenance};calibration_sha256={calibration_digest}")
+                             provenance=f"{provenance};calibration_sha256={calibration_digest}",
+                             projection_curve_digest=spec.projection_curve_digest)

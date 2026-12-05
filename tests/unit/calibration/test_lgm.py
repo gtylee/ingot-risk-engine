@@ -92,6 +92,58 @@ def test_schedule_compiles_actual_dates_and_bachelier_roundtrip():
     assert abs((call-put)-inst.annuity*(inst.forward-.02)) < 1e-12
 
 
+def test_dual_curve_euribor_forward_zero_vol_and_source_binding():
+    asof=date(2026,3,11)
+    discount=FlatCurve(asof,.0274850215)
+    projection=FlatCurve(asof,.0290806375)
+    q=quote("dual",date(2027,3,11))
+    dual=compile_instrument(q,asof,discount,CONV,projection_curve=projection)
+    single=compile_instrument(q,asof,discount,CONV)
+    assert dual.forward==pytest.approx(dual.projection_forward,abs=1e-15)
+    assert dual.forward-single.projection_forward>0.0015
+    assert dual.projection_curve_digest==source_curve_digest(projection)
+    zero=manual_params(0.,.03,asof,CLOCK)
+    for payer in (True,False):
+        option=compile_instrument(SwaptionQuote("dual-zero",q.expiry,q.swap_start,q.swap_end,
+                                                dual.forward+.0008,.008,payer),
+                                  asof,discount,CONV,projection_curve=projection)
+        actual=price_swaption(option,asof,discount,zero,projection_curve=projection)
+        expected=bachelier_price(option.forward,option.quote.strike,0.,
+                                 option.quote_expiry_time,option.annuity,payer)
+        assert abs(actual-expected)<1e-12
+        with pytest.raises(ValueError,match="projection curve presence"):
+            price_swaption(option,asof,discount,zero)
+        with pytest.raises(ValueError,match="projection curve source"):
+            price_swaption(option,asof,discount,zero,projection_curve=FlatCurve(asof,.03))
+
+
+def test_dual_curve_three_bucket_synthetic_bootstrap():
+    asof=date(2026,3,11); discount=FlatCurve(asof,.0275); projection=FlatCurve(asof,.0291)
+    expiries=(date(2027,3,11),date(2028,3,13),date(2029,3,12))
+    raw=[quote(f"dual-{year}",expiry) for year,expiry in enumerate(expiries,1)]
+    knots=tuple((expiry-asof).days/365. for expiry in expiries[:-1])
+    truth=LGMParams(knots,(.009,.013,.011),(),(.03,),model_reference_date=asof,
+                    model_day_counter=CLOCK,provenance="manual-dual-truth")
+    market=[]
+    for q in raw:
+        resolved=compile_instrument(q,asof,discount,CONV,projection_curve=projection)
+        target=price_swaption(resolved,asof,discount,truth,projection_curve=projection)
+        vol=normal_vol_from_price(target,resolved.forward,q.strike,resolved.quote_expiry_time,
+                                  resolved.annuity,q.payer)
+        market.append(compile_instrument(SwaptionQuote(q.quote_id,q.expiry,q.swap_start,q.swap_end,
+                                                       q.strike,vol,q.payer),asof,discount,CONV,
+                                         projection_curve=projection))
+    calibration_spec=spec(asof,curve=discount,projection_curve_digest=source_curve_digest(projection))
+    result=calibrate_lgm(market,calibration_spec,discount,projection_curve=projection)
+    assert result.success and result.projection_curve_digest==source_curve_digest(projection)
+    assert max(abs(x) for x in result.price_residuals)<1e-8
+    assert max(abs(x) for x in result.quadrature_errors)<1e-9
+    assert max(abs(x) for x in result.alpha_values)==pytest.approx(.013,rel=1e-4)
+    assert all(abs(a-b)<1e-7 for a,b in zip(result.alpha_values,truth.alpha_values))
+    with pytest.raises(ValueError,match="projection curve digest"):
+        calibrate_lgm(market,calibration_spec,discount,projection_curve=FlatCurve(asof,.03))
+
+
 def test_volatility_quote_clock_is_independent_of_model_clock():
     asof=date(2026,3,11); curve=FlatCurve(asof)
     q=quote("clock-separated",date(2027,3,11))

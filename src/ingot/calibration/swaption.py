@@ -50,11 +50,13 @@ def bachelier_price(forward: float, strike: float, volatility: float, expiry: fl
     return annuity * (d * cdf + std * exp(-0.5 * z * z) / sqrt(2.0 * pi))
 
 
-def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurve, convention: SwaptionConvention) -> SwaptionInstrument:
+def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurve, convention: SwaptionConvention, *, projection_curve: DateDiscountCurve | None = None) -> SwaptionInstrument:
     """Compile the contractual schedule and derive forward/annuity from dates."""
     import QuantLib as ql
     if quote.expiry < asof: raise ValueError("expired swaption quote")
     if asof!=curve.reference_date: raise ValueError("instrument asof must equal the source curve reference date")
+    if projection_curve is not None and (projection_curve.reference_date!=asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)):
+        raise ValueError("projection curve reference date or clock differs from discount curve")
     curve_day_counter=canonical_day_counter(curve.day_counter)
     source_digest=source_curve_digest(curve)
     frequency, calendar, business_day_convention, day_count = convention.fixed_frequency, convention.calendar, convention.business_day_convention, convention.fixed_day_count
@@ -117,6 +119,9 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
         # the resulting fixing is applied over the coupon's contractual
         # accrual, which can differ for adjusted irregular periods.
         p_maturity=_discount_date(curve,coupon.index_maturity_date)
+        projection=projection_curve or curve
+        p_projected_value=_discount_date(projection,coupon.value_date)
+        p_projected_maturity=_discount_date(projection,coupon.index_maturity_date)
         p_coupon_end=_discount_date(curve,coupon.accrual_end)
         p_payment=_discount_date(curve,coupon.payment_date)
         if any(not isfinite(x) or x<=0 for x in (p_value,p_maturity,p_coupon_end,p_payment)):
@@ -125,10 +130,10 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
         # par rate. Keep the index's own value/maturity projection separately
         # for conditional LGM coupon cashflows (including adjusted stubs).
         contract_fwd=(p_value/p_coupon_end-1.0)/coupon.coupon_accrual
-        index_fwd=(p_value/p_maturity-1.0)/coupon.index_accrual
+        index_fwd=(p_projected_value/p_projected_maturity-1.0)/coupon.index_accrual
         float_pv += (contract_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
         projected_float_pv += (index_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
-    forward=float_pv/annuity
+    forward=(projected_float_pv if projection_curve is not None else float_pv)/annuity
     if quote.strike is not None and convention.smile_policy == "atm_only" and abs(quote.strike-forward)>1e-12:
         raise ValueError("numeric strike against an ATM volatility requires smile_policy='flat_normal'")
     if quote.strike is None: quote=replace(quote,strike=forward)
@@ -143,12 +148,25 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     float_dates={d for c in floating for d in (c.fixing_date,c.value_date,c.index_maturity_date,c.payment_date,c.accrual_start,c.accrual_end)}
     curve_dates=tuple(sorted({asof,quote.expiry,quote.swap_start,quote.swap_end,*pays,*float_dates}))
     curve_discounts=tuple(_discount_date(curve,d) for d in curve_dates)
+    projection_discounts=tuple(_discount_date(projection_curve,d) for d in curve_dates) if projection_curve is not None else ()
     if any(not isfinite(x) or x<=0 for x in curve_discounts): raise ValueError("curve provenance discounts must be finite and positive")
     return SwaptionInstrument(quote=quote,asof=asof,convention=convention,source_curve_digest=source_digest,
                               curve_dates=curve_dates,curve_discounts=curve_discounts,schedule=fs,
                               floating_schedule=tuple(floating),expiry_time=expiry_time,quote_expiry_time=quote_expiry_time,
                               volatility_reference_date=volatility_reference_date,volatility_day_counter=quote.volatility_day_counter,annuity=annuity,
-                              forward=forward,projection_forward=projected_float_pv/annuity,target_price=target)
+                              forward=forward,projection_forward=projected_float_pv/annuity,target_price=target,
+                              projection_curve_digest=source_curve_digest(projection_curve) if projection_curve is not None else None,
+                              projection_discounts=projection_discounts)
+
+
+def compile_lgm_basket(quotes: tuple[SwaptionQuote, ...] | list[SwaptionQuote], asof: date,
+                       discount_curve: DateDiscountCurve, projection_curve: DateDiscountCurve,
+                       convention: SwaptionConvention) -> tuple[SwaptionInstrument, ...]:
+    """Resolve a named-index dual-curve basket for the calibration bootstrap."""
+    if not quotes or len({q.quote_id for q in quotes}) != len(quotes):
+        raise ValueError("dual-curve basket requires non-empty unique quotes")
+    return tuple(compile_instrument(q,asof,discount_curve,convention,
+                                    projection_curve=projection_curve) for q in quotes)
 
 
 def normal_vol_from_price(price: float, forward: float, strike: float, expiry: float, annuity: float, payer: bool) -> float:

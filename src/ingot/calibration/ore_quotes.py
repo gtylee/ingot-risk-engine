@@ -35,7 +35,7 @@ def _date(value: str) -> date:
     raise ValueError(f"unsupported market-data date {value!r}")
 
 
-def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[SwaptionQuoteSpec, ...] | list[SwaptionQuoteSpec], curve: DateDiscountCurve, convention: SwaptionConvention, *, settlement_days: int = 2, volatility_reference_date: date | None = None, volatility_day_counter: str = "ACT/365F") -> tuple[SwaptionQuote, ...]:
+def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[SwaptionQuoteSpec, ...] | list[SwaptionQuoteSpec], curve: DateDiscountCurve, convention: SwaptionConvention, *, settlement_days: int = 2, volatility_reference_date: date | None = None, volatility_day_counter: str = "ACT/365F", projection_curve: DateDiscountCurve | None = None) -> tuple[SwaptionQuote, ...]:
     """Read explicit ``SWAPTION/RATE_NVOL/EUR/expiry/term/ATM`` raw quotes.
 
     Specs are explicit so missing entries fail closed; no volatility surface
@@ -89,7 +89,7 @@ def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[Swapt
             except ValueError as exc: raise ValueError(f"unsupported strike {strike_text!r}; use ATM or a numeric rate") from exc
         else:
             provisional=SwaptionQuote(f"EUR-{spec.expiry}x{spec.term}-ATM",expiry,start,end,None,volatility,spec.payer,provenance=quote_provenance,volatility_reference_date=volatility_reference_date or asof,volatility_day_counter=volatility_day_counter)
-            strike=compile_instrument(provisional,asof,curve,convention).forward
+            strike=compile_instrument(provisional,asof,curve,convention,projection_curve=projection_curve).forward
         qid=f"EUR-{spec.expiry}x{spec.term}-{strike_text.upper()}"
         result.append(SwaptionQuote(qid,expiry,start,end,strike,volatility,spec.payer,provenance=quote_provenance,volatility_reference_date=volatility_reference_date or asof,volatility_day_counter=volatility_day_counter))
     return tuple(result)

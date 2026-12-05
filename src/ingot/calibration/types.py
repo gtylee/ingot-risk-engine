@@ -116,6 +116,8 @@ class SwaptionInstrument:
     forward: float
     projection_forward: float
     target_price: float
+    projection_curve_digest: str | None = None
+    projection_discounts: tuple[float, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.asof,date): raise ValueError("instrument asof must be a calendar date")
@@ -123,6 +125,11 @@ class SwaptionInstrument:
         if len(self.source_curve_digest)!=64 or any(c not in "0123456789abcdef" for c in self.source_curve_digest):
             raise ValueError("resolved instrument needs a SHA-256 source-curve digest")
         if not self.curve_dates or len(self.curve_dates)!=len(self.curve_discounts): raise ValueError("resolved instrument needs matching curve provenance points")
+        if self.projection_curve_digest is not None:
+            if len(self.projection_curve_digest)!=64 or len(self.projection_discounts)!=len(self.curve_dates):
+                raise ValueError("resolved projection curve requires a digest and all dated discounts")
+            if any(not isfinite(x) or x<=0 for x in self.projection_discounts): raise ValueError("invalid projection discounts")
+        elif self.projection_discounts: raise ValueError("projection discounts require a source digest")
         if self.schedule.accrual_starts[0]!=self.quote.swap_start or self.schedule.accrual_ends[-1]!=self.quote.swap_end:
             raise ValueError("resolved fixed schedule does not span the quoted swap dates")
         if not self.floating_schedule or self.floating_schedule[0].accrual_start!=self.quote.swap_start or self.floating_schedule[-1].accrual_end!=self.quote.swap_end:
@@ -153,6 +160,7 @@ class LGMCalibrationSpec:
     quadrature_tolerance: float = 1.0e-9
     tail_tolerance: float = 1.0e-12
     implied_vol_tolerance: float = 1.0e-6
+    projection_curve_digest: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.asof,date): raise ValueError("asof must be a calendar date")
@@ -160,6 +168,7 @@ class LGMCalibrationSpec:
         object.__setattr__(self,"model_day_counter",canonical_day_counter(self.model_day_counter))
         if self.model_day_counter not in {"ACT/365F","ACT/360"}: raise ValueError("unsupported calibration model day counter")
         if not isinstance(self.source_curve_digest,str) or len(self.source_curve_digest)!=64 or any(c not in "0123456789abcdef" for c in self.source_curve_digest): raise ValueError("source_curve_digest must be a SHA-256 digest")
+        if self.projection_curve_digest is not None and (len(self.projection_curve_digest)!=64 or any(c not in "0123456789abcdef" for c in self.projection_curve_digest)): raise ValueError("projection_curve_digest must be a SHA-256 digest")
         if self.kappa_times: raise ValueError("piecewise kappa calibration is unsupported; declare a single constant kappa")
         if self.shift != 0.0: raise ValueError("LGM shift is unsupported")
         if self.scaling != 1.0: raise ValueError("LGM scaling is unsupported")
@@ -188,6 +197,7 @@ class CalibrationResult:
     success: bool
     status: str
     provenance: str
+    projection_curve_digest: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.model_reference_date,date): raise ValueError("calibration result reference date must be a calendar date")
