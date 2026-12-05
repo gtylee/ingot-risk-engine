@@ -14,6 +14,8 @@ from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.calibration.minimal_setup_fit import MinimalSetupIngotFit, fit_minimal_setup_ingot_lgm
 from ingot.calibration.minimal_setup_gbp import (MinimalGbpIngotFit,
     build_minimal_gbp_swaption_basket, fit_minimal_gbp_ingot_lgm)
+from ingot.calibration.minimal_setup_fx_fit import (MinimalFxGaussianFit,
+    fit_minimal_eurgbp_fx_sigma)
 from ingot.calibration.swaption import source_curve_digest
 from ingot.collateral import (CloseoutSchedule, CsaTerms, GapCashflowAccumulationFactors,
     MarginEventSchedule, PaidCashflowLedger, accumulate_gap_cashflows,
@@ -55,6 +57,7 @@ class MinimalSetupSwapXvaDiagnostic:
     eur_fit: MinimalSetupIngotFit
     gbp_fit: MinimalGbpIngotFit
     fx_target: MinimalFxVolClosure
+    fx_fit: MinimalFxGaussianFit
     credit_market: MinimalSetupCreditFundingClosure
     observation_dates: tuple[date, ...]
     paths: DomesticGaussianPaths
@@ -64,7 +67,7 @@ class MinimalSetupSwapXvaDiagnostic:
     credit_adjustment: CloseoutCreditAdjustment
     funding: FundingResult
     source_hashes: tuple[tuple[str, str], ...]
-    scope: str = "actual_MinimalSetup_one_EUR_swap_INGOT_LGM_source_ATM_FX_assumption"
+    scope: str = "actual_MinimalSetup_one_EUR_swap_INGOT_LGM_and_Gaussian_FX_fit"
 
     @property
     def computed_metrics(self) -> dict[str, float]:
@@ -114,11 +117,11 @@ def run_minimal_setup_swap_xva(
     run_id: str, eur_fit: MinimalSetupIngotFit | None = None,
     gbp_fit: MinimalGbpIngotFit | None = None,
 ) -> MinimalSetupSwapXvaDiagnostic:
-    """Run reviewed source economics with INGOT fits and explicit FX assumption.
+    """Run reviewed source economics with INGOT rate and FX Gaussian fits.
 
     The original full ORE model, Sobol stream and report formats are not
-    represented. FX sigma is the pinned constant source ATM quote, without a
-    CrossCcyLGM calibration claim. CVA is requested by the source; DVA/FVA
+    represented. FX sigma is fitted to six pinned option premiums under the
+    domestic Gaussian kernel, without ORE CrossCcyLGM parity. CVA is requested by the source; DVA/FVA
     are separately labelled computed diagnostics.
     """
     native, pythonore = Path(native_input), Path(pythonore_input)
@@ -164,10 +167,16 @@ def run_minimal_setup_swap_xva(
     fx_target = build_minimal_setup_eurgbp_fx_vol(native, pythonore)
     if fx_target.source_quote_vol < 0 or fx_target.asof != contract.asof:
         raise ValueError("MinimalSetup FX ATM quote source differs from portfolio")
+    fx_fit = fit_minimal_eurgbp_fx_sigma(fx_target, actual, gbp_basket,
+        eur_fit, gbp_fit, simulation_input=native, max_sigma=.5)
+    if (fx_fit.domestic_calibration_digest != eur_fit.result.calibration_digest
+            or fx_fit.foreign_calibration_digest != gbp_fit.result.calibration_digest
+            or max(abs(x) for x in fx_fit.price_residuals) > 1e-8):
+        raise ValueError("FX sigma fit differs from the selected rate models or option targets")
     model = MultiCcyLgmParams(
         {"EUR": eur_params, "GBP": gbp_params},
-        {"GBP/EUR": ((), (fx_target.source_quote_vol,))},
-        ((1., .3, 0.), (.3, 1., 0.), (0., 0., 1.)))
+        {"GBP/EUR": (fx_fit.sigma_times, fx_fit.sigma_values)},
+        fx_fit.correlation)
     stream = RandomStreamSpec(seed, len(grid_dates) - 1, DOMESTIC_FACTOR_ORDER,
                               tuple(range(path_count)))
     paths = simulate_domestic(model, {"EUR": actual.discount, "GBP": gbp_curve},
@@ -231,7 +240,7 @@ def run_minimal_setup_swap_xva(
         sorted(("pythonore-" + k, v) for k, v in contract.gbp_fx_source_hashes)) + (
         ("simulation.xml", _SIM_SHA), ("netting.xml", _NETTING_SHA))
     return MinimalSetupSwapXvaDiagnostic(contract, actual, eur_fit, gbp_fit,
-        fx_target, credit_market, observations, paths, values, cube, exposures,
+        fx_target, fx_fit, credit_market, observations, paths, values, cube, exposures,
         adjustment, funding, hashes)
 
 
@@ -258,8 +267,9 @@ def main(argv: list[str] | None = None) -> int:
         "source_sha256": dict(result.source_hashes),
         "eur_max_target_residual": max(abs(x) for x in result.eur_fit.repricing_residuals),
         "gbp_max_target_residual": max(abs(x) for x in result.gbp_fit.repricing_residuals),
-        "fx_sigma_policy": "constant source ATM Black quote; no CrossCcyLGM FX fit",
-        "native_comparison": "ordinary NPV only; ORE ACT/360 proRata calibration, Sobol Brownian bridge and FX fit differ",
+        "fx_max_target_residual": max(abs(x) for x in result.fx_fit.price_residuals),
+        "fx_sigma_policy": "six source ATM Black premiums fitted to INGOT domestic Gaussian variance",
+        "native_comparison": "ordinary NPV only; ORE ACT/360 proRata calibration, CrossCcyLGM FX fit and Sobol Brownian bridge differ",
     }, indent=2, sort_keys=True))
     return 0
 

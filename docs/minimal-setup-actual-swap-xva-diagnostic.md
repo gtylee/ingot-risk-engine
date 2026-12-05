@@ -24,10 +24,12 @@ source normal-swaption targets for each currency. The common simulation clock
 is ACT/365F, while the source EUR zero quotes and ORE calibration conventions
 use ACT/360. The source GBP 1Y direct-zero curve's log-linear extrapolation is
 declared through the 40.5Y observation horizon without changing its
-calibration-date discounts. The FX driver uses the source constant EUR/GBP
-ATM Black quote **0.129775** as an explicitly labelled constant volatility
-assumption. It is **not** a fitted ORE CrossCcyLGM FX sigma. The source
-EUR/GBP IR correlation is 0.3; both IR/FX correlations are zero. Paths use
+calibration-date discounts. The FX driver uses six Gaussian sigma buckets
+fitted to the source EUR/GBP ATM Black option premiums, whose source quote is
+**0.129775**. The observed six-target FX price residual maximum is
+`2.22e-16` per GBP; the fit is
+**not** a fitted ORE CrossCcyLGM FX sigma. The source EUR/GBP IR correlation
+is 0.3; both IR/FX correlations are zero. Paths use
 INGOT's seeded PCG64 Gaussian stream, not the original Sobol Brownian bridge
 stream or ORE process grid.
 
@@ -41,7 +43,7 @@ runner. It emits only computed JSON metrics, never original ORE report files.
 
 The existing recorded ORE `xva.csv` lists CVA EUR 19,538.43 and DVA EUR
 24,467.79, but these are **not** acceptance comparators for this run: the
-ORE model uses ACT/360/proRata calibration, calibrated FX sigma, Sobol
+ORE model uses ACT/360/proRata calibration, its own CrossCcyLGM FX sigma, Sobol
 Brownian bridge paths and native report conventions. The bounded check is
 ordinary t0 NPV, source quotes and schedules, zero-volatility paid-gain
 identity, seeded replay, per-date cum-dividend martingale within five
