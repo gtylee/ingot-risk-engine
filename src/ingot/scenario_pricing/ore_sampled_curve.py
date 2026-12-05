@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from math import log
+from math import isfinite
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -39,6 +39,7 @@ class OreSampledCurve:
     model: LGM1F
     state: np.ndarray
     tenors: tuple[str,...] = _TENORS
+    model_time: float | None = None
     _times: tuple[float,...] = field(init=False,repr=False)
     _logs: np.ndarray = field(init=False,repr=False)
 
@@ -55,7 +56,10 @@ class OreSampledCurve:
         qasof=ql.Date(asof.day,asof.month,asof.year)
         times=[0.]
         values=[np.ones(len(x))]
-        t=(self.observation_date-asof).days/360.
+        date_time=(self.observation_date-asof).days/360.
+        t=date_time if self.model_time is None else float(self.model_time)
+        if not isfinite(t) or t<0:
+            raise ValueError("finite non-negative process time required")
         for tenor in self.tenors:
             period=ql.Period(tenor)
             base=(qasof+period).to_date()

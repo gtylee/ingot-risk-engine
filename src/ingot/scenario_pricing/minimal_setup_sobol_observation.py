@@ -83,27 +83,35 @@ def _source_stream(native_input: Path, observations: tuple[date,...],
 
 
 def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F,
-                       *, market_view: str = "direct_conditional"):
+                       *, market_view: str = "direct_conditional",
+                       ore_process_compatibility: bool = False):
     dates=paths.grid.calendar_dates
     times=paths.grid.model_times
     if (paths.identity.measure!="LGM" or paths.identity.base_currency!="EUR"
-            or paths.grid.model_clock!="ACT/360" or dates[0]!=contract.asof
-            or any(abs(t-(day-contract.asof).days/360.)>1e-14
-                   for day,t in zip(dates,times))
+            or paths.grid.model_clock!=("ACT/ACT-ISDA" if ore_process_compatibility else "ACT/360")
+            or dates[0]!=contract.asof
+            or (not ore_process_compatibility and any(
+                abs(t-(day-contract.asof).days/360.)>1e-14
+                for day,t in zip(dates,times)))
             or paths.model_fingerprints["EUR"]!=parameter_fingerprint(model.params)
             or paths.curve_fingerprints["EUR"]!=curve_fingerprint(
-                actual.discount.source,dates,times)):
+                actual.discount.source,dates,
+                tuple((day-contract.asof).days/360. for day in dates)
+                if ore_process_compatibility else times)):
         raise ValueError("source observation clock, model or discount fingerprint differs")
     states=paths.rate_states["EUR"]
     if market_view not in {"direct_conditional","sampled_tenors"}:
         raise ValueError("unsupported observation market view")
+    if ore_process_compatibility and market_view!="sampled_tenors":
+        raise ValueError("ORE process compatibility requires sampled-tenor market")
     discount,projection=actual.discount.source,actual.projection.source
     ndate,npath=states.shape
     marks,paid=np.zeros((ndate,npath)),np.zeros((ndate,npath))
     backfilled=0
     sampled=[]
     if market_view=="sampled_tenors":
-        sampled=[(OreSampledCurve(day,discount,model,states[i]),
+        sampled=[(OreSampledCurve(day,discount,model,states[i],
+                                 model_time=times[i] if ore_process_compatibility else None),
                   OreSampledCurve(day,projection,model,states[i]))
                  for i,day in enumerate(dates)]
     index=ql.Euribor6M(ql.YieldTermStructureHandle(
