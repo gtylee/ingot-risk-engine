@@ -23,6 +23,8 @@ The other ten originals remain unsupported. Their **first** blockers are below; 
 
 The bounded matrix contains no accepted original sensitivity or XVA case. Unsupported requested analytics are recorded separately for each case. Its top-level harness `PASS` means all 11 were classified; `numerical_acceptance_status=NOT_ACHIEVED` for the full matrix.
 
+Numerical acceptance requires an actual applicable comparison. With comparison flags disabled, the runner reports `NOT_RUN`; a recorded `NOT_APPLICABLE` result is also not evidence. Example 51 can still report bounded `PASS` from its post-run recorded-output comparison. That diagnostic is not fresh matched native acceptance, which remains `NOT_RUN` because this runner does not invoke the ORE executable.
+
 ## Recorded comparison, after execution
 
 Example 51's two NPV rows are **byte identical** to pinned `ExpectedOutput/npv.csv`. Its 308 cashflow rows match all 25 recorded fields in order; the maximum absolute numeric gap is `2.1009327610954642e-9` against the existing `1e-8` comparison bound. INGOT emits 27 cashflow columns: the extra `EffectiveFloorVolatility` and `EffectiveCapVolatility` fields are both `#N/A` on every row. The recorded comparison has source and actual SHA-256 hashes and never supplies reference data to the pricing subprocess.

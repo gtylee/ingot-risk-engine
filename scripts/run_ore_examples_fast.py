@@ -21,6 +21,8 @@ from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import numpy as np
+
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_ORE_ROOT = "/Users/gordonlee/Documents/Engine"
 DEFAULT_INGOT_PYTHON = "/private/tmp/pythonore-venv/bin/python"
@@ -936,7 +938,7 @@ def _validate_minimal_setup_partial_diagnostics(
             sample_ids[index] != set(range(1, path_count + 1))
             for index in range(1, date_count)):
         raise ValueError("ingot_compatibility_cube.csv sample keys are incomplete")
-    if t0_value is None or cube_rows[0][6] != format(metrics["scenario_t0"], ".15g"):
+    if t0_value is None or cube_rows[0][6] != format(metrics["scenario_t0"], ".17g"):
         raise ValueError("ingot_compatibility_cube.csv t0 differs from the partial manifest")
 
     exposure_rows = _partial_csv_rows(output_root, "ingot_compatibility_exposure.csv",
@@ -973,6 +975,7 @@ def _validate_minimal_setup_partial_diagnostics(
 
 def _validate_minimal_setup_joint_reports(
     output_root: Path, ordered_dates: tuple[date, ...], metrics: dict[str, float],
+    high_precision_cube_sha256: str, float_cube_deflated_sha256: str,
 ) -> dict[str, Any]:
     """Check ORE schemas and reconcile rounded cubes/profiles to path diagnostics."""
     path_count = 1000
@@ -1026,6 +1029,7 @@ def _validate_minimal_setup_joint_reports(
     diagnostic_rows = _partial_csv_rows(
         output_root, "ingot_compatibility_cube.csv",
         MINIMAL_SETUP_PARTIAL_CUBE_COLUMNS, cube_rows)
+    high_precision_marks = np.empty((len(ordered_dates), path_count), dtype=np.float64)
     for row_number, (raw, net, diagnostic) in enumerate(
             zip(raw_rows, net_rows, diagnostic_rows), start=2):
         if row_number == 2:
@@ -1045,22 +1049,36 @@ def _validate_minimal_setup_joint_reports(
             diagnostic[6], "ingot_compatibility_cube.csv", row_number, "Value")
         date_index = int(raw[2])
         sample = int(raw[4])
+        high_precision_value = diagnostic_value
         if date_index == 0:
             # ORE's shared cube has N(0)=1 and stores t0 separately as double.
             expected_deflated = metrics["scenario_t0"]
+            high_precision_marks[0, :] = high_precision_value
+            if (diagnostic[6] != format(metrics["scenario_t0"], ".17g")
+                    or npv_cube.t0_values[0] != float(format(high_precision_value, ".9g"))):
+                raise ValueError("cube or diagnostic t0 differs from the exact ordinary NPV overlay")
         else:
             # NPVCube and rawcube both serialize the already-deflated mark;
             # the scenario numeraire is not applied a second time here.
             expected_deflated = float(npv_cube.values[0, date_index - 1, sample - 1, 0])
+            high_precision_marks[date_index, sample - 1] = high_precision_value
+            if float(np.float32(high_precision_value)) != expected_deflated:
+                raise ValueError(
+                    f"ingot_compatibility_cube.csv row {row_number} does not quantize to the ORE cube")
         expected_report_value = float(f"{expected_deflated:.4f}")
         if (raw_value is None or net_value is None or diagnostic_value is None
                 or raw[6] != f"{expected_deflated:.4f}"
                 or net[6] != raw[6]
-                or abs(diagnostic_value - expected_deflated) > max(
-                    1e-10, abs(expected_deflated) * 5e-15)):
+                ):
             raise ValueError(f"rawcube.csv/netcube.csv row {row_number} differs from computed marks")
         if abs(raw_value - expected_report_value) > 1e-12:
             raise ValueError(f"rawcube.csv/netcube.csv row {row_number} float serialization differs")
+    if sha256_bytes(high_precision_marks.tobytes(order="C")) != high_precision_cube_sha256:
+        raise ValueError("high-precision diagnostic cube hash differs from its manifest")
+    float_marks = np.asarray(high_precision_marks, dtype=np.float32).astype(float)
+    float_marks[0, :] = high_precision_marks[0, :]
+    if sha256_bytes(float_marks.tobytes(order="C")) != float_cube_deflated_sha256:
+        raise ValueError("deflate-first float32 cube hash differs from its manifest")
     if (abs(float(raw_rows[0][6]) - metrics["scenario_t0"]) > 5.1e-5
             or abs(float(net_rows[0][6]) - metrics["scenario_t0"]) > 5.1e-5):
         raise ValueError("rawcube.csv/netcube.csv t0 differs from the source NPV")
@@ -1284,6 +1302,10 @@ def _validate_minimal_setup_partial_outputs(
             or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("raw_mark_cube_sha256", ""))
             or not isinstance(manifest.get("deflated_cube_sha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("deflated_cube_sha256", ""))
+            or manifest.get("high_precision_diagnostic_cube_sha256")
+               != manifest.get("deflated_cube_sha256")
+            or not isinstance(manifest.get("float_cube_deflated_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("float_cube_deflated_sha256", ""))
             or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                    for digest in digest_values)
             or manifest.get("process_clock") != "Actual/Actual (ISDA)"
@@ -1324,7 +1346,9 @@ def _validate_minimal_setup_partial_outputs(
     if manifest.get("analytic_report_contract") != analytic_contract:
         raise ValueError("MinimalSetup simulation/XVA request contract differs")
     pathwise_validation = _validate_minimal_setup_joint_reports(
-        output_root, ordered_dates, typed_metrics)
+        output_root, ordered_dates, typed_metrics,
+        str(manifest.get("high_precision_diagnostic_cube_sha256", "")),
+        str(manifest.get("float_cube_deflated_sha256", "")))
     full_manifest = build_report_manifest(
         output_root, active,
         source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}),
@@ -1515,6 +1539,157 @@ def compare_manifests(ingot: dict[str, Any], reference: dict[str, Any]) -> dict[
     return {"status": "PASS", "comparisons": comparisons}
 
 
+def _numerical_acceptance_evidence(
+    records: list[dict[str, Any]], *, compare_recorded: bool,
+    compare_pythonore: bool, reference_lanes: list[str],
+) -> dict[str, Any]:
+    """Summarize actual numerical comparisons without treating missing evidence as success."""
+    case_evidence: list[dict[str, Any]] = []
+    recorded_results: list[str] = []
+    pythonore_results: list[str] = []
+    derived_results: list[str] = []
+    derived_expected_count = 0
+    any_comparison_ran = False
+
+    for case in records:
+        original = case.get("ingot_original", {})
+        original_complete = original.get("status") == "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+        entrypoint = str(case.get("entrypoint", ""))
+        is_example51 = "Examples/Legacy/Example_51/Input/ore.xml" in entrypoint
+        required_statuses: list[str | None] = []
+        evidence_basis: list[str] = []
+
+        recorded_status = "NOT_RUN"
+        if compare_recorded:
+            comparison = original.get("recorded_comparison", {})
+            recorded_status = comparison.get("status", "NOT_RUN")
+            if recorded_status not in {"PASS", "FAIL", "NOT_APPLICABLE", "NOT_RUN"}:
+                recorded_status = "NOT_RUN"
+            if recorded_status in {"PASS", "FAIL"}:
+                any_comparison_ran = True
+                recorded_results.append(recorded_status)
+            if is_example51:
+                required_statuses.append(recorded_status if original_complete else None)
+                if recorded_status in {"PASS", "FAIL"}:
+                    evidence_basis.append("RECORDED_OUTPUT_DIAGNOSTIC")
+
+        pythonore_status = "NOT_RUN"
+        pythonore_derived_status = "NOT_RUN"
+        if compare_pythonore:
+            reference_results = case.get("pythonore_reference_lanes", {})
+            input_lane = case.get("pythonore_reference_input_lane")
+            lane_statuses = []
+            derived_lane_statuses = []
+            if input_lane == "DERIVED_PRICING_ONLY":
+                derived_expected_count += len(reference_lanes)
+            for lane_name in reference_lanes:
+                comparison = reference_results.get(lane_name, {}).get("comparison", {})
+                status = comparison.get("status")
+                if status in {"PASS", "FAIL"}:
+                    any_comparison_ran = True
+                    lane_statuses.append(status)
+                    if input_lane == "ORIGINAL_RAW_XML" and original_complete:
+                        pythonore_results.append(status)
+                    elif input_lane == "DERIVED_PRICING_ONLY":
+                        derived_results.append(status)
+                        derived_lane_statuses.append(status)
+                else:
+                    lane_statuses.append("NOT_RUN")
+
+            if input_lane == "ORIGINAL_RAW_XML" and original_complete:
+                required_statuses.extend(lane_statuses)
+                if lane_statuses and all(status == "PASS" for status in lane_statuses):
+                    pythonore_status = "PASS"
+                    evidence_basis.append("PYTHONORE_ORIGINAL_RAW_COMPARISON")
+                elif any(status == "FAIL" for status in lane_statuses):
+                    pythonore_status = "FAIL"
+                elif any(status in {"PASS", "FAIL"} for status in lane_statuses):
+                    pythonore_status = "INCOMPLETE"
+            elif input_lane == "DERIVED_PRICING_ONLY":
+                if "FAIL" in derived_lane_statuses:
+                    pythonore_derived_status = "FAIL"
+                elif derived_lane_statuses and all(
+                        status == "PASS" for status in lane_statuses):
+                    pythonore_derived_status = "PASS"
+                elif derived_lane_statuses:
+                    pythonore_derived_status = "INCOMPLETE"
+
+        required_comparison_exists = bool(required_statuses)
+        required_all_pass = required_comparison_exists and all(
+            status == "PASS" for status in required_statuses)
+        required_any_failed = any(status == "FAIL" for status in required_statuses)
+        if required_any_failed:
+            case_status = "FAIL"
+        elif original_complete and required_all_pass:
+            case_status = "PASS"
+        elif not any(status in {"PASS", "FAIL"} for status in required_statuses):
+            case_status = (
+                "NOT_ACHIEVED" if pythonore_derived_status != "NOT_RUN"
+                else "NOT_RUN")
+        else:
+            case_status = "NOT_ACHIEVED"
+
+        case_evidence.append({
+            "entrypoint": entrypoint,
+            "original_report_manifest_status": "PASS" if original_complete else "NOT_ACHIEVED",
+            "recorded_output_diagnostic_status": recorded_status,
+            "pythonore_original_raw_comparison_status": pythonore_status,
+            "pythonore_derived_pricing_only_comparison_status": pythonore_derived_status,
+            "numerical_acceptance_basis": evidence_basis,
+            "numerical_acceptance_status": case_status,
+            "fresh_matched_native_acceptance_status": "NOT_RUN",
+        })
+
+    if any(item["numerical_acceptance_status"] == "FAIL" for item in case_evidence):
+        numerical_status = "FAIL"
+    elif case_evidence and all(
+            item["numerical_acceptance_status"] == "PASS" for item in case_evidence):
+        numerical_status = "PASS"
+    elif not any_comparison_ran:
+        numerical_status = "NOT_RUN"
+    else:
+        numerical_status = "NOT_ACHIEVED"
+
+    def aggregate(results: list[str], *, enabled: bool, all_not_applicable: bool = False) -> str:
+        if not enabled:
+            return "NOT_RUN"
+        if "FAIL" in results:
+            return "FAIL"
+        if "PASS" in results:
+            return "PASS"
+        if all_not_applicable:
+            return "NOT_APPLICABLE"
+        return "NOT_RUN"
+
+    recorded_statuses = [
+        str(case.get("ingot_original", {}).get("recorded_comparison", {}).get("status", "NOT_RUN"))
+        for case in records
+    ]
+    recorded_aggregate = aggregate(
+        recorded_results, enabled=compare_recorded,
+        all_not_applicable=bool(recorded_statuses)
+        and all(status == "NOT_APPLICABLE" for status in recorded_statuses))
+    pythonore_aggregate = aggregate(pythonore_results, enabled=compare_pythonore)
+    if "FAIL" in derived_results:
+        derived_aggregate = "FAIL"
+    elif derived_results and len(derived_results) == derived_expected_count:
+        derived_aggregate = "PASS"
+    elif derived_results:
+        derived_aggregate = "INCOMPLETE"
+    else:
+        derived_aggregate = "NOT_RUN"
+
+    return {
+        "numerical_acceptance_status": numerical_status,
+        "numerical_acceptance_scope": "all selected original XML requests and complete report manifests",
+        "recorded_output_diagnostic_status": recorded_aggregate,
+        "pythonore_original_raw_comparison_status": pythonore_aggregate,
+        "pythonore_derived_pricing_only_comparison_status": derived_aggregate,
+        "fresh_matched_native_acceptance_status": "NOT_RUN",
+        "numerical_evidence_by_case": case_evidence,
+    }
+
+
 def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
     source = inventory.GitSource(args.ore_root, args.commit)
     inventory_report = json.loads(Path(args.inventory).read_text(encoding="utf-8")) if args.inventory else inventory.build_inventory(source)
@@ -1640,6 +1815,11 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
         ([case.get("ingot_original", {})] +
          ([case.get("ingot_derived_pricing_only", {})] if "ingot_derived_pricing_only" in case else []))
     )
+    numerical_acceptance = _numerical_acceptance_evidence(
+        records, compare_recorded=args.compare_recorded,
+        compare_pythonore=args.compare_pythonore, reference_lanes=args.reference_lane)
+    for case, evidence in zip(records, numerical_acceptance["numerical_evidence_by_case"]):
+        case["numerical_evidence"] = evidence
     return {
         "schema_version": 1,
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1659,18 +1839,7 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
                 "INCOMPLETE_REQUESTED_ANALYTICS", "EXECUTION_FAILURE"
             } for case in records
         ),
-        "numerical_acceptance_status": (
-            "PASS" if records and all(
-                case["ingot_original"].get("status") == "ACCEPTED_COMPLETE_REPORT_MANIFEST"
-                and (not args.compare_recorded or
-                     case["ingot_original"].get("recorded_comparison", {}).get("status")
-                     in {"PASS", "NOT_APPLICABLE"})
-                and (not args.compare_pythonore or all(
-                    case.get("pythonore_reference_lanes", {}).get(lane, {}).get(
-                        "comparison", {}).get("status") == "PASS"
-                    for lane in args.reference_lane
-                )) for case in records) else "NOT_ACHIEVED"
-        ),
+        **numerical_acceptance,
         "source": {**_source_provenance(),
                    "ore_repository": source.repo, "ore_commit": source.commit,
                    "working_tree_read": False, "python": sys.version,

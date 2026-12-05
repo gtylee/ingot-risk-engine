@@ -243,6 +243,13 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
             or xva_reports.actual_samples != 1000
             or xva_reports.requested_samples != 1000):
         raise ArithmeticError("ordinary report NPV and raw XVA t0 differ")
+    if (not np.all(deflated_marks[0,:] == ordinary_npv)
+            or not np.all(source_deflated_marks[0,:] == ordinary_npv)
+            or not np.array_equal(
+                source_deflated_marks[1:],
+                np.asarray(deflated_marks[1:],dtype=np.float32).astype(float))):
+        raise ArithmeticError(
+            "ORE float cube must be deflate-first float32 of the high-precision cube with exact t0 overlay")
     calibration_detail=tuple(item for item in reports.unavailable_report_details
                              if item[0]=="curves:today_market_calibration")
     if len(calibration_detail)!=1:
@@ -313,6 +320,8 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "joint_path_state_sha256":joint_run.state_sha256,
         "raw_mark_cube_sha256":sha256(joint_run.raw_marks_eur.tobytes(order="C")).hexdigest(),
         "deflated_cube_sha256":sha256(deflated_marks.tobytes(order="C")).hexdigest(),
+        "high_precision_diagnostic_cube_sha256":sha256(
+            deflated_marks.tobytes(order="C")).hexdigest(),
         "float_cube_deflated_sha256":sha256(
             source_deflated_marks.tobytes(order="C")).hexdigest(),
         "metrics_eur":{"ordinary_npv":ordinary_npv,
@@ -327,6 +336,7 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "market_view":"ORE sampled tenors; discount uses process time and forwarding uses observation-date time",
         "random_stream":"SobolBrownianBridge / JoeKuoD7 / Steps / seed 42 from raw simulation.xml",
         "cube_file_value_unit":"EUR/numeraire; float-backed ORE NPVCube, same stored values as rawcube",
+        "diagnostic_cube_value_unit":"EUR/numeraire; separate high-precision binary64 path marks",
         "raw_net_cube_value_unit":"EUR/numeraire; four-decimal ORE XVA report",
         "sample_count_status":xva_reports.sample_count_status,
         "report_status":"partial; deterministic, calibration, joint path, cube, exposure and XVA diagnostic files are emitted; fresh native comparison and full ORE acceptance remain gated",
@@ -348,10 +358,10 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     dates=joint_run.paths.grid.calendar_dates
     process_times=joint_run.paths.grid.model_times
     cube_rows=chain((("Swap_20y","CPTY_A",0,dates[0].isoformat(),0,0,
-                      format(float(source_deflated_marks[0,0]),".15g"),
+                      format(float(deflated_marks[0,0]),".17g"),
                       "EUR/numeraire"),),
                     (("Swap_20y","CPTY_A",i,day.isoformat(),path+1,0,
-                      format(float(source_deflated_marks[i,path]),".15g"),
+                      format(float(deflated_marks[i,path]),".17g"),
                       "EUR/numeraire")
                      for i,day in enumerate(dates[1:],start=1)
                      for path in range(1000)))

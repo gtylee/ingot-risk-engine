@@ -4,8 +4,11 @@ import json
 from pathlib import Path
 import shutil
 
+import numpy as np
+
 from ingot.cli import main
 from ingot.adapters import minimal_setup_compat_cli as compat_cli
+from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 
 NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
@@ -156,6 +159,8 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert manifest['sample_count_status']=='SAMPLE_COUNT_MATCH'
     assert manifest['path_count']==1000 and manifest['seed']==42
     assert manifest['metrics_eur']['scenario_t0']==manifest['metrics_eur']['ordinary_npv']
+    assert manifest['high_precision_diagnostic_cube_sha256']==manifest['deflated_cube_sha256']
+    assert manifest['float_cube_deflated_sha256']!=manifest['high_precision_diagnostic_cube_sha256']
     assert set(manifest['joint_path_state_sha256'])=={'EUR','GBP','GBPEUR'}
     assert max(manifest['calibration_max_abs_price_residuals'].values())<=1e-8
     assert all(len(value)==64 for value in manifest['joint_calibration_source_sha256'].values())
@@ -194,6 +199,14 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert len(rows)==81001
     assert rows[0]==['Swap_20y','CPTY_A','0','2016-02-05','0','0','1335.2142']
     assert rows[-1][:6]==['Swap_20y','CPTY_A','81','2056-08-07','1000','0']
+    cube=read_ore_npv_cube(output/'cube.csv.gz')
+    with (output/'ingot_compatibility_cube.csv').open(newline='') as stream:
+        diagnostic=list(csv.DictReader(stream))
+    assert diagnostic[0]['Value']==format(manifest['metrics_eur']['ordinary_npv'],'.17g')
+    assert cube.t0_values[0]==float(format(float(diagnostic[0]['Value']),'.9g'))
+    first_future=float(diagnostic[1]['Value'])
+    assert float(np.float32(first_future))==cube.values[0,0,0,0]
+    assert format(first_future,'.17g')==diagnostic[1]['Value']
     with (output/'netcube.csv').open(newline='') as stream:
         reader=csv.reader(stream)
         assert next(reader)==['#Id','NettingSet','DateIndex','Date','Sample','Depth','Value']

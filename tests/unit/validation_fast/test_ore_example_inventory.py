@@ -43,6 +43,66 @@ def test_recorded_example51_comparison_is_post_run_and_npv_byte_exact(tmp_path):
     assert not changed["reports"]["npv"]["byte_identical"]
 
 
+def _acceptance_case(entrypoint="Examples/Legacy/Example_51/Input/ore.xml", *,
+                    recorded=None, original_status="ACCEPTED_COMPLETE_REPORT_MANIFEST"):
+    original = {"status": original_status}
+    if recorded is not None:
+        original["recorded_comparison"] = {"status": recorded}
+    return {"entrypoint": entrypoint, "ingot_original": original}
+
+
+def test_numerical_acceptance_is_not_run_when_comparisons_are_disabled():
+    report = runner._numerical_acceptance_evidence(
+        [_acceptance_case(recorded="PASS")], compare_recorded=False,
+        compare_pythonore=False, reference_lanes=[])
+
+    assert report["numerical_acceptance_status"] == "NOT_RUN"
+    assert report["recorded_output_diagnostic_status"] == "NOT_RUN"
+    assert report["fresh_matched_native_acceptance_status"] == "NOT_RUN"
+    assert report["numerical_evidence_by_case"][0]["numerical_acceptance_status"] == "NOT_RUN"
+
+
+def test_recorded_not_applicable_is_not_numerical_evidence():
+    report = runner._numerical_acceptance_evidence(
+        [_acceptance_case("Examples/Exposure/Input/ore_fx.xml", recorded="NOT_APPLICABLE")],
+        compare_recorded=True, compare_pythonore=False, reference_lanes=[])
+
+    assert report["numerical_acceptance_status"] == "NOT_RUN"
+    assert report["recorded_output_diagnostic_status"] == "NOT_APPLICABLE"
+    assert report["numerical_evidence_by_case"][0]["numerical_acceptance_status"] == "NOT_RUN"
+
+
+def test_example51_recorded_output_pass_remains_bounded_acceptance_not_native():
+    report = runner._numerical_acceptance_evidence(
+        [_acceptance_case(recorded="PASS")], compare_recorded=True,
+        compare_pythonore=False, reference_lanes=[])
+
+    assert report["numerical_acceptance_status"] == "PASS"
+    assert report["numerical_evidence_by_case"][0]["numerical_acceptance_basis"] == [
+        "RECORDED_OUTPUT_DIAGNOSTIC"]
+    assert report["fresh_matched_native_acceptance_status"] == "NOT_RUN"
+
+
+def test_derived_pythonore_pricing_comparison_cannot_accept_original_request():
+    case = _acceptance_case(
+        "Examples/MinimalSetup/Input/ore.xml", original_status="INCOMPLETE_REQUESTED_ANALYTICS")
+    case["pythonore_reference_input_lane"] = "DERIVED_PRICING_ONLY"
+    case["pythonore_reference_lanes"] = {
+        "historical": {"comparison": {"status": "PASS"}},
+    }
+
+    report = runner._numerical_acceptance_evidence(
+        [case], compare_recorded=False, compare_pythonore=True,
+        reference_lanes=["historical"])
+
+    assert report["numerical_acceptance_status"] == "NOT_ACHIEVED"
+    assert report["pythonore_original_raw_comparison_status"] == "NOT_RUN"
+    assert report["pythonore_derived_pricing_only_comparison_status"] == "PASS"
+    assert report["numerical_evidence_by_case"][0][
+        "pythonore_derived_pricing_only_comparison_status"] == "PASS"
+    assert report["numerical_evidence_by_case"][0]["numerical_acceptance_basis"] == []
+
+
 class MemorySource:
     def __init__(self, files: dict[str, bytes]):
         self.repo = "memory"
@@ -297,6 +357,11 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         "ingot_compatibility_cube.csv",
         lambda index, row: [*row[:6], "Infinity", *row[7:]] if index == 1 else row,
         "non-finite numeric Value")
+    check_mutation(
+        "ingot_compatibility_cube.csv",
+        lambda index, row: [*row[:6], format(float(row[6]) + 1e-12, ".17g"), *row[7:]]
+        if index == 2 else row,
+        "high-precision diagnostic cube hash")
     check_mutation(
         "rawcube.csv",
         lambda index, row: [*row[:6], format(float(row[6]) + 1.0, ".15g"), *row[7:]]
