@@ -1,0 +1,129 @@
+"""Bounded Exposure FRA portfolio marks on supplied domestic EUR scenario paths."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from types import MappingProxyType
+from typing import Mapping
+
+import numpy as np
+
+from ingot.curve_views import ContinuousCurveView, curve_fingerprint
+from ingot.market_builders.exposure_simulation_market import build_exposure_fra_path_curves
+from ingot.products.exposure_fra_pricing import ExposureFraPricingDiagnostic
+from ingot.scenario_identity import ScenarioIdentity
+from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
+from ingot.simulation.lgm import LGMParams, parameter_fingerprint
+from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerprint
+
+
+@dataclass(frozen=True)
+class ExposureFraPathValues:
+    """EUR ex-dividend marks and settled ledger in [date,path] order."""
+    dates: tuple[date, ...]
+    identity: ScenarioIdentity
+    marks_eur: Mapping[str, np.ndarray]
+    paid_eur: Mapping[str, np.ndarray]
+    locked_coupon_events: tuple[tuple[str, int, date, date], ...]
+    scope: str = "source_resampled_t0_supplied_paths_zero_rate_volatility"
+
+    def __post_init__(self) -> None:
+        shape = (len(self.dates), len(self.identity.path_ids))
+        if not self.dates or self.dates[0] != self.identity.clock_reference_date:
+            raise ValueError("FRA path dates must start at the scenario reference date")
+        for name in ("marks_eur", "paid_eur"):
+            values = {}
+            for key, value in getattr(self, name).items():
+                array = np.array(value, dtype=float, copy=True)
+                if array.shape != shape or not np.isfinite(array).all():
+                    raise ValueError(f"{name}[{key}] must be finite [date,path] values")
+                array.setflags(write=False)
+                values[key] = array
+            object.__setattr__(self, name, MappingProxyType(values))
+
+    def deflated_gain(self, trade_id: str, paths: DomesticGaussianPaths) -> np.ndarray:
+        if paths.identity != self.identity or paths.grid.calendar_dates != self.dates:
+            raise ValueError("gain requires matching scenario identity and grid")
+        deflator = paths.domestic_deflator
+        return self.marks_eur[trade_id] * deflator + np.cumsum(
+            self.paid_eur[trade_id] * deflator, axis=0)
+
+
+def price_exposure_fra_supplied_paths(
+    source: ExposureFraPricingDiagnostic, paths: DomesticGaussianPaths,
+    curves: Mapping[str, ContinuousCurveView], models: MultiCcyLgmParams,
+) -> ExposureFraPathValues:
+    """Value original dated flows with source t0 rates and pathwise EUR/USD FX.
+
+    Rate volatility is deliberately zero: FRA and averaged-overnight projected
+    rates are deterministic until their fixing/accrual events, then locked.
+    Stochastic rate coupon projection and native cross-asset calibration are
+    outside this bounded supplied-path diagnostic.
+    """
+    if source.curve_kind != "source_resampled_simulation_t0":
+        raise ValueError("path cashflows require source-resampled simulation t0 pricing")
+    if (paths.identity.measure != DOMESTIC_BANK_ACCOUNT
+            or paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
+            or set(curves) != {"EUR", "USD"}
+            or set(models.ir_params) != {"EUR", "USD"}
+            or set(models.fx_vols) != {"USD/EUR"}):
+        raise ValueError("FRA diagnostic requires EUR domestic and USD foreign supplied paths")
+    if paths.grid.calendar_dates[0] != source.market.asof or paths.grid.model_clock != "ACT/365F":
+        raise ValueError("FRA path clock differs from source market")
+    if paths.model_spec_fingerprint != model_spec_fingerprint(models):
+        raise ValueError("supplied paths differ from explicit model specification")
+    source_curves = build_exposure_fra_path_curves(source.market)
+    for position, currency in enumerate(("EUR", "USD")):
+        param: LGMParams = models.ir_params[currency]
+        if any(alpha != 0 for alpha in param.alpha_values):
+            raise ValueError("stochastic rates require a separately validated fixing model")
+        if (paths.model_fingerprints[position] != parameter_fingerprint(param)
+                or paths.curve_fingerprints[position] != curve_fingerprint(
+                    curves[currency], paths.grid.calendar_dates, paths.grid.model_times)):
+            raise ValueError("supplied path model or source-resampled curve differs")
+        if curve_fingerprint(curves[currency], paths.grid.calendar_dates, paths.grid.model_times) != curve_fingerprint(
+                source_curves[currency], paths.grid.calendar_dates, paths.grid.model_times):
+            raise ValueError("supplied curve is not the pinned source-resampled simulation curve")
+        if (curves[currency].reference_date != source.market.asof
+                or curves[currency].day_counter != "ACT/365F"
+                or any(abs(curves[currency].time_from_date(d) - t) > 1e-12
+                       for d, t in zip(paths.grid.calendar_dates, paths.grid.model_times))):
+            raise ValueError("supplied curve clock differs from source simulation market")
+    if (np.max(np.abs(paths.rate_domestic)) > 1e-12
+            or np.max(np.abs(paths.rate_foreign)) > 1e-12):
+        raise ValueError("zero-rate-volatility paths must have zero rate states")
+    source_spot = source.market.roles["pricing"].local_to_eur("USD")
+    if not np.allclose(paths.fx_spot[0], source_spot, rtol=0, atol=1e-12):
+        raise ValueError("supplied USD/EUR spot differs from source FX quote")
+    dates = paths.grid.calendar_dates
+    date_index = {day: i for i, day in enumerate(dates)}
+    required = {source.market.asof}
+    for row in source.cashflows:
+        required.add(row.payment_date)
+        if row.projected_rate is not None:
+            required.add(row.fixing_date if row.trade_id == "fra1" else row.accrual_end)
+    if not required.issubset(date_index):
+        raise ValueError("path grid omits a source fixing, accrual, or payment event")
+    ndate, npath = paths.fx_spot.shape
+    marks = {key: np.zeros((ndate, npath)) for key in source.npv_eur}
+    paid = {key: np.zeros((ndate, npath)) for key in source.npv_eur}
+    locked: list[tuple[str, int, date, date]] = []
+    for row in source.cashflows:
+        lock_date = (row.fixing_date if row.trade_id == "fra1" else row.accrual_end) if row.projected_rate is not None else None
+        if lock_date is not None:
+            if lock_date > row.payment_date:
+                raise ValueError("coupon fixing or accrual occurs after payment")
+            locked.append((row.trade_id, row.leg_number, row.payment_date, lock_date))
+        pay_idx = date_index[row.payment_date]
+        local = row.amount_local
+        for di in range(pay_idx):
+            t, maturity = paths.grid.model_times[di], paths.grid.model_times[pay_idx]
+            bond = curves[row.currency].discount(maturity) / curves[row.currency].discount(t)
+            fx = paths.fx_spot[di] if row.currency == "USD" else 1.0
+            marks[row.trade_id][di] += local * bond * fx
+        fx_paid = paths.fx_spot[pay_idx] if row.currency == "USD" else 1.0
+        paid[row.trade_id][pay_idx] += local * fx_paid
+    for key in marks:
+        if not np.allclose(marks[key][0], source.npv_eur[key], rtol=0, atol=1e-7):
+            raise ValueError("source-resampled t0 mark differs from deterministic ledger")
+    return ExposureFraPathValues(dates, paths.identity, marks, paid, tuple(locked))

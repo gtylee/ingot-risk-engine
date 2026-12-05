@@ -43,6 +43,7 @@ class ExposureFraPricingDiagnostic:
     max_independent_rate_residual: float
     unfulfilled_analytics: tuple[str, ...]
     scope: str = "deterministic_pricing_only_original_ore_xml_requests_curves_simulation_xva"
+    curve_kind: str = "ordinary_pricing"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "npv_eur", MappingProxyType(dict(self.npv_eur)))
@@ -213,7 +214,9 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
             "reports: original ordinary NPV and cashflow schemas are not emitted by this diagnostic",
         )
         return ExposureFraPricingDiagnostic(market, tuple(rows), npvs,
-                                            max(residuals, default=0.0), unfulfilled)
+                                            max(residuals, default=0.0), unfulfilled,
+                                            curve_kind=("source_resampled_simulation_t0" if simulation_market_t0
+                                                        else "ordinary_pricing"))
     finally:
         ql.Settings.instance().evaluationDate = old_date
 

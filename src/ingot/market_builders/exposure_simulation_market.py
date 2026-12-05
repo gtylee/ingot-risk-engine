@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
@@ -10,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.curve_views import ContinuousCurveView
 from .exposure_assembly import ExposureMarketAssembly, ExposureRoleMarket
 
 
@@ -87,3 +89,22 @@ def build_exposure_fra_simulation_market(market: ExposureMarketAssembly) -> Expo
     view = ExposureRoleMarket(pricing.selector, discounts, indexes, pricing.fx_spots,
                               pricing.fx_volatilities, pricing.missing)
     return ExposureSimulationMarket(digest, market.asof, _TENORS, view, fingerprints)
+
+
+def build_exposure_fra_path_curves(market: ExposureMarketAssembly) -> dict[str, ContinuousCurveView]:
+    """Pure model-clock views of the source-resampled EUR/USD discount curves."""
+    sampled = build_exposure_fra_simulation_market(market)
+    asof = market.asof
+    result = {}
+    for currency in ("EUR", "USD"):
+        curve = sampled.pricing.discount_curves[currency]
+        if curve.dayCounter().name() != "Actual/365 (Fixed)":
+            raise ExposureSimulationMarketError("FRA path clock requires source ACT/365F curves")
+        nodes = tuple((float(t), float(df)) for t, (_, df) in zip(curve.times(), curve.nodes()))
+        def time_from_date(day: date, base=asof) -> float:
+            return (day - base).days / 365.0
+        result[currency] = ContinuousCurveView(
+            asof, "ACT/365F", "source-sampled-log-linear", nodes[-1][0],
+            f"Exposure-FRA:{sampled.source_sha256}:{currency}:{sampled.source_curve_fingerprints[f'discount:{currency}']!r}",
+            time_from_date, lambda t, source=curve: float(source.discount(float(t))), nodes)
+    return result

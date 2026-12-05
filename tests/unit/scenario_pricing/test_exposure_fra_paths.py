@@ -1,0 +1,99 @@
+"""Bounded source-resampled FRA cashflows on supplied EUR domestic paths."""
+from pathlib import Path
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from ingot.market_builders.exposure_simulation_market import build_exposure_fra_path_curves
+from ingot.products.exposure_fra_pricing import price_original_exposure_fra
+from ingot.scenario_pricing.exposure_fra_paths import price_exposure_fra_supplied_paths
+from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
+from ingot.simulation.grid import SimulationGrid
+from ingot.simulation.lgm import LGMParams
+from ingot.simulation.multicurrency import MultiCcyLgmParams
+from ingot.simulation.random_streams import RandomStreamSpec
+
+
+SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+
+
+def _case(fx_vol: float, count: int = 1):
+    source = price_original_exposure_fra(SOURCE, simulation_market_t0=True)
+    curves = build_exposure_fra_path_curves(source.market)
+    dates = {source.market.asof}
+    for row in source.cashflows:
+        dates.add(row.payment_date)
+        if row.projected_rate is not None:
+            dates.add(row.fixing_date if row.trade_id == "fra1" else row.accrual_end)
+    dates = tuple(sorted(dates))
+    grid = SimulationGrid(dates, tuple((d - dates[0]).days / 365 for d in dates), "ACT/365F")
+    models = MultiCcyLgmParams(
+        {"EUR": LGMParams.constant(0, 0), "USD": LGMParams.constant(0, 0)},
+        {"USD/EUR": ((), (fx_vol,))},
+        ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
+    stream = RandomStreamSpec(42, len(dates) - 1, DOMESTIC_FACTOR_ORDER, tuple(range(count)))
+    spot = source.market.roles["pricing"].local_to_eur("USD")
+    paths = simulate_domestic(models, curves, spot, grid, stream,
+                              "EUR", "USD", run_id=f"fra-source-{fx_vol}-{count}")
+    return source, curves, models, paths
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_zero_vol_t0_fixing_payment_and_maturity():
+    source, curves, models, paths = _case(0)
+    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    assert result.scope.endswith("zero_rate_volatility")
+    for trade, value in source.npv_eur.items():
+        assert result.marks_eur[trade][0, 0] == pytest.approx(value, abs=1e-7)
+        assert result.marks_eur[trade][-1, 0] == 0
+        assert result.deflated_gain(trade, paths)[-1, 0] == pytest.approx(value, abs=1e-6)
+    fra = next(row for row in source.cashflows if row.trade_id == "fra1")
+    assert ("fra1", 0, fra.payment_date, fra.fixing_date) in result.locked_coupon_events
+    pay = result.dates.index(fra.payment_date)
+    assert result.marks_eur["fra1"][pay, 0] == 0
+    assert result.paid_eur["fra1"][pay, 0] == pytest.approx(fra.amount_local, abs=1e-8)
+    assert not np.any(result.paid_eur["fra1"][:pay])
+    usd = next(row for row in source.cashflows if row.currency == "USD")
+    usd_pay = result.dates.index(usd.payment_date)
+    same_date = sum(flow.amount_local for flow in source.cashflows
+                    if flow.trade_id == usd.trade_id and flow.payment_date == usd.payment_date)
+    assert result.paid_eur[usd.trade_id][usd_pay, 0] == pytest.approx(
+        same_date * paths.fx_spot[usd_pay, 0], abs=1e-8)
+    with pytest.raises(ValueError, match="source-resampled"):
+        ordinary = price_original_exposure_fra(SOURCE)
+        price_exposure_fra_supplied_paths(ordinary, paths, curves, models)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_stochastic_fx_deflated_gain_family_mean_within_five_standard_errors():
+    source, curves, models, paths = _case(.15, 2500)
+    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    for trade, value in source.npv_eur.items():
+        gain = result.deflated_gain(trade, paths)
+        for row in gain:
+            se = np.std(row, ddof=1) / np.sqrt(row.size)
+            assert abs(np.mean(row) - value) <= 5 * se + 1e-6
+    assert np.all(result.marks_eur["averageOIS"][-1] == 0)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_path_binding_rejects_changed_curve_and_stochastic_rate_model():
+    source, curves, models, paths = _case(.1)
+    changed = dict(curves)
+    changed["EUR"] = replace(curves["EUR"], provenance="unrelated-curve")
+    with pytest.raises(ValueError, match="curve differs"):
+        price_exposure_fra_supplied_paths(source, paths, changed, models)
+    stochastic = MultiCcyLgmParams(
+        {"EUR": LGMParams.constant(.01, 0), "USD": LGMParams.constant(0, 0)},
+        models.fx_vols, models.correlation)
+    stream = RandomStreamSpec(42, len(paths.grid.calendar_dates) - 1,
+                              DOMESTIC_FACTOR_ORDER, (0,))
+    alt_paths = simulate_domestic(stochastic, curves,
+                                  source.market.roles["pricing"].local_to_eur("USD"),
+                                  paths.grid, stream, "EUR", "USD", run_id="stochastic-rate-reject")
+    with pytest.raises(ValueError, match="stochastic rates"):
+        price_exposure_fra_supplied_paths(source, alt_paths, curves, stochastic)
+    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    with pytest.raises(ValueError, match="matching scenario identity"):
+        result.deflated_gain("fra1", replace(paths, identity=alt_paths.identity))
