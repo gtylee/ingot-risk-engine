@@ -1,11 +1,13 @@
 """Unchanged original Exposure market stage, independent of analytics."""
 from pathlib import Path
+from shutil import copy2
 from xml.etree import ElementTree as ET
 
 import pytest
 import QuantLib as ql
 
-from ingot.market_builders.exposure_assembly import assemble_exposure_market
+from ingot.market_builders.exposure_assembly import (
+    ExposureMarketAssemblyError, assemble_exposure_market)
 
 
 INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
@@ -53,10 +55,15 @@ def test_capfloor_binds_usd_index_and_reports_vol_dependency():
     assert pricing.index_curves["USD-LIBOR-3M"] is calibration.index_curves["USD-LIBOR-3M"]
     assert pricing.discount_curves["USD"] is not calibration.discount_curves["USD"]
     assert pricing.missing == ("pricing:CapFloorVolatilities:USD:CapFloorVolatility/USD/USD_CF_N",)
+    diagnostic = result.cubic_optionlet_diagnostic
+    assert diagnostic is not None
+    assert diagnostic.source == "pinned_raw_QuantExt_Cubic_Cubic_mathematical_diagnostic"
+    assert len(diagnostic.fixing_dates) == 79
+    assert diagnostic.max_abs_unit_pv_residual < 1e-12
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")
-def test_changed_pricing_selector_rebinds_actual_curve_without_role_leak(tmp_path):
+def test_changed_pricing_selector_is_outside_pinned_diagnostic_scope(tmp_path):
     source = INPUT / "ore_fx.xml"
     root = ET.parse(source).getroot()
     for node in root.findall("./Setup/Parameter"):
@@ -65,6 +72,40 @@ def test_changed_pricing_selector_rebinds_actual_curve_without_role_leak(tmp_pat
     root.find("./Markets/Parameter[@name='pricing']").text = "collateral_inccy"
     altered = tmp_path / "ore_fx.xml"
     ET.ElementTree(root).write(altered)
-    result = assemble_exposure_market(altered)
-    assert result.roles["pricing"].discount_curves["USD"] is result.roles["lgmcalibration"].discount_curves["USD"]
-    assert result.roles["pricing"].selector.objects["DiscountingCurves"].values["USD"] == "Yield/USD/USD1D"
+    with pytest.raises(ExposureMarketAssemblyError, match="modified or unsupported Exposure entrypoint or input source"):
+        assemble_exposure_market(altered)
+
+
+@pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")
+def test_changed_engine_source_is_outside_pinned_diagnostic_scope(tmp_path):
+    exposure_input = tmp_path / "Examples/Exposure/Input"
+    shared_input = tmp_path / "Examples/Input"
+    exposure_input.mkdir(parents=True)
+    shared_input.mkdir(parents=True)
+    copy2(INPUT / "ore_fx.xml", exposure_input / "ore_fx.xml")
+    copy2(INPUT / "portfolio_fx.xml", exposure_input / "portfolio_fx.xml")
+    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt",
+                 "todaysmarket.xml", "fixings_20160205.txt", "pricingengine.xml"):
+        copy2((INPUT / "../../Input" / name).resolve(), shared_input / name)
+    engine = shared_input / "pricingengine.xml"
+    engine.write_bytes(engine.read_bytes() + b"\n<!-- changed -->\n")
+    with pytest.raises(ExposureMarketAssemblyError, match="modified or unsupported Exposure entrypoint or input source"):
+        assemble_exposure_market(exposure_input / "ore_fx.xml")
+
+
+@pytest.mark.skipif(not (INPUT / "ore_ccs.xml").is_file(), reason="pinned ORE source unavailable")
+def test_ccs_requires_fx_spot_and_unbuilt_usd6m_projection():
+    result = assemble_exposure_market(INPUT / "ore_ccs.xml")
+    pricing = result.roles["pricing"]
+    assert pricing.fx_spots["EURUSD"] > 0
+    assert pricing.index_curves["EUR-EURIBOR-3M"] is not None
+    assert pricing.index_curves["EUR-EURIBOR-6M"] is not None
+    assert "pricing:IndexForwardingCurves:USD-LIBOR-6M:Yield/USD/USD6M" in pricing.missing
+
+
+@pytest.mark.skipif(not (INPUT / "ore_swaption.xml").is_file(), reason="pinned ORE source unavailable")
+def test_swaption_and_callable_swap_require_vol_and_model():
+    result = assemble_exposure_market(INPUT / "ore_swaption.xml")
+    pricing = result.roles["pricing"]
+    assert "pricing:SwaptionVolatilities:EUR:SwaptionVolatility/EUR/EUR_SW_N" in pricing.missing
+    assert "pricing:Swaption/CallableSwap model and exercise engine:unavailable" in pricing.missing

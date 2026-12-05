@@ -18,6 +18,8 @@ import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import ResolvedMarketRole, resolve_market_roles
 from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _selected_columns
+from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.products.raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets
 from .exposure_eur6m import build_exposure_eur6m_closure
 from .exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from .exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
@@ -25,6 +27,25 @@ from .exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_
 
 class ExposureMarketAssemblyError(ValueError):
     """A raw entrypoint cannot be represented by the pinned Exposure market stage."""
+
+
+# These are byte identities of the five unchanged ORE bf423b2b Exposure
+# entrypoints and portfolios. The diagnostic does not interpret edited runs.
+_PINNED_ENTRYPOINTS = {
+    "fx": ("762cf6cec5b1f67135c99e606986b8073ad3454ad815d70e6fad094412088cb3",
+           "c0003e6b9d4f4701a0a39a6bd0a6aab30f89b6dddc1059ab55eee0762f9e0660"),
+    "fra": ("94bb9bd14db6771c6e25bf5b640829be699bf9b3bae1131107c5e589b87bbb79",
+            "32df95b84d0e42a5498dc88dd8505f50711b98ae13178de072162b208fdadc87"),
+    "capfloor": ("e906bfdb16c73b4de14d1032aa42d5a9aa4a9ccb6f7a9b97bb1bca440ccd4882",
+                 "1e4c7fd6a11e9ea024f0639a7c213ce1a7ad20fb4dd0a3a91a0bf3ed234756a6"),
+    "ccs": ("d2e4f19e20ef226f4b197471bb40be35a02df6fd3631384a4923db7c37429ed4",
+            "42d5eebd7d8ec7926571312009419703968c983d4b595c003f6dfcbfa1cdde73"),
+    "swaption": ("32b42ea8f6b9ac8cdb3be6aa83132f55912f9d975dd91c89561b178227787ad4",
+                 "fe96de15ecbec7428da5b3e12006cd03da28897f4ee4fb274b829098a5ca9d66"),
+}
+_PINNED_MARKET_CONFIG_SHA256 = "efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433"
+_PINNED_FIXINGS_SHA256 = "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7"
+_PINNED_ENGINES_SHA256 = "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d"
 
 
 @dataclass(frozen=True)
@@ -49,6 +70,7 @@ class ExposureMarketAssembly:
     curve_quote_key_sha256: Mapping[str, str]
     product_types: tuple[str, ...]
     curve_report_blockers: tuple[str, ...]
+    cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
 
     def __post_init__(self) -> None:
         for name in ("roles", "source_sha256", "curve_quote_key_sha256"):
@@ -75,8 +97,13 @@ def _requirements(portfolio: Path) -> tuple[set[str], set[str], set[str], set[st
         if not kind:
             raise ExposureMarketAssemblyError("TradeType is missing")
         kinds.add(kind)
-        currencies.update((node.text or "").strip().upper() for node in trade.iter("Currency") if (node.text or "").strip())
+        trade_currencies = {(node.text or "").strip().upper() for node in trade.iter("Currency") if (node.text or "").strip()}
+        currencies.update(trade_currencies)
         indexes.update((node.text or "").strip() for node in trade.iter("Index") if (node.text or "").strip())
+        if kind == "Swap" and len(trade_currencies) > 1:
+            if len(trade_currencies) != 2:
+                raise ExposureMarketAssemblyError("multi-currency Swap has more than two currencies")
+            pairs.add("".join(sorted(trade_currencies)))
         bought = (trade.findtext("./FxForwardData/BoughtCurrency") or trade.findtext("./FxOptionData/BoughtCurrency") or "").strip().upper()
         sold = (trade.findtext("./FxForwardData/SoldCurrency") or trade.findtext("./FxOptionData/SoldCurrency") or "").strip().upper()
         if kind in {"FxForward", "FxOption"}:
@@ -136,7 +163,16 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
     asof = date.fromisoformat(_parameter(setup, "asofDate"))
     input_dir = entrypoint.parent
     paths = {name: (input_dir / _parameter(setup, name)).resolve() for name in
-             ("curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile", "portfolioFile")}
+             ("curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
+              "portfolioFile", "fixingDataFile", "pricingEnginesFile")}
+    case = entrypoint.stem.removeprefix("ore_")
+    pinned = _PINNED_ENTRYPOINTS.get(case)
+    if (pinned is None or sha256(entrypoint.read_bytes()).hexdigest() != pinned[0]
+            or sha256(paths["portfolioFile"].read_bytes()).hexdigest() != pinned[1]
+            or sha256(paths["marketConfigFile"].read_bytes()).hexdigest() != _PINNED_MARKET_CONFIG_SHA256
+            or sha256(paths["fixingDataFile"].read_bytes()).hexdigest() != _PINNED_FIXINGS_SHA256
+            or sha256(paths["pricingEnginesFile"].read_bytes()).hexdigest() != _PINNED_ENGINES_SHA256):
+        raise ExposureMarketAssemblyError("modified or unsupported Exposure entrypoint or input source")
     roles = resolve_market_roles(root, paths["marketConfigFile"])
     required_currencies, required_indexes, required_pairs, kinds = _requirements(paths["portfolioFile"])
     sources = (paths["curveConfigFile"], paths["conventionsFile"], paths["marketDataFile"], asof)
@@ -165,6 +201,11 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         available["Yield/EUR/EUR6M"] = eur6m.eur6m
         quote_key_digests["EUR6M"] = sha256("\n".join(eur6m.quote_ids).encode()).hexdigest()
     spots = {"FX/EUR/USD": cross.spot_eur_usd}
+    cubic_optionlets = None
+    if case == "capfloor":
+        capfloor_case = read_raw_usd_capfloor_case(entrypoint)
+        cubic_optionlets = build_raw_usd_cubic_optionlets(
+            capfloor_case, usd, paths["conventionsFile"])
     role_markets = {}
     for role_name, selected in roles.items():
         bound_discount = {}
@@ -198,13 +239,19 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
                 for currency in sorted(required_currencies):
                     ref = selected.objects["CapFloorVolatilities"].values.get(currency)
                     missing.append(f"pricing:CapFloorVolatilities:{currency}:{ref or 'unmapped'}")
+            if "Swaption" in kinds or "CallableSwap" in kinds:
+                for currency in sorted(required_currencies):
+                    ref = selected.objects["SwaptionVolatilities"].values.get(currency)
+                    missing.append(f"pricing:SwaptionVolatilities:{currency}:{ref or 'unmapped'}")
+                missing.append("pricing:Swaption/CallableSwap model and exercise engine:unavailable")
         role_markets[role_name] = ExposureRoleMarket(selected, bound_discount, bound_index,
                                                     bound_spot, tuple(missing))
     digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
     digests["oreXml"] = sha256(entrypoint.read_bytes()).hexdigest()
     blockers = _curves_report_blockers(root, paths["marketConfigFile"], available)
     return ExposureMarketAssembly(entrypoint, asof, role_markets, digests,
-                                  quote_key_digests, tuple(sorted(kinds)), blockers)
+                                  quote_key_digests, tuple(sorted(kinds)), blockers,
+                                  cubic_optionlets)
 
 
 __all__ = ["ExposureMarketAssembly", "ExposureMarketAssemblyError",
@@ -227,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
         "source_sha256": dict(assembly.source_sha256),
         "curve_quote_key_sha256": dict(assembly.curve_quote_key_sha256),
         "curve_report_blockers": assembly.curve_report_blockers,
+        "cubic_optionlet_diagnostic": None if assembly.cubic_optionlet_diagnostic is None else {
+            "source": assembly.cubic_optionlet_diagnostic.source,
+            "fixing_count": len(assembly.cubic_optionlet_diagnostic.fixing_dates),
+            "max_abs_unit_pv_residual": assembly.cubic_optionlet_diagnostic.max_abs_unit_pv_residual,
+        },
         "roles": {name: {
             "requested_selector": role.selector.requested_configuration,
             "selected_configuration": role.selector.selected_configuration,
