@@ -21,11 +21,13 @@ from ingot.reports.ore_csv import write_reports
 def _trade_coupon_projection(ore_xml: Path) -> str:
     """ORE defaults trade Ibor coupons to at-par unless setup opts out."""
     root = ET.parse(ore_xml).getroot()
-    values = [(node.text or "").strip().lower() for node in
+    values = [(node.text or "").strip() for node in
               root.findall("./Setup/Parameter[@name='useAtParCouponsTrades']")]
-    if len(values) > 1 or (values and values[0] not in {"true", "false", "y", "n", "1", "0"}):
+    accepted_true = {"Y", "YES", "TRUE", "True", "true", "1"}
+    accepted_false = {"N", "NO", "FALSE", "False", "false", "0"}
+    if len(values) > 1 or (values and values[0] not in accepted_true | accepted_false):
         raise ValueError("unsupported useAtParCouponsTrades setting")
-    at_par = not values or values[0] in {"true", "y", "1"}
+    at_par = not values or values[0] in accepted_true
     return CONTRACTUAL_PERIOD_FORWARD if at_par else NAMED_INDEX_FORWARD
 
 

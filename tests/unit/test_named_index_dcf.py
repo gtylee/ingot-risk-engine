@@ -91,6 +91,32 @@ def test_ore_trade_coupon_setting_selects_indexed_only_when_explicit(tmp_path):
         _trade_coupon_projection(setup)
 
 
+@pytest.mark.parametrize("token, expected", [
+    ("Y", CONTRACTUAL_PERIOD_FORWARD), ("YES", CONTRACTUAL_PERIOD_FORWARD),
+    ("TRUE", CONTRACTUAL_PERIOD_FORWARD), ("True", CONTRACTUAL_PERIOD_FORWARD),
+    ("true", CONTRACTUAL_PERIOD_FORWARD), ("1", CONTRACTUAL_PERIOD_FORWARD),
+    ("N", NAMED_INDEX_FORWARD), ("NO", NAMED_INDEX_FORWARD),
+    ("FALSE", NAMED_INDEX_FORWARD), ("False", NAMED_INDEX_FORWARD),
+    ("false", NAMED_INDEX_FORWARD), ("0", NAMED_INDEX_FORWARD),
+])
+def test_ore_boolean_tokens_match_pinned_parser(tmp_path, token, expected):
+    from ingot.engine import _trade_coupon_projection
+
+    setup = tmp_path / "ore.xml"
+    setup.write_text(f"<ORE><Setup><Parameter name='useAtParCouponsTrades'>{token}</Parameter></Setup></ORE>")
+    assert _trade_coupon_projection(setup) == expected
+
+
+@pytest.mark.parametrize("token", ["TrUe", "Yes", "NOPE", "y", "n", ""])
+def test_ore_boolean_tokens_reject_unrecognized_spellings(tmp_path, token):
+    from ingot.engine import _trade_coupon_projection
+
+    setup = tmp_path / "ore.xml"
+    setup.write_text(f"<ORE><Setup><Parameter name='useAtParCouponsTrades'>{token}</Parameter></Setup></ORE>")
+    with pytest.raises(ValueError, match="useAtParCouponsTrades"):
+        _trade_coupon_projection(setup)
+
+
 def test_at_par_stub_agrees_with_quantlib_coupon():
     import QuantLib as ql
 
