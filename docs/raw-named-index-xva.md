@@ -10,8 +10,11 @@ fixing, accrual, payment, default, margin observation, and closeout dates.
 The two named SpreadCDS curves use their own credit day counter and the same
 dated discount source used to construct the model view. The adapter checks
 currency, obligor, configured discount curve ID, source digest, and CDS quote
-repricing. OIS, borrowing, and lending curves come from three separate sets
-of raw zero quotes. Funding consumes signed raw marks and normalized LGM
+repricing. FVA uses the selected pricing discount curve as its OIS base, as
+in ORE's XVA calculator. Borrowing and lending curves come from separate raw
+zero quotes. The raw OIS quote is validated but does not override the selected
+discount curve; the returned OIS funding digest identifies that selected
+source. Funding consumes signed raw marks and normalized LGM
 numeraires; closeout divides by the numeraire once. The returned metrics are
 only NPV, CVA, DVA, FCA, FBA, and FVA. The credit adjustment does not include
 funding, and no unsupported full XVA report columns are emitted.

@@ -78,6 +78,61 @@ def test_funding_credit_isolation_and_payment_gap(run):
     assert run.funding.fva == pytest.approx(run.funding.fca + run.funding.fba)
     assert set(run.computed_metrics) == {"npv", "cva", "dva", "fca", "fba", "fva"}
     assert run.xva.credit_adjustment.cva == run.computed_metrics["cva"]
+
+
+def test_fva_uses_selected_pricing_discount_source_and_independent_increments():
+    run = _run(path_count=64)
+    scenario = run.xva.scenario
+    dates = scenario.paths.grid.calendar_dates
+    ois = scenario.curves["EUR"]
+    views, digests = build_raw_funding_views(
+        asof=date(2026, 1, 5), quote_file=INPUT / "funding_zero_20260105.txt",
+        conventions_file=INPUT / "conventions.xml", dates=dates)
+    assert run.funding.curve_roles[0].source_identity == ois.source_identity
+    assert run.funding.curve_roles[0].source_identity != views["OIS"].source_identity
+    assert run.funding_source_digests["OIS"] == source_curve_digest(ois)
+    assert run.funding_source_digests["BORROW"] == digests["BORROW"]
+    assert run.funding_source_digests["LEND"] == digests["LEND"]
+
+    marks = np.asarray(run.xva.marks.marks[0])
+    numeraires = np.asarray(run.xva.numeraires.values)
+    positive = np.maximum(marks / numeraires, 0).mean(axis=0)
+    negative = np.maximum(-marks / numeraires, 0).mean(axis=0)
+    survival = np.asarray(run.counterparty_credit.survival(dates, obligor="CPTY_A"))
+    survival *= np.asarray(run.own_credit.survival(dates, obligor="BANK"))
+    def factors(view):
+        return np.asarray([view.discount_date(day) for day in dates])
+    base, borrow, lend = map(factors, (ois, views["BORROW"], views["LEND"]))
+    base_step = base[:-1] / base[1:]
+    fca = np.sum(survival[:-1] * positive[1:] * (borrow[:-1] / borrow[1:] - base_step))
+    fba = np.sum(survival[:-1] * negative[1:] * (lend[:-1] / lend[1:] - base_step))
+    assert run.funding.fca == pytest.approx(fca, abs=1e-10)
+    assert run.funding.fba == pytest.approx(fba, abs=1e-10)
+    assert run.funding.fva == pytest.approx(224.98482098665758, abs=1e-8)
+    assert run.xva.credit_adjustment.cva == pytest.approx(307.9132873534216, abs=1e-8)
+    assert run.xva.credit_adjustment.dva == pytest.approx(22.935407921755914, abs=1e-8)
+
+
+def test_raw_ois_quote_cannot_override_selected_discount(tmp_path):
+    copied = tmp_path / "Input"
+    copytree(INPUT, copied)
+    altered = copied / "funding_zero_20260105.txt"
+    original = INPUT / altered.name
+    altered.write_text(original.read_text().replace("/OIS/A360/1Y 0.019", "/OIS/A360/1Y 0.049"))
+    baseline = _run(path_count=64)
+    changed = _run(path_count=64, ore_xml=copied / "ore.xml",
+                   projection_quote_file=copied / "ibor_projection_20260105.txt",
+                   swaption_quote_file=copied / "swaption_quotes_20260105.txt",
+                   credit_curveconfig_file=copied / "credit_curveconfig.xml",
+                   credit_conventions_file=copied / "credit_conventions.xml",
+                   credit_market_file=copied / "credit_market_20260105.txt",
+                   funding_quote_file=altered)
+    assert changed.funding_source_digests["OIS"] == baseline.funding_source_digests["OIS"]
+    assert changed.funding.curve_roles[0] == baseline.funding.curve_roles[0]
+    assert changed.computed_metrics == baseline.computed_metrics
+
+
+def test_payment_gap_and_zero_funding_spread(run):
     close = run.xva.raw_closeout.closeout_dates[0]
     close_row = run.xva.scenario.paths.grid.calendar_dates.index(close)
     np.testing.assert_allclose(

@@ -175,10 +175,14 @@ def price_raw_named_index_xva(
     funding_views, funding_digests = build_raw_funding_views(
         asof=asof, quote_file=funding_file, conventions_file=request.conventions_file,
         dates=dates)
+    # ORE's FVA base curve is the selected pricing discount curve. The raw
+    # funding file's OIS quote is validated by the adapter but is not a second
+    # discount source for this run.
+    funding_digests = {**funding_digests, "OIS": source_digest}
     fund = calculate_funding(identity=paths.identity, marks_identity=xva.marks.identity,
         numeraire_identity=xva.numeraires.identity, dates=dates,
         path_ids=paths.identity.path_ids, signed_marks=xva.marks.marks[0],
-        numeraires=xva.numeraires.values, ois_curve=funding_views["OIS"],
+        numeraires=xva.numeraires.values, ois_curve=discount,
         borrow_curve=funding_views["BORROW"], lend_curve=funding_views["LEND"],
         counterparty_survival=cp_curve.survival(dates, obligor=trade.counterparty),
         own_survival=own_curve.survival(dates, obligor=own_obligor))
