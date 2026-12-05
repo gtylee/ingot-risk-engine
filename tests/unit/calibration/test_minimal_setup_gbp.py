@@ -2,10 +2,16 @@
 from datetime import date
 from pathlib import Path
 from shutil import copytree
+from dataclasses import replace
 
 import pytest
 
-from ingot.calibration.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.calibration.minimal_setup_gbp import (build_minimal_gbp_swaption_basket,
+                                                 fit_minimal_gbp_ingot_lgm)
+from ingot.calibration.lgm import calibrate_lgm, price_swaption
+from ingot.calibration.swaption import normal_vol_from_price, source_curve_digest
+from ingot.calibration.types import LGMCalibrationSpec
+from ingot.simulation.lgm import LGMParams
 
 
 PINNED = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
@@ -30,8 +36,68 @@ def test_pinned_gbp_basket_reprices_all_eleven_targets():
     assert len(basket.targets[-1].fixed_payments) == 2
     assert len(basket.targets[-1].floating_payments) == 4
     assert max(abs(x.price - x.independent_price) for x in basket.targets) < 1e-12
+    assert all(i.convention.currency == "GBP" and i.convention.floating_fixing_days == 0
+               and i.convention.floating_day_count == "ACT/365F" for i in basket.instruments)
+    assert all(i.quote.payer is False for i in basket.instruments)
+    assert all(i.convention.floating_frequency == "6M" for i in basket.instruments[:-1])
+    assert basket.instruments[-1].convention.floating_frequency == "3M"
+    assert all(abs(i.target_price - t.price) < 1e-15 for i, t in zip(basket.instruments, basket.targets))
     assert basket.targets[0].price == pytest.approx(.008798965543339279, abs=1e-12)
     assert basket.targets[-1].price == pytest.approx(.0015920676027540266, abs=1e-12)
+
+
+def test_gbp_zero_alpha_atm_parity_and_projection_binding():
+    basket = build_minimal_gbp_swaption_basket(PINNED)
+    asof = basket.instruments[0].asof
+    zero = LGMParams((), (0.,), (), (.03,), model_reference_date=asof,
+                     model_day_counter="ACT/365F")
+    for inst in basket.instruments:
+        assert abs(price_swaption(inst, asof, basket.discount_curve, zero,
+                                  quadrature_order=32,
+                                  projection_curve=basket.projection_curve)) < 1e-12
+    with pytest.raises(ValueError, match="projection curve"):
+        price_swaption(basket.instruments[0], asof, basket.discount_curve, zero,
+                       quadrature_order=32)
+
+
+def test_gbp_three_bucket_synthetic_alpha_recovery():
+    basket = build_minimal_gbp_swaption_basket(PINNED)
+    selected = basket.instruments[:3]
+    asof = selected[0].asof
+    expected = (.008, .009, .010)
+    params = LGMParams(tuple(i.expiry_time for i in selected[:-1]), expected,
+                       (), (.03,), model_reference_date=asof,
+                       model_day_counter="ACT/365F")
+    synthetic = []
+    for inst in selected:
+        price = price_swaption(inst, asof, basket.discount_curve, params,
+                               quadrature_order=64, projection_curve=basket.projection_curve)
+        vol = normal_vol_from_price(price, inst.forward, inst.forward,
+                                     inst.quote_expiry_time, inst.annuity, inst.quote.payer)
+        synthetic.append(replace(inst, quote=replace(inst.quote, normal_volatility=vol),
+                                 target_price=price))
+    spec = LGMCalibrationSpec(asof, .03, "ACT/365F", source_curve_digest(basket.discount_curve),
+        max_alpha=.2, quadrature_order=32, bracket_steps=40,
+        projection_curve_digest=source_curve_digest(basket.projection_curve))
+    fit = calibrate_lgm(tuple(synthetic), spec, basket.discount_curve,
+                        projection_curve=basket.projection_curve)
+    assert fit.success
+    assert max(abs(a-b) for a, b in zip(fit.alpha_values, expected)) < 1e-7
+    assert max(abs(x) for x in fit.price_residuals) < 1e-8
+
+
+def test_actual_gbp_eleven_target_ingot_fit():
+    basket = build_minimal_gbp_swaption_basket(PINNED)
+    fit = fit_minimal_gbp_ingot_lgm(basket, max_alpha=.2,
+                                    quadrature_order=32, bracket_steps=40)
+    assert fit.result.success and fit.result.status == "converged"
+    assert len(fit.result.alpha_values) == 11
+    assert max(abs(x) for x in fit.result.price_residuals) < 1e-8
+    assert max(abs(x) for x in fit.repricing_residuals) < 1e-8
+    assert max(fit.result.quadrature_errors) < 1e-9
+    assert max(fit.result.tail_bounds) < 1e-12
+    assert max(abs(x) for x in fit.result.implied_vol_residuals if x is not None) < 1e-6
+    assert fit.result.alpha_values[0] == pytest.approx(.0019583090362175434, abs=1e-8)
 
 
 @pytest.mark.parametrize("filename,old,new,expected", [

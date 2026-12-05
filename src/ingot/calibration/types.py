@@ -53,13 +53,13 @@ class SwaptionConvention:
     coupon_projection: str = "indexed"
 
     def __post_init__(self):
-        if self.currency.upper() != "EUR": raise ValueError("only EUR calibration is supported")
+        if self.currency.upper() not in {"EUR", "GBP"}: raise ValueError("only EUR or GBP calibration is supported")
         if self.settlement.lower() != "physical": raise ValueError("only physical settlement is supported")
         for name in ("currency", "fixed_frequency", "calendar", "business_day_convention", "fixed_day_count", "model_day_count", "settlement", "smile_policy", "floating_frequency", "floating_business_day_convention", "floating_payment_convention", "floating_day_count"):
             value=getattr(self,name)
             if not isinstance(value,str) or not value.strip(): raise ValueError(f"{name} must be non-empty")
             object.__setattr__(self,name,value.strip())
-        object.__setattr__(self,"currency","EUR")
+        object.__setattr__(self,"currency",self.currency.upper())
         object.__setattr__(self,"settlement","physical")
         object.__setattr__(self,"smile_policy",self.smile_policy.lower())
         object.__setattr__(self,"model_day_count",canonical_day_counter(self.model_day_count))

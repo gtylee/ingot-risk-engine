@@ -53,6 +53,8 @@ def bachelier_price(forward: float, strike: float, volatility: float, expiry: fl
 def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurve, convention: SwaptionConvention, *, projection_curve: DateDiscountCurve | None = None) -> SwaptionInstrument:
     """Compile the contractual schedule and derive forward/annuity from dates."""
     import QuantLib as ql
+    if convention.currency != "EUR":
+        raise ValueError("GBP requires the explicit MinimalSetup GBP swap-index compiler")
     if quote.expiry < asof: raise ValueError("expired swaption quote")
     if asof!=curve.reference_date: raise ValueError("instrument asof must equal the source curve reference date")
     if projection_curve is not None and (projection_curve.reference_date!=asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)):

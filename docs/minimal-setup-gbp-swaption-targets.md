@@ -19,11 +19,22 @@ source, the maximum absolute unit-price difference is `3.84e-16`; the first
 and last target prices are `0.008798965543339279` and
 `0.0015920676027540266`.
 
-This is a market-target closure, not an INGOT GBP LGM fit. The current INGOT
-swaption instrument compiler explicitly accepts EUR and Euribor only; GBP
-LIBOR has different fixing and accrual metadata (0 fixing days, ACT/365F),
-and the GBP short-index switch changes the floating tenor at 1Y. A GBP model
-fit requires that currency-specific compiler and payoff support before any
-alpha is calibrated. ORE's LGM engine also uses its configured proRata
-floating-spread mapping, so the QuantLib targets alone do not establish ORE
-model-price or native calibration parity. No native executable was run.
+The GBP adapter compiles separate immutable instruments from the QuantLib
+helpers, including GBP LIBOR fixing and accrual metadata (0 fixing days,
+ACT/365F) and the 3M short-index switch at 1Y. INGOT's generic Gaussian
+conditional-coupon pricer then fits piecewise alpha to all eleven actual
+market premiums with fixed kappa `0.03` on an explicit ACT/365F model clock.
+With a declared alpha upper bound of `0.2`, order-32 quadrature, and 40
+bracket steps, the maximum unit-price residual is `1.44e-13`, maximum
+quadrature difference `1.24e-16`, maximum discounted tail bound `9.20e-22`,
+and maximum implied normal-vol residual `2.35e-14`. The fitted alpha values
+are approximately `0.00195831, 0.00203135, 0.00214174, 0.00229013,
+0.00243801, 0.00258770, 0.00273885, 0.00288761, 0.00303882,
+0.00319058, 0.00330586`.
+
+This is an INGOT model fit, not an ORE engine calibration claim. INGOT's
+conditional at-par floating projection differs from ORE's configured proRata
+floating-spread mapping. The ACT/365F model clock here is explicit and has
+not been equated to ORE's internal calibration time mapping. Source zero
+curves, volatility expiry times, and model times retain separate provenance.
+No native executable was run.
