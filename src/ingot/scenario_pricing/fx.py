@@ -33,6 +33,13 @@ class FXForwardPathValues:
         if (not dates or dates[0] != self.identity.clock_reference_date
                 or self.settlement_date not in dates or not self.trade_id):
             raise ValueError("FX path result requires a trade and exact settlement grid date")
+        domestic, foreign = self.domestic_currency.upper(), self.foreign_currency.upper()
+        if (not domestic or not foreign or domestic == foreign
+                or domestic != self.identity.base_currency
+                or domestic != self.identity.measure_currency):
+            raise ValueError("FX marks must use the scenario's distinct domestic and foreign currencies")
+        object.__setattr__(self, "domestic_currency", domestic)
+        object.__setattr__(self, "foreign_currency", foreign)
         shape = (len(dates), len(self.identity.path_ids))
         for name in ("values", "paid_cashflows", "bought_leg_cashflows", "sold_leg_cashflows"):
             values = np.array(getattr(self, name), dtype=float, copy=True)

@@ -9,10 +9,10 @@ from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.collateral import CloseoutSchedule, CsaTerms
 from ingot.exposure.kernels import CreditInputs
 from ingot.exposure.lifecycle_credit import BoundNettingCredit
-from ingot.scenario_pricing.raw_fx_mpor import (bootstrap_raw_fx_usd_credit,
+from ingot.adapters.scenario_inputs.raw_fx_mpor import (bootstrap_raw_fx_usd_credit,
                                                  bound_raw_fx_credit,
                                                  value_fx_mpor_credit)
-from ingot.scenario_pricing.raw_stochastic_fx import price_raw_stochastic_gbpusd_forward
+from ingot.adapters.scenario_inputs.raw_stochastic_fx import price_raw_stochastic_gbpusd_forward
 from ingot.simulation import LGMParams
 
 SOURCE = Path(__file__).resolve().parents[3] / "tests/fixtures/gbp_usd_ois_bootstrap/Input/ore.xml"

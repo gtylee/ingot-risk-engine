@@ -11,7 +11,7 @@ from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
                             numeraire_paths_from_scenario)
 from ingot.market import _continuous_day_count_time, build_continuous_curve_view
 from ingot.scenario_pricing import CONTRACTUAL_PERIOD_FORWARD
-from ingot.scenario_pricing.orchestration import price_raw_eur_swap_scenarios
+from ingot.adapters.scenario_inputs.orchestration import price_raw_eur_swap_scenarios
 from ingot.simulation import LGM1F, LGMParams
 
 

@@ -1,4 +1,4 @@
-"""Public EUR swap scenario-pricing API."""
+"""Public single-currency swap and generic FX scenario-pricing API."""
 from .types import (CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD, FixingKey, SwapPathValues,
                     _check_specifications, _fixing_key, _raw_fixing)
 from .swap import price_swap_paths, price_named_index_swap_paths, to_trade_mark_cube

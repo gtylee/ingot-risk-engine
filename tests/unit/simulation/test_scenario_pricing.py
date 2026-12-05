@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 from math import exp
 
@@ -5,6 +6,8 @@ import numpy as np
 import pytest
 
 from ingot.curve_views import ContinuousCurveView
+from ingot.conventions.daycounts import year_fraction
+from ingot.conventions.indices import resolve_index
 from ingot.domain import CashflowSpec
 from ingot.exposure import (CreditInputs, NettingAssignments, NumerairePaths,
                             aggregate_exposures, compute_cva_dva, deflate_marks)
@@ -37,13 +40,14 @@ def two_coupon_specs():
         CashflowSpec("S",1,1,END2,END,END2,181/360,1_000_000,False,"EUR",index="EUR-EURIBOR-6M",spread=.002,fixing_date=FIX2),
     )
 
-def run_on(dates, alpha=0., n=4, seed=4, curve=None):
+def run_on(dates, alpha=0., n=4, seed=4, curve=None, currency="EUR"):
     times=tuple((d-ASOF).days/365 for d in dates)
     grid=SimulationGrid(dates,times,"ACT/365F")
     model=LGMParams.constant(alpha,.03)
-    params=MultiCcyLgmParams({"EUR":model},{},((1.,),))
+    params=MultiCcyLgmParams({currency:model},{},((1.,),))
     curve=curve or view()
-    paths=simulate(params,{"EUR":curve},{},grid,SimulationConfig(n,seed,"EUR","EUR","LGM",run_id=f"run-{seed}"))
+    paths=simulate(params,{currency:curve},{},grid,
+                   SimulationConfig(n,seed,currency,currency,"LGM",run_id=f"run-{seed}"))
     return paths,model,curve
 
 def run(alpha=0., n=4, seed=4):
@@ -67,6 +71,35 @@ def test_zero_vol_deterministic_value_fixing_and_payment_lifecycle():
     assert result.identity == paths.identity
     with pytest.raises(ValueError,match="trade_id"):
         to_trade_mark_cube(result,"other-trade")
+
+
+def test_single_currency_marks_follow_identity_when_currency_is_relabelled():
+    eur_paths,eur_model,eur_curve=run()
+    gbp_paths,gbp_model,gbp_curve=run_on(DATES,currency="GBP")
+    eur_fixed=(specs()[0],)
+    gbp_fixed=(replace(eur_fixed[0],currency="GBP"),)
+    eur=price_swap_paths(eur_fixed,eur_paths,{"EUR":eur_curve},eur_model)
+    gbp=price_swap_paths(gbp_fixed,gbp_paths,{"GBP":gbp_curve},gbp_model)
+    np.testing.assert_array_equal(gbp.values,eur.values)
+    np.testing.assert_array_equal(gbp.paid_cashflows,eur.paid_cashflows)
+    assert gbp.identity.base_currency == gbp.identity.measure_currency == "GBP"
+    assert to_trade_mark_cube(gbp,"S").currency == "GBP"
+
+
+def test_contractual_projection_uses_registered_index_currency_and_day_count():
+    paths,model,curve=run_on(DATES,currency="GBP")
+    convention=resolve_index("GBP-LIBOR-6M")
+    coupon=replace(specs()[1],currency="GBP",index=convention.name,
+        accrual=year_fraction(convention.day_count,START,END),
+        coupon_day_count=convention.day_count)
+    values=price_swap_paths((coupon,),paths,{"GBP":curve},model,
+        rate_projection_convention=CONTRACTUAL_PERIOD_FORWARD)
+    assert values.identity.measure_currency == "GBP"
+    assert np.isfinite(values.values).all()
+    with pytest.raises(ValueError,match="currency must match scenario currency GBP"):
+        wrong_index=replace(coupon,index="EUR-EURIBOR-6M")
+        price_swap_paths((wrong_index,),paths,{"GBP":curve},model,
+            rate_projection_convention=CONTRACTUAL_PERIOD_FORWARD)
 
 
 def test_floating_rates_require_explicit_projection_convention():
@@ -223,7 +256,7 @@ def test_single_trade_index_and_payment_scope_fails_closed():
     rows=specs()
     with pytest.raises(ValueError,match="exactly one trade"):
         price_contractual((replace(rows[0],trade_id="other"),rows[1]),paths,{"EUR":curve},model)
-    with pytest.raises(ValueError,match="exactly EUR-EURIBOR-6M"):
+    with pytest.raises(ValueError,match="unsupported floating index"):
         price_contractual((rows[0],replace(rows[1],index="USD-LIBOR-3M")),paths,{"EUR":curve},model)
     with pytest.raises(ValueError,match="delayed payment"):
         price_contractual((replace(rows[0],pay_date=date(2026,1,2)),rows[1]),paths,{"EUR":curve},model)

@@ -11,7 +11,7 @@ from ingot.curve_views import ModelClockCurveView
 from ingot.domain import EvaluatedFXForward, FXForward
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_pricing.domestic_fx import DomesticFXForwardValues, price_domestic_fx_forward
-from ingot.scenario_pricing.raw_fx import price_raw_gbpusd_forward_scenarios
+from ingot.adapters.scenario_inputs.raw_fx import price_raw_gbpusd_forward_scenarios
 from ingot.simulation import LGMParams, MultiCcyLgmParams
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic

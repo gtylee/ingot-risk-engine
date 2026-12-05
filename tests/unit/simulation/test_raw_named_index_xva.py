@@ -11,7 +11,7 @@ from ingot.curve_views import ModelClockCurveView
 from dataclasses import replace
 from ingot.funding.kernel import calculate_funding
 from ingot.market.raw_funding import build_raw_funding_views
-from ingot.scenario_pricing.raw_xva import price_raw_named_index_xva
+from ingot.adapters.scenario_inputs.raw_xva import price_raw_named_index_xva
 
 
 INPUT = Path(__file__).resolve().parents[3] / "tests/fixtures/scenario_eur_swap/Input"

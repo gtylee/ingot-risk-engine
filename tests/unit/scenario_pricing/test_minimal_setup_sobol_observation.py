@@ -7,7 +7,7 @@ import pytest
 
 from ingot.curve_views import curve_fingerprint
 from ingot.products.minimal_setup_portfolio import value_original_minimal_setup_portfolio
-from ingot.scenario_pricing.minimal_setup_sobol_observation import (
+from ingot.adapters.scenario_inputs.minimal_setup_sobol_observation import (
     _observation_marks, _source_stream, run_minimal_setup_sobol_observation)
 from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.paths import _grid_fingerprint

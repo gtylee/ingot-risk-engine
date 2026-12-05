@@ -27,7 +27,7 @@ from ingot.scenario_identity import canonical_day_counter
 from ingot.scenario_identity import ScenarioIdentity
 
 Curve = ContinuousCurveView | ModelClockCurveView
-from ingot.scenario_pricing.capfloor_types import CapFloorPathValues
+from ingot.adapters.scenario_inputs.capfloor_types import CapFloorPathValues
 
 def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())

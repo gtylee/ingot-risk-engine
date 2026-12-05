@@ -33,11 +33,11 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerp
 from ingot.products.ore_ccs_contract import (CCSCoupon, CCSContractBook,
     CCSPrincipalEvent, _CONVENTIONS_SHA256, _PORTFOLIO_SHA256)
 
-from ingot.scenario_pricing.exposure_ccs_path_types import (
+from ingot.adapters.scenario_inputs.exposure_ccs_path_types import (
     ExposureCCSPathError, CCSCashflowPathLedger, ExposureCCSPathValues,
     _path_arrays_fingerprint)
-from ingot.scenario_pricing.exposure_ccs_path_source import _validate, _py
-from ingot.scenario_pricing.exposure_ccs_path_kernel import (
+from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _validate, _py
+from ingot.adapters.scenario_inputs.exposure_ccs_path_kernel import (
     _MomentCache, _event_rate, _fx_reset_adjustments, _projection_rate_terms)
 
 def price_exposure_ccs_paths(

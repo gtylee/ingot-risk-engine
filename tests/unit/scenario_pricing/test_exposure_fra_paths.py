@@ -7,7 +7,7 @@ import pytest
 
 from ingot.market_builders.exposure_simulation_market import build_exposure_fra_path_curves
 from ingot.products.exposure_fra_pricing import price_original_exposure_fra
-from ingot.scenario_pricing.exposure_fra_paths import price_exposure_fra_supplied_paths
+from ingot.adapters.scenario_inputs.exposure_fra_paths import price_exposure_fra_supplied_paths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGMParams

@@ -7,6 +7,8 @@ from typing import Sequence
 
 import numpy as np
 
+from ingot.conventions.daycounts import year_fraction
+from ingot.conventions.indices import resolve_index
 from ingot.domain import CashflowSpec
 from ingot.scenario_identity import ScenarioIdentity
 
@@ -86,14 +88,16 @@ def _raw_fixing(value, npath: int, key: FixingKey) -> np.ndarray:
     return result
 
 
-def _check_specifications(specs: Sequence[CashflowSpec], asof: date) -> tuple[CashflowSpec, ...]:
+def _check_specifications(specs: Sequence[CashflowSpec], asof: date,
+                          currency: str) -> tuple[CashflowSpec, ...]:
     rows = tuple(specs)
     if not rows:
-        raise ValueError("non-empty EUR cashflow specs required")
+        raise ValueError("non-empty cashflow specs required")
     if len({row.trade_id for row in rows}) != 1:
         raise ValueError("first scenario pricing slice supports exactly one trade")
-    if any(row.currency != "EUR" for row in rows):
-        raise ValueError("first scenario pricing slice supports only EUR cashflows")
+    currency = currency.upper()
+    if any(row.currency != currency for row in rows):
+        raise ValueError(f"cashflow currency must match scenario currency {currency}")
     coupon_ids = [(row.trade_id, row.leg_no, row.cashflow_no) for row in rows]
     if len(coupon_ids) != len(set(coupon_ids)):
         raise ValueError("cashflow identities must be unique within the trade")
@@ -104,12 +108,26 @@ def _check_specifications(specs: Sequence[CashflowSpec], asof: date) -> tuple[Ca
         raise ValueError("delayed payment dates are unsupported in the first scenario pricing slice")
     floating = tuple(row for row in active if row.index is not None)
     for row in floating:
-        if row.index.upper() != "EUR-EURIBOR-6M":
-            raise ValueError("first scenario pricing slice supports exactly EUR-EURIBOR-6M")
-        if abs(row.accrual - (row.accrual_end - row.accrual_start).days / 360.0) > 1e-10:
+        try:
+            convention = resolve_index(row.index)
+        except ValueError as exc:
+            raise ValueError(f"unsupported floating index {row.index!r}") from exc
+        if convention.currency != currency:
+            raise ValueError(
+                f"floating index {row.index} currency must match scenario currency {currency}"
+            )
+        accrual_day_count = row.coupon_day_count or convention.day_count
+        try:
+            expected_accrual = year_fraction(
+                accrual_day_count, row.accrual_start, row.accrual_end)
+        except ValueError as exc:
+            raise ValueError(
+                f"unsupported coupon day count {accrual_day_count!r} for {row.index}"
+            ) from exc
+        if abs(row.accrual - expected_accrual) > 1e-10:
             raise ValueError("index/payment accrual mismatch is unsupported in the first slice")
         if row.fixing_date is None or row.fixing_date > row.accrual_start:
-            raise ValueError("EURIBOR fixing must be on or before the accrual start")
+            raise ValueError("index fixing must be on or before the accrual start")
     keys = [_fixing_key(row) for row in floating]
     if len(keys) != len(set(keys)):
         raise ValueError("floating coupon fixing identities must be unique")

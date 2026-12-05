@@ -10,10 +10,12 @@ import pytest
 from ingot.market_builders.exposure_assembly import assemble_exposure_market
 from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.products.raw_capfloor_pricing import _source_fixings
-from ingot.scenario_pricing.capfloor import (
+from ingot.adapters.scenario_inputs.capfloor_exposure import price_exposure_capfloor_paths
+from ingot.adapters.scenario_inputs.capfloor_market import (
     _constant_variance_source_vol, _source_capfloor_vol_decay,
-    capfloor_to_trade_mark_cube, exposure_capfloor_scenario_curves,
-    price_capfloor_paths, price_exposure_capfloor_paths)
+    exposure_capfloor_scenario_curves)
+from ingot.adapters.scenario_inputs.capfloor_pricing import price_capfloor_paths
+from ingot.adapters.scenario_inputs.capfloor_types import capfloor_to_trade_mark_cube
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
 

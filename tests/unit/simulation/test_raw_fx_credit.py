@@ -8,8 +8,8 @@ import pytest
 from ingot.exposure import CreditInputs
 from ingot.exposure.lifecycle_credit import BoundNettingCredit
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.raw_fx_credit import bind_stochastic_fx_exposure_credit
-from ingot.scenario_pricing.raw_stochastic_fx import price_raw_stochastic_gbpusd_forward
+from ingot.adapters.scenario_inputs.raw_fx_credit import bind_stochastic_fx_exposure_credit
+from ingot.adapters.scenario_inputs.raw_stochastic_fx import price_raw_stochastic_gbpusd_forward
 from ingot.simulation import LGMParams
 
 SOURCE = Path(__file__).resolve().parents[3] / "tests/fixtures/gbp_usd_ois_bootstrap/Input/ore.xml"

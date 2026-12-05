@@ -2,9 +2,9 @@
 from datetime import date
 from typing import Mapping
 from ingot.simulation import LGMParams, ScenarioPaths
-from ingot.scenario_pricing.capfloor_types import CapFloorPathValues
-from ingot.scenario_pricing.capfloor_pricing import price_capfloor_paths
-from ingot.scenario_pricing.capfloor_market import exposure_capfloor_scenario_curves
+from ingot.adapters.scenario_inputs.capfloor_types import CapFloorPathValues
+from ingot.adapters.scenario_inputs.capfloor_pricing import price_capfloor_paths
+from ingot.adapters.scenario_inputs.capfloor_market import exposure_capfloor_scenario_curves
 
 def price_exposure_capfloor_paths(assembly, paths: ScenarioPaths,
                                   params: LGMParams,
