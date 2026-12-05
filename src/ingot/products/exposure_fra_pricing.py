@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from math import isfinite, log
 from pathlib import Path
@@ -76,10 +76,24 @@ class ExposureFraPricingDiagnostic:
             for label, mapping in (("discount", role.discount_curves),
                                    ("index", role.index_curves)):
                 for name, curve in sorted(mapping.items()):
+                    node_dates = tuple(curve.dates())
                     dates = tuple((day.year(), day.month(), day.dayOfMonth())
-                                  for day in curve.dates())
-                    discounts = tuple(float(curve.discount(day)) for day in curve.dates())
+                                  for day in node_dates)
+                    discounts = tuple(float(curve.discount(day)) for day in node_dates)
                     reference = curve.referenceDate()
+                    no_jump = ql.DiscountCurve(list(node_dates), list(discounts),
+                                               curve.dayCounter(), ql.NullCalendar(),
+                                               ql.LogLinear())
+                    no_jump.enableExtrapolation()
+                    last = max(row.payment_date for row in self.cashflows)
+                    day = _pd(reference)
+                    while day <= last:
+                        qday = _qd(day)
+                        actual, expected = curve.discount(qday), no_jump.discount(qday)
+                        if not isfinite(actual) or abs(actual - expected) > 1e-12 * max(1.0, abs(expected)):
+                            raise ExposureFraPricingError(
+                                f"sampled {label}:{name} departs from no-jump log-linear pricing curve on {day}")
+                        day += timedelta(days=1)
                     curves.append((label, name, type(curve).__name__,
                                    (reference.year(), reference.month(), reference.dayOfMonth()),
                                    dates, discounts, curve.dayCounter().name(),

@@ -133,3 +133,31 @@ def test_detached_gain_rejects_tampered_sampled_pricing_curve():
     assert changed_fx.valuation_digest != source.valuation_digest
     with pytest.raises(ValueError, match="matching source valuation"):
         result.deflated_gain("fra1", changed_fx, paths)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_same_node_quantlib_jump_at_payment_rejected_on_detached_join():
+    import QuantLib as ql
+
+    source, curves, models, paths = _case(0)
+    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    role = source.simulation_market.pricing
+    original = role.discount_curves["EUR"]
+    dates = list(original.dates())
+    payment = ql.Date(9, ql.May, 2016)
+    jumps = ql.QuoteHandleVector()
+    jumps.push_back(ql.QuoteHandle(ql.SimpleQuote(.5)))
+    jump_dates = ql.DateVector()
+    jump_dates.push_back(payment)
+    jumped = ql.DiscountCurve(
+        dates, [original.discount(d) * (1 if d < payment else 2) for d in dates],
+        original.dayCounter(), ql.NullCalendar(), jumps, jump_dates, ql.LogLinear())
+    jumped.enableExtrapolation()
+    assert all(jumped.discount(d) == pytest.approx(original.discount(d), abs=1e-12)
+               for d in dates)
+    assert abs(jumped.discount(payment) - original.discount(payment)) > .01
+    changed = replace(source, simulation_market=replace(
+        source.simulation_market,
+        pricing=replace(role, discount_curves={**role.discount_curves, "EUR": jumped})))
+    with pytest.raises(ValueError, match="departs from no-jump log-linear"):
+        result.deflated_gain("fra1", changed, paths)
