@@ -1,10 +1,14 @@
 from pathlib import Path
+from hashlib import sha256
 import shutil
 import xml.etree.ElementTree as ET
 
 import pytest
 
 from ingot.adapters.ore_input import UnsupportedInputError, read_request
+from ingot.adapters.ore_run_validation import validate_run_configuration
+from ingot.market import compile_cashflows
+from ingot.pricing import price
 
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures/minimal_eur_swap/Input"
@@ -49,6 +53,51 @@ def test_unrepresented_market_selector_is_rejected(tmp_path):
         root.find("./Markets/Parameter[@name='simulation']").text = "alternative"
     with pytest.raises(UnsupportedInputError, match="market selector"):
         _run(tmp_path, edit_ore=edit)
+
+
+def test_original_example51_run_settings_are_accepted_without_editing_source():
+    original = Path("/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51/Input/ore.xml")
+    if not original.is_file():
+        pytest.skip("pinned original Example 51 checkout is unavailable")
+    raw = original.read_bytes()
+    assert sha256(raw).hexdigest() == "f658a50a81789f18c8f3578fee8e8c8732342aa1296aa74a1dfeca1e502f06ca"
+    root = ET.fromstring(raw)
+    validate_run_configuration(root, original.parent, original.parent.parent / "Output")
+    assert sha256(original.read_bytes()).hexdigest() == sha256(raw).hexdigest()
+
+
+def test_none_and_disable_observation_modes_preserve_supported_pricing(tmp_path):
+    baseline = _run(tmp_path / "baseline")
+    def with_none(root):
+        root.find("./Setup/Parameter[@name='observationModel']").text = "None"
+        ET.SubElement(root.find("./Markets"), "Parameter", name="sensitivity").text = "default"
+    none = _run(tmp_path / "none", edit_ore=with_none)
+    def with_disable(root):
+        ET.SubElement(root.find("./Markets"), "Parameter", name="sensitivity").text = "default"
+    disable = _run(tmp_path / "disable", edit_ore=with_disable)
+    expected_flows = compile_cashflows(baseline)
+    expected = price(baseline, expected_flows)
+    for request in (none, disable):
+        flows = compile_cashflows(request)
+        assert flows == expected_flows
+        assert price(request, flows) == expected
+
+
+def test_active_unsupported_sensitivity_and_observer_still_reject(tmp_path):
+    def active(root):
+        ET.SubElement(root.find("./Markets"), "Parameter", name="sensitivity").text = "default"
+        analytic = ET.SubElement(root.find("./Analytics"), "Analytic", type="sensitivity")
+        ET.SubElement(analytic, "Parameter", name="active").text = "Y"
+    with pytest.raises(UnsupportedInputError, match="active analytic"):
+        _run(tmp_path / "active", edit_ore=active)
+    def other_observer(root):
+        root.find("./Setup/Parameter[@name='observationModel']").text = "Observer"
+    with pytest.raises(UnsupportedInputError, match="observationModel"):
+        _run(tmp_path / "observer", edit_ore=other_observer)
+    def active_selector(root):
+        ET.SubElement(root.find("./Markets"), "Parameter", name="sensitivity").text = "alternative"
+    with pytest.raises(UnsupportedInputError, match="market selector"):
+        _run(tmp_path / "selector", edit_ore=active_selector)
 
 
 @pytest.mark.parametrize("edit,match", [

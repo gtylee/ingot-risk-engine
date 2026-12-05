@@ -31,10 +31,11 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
     if not market_values.get("pricing"):
         raise UnsupportedRunConfiguration("Markets pricing selector is required")
     for name, value in market_values.items():
-        if name != "pricing" and (name not in {"lgmcalibration", "fxcalibration", "simulation"} or value != "default"):
+        if name != "pricing" and (name not in {"lgmcalibration", "fxcalibration", "simulation", "sensitivity"} or value != "default"):
             raise UnsupportedRunConfiguration(f"unrepresented market selector {name}={value!r}")
-    if setup_values.get("observationModel", "Disable").lower() != "disable":
-        raise UnsupportedRunConfiguration("observationModel other than Disable is unsupported")
+    observation_model = setup_values.get("observationModel", "Disable").lower()
+    if observation_model not in {"disable", "none"}:
+        raise UnsupportedRunConfiguration("observationModel must be Disable or None for deterministic pricing")
     if output_dir == input_dir or output_dir.is_relative_to(input_dir) or input_dir.is_relative_to(output_dir):
         raise UnsupportedRunConfiguration("outputPath must be separate from raw Input")
     seen_kinds: set[str] = set()
@@ -63,6 +64,10 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         if folded in seen_destinations:
             raise UnsupportedRunConfiguration(f"active reports share destination {filename!r}")
         seen_destinations.add(folded)
+    # Neither supported analytic consumes the sensitivity market selector or
+    # ORE's observation notifications. Active unsupported analytics fail above.
+    if observation_model == "none" and not seen_kinds:
+        raise UnsupportedRunConfiguration("observationModel None requires a supported active pricing analytic")
 
 
 def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str]) -> None:
