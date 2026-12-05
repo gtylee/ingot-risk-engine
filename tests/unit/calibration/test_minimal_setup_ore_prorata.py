@@ -1,0 +1,123 @@
+from datetime import date
+from math import exp, pi, sqrt
+from pathlib import Path
+
+import numpy as np
+import pytest
+import QuantLib as ql
+
+from ingot.calibration.minimal_setup_ore_prorata import (
+    compile_prorata_cashflows, fit_minimal_eur_ore_convention,
+    price_prorata_swaption)
+from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+from ingot.simulation.lgm import LGM1F, LGMParams
+
+
+SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+
+
+@pytest.fixture(scope="module")
+def actual():
+    return build_minimal_setup_actual_eur_basket(SOURCE, through_date=date(2041,1,1))
+
+
+@pytest.fixture(scope="module")
+def fit(actual):
+    return fit_minimal_eur_ore_convention(actual,SOURCE,max_alpha=.2)
+
+
+def test_source_clock_and_eleven_market_prices(actual,fit):
+    assert fit.model_clock == "ACT/360"
+    assert fit.float_spread_mapping == "proRata"
+    assert len(fit.alpha_values) == 11
+    assert fit.alpha_times[0] == pytest.approx(367/360, abs=1e-14)
+    assert actual.basket.instruments[0].expiry_time == pytest.approx(367/365, abs=1e-14)
+    assert max(abs(x) for x in fit.price_residuals) < 1e-8
+    assert fit.alpha_values[0] == pytest.approx(.002723325977822455, abs=1e-10)
+    assert fit.alpha_values[-1] == pytest.approx(.004543448635407187, abs=1e-10)
+
+
+def test_prorata_corrections_recover_ql_floating_pv_and_zero_alpha_parity(actual):
+    original = ql.Settings.instance().evaluationDate
+    original_at_par = ql.IborCoupon.usingAtParCoupons()
+    try:
+        ql.Settings.instance().evaluationDate = ql.Date(5,2,2016)
+        ql.IborCoupon.createAtParCoupons()
+        source_discount = actual.closure.market.discount_curves["EUR"]
+        source_projection = actual.closure.market.forwarding_curves["EUR-EURIBOR-6M"]
+        q_discount = ql.YieldTermStructureHandle(source_discount)
+        q_projection = ql.YieldTermStructureHandle(source_projection)
+        for inst,(expiry,term) in zip(actual.basket.instruments,actual.basket.observation.requested_basket):
+            cash = compile_prorata_cashflows(inst,actual.discount,actual.projection)
+            helper = ql.SwaptionHelper(ql.Period(expiry),ql.Period(term),
+                ql.QuoteHandle(ql.SimpleQuote(actual.basket.observation.source_volatility)),
+                ql.Euribor6M(q_projection),ql.Period(1,ql.Years),ql.Actual365Fixed(),
+                ql.Actual360(),q_discount,ql.BlackCalibrationHelper.PriceError,
+                ql.nullDouble(),1.,ql.ShiftedLognormal)
+            leg = helper.swaption().underlying().floatingLeg()
+            actual_pv = sum(ql.as_floating_rate_coupon(c).amount()
+                            * source_discount.discount(c.date()) for c in leg)
+            mapped_pv = (cash.settlement_discount-cash.fixed_discounts[-1]
+                         +cash.settlement_correction*cash.settlement_discount
+                         +sum(s*d for s,d in zip(cash.fixed_amount_corrections,
+                                                   cash.fixed_discounts)))
+            assert mapped_pv == pytest.approx(actual_pv, abs=1e-12)
+            zero = price_prorata_swaption(inst,cash,inst.asof,(),(0.,))
+            assert zero < 1e-12
+    finally:
+        ql.Settings.instance().evaluationDate = original
+        if original_at_par: ql.IborCoupon.createAtParCoupons()
+        else: ql.IborCoupon.createIndexedCoupons()
+
+
+def test_analytic_payoff_matches_independent_gaussian_quadrature(actual,fit):
+    model = LGM1F(LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
+        model_reference_date=date(2016,2,5),model_day_counter="ACT/360"))
+    nodes,weights = np.polynomial.legendre.leggauss(128)
+    for inst in (actual.basket.instruments[0],actual.basket.instruments[5],
+                 actual.basket.instruments[-1]):
+        cash = compile_prorata_cashflows(inst,actual.discount,actual.projection)
+        t = (inst.quote.expiry-inst.asof).days/360.
+        zeta = model.zeta(t)
+        std = sqrt(zeta)
+        h0 = model.H((inst.floating_schedule[0].accrual_start-inst.asof).days/360.)
+        hs = [model.H((pay-inst.asof).days/360.)-h0 for pay in inst.schedule.payment_dates]
+        coefficients = [(inst.quote.strike*a-s)*d for a,s,d in zip(
+            inst.schedule.accrual_fractions,cash.fixed_amount_corrections,cash.fixed_discounts)]
+        coefficients[-1] += cash.fixed_discounts[-1]
+        constant = (1.+cash.settlement_correction)*cash.settlement_discount
+        def payoff(z):
+            y = std*z
+            signed = sum(c*exp(-h*y-.5*h*h*zeta) for c,h in zip(coefficients,hs))-constant
+            return max(-signed if inst.quote.payer else signed,0.)
+        # The root is close to zero for ATM instruments. Split at the exact
+        # bisection root so the independent Gaussian integral has no kink.
+        left,right = -10.,10.
+        def signed_z(z):
+            y = std*z
+            return sum(c*exp(-h*y-.5*h*h*zeta) for c,h in zip(coefficients,hs))-constant
+        for _ in range(80):
+            mid = (left+right)/2.
+            if signed_z(mid)>0: left=mid
+            else: right=mid
+        root = (left+right)/2.
+        integral = 0.
+        for a,b in ((-10.,root),(root,10.)):
+            zs = (a+b)/2.+(b-a)*nodes/2.
+            integral += (b-a)/2.*sum(w*payoff(float(z))*exp(-z*z/2.)/sqrt(2*pi)
+                                      for z,w in zip(zs,weights))
+        priced = price_prorata_swaption(inst,cash,inst.asof,fit.alpha_times,fit.alpha_values)
+        assert priced == pytest.approx(integral, abs=1e-11)
+
+
+def test_wrong_clock_or_mapping_source_fails_closed(actual,tmp_path):
+    inst = actual.basket.instruments[0]
+    cash = compile_prorata_cashflows(inst,actual.discount,actual.projection)
+    with pytest.raises(ValueError,match="ACT/360"):
+        price_prorata_swaption(inst,cash,inst.asof,(),(.01,),model_clock="ACT/365F")
+    source = tmp_path/"simulation.xml"
+    source.write_text((SOURCE/"simulation.xml").read_text().replace(
+        "<ReversionType>HullWhite</ReversionType>",
+        "<ReversionType>Hagan</ReversionType>",1))
+    with pytest.raises(ValueError,match="simulation XML differs"):
+        fit_minimal_eur_ore_convention(actual,tmp_path,max_alpha=.2)
