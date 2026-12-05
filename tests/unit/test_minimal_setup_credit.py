@@ -1,0 +1,107 @@
+from datetime import date
+from hashlib import sha256
+from math import exp, log
+from pathlib import Path
+
+import QuantLib as ql
+import pytest
+
+from ingot.adapters.ore_input import UnsupportedInputError
+from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
+
+SOURCE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+
+
+def test_pinned_roles_quotes_proxy_and_survival_nodes():
+    c=build_minimal_setup_credit_funding_closure(SOURCE)
+    assert c.asof==date(2016,2,5)
+    assert c.bank_pillar==date(2017,3,20)
+    assert c.cpty_pillar==date(2017,2,6)
+    assert c.bank_recovery==c.cpty_recovery==0.4
+    assert c.cpty_b is c.cpty_a
+    assert c.funding_lend is c.funding_borrow
+    assert dict(c.named_roles)=={
+        'credit:BANK':'Default/EUR/BANK_SR_EUR',
+        'credit:CPTY_A':'Default/EUR/CPTY_A_SR_EUR',
+        'credit:CPTY_B':'Default/EUR/CPTY_A_SR_EUR',
+        'funding:BANK_EUR_LEND':'Yield/EUR/EUR1D',
+        'funding:BANK_EUR_BORROW':'Yield/EUR/EUR1D',
+    }
+    assert dict(c.quote_values)=={
+        'CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y':0.01,
+        'RECOVERY_RATE/RATE/BANK/SR/EUR':0.4,
+        'HAZARD_RATE/RATE/CPTY_A/SR/EUR/1Y':0.01,
+        'RECOVERY_RATE/RATE/CPTY_A/SR/EUR':0.4,
+        'ZERO/RATE/EUR/EUR1D/A360/1Y':0.02,
+        'ZERO/RATE/EUR/EUR6M/A360/1Y':0.021,
+    }
+    assert dict(c.source_hashes)=={name:sha256((SOURCE/name).read_bytes()).hexdigest()
+                                   for name in ('ore.xml','curveconfig.xml','conventions.xml',
+                                                'todaysmarket.xml','market_20160205_flat.txt')}
+    anchor=ql.Date(5,2,2016)
+    for curve,hazard,pillar in ((c.bank,c.bank_hazard,c.bank_pillar),
+                                 (c.cpty_a,c.cpty_hazard,c.cpty_pillar)):
+        d=ql.Date.from_date(pillar)
+        t=ql.Actual365Fixed().yearFraction(anchor,d)
+        assert abs(curve.survivalProbability(d)-exp(-hazard*t))<1e-15
+        assert abs(curve.survivalProbability(anchor)-1)<1e-15
+    assert abs(c.bank.survivalProbability(ql.Date(20,3,2017))-0.9812893499706143)<1e-14
+    assert abs(c.cpty_a.survivalProbability(ql.Date(6,2,2017))-exp(-0.01*367/365))<1e-14
+    assert c.bank_hazard>c.cpty_hazard
+
+
+def test_independent_bank_cds_and_discount_curve_repricing():
+    c=build_minimal_setup_credit_funding_closure(SOURCE)
+    anchor=ql.Date(5,2,2016); maturity=ql.Date.from_date(c.bank_pillar)
+    assert abs(c.quote_residual)<1e-12
+    assert abs(c.instrument_residual)<1e-12
+    discount_maturity=ql.TARGET().advance(ql.TARGET().advance(anchor,2,ql.Days),
+        ql.Period(1,ql.Years),ql.Following)
+    accrual=ql.Actual360().yearFraction(anchor,discount_maturity)
+    assert abs(c.cds_discount.discount(discount_maturity)-1/(1+0.021*accrual))<1e-15
+    assert abs(c.funding_lend.discount(discount_maturity)-1/(1+0.02*accrual))<1e-15
+    previous=ql.Settings.instance().evaluationDate
+    ql.Settings.instance().evaluationDate=anchor
+    try:
+        schedule=ql.Schedule(anchor,maturity,ql.Period(ql.Quarterly),ql.WeekendsOnly(),
+            ql.ModifiedFollowing,ql.Unadjusted,ql.DateGeneration.TwentiethIMM,False)
+        assert tuple(schedule)[-1]==maturity
+        trade=ql.CreditDefaultSwap(ql.Protection.Buyer,1.0,0.01,schedule,
+            ql.ModifiedFollowing,ql.Actual360(),True,True,anchor)
+        trade.setPricingEngine(ql.MidPointCdsEngine(ql.DefaultProbabilityTermStructureHandle(c.bank),
+            c.bank_recovery,ql.YieldTermStructureHandle(c.cds_discount)))
+        assert abs(trade.fairSpread()-0.01)<1e-12
+        assert abs(trade.NPV())<1e-12
+        assert abs(trade.couponLegNPV()+trade.defaultLegNPV()+trade.accrualRebateNPV())<1e-12
+    finally:
+        ql.Settings.instance().evaluationDate=previous
+
+
+def test_rejects_changed_credit_quote_and_proxy(tmp_path):
+    for name in ('ore.xml','curveconfig.xml','conventions.xml','todaysmarket.xml','market_20160205_flat.txt'):
+        (tmp_path/name).write_bytes((SOURCE/name).read_bytes())
+    market=tmp_path/'market_20160205_flat.txt'
+    market.write_bytes(market.read_bytes().replace(b'BANK/SR/EUR/1Y 0.01',b'BANK/SR/EUR/1Y 0.02'))
+    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
+        build_minimal_setup_credit_funding_closure(tmp_path)
+    market.write_bytes((SOURCE/'market_20160205_flat.txt').read_bytes())
+    mapping=tmp_path/'todaysmarket.xml'
+    mapping.write_bytes(mapping.read_bytes().replace(b'name="CPTY_B">Default/EUR/CPTY_A_SR_EUR',
+                                                     b'name="CPTY_B">Default/EUR/BANK_SR_EUR'))
+    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
+        build_minimal_setup_credit_funding_closure(tmp_path)
+
+
+def test_ambient_date_does_not_move_credit_or_funding():
+    old=ql.Settings.instance().evaluationDate
+    try:
+        ql.Settings.instance().evaluationDate=ql.Date(1,1,2025)
+        a=build_minimal_setup_credit_funding_closure(SOURCE)
+        ql.Settings.instance().evaluationDate=ql.Date(1,1,2030)
+        b=build_minimal_setup_credit_funding_closure(SOURCE)
+        assert a.bank.referenceDate()==b.bank.referenceDate()==ql.Date(5,2,2016)
+        assert a.bank.survivalProbability(ql.Date(20,3,2017))==b.bank.survivalProbability(ql.Date(20,3,2017))
+        assert a.funding_lend.discount(ql.Date(9,2,2026))==b.funding_lend.discount(ql.Date(9,2,2026))
+        assert ql.Settings.instance().evaluationDate==ql.Date(1,1,2030)
+    finally:
+        ql.Settings.instance().evaluationDate=old
