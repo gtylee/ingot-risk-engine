@@ -25,9 +25,13 @@
     "market_price": 0.01473250697559266
   },
   "convention": {
-    "currency": "EUR",
+    "profile": {
+      "currency": "EUR",
+      "calendar": "TARGET",
+      "swap_index_name": "EUR-CMS-30Y",
+      "floating_index_name": "EUR-EURIBOR-6M"
+    },
     "fixed_frequency": "1Y",
-    "calendar": "TARGET",
     "business_day_convention": "ModifiedFollowing",
     "fixed_day_count": "30/360 BOND BASIS",
     "model_day_count": "ACT/365F",

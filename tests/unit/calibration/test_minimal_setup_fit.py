@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from ingot.calibration.minimal_setup_fit import fit_minimal_setup_ingot_lgm
+from ingot.calibration.minimal_setup.lgm_fit import fit_minimal_setup_ingot_lgm
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 
 

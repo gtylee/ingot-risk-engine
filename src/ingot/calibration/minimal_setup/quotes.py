@@ -13,7 +13,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.calibration.lgm.swaption import DateDiscountCurve, compile_instrument, normal_vol_from_price, source_curve_digest
-from ingot.calibration.lgm.types import SwaptionConvention, SwaptionInstrument, SwaptionQuote
+from ingot.calibration.lgm.types import SwaptionConvention, SwaptionInstrument, SwaptionModelProfile, SwaptionQuote
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +137,8 @@ def build_minimal_eur_quote_target(input_dir: str | Path, discount_curve: DateDi
     start=calendar.advance(expiry,2,ql.Days,ql.Following)
     end=calendar.advance(start,ql.Period(1,ql.Years),ql.ModifiedFollowing)
     def pydate(value): return date(value.year(),value.month(),value.dayOfMonth())
-    convention=SwaptionConvention(fixed_frequency="1Y",fixed_day_count="ACT/365F",
+    convention=SwaptionConvention(profile=SwaptionModelProfile("EUR", "TARGET", "EUR-CMS-1Y", "EUR-EURIBOR-6M"),
+                                  fixed_frequency="1Y",fixed_day_count="ACT/365F",
                                   floating_frequency="6M",floating_day_count="ACT/360",
                                   model_day_count="ACT/365F",smile_policy="atm_only",
                                   coupon_projection="at_par")
@@ -187,7 +188,23 @@ def build_minimal_eur_surface_basket(input_dir: str | Path, discount_curve: Date
                                   pydate(start),pydate(end),None,0.,
                                   volatility_day_counter="ACT/365F",
                                   provenance=f"constant-surface:{observed.instrument.quote.provenance}:{expiry_text}x{term_text}")
-        resolved=compile_instrument(provisional,asof,discount_curve,convention,
+        selected_index=(observed.short_swap_index if term_period<=ql.Period(1,ql.Years)
+                        else observed.long_swap_index)
+        point_convention=SwaptionConvention(profile=SwaptionModelProfile(
+            "EUR", "TARGET", selected_index, "EUR-EURIBOR-6M"),
+            fixed_frequency=convention.fixed_frequency,
+            business_day_convention=convention.business_day_convention,
+            fixed_day_count=convention.fixed_day_count,
+            model_day_count=convention.model_day_count,
+            settlement=convention.settlement,
+            smile_policy=convention.smile_policy,
+            floating_frequency=convention.floating_frequency,
+            floating_business_day_convention=convention.floating_business_day_convention,
+            floating_payment_convention=convention.floating_payment_convention,
+            floating_day_count=convention.floating_day_count,
+            floating_fixing_days=convention.floating_fixing_days,
+            coupon_projection=convention.coupon_projection)
+        resolved=compile_instrument(provisional,asof,discount_curve,point_convention,
                                     projection_curve=projection_curve)
         if resolved.forward<=0: raise ValueError("lognormal Black target requires a positive basket forward")
         target=float(ql.blackFormula(ql.Option.Call,resolved.forward,resolved.forward,
@@ -197,12 +214,10 @@ def build_minimal_eur_surface_basket(input_dir: str | Path, discount_curve: Date
         quote=SwaptionQuote(provisional.quote_id,provisional.expiry,provisional.swap_start,
                             provisional.swap_end,None,normal,provenance=provisional.provenance,
                             volatility_day_counter="ACT/365F")
-        instrument=compile_instrument(quote,asof,discount_curve,convention,
+        instrument=compile_instrument(quote,asof,discount_curve,point_convention,
                                       projection_curve=projection_curve)
         if abs(instrument.target_price-target)>1e-12:
             raise ArithmeticError("basket normal-equivalent price does not match QuantLib Black target")
         instruments.append(instrument)
-        selected_index=(observed.short_swap_index if term_period<=ql.Period(1,ql.Years)
-                        else observed.long_swap_index)
         points.append((expiry_text,term_text,pydate(expiry),volatility,target,selected_index))
     return MinimalEurSurfaceBasket(tuple(instruments),tuple(points),observed)

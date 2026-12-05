@@ -1,4 +1,4 @@
-"""Strict parser for raw ORE-format EUR normal-volatility swaption quotes."""
+"""Strict parser for raw ORE-format normal-volatility swaption quotes."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,8 +9,11 @@ from pathlib import Path
 
 import QuantLib as ql
 
-from ingot.calibration.swaption import DateDiscountCurve, compile_instrument
-from ingot.calibration.types import SwaptionConvention, SwaptionQuote
+from ingot.calibration.lgm.swaption import (
+    DateDiscountCurve, _calendar_from_name, _configured_ibor_index,
+    compile_instrument,
+)
+from ingot.calibration.lgm.types import SwaptionConvention, SwaptionQuote, _conventions_for_basket
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,13 +38,20 @@ def _date(value: str) -> date:
     raise ValueError(f"unsupported market-data date {value!r}")
 
 
-def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[SwaptionQuoteSpec, ...] | list[SwaptionQuoteSpec], curve: DateDiscountCurve, convention: SwaptionConvention, *, settlement_days: int = 2, volatility_reference_date: date | None = None, volatility_day_counter: str = "ACT/365F", projection_curve: DateDiscountCurve | None = None) -> tuple[SwaptionQuote, ...]:
-    """Read explicit ``SWAPTION/RATE_NVOL/EUR/expiry/term/ATM`` raw quotes.
+def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[SwaptionQuoteSpec, ...] | list[SwaptionQuoteSpec], curve: DateDiscountCurve, convention: SwaptionConvention | tuple[SwaptionConvention, ...] | list[SwaptionConvention], *, settlement_days: int | None = None, volatility_reference_date: date | None = None, volatility_day_counter: str = "ACT/365F", projection_curve: DateDiscountCurve | None = None) -> tuple[SwaptionQuote, ...]:
+    """Read explicit ``SWAPTION/RATE_NVOL/<CCY>/expiry/term/ATM`` raw quotes.
 
     Specs are explicit so missing entries fail closed; no volatility surface
     interpolation or native/reference calibration output is consulted.
     """
-    if convention.currency != "EUR": raise ValueError("only EUR quote keys are supported")
+    if not specs: raise ValueError("at least one explicit swaption quote spec is required")
+    if settlement_days is not None and (isinstance(settlement_days,bool)
+            or not isinstance(settlement_days,int) or settlement_days<0):
+        raise ValueError("settlement_days must be a non-negative integer")
+    resolved_conventions = _conventions_for_basket(convention, len(specs))
+    currency = resolved_conventions[0].profile.currency
+    if any(item.profile.currency != currency for item in resolved_conventions):
+        raise ValueError("one raw ORE quote basket must use one configured currency")
     if volatility_reference_date is not None and volatility_reference_date != asof:
         raise ValueError("volatility reference date must match quote asof")
     if isinstance(source,Path) or (isinstance(source,str) and "\n" not in source and Path(source).exists()):
@@ -49,7 +59,7 @@ def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[Swapt
     else:
         lines=str(source).splitlines()
     date_tokens={asof.strftime("%Y%m%d"),asof.isoformat()}
-    prefix="SWAPTION/RATE_NVOL/EUR/"
+    prefix=f"SWAPTION/RATE_NVOL/{currency}/"
     raw: dict[tuple[str,str,str],tuple[float,str]]={}
     for line in lines:
         fields=line.split()
@@ -62,34 +72,36 @@ def parse_ore_swaption_quotes(source: str | Path, asof: date, specs: tuple[Swapt
         if quote_key in raw: raise ValueError(f"duplicate market quote {fields[1]!r}")
         line_digest=sha256(" ".join(fields[:3]).encode("utf-8")).hexdigest()
         raw[quote_key]=(value,f"ore-line-sha256:{line_digest}")
-    if not specs: raise ValueError("at least one explicit swaption quote spec is required")
-    if settlement_days<0: raise ValueError("settlement_days must be non-negative")
-    cal_name=convention.calendar.upper()
-    calendars={"TARGET":ql.TARGET}
-    if cal_name not in calendars: raise ValueError(f"unsupported calendar {convention.calendar!r}")
-    calendar=calendars[cal_name]()
-    bdc={"FOLLOWING":ql.Following,"MODIFIEDFOLLOWING":ql.ModifiedFollowing,"MODIFIED FOLLOWING":ql.ModifiedFollowing}.get(convention.business_day_convention.upper())
-    if bdc is None: raise ValueError(f"unsupported business-day convention {convention.business_day_convention!r}")
     result=[]; seen=set()
-    for spec in specs:
+    for spec, resolved_convention in zip(specs, resolved_conventions):
+        profile = resolved_convention.profile
+        calendar = _calendar_from_name(profile.calendar)
+        index = _configured_ibor_index(profile)
+        swap_calendar = index.fixingCalendar()
+        if settlement_days is not None and settlement_days != index.fixingDays():
+            raise ValueError("settlement_days must match the configured swap index fixing days")
+        bdc={"FOLLOWING":ql.Following,"MODIFIEDFOLLOWING":ql.ModifiedFollowing,"MODIFIED FOLLOWING":ql.ModifiedFollowing}.get(resolved_convention.business_day_convention.upper())
+        if bdc is None: raise ValueError(f"unsupported business-day convention {resolved_convention.business_day_convention!r}")
         k=(spec.expiry,spec.term,"ATM")
         if k in seen: raise ValueError(f"duplicate quote specification {spec.expiry} x {spec.term}")
         seen.add(k)
         try: volatility,quote_provenance=raw[k]
-        except KeyError as exc: raise ValueError(f"missing normal swaption quote EUR {spec.expiry} x {spec.term}") from exc
+        except KeyError as exc: raise ValueError(f"missing normal swaption quote {currency} {spec.expiry} x {spec.term}") from exc
         expiry_q=calendar.advance(ql.Date(asof.day,asof.month,asof.year),ql.Period(spec.expiry),bdc)
-        start_q=calendar.advance(expiry_q,settlement_days,ql.Days,ql.Following)
-        end_q=calendar.advance(start_q,ql.Period(spec.term),bdc)
+        start_q=swap_calendar.advance(expiry_q,index.fixingDays(),ql.Days,
+                                      index.businessDayConvention())
+        end_q=swap_calendar.advance(start_q,ql.Period(spec.term),
+                                    index.businessDayConvention())
         def pydate(d): return date(d.year(),d.month(),d.dayOfMonth())
         expiry,start,end=pydate(expiry_q),pydate(start_q),pydate(end_q)
         strike_text=spec.strike.strip()
         if strike_text.upper()!="ATM":
-            if convention.smile_policy != "flat_normal": raise ValueError("numeric strikes on ATM market quotes require smile_policy='flat_normal'")
+            if resolved_convention.smile_policy != "flat_normal": raise ValueError("numeric strikes on ATM market quotes require smile_policy='flat_normal'")
             try: strike=float(strike_text)
             except ValueError as exc: raise ValueError(f"unsupported strike {strike_text!r}; use ATM or a numeric rate") from exc
         else:
-            provisional=SwaptionQuote(f"EUR-{spec.expiry}x{spec.term}-ATM",expiry,start,end,None,volatility,spec.payer,provenance=quote_provenance,volatility_reference_date=volatility_reference_date or asof,volatility_day_counter=volatility_day_counter)
-            strike=compile_instrument(provisional,asof,curve,convention,projection_curve=projection_curve).forward
-        qid=f"EUR-{spec.expiry}x{spec.term}-{strike_text.upper()}"
+            provisional=SwaptionQuote(f"{currency}-{spec.expiry}x{spec.term}-ATM",expiry,start,end,None,volatility,spec.payer,provenance=quote_provenance,volatility_reference_date=volatility_reference_date or asof,volatility_day_counter=volatility_day_counter)
+            strike=compile_instrument(provisional,asof,curve,resolved_convention,projection_curve=projection_curve).forward
+        qid=f"{currency}-{spec.expiry}x{spec.term}-{strike_text.upper()}"
         result.append(SwaptionQuote(qid,expiry,start,end,strike,volatility,spec.payer,provenance=quote_provenance,volatility_reference_date=volatility_reference_date or asof,volatility_day_counter=volatility_day_counter))
     return tuple(result)

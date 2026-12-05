@@ -15,7 +15,7 @@ from ingot.simulation.lgm import LGM1F, LGMParams
 def _pro_rata_data(inst, discount: ContinuousCurveView,
                    projection: ContinuousCurveView) -> tuple[float, tuple[float, ...],
                                                               tuple[float, ...], float, int]:
-    expected_currency = inst.convention.currency
+    expected_currency = inst.convention.profile.currency
     allowed = {
         "EUR": ("ACT/360", "1Y", "6M", "ACT/360"),
         "GBP": ("ACT/365F", "6M", "3M", "ACT/365F"),
@@ -136,7 +136,7 @@ def fit_minimal_gbp_ore_prorata(basket: MinimalGbpSwaptionBasket, *, max_alpha: 
                       for inst in basket.instruments)
     targets = basket.targets
     for inst, target in zip(basket.instruments, targets):
-        if (inst.convention.currency != "GBP" or inst.quote.expiry != target.expiry
+        if (inst.convention.profile.currency != "GBP" or inst.quote.expiry != target.expiry
                 or inst.convention.floating_frequency != ("3M" if target.swap_index == "GBP-CMS-1Y" else "6M")
                 or abs(inst.target_price - target.price) > 1e-14):
             raise ValueError("GBP target index tenor, expiry, or market price differs from basket")

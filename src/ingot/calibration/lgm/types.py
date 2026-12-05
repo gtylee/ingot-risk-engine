@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+import re
 from ingot.scenario_identity import canonical_day_counter
 
 
@@ -36,10 +37,38 @@ class SwaptionQuote:
 
 
 @dataclass(frozen=True, slots=True)
+class SwaptionModelProfile:
+    """Resolved ORE market/index profile for one configured swaption slice.
+
+    ORE selects short and long swap indices from market configuration. A
+    basket with different selected indices supplies one profile per quote.
+    """
+
+    currency: str
+    calendar: str
+    swap_index_name: str
+    floating_index_name: str
+
+    def __post_init__(self):
+        for name in ("currency", "calendar", "swap_index_name", "floating_index_name"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty configured value")
+            object.__setattr__(self, name, value.strip().upper())
+        if not re.fullmatch(r"[A-Z]{3}", self.currency):
+            raise ValueError("profile currency must be an ISO three-letter code")
+        if not self.swap_index_name.startswith(f"{self.currency}-"):
+            raise ValueError("swap index currency differs from the profile currency")
+        if not re.fullmatch(r"[A-Z]{3}-CMS-\d+[YMW]", self.swap_index_name):
+            raise ValueError("unsupported configured ORE swap index base")
+        if not self.floating_index_name.startswith(f"{self.currency}-"):
+            raise ValueError("floating index currency differs from the profile currency")
+
+
+@dataclass(frozen=True, slots=True)
 class SwaptionConvention:
-    currency: str = "EUR"
+    profile: SwaptionModelProfile
     fixed_frequency: str = "1Y"
-    calendar: str = "TARGET"
     business_day_convention: str = "ModifiedFollowing"
     fixed_day_count: str = "ACT/365F"
     model_day_count: str = "ACT/365F"
@@ -53,19 +82,37 @@ class SwaptionConvention:
     coupon_projection: str = "indexed"
 
     def __post_init__(self):
-        if self.currency.upper() not in {"EUR", "GBP"}: raise ValueError("only EUR or GBP calibration is supported")
+        if not isinstance(self.profile, SwaptionModelProfile):
+            raise TypeError("an explicit SwaptionModelProfile is required")
         if self.settlement.lower() != "physical": raise ValueError("only physical settlement is supported")
-        for name in ("currency", "fixed_frequency", "calendar", "business_day_convention", "fixed_day_count", "model_day_count", "settlement", "smile_policy", "floating_frequency", "floating_business_day_convention", "floating_payment_convention", "floating_day_count"):
+        for name in ("fixed_frequency", "business_day_convention", "fixed_day_count", "model_day_count", "settlement", "smile_policy", "floating_frequency", "floating_business_day_convention", "floating_payment_convention", "floating_day_count"):
             value=getattr(self,name)
             if not isinstance(value,str) or not value.strip(): raise ValueError(f"{name} must be non-empty")
             object.__setattr__(self,name,value.strip())
-        object.__setattr__(self,"currency",self.currency.upper())
         object.__setattr__(self,"settlement","physical")
         object.__setattr__(self,"smile_policy",self.smile_policy.lower())
         object.__setattr__(self,"model_day_count",canonical_day_counter(self.model_day_count))
         if self.smile_policy not in {"atm_only", "flat_normal"}: raise ValueError("unsupported smile policy")
         if self.coupon_projection not in {"indexed", "at_par"}: raise ValueError("unsupported floating coupon projection convention")
         if isinstance(self.floating_fixing_days,bool) or not isinstance(self.floating_fixing_days,int) or self.floating_fixing_days<0: raise ValueError("floating_fixing_days must be a non-negative integer")
+
+
+def _conventions_for_basket(conventions, count: int) -> tuple[SwaptionConvention, ...]:
+    """Resolve explicit per-quote profiles, allowing one declared shared profile."""
+    if isinstance(conventions, SwaptionConvention):
+        result = (conventions,) * count
+    else:
+        try:
+            result = tuple(conventions)
+        except TypeError as exc:
+            raise TypeError("basket conventions must be one profile or an ordered profile sequence") from exc
+        if len(result) != count:
+            raise ValueError("basket convention count must match the explicit quote basket")
+    if any(not isinstance(value, SwaptionConvention) for value in result):
+        raise TypeError("every basket entry requires an explicit SwaptionConvention profile")
+    if len({value.profile.currency for value in result}) > 1:
+        raise ValueError("one ORE swaption basket must use one currency profile")
+    return result
 
 
 @dataclass(frozen=True, slots=True)

@@ -126,10 +126,10 @@ __all__ = [
     "build_minimal_setup_joint_spot",
 ]
 
-# Preserve the original public module identity for serialized result objects.
+# Preserve canonical package identity for serialized result objects.
 for _result_type in (MinimalSetupSourceLgmFit, MinimalSetupSourceFxFit,
                      MinimalSetupJointCalibration):
-    _result_type.__module__ = "ingot.calibration.minimal_setup_joint"
+    _result_type.__module__ = __name__
 for _public_function in (fit_minimal_gbp_ore_prorata, cross_cclgm_fx_variance,
                          calibrate_minimal_setup_joint, build_minimal_setup_joint_spot):
-    _public_function.__module__ = "ingot.calibration.minimal_setup_joint"
+    _public_function.__module__ = __name__

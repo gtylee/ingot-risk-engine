@@ -9,10 +9,10 @@ from argparse import ArgumentParser
 from datetime import date
 from pathlib import Path
 
-from ingot.calibration.minimal_setup_fit import fit_minimal_setup_ingot_lgm
-from ingot.calibration.minimal_setup_gbp import (build_minimal_gbp_swaption_basket,
+from ingot.calibration.minimal_setup.lgm_fit import fit_minimal_setup_ingot_lgm
+from ingot.calibration.minimal_setup.gbp import (build_minimal_gbp_swaption_basket,
                                                  fit_minimal_gbp_ingot_lgm)
-from ingot.calibration.minimal_setup_fx_fit import fit_minimal_eurgbp_fx_sigma
+from ingot.calibration.minimal_setup.fx_fit import fit_minimal_eurgbp_fx_sigma
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 

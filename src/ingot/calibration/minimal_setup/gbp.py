@@ -13,7 +13,7 @@ import QuantLib as ql
 from ingot.calibration.lgm.swaption import bachelier_price, source_curve_digest
 from ingot.calibration.lgm import calibrate_lgm, price_swaption_diagnostics
 from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, SwaptionConvention,
-                                     SwaptionInstrument, SwaptionQuote,
+                                     SwaptionInstrument, SwaptionModelProfile, SwaptionQuote,
                                      LGMCalibrationSpec, CalibrationResult)
 from ingot.curve_views import ContinuousCurveView
 from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
@@ -222,8 +222,11 @@ def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwa
                     pydate(fixing), pydate(value_date), pydate(maturity),
                     pydate(coupon.date()), float(coupon.accrualPeriod()),
                     float(coupon_index.dayCounter().yearFraction(value_date, maturity))))
-            convention = SwaptionConvention(currency="GBP", fixed_frequency="6M",
-                calendar="UK", business_day_convention="ModifiedFollowing",
+            configured_swap_index = "GBP-CMS-1Y" if short else "GBP-CMS-30Y"
+            configured_ibor_index = "GBP-LIBOR-3M" if short else "GBP-LIBOR-6M"
+            convention = SwaptionConvention(profile=SwaptionModelProfile(
+                "GBP", "UK", configured_swap_index, configured_ibor_index),
+                fixed_frequency="6M", business_day_convention="ModifiedFollowing",
                 fixed_day_count="ACT/365F", model_day_count="ACT/365F",
                 floating_frequency="3M" if short else "6M",
                 floating_business_day_convention="ModifiedFollowing",
@@ -267,7 +270,7 @@ def fit_minimal_gbp_ingot_lgm(basket: MinimalGbpSwaptionBasket, *, max_alpha: fl
     if (not isinstance(basket, MinimalGbpSwaptionBasket) or len(basket.instruments) != 11
             or len(basket.targets) != 11):
         raise ValueError("resolved eleven-point GBP basket is required")
-    if any(inst.convention.currency != "GBP" or inst.convention.coupon_projection != "at_par"
+    if any(inst.convention.profile.currency != "GBP" or inst.convention.coupon_projection != "at_par"
            or inst.convention.floating_frequency != ("3M" if target.swap_index == "GBP-CMS-1Y" else "6M")
            or inst.quote.expiry != target.expiry or abs(inst.target_price - target.price) > 1e-15
            for inst, target in zip(basket.instruments, basket.targets)):
@@ -292,4 +295,4 @@ def fit_minimal_gbp_ingot_lgm(basket: MinimalGbpSwaptionBasket, *, max_alpha: fl
 
 for _value in (GbpSwaptionTarget, MinimalGbpSwaptionBasket, MinimalGbpIngotFit,
                build_minimal_gbp_swaption_basket, fit_minimal_gbp_ingot_lgm):
-    _value.__module__ = "ingot.calibration.minimal_setup_gbp"
+    _value.__module__ = __name__
