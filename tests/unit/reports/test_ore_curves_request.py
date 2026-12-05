@@ -8,7 +8,7 @@ import QuantLib as ql
 
 from ingot.market_types import BuiltMarket
 from ingot.reports.ore_curves_request import (CurvesRequest, UnsupportedCurvesReport,
-                                              render_requested_curves)
+                                              _grid, render_requested_curves)
 
 
 ASOF = date(2016, 2, 5)
@@ -48,8 +48,8 @@ def test_target_grid_order_dates_tenors_and_fixed_precision():
     assert rows[0] == ["#Tenor", "Date", "EUR", "EUR-EURIBOR-6M"]
     assert len(rows) == 241
     assert rows[1][:2] == ["1M", "2016-03-07"]
-    assert rows[12][0] == "1Y"
-    assert rows[-1][0] == "20Y"
+    assert rows[12][0] == "12M"
+    assert rows[-1][0] == "240M"
     assert len(rows[1][2].split(".")[1]) == 15
     assert float(rows[1][2]) == pytest.approx(market().discount_curves["EUR"].discount(
         ql.Date(7, 3, 2016)), abs=1e-15)
@@ -113,3 +113,42 @@ def test_each_role_uses_source_map_name_order_not_xml_order():
     rows = list(csv.reader(StringIO(render_requested_curves(
         ASOF, request, source, built, built_configuration="default"))))
     assert rows[0] == ["#Tenor", "Date", "EUR", "USD", "A-INDEX", "Z-INDEX"]
+
+
+def test_reads_original_ore_xml_parameters_and_fails_closed_on_ambiguous_values():
+    xml = """<ORE><Analytics><Analytic type="curves">
+      <Parameter name="active">Y</Parameter>
+      <Parameter name="configuration">default</Parameter>
+      <Parameter name="grid">240,1M</Parameter>
+      <Parameter name="outputFileName">raw-curves.csv</Parameter>
+      <Parameter name="outputTodaysMarketCalibration">N</Parameter>
+      <Parameter name="todaysMarketCalibrationPrecision">12</Parameter>
+    </Analytic></Analytics></ORE>"""
+    request = CurvesRequest.from_ore_xml(xml)
+    assert request.configuration == "default"
+    assert request.grid == "240,1M"
+    assert request.output_file_name == "raw-curves.csv"
+    assert not request.output_todays_market_calibration
+    assert request.todays_market_calibration_precision == 12
+    with pytest.raises(UnsupportedCurvesReport, match="duplicate"):
+        CurvesRequest.from_ore_xml(xml.replace(
+            "</Analytic>", '<Parameter name="grid">12,1M</Parameter></Analytic>'))
+    with pytest.raises(UnsupportedCurvesReport, match="Precision"):
+        CurvesRequest.from_ore_xml(xml.replace("12</Parameter>", "16</Parameter>"))
+    with pytest.raises(UnsupportedCurvesReport, match="invalid ORE XML"):
+        CurvesRequest.from_ore_xml("<ORE>")
+
+
+def test_one_day_working_grid_and_explicit_day_tenors_follow_dategrid_semantics():
+    working = CurvesRequest.from_parameters({
+        "active": "Y", "grid": "3,1D", "outputTodaysMarketCalibration": "N"})
+    explicit = CurvesRequest.from_parameters({
+        "active": "Y", "grid": "3,2D", "outputTodaysMarketCalibration": "N"})
+    working_grid = _grid(ASOF, working)
+    explicit_grid = _grid(ASOF, explicit)
+    assert working_grid == (("3D", date(2016, 2, 8)),
+                            ("4D", date(2016, 2, 9)),
+                            ("5D", date(2016, 2, 10)))
+    assert explicit_grid == (("2D", date(2016, 2, 8)),
+                             ("4D", date(2016, 2, 9)),
+                             ("6D", date(2016, 2, 11)))

@@ -89,14 +89,20 @@ def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
         rows = [line for line in market_lines if line.startswith(f"yieldCurve,{curve_id},forwardRate,")]
         assert len(rows) == 14
         assert market_lines[first_forward_row].startswith(f"yieldCurve,{curve_id},forwardRate,")
-        for i, (pillar, actual) in enumerate(zip(curve.pillar_dates, curve.forward_rates)):
+        for pillar, actual in zip(curve.pillar_dates, curve.forward_rates):
             qpillar = ql.Date(pillar.day, pillar.month, pillar.year)
             fixing_date = index.fixingCalendar().adjust(qpillar, ql.Preceding)
+            if pillar == date(2016, 11, 5):
+                assert fixing_date == ql.Date(4, ql.November, 2016)
             expected = _fixing_at_asof(index, fixing_date)
             assert actual == pytest.approx(expected, abs=1e-14)
             row = f"yieldCurve,{curve_id},forwardRate,{pillar.isoformat()},,,double,{expected:.8f}"
             assert row in rows
         assert any(pillar.isoformat() == "2016-11-05" for pillar in curve.pillar_dates)
+    with pytest.raises(ValueError, match="source-bound index forward rates"):
+        replace(report.yield_curves[2], curve=replace(
+            report.yield_curves[2].curve,
+            forward_rates=(.01,) * len(report.yield_curves[2].curve.pillar_dates)))
     assert report.helper_cashflows_csv.splitlines() == [
         "#MarketObjectType,MarketObjectId,PillarDate,RateHelperType,MdLabel,CashflowNo,LegNo,PayDate,FlowType,Amount,Currency,Coupon,Accrual,AccrualStartDate,AccrualEndDate,AccruedAmount,fixingDate,fixingValue,Notional,DiscountFactor,PresentValue,FXRate(Local-Base),PresentValue(Base),BaseCurrency"]
     curves = build_minimal_setup_default_yield_calibrations(engine, gbp)

@@ -1,0 +1,266 @@
+"""Source-bound curves-report coverage for six pinned original ORE cases.
+
+This module samples only market curves returned by the verified Exposure
+market builder. A complete curves.csv is available only when every object in
+the original selected configuration is present; this inspection never emits a
+partial ORE report.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import QuantLib as ql
+
+from ingot.market_builders.exposure_assembly import ExposureMarketAssembly, assemble_exposure_market
+from ingot.reports.ore_curves_request import (
+    CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
+)
+from ingot.reports.schema import csv_report, format_number
+
+
+ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+ORIGINAL_CURVES_CASES = (
+    "Exposure/ore_fx.xml",
+    "Exposure/ore_fra.xml",
+    "Exposure/ore_capfloor.xml",
+    "Exposure/ore_ccs.xml",
+    "Exposure/ore_swaption.xml",
+    "ExposureWithCollateral/ore_mpor.xml",
+)
+_MPOR_ORE_SHA256 = "c126695d4d6bccd15d071c04b480182fd0fda237221f4ed8e30726f525cdf305"
+
+
+def _valid_hashes(hashes: tuple[tuple[str, str], ...]) -> bool:
+    return (bool(hashes) and len({name for name, _ in hashes}) == len(hashes)
+            and all(name and len(digest) == 64
+                    and all(character in "0123456789abcdef" for character in digest)
+                    for name, digest in hashes))
+
+
+@dataclass(frozen=True, slots=True)
+class CurvesColumnCoverage:
+    role: str
+    name: str
+    reference: str
+    values: tuple[float, ...] | None
+    source_hashes: tuple[tuple[str, str], ...]
+    blocker: str = ""
+
+    def __post_init__(self) -> None:
+        if self.role not in {"discount", "yield", "index", "inflation", "credit"}:
+            raise ValueError("unknown ORE curves-report role")
+        if not self.name or not self.reference:
+            raise ValueError("curves-report column identity is incomplete")
+        hashes = tuple(self.source_hashes)
+        if self.values is None:
+            if not self.blocker or hashes:
+                raise ValueError("unsupported curves column needs a blocker and no computed-source claim")
+        else:
+            values = tuple(float(value) for value in self.values)
+            if (self.blocker or not _valid_hashes(hashes)
+                    or any(not isfinite(value) or value <= 0 for value in values)):
+                raise ValueError("computed curves column needs finite positive values and source hashes")
+            object.__setattr__(self, "values", values)
+        object.__setattr__(self, "source_hashes", hashes)
+
+    @property
+    def computed(self) -> bool:
+        return self.values is not None
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalCurvesReportCoverage:
+    case_id: str
+    asof: date
+    request: CurvesRequest
+    grid: tuple[tuple[str, date], ...]
+    columns: tuple[CurvesColumnCoverage, ...]
+    source_hashes: tuple[tuple[str, str], ...]
+    market_calibration_blocker: str = ""
+
+    def __post_init__(self) -> None:
+        if self.case_id not in ORIGINAL_CURVES_CASES or not isinstance(self.request, CurvesRequest):
+            raise ValueError("coverage must identify one pinned original curves request")
+        grid = tuple(self.grid)
+        columns = tuple(self.columns)
+        hashes = tuple(self.source_hashes)
+        if (not grid or not columns or any(not isinstance(c, CurvesColumnCoverage) for c in columns)
+                or len({column.name for column in columns}) != len(columns)
+                or any(not isinstance(tenor, str) or not tenor or not isinstance(sampled, date)
+                       for tenor, sampled in grid)
+                or any(right[1] <= left[1] for left, right in zip(grid, grid[1:]))
+                or not _valid_hashes(hashes)
+                or any(column.values is not None and len(column.values) != len(grid)
+                       for column in columns)
+                or any(column.computed and column.source_hashes != hashes for column in columns)):
+            raise ValueError("original curves coverage manifest is incomplete")
+        if self.request.output_todays_market_calibration and not self.market_calibration_blocker:
+            raise ValueError("requested market-calibration report needs an explicit capability result")
+        if not self.request.output_todays_market_calibration and self.market_calibration_blocker:
+            raise ValueError("unrequested market-calibration report cannot have a blocker")
+        object.__setattr__(self, "grid", grid)
+        object.__setattr__(self, "columns", columns)
+        object.__setattr__(self, "source_hashes", hashes)
+
+    @property
+    def supported_column_names(self) -> tuple[str, ...]:
+        return tuple(column.name for column in self.columns if column.computed)
+
+    @property
+    def blocked_columns(self) -> tuple[CurvesColumnCoverage, ...]:
+        return tuple(column for column in self.columns if not column.computed)
+
+    @property
+    def blockers(self) -> tuple[str, ...]:
+        column_blockers = tuple(
+            f"{column.role} {column.name} ({column.reference}): {column.blocker}"
+            for column in self.blocked_columns)
+        if self.market_calibration_blocker:
+            return column_blockers + (self.market_calibration_blocker,)
+        return column_blockers
+
+    @property
+    def complete_curves_csv_available(self) -> bool:
+        return not self.blocked_columns
+
+    @property
+    def complete_original_request_available(self) -> bool:
+        return self.complete_curves_csv_available and not self.market_calibration_blocker
+
+    def render_curves_csv(self) -> str:
+        """Render the complete native curves.csv or fail without partial rows."""
+        if self.blocked_columns:
+            first = self.blocked_columns[0]
+            raise UnsupportedCurvesReport(
+                f"complete selected curves.csv unavailable; first blocker: "
+                f"{first.role} {first.name} ({first.reference}): {first.blocker}")
+        rows = []
+        for index, (tenor, sampled) in enumerate(self.grid):
+            rows.append((tenor, sampled.isoformat(), *(
+                format_number(column.values[index], 15) for column in self.columns
+                if column.values is not None)))
+        return csv_report(("Tenor", "Date", *(column.name for column in self.columns)), rows)
+
+
+def _setup_parameter(root: ET.Element, key: str) -> str:
+    found = root.findall(f"./Setup/Parameter[@name='{key}']")
+    if len(found) != 1 or not (found[0].text or "").strip():
+        raise UnsupportedCurvesReport(f"original ORE Setup {key} is missing or ambiguous")
+    return (found[0].text or "").strip()
+
+
+def _curve_sources(assembly: ExposureMarketAssembly) -> dict[str, tuple[ql.YieldTermStructure, ...]]:
+    candidates: dict[str, list[ql.YieldTermStructure]] = {}
+    for bound in assembly.roles.values():
+        for section, curves in (("DiscountingCurves", bound.discount_curves),
+                                ("IndexForwardingCurves", bound.index_curves)):
+            mapping = bound.selector.objects[section].values
+            for key, curve in curves.items():
+                reference = mapping.get(key)
+                if reference:
+                    candidates.setdefault(reference, []).append(curve)
+    return {reference: tuple(curves) for reference, curves in candidates.items()}
+
+
+def _sample_curve(curves: tuple[ql.YieldTermStructure, ...], grid: tuple[tuple[str, date], ...],
+                  asof: date) -> tuple[float, ...]:
+    if not curves:
+        raise ValueError("verified source curve candidates are required")
+    expected_asof = ql.Date(asof.day, asof.month, asof.year)
+    all_values = []
+    for curve in curves:
+        if curve.referenceDate() != expected_asof:
+            raise ValueError("verified source curve reference date differs from raw ore.xml")
+        values = tuple(float(curve.discount(ql.Date(day.day, day.month, day.year), True))
+                       for _, day in grid)
+        if any(not isfinite(value) or value <= 0 for value in values):
+            raise ValueError("verified source curve produced an invalid discount factor")
+        all_values.append(values)
+    first = all_values[0]
+    if any(any(abs(value - first[index]) > 1e-13 for index, value in enumerate(values))
+           for values in all_values[1:]):
+        raise ValueError("same source curve reference resolved to conflicting market objects")
+    return first
+
+
+def inspect_original_curves_report(ore_xml_path: str | Path) -> OriginalCurvesReportCoverage:
+    """Inspect one of the six original cases using only verified raw builders.
+
+    The returned object can carry values for source-built curve columns even
+    when the full report remains blocked. `render_curves_csv()` never emits a
+    partial report.
+    """
+    entrypoint = Path(ore_xml_path)
+    ore_bytes = entrypoint.read_bytes()
+    try:
+        root = ET.fromstring(ore_bytes)
+    except ET.ParseError as exc:
+        raise UnsupportedCurvesReport("invalid original ORE XML") from exc
+    if root.tag != "ORE":
+        raise UnsupportedCurvesReport("ORE root is required")
+    case_id = f"{entrypoint.parent.parent.name}/{entrypoint.name}"
+    if case_id not in ORIGINAL_CURVES_CASES:
+        raise UnsupportedCurvesReport("entrypoint is outside the six pinned original curves cases")
+    ore_digest = sha256(ore_bytes).hexdigest()
+    if case_id == "ExposureWithCollateral/ore_mpor.xml" and ore_digest != _MPOR_ORE_SHA256:
+        raise UnsupportedCurvesReport("modified ExposureWithCollateral ore_mpor.xml is unsupported")
+    request = CurvesRequest.from_ore_xml(ore_bytes)
+    try:
+        asof = date.fromisoformat(_setup_parameter(root, "asofDate"))
+    except ValueError as exc:
+        raise UnsupportedCurvesReport("original ORE asofDate must be ISO calendar date") from exc
+    market_path = (entrypoint.parent / _setup_parameter(root, "marketConfigFile")).resolve()
+    if market_path.is_symlink() or not market_path.is_file():
+        raise UnsupportedCurvesReport("original selected market configuration must be a raw file")
+    market_xml = market_path.read_bytes()
+    selected = _selected_columns(market_xml, request.configuration)
+    grid = _grid(asof, request)
+    source_hashes: dict[str, str] = {
+        "ore.xml": ore_digest,
+        "marketConfigFile": sha256(market_xml).hexdigest(),
+    }
+    assembly: ExposureMarketAssembly | None = None
+    builder_blocker = ""
+    if case_id != "ExposureWithCollateral/ore_mpor.xml":
+        assembly = assemble_exposure_market(entrypoint)
+        if assembly.asof != asof or assembly.source_sha256.get("marketConfigFile") != source_hashes["marketConfigFile"]:
+            raise UnsupportedCurvesReport("verified builder source differs from selected raw curves market")
+        source_hashes.update(assembly.source_sha256)
+    else:
+        builder_blocker = "no verified ExposureWithCollateral market builder exists for this original input"
+
+    candidates = _curve_sources(assembly) if assembly is not None else {}
+    hashes = tuple(sorted(source_hashes.items()))
+    columns: list[CurvesColumnCoverage] = []
+    for role, name, reference in selected:
+        reason = ""
+        values = None
+        if role not in {"discount", "yield", "index"}:
+            reason = f"no verified {role} curve object builder is available"
+        elif not candidates.get(reference):
+            reason = builder_blocker or "verified Exposure builders did not produce this selected curve object"
+        else:
+            try:
+                values = _sample_curve(candidates[reference], grid, asof)
+            except (TypeError, ValueError, RuntimeError) as exc:
+                reason = str(exc)
+        column_hashes = hashes if values is not None else ()
+        columns.append(CurvesColumnCoverage(role, name, reference, values,
+                                            column_hashes, reason))
+    calibration_blocker = (
+        "requested today's-market calibration companion is not available for this Exposure market"
+        if request.output_todays_market_calibration else "")
+    return OriginalCurvesReportCoverage(case_id, asof, request, grid, tuple(columns),
+                                        hashes, calibration_blocker)
+
+
+__all__ = [
+    "ORE_SOURCE_COMMIT", "ORIGINAL_CURVES_CASES", "CurvesColumnCoverage",
+    "OriginalCurvesReportCoverage", "inspect_original_curves_report",
+]

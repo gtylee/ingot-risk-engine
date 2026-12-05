@@ -27,6 +27,22 @@ class CurvesRequest:
     grid: str
     calendar: str = "TARGET"
     output_todays_market_calibration: bool = True
+    output_file_name: str = "curves.csv"
+    todays_market_calibration_precision: int = 8
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.configuration, str) or not self.configuration.strip()
+                or not isinstance(self.grid, str) or not self.grid.strip()
+                or not isinstance(self.calendar, str) or not self.calendar.strip()):
+            raise UnsupportedCurvesReport("curves configuration, grid, and calendar must be non-empty")
+        if not isinstance(self.output_todays_market_calibration, bool):
+            raise UnsupportedCurvesReport("curves calibration-report flag must be boolean")
+        if (not isinstance(self.output_file_name, str) or not self.output_file_name.strip()
+                or "," in self.output_file_name or "\n" in self.output_file_name):
+            raise UnsupportedCurvesReport("invalid curves outputFileName")
+        precision = self.todays_market_calibration_precision
+        if isinstance(precision, bool) or not isinstance(precision, int) or not 0 <= precision <= 15:
+            raise UnsupportedCurvesReport("invalid todaysMarketCalibrationPrecision")
 
     @classmethod
     def from_parameters(cls, parameters: Mapping[str, str]) -> "CurvesRequest":
@@ -40,13 +56,41 @@ class CurvesRequest:
         calibration = parameters.get("outputTodaysMarketCalibration", "Y").upper()
         if calibration not in {"Y", "N"}:
             raise UnsupportedCurvesReport("invalid outputTodaysMarketCalibration flag")
+        filename = parameters.get("outputFileName", "curves.csv")
+        precision = 8
         if "todaysMarketCalibrationPrecision" in parameters:
-            precision = parameters["todaysMarketCalibrationPrecision"]
-            if not precision.isdecimal() or int(precision) < 1:
+            raw_precision = parameters["todaysMarketCalibrationPrecision"]
+            if not raw_precision.isdecimal() or int(raw_precision) > 15:
                 raise UnsupportedCurvesReport("invalid todaysMarketCalibrationPrecision")
-        return cls(parameters.get("configuration", "default"),
-                   parameters.get("grid", "240,1M"), parameters.get("calendar", "TARGET"),
-                   calibration == "Y")
+            precision = int(raw_precision)
+        return cls(
+            configuration=parameters.get("configuration", "default"),
+            grid=parameters.get("grid", "240,1M"),
+            calendar=parameters.get("calendar", "TARGET"),
+            output_todays_market_calibration=calibration == "Y",
+            output_file_name=filename,
+            todays_market_calibration_precision=precision,
+        )
+
+    @classmethod
+    def from_ore_xml(cls, ore_xml: bytes | str) -> "CurvesRequest":
+        """Read the single active curves analytic from the original ORE root."""
+        try:
+            root = ET.fromstring(ore_xml)
+        except ET.ParseError as exc:
+            raise UnsupportedCurvesReport("invalid ORE XML for curves analytic") from exc
+        if root.tag != "ORE":
+            raise UnsupportedCurvesReport("ORE root is required for curves analytic")
+        analytics = root.findall("./Analytics/Analytic[@type='curves']")
+        if len(analytics) != 1:
+            raise UnsupportedCurvesReport("exactly one original curves analytic is required")
+        parameters: dict[str, str] = {}
+        for node in analytics[0].findall("Parameter"):
+            key = node.get("name", "").strip()
+            if not key or key in parameters:
+                raise UnsupportedCurvesReport("empty or duplicate curves analytic parameter")
+            parameters[key] = (node.text or "").strip()
+        return cls.from_parameters(parameters)
 
 
 def _selected_columns(config_xml: bytes | str, configuration: str
@@ -95,20 +139,30 @@ def _selected_columns(config_xml: bytes | str, configuration: str
 
 
 def _grid(asof: date, spec: CurvesRequest) -> tuple[tuple[str, date], ...]:
-    match = re.fullmatch(r"([1-9][0-9]*),([1-9][0-9]*)([MWY])", spec.grid)
+    match = re.fullmatch(r"([1-9][0-9]*),([1-9][0-9]*)([DWMY])", spec.grid)
     if not match or spec.calendar != "TARGET":
         raise UnsupportedCurvesReport("only bounded uniform TARGET curves grids are supported")
     count, spacing, unit = int(match[1]), int(match[2]), match[3]
     if count > 240 or spacing > 12:
         raise UnsupportedCurvesReport("curve report grid exceeds the bounded slice")
-    ql_unit = {"M": ql.Months, "W": ql.Weeks, "Y": ql.Years}[unit]
+    ql_unit = {"D": ql.Days, "W": ql.Weeks, "M": ql.Months, "Y": ql.Years}[unit]
     start = ql.Date(asof.day, asof.month, asof.year)
     calendar = ql.TARGET()
     result: list[tuple[str, date]] = []
     previous = asof
+    if ql.Period(spacing, ql_unit) == ql.Period(1, ql.Days):
+        working_date = start
+        for _ in range(count):
+            working_date = calendar.advance(working_date, ql.Period(1, ql.Days), ql.Following)
+            tenor = ql.Period(working_date - start, ql.Days)
+            day = date(working_date.year(), working_date.month(), working_date.dayOfMonth())
+            result.append((str(tenor), day))
+            previous = day
+        return tuple(result)
     for index in range(1, count + 1):
-        tenor = ql.Period(index * spacing, ql_unit).normalized()
-        sampled = calendar.advance(start, tenor, ql.Following, False)
+        tenor = ql.Period(index * spacing, ql_unit)
+        sampled = (calendar.adjust(start + tenor, ql.Following) if ql_unit == ql.Days
+                   else calendar.advance(start, tenor, ql.Following, False))
         day = date(sampled.year(), sampled.month(), sampled.dayOfMonth())
         # ORE DateGrid drops tenors that adjust onto an already sampled date.
         if day < previous:
