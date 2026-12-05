@@ -153,8 +153,13 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
     if discount_curve.referenceDate() != today or forwarding_curve.referenceDate() != today:
         raise ValueError("curve reference dates must equal valuation date")
     old = ql.Settings.instance().evaluationDate
-    ql.Settings.instance().evaluationDate = today
+    old_at_par = ql.IborCoupon.usingAtParCoupons()
     try:
+        ql.Settings.instance().evaluationDate = today
+        # Gaussian1d prices the named-index forward. QuantLib's process-global
+        # IborCoupon default can otherwise build an at-par coupon in the swap,
+        # creating a deterministic residual even as GSR volatility tends to zero.
+        ql.IborCoupon.createIndexedCoupons()
         fixed, floating = _schedules(spec.underlying)
         u = spec.underlying
         index = ql.IborIndex("EUR-EURIBOR", ql.Period("6M"), 2, ql.EURCurrency(),
@@ -190,4 +195,8 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
             raise ValueError("GSR returned a nonfinite Bermudan option value")
         return BermudanPrice(pv, pv if spec.long else -pv, rebates, notionals)
     finally:
+        if old_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
         ql.Settings.instance().evaluationDate = old

@@ -51,7 +51,9 @@ def test_no_fee_nonstandard_engine_matches_direct_quantlib_standard_engine():
     observed = price(contract()).option_pv
     settings = ql.Settings.instance()
     old = settings.evaluationDate
+    old_at_par = ql.IborCoupon.usingAtParCoupons()
     settings.evaluationDate = ql.Date(2, 1, 2025)
+    ql.IborCoupon.createIndexedCoupons()
     try:
         curve = ql.YieldTermStructureHandle(ql.FlatForward(settings.evaluationDate, .025,
                                                              ql.Actual365Fixed()))
@@ -72,7 +74,62 @@ def test_no_fee_nonstandard_engine_matches_direct_quantlib_standard_engine():
         direct.setPricingEngine(ql.Gaussian1dSwaptionEngine(model, 64, 7))
         assert observed == pytest.approx(direct.NPV(), abs=1e-8)
     finally:
+        if old_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
         settings.evaluationDate = old
+
+
+@pytest.mark.parametrize("payer,strike,amortizing,fee", [
+    (True, .02, False, 0),
+    (False, .04, False, 0),
+    (True, .02, True, 500),
+    (False, .04, True, 500),
+])
+@pytest.mark.parametrize("ambient_at_par", [False, True])
+def test_small_vol_matches_direct_indexed_remaining_swap_and_fee(
+        payer, strike, amortizing, fee, ambient_at_par):
+    old_date = ql.Settings.instance().evaluationDate
+    old_at_par = ql.IborCoupon.usingAtParCoupons()
+    ql.Settings.instance().evaluationDate = ql.Date(2, 1, 2025)
+    if ambient_at_par:
+        ql.IborCoupon.createAtParCoupons()
+    else:
+        ql.IborCoupon.createIndexedCoupons()
+    try:
+        q = ql.Settings.instance().evaluationDate
+        curve = ql.YieldTermStructureHandle(ql.FlatForward(q, .025, ql.Actual365Fixed()))
+        u = replace(underlying(amortizing=amortizing), payer=payer, fixed_rate=strike)
+        fees = (ExerciseFee(fee),) if fee else ()
+        product = contract(underlying=u, exercise_dates=(EX1,), exercise_fees=fees)
+        observed = price_bermudan_swaption(product, asof=ASOF,
+                                           discount_curve=curve, forwarding_curve=curve,
+                                           volatility=1e-7, reversion=.03)
+        assert ql.IborCoupon.usingAtParCoupons() == ambient_at_par
+        cal = ql.TARGET()
+        start, end = ql.Date(9, 1, 2026), ql.Date(9, 1, 2031)
+        def schedule(tenor):
+            return ql.Schedule(start, end, ql.Period(tenor), cal, ql.ModifiedFollowing,
+                               ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+        ql.IborCoupon.createIndexedCoupons()
+        index = ql.IborIndex("EUR-EURIBOR", ql.Period("6M"), 2, ql.EURCurrency(),
+                             cal, ql.ModifiedFollowing, False, ql.Actual360(), curve)
+        swap = ql.NonstandardSwap(ql.VanillaSwap.Payer if payer else ql.VanillaSwap.Receiver,
+                                  list(u.fixed_notionals), list(u.floating_notionals),
+                                  schedule("1Y"), [strike] * len(u.fixed_notionals),
+                                  ql.Thirty360(ql.Thirty360.BondBasis), schedule("6M"), index,
+                                  [1.] * len(u.floating_notionals), [0.] * len(u.floating_notionals),
+                                  ql.Actual360(), False, False, ql.ModifiedFollowing)
+        swap.setPricingEngine(ql.DiscountingSwapEngine(curve))
+        expected = max(float(swap.NPV()) - fee * curve.discount(ql.Date(2, 1, 2026)), 0.)
+        assert abs(observed.option_pv - expected) <= 1e-5
+    finally:
+        if old_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
+        ql.Settings.instance().evaluationDate = old_date
 
 
 def test_amortizing_underlying_and_percentage_fee_use_eligible_nominal():
