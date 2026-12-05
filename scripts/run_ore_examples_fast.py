@@ -99,6 +99,11 @@ MINIMAL_SETUP_PARTIAL_RAW_INPUTS = frozenset({
     "todaysmarket.xml", "market_20160205_flat.txt", "fixings_20160205.txt",
     "netting.xml", "portfolio_swap.xml", "pricingengine.xml",
 })
+MINIMAL_SETUP_PARTIAL_VALIDATION_SCOPE = (
+    "Declared schemas, row counts, unique keys, finite values, basic ranges, and selected "
+    "internal consistency checks only; every calibration, curve, cashflow, and path "
+    "aggregate value is not independently recomputed or repriced."
+)
 
 sys.path.insert(0, str(REPO / "scripts"))
 import ore_example_inventory as inventory  # noqa: E402
@@ -914,6 +919,14 @@ def _validate_minimal_setup_partial_outputs(
     return manifest, full_manifest
 
 
+def _partial_diagnostic_validation_metadata() -> dict[str, Any]:
+    return {
+        "partial_diagnostic_schema_validated": True,
+        "partial_diagnostic_validation_scope": MINIMAL_SETUP_PARTIAL_VALIDATION_SCOPE,
+        "partial_diagnostic_independent_numeric_validation": "NOT_PERFORMED",
+    }
+
+
 def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Path,
                 python: Path, timeout: int, *, derived: bool,
                 compare_recorded: bool = False) -> dict[str, Any]:
@@ -969,7 +982,7 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
             return payload
         payload["status"] = "INCOMPLETE_REQUESTED_ANALYTICS"
         payload["accepted_as_full_example"] = False
-        payload["partial_diagnostic_validated"] = True
+        payload.update(_partial_diagnostic_validation_metadata())
         payload["partial_diagnostic_manifest"] = partial_manifest
         payload["report_manifest"] = full_manifest
         return payload

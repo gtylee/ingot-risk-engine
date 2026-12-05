@@ -188,7 +188,14 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
     assert parsed["native_ore_executable_run"] is False
     assert parsed["reference_outputs_read"] is False
 
-    def reject_mutation(filename, mutate, message):
+    claim = runner._partial_diagnostic_validation_metadata()
+    assert claim["partial_diagnostic_schema_validated"] is True
+    assert claim["partial_diagnostic_independent_numeric_validation"] == "NOT_PERFORMED"
+    assert "not independently recomputed or repriced" in claim[
+        "partial_diagnostic_validation_scope"]
+    assert "partial_diagnostic_validated" not in claim
+
+    def check_mutation(filename, mutate, expected_error=None):
         path = output / filename
         original = path.read_bytes()
         temporary = path.with_name(f".{path.name}.mutation")
@@ -202,20 +209,26 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
                     if changed is not None:
                         writer.writerow(changed)
             temporary.replace(path)
-            with pytest.raises(ValueError, match=message):
-                runner._validate_minimal_setup_partial_outputs(
+            if expected_error is None:
+                mutated_manifest, mutated_full = runner._validate_minimal_setup_partial_outputs(
                     output, entrypoint, active, staged_hashes)
+                assert mutated_manifest["ordinary_request_complete"] is False
+                assert mutated_full["complete"] is False
+            else:
+                with pytest.raises(ValueError, match=expected_error):
+                    runner._validate_minimal_setup_partial_outputs(
+                        output, entrypoint, active, staged_hashes)
         finally:
             temporary.unlink(missing_ok=True)
             path.write_bytes(original)
 
-    reject_mutation("npv.csv", lambda index, row: ["TradeId", *row[1:]] if index == 0 else row,
-                    "header differs")
-    reject_mutation("flows.csv", lambda index, row: row[:-1] if index == 1 else row,
-                    "width differs")
-    reject_mutation("todaysmarketcalibration.csv",
-                    lambda index, row: None if index == 222 else row,
-                    "row count")
+    check_mutation("npv.csv", lambda index, row: ["TradeId", *row[1:]] if index == 0 else row,
+                   "header differs")
+    check_mutation("flows.csv", lambda index, row: row[:-1] if index == 1 else row,
+                   "width differs")
+    check_mutation("todaysmarketcalibration.csv",
+                   lambda index, row: None if index == 222 else row,
+                   "row count")
 
     with (output / "todaysmarketcalibration.csv").open(
             "r", encoding="utf-8-sig", newline="") as stream:
@@ -229,18 +242,31 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         first_double_row = next(
             index for index, row in enumerate(calibration_reader, start=1)
             if row[6] == "double")
-    reject_mutation(
+    check_mutation(
         "todaysmarketcalibration.csv",
         lambda index, row: [*first_key, *row[6:]] if index == 2 else row,
         "duplicates report key")
-    reject_mutation(
+    check_mutation(
         "todaysmarketcalibration.csv",
         lambda index, row: [*row[:7], "NaN"] if index == first_double_row else row,
         "non-finite numeric ResultValue")
-    reject_mutation(
+    check_mutation(
         "ingot_compatibility_cube.csv",
         lambda index, row: [*row[:6], "Infinity", *row[7:]] if index == 1 else row,
         "non-finite numeric Value")
+
+    check_mutation(
+        "todaysmarketcalibration.csv",
+        lambda index, row: [*row[:7], format(float(row[7]) + 1e-8, ".15g")]
+        if index == first_double_row else row)
+    check_mutation(
+        "curves.csv",
+        lambda index, row: [*row[:2], format(float(row[2]) * 0.999999, ".15g"),
+                            *row[3:]] if index == 1 else row)
+    check_mutation(
+        "ingot_compatibility_exposure.csv",
+        lambda index, row: [*row[:2], format(float(row[2]) + 0.01, ".15g"),
+                            *row[3:]] if index == 2 else row)
 
 def test_exercise_fee_classification_excludes_unrelated_upfront_fees():
     assert inventory._is_exercise_penalty_or_fee({"tag": "ExerciseFees"})
