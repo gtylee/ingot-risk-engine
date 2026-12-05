@@ -104,9 +104,12 @@ class HistoricalOvernightCashflow:
 class QLOvernightValue:
     amount: float
     accrued_amount: float
+    quantlib_accrued_amount: float
     npv: float
     fixing_dates: tuple[date, ...]
     index_fixings: tuple[float, ...]
+    fixing_date: date
+    fixing_value: float
     coupon_rate: float
     accrual_fraction: float
     discount_factor: float | None
@@ -203,9 +206,12 @@ def evaluate_historical_eonia(
     if process.returncode:
         raise ValueError(process.stderr.strip() or "QuantLib overnight evaluation failed")
     result = json.loads(process.stdout)
-    return QLOvernightValue(result["amount"], result["accrued_amount"], result["npv"],
+    return QLOvernightValue(result["amount"], result["accrued_amount"],
+                            result["quantlib_accrued_amount"], result["npv"],
                             tuple(date.fromisoformat(day) for day in result["fixing_dates"]),
-                            tuple(result["index_fixings"]), result["coupon_rate"],
+                            tuple(result["index_fixings"]),
+                            date.fromisoformat(result["fixing_date"]), result["fixing_value"],
+                            result["coupon_rate"],
                             result["accrual_fraction"], result["discount_factor"])
 
 
@@ -350,11 +356,20 @@ def _overnight_worker() -> None:
             raise ValueError("historical EONIA fixing is beyond published boundary")
         index.addFixing(qd(day), rate)
     amount = float(coupon.amount())
-    accrued = float(coupon.accruedAmount(asof))
+    ql_accrued = float(coupon.accruedAmount(asof))
+    # Pinned ORE QuantExt::OvernightIndexedCoupon inherits FloatingRateCoupon
+    # accruedAmount, which applies the full coupon rate to elapsed accrual.
+    # QL's native overnight coupon instead compounds the observed subperiod.
+    accrued = (float(coupon.nominal() * coupon.rate() *
+                     coupon_dc.yearFraction(start, min(asof, end)))
+               if start < asof <= payment else 0.0)
     npv = float(ql.CashFlows.npv(ql.Leg([coupon]), discount, data["include_settled"], asof, asof))
-    print(json.dumps({"amount": amount, "accrued_amount": accrued, "npv": npv,
+    print(json.dumps({"amount": amount, "accrued_amount": accrued,
+                      "quantlib_accrued_amount": ql_accrued, "npv": npv,
                       "fixing_dates": [day.ISO() for day in dates],
                       "index_fixings": list(map(float, coupon.indexFixings())),
+                      "fixing_date": coupon.fixingDate().ISO(),
+                      "fixing_value": float(coupon.rate() - spec["spread"]),
                       "coupon_rate": float(coupon.rate()),
                       "accrual_fraction": float(coupon.accrualPeriod()),
                       "discount_factor": (float(discount.discount(payment)) if payment >= asof and

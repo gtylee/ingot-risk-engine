@@ -20,12 +20,23 @@ accepted fixed-leg alias. Unsupported day counts fail; none default to A365.
 Each coupon result retains its QuantLib coupon rate, accrual fraction,
 notional, and the discount factor used for an unsettled payment. IBOR rows
 retain the applied fixing date and value. An overnight coupon retains its
-daily fixing dates and values; its single fixing date/value fields are null
-because no single overnight fixing represents the compound coupon. Fixed
-rows likewise have null fixing fields. Settled rows have a null discount
+daily fixing dates and values. Its report fixing date is the coupon's final
+fixing date, and its report fixing value is the effective compounded rate
+`(coupon.rate() - spread) / gearing`, as in pinned ORE `cashflowutils.cpp`.
+Fixed rows have null fixing fields. `InterestProjected` applies only when
+the report fixing date is strictly later than asof. Settled rows have a null discount
 factor and a computed zero NPV. Currency and projected-interest status are
 carried for the cashflow report; report-only option fields and base-currency
 conversion remain outside this evaluator.
+
+For EONIA, ORE's QuantExt overnight coupon inherits `FloatingRateCoupon`'s
+accrued calculation: full coupon rate times elapsed day-count fraction times
+notional. QuantLib's native overnight coupon instead compounds the already
+observed subperiod. The result exposes the ORE-style signed
+`signed_accrued_amount` for the report and retains the native QuantLib value
+as `native_overnight_accrued_amount` for reconciliation. The two values can
+differ during a partially accrued coupon; coupon amounts and NPVs use the
+native QuantLib pricing calculation.
 
 The evaluator takes dated log-linear EUR1D discount/EONIA and EUR6M forward
 views with source identities, curve day count, extrapolation policy, and

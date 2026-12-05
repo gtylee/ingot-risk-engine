@@ -85,8 +85,13 @@ def test_eonia_partial_accrual_and_settled_payment():
         date(2016, 2, 1), date(2016, 3, 1), date(2016, 3, 1))
     assert value.fixing_source == "override"
     first_four = (.01, .005, .001, -.004037)
-    independently_accrued = -10_000_000 * (prod(1 + rate / 360 for rate in first_four) - 1)
-    assert value.signed_accrued_amount == pytest.approx(independently_accrued, abs=1e-9)
+    independently_compounded = -10_000_000 * (prod(1 + rate / 360 for rate in first_four) - 1)
+    assert value.native_overnight_accrued_amount == pytest.approx(independently_compounded, abs=1e-9)
+    assert value.signed_accrued_amount == pytest.approx(
+        -10_000_000 * value.coupon_rate * 4 / 360, abs=1e-9)
+    assert value.signed_accrued_amount != pytest.approx(value.native_overnight_accrued_amount)
+    assert value.fixing_date == date(2016, 2, 29)
+    assert value.fixing_value == pytest.approx(value.coupon_rate, abs=1e-15)
     paid = evaluate(legs[3], global_fixings, 11)
     assert paid.payment_date == date(2016, 2, 1)
     assert paid.settled and paid.signed_npv == 0
@@ -114,6 +119,8 @@ def test_all_320_example51_coupons_and_payment_boundary():
     assert len(values) == 320
     assert sum(value.settled for value in values) == 12
     assert sum(not value.settled for value in values) == 308
+    assert sum(not value.settled for value in values if value.trade_id == "Swap_OIS" and
+               value.leg_number == 2) == 229
     assert all(value.signed_npv == 0 for value in values if value.settled)
     assert all(value.payment_date >= ASOF for value in values if not value.settled)
     assert {value.discount_source_identity for value in values} == {"fixture:eur1d"}
@@ -240,9 +247,26 @@ def test_floating_report_fields_are_computed_or_nullable():
     assert ibor.discount_factor is not None
     assert ibor.signed_npv == pytest.approx(ibor.signed_amount * ibor.discount_factor, abs=1e-9)
     ois = evaluate(legs[3], global_fixings, 12)
-    assert ois.fixing_date is ois.fixing_value is None
+    assert ois.fixing_date == date(2016, 2, 29)
+    assert ois.fixing_value == pytest.approx(ois.coupon_rate, abs=1e-15)
     assert ois.flow_type == "InterestProjected"
     assert len(ois.overnight_fixing_dates) == len(ois.overnight_fixing_values) > 10
     assert ois.coupon_rate == pytest.approx(ois.signed_amount / (-ois.notional * ois.accrual_fraction), abs=1e-12)
     paid = evaluate(legs[3], global_fixings, 11)
     assert paid.settled and paid.discount_factor is None
+
+
+def test_projected_fixing_today_is_interest_not_projected_type():
+    legs, global_fixings = fixture()
+    asof = date(2016, 2, 29)
+    known = evaluate(legs[3], global_fixings, 12)
+    history = dict(global_fixings)
+    for day in known.overnight_fixing_dates:
+        if date(2016, 2, 4) < day < asof:
+            history[("EUR-EONIA", day)] = .001
+    discount, forward = curves(asof)
+    value = evaluate_example51_leg(legs[3], asof=asof, global_fixings=history,
+                                   discount_curve=discount, euribor_6m_curve=forward,
+                                   today_fixing="projected", coupon_numbers=[12])[0]
+    assert value.fixing_date == asof
+    assert value.flow_type == "Interest"
