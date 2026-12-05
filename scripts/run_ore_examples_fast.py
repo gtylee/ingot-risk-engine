@@ -58,6 +58,9 @@ OPTIONAL_NUMERIC_ABSENCE = {
 DATE_FIELDS = {"npv": {"Maturity"},
                "cashflow": {"PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"},
                "curves": {"Date"},
+               "rawcube": {"Date"}, "netcube": {"Date"},
+               "exposure_nettingset": {"Date"}, "exposure_trade": {"Date"},
+               "xva": set(),
                "market_calibration_cashflows": {
                    "PillarDate", "PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"}}
 OPTIONAL_DATE_ABSENCE = {"cashflow": {"fixingDate"}}
@@ -117,6 +120,7 @@ from ingot.adapters.ore_input import UnsupportedInputError, read_request  # noqa
 from ingot.adapters.ore_historical_request import (historical_swap_contract,
                                                    read_historical_swap_request)  # noqa: E402
 from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402
+from ingot.validation.fast.contracts import REPORT_ARTIFACT_CONTRACTS  # noqa: E402
 from ingot.validation.compare import compare_csv  # noqa: E402
 
 
@@ -154,11 +158,18 @@ def _report_contract_manifest(cases: list[dict[str, Any]]) -> dict[str, Any]:
     for case in cases:
         schema_names.update(spec.get("schema_name", spec["analytic"])
                             for spec in _report_specs(case.get("active_analytics", [])))
+        if case.get("entrypoint") == "Examples/MinimalSetup/Input/ore.xml":
+            schema_names.update({"rawcube", "netcube", "exposure_nettingset",
+                                 "exposure_trade", "xva"})
     result = {}
     for schema_name in sorted(schema_names):
         schema = REPORT_SCHEMAS.get(schema_name)
-        result[schema_name] = ({**schema.to_dict(), "status": "DECLARED"}
-                               if schema else {"status": "UNDECLARED"})
+        if schema:
+            result[schema_name] = {**schema.to_dict(), "status": "DECLARED"}
+        elif schema_name in REPORT_ARTIFACT_CONTRACTS:
+            result[schema_name] = dict(REPORT_ARTIFACT_CONTRACTS[schema_name])
+        else:
+            result[schema_name] = {"status": "UNDECLARED"}
     return result
 
 
@@ -319,7 +330,25 @@ def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]
     for analytic in active_analytics:
         for name, value in sorted(analytic["parameters"].items()):
             if inventory._is_report_file_parameter(name, value):
-                specs.append({"analytic": analytic["type"], "parameter": name, "file": value})
+                spec = {"analytic": analytic["type"], "parameter": name, "file": value}
+                schema_by_parameter = {
+                    "rawcubeoutputfile": "rawcube", "netcubeoutputfile": "netcube",
+                }
+                schema_name = schema_by_parameter.get(name.casefold())
+                if schema_name:
+                    spec["schema_name"] = schema_name
+                specs.append(spec)
+        if analytic["type"] == "simulation":
+            for name in ("cubeFile", "aggregationScenarioDataFileName"):
+                value = analytic["parameters"].get(name)
+                if value:
+                    specs.append({"analytic": "simulation", "parameter": name,
+                                  "file": value, "artifact_only": True})
+        if analytic["type"] == "xva" and not any(
+                spec.get("analytic") == "xva" and spec.get("file") == "xva.csv"
+                for spec in specs):
+            specs.append({"analytic": "xva", "parameter": "defaultOutput",
+                          "file": "xva.csv", "schema_name": "xva"})
         if analytic["type"] == "curves":
             parameters = analytic["parameters"]
             if "outputFileName" not in parameters:
@@ -408,6 +437,9 @@ def _validate_report_rows(analytic: str, schema: Any,
                         raise ValueError("noncanonical date")
                 except ValueError:
                     errors.append(f"row {number}: invalid date {column}={value!r}")
+            elif column in getattr(schema, "integer_fields", ()):
+                if not re.fullmatch(r"[0-9]+", value):
+                    errors.append(f"row {number}: invalid integer {column}={value!r}")
             elif column in {"CashflowNo", "LegNo"}:
                 if not re.fullmatch(r"[0-9]+", value):
                     errors.append(f"row {number}: invalid integer key {column}={value!r}")
@@ -422,8 +454,9 @@ def _validate_report_rows(analytic: str, schema: Any,
 def build_report_manifest(
     output_root: Path, active_analytics: list[dict[str, Any]], *,
     source_proven_empty_reports: frozenset[str] = frozenset(),
+    additional_report_specs: tuple[dict[str, Any], ...] = (),
 ) -> dict[str, Any]:
-    specs = _report_specs(active_analytics)
+    specs = _report_specs(active_analytics) + list(additional_report_specs)
     report_items: list[dict[str, Any]] = []
     missing: list[dict[str, str]] = []
     issues: list[str] = []
@@ -470,6 +503,13 @@ def build_report_manifest(
             **spec, "path": str(candidate), "sha256": sha256_bytes(raw), "bytes": len(raw),
             "status": "INCOMPLETE",
         }
+        if spec.get("artifact_only"):
+            item.update({"artifact_status": "PRESENT_UNPARSED",
+                         "validation_errors": [
+                             "source-declared simulation intermediate has no parser contract"]})
+            issues.append(f"{spec['file']!r} is present but its simulation payload is unparsed")
+            report_items.append(item)
+            continue
         try:
             with candidate.open("r", encoding="utf-8-sig", newline="") as handle:
                 reader = csv.DictReader(handle)
@@ -907,7 +947,7 @@ def _validate_minimal_setup_partial_diagnostics(
 
 def _validate_minimal_setup_joint_reports(
     output_root: Path, ordered_dates: tuple[date, ...], metrics: dict[str, float],
-) -> None:
+) -> dict[str, Any]:
     """Check ORE schemas and reconcile rounded cubes/profiles to path diagnostics."""
     path_count = 1000
     cube_rows = 1 + (len(ordered_dates) - 1) * path_count
@@ -1004,6 +1044,24 @@ def _validate_minimal_setup_joint_reports(
                 or abs(cva - metrics["cva"]) > 0.0051
                 or abs(dva - metrics["dva_diagnostic_not_requested"]) > 0.0051):
             raise ValueError(f"xva.csv row {index} differs from computed endpoint XVA")
+    return {
+        "structural_report_validation": "PASS",
+        "internal_numeric_consistency": "PASS",
+        "native_numerical_acceptance": "NOT_RUN",
+        "reports": {
+            "rawcube.csv": {"schema": "rawcube", "status": "PASS",
+                             "row_count": len(raw_rows)},
+            "netcube.csv": {"schema": "netcube", "status": "PASS",
+                             "row_count": len(net_rows)},
+            "exposure_nettingset_CPTY_A.csv": {
+                "schema": "exposure_nettingset", "status": "PASS",
+                "row_count": len(net_exposure)},
+            "exposure_trade_Swap_20y.csv": {
+                "schema": "exposure_trade", "status": "PASS",
+                "row_count": len(trade_exposure)},
+            "xva.csv": {"schema": "xva", "status": "PASS", "row_count": len(xva)},
+        },
+    }
 
 
 def _validate_minimal_setup_partial_outputs(
@@ -1152,10 +1210,35 @@ def _validate_minimal_setup_partial_outputs(
     _validate_minimal_setup_partial_calibration(output_root)
     ordered_dates = _validate_minimal_setup_partial_diagnostics(
         output_root, asof, int(manifest["path_count"]), typed_metrics)
-    _validate_minimal_setup_joint_reports(output_root, ordered_dates, typed_metrics)
+    from ingot.adapters.minimal_setup_compat_cli import (
+        minimal_setup_analytic_report_contract,
+    )
+    analytic_contract = minimal_setup_analytic_report_contract(
+        entrypoint.parent,
+        diagnostic_dva_eur=typed_metrics["dva_diagnostic_not_requested"])
+    if manifest.get("analytic_report_contract") != analytic_contract:
+        raise ValueError("MinimalSetup simulation/XVA request contract differs")
+    pathwise_validation = _validate_minimal_setup_joint_reports(
+        output_root, ordered_dates, typed_metrics)
     full_manifest = build_report_manifest(
         output_root, active,
-        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}))
+        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}),
+        additional_report_specs=(
+            {"analytic":"xva", "parameter":"exposureProfiles",
+             "file":"exposure_nettingset_CPTY_A.csv",
+             "schema_name":"exposure_nettingset"},
+            {"analytic":"xva", "parameter":"exposureProfilesByTrade",
+             "file":"exposure_trade_Swap_20y.csv",
+             "schema_name":"exposure_trade"},
+        ))
+    full_manifest["analytic_report_contract"] = analytic_contract
+    full_manifest["pathwise_diagnostic_validation"] = pathwise_validation
+    full_manifest["acceptance_separation"] = {
+        "report_schema_validation":"PASS",
+        "internal_numeric_consistency":"PASS",
+        "native_numerical_acceptance":"NOT_RUN",
+        "full_requested_analytics":"NOT_ACHIEVED",
+    }
     if full_manifest.get("complete") is not False:
         raise ValueError("partial MinimalSetup route unexpectedly passed the full report manifest")
     return manifest, full_manifest

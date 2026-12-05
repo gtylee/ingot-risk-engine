@@ -153,8 +153,11 @@ def test_report_schemas_are_complete_and_versioned_from_serializer():
     for schema in REPORT_SCHEMAS.values():
         assert schema.version == 1
         assert set(schema.keys).isdisjoint(schema.numeric)
+        assert set(schema.integer_fields).issubset(schema.columns)
+        assert set(schema.integer_fields).isdisjoint(schema.numeric)
         typed = set(schema.typed_value or ())
         assert (set(schema.keys) | set(schema.numeric) | typed
+                | set(schema.integer_fields)
                 | set(schema.to_dict()["exact_fields"]) == set(schema.columns))
         assert all(field.atol >= 0 and field.rtol >= 0 for field in schema.numeric.values())
 

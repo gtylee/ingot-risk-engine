@@ -192,8 +192,37 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         "curves.csv": "PASS",
         "todaysmarketcalibration.csv": "PASS",
         "todaysmarketcalibration_cashflows.csv": "PASS",
-        "rawcube.csv": "INCOMPLETE",
-        "netcube.csv": "INCOMPLETE",
+        "rawcube.csv": "PASS",
+        "netcube.csv": "PASS",
+        "exposure_nettingset_CPTY_A.csv": "PASS",
+        "exposure_trade_Swap_20y.csv": "PASS",
+        "xva.csv": "PASS",
+    }
+    assert full["expected_report_count"] == 12
+    assert {item["file"] for item in full["missing"]} == {
+        "cube.csv.gz", "scenariodata.csv.gz"}
+    assert full["issues"] == []
+    assert full["complete"] is False
+    request_contract = full["analytic_report_contract"]
+    assert request_contract["simulation"]["status"] == (
+        "INCOMPLETE_REQUIRED_INTERMEDIATES_NOT_EMITTED")
+    assert request_contract["xva"]["requested_components"] == {
+        "CVA": True, "DVA": False, "FVA": False, "COLVA": False,
+        "exposureProfiles": True, "exposureProfilesByTrade": True,
+        "rawCube": True, "netCube": True,
+    }
+    assert request_contract["xva"]["reported_but_not_requested_components"]["DVA"][
+        "classification"] == "DIAGNOSTIC_ONLY"
+    assert request_contract["xva"]["reported_but_not_requested_components"]["DVA"][
+        "included_in_requested_acceptance"] is False
+    assert full["pathwise_diagnostic_validation"]["structural_report_validation"] == "PASS"
+    assert full["pathwise_diagnostic_validation"]["internal_numeric_consistency"] == "PASS"
+    assert full["pathwise_diagnostic_validation"]["native_numerical_acceptance"] == "NOT_RUN"
+    assert full["acceptance_separation"] == {
+        "report_schema_validation":"PASS",
+        "internal_numeric_consistency":"PASS",
+        "native_numerical_acceptance":"NOT_RUN",
+        "full_requested_analytics":"NOT_ACHIEVED",
     }
     helper_report = next(item for item in full["reports"]
                          if item["file"] == "todaysmarketcalibration_cashflows.csv")
@@ -290,6 +319,19 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         "ingot_compatibility_exposure.csv",
         lambda index, row: [*row[:2], format(float(row[2]) + 0.001, ".15g"),
                             *row[3:]] if index == 2 else row)
+
+    manifest_path = output / "ingot_compatibility_xva.json"
+    original_manifest = manifest_path.read_bytes()
+    try:
+        changed_manifest = json.loads(original_manifest)
+        changed_manifest["analytic_report_contract"]["xva"][
+            "requested_components"]["DVA"] = True
+        manifest_path.write_text(json.dumps(changed_manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="simulation/XVA request contract differs"):
+            runner._validate_minimal_setup_partial_outputs(
+                output, entrypoint, active, staged_hashes)
+    finally:
+        manifest_path.write_bytes(original_manifest)
 
 def test_exercise_fee_classification_excludes_unrelated_upfront_fees():
     assert inventory._is_exercise_penalty_or_fee({"tag": "ExerciseFees"})
@@ -514,6 +556,24 @@ def test_runner_report_records_contract_and_effective_source_hash():
     assert contracts["market_calibration"]["status"] == "DECLARED"
     assert contracts["market_calibration_cashflows"]["allow_empty"] is False
     assert contracts["sensitivity"]["status"] == "UNDECLARED"
+    minimal_setup_contracts = runner._report_contract_manifest([{
+        "entrypoint":"Examples/MinimalSetup/Input/ore.xml",
+        "active_analytics":[
+            {"type":"simulation", "parameters":{
+                "cubeFile":"cube.csv.gz",
+                "aggregationScenarioDataFileName":"scenariodata.csv.gz"}},
+            {"type":"xva", "parameters":{
+                "rawCubeOutputFile":"rawcube.csv",
+                "netCubeOutputFile":"netcube.csv"}},
+        ],
+    }])
+    assert minimal_setup_contracts["simulation"]["status"] == (
+        "DECLARED_OPAQUE_ARTIFACTS")
+    assert minimal_setup_contracts["rawcube"]["status"] == "DECLARED"
+    assert minimal_setup_contracts["netcube"]["status"] == "DECLARED"
+    assert minimal_setup_contracts["exposure_nettingset"]["status"] == "DECLARED"
+    assert minimal_setup_contracts["exposure_trade"]["status"] == "DECLARED"
+    assert minimal_setup_contracts["xva"]["status"] == "DECLARED"
 
     source = runner._source_provenance()
     assert len(source["ingot_commit"]) == 40

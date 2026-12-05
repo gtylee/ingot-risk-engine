@@ -28,19 +28,22 @@ class ReportSchema:
     typed_value: tuple[str, str] | None = None
     optional_numeric_fields: tuple[str, ...] = ()
     optional_date_fields: tuple[str, ...] = ()
+    integer_fields: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         typed_columns = set(self.typed_value or ())
+        integer_columns = set(self.integer_fields)
         return {"name": self.name, "version": self.version, "ordered_columns": list(self.columns),
                 "keys": list(self.keys), "numeric_fields": {k: asdict(v) for k, v in self.numeric.items()},
                 "exact_fields": [c for c in self.columns
                                  if c not in self.keys and c not in self.numeric
-                                 and c not in typed_columns],
+                                 and c not in typed_columns and c not in integer_columns],
                 "allow_empty": self.allow_empty,
                 "allow_empty_key_fields": list(self.allow_empty_key_fields),
                 "typed_value": list(self.typed_value) if self.typed_value else None,
                 "optional_numeric_fields": list(self.optional_numeric_fields),
-                "optional_date_fields": list(self.optional_date_fields)}
+                "optional_date_fields": list(self.optional_date_fields),
+                "integer_fields": list(self.integer_fields)}
 
 
 # These allowlists come from the baseline native report contract in
@@ -100,6 +103,72 @@ MARKET_CALIBRATION_CASHFLOW_FIELDS = {
     )
 }
 
+# ORE simulation/XVA report layouts used by the unchanged MinimalSetup XML.
+# These schemas establish output structure and finite typed values; they do not
+# establish numerical agreement with a native ORE run.
+MINIMAL_SETUP_CUBE_COLUMNS = (
+    "#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value",
+)
+MINIMAL_SETUP_CUBE_FIELDS = {
+    "Value": NumericField("EUR/numeraire", 5e-5),
+}
+MINIMAL_SETUP_NETTING_EXPOSURE_COLUMNS = (
+    "#NettingSet", "Date", "Time", "EPE", "ENE", "PFE", "ExpectedCollateral",
+    "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
+)
+MINIMAL_SETUP_TRADE_EXPOSURE_COLUMNS = (
+    "#TradeId", "Date", "Time", "EPE", "ENE", "AllocatedEPE", "AllocatedENE",
+    "PFE", "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
+)
+MINIMAL_SETUP_EXPOSURE_FIELDS = {
+    "Time": NumericField("Actual/Actual ISDA years", 5e-7),
+    **{column: NumericField("EUR", 5e-3) for column in (
+        "EPE", "ENE", "PFE", "ExpectedCollateral", "AllocatedEPE", "AllocatedENE",
+        "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
+    )},
+}
+MINIMAL_SETUP_NETTING_EXPOSURE_FIELDS = {
+    key: value for key, value in MINIMAL_SETUP_EXPOSURE_FIELDS.items()
+    if key in MINIMAL_SETUP_NETTING_EXPOSURE_COLUMNS
+}
+MINIMAL_SETUP_TRADE_EXPOSURE_FIELDS = {
+    key: value for key, value in MINIMAL_SETUP_EXPOSURE_FIELDS.items()
+    if key in MINIMAL_SETUP_TRADE_EXPOSURE_COLUMNS
+}
+MINIMAL_SETUP_XVA_COLUMNS = (
+    "#TradeId", "NettingSetId", "CVA", "DVA", "FBA", "FCA", "FBAexOwnSP",
+    "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP", "COLVA", "MVA", "OurKVACCR",
+    "TheirKVACCR", "OurKVACVA", "TheirKVACVA", "CollateralFloor", "AllocatedCVA",
+    "AllocatedDVA", "AllocationMethod", "BaselEPE", "BaselEEPE",
+)
+MINIMAL_SETUP_XVA_FIELDS = {
+    column: NumericField("EUR", 5e-3) for column in MINIMAL_SETUP_XVA_COLUMNS[2:19]
+    if column != "AllocationMethod"
+}
+MINIMAL_SETUP_XVA_FIELDS.update({
+    "BaselEPE": NumericField("EUR", 5e-3),
+    "BaselEEPE": NumericField("EUR", 5e-3),
+})
+MINIMAL_SETUP_XVA_OPTIONAL_NUMERIC_FIELDS = (
+    "COLVA", "MVA", "OurKVACCR", "TheirKVACCR", "OurKVACVA",
+    "TheirKVACVA", "CollateralFloor",
+)
+
+REPORT_ARTIFACT_CONTRACTS = {
+    "simulation": {
+        "name": "ore_simulation_intermediates",
+        "version": SCHEMA_VERSION,
+        "status": "DECLARED_OPAQUE_ARTIFACTS",
+        "artifacts": {
+            "cubeFile": {"format": "source-declared ORE intermediate", "parsed": False},
+            "aggregationScenarioDataFileName": {
+                "format": "source-declared ORE intermediate", "parsed": False,
+            },
+        },
+        "acceptance": "requires native output and artifact comparison",
+    },
+}
+
 REPORT_SCHEMAS = {
     "npv": ReportSchema("npv", SCHEMA_VERSION, NPV_COLUMNS, ("#TradeId",), NPV_FIELDS),
     "cashflow": ReportSchema("cashflow", SCHEMA_VERSION, FLOW_COLUMNS,
@@ -118,6 +187,48 @@ REPORT_SCHEMAS = {
         MARKET_CALIBRATION_CASHFLOW_FIELDS,
         optional_numeric_fields=tuple(MARKET_CALIBRATION_CASHFLOW_FIELDS),
         optional_date_fields=("PillarDate", "AccrualStartDate", "AccrualEndDate", "fixingDate")),
+    "minimal_setup_rawcube": ReportSchema(
+        "minimal_setup_rawcube", SCHEMA_VERSION, MINIMAL_SETUP_CUBE_COLUMNS,
+        ("#Id", "DateIndex", "Sample", "Depth"), MINIMAL_SETUP_CUBE_FIELDS,
+        integer_fields=("DateIndex", "Sample", "Depth")),
+    "minimal_setup_netcube": ReportSchema(
+        "minimal_setup_netcube", SCHEMA_VERSION, MINIMAL_SETUP_CUBE_COLUMNS,
+        ("#Id", "DateIndex", "Sample", "Depth"), MINIMAL_SETUP_CUBE_FIELDS,
+        allow_empty_key_fields=("NettingSet",),
+        integer_fields=("DateIndex", "Sample", "Depth")),
+    "rawcube": ReportSchema(
+        "rawcube", SCHEMA_VERSION, MINIMAL_SETUP_CUBE_COLUMNS,
+        ("#Id", "NettingSet", "DateIndex", "Sample", "Depth"),
+        MINIMAL_SETUP_CUBE_FIELDS, integer_fields=("DateIndex", "Sample", "Depth")),
+    "netcube": ReportSchema(
+        "netcube", SCHEMA_VERSION, MINIMAL_SETUP_CUBE_COLUMNS,
+        ("#Id", "NettingSet", "DateIndex", "Sample", "Depth"),
+        MINIMAL_SETUP_CUBE_FIELDS, allow_empty_key_fields=("NettingSet",),
+        integer_fields=("DateIndex", "Sample", "Depth")),
+    "minimal_setup_exposure_nettingset": ReportSchema(
+        "minimal_setup_exposure_nettingset", SCHEMA_VERSION,
+        MINIMAL_SETUP_NETTING_EXPOSURE_COLUMNS, ("#NettingSet", "Date"),
+        MINIMAL_SETUP_NETTING_EXPOSURE_FIELDS),
+    "exposure_nettingset": ReportSchema(
+        "exposure_nettingset", SCHEMA_VERSION, MINIMAL_SETUP_NETTING_EXPOSURE_COLUMNS,
+        ("#NettingSet", "Date"), MINIMAL_SETUP_NETTING_EXPOSURE_FIELDS),
+    "minimal_setup_exposure_trade": ReportSchema(
+        "minimal_setup_exposure_trade", SCHEMA_VERSION,
+        MINIMAL_SETUP_TRADE_EXPOSURE_COLUMNS, ("#TradeId", "Date"),
+        MINIMAL_SETUP_TRADE_EXPOSURE_FIELDS),
+    "exposure_trade": ReportSchema(
+        "exposure_trade", SCHEMA_VERSION, MINIMAL_SETUP_TRADE_EXPOSURE_COLUMNS,
+        ("#TradeId", "Date"), MINIMAL_SETUP_TRADE_EXPOSURE_FIELDS),
+    "minimal_setup_xva": ReportSchema(
+        "minimal_setup_xva", SCHEMA_VERSION, MINIMAL_SETUP_XVA_COLUMNS,
+        ("#TradeId", "NettingSetId"), MINIMAL_SETUP_XVA_FIELDS,
+        allow_empty_key_fields=("#TradeId",),
+        optional_numeric_fields=MINIMAL_SETUP_XVA_OPTIONAL_NUMERIC_FIELDS),
+    "xva": ReportSchema(
+        "xva", SCHEMA_VERSION, MINIMAL_SETUP_XVA_COLUMNS,
+        ("#TradeId", "NettingSetId"), MINIMAL_SETUP_XVA_FIELDS,
+        allow_empty_key_fields=("#TradeId",),
+        optional_numeric_fields=MINIMAL_SETUP_XVA_OPTIONAL_NUMERIC_FIELDS),
 }
 
 assert set(NPV_FIELDS) <= set(NPV_COLUMNS)

@@ -99,6 +99,23 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert manifest['computed_pathwise_reports']==[
         'rawcube.csv','netcube.csv','exposure_nettingset_CPTY_A.csv',
         'exposure_trade_Swap_20y.csv','xva.csv']
+    report_contract=manifest['analytic_report_contract']
+    assert report_contract['requested_analytics']==['simulation','xva']
+    assert report_contract['simulation']['required_intermediate_artifacts']==[
+        'cube.csv.gz','scenariodata.csv.gz']
+    assert report_contract['simulation']['emitted_intermediate_artifacts']==[]
+    assert report_contract['xva']['requested_components']=={
+        'CVA':True,'DVA':False,'FVA':False,'COLVA':False,
+        'exposureProfiles':True,'exposureProfilesByTrade':True,
+        'rawCube':True,'netCube':True}
+    diagnostic_dva=report_contract['xva'][
+        'reported_but_not_requested_components']['DVA']
+    assert diagnostic_dva['classification']=='DIAGNOSTIC_ONLY'
+    assert diagnostic_dva['requested'] is False
+    assert diagnostic_dva['included_in_requested_acceptance'] is False
+    assert diagnostic_dva['value_eur']==manifest['metrics_eur']['dva_diagnostic_not_requested']
+    assert report_contract['xva']['native_numerical_acceptance']=='NOT_RUN'
+    assert report_contract['full_requested_analytics_acceptance']=='NOT_ACHIEVED'
     assert manifest['sample_count_status']=='SAMPLE_COUNT_MATCH'
     assert manifest['path_count']==1000 and manifest['seed']==42
     assert manifest['metrics_eur']['scenario_t0']==manifest['metrics_eur']['ordinary_npv']

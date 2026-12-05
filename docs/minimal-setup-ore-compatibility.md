@@ -116,3 +116,92 @@ The earlier [sampled-tenor diagnosis](minimal-setup-expected-output-diagnosis.md
 measured raw mark values against deflated cube values on an ACT/360 process
 grid. Those residuals remain useful as evidence of the coordinate and unit
 error; they are superseded for the recorded-cube comparison by this adapter.
+
+## Simulation and XVA report contracts
+
+The raw-only validator declares the seven-column ORE `rawcube.csv` and
+`netcube.csv` layouts, the netting-set and trade exposure layouts, and the
+22-column `xva.csv` layout. It checks headers, row counts, keys, integer
+indices, dates, finite numeric values, and links rounded report values to the
+higher-precision path diagnostic. The matrix manifest reports those emitted
+artifacts as structurally valid; that is not native numerical acceptance.
+
+The active simulation analytic also requests `cube.csv.gz` and
+`scenariodata.csv.gz` as simulation-stage intermediates. This diagnostic route
+does not emit either file. `rawcube.csv` and `netcube.csv` are XVA reports and
+do not substitute for those simulation inputs, so the requested simulation
+analytic remains incomplete even when the emitted report schemas pass.
+
+For XVA, the raw XML requests CVA and exposure profiles by netting set and
+trade, and disables DVA, FVA, and COLVA. The fixed ORE `xva.csv` schema contains
+a DVA column; INGOT writes a computed DVA value there for diagnostic
+visibility. The manifest marks that value `DIAGNOSTIC_ONLY`, records that DVA
+was not requested, and excludes it from requested-analytic acceptance. The
+raw-only validator reports three separate facts: report schemas pass, linked
+internal numeric consistency checks pass, and native numerical acceptance is
+`NOT_RUN`. The full requested-analytics result remains `NOT_ACHIEVED`.
+
+To reproduce the raw-only 1,000-path CLI run without writing into the Engine
+checkout, copy the exact source inputs into a temporary tree and run the ordinary
+one-argument CLI. Exit status 2 is expected because the full request remains
+incomplete:
+
+```sh
+RUNROOT=$(mktemp -d /private/tmp/minimal-setup-raw.XXXXXX)
+mkdir -p "$RUNROOT/Examples/MinimalSetup" "$RUNROOT/Examples/Input"
+cp -a /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input \
+  "$RUNROOT/Examples/MinimalSetup/"
+cp /Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml \
+  "$RUNROOT/Examples/Input/"
+PYTHONPATH=/Users/gordonlee/Documents/ingot/src \
+  /private/tmp/pythonore-venv/bin/python -m ingot \
+  "$RUNROOT/Examples/MinimalSetup/Input/ore.xml"
+```
+
+The selected 11-case original-input matrix (one complete Example51 report
+contract, one intentionally incomplete MinimalSetup report contract, and nine
+first-blocker classifications) can be rerun with the preserved inventory:
+
+```sh
+env -u INGOT_NATIVE_ORACLE -u PYTHONPATH \
+  /private/tmp/pythonore-venv/bin/python -B scripts/run_ore_examples_fast.py \
+  --inventory /private/tmp/ore-examples-inventory-816ab15.json \
+  --timeout 90 \
+  --output /private/tmp/ore-examples-minimalsetup-report-contract-2026-12-05.json
+```
+
+The matrix result's top-level `PASS` means the cases were classified and the
+report contracts were checked; it does not mean the nine unsupported cases or
+the incomplete MinimalSetup request passed native pricing/XVA acceptance.
+
+## Fresh native run needed for acceptance
+
+No native executable was run for this integration. The Engine source checkout
+is pinned at `bf423b2bfe863914618ff8062a28c58038a0d0ab`; an acceptance run must
+verify the executable's embedded revision with `ORE --hash`, or rebuild it
+from that exact source revision if it cannot prove the match. Run in a fresh
+temporary tree so original inputs and existing Engine output remain
+untouched. Preserve the relative `Examples` layout because simulation
+references the shared `Examples/Input/pricingengine.xml` file. For example:
+
+```sh
+RUNROOT=$(mktemp -d /private/tmp/minimal-setup-native.XXXXXX)
+mkdir -p "$RUNROOT/Examples/MinimalSetup" "$RUNROOT/Examples/Input"
+cp -a /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input \
+  "$RUNROOT/Examples/MinimalSetup/"
+cp /Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml \
+  "$RUNROOT/Examples/Input/"
+cd "$RUNROOT/Examples/MinimalSetup"
+/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ORE \
+  Input/ore.xml
+```
+
+Record the source revision, binary hash/version, exact raw input hashes, and
+fresh output hashes. Compare the 81,001 keyed rows of both raw/net cubes, all
+82 netting-set and trade exposure rows, and the two-row XVA report using the
+declared ORE serialization precision. Confirm native ORE emitted the two
+simulation-stage intermediates. Compare CVA as requested; record DVA separately
+as an unrequested diagnostic and do not use it to claim acceptance. Any path,
+key, or numeric residual outside the declared report-precision bounds keeps
+acceptance closed. The retained 50-path expected cube is not a substitute for
+this fresh 1,000-path run.
