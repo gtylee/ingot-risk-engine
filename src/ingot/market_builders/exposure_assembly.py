@@ -18,7 +18,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.market_types import ResolvedMarketRole
-from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _selected_columns
+from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets
 from .exposure_fx_vol import (ExposureFxVolClosure, ExposureFxVolSources,

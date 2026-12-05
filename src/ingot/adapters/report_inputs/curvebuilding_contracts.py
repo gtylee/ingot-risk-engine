@@ -6,7 +6,7 @@ from datetime import date
 from math import isfinite
 
 from ingot.reports.curves import CurveReportColumn, CurveReportValues
-from ingot.reports.ore_curves_request import CurvesRequest
+from ingot.ore_definitions.curves import CurvesRequest
 
 ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 

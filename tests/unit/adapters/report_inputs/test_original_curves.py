@@ -8,7 +8,7 @@ from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report,
 )
 from ingot.reports.curves import render_curves_csv
-from ingot.reports.ore_curves_request import UnsupportedCurvesReport
+from ingot.ore_definitions.curves import UnsupportedCurvesReport
 
 
 ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")

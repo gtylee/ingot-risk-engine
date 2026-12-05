@@ -23,7 +23,7 @@ from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _normal_form,
     _reference,
 )
-from ingot.reports.ore_curves_request import UnsupportedCurvesReport
+from ingot.ore_definitions.curves import UnsupportedCurvesReport
 from ingot.market_types import ResolvedMarketRole
 
 def _curve_from_snapshot(snapshot) -> ql.YieldTermStructure:

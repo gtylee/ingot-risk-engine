@@ -22,7 +22,7 @@ from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _selected_columns,
 )
 from ingot.adapters.report_inputs.curvebuilding_candidates import _sample_curve, _verified_candidates
-from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _grid
+from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _grid
 
 def inspect_curvebuilding_curves_report(
     ore_xml_path: str | Path,

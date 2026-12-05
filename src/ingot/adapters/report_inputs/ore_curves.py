@@ -6,7 +6,7 @@ import QuantLib as ql
 
 from ingot.market_types import BuiltMarket
 from ingot.reports.curves import CurveReportColumn, CurveReportValues
-from ingot.reports.ore_curves_request import (
+from ingot.ore_definitions.curves import (
     CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
 )
 

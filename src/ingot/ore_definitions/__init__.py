@@ -23,11 +23,13 @@ from ingot.ore_definitions.sensitivity import (
     RiskDefinitionError, SensitivityDefinitions, SourceShift, parse_sensitivity_xml,
 )
 from ingot.ore_definitions.stress import StressCase, StressDefinitions, StressShift, parse_stress_xml
+from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport
 
 __all__ = [
     "CloseOutGrid",
     "CorrelationSpec",
     "CrossAssetModel",
+    "CurvesRequest",
     "ExecutionCapability",
     "GridInput",
     "LgmModelSpec",
@@ -50,6 +52,7 @@ __all__ = [
     "StressCase",
     "StressDefinitions",
     "StressShift",
+    "UnsupportedCurvesReport",
     "parse_sensitivity_xml",
     "parse_stress_xml",
 ]

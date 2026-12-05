@@ -24,6 +24,7 @@ directly, with no compatibility facade.
 | Generic rawcube and aggregation-data serialization | `reports/minimal_setup_simulation.py` |
 | Selected built-market curve report values | `adapters/report_inputs/ore_curves.py` |
 | Generic curve CSV data and rendering | `reports/curves.py`, `reports/minimal_setup.py` |
+| ORE curve analytic, market selection, and grid definitions | `ore_definitions/curves.py` |
 | Generic calibration CSV schemas and rendering | `reports/market_calibration.py`, `market_calibration_vols.py`, `market_calibration_full.py` |
 | Reusable additional-result schemas and formatting | `reports/additional_result_values.py`, `additional_result_events.py`, `additional_result_schema.py`, `additional_result_serialization.py` |
 | Source-specific generic FX-forward result population | `adapters/report_inputs/fx_forward_additional_results.py` |
@@ -35,12 +36,6 @@ and European swaption CSVs compared byte-for-byte with output generated from
 the pre-refactor `41efdba` checkout.
 
 ## Remaining migration debt
-
-`reports/ore_curves_request.py` parses
-the ORE curves analytic and market mappings; `market_builders/exposure_assembly.py`
-still imports that request contract. Move the parser to `ore_definitions` or an
-adapter after migrating that caller. These are the remaining raw-source
-dependency in `reports/` identified by this pass.
 
 Reusable renderers remaining in `reports/` consume typed row or value data and
 do not open source files. The protected

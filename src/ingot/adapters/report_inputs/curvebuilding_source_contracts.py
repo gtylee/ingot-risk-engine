@@ -11,7 +11,7 @@ from ingot.adapters.ore_market_selection import (
     resolve_pricing_configuration,
 )
 from ingot.market_types import ResolvedMarketRole
-from ingot.reports.ore_curves_request import UnsupportedCurvesReport
+from ingot.ore_definitions.curves import UnsupportedCurvesReport
 from ingot.adapters.report_inputs.curvebuilding_contracts import (
     CURVEBUILDING_CASES,
     ORE_SOURCE_COMMIT,

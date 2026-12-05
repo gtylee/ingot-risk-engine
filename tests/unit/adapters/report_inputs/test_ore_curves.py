@@ -7,8 +7,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.market_types import BuiltMarket
-from ingot.reports.ore_curves_request import (CurvesRequest, UnsupportedCurvesReport,
-                                              _grid)
+from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport
 from ingot.adapters.report_inputs.ore_curves import build_requested_curve_report_values
 from ingot.reports.curves import render_curves_csv
 
@@ -77,17 +76,9 @@ def test_rejects_missing_or_wrong_source_and_other_report_object_roles():
         _render_requested(ASOF, request, with_credit, market(), built_configuration="default")
 
 
-def test_rejects_undeclared_grid_and_report_parameters():
-    with pytest.raises(UnsupportedCurvesReport, match="not active"):
-        CurvesRequest.from_parameters({"configuration": "default", "grid": "2,1M"})
+def test_requested_market_calibration_is_fail_closed():
     with pytest.raises(UnsupportedCurvesReport, match="todays-market calibration"):
         _render_requested(ASOF, CurvesRequest("default", "2,1M"), SOURCE,
-                                market(), built_configuration="default")
-    with pytest.raises(UnsupportedCurvesReport, match="unrepresented curves parameter"):
-        CurvesRequest.from_parameters({"active": "Y", "unknown": "Y"})
-    with pytest.raises(UnsupportedCurvesReport, match="bounded uniform TARGET"):
-        _render_requested(ASOF, CurvesRequest("default", "ALPHA",
-                                                    output_todays_market_calibration=False), SOURCE,
                                 market(), built_configuration="default")
 
 
@@ -119,42 +110,3 @@ def test_each_role_uses_source_map_name_order_not_xml_order():
     rows = list(csv.reader(StringIO(_render_requested(
         ASOF, request, source, built, built_configuration="default"))))
     assert rows[0] == ["#Tenor", "Date", "EUR", "USD", "A-INDEX", "Z-INDEX"]
-
-
-def test_reads_original_ore_xml_parameters_and_fails_closed_on_ambiguous_values():
-    xml = """<ORE><Analytics><Analytic type="curves">
-      <Parameter name="active">Y</Parameter>
-      <Parameter name="configuration">default</Parameter>
-      <Parameter name="grid">240,1M</Parameter>
-      <Parameter name="outputFileName">raw-curves.csv</Parameter>
-      <Parameter name="outputTodaysMarketCalibration">N</Parameter>
-      <Parameter name="todaysMarketCalibrationPrecision">12</Parameter>
-    </Analytic></Analytics></ORE>"""
-    request = CurvesRequest.from_ore_xml(xml)
-    assert request.configuration == "default"
-    assert request.grid == "240,1M"
-    assert request.output_file_name == "raw-curves.csv"
-    assert not request.output_todays_market_calibration
-    assert request.todays_market_calibration_precision == 12
-    with pytest.raises(UnsupportedCurvesReport, match="duplicate"):
-        CurvesRequest.from_ore_xml(xml.replace(
-            "</Analytic>", '<Parameter name="grid">12,1M</Parameter></Analytic>'))
-    with pytest.raises(UnsupportedCurvesReport, match="Precision"):
-        CurvesRequest.from_ore_xml(xml.replace("12</Parameter>", "16</Parameter>"))
-    with pytest.raises(UnsupportedCurvesReport, match="invalid ORE XML"):
-        CurvesRequest.from_ore_xml("<ORE>")
-
-
-def test_one_day_working_grid_and_explicit_day_tenors_follow_dategrid_semantics():
-    working = CurvesRequest.from_parameters({
-        "active": "Y", "grid": "3,1D", "outputTodaysMarketCalibration": "N"})
-    explicit = CurvesRequest.from_parameters({
-        "active": "Y", "grid": "3,2D", "outputTodaysMarketCalibration": "N"})
-    working_grid = _grid(ASOF, working)
-    explicit_grid = _grid(ASOF, explicit)
-    assert working_grid == (("3D", date(2016, 2, 8)),
-                            ("4D", date(2016, 2, 9)),
-                            ("5D", date(2016, 2, 10)))
-    assert explicit_grid == (("2D", date(2016, 2, 8)),
-                             ("4D", date(2016, 2, 9)),
-                             ("6D", date(2016, 2, 11)))

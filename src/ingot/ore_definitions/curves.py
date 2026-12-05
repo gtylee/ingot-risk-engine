@@ -1,4 +1,4 @@
-"""Typed ORE curves request and bounded TARGET date-grid specification."""
+"""Unresolved ORE curves analytic and Today's Market report definitions."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 class UnsupportedCurvesReport(ValueError):
-    """The complete selected ORE curve report cannot be made from this market."""
+    """An ORE curves definition or its bounded report selection is unsupported."""
 
 
 @dataclass(frozen=True, slots=True)
