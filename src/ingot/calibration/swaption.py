@@ -131,6 +131,8 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
         # for conditional LGM coupon cashflows (including adjusted stubs).
         contract_fwd=(p_value/p_coupon_end-1.0)/coupon.coupon_accrual
         index_fwd=(p_projected_value/p_projected_maturity-1.0)/coupon.index_accrual
+        if convention.coupon_projection == "at_par":
+            index_fwd=(p_projected_value/_discount_date(projection,coupon.accrual_end)-1.0)/coupon.coupon_accrual
         float_pv += (contract_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
         projected_float_pv += (index_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
     forward=(projected_float_pv if projection_curve is not None else float_pv)/annuity

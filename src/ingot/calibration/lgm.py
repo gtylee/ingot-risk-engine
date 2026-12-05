@@ -38,7 +38,9 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
         if fixing_time < t-1e-14: raise ValueError("floating fixing precedes swaption exercise")
         variance=max(0.0,model.zeta(fixing_time)-zeta)
         h_value=model.H((coupon.value_date-asof).days/basis)
-        h_maturity=model.H((coupon.index_maturity_date-asof).days/basis)
+        maturity_date=(coupon.accrual_end if inst.convention.coupon_projection=="at_par"
+                       else coupon.index_maturity_date)
+        h_maturity=model.H((maturity_date-asof).days/basis)
         h_payment=model.H((coupon.payment_date-asof).days/basis)
         return exp((h_maturity-h_value)*(h_maturity-h_payment)*variance)
     def signed_z(z):
@@ -49,9 +51,13 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
             # Euribor fixing forecast uses its value and index maturity dates.
             # Apply that fixing over the coupon's contractual accrual period.
             value=bond(coupon.value_date,x)
-            maturity=bond(coupon.index_maturity_date,x)
+            maturity_date=(coupon.accrual_end if inst.convention.coupon_projection=="at_par"
+                           else coupon.index_maturity_date)
+            maturity=bond(maturity_date,x)
             payment=bond(coupon.payment_date,x)
-            forward=(projection_ratio(coupon.value_date,coupon.index_maturity_date)*fixing_convexity(coupon)*value/maturity-1.0)/coupon.index_accrual
+            accrual=(coupon.coupon_accrual if inst.convention.coupon_projection=="at_par"
+                     else coupon.index_accrual)
+            forward=(projection_ratio(coupon.value_date,maturity_date)*fixing_convexity(coupon)*value/maturity-1.0)/accrual
             floating+=(forward*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*payment
         return floating-inst.quote.strike*annuity
     def payoff_z(z):
@@ -98,13 +104,16 @@ def _price_details(inst: SwaptionInstrument, asof: date, curve: DateDiscountCurv
         tail_bound += factor*(sf(tail_cutoff+shift)+sf(tail_cutoff-shift))
     for coupon in inst.floating_schedule:
         h_value=model.H((coupon.value_date-asof).days/basis)
-        h_maturity=model.H((coupon.index_maturity_date-asof).days/basis)
+        maturity_date=(coupon.accrual_end if inst.convention.coupon_projection=="at_par"
+                       else coupon.index_maturity_date)
+        h_maturity=model.H((maturity_date-asof).days/basis)
         h_payment=model.H((coupon.payment_date-asof).days/basis)
         p_value=curve.discount_date(coupon.value_date)
-        p_maturity=curve.discount_date(coupon.index_maturity_date)
+        p_maturity=curve.discount_date(maturity_date)
         p_payment=curve.discount_date(coupon.payment_date)
-        coupon_scale=coupon.coupon_accrual/coupon.index_accrual
-        ratio_coefficient=(coupon_scale*projection_ratio(coupon.value_date,coupon.index_maturity_date)
+        coupon_scale=(1.0 if inst.convention.coupon_projection=="at_par"
+                      else coupon.coupon_accrual/coupon.index_accrual)
+        ratio_coefficient=(coupon_scale*projection_ratio(coupon.value_date,maturity_date)
                            *fixing_convexity(coupon)*p_value*p_payment/p_maturity)
         add_tail_bound(ratio_coefficient,h_value-h_maturity+h_payment,h_value*h_value-h_maturity*h_maturity+h_payment*h_payment)
         add_tail_bound(-coupon_scale*p_payment,h_payment,h_payment*h_payment)

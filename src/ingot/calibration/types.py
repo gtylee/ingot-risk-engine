@@ -50,6 +50,7 @@ class SwaptionConvention:
     floating_payment_convention: str = "ModifiedFollowing"
     floating_day_count: str = "ACT/360"
     floating_fixing_days: int = 2
+    coupon_projection: str = "indexed"
 
     def __post_init__(self):
         if self.currency.upper() != "EUR": raise ValueError("only EUR calibration is supported")
@@ -63,6 +64,7 @@ class SwaptionConvention:
         object.__setattr__(self,"smile_policy",self.smile_policy.lower())
         object.__setattr__(self,"model_day_count",canonical_day_counter(self.model_day_count))
         if self.smile_policy not in {"atm_only", "flat_normal"}: raise ValueError("unsupported smile policy")
+        if self.coupon_projection not in {"indexed", "at_par"}: raise ValueError("unsupported floating coupon projection convention")
         if isinstance(self.floating_fixing_days,bool) or not isinstance(self.floating_fixing_days,int) or self.floating_fixing_days<0: raise ValueError("floating_fixing_days must be a non-negative integer")
 
 
