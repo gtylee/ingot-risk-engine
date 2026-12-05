@@ -27,7 +27,8 @@ class MinimalSetupIngotFit:
 
     def require_ore_engine_parity(self) -> None:
         raise ValueError("ORE AnalyticLgmSwaptionEngine uses proRata floating-spread mapping; "
-                         "INGOT uses exact conditional at-par coupons")
+                         "INGOT uses exact conditional at-par coupons; ORE calibration clock is ACT/360 "
+                         "while this INGOT fit uses ACT/365F")
 
 
 def fit_minimal_setup_ingot_lgm(actual: MinimalSetupActualCurveBasket,
@@ -66,6 +67,8 @@ def fit_minimal_setup_ingot_lgm(actual: MinimalSetupActualCurveBasket,
                        ("./ParameterTransformation/ShiftHorizon","0.0"),
                        ("./ParameterTransformation/Scaling","1.0")):
         required(path,value)
+    if lgm.find("./Reversion/TimeGrid") is None or (lgm.findtext("./Reversion/TimeGrid") or "").strip():
+        raise ValueError("constant HullWhite reversion requires an empty TimeGrid")
     if (lgm.findtext("./FloatSpreadMapping") or "proRata").strip()!="proRata":
         raise ValueError("unsupported ORE floating-spread mapping")
     grid=tuple(float(x.strip()) for x in lgm.findtext("./Volatility/TimeGrid","").split(",") if x.strip())
