@@ -1,5 +1,8 @@
 from datetime import date
 from pathlib import Path
+from hashlib import sha256
+import subprocess
+import sys
 
 import pytest
 import QuantLib as ql
@@ -59,3 +62,27 @@ def test_missing_original_quote_fails_closed(source, tmp_path):
                                 if "MM/RATE/EUR/2D/6M" not in line))
     with pytest.raises(UnsupportedInputError, match="source quote is missing"):
         build_example51_eur_closure(tmp_path)
+
+
+def test_hostile_fixing_and_both_coupon_modes_leave_cold_and_warm_equal(source):
+    baseline = sha256(repr(build_example51_eur_closure(source)).encode()).hexdigest()
+    script = """
+import hashlib, sys
+import QuantLib as ql
+from pathlib import Path
+from ingot.market.example51 import _build, build_example51_eur_closure
+source = Path(sys.argv[1])
+ql.Settings.instance().evaluationDate = ql.Date(5, 2, 2016)
+ql.Euribor6M().addFixing(ql.Date(5, 2, 2016), .90, True)
+ql.Eonia().addFixing(ql.Date(5, 2, 2016), .90, True)
+for mode in (ql.IborCoupon.createAtParCoupons, ql.IborCoupon.createIndexedCoupons):
+    mode()
+    _build.cache_clear()
+    cold = build_example51_eur_closure(source)
+    warm = build_example51_eur_closure(source)
+    assert cold == warm
+    print(hashlib.sha256(repr(cold).encode()).hexdigest())
+"""
+    child = subprocess.run((sys.executable, "-c", script, str(source)),
+                           capture_output=True, text=True, check=True)
+    assert child.stdout.splitlines() == [baseline, baseline]

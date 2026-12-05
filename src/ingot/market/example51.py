@@ -6,7 +6,10 @@ from datetime import date
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
+import pickle
 import re
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
@@ -131,8 +134,7 @@ def _snapshot(curve_id: str, roles: tuple[str, ...], curve, quotes, helpers, ind
                             tuple(qid for _, qid in quotes), tuple(residuals))
 
 
-@lru_cache(maxsize=8)
-def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
+def _build_internal(asof: date, curve_bytes: bytes, convention_bytes: bytes,
            market_bytes: bytes, mapping_bytes: bytes) -> Example51EurClosure:
     config = ET.fromstring(curve_bytes)
     conventions = ET.fromstring(convention_bytes)
@@ -201,7 +203,7 @@ def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
                 helper = ql.OISRateHelper(2, ql.Period(match.group(1)), rates[qid], overnight,
                     paymentLag=1, paymentConvention=ql.Following, paymentFrequency=ql.Annual,
                     paymentCalendar=ql.TARGET(), endOfMonth=False, fixedCalendar=ql.TARGET(),
-                    lockoutDays=1, rule=ql.DateGeneration.Backward,
+                    lockoutDays=0, rule=ql.DateGeneration.Backward,
                     convention=ql.Following, fixedDayCount=ql.Actual360())
             dhelpers.append(helper)
         discount = ql.PiecewiseLogLinearDiscount(_qdate(asof), dhelpers, ql.Actual365Fixed(),
@@ -237,7 +239,16 @@ def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
                 start, end = helper.earliestDate(), helper.maturityDate()
                 rate = (discount.discount(start) / discount.discount(end) - 1) / overnight.dayCounter().yearFraction(start, end)
             else:
-                swap = helper.swap()
+                tenor = ql.Period(qid.rsplit("/", 1)[-1])
+                start = ql.TARGET().advance(_qdate(asof), 2, ql.Days)
+                end = start + tenor
+                schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), ql.TARGET(),
+                                       ql.Following, ql.Following, ql.DateGeneration.Backward, False)
+                independent_index = ql.Eonia(discount_handle)
+                swap = ql.OvernightIndexedSwap(
+                    ql.OvernightIndexedSwap.Payer, 1.0, schedule, rates[qid],
+                    ql.Actual360(), independent_index, 0.0, 1, ql.Following,
+                    ql.TARGET(), False, ql.RateAveraging.Compound, ql.nullInt(), 0)
                 swap.setPricingEngine(ql.DiscountingSwapEngine(discount_handle))
                 rate = swap.fairRate()
             residual = rate - rates[qid]
@@ -250,7 +261,18 @@ def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
                 start, end = helper.earliestDate(), helper.maturityDate()
                 rate = (projection.discount(start) / projection.discount(end) - 1) / index.dayCounter().yearFraction(start, end)
             else:
-                swap = helper.swap()
+                tenor = ql.Period(qid.rsplit("/", 1)[-1])
+                start = ql.TARGET().advance(_qdate(asof), 2, ql.Days)
+                end = start + tenor
+                fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), ql.TARGET(),
+                    ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
+                float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), ql.TARGET(),
+                    ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
+                independent_index = ql.Euribor6M(projection_handle)
+                swap = ql.VanillaSwap(ql.VanillaSwap.Payer, 1.0, fixed_schedule,
+                    rates[qid], ql.Thirty360(ql.Thirty360.USA), float_schedule,
+                    independent_index, 0.0, independent_index.dayCounter(),
+                    ql.ModifiedFollowing, False)
                 swap.setPricingEngine(ql.DiscountingSwapEngine(discount_handle))
                 rate = swap.fairRate()
             residual = rate - rates[qid]
@@ -268,6 +290,31 @@ def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
                 ("market_20160205.txt", market_bytes), ("todaysmarket.xml", mapping_bytes))), True)
     finally:
         ql.Settings.instance().evaluationDate = old
+
+
+def _worker() -> None:
+    """Run the bootstrap in a fresh QuantLib process with no ambient histories."""
+    arguments = pickle.load(sys.stdin.buffer)
+    try:
+        result = (True, _build_internal(*arguments))
+    except Exception as exc:
+        result = (False, exc)
+    pickle.dump(result, sys.stdout.buffer)
+
+
+@lru_cache(maxsize=8)
+def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
+           market_bytes: bytes, mapping_bytes: bytes) -> Example51EurClosure:
+    command = (sys.executable, "-c", "from ingot.market.example51 import _worker; _worker()")
+    child = subprocess.run(command, input=pickle.dumps((asof, curve_bytes, convention_bytes,
+                           market_bytes, mapping_bytes)), capture_output=True, check=False)
+    if child.returncode:
+        raise UnsupportedInputError(
+            "isolated Example 51 bootstrap failed: " + child.stderr.decode("utf-8", "replace")[-1000:])
+    success, value = pickle.loads(child.stdout)
+    if not success:
+        raise value
+    return value
 
 
 def build_example51_eur_closure(source_input: Path, *,
