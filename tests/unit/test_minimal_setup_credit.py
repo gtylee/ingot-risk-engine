@@ -45,8 +45,9 @@ def test_pinned_roles_quotes_proxy_and_survival_nodes():
         t=ql.Actual365Fixed().yearFraction(anchor,d)
         assert abs(curve.survivalProbability(d)-exp(-hazard*t))<1e-15
         assert abs(curve.survivalProbability(anchor)-1)<1e-15
-    assert abs(c.bank.survivalProbability(ql.Date(20,3,2017))-0.9812893499706143)<1e-14
+    assert abs(c.bank.survivalProbability(ql.Date(20,3,2017))-0.9812446949543379)<1e-14
     assert abs(c.cpty_a.survivalProbability(ql.Date(6,2,2017))-exp(-0.01*367/365))<1e-14
+    assert abs(c.bank_hazard-0.01689656957304324)<1e-14
     assert c.bank_hazard>c.cpty_hazard
 
 
@@ -67,7 +68,14 @@ def test_independent_bank_cds_and_discount_curve_repricing():
             ql.ModifiedFollowing,ql.Unadjusted,ql.DateGeneration.TwentiethIMM,False)
         assert tuple(schedule)[-1]==maturity
         trade=ql.CreditDefaultSwap(ql.Protection.Buyer,1.0,0.01,schedule,
-            ql.ModifiedFollowing,ql.Actual360(),True,True,anchor)
+            ql.ModifiedFollowing,ql.Actual360(),True,True,anchor,
+            ql.FaceValueClaim(),ql.Actual360(True))
+        last=ql.as_fixed_rate_coupon(trade.coupons()[-1])
+        assert last.accrualStartDate()==ql.Date(20,12,2016)
+        assert last.accrualEndDate()==ql.Date(20,3,2017)
+        assert last.date()==ql.Date(20,3,2017)
+        assert last.accrualPeriod()==91/360
+        assert abs(last.amount()-0.01*91/360)<1e-15
         trade.setPricingEngine(ql.MidPointCdsEngine(ql.DefaultProbabilityTermStructureHandle(c.bank),
             c.bank_recovery,ql.YieldTermStructureHandle(c.cds_discount)))
         assert abs(trade.fairSpread()-0.01)<1e-12

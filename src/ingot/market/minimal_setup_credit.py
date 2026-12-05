@@ -149,7 +149,8 @@ def _build(root: Path) -> dict:
     helper=ql.SpreadCdsHelper(q[_BANK_SPREAD],ql.Period(1,ql.Years),0,
         ql.WeekendsOnly(),ql.Quarterly,ql.ModifiedFollowing,
         ql.DateGeneration.TwentiethIMM,ql.Actual360(),q[_BANK_RECOVERY],
-        ql.YieldTermStructureHandle(discount),True,True)
+        ql.YieldTermStructureHandle(discount),True,True,
+        lastPeriodDayCounter=ql.Actual360(True))
     bank=ql.PiecewiseFlatHazardRate(anchor,[helper],ql.Actual365Fixed())
     bank.enableExtrapolation()
     bank_pillar=helper.latestDate()
@@ -161,7 +162,8 @@ def _build(root: Path) -> dict:
     schedule=ql.Schedule(anchor,bank_pillar,ql.Period(ql.Quarterly),ql.WeekendsOnly(),
         ql.ModifiedFollowing,ql.Unadjusted,ql.DateGeneration.TwentiethIMM,False)
     trade=ql.CreditDefaultSwap(ql.Protection.Buyer,1.0,q[_BANK_SPREAD],schedule,
-        ql.ModifiedFollowing,ql.Actual360(),True,True,anchor)
+        ql.ModifiedFollowing,ql.Actual360(),True,True,anchor,
+        ql.FaceValueClaim(),ql.Actual360(True))
     trade.setPricingEngine(ql.MidPointCdsEngine(ql.DefaultProbabilityTermStructureHandle(bank),
         q[_BANK_RECOVERY],ql.YieldTermStructureHandle(discount)))
     instrument_residual=trade.fairSpread()-q[_BANK_SPREAD]
