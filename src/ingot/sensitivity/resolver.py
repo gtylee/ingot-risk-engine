@@ -26,16 +26,15 @@ class ResolvedShift:
 
 
 _FAMILIES = {"DiscountCurves": ("DISCOUNT_CURVE", "DiscountCurve"),
+             "IndexCurves": ("INDEX_CURVE", "IndexCurve"),
              "FxSpots": ("FX_SPOT", "FXSpot")}
 
 
 def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFactorRegistry,
-                        layout_version: str, *, model_policy: str = "frozen") -> tuple[ResolvedShift, ...]:
+                        layout_version: str, *, model_policy: str = "pricing_only_no_model") -> tuple[ResolvedShift, ...]:
     """Require an exact registered bucket, ORE label and supported model policy."""
-    if model_policy not in {"frozen", "recalibrated"}:
-        raise UnsupportedSensitivityError("model policy must be frozen or recalibrated")
-    if model_policy == "recalibrated":
-        raise UnsupportedSensitivityError("model recalibration is not available")
+    if model_policy != "pricing_only_no_model":
+        raise UnsupportedSensitivityError("frozen and recalibrated model policies require a bound model snapshot")
     if (definitions.use_spreaded_term_structures or definitions.par_conversion_excludes
             or definitions.par_sensi_remove_fixing is not None
             or definitions.par_conversion_matrix_regularisation != "Silent"
@@ -49,9 +48,10 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
         if shift.keyed_shift_types or shift.keyed_shift_sizes or shift.keyed_shift_schemes or shift.strikes or shift.expiries or shift.terms:
             raise UnsupportedSensitivityError("keyed or multidimensional shifts are unsupported")
         kind, ore_type = _FAMILIES[shift.family]
-        buckets = shift.tenors if kind == "DISCOUNT_CURVE" else (None,)
+        buckets = shift.tenors if kind in {"DISCOUNT_CURVE", "INDEX_CURVE"} else (None,)
         for bucket in buckets:
-            coordinate = {"pillar": bucket} if bucket is not None else None
+            coordinate = ({"pillar": bucket} if kind == "DISCOUNT_CURVE" else
+                          {"tenor": bucket} if kind == "INDEX_CURVE" else None)
             try:
                 definition = registry.resolve(kind, shift.qualifier, coordinate)
                 label = registry.encode(definition.key, layout_version)
@@ -65,6 +65,11 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                         or definition.unit != "decimal" or definition.currency != "EUR"
                         or definition.domain != "interest_rate" or not isinstance(definition.source_key, QuoteKey)):
                     raise UnsupportedSensitivityError("EUR zero-rate quote representation required")
+            elif kind == "INDEX_CURVE":
+                if (definition.key.qualifier != "EUR-EURIBOR-6M" or definition.representation != "market_rate"
+                        or definition.unit != "decimal" or definition.currency != "EUR"
+                        or definition.domain != "interest_rate" or not isinstance(definition.source_key, QuoteKey)):
+                    raise UnsupportedSensitivityError("EURIBOR-6M raw market-rate quote required")
             elif (definition.representation != "spot" or definition.unit != "quote_per_base"
                   or definition.domain != "fx" or not isinstance(definition.source_key, QuoteKey)):
                 raise UnsupportedSensitivityError("oriented FX spot quote representation required")

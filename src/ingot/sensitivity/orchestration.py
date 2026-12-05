@@ -171,7 +171,11 @@ def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
     """Price a future-start EURIBOR-6M vanilla swap with frozen projection data."""
     if not isinstance(projection_snapshot, Mapping):
         raise UnsupportedSensitivityError("immutable projection snapshot data required")
-    projection_snapshot = MappingProxyType(deepcopy(dict(projection_snapshot)))
+    # The market cache returns nested mapping proxies in diagnostics. Pricing
+    # needs only scalar metadata and immutable knot pairs, copied here so a
+    # caller cannot mutate the projection after creating the callback.
+    projection_snapshot = MappingProxyType({key: deepcopy(projection_snapshot[key])
+        for key in ("asof", "currency", "index_name", "day_counter", "knots")})
     stable_digest(projection_snapshot)
     if not isinstance(trade, Swap) or len(trade.legs) != 2:
         raise UnsupportedSensitivityError("exactly two swap legs required")

@@ -7,7 +7,8 @@ and oriented FX spot **raw quotes**. The resolved record retains the ORE
 type/name/index label, bucket, representation, unit, currency and source key.
 Unknown buckets, reversed FX orientation, built-node shifts, keyed shifts,
 par conversion, spreaded structures, cross gamma and model recalibration fail
-closed. The model policy is explicitly frozen.
+closed. Only `pricing_only_no_model` is accepted; frozen-model valuation also
+requires a bound model snapshot and is unavailable here.
 
 `reprice_sensitivities` rebuilds EUR discount quote scenarios with the shared
 `MarketBuildCache` and `build_eur_discount_snapshot`. FX spot quotes are passed
@@ -40,5 +41,24 @@ the actual adjusted schedule and coupon dates. This slice does not bind an
 observed fixing history or a same-day fixing policy. A March 2024 regression
 shows the unguarded valuation changes under an ambient same-day fixing while
 the adapter rejects that contract in either global history state.
-Both adapters reject unsupported contracts. Swap and FX tests check quote-unit
-P&L, incremental versus clean equality, and a smaller-shift derivative check.
+
+`reprice_raw_dual_curve` adds a bounded quote-level path for the named
+EUR-EURIBOR-6M builder. It takes typed raw deposit, FRA, and swap quotes,
+semantic EUR zero-rate quotes, a registry, and a pricing callback. The shared
+market graph rebuilds the projection node when an index quote changes and
+rebuilds both nodes when a discount quote changes. The `IndexCurves` resolver
+requires an exact tenor bucket and an ORE layout label; duplicate or ambiguous
+bucket mappings fail closed. `euribor_dual_curve_swap_pricer` reprices the
+existing future-start vanilla swap using both rebuilt curve snapshots and the
+adjusted coupon-fixing guard. A resolved FX forward callback may use the same
+graph and oriented spot quote. Results retain source quote units (`decimal`
+rates, `quote_per_base` FX), actual shifts and pricing-currency P&L. Built-node
+shifts, par conversion, cross gamma and model recalibration remain unsupported.
+This path performs deterministic pricing only; it does not execute a stochastic
+scenario or XVA engine.
+
+Because the QuantLib helper bootstrap can consume an ambient as-of EURIBOR
+fixing, this raw path rejects any actual named-index history on or before as-of
+before its first market build. QuantLib's empty time-series placeholder is not
+treated as a fixing. The regression injects a same-day 90% fixing and verifies
+the run fails closed instead of returning contaminated P&L.

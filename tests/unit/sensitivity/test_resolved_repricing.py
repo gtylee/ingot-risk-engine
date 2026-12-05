@@ -66,8 +66,10 @@ def test_fail_closed_unresolved_par_and_built_node():
     definitions = parse_sensitivity_xml(XML)
     with pytest.raises(UnsupportedSensitivityError, match="unresolved"):
         resolve_sensitivity(definitions, RiskFactorRegistry(), "v1")
-    with pytest.raises(UnsupportedSensitivityError, match="recalibration"):
+    with pytest.raises(UnsupportedSensitivityError, match="bound model snapshot"):
         resolve_sensitivity(definitions, registry(), "v1", model_policy="recalibrated")
+    with pytest.raises(UnsupportedSensitivityError, match="bound model snapshot"):
+        resolve_sensitivity(definitions, registry(), "v1", model_policy="frozen")
     with pytest.raises(UnsupportedSensitivityError, match="representation"):
         resolve_sensitivity(definitions, registry(BuiltNodeKey("curve:EUR")), "v1")
     par = XML.replace("</DiscountCurve>", "<ParConversion><Instruments>DEP</Instruments>"
