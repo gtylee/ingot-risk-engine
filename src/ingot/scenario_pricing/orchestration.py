@@ -20,7 +20,7 @@ from ingot.simulation import (LGMParams, MultiCcyLgmParams, ScenarioPaths,
                               SimulationConfig, SimulationGrid, simulate)
 from ingot.collateral import (CollateralizedCloseoutPaths, GapCashflowPaths,
                               PaidCashflowLedger)
-from ingot.exposure import ExposureProfiles, NumerairePaths, TradeMarkCube
+from ingot.exposure import DeflatedExposureProfiles, NumerairePaths, TradeMarkCube
 from ingot.exposure.closeout import CloseoutCreditAdjustment, DeflatedCloseoutPaths
 from ingot.lifecycle import CashflowId
 
@@ -159,7 +159,7 @@ class CalibratedRawXvaRun:
     scenario: RawScenarioSwapRun
     marks: TradeMarkCube
     numeraires: NumerairePaths
-    exposure_profiles: ExposureProfiles
+    exposure_profiles: DeflatedExposureProfiles
     paid_ledger: PaidCashflowLedger
     gap_cashflows: GapCashflowPaths
     raw_closeout: CollateralizedCloseoutPaths
@@ -239,13 +239,27 @@ def price_raw_calibrated_eur_swap_xva(
         source, calibration_result=calibration, observation_dates=all_observations,
         path_count=path_count, seed=seed, run_id=run_id,
     )
+    return _assemble_uncollateralized_xva(scenario, request, credit, defaults, closes,
+                                         path_count, run_id, counterparty_obligor, own_obligor)
+
+def _assemble_uncollateralized_xva(scenario, request, credit, defaults, closes,
+                                   path_count, run_id, counterparty_obligor, own_obligor):
+    from ingot.collateral import (CloseoutSchedule, CsaTerms, GapCashflowAccumulationFactors,
+                                  MarginEventSchedule, accumulate_gap_cashflows,
+                                  collateralized_closeout_from_raw_marks)
+    from ingot.exposure import (NettingAssignments, aggregate_exposures, deflate_marks,
+                                numeraire_paths_from_scenario)
+    from ingot.exposure.closeout import deflate_closeout_paths
+    from ingot.exposure.lifecycle_credit import BoundNettingCredit, integrate_bound_closeout_credit
+    from ingot.scenario_pricing import to_trade_mark_cube
+    schedule = CloseoutSchedule(defaults, closes)
     trade = request.portfolio[0]
     marks = to_trade_mark_cube(scenario.values, trade.trade_id)
     numeraires = numeraire_paths_from_scenario(scenario.paths, "EUR")
     assignments = NettingAssignments((trade.trade_id,), (trade.netting_set,))
     profiles = aggregate_exposures(deflate_marks(marks, numeraires), assignments)[trade.netting_set]
-    if credit.dates != (market.asof,) + defaults:
-        raise ValueError("synthetic credit dates must match asof and exact default events")
+    if credit.dates != (request.context.asof,) + defaults:
+        raise ValueError("credit dates must match asof and exact default events")
     bound = BoundNettingCredit(trade.netting_set, "EUR", scenario.paths.identity,
                                counterparty_obligor, own_obligor, credit)
     grid_dates = scenario.paths.grid.calendar_dates

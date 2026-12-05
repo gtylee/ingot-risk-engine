@@ -1,0 +1,121 @@
+from datetime import date
+from pathlib import Path
+from shutil import copytree
+
+import numpy as np
+import pytest
+
+from ingot.calibration import SwaptionConvention, SwaptionQuoteSpec, source_curve_digest
+from ingot.funding.kernel import calculate_funding
+from ingot.market.raw_funding import build_raw_funding_views
+from ingot.scenario_pricing.raw_xva import price_raw_named_index_xva
+
+
+INPUT = Path(__file__).resolve().parents[3] / "tests/fixtures/scenario_eur_swap/Input"
+QUOTES = (("MM/RATE/EUR/2D/6M", "deposit", "6M"),
+          ("FRA/RATE/EUR/6M/12M", "fra", "6x12"),
+          ("IR_SWAP/RATE/EUR/2D/6M/2Y", "swap", "2Y"),
+          ("IR_SWAP/RATE/EUR/2D/6M/7Y", "swap", "7Y"))
+
+
+def _run(**overrides):
+    arguments = dict(
+        ore_xml=INPUT / "ore.xml",
+        projection_quote_file=INPUT / "ibor_projection_20260105.txt",
+        projection_quote_specs=QUOTES, projection_curve_id="EUR6M-PROJECTION",
+        swaption_quote_file=INPUT / "swaption_quotes_20260105.txt",
+        swaption_quote_specs=(SwaptionQuoteSpec("1Y", "5Y"),),
+        convention=SwaptionConvention(model_day_count="ACT/365F", smile_policy="flat_normal"),
+        kappa=.03, credit_curveconfig_file=INPUT / "credit_curveconfig.xml",
+        credit_conventions_file=INPUT / "credit_conventions.xml",
+        credit_market_file=INPUT / "credit_market_20260105.txt",
+        counterparty_curve_id="CPTY_A-CDS", own_curve_id="BANK-CDS", own_obligor="BANK",
+        funding_quote_file=INPUT / "funding_zero_20260105.txt",
+        observation_dates=(date(2028, 1, 7),),
+        default_dates=(date(2027, 1, 6),), closeout_dates=(date(2027, 1, 7),),
+        path_count=3000, seed=53, run_id="raw-named-xva",
+    )
+    arguments.update(overrides)
+    return price_raw_named_index_xva(**arguments)
+
+
+@pytest.fixture(scope="module")
+def run():
+    return _run()
+
+
+def test_raw_credit_projection_calibration_and_identity(run):
+    scenario = run.xva.scenario
+    discount = scenario.curves["EUR"]
+    assert scenario.values.rate_projection_convention == "named-index-forward"
+    assert scenario.calibration_result.source_curve_digest == source_curve_digest(discount)
+    assert run.counterparty_credit.discount_source_digest == source_curve_digest(discount)
+    assert run.own_credit.discount_source_digest == source_curve_digest(discount)
+    assert run.counterparty_credit.day_count == "Actual/365 (Fixed)"
+    assert max(map(abs, run.counterparty_credit.quote_residuals)) < 1e-10
+    assert max(map(abs, run.own_credit.instrument_residuals)) < 1e-10
+    assert max(abs(row["residual"]) for row in run.projection_diagnostics["diagnostics"]) < 1e-10
+    assert run.xva.marks.identity == run.xva.numeraires.identity == run.funding.identity
+    assert run.xva.credit_adjustment.identity == scenario.paths.identity
+    assert scenario.values.values[-1].max() == 0
+
+
+def test_funding_credit_isolation_and_payment_gap(run):
+    assert run.funding.fca > 0 and run.funding.fba < 0
+    assert run.funding.fva == pytest.approx(run.funding.fca + run.funding.fba)
+    assert set(run.computed_metrics) == {"npv", "cva", "dva", "fca", "fba", "fva"}
+    assert run.xva.credit_adjustment.cva == run.computed_metrics["cva"]
+    payment = date(2027, 1, 7)
+    assert any(payment_id in included for included in run.xva.gap_cashflows.included_payment_ids
+               for payment_id, day in zip(run.xva.paid_ledger.payment_ids,
+                                          run.xva.paid_ledger.payment_dates) if day == payment)
+    dates = run.xva.scenario.paths.grid.calendar_dates
+    cp = run.counterparty_credit.survival(dates, obligor="CPTY_A")
+    own = run.own_credit.survival(dates, obligor="BANK")
+    views, _ = build_raw_funding_views(
+        asof=date(2026, 1, 5), quote_file=INPUT / "funding_zero_20260105.txt",
+        conventions_file=INPUT / "conventions.xml", dates=dates)
+    zero = calculate_funding(identity=run.funding.identity,
+        marks_identity=run.xva.marks.identity, numeraire_identity=run.xva.numeraires.identity,
+        dates=dates, path_ids=run.funding.identity.path_ids,
+        signed_marks=run.xva.marks.marks[0], numeraires=run.xva.numeraires.values,
+        ois_curve=views["OIS"], borrow_curve=views["OIS"], lend_curve=views["OIS"],
+        counterparty_survival=cp, own_survival=own)
+    assert zero.fca == zero.fba == zero.fva == 0
+    assert run.xva.credit_adjustment.cva == run.computed_metrics["cva"]
+
+
+def test_cumdividend_gain_family_bound(run):
+    scenario = run.xva.scenario
+    values = scenario.values
+    num = scenario.paths.numeraires["EUR"]
+    gains = values.values / num + np.cumsum(values.paid_cashflows / num, axis=0)
+    for row in gains:
+        se = row.std(ddof=1) / np.sqrt(len(row))
+        assert abs(row.mean() - values.values[0, 0]) <= 5 * se + 1e-8
+
+
+def test_wrong_obligor_or_credit_curve_rejected(tmp_path):
+    with pytest.raises(ValueError, match="counterparty curve"):
+        _run(counterparty_curve_id="BANK-CDS", path_count=2)
+    copied = tmp_path / "Input"
+    copytree(INPUT, copied)
+    config = (copied / "credit_curveconfig.xml").read_text().replace(
+        "Yield/EUR/EUR6M", "Yield/EUR/OTHER")
+    wrong = copied / "credit_curveconfig.xml"
+    wrong.write_text(config)
+    with pytest.raises(ValueError, match="configured discount curve"):
+        _run(ore_xml=copied / "ore.xml", projection_quote_file=copied / "ibor_projection_20260105.txt",
+             swaption_quote_file=copied / "swaption_quotes_20260105.txt",
+             credit_curveconfig_file=wrong, credit_conventions_file=copied / "credit_conventions.xml",
+             credit_market_file=copied / "credit_market_20260105.txt",
+             funding_quote_file=copied / "funding_zero_20260105.txt", path_count=2)
+    config = (INPUT / "credit_curveconfig.xml").read_text().replace(
+        "<Currency>EUR</Currency>", "<Currency>USD</Currency>", 1)
+    wrong.write_text(config)
+    with pytest.raises(ValueError, match="recovery quote|currency"):
+        _run(ore_xml=copied / "ore.xml", projection_quote_file=copied / "ibor_projection_20260105.txt",
+             swaption_quote_file=copied / "swaption_quotes_20260105.txt",
+             credit_curveconfig_file=wrong, credit_conventions_file=copied / "credit_conventions.xml",
+             credit_market_file=copied / "credit_market_20260105.txt",
+             funding_quote_file=copied / "funding_zero_20260105.txt", path_count=2)

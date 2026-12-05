@@ -1,0 +1,5 @@
+<Conventions><CDS><Id>CDS-STD</Id><SettlementDays>1</SettlementDays>
+<Calendar>WeekendsOnly</Calendar><Frequency>Quarterly</Frequency>
+<PaymentConvention>Following</PaymentConvention><Rule>CDS2015</Rule>
+<DayCounter>A360</DayCounter><SettlesAccrual>true</SettlesAccrual>
+<PaysAtDefaultTime>true</PaysAtDefaultTime></CDS></Conventions>

@@ -1,0 +1,14 @@
+<DefaultCurves>
+  <DefaultCurve><CurveId>CPTY_A-CDS</CurveId><Currency>EUR</Currency><Type>SpreadCDS</Type>
+    <DiscountCurve>Yield/EUR/EUR6M</DiscountCurve><DayCounter>A365</DayCounter>
+    <RecoveryRate>RECOVERY_RATE/RATE/CPTY_A/SR/EUR</RecoveryRate>
+    <Quotes><Quote>CDS/CREDIT_SPREAD/CPTY_A/SR/EUR/1Y</Quote><Quote>CDS/CREDIT_SPREAD/CPTY_A/SR/EUR/3Y</Quote><Quote>CDS/CREDIT_SPREAD/CPTY_A/SR/EUR/7Y</Quote></Quotes>
+    <Conventions>CDS-STD</Conventions>
+  </DefaultCurve>
+  <DefaultCurve><CurveId>BANK-CDS</CurveId><Currency>EUR</Currency><Type>SpreadCDS</Type>
+    <DiscountCurve>Yield/EUR/EUR6M</DiscountCurve><DayCounter>A365</DayCounter>
+    <RecoveryRate>RECOVERY_RATE/RATE/BANK/SR/EUR</RecoveryRate>
+    <Quotes><Quote>CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y</Quote><Quote>CDS/CREDIT_SPREAD/BANK/SR/EUR/3Y</Quote><Quote>CDS/CREDIT_SPREAD/BANK/SR/EUR/7Y</Quote></Quotes>
+    <Conventions>CDS-STD</Conventions>
+  </DefaultCurve>
+</DefaultCurves>
