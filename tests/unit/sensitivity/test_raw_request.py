@@ -13,6 +13,7 @@ from ingot.pricing import price
 from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayoutEntry,
                                 QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
 from ingot.sensitivity.raw_request import reprice_raw_request
+from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.resolver import UnsupportedSensitivityError, resolve_sensitivity
 
 
@@ -193,3 +194,43 @@ def test_unresolved_coupon_policy_rejected(tmp_path):
     with pytest.raises(UnsupportedSensitivityError, match="useAtParCouponsTrades"):
         reprice_raw_request(ore, shifts=shifts, registry=registry,
                             layout_version="raw-v1", compute_gamma=False)
+
+
+def test_coupon_policies_change_valuation_identity_and_curve_cache(tmp_path):
+    case = tmp_path / "case"
+    shutil.copytree(SWAP.parent, case / "Input")
+    ore = case / "Input/ore.xml"
+    original = ore.read_text()
+    registry, shifts = registry_for(SWAP)
+    cache = MarketBuildCache()
+    args = dict(shifts=shifts, registry=registry, layout_version="raw-v1",
+                compute_gamma=False, cache=cache)
+    default = reprice_raw_request(ore, **args)
+    repeated = reprice_raw_request(ore, **args)
+    assert [s.fingerprint for s in repeated.result.scenarios] == [
+        s.fingerprint for s in default.result.scenarios]
+    assert all(s.reused == 1 for s in repeated.result.scenarios)
+    ore.write_text(original.replace("</Setup>",
+                   '<Parameter name="useAtParCouponsTrades">false</Parameter></Setup>'))
+    indexed = reprice_raw_request(ore, **args)
+    assert all(s.reused == 1 for s in indexed.result.scenarios)
+    assert indexed.result.base_npv != default.result.base_npv
+    assert indexed.result.scenarios[0].fingerprint != default.result.scenarios[0].fingerprint
+    ore.write_text(original.replace("</Setup>",
+                   '<Parameter name="useAtParCouponsCurves">false</Parameter></Setup>'))
+    alternate_curve = reprice_raw_request(ore, **args)
+    assert all(s.rebuilt == 1 for s in alternate_curve.result.scenarios)
+    assert alternate_curve.result.scenarios[0].fingerprint != default.result.scenarios[0].fingerprint
+
+
+def test_coupon_mode_restores_after_failure():
+    import QuantLib as ql
+    original = ql.IborCoupon.usingAtParCoupons()
+    try:
+        with pytest.raises(RuntimeError, match="injected"):
+            with coupon_mode(not original):
+                assert ql.IborCoupon.usingAtParCoupons() != original
+                raise RuntimeError("injected")
+        assert ql.IborCoupon.usingAtParCoupons() == original
+    finally:
+        (ql.IborCoupon.createAtParCoupons() if original else ql.IborCoupon.createIndexedCoupons())

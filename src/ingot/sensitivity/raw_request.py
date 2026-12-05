@@ -149,9 +149,10 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
                         (request.market_data_file, request.curve_config_file,
                          request.conventions_file, request.market_config_file,
                          *( (request.fixing_data_file,) if request.fixing_data_file else () )))
+    ore_digest = sha256(Path(ore_xml).read_bytes()).hexdigest()
     graph = MarketDependencyGraph((DependencyNode("raw_quotes", request.market_configuration,
                                                   "1", "selected-quote-data-v1",
-                                                  input_keys=("quotes", "fx", "sources")),))
+                                                  input_keys=("quotes", "fx", "sources", "curve_coupon_policy")),))
     plan = graph.build_plan(request.context.asof)
     market_cache = cache if cache is not None else MarketBuildCache()
     cashflow_specs = compile_cashflow_specs(request)
@@ -163,7 +164,8 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         fx_spots = {pair: quote_values[f"FX/RATE/{pair[0]}/{pair[1]}"]
                     for pair in snapshot.fx_spots}
         cached = market_cache.build(plan, {"quotes": quote_values, "fx": fx_spots,
-                                           "sources": file_hashes},
+                                           "sources": file_hashes,
+                                           "curve_coupon_policy": curves_at_par},
                                     {"raw_quotes": lambda context: dict(context.inputs)})
         values = cached.values["raw_quotes"]
         market_snapshot = replace(snapshot, quote_values=values["quotes"],
@@ -177,7 +179,9 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         npv = sum(priced.npvs[trade_id] for trade_id in selected_trades)
         if not isfinite(npv):
             raise ValueError("non-finite raw pricing NPV")
-        scenarios.append(RepricedScenario(key, direction, npv, cached.semantic_fingerprint,
+        valuation_fingerprint = stable_digest((cached.semantic_fingerprint, ore_digest,
+                                               use_at_par, selected_trades))
+        scenarios.append(RepricedScenario(key, direction, npv, valuation_fingerprint,
                                           cached.rebuilt_count, cached.reused_count))
         return npv
 
