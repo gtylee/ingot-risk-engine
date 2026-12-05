@@ -294,6 +294,59 @@ def test_compile_does_not_change_quantlib_global_evaluation_date_and_caches_cont
         ql.Settings.instance().evaluationDate = original
 
 
+def test_schedule_compilation_uses_contract_currency_or_explicit_request_context(monkeypatch, tmp_path):
+    import ingot.lifecycle.events as events
+
+    captured_cashflow_contexts = []
+    compile_cashflow_specs = events.compile_cashflow_specs
+
+    def capture_cashflows(request):
+        captured_cashflow_contexts.append(request.context)
+        return compile_cashflow_specs(request)
+
+    monkeypatch.setattr(events, "compile_cashflow_specs", capture_cashflows)
+
+    usd_leg = replace(
+        leg("fixed", date(2025, 1, 8), date(2025, 7, 8), tenor="6M", fixed_rate=0.02),
+        currency="USD",
+    )
+    usd_swap = Swap("USD_SWAP", "CP", "NS", (usd_leg,))
+    usd_plan = compile_lifecycle((usd_swap,), ASOF)
+    assert captured_cashflow_contexts[-1] == ValuationContext(ASOF, "USD")
+    assert usd_plan.cashflows[0].currency == "USD"
+
+    request = RunRequest(
+        ValuationContext(ASOF, "CHF"), (usd_swap,), tmp_path, tmp_path,
+        tmp_path / "market.txt", None, tmp_path / "curve.xml",
+        tmp_path / "conventions.xml", tmp_path / "market-config.xml", "default", {},
+    )
+    compile_lifecycle((usd_swap,), ASOF, request=request)
+    assert captured_cashflow_contexts[-1] == request.context
+
+
+def test_lifecycle_does_not_fabricate_a_currency_for_fx_only_or_mixed_contracts(monkeypatch):
+    import ingot.lifecycle.events as events
+
+    def unexpected_contract_compilation(*args, **kwargs):
+        raise AssertionError("FX-only lifecycle must not invent a schedule context")
+
+    monkeypatch.setattr(events, "compile_cashflow_specs", unexpected_contract_compilation)
+    monkeypatch.setattr(events, "compile_capfloor_contracts", unexpected_contract_compilation)
+    fx = FXForward("FX_ONLY", "CP", "NS", date(2025, 1, 6), "USD", 100, "GBP", 80)
+    plan = compile_lifecycle((fx,), ASOF, fx_settlement_dates={"FX_ONLY": fx.maturity})
+    assert plan.cashflows == ()
+    assert plan.capfloor_contracts == ()
+
+    usd_leg = replace(
+        leg("fixed", date(2025, 1, 8), date(2025, 7, 8), tenor="6M", fixed_rate=0.02),
+        currency="USD",
+    )
+    eur_leg = replace(usd_leg, currency="EUR")
+    mixed = Swap("MIXED", "CP", "NS", (usd_leg, eur_leg))
+    with pytest.raises(UnsupportedLifecycleError, match="explicit RunRequest context"):
+        compile_lifecycle((mixed,), ASOF)
+
+
 def test_replay_rejects_state_after_terms_dates_or_policy_change():
     base_leg = leg("fixed", ASOF, date(2025, 7, 2), tenor="6M", fixed_rate=0.02)
     trade = Swap("DIGEST", "CP", "NS", (base_leg,))

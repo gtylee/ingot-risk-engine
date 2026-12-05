@@ -50,15 +50,39 @@ def _normalize_fixings(values: Mapping[FixingKey | tuple[str, date], float] | No
 
 
 @lru_cache(maxsize=128)
-def _compile_contracts(trades: tuple[Trade, ...]) -> tuple[tuple[CashflowSpec, ...], tuple[CapFloorContract, ...]]:
+def _compile_contracts(
+    trades: tuple[Trade, ...],
+    context: ValuationContext | None,
+) -> tuple[tuple[CashflowSpec, ...], tuple[CapFloorContract, ...]]:
     """Cache schedule compilation by immutable trade and convention content."""
-    context = ValuationContext(date(2000, 1, 1), "EUR")
+    capfloor_trades = tuple(trade for trade in trades if isinstance(trade, CapFloorTrade))
+    if not any(isinstance(trade, Swap) for trade in trades) and not capfloor_trades:
+        return (), ()
+    if context is None:
+        raise UnsupportedLifecycleError(
+            "mixed-currency schedule compilation requires an explicit RunRequest context"
+        )
     request = RunRequest(context, trades, Path("."), Path("."), Path("."), None,
                          Path("."), Path("."), Path("."), "lifecycle", {})
     cashflows = compile_cashflow_specs(request)
     capfloors = compile_capfloor_contracts(
-        context, tuple(trade for trade in trades if isinstance(trade, CapFloorTrade)))
+        context, capfloor_trades)
     return cashflows, capfloors
+
+
+def _source_contract_context(trades: tuple[Trade, ...], asof: date) -> ValuationContext | None:
+    """Infer a schedule-only context from one unambiguous contract currency."""
+    currencies = {
+        leg.currency
+        for trade in trades if isinstance(trade, Swap)
+        for leg in trade.legs
+    }
+    currencies.update(
+        trade.currency for trade in trades if isinstance(trade, CapFloorTrade)
+    )
+    if len(currencies) != 1:
+        return None
+    return ValuationContext(asof, next(iter(currencies)))
 
 
 def compile_lifecycle(
@@ -80,7 +104,10 @@ def compile_lifecycle(
     fail under ``reject`` or are inserted into the returned grid under the
     explicitly selected ``insert`` policy. No date interpolation is performed.
     FX forwards require ``request`` or an explicit, already-resolved
-    ``fx_settlement_dates`` map. As-of payments default to settled at opening.
+    ``fx_settlement_dates`` map. Schedule compilation uses the request context
+    when supplied, or the unique source contract currency; mixed-currency
+    schedules without a request context fail closed. As-of payments default to
+    settled at opening.
     """
     _date(asof, "asof")
     trade_tuple = tuple(trades)
@@ -117,6 +144,9 @@ def compile_lifecycle(
         if settlement_dates and settlement_dates != resolved:
             raise ValueError("explicit FX settlement dates disagree with convention-resolved value dates")
         settlement_dates = resolved
+        contract_context = request.context
+    else:
+        contract_context = _source_contract_context(trade_tuple, asof)
     missing_settlements = fx_trade_ids - settlement_dates.keys()
     extra_settlements = settlement_dates.keys() - fx_trade_ids
     if missing_settlements:
@@ -126,7 +156,7 @@ def compile_lifecycle(
     if extra_settlements:
         raise ValueError("fx_settlement_dates contains unknown or non-FX trade IDs")
 
-    cashflows, capfloors = _compile_contracts(trade_tuple)
+    cashflows, capfloors = _compile_contracts(trade_tuple, contract_context)
     events: list[LifecycleEvent] = []
     requirements: list[FixingRequirement] = []
     requirements_by_key: dict[FixingKey, list[CashflowId]] = {}

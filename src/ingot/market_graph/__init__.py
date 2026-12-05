@@ -5,10 +5,9 @@ from ingot.market_graph.cache import (
     BuildResult,
     CacheInputError,
     MarketBuildCache,
-    build_eur_discount_snapshot,
-    runtime_eur_discount_curve,
     stable_digest,
 )
+from ingot.market_graph.eur_curve import build_eur_discount_snapshot, runtime_eur_discount_curve
 from ingot.market_graph.lineage import affected_nodes, explain_dependency, reverse_affected_nodes
 from ingot.market_graph.planning import MarketDependencyGraph
 from ingot.market_graph.types import (
