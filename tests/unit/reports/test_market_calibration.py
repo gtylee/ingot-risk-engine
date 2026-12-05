@@ -6,7 +6,6 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.reports.market_calibration import (
     MARKET_CALIBRATION_FILENAME, CalibrationHelper, YieldCalibration,
     discount_calibration_from_built_market, render_yield_calibration_report,
@@ -42,7 +41,8 @@ def test_exact_native_yield_row_schema_order_types_and_default_precision():
 def test_unmatched_helper_rows_and_forward_rate_manifest():
     curve = _curve()
     extra = CalibrationHelper("DEP/EUR/ON", (), .001, 0.0)
-    curve = replace(curve, helpers=curve.helpers + (extra,), forward_rates=(.01, .02, .03))
+    curve = replace(curve, helpers=curve.helpers + (extra,), forward_rates=(.01, .02, .03),
+                    forward_index="EUR-EURIBOR-6M")
     rows = render_yield_calibration_report((curve,), required_curve_ids=("EUR1D",), precision=10).splitlines()
     assert "yieldCurve,EUR1D,forwardRate,2016-02-05,DEP/EUR/6M,,double,0.0100000000" in rows
     assert rows[-2] == "yieldCurve,EUR1D,mdQuote,no-pillar,DEP/EUR/ON,,double,0.0010000000"
@@ -55,6 +55,8 @@ def test_missing_required_curve_or_calibration_metadata_fails_closed():
     assert replace(_curve(), helpers=()).helpers == ()  # direct-zero source has no helpers
     with pytest.raises(ValueError, match="pillar vectors"):
         replace(_curve(), discount_factors=(1.0, .99))
+    with pytest.raises(ValueError, match="both index name"):
+        replace(_curve(), forward_rates=(.01, .02, .03))
     with pytest.raises(ValueError, match="ambiguous helper"):
         replace(_curve(), helpers=_curve().helpers +
                 (CalibrationHelper("OTHER", (date(2016, 8, 5),), .01, 0.0),))
@@ -62,50 +64,43 @@ def test_missing_required_curve_or_calibration_metadata_fails_closed():
         render_yield_calibration_report((_curve(),), required_curve_ids=("EUR1D",), precision=-1)
 
 
-def test_built_market_adapter_reads_actual_nodes_and_selected_raw_snapshot():
-    start = ql.Date(5, 2, 2016)
-    end = ql.Date(5, 2, 2017)
-    curve = ql.DiscountCurve([start, end], [1.0, .97], ql.Actual360())
-    curve.enableExtrapolation()
-    market = BuiltMarket(
-        date(2016, 2, 5), "EUR", {"EUR": curve}, {}, {}, {},
-        {"discount:EUR": {"curve_id": "Yield/EUR/EUR1D", "quote_ids": ("ZERO/EUR/1Y",)}},
-    )
-    market = replace(market, provenance={"discount:EUR": {
-        "curve_id": "Yield/EUR/EUR1D", "quote_ids": ("ZERO/EUR/1Y",),
-        "recipe": "direct-zero"}})
-    snapshot = MarketSnapshot(date(2016, 2, 5), "EUR", {"ZERO/EUR/1Y": .03},
-                              {"EUR1D": (("ZERO/EUR/1Y", .03),)}, {"EUR": "EUR1D"}, {}, {})
-    result = discount_calibration_from_built_market(market, "EUR", snapshot)
+def test_built_market_adapter_requires_the_actual_raw_closure_and_reprices_quote():
+    from ingot.market.minimal_setup import build_minimal_setup_eur_closure
+
+    source = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input")
+    closure = build_minimal_setup_eur_closure(source)
+    result = discount_calibration_from_built_market(closure, "EUR")
     assert result.curve_id == "EUR1D"
     assert len(result.pillar_dates) == 14
     assert result.pillar_dates[0] == date(2016, 2, 12)
     assert result.pillar_dates[-1] == date(2046, 2, 5)
     assert result.helpers == ()
-    assert result.discount_factors[5] == pytest.approx(.97)
+    assert result.discount_factors[5] == pytest.approx(
+        closure.market.discount_curves["EUR"].discount(ql.Date(5, 2, 2017)))
     configured = discount_calibration_from_built_market(
-        market, "EUR", snapshot,
+        closure, "EUR",
         report_pillar_dates=(date(2016, 8, 5), date(2017, 2, 5)))
     assert configured.pillar_dates == (date(2016, 8, 5), date(2017, 2, 5))
-    with pytest.raises(ValueError, match="selected raw snapshot quotes"):
-        discount_calibration_from_built_market(
-            market, "EUR", MarketSnapshot(date(2016, 2, 5), "EUR", {}, {}, {}, {}, {}))
+    with pytest.raises(ValueError, match="actual MinimalSetup EUR raw closure"):
+        discount_calibration_from_built_market(closure.market, "EUR")
+    altered_provenance = {role: dict(data) for role, data in closure.market.provenance.items()}
+    altered_provenance["discount:EUR"]["source_sha256"] = {"ore.xml": "0" * 64}
+    altered_market = replace(closure.market, provenance=altered_provenance)
+    with pytest.raises(ValueError, match="source-file provenance"):
+        discount_calibration_from_built_market(replace(closure, market=altered_market), "EUR")
+    altered_values = dict(closure.snapshot.quote_values)
+    quote = "ZERO/RATE/EUR/EUR1D/A360/1Y"
+    altered_values[quote] += .001
+    altered_snapshot = replace(closure.snapshot, quote_values=altered_values,
+                               curve_quotes={**closure.snapshot.curve_quotes,
+                                             "EUR1D": ((quote, altered_values[quote]),)})
+    with pytest.raises(ValueError, match="does not independently reprice"):
+        discount_calibration_from_built_market(replace(closure, snapshot=altered_snapshot), "EUR")
 
 
-def test_helper_quote_binding_uses_actual_selected_quote_and_repricing_error():
-    market = BuiltMarket(
-        date(2016, 2, 5), "EUR", {"EUR": ql.DiscountCurve(
-            [ql.Date(5, 2, 2016), ql.Date(5, 2, 2017)], [1.0, .97], ql.Actual360())},
-        {}, {}, {}, {"discount:EUR": {"curve_id": "Yield/EUR/EUR1D",
-                                        "quote_ids": ("DEP/EUR/1Y",), "recipe": "helper"}},
-    )
+def test_helper_report_metadata_rejects_inconsistent_repricing_error():
     helper = CalibrationHelper("DEP/EUR/1Y", (date(2017, 2, 5),), .03, 1e-12,
                                .030000000001)
-    snapshot = MarketSnapshot(date(2016, 2, 5), "EUR", {"DEP/EUR/1Y": .03},
-                              {"EUR1D": (("DEP/EUR/1Y", .03),)}, {"EUR": "EUR1D"}, {}, {})
-    with pytest.raises(ValueError, match="direct-zero"):
-        discount_calibration_from_built_market(
-            market, "EUR", snapshot)
     with pytest.raises(ValueError, match="repriced quote"):
         replace(helper, calibration_error=.01)
 
@@ -115,7 +110,7 @@ def test_actual_raw_minimal_eur_discount_uses_default_report_dates_and_no_helper
 
     source = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input")
     closure = build_minimal_setup_eur_closure(source)
-    result = discount_calibration_from_built_market(closure.market, "EUR", closure.snapshot)
+    result = discount_calibration_from_built_market(closure, "EUR")
     assert result.curve_id == "EUR1D"
     assert result.helpers == ()
     assert len(result.pillar_dates) == 14

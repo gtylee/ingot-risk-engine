@@ -6,7 +6,7 @@ from datetime import date
 
 import QuantLib as ql
 
-from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.market.minimal_setup import MinimalSetupEurClosure
 
 from ingot.reports.schema import csv_report, currency, day, name, number
 
@@ -55,6 +55,7 @@ class YieldCalibration:
     discount_factors: tuple[float, ...]
     helpers: tuple[CalibrationHelper, ...]
     forward_rates: tuple[float, ...] | None = None
+    forward_index: str | None = None
 
     def __post_init__(self) -> None:
         name(self.curve_id, "market curve ID")
@@ -84,43 +85,53 @@ class YieldCalibration:
                 raise ValueError("ambiguous helper quote on a calibration pillar")
             seen.update(helper.pillar_dates)
         forwards = None if self.forward_rates is None else tuple(self.forward_rates)
+        forward_index = self.forward_index
+        if (forwards is None) != (forward_index is None):
+            raise ValueError("index forward metadata requires both index name and every pillar rate")
         if forwards is not None:
             if len(forwards) != len(dates):
                 raise ValueError("index forward rates must cover every pillar")
             for value in forwards:
                 number(value, "index forward rate")
+            name(forward_index, "forward index name")
         object.__setattr__(self, "pillar_dates", dates)
         object.__setattr__(self, "times", vectors[0])
         object.__setattr__(self, "zero_rates", vectors[1])
         object.__setattr__(self, "discount_factors", vectors[2])
         object.__setattr__(self, "helpers", helpers)
         object.__setattr__(self, "forward_rates", forwards)
+        object.__setattr__(self, "forward_index", forward_index)
 
 
 def discount_calibration_from_built_market(
-    market: BuiltMarket, currency_code: str, snapshot: MarketSnapshot,
+    source: MinimalSetupEurClosure, currency_code: str,
     *,
     report_pillar_dates: tuple[date, ...] | None = None,
 ) -> YieldCalibration:
-    """Sample a direct-zero curve, binding selected quotes to its raw snapshot.
+    """Sample an EUR direct-zero curve from its original verified source closure.
 
-    This adapter intentionally does not accept caller-authored quote tuples or
-    helper metadata as source evidence. Helper-curve report construction needs
-    source-bound QuantLib rate helpers and is not implemented here.
+    A detached BuiltMarket or MarketSnapshot is insufficient evidence: the
+    quote snapshot, selected curve, source hashes, and independent direct-zero
+    repricing must all come from one `MinimalSetupEurClosure`.
     """
-    if not isinstance(market, BuiltMarket) or not isinstance(snapshot, MarketSnapshot):
-        raise ValueError("calibration source requires a BuiltMarket and MarketSnapshot")
-    if market.asof != snapshot.asof:
-        raise ValueError("built market and selected raw snapshot dates differ")
+    if not isinstance(source, MinimalSetupEurClosure):
+        raise ValueError("calibration source must be an actual MinimalSetup EUR raw closure")
     code = currency(currency_code)
-    provenance = market.provenance.get(f"discount:{code}")
-    curve = market.discount_curves.get(code)
+    if code != "EUR":
+        raise ValueError("this source-bound calibration adapter only accepts the EUR closure")
+    market, snapshot = source.market, source.snapshot
+    provenance = market.provenance.get("discount:EUR")
+    curve = market.discount_curves.get("EUR")
     if curve is None or provenance is None or not provenance.get("curve_id"):
         raise ValueError("required built discount curve or source provenance is missing")
+    if (provenance.get("curve_id") != "EUR1D"
+            or provenance.get("source_sha256") != dict(source.source_hashes)
+            or snapshot.asof != market.asof or snapshot.asof != source.snapshot.asof):
+        raise ValueError("EUR curve, raw snapshot, and source-file provenance are not bound")
     expected_labels = tuple(provenance.get("quote_ids", ()))
     if not expected_labels or provenance.get("recipe") not in {
-            "direct-zero", "source-direct-zero-simple-a360"}:
-        raise ValueError("built-market report adapter supports selected direct-zero curves only")
+            "source-direct-zero-simple-a360"}:
+        raise ValueError("EUR report adapter supports only the pinned source direct-zero recipe")
     curve_id = str(provenance["curve_id"]).rsplit("/", 1)[-1]
     curve_quotes = tuple(snapshot.curve_quotes.get(curve_id, ()))
     if (not curve_quotes or {key for key, _ in curve_quotes} != set(expected_labels)
@@ -130,7 +141,21 @@ def discount_calibration_from_built_market(
         number(value, "selected raw snapshot quote")
         if key not in snapshot.quote_values or abs(snapshot.quote_values[key] - value) > 1e-14:
             raise ValueError("curve quote differs from selected raw snapshot value")
-    asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
+    quote_id = f"ZERO/RATE/EUR/{curve_id}/A360/1Y"
+    if len(curve_quotes) != 1 or curve_quotes[0][0] != quote_id:
+        raise ValueError("EUR direct-zero report quote does not match its source curve")
+    anchor = ql.Date(snapshot.asof.day, snapshot.asof.month, snapshot.asof.year)
+    calendar = ql.TARGET()
+    spot = calendar.advance(anchor, 2, ql.Days, ql.Following)
+    maturity = calendar.advance(spot, ql.Period(1, ql.Years), ql.Following, False)
+    accrual = ql.Actual360().yearFraction(anchor, maturity)
+    implied = (1.0 / float(curve.discount(maturity, True)) - 1.0) / accrual
+    residual = dict(source.quote_residuals).get(quote_id)
+    selected_rate = float(snapshot.quote_values[quote_id])
+    if (residual is None or abs(implied - selected_rate) > 1e-10
+            or abs((implied - selected_rate) - residual) > 1e-12):
+        raise ValueError("selected EUR raw quote does not independently reprice on the built curve")
+    asof = anchor
     if report_pillar_dates is None:
         periods = (ql.Period(1, ql.Weeks), ql.Period(2, ql.Weeks),
                    ql.Period(3, ql.Months), ql.Period(6, ql.Months),

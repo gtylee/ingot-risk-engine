@@ -71,6 +71,11 @@ class SourceBoundYieldCalibration:
                 len(left) != len(right) or any(abs(a - b) > 1e-13 for a, b in zip(left, right))
                 for left, right in zip(supplied, expected)):
             raise ValueError("source-bound yield values differ from actual raw-built curve")
+        index_name, forward_rates = _index_forward_rates(
+            self.source, self.curve.curve_id, source_curve, expected_dates)
+        if (self.curve.forward_index != index_name
+                or self.curve.forward_rates != forward_rates):
+            raise ValueError("source-bound index forward rates differ from selected curve and fixing dates")
         if (not ids or len(set(ids)) != len(ids) or len(values) != len(ids)
                 or len(residuals) != len(ids)
                 or any(not isfinite(value) for value in values + residuals)
@@ -126,8 +131,9 @@ def _source_curve_evidence(source: object, curve_id: str):
                            if item.get("curve_id") == curve_id)
         if not provenance or any(set(item.get("quote_ids", ())) != set(ids)
                                  or item.get("recipe") != "source-direct-zero-simple-a360"
+                                 or item.get("source_sha256") != dict(source.source_hashes)
                                  for item in provenance):
-            raise ValueError("EUR raw market provenance does not bind selected direct-zero quote")
+            raise ValueError("EUR raw market provenance does not bind quote and source files")
         asof = source.snapshot.asof
         hashes = source.source_hashes
     elif isinstance(source, MinimalSetupGbpFxClosure):
@@ -159,13 +165,56 @@ def _curve_report(source: object, curve_id: str, ccy: str) -> SourceBoundYieldCa
     qasof = ql.Date(asof.day, asof.month, asof.year)
     qdates = tuple(qasof + period for period in _REPORT_PERIODS)
     dates = tuple(date(d.year(), int(d.month()), d.dayOfMonth()) for d in qdates)
+    index_name, forward_rates = _index_forward_rates(source, curve_id, curve, qdates)
     info = YieldCalibration(
         curve_id, ccy, curve.dayCounter().name(), dates,
         tuple(float(curve.timeFromReference(d)) for d in qdates),
         tuple(float(curve.zeroRate(d, curve.dayCounter(), ql.Continuous).rate()) for d in qdates),
-        tuple(float(curve.discount(d)) for d in qdates), (),
+        tuple(float(curve.discount(d)) for d in qdates), (), forward_rates, index_name,
     )
     return SourceBoundYieldCalibration(info, source)
+
+
+def _index_forward_rates(source: object, curve_id: str, curve, pillars):
+    """Compute the selected ORE index's forecast fixing at each report pillar."""
+    if curve_id == "EUR6M" and isinstance(source, MinimalSetupEurClosure):
+        provenance = source.market.provenance.get("forward:EUR-EURIBOR-6M", {})
+        if (provenance.get("curve_id") != "EUR6M"
+                or provenance.get("source_sha256") != dict(source.source_hashes)
+                or curve is not source.market.forwarding_curves.get("EUR-EURIBOR-6M")):
+            raise ValueError("EUR6M forward index is not bound to the selected raw curve")
+        index_name = "EUR-EURIBOR-6M"
+        index = ql.Euribor6M(ql.YieldTermStructureHandle(curve))
+    elif curve_id == "GBP6M" and isinstance(source, MinimalSetupGbpFxClosure):
+        roles = dict(source.named_roles)
+        if (source.selected_configuration != "default"
+                or roles.get("forward:GBP-LIBOR-3M") != "Yield/GBP/GBP6M"
+                or roles.get("forward:GBP-LIBOR-6M") != "Yield/GBP/GBP6M"
+                or curve is not source.gbp6m):
+            raise ValueError("GBP6M selected LIBOR index is not bound to the raw curve")
+        # ORE iterates the index mapping in key order and deduplicates the
+        # shared curve, so GBP-LIBOR-3M is the index attached to GBP6M first.
+        index_name = "GBP-LIBOR-3M"
+        index = ql.GBPLibor(ql.Period(3, ql.Months), ql.YieldTermStructureHandle(curve))
+    else:
+        if curve_id in {"EUR6M", "GBP6M"}:
+            raise ValueError(f"selected index curve {curve_id} lacks source-bound index metadata")
+        return None, None
+
+    rates = []
+    asof = source.snapshot.asof if isinstance(source, MinimalSetupEurClosure) else source.asof
+    settings = ql.Settings.instance()
+    previous_evaluation_date = settings.evaluationDate
+    try:
+        # Native ORE has the process as-of date installed while calling
+        # IborIndex::fixing; scope that same clock locally and always restore it.
+        settings.evaluationDate = ql.Date(asof.day, asof.month, asof.year)
+        for pillar in pillars:
+            fixing_date = index.fixingCalendar().adjust(pillar, ql.Preceding)
+            rates.append(float(index.fixing(fixing_date)))
+    finally:
+        settings.evaluationDate = previous_evaluation_date
+    return index_name, tuple(rates)
 
 
 def build_minimal_setup_default_yield_calibrations(

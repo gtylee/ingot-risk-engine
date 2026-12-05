@@ -13,13 +13,14 @@ appear after the pillar rows.
 this bounded yield-curve row order with complete typed inputs. It requires an
 explicit manifest of all requested curve IDs, every pillar vector, and every
 computed helper quote and repricing error. Missing or ambiguous fields fail.
-`discount_calibration_from_built_market` samples an existing direct-zero
-`BuiltMarket` at configured report dates or ORE's 14 default periods. It reads
-times, discounts, day counter, and zero rates from the built curve, and binds
-the selected quote IDs and values to that curve's `MarketSnapshot` entries.
-Caller-supplied quote tuples are not accepted as source evidence. Generic
-helper-curve construction still needs a source-bound QuantLib rate-helper
-path; it is rejected by this adapter.
+`discount_calibration_from_built_market` accepts only the typed raw MinimalSetup
+EUR closure. It checks that the built curve provenance carries the closure's
+source-file hashes, quote IDs, and selected snapshot values, then independently
+reprices the selected direct-zero quote on that curve. A detached
+`BuiltMarket`, `MarketSnapshot`, or a coherently altered snapshot is rejected.
+The adapter samples configured report dates or ORE's 14 default periods.
+Generic helper-curve construction still needs a source-bound QuantLib
+rate-helper path; it is rejected by this adapter.
 
 The original MinimalSetup `ore.xml` does not disable today's-market
 calibration reporting. Pinned ORE defaults to enabled and includes other
@@ -48,10 +49,14 @@ curve values that do not match the actual source-built QuantLib curves. Native
 ORE writes no quote/helper rows for direct-zero yield curves.
 
 The combined `todaysmarketcalibration.csv` result contains the four yield
-objects followed by the FX and two IR volatility objects: 176 yield scalar
-rows, 18 static volatility rows, and the header. All four source curves are
-direct-zero, so `todaysmarketcalibration_cashflows.csv` correctly contains its
-native 24-column header and no data rows. The serializer only permits that
+objects followed by the FX and two IR volatility objects: 204 yield scalar
+rows, 18 static volatility rows, and the header. EUR6M includes 14 forwardRate
+rows from EUR-EURIBOR-6M; GBP6M includes 14 from GBP-LIBOR-3M, the first
+alphabetically selected index alias for its shared curve. Each row adjusts the
+unadjusted pillar to the selected index fixing calendar's preceding business
+date before calculating the fixing. All four source curves are direct-zero,
+so `todaysmarketcalibration_cashflows.csv` correctly contains its native
+24-column header and no data rows. The serializer only permits that
 empty result when each requested curve has source-bound direct-zero evidence;
 helper-bearing curves still require complete typed cash-flow rows. This report
 builder returns CSV contents and metadata but is not connected to the CLI or

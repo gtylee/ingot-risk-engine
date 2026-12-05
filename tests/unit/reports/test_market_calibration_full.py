@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import QuantLib as ql
 
 from ingot.reports.market_calibration_full import (
     MARKET_CALIBRATION_CASHFLOWS_FILENAME, CalibrationCashflow,
@@ -26,6 +27,16 @@ def _row(curve="EUR1D"):
     )
 
 
+def _fixing_at_asof(index, fixing_date):
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    try:
+        settings.evaluationDate = ql.Date(5, ql.February, 2016)
+        return index.fixing(fixing_date)
+    finally:
+        settings.evaluationDate = previous
+
+
 def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
     manifest = MinimalCalibrationManifest.from_raw_todaysmarket(SOURCE.read_bytes())
     assert manifest.yield_curve_ids == ("EUR1D", "GBP1D", "EUR6M", "GBP6M")
@@ -41,7 +52,9 @@ def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
         )
     engine = "/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input"
     gbp = "/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input"
+    evaluation_date = ql.Settings.instance().evaluationDate
     report = build_minimal_setup_default_calibration_reports(engine, gbp)
+    assert ql.Settings.instance().evaluationDate == evaluation_date
     assert report.manifest == manifest
     assert tuple(item.curve.curve_id for item in report.yield_curves) == manifest.yield_curve_ids
     assert tuple(item.curve.curve_id for item in report.yield_curves) == (
@@ -50,10 +63,40 @@ def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
                and all(abs(error) < 1e-10 for error in item.independent_residuals)
                and item.source_hashes for item in report.yield_curves)
     market_lines = report.market_calibration_csv.splitlines()
-    assert len(market_lines) == 195  # 4 x (2 scalars + 14 x 3 pillars) + 18 vol fields + header
+    assert len(market_lines) == 223  # 204 yield rows + 18 volatility rows + header
     assert market_lines[1] == "yieldCurve,EUR1D,dayCounter,,,,string,Actual/360"
     assert market_lines[45] == "yieldCurve,GBP1D,dayCounter,,,,string,Actual/365 (Fixed)"
-    assert market_lines[177].startswith("fxVol,EURGBP,dayCounter")
+    assert market_lines[89] == "yieldCurve,EUR6M,dayCounter,,,,string,Actual/360"
+    assert market_lines[147] == "yieldCurve,GBP6M,dayCounter,,,,string,Actual/365 (Fixed)"
+    assert market_lines[205].startswith("fxVol,EURGBP,dayCounter")
+    index_curves = {item.curve.curve_id: item.curve for item in report.yield_curves
+                    if item.curve.forward_rates is not None}
+    assert tuple(index_curves) == ("EUR6M", "GBP6M")
+    assert index_curves["EUR6M"].forward_index == "EUR-EURIBOR-6M"
+    assert index_curves["GBP6M"].forward_index == "GBP-LIBOR-3M"
+    assert all(len(curve.forward_rates) == 14 for curve in index_curves.values())
+    # Native ORE adjusts an unadjusted report pillar to the index's preceding
+    # fixing date before asking the selected IborIndex for its fixing.
+    for curve_id, index, first_forward_row in (
+            ("EUR6M", ql.Euribor6M(
+                ql.YieldTermStructureHandle(
+                    report.yield_curves[2].source.market.forwarding_curves["EUR-EURIBOR-6M"])), 94),
+            ("GBP6M", ql.GBPLibor(
+                ql.Period(3, ql.Months),
+                ql.YieldTermStructureHandle(
+                    report.yield_curves[3].source.gbp6m)), 152)):
+        curve = index_curves[curve_id]
+        rows = [line for line in market_lines if line.startswith(f"yieldCurve,{curve_id},forwardRate,")]
+        assert len(rows) == 14
+        assert market_lines[first_forward_row].startswith(f"yieldCurve,{curve_id},forwardRate,")
+        for i, (pillar, actual) in enumerate(zip(curve.pillar_dates, curve.forward_rates)):
+            qpillar = ql.Date(pillar.day, pillar.month, pillar.year)
+            fixing_date = index.fixingCalendar().adjust(qpillar, ql.Preceding)
+            expected = _fixing_at_asof(index, fixing_date)
+            assert actual == pytest.approx(expected, abs=1e-14)
+            row = f"yieldCurve,{curve_id},forwardRate,{pillar.isoformat()},,,double,{expected:.8f}"
+            assert row in rows
+        assert any(pillar.isoformat() == "2016-11-05" for pillar in curve.pillar_dates)
     assert report.helper_cashflows_csv.splitlines() == [
         "#MarketObjectType,MarketObjectId,PillarDate,RateHelperType,MdLabel,CashflowNo,LegNo,PayDate,FlowType,Amount,Currency,Coupon,Accrual,AccrualStartDate,AccrualEndDate,AccruedAmount,fixingDate,fixingValue,Notional,DiscountFactor,PresentValue,FXRate(Local-Base),PresentValue(Base),BaseCurrency"]
     curves = build_minimal_setup_default_yield_calibrations(engine, gbp)
