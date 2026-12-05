@@ -37,13 +37,20 @@ does not publish a partial valuation.
 | ORE simulation definitions | `src/ingot/ore_definitions/` | Preserve supported simulation/model/market XML fields as immutable definitions and report execution blockers; no XML-to-scenario runner exists. |
 | Market | `market_types.py`, `market.py` | Select raw quotes, construct configured curves and FX/fixing state, and compile contractual schedules. QuantLib is confined to this layer. |
 | Deterministic pricing | `pricing.py`, `capfloor/` | Price evaluated signed cashflows, FX forwards, and normal-vol cap/floors without reopening files. |
-| Reports and command | `reports/ore_csv.py`, `engine.py`, `cli.py` | Orchestrate one request, create the supported CSV schema, and return a nonzero command status on errors. |
+| Report schemas and analytics | `reports/` | Keep reusable CSV schemas, typed additional-result values and serializers, plus generic report analytics. Do not parse fixture-specific ORE XML here. |
+| Source report adapters | `adapters/report_inputs/` | Bind selected raw ORE entrypoints and portfolios to typed report inputs; keep source hashes, supported selectors and rejection rules at this boundary. |
+| Command | `engine.py`, `cli.py` | Orchestrate one request and return a nonzero command status on errors. |
 | Curves and paths | `curve_views.py`, `scenario_identity.py`, `simulation/` | Expose continuous discount curves and explicitly labelled LGM/limited FX factor paths. |
 | Path valuation | `scenario_pricing/` | Value the supported single-currency EUR swap from explicit path states and curve views. |
 | Exposure kernels | `exposure/kernels.py` | Deflate marks, net by set, calculate EPE/ENE/PFE, and integrate simple CVA/DVA profiles. This is a kernel boundary, not full production XVA. |
 | Closeout exposure | `exposure/closeout.py` | Deflate raw closeout values once at exact `tau` numeraire dates while retaining default-probability increments at `t`; no CVA/DVA integration. |
 | Collateral | `collateral/` | Run discrete same-currency cash VM, accumulate explicitly factored MPOR gap flows, and calculate raw frozen-collateral closeout on exact grids. |
 | Validation | `scripts/compare_native.py`, `scripts/compare_pythonore.py`, `validation/fast/`, `tests/` | Keep native and PythonORE runs external to pricing, with raw-only process inputs and explicit schemas/provenance. |
+
+The report-layer move is in progress. The source-bound modules moved in this
+pass, the remaining pinned-input report modules, and the untouched
+CurveBuilding ownership boundary are listed in
+[`reports-layer-inventory.md`](reports-layer-inventory.md).
 
 ## Dependency and state rules
 

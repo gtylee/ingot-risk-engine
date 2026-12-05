@@ -23,7 +23,8 @@ lowercase, dates ISO, and strings retain their value.
 The config parser accepts precision values within ORE's signed `Integer`
 range, while this Python formatter guards against precision above 1000.
 
-`populate_fx_forward_additional_results` maps the supported physical
+The source-bound `populate_fx_forward_additional_results` implementation is
+in `ingot.adapters.report_inputs.fx_forward_additional_results`. It maps the supported physical
 `FXForward`, its compiled `EvaluatedFXForward`, and the corresponding
 `BuiltMarket` into the strict FX-forward field manifest. It binds the native
 builder's sold/bought currency order, requires direct spot and both dated

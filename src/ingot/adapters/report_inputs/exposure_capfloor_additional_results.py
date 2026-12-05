@@ -21,9 +21,8 @@ from ingot.products.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade,
 from ingot.products.raw_capfloor_pricing import (
     RawCapFloorPricingDiagnostic, RawCapFloorTradePrice, price_original_exposure_capfloors,
 )
-from ingot.reports.additional_results import (
-    NativeAdditionalResult, NativeAdditionalResultSet, render_configured_additional_results,
-)
+from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
+from ingot.reports.additional_result_serialization import (render_configured_additional_results)
 from ingot.simulation import LGMParams, ScenarioPaths
 
 

@@ -9,10 +9,11 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.reports.exposure_ccs import (
+from ingot.adapters.report_inputs.exposure_ccs_report import (
+    build_original_exposure_ccs_reports, render_original_exposure_ccs_reports,
+)
+from ingot.adapters.report_inputs.exposure_ccs_types import (
     ExposureCCSReportError,
-    build_original_exposure_ccs_reports,
-    render_original_exposure_ccs_reports,
 )
 from ingot.reports.ore_csv import FLOW_COLUMNS
 

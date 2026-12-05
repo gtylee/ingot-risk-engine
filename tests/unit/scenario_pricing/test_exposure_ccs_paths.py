@@ -16,6 +16,7 @@ from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
 from ingot.products.ore_ccs_contract import compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_pricing import price_exposure_ccs_paths
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
+from ingot.adapters.report_inputs.exposure_ccs_report import build_original_exposure_ccs_reports
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
@@ -112,8 +113,6 @@ def test_zero_vol_limit_matches_independent_deterministic_ccs(setup):
 
 
 def test_deterministic_report_population_reuses_bound_path_marks(setup):
-    from ingot.reports.exposure_ccs import build_original_exposure_ccs_reports
-
     book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.004, fx_vol=0.04, count=2)
     values = price_exposure_ccs_paths(book, paths, models, curves, projections,

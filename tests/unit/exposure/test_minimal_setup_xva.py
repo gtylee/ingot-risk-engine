@@ -9,13 +9,15 @@ import QuantLib as ql
 
 from ingot.exposure.kernels import CreditInputs, DiscountedMarkCube, compute_cva_dva
 from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
-from ingot.reports.minimal_setup_xva import (
+from ingot.adapters.report_inputs.minimal_setup_xva_source import (
     MINIMAL_SETUP_SOURCE,
     ORE_MINIMAL_SETUP_COMMIT,
     PYTHONORE_MINIMAL_SETUP_COMMIT,
     MinimalSetupCreditCurves,
     MinimalSetupDiscountFactors,
     MinimalSetupSource,
+)
+from ingot.adapters.report_inputs.minimal_setup_xva_processing import (
     _postprocess_components,
     postprocess_minimal_setup,
 )

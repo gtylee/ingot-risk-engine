@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ingot.reports.additional_results import NativeAdditionalResult, NativeAdditionalResultSet
-from ingot.reports.capfloor import (
+from ingot.reports.additional_result_schema import NativeAdditionalResult, NativeAdditionalResultSet
+from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
     ExposureCapFloorAdditionalReport,
     build_exposure_capfloor_additional_results,
     build_exposure_capfloor_scenario_mark_cubes,

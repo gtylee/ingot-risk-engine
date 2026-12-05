@@ -12,7 +12,7 @@ import pytest
 
 from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.reports.minimal_setup_simulation import _render_npv_cube
-from ingot.reports.minimal_setup_xva import render_minimal_setup_joint_cubes
+from ingot.adapters.report_inputs.minimal_setup_xva_joint import render_minimal_setup_joint_cubes
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.validation.fast.ore_simulation_artifacts import (
     read_ore_aggregation_scenario_data,
