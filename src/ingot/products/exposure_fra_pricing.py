@@ -105,9 +105,7 @@ def price_original_exposure_fra(ore_xml: Path) -> ExposureFraPricingDiagnostic:
         usd_projection = pricing.index_curves["USD-FedFunds"]
         euribor = ql.Euribor6M(ql.YieldTermStructureHandle(eur_projection))
         fedfunds = ql.FedFunds(ql.YieldTermStructureHandle(usd_projection))
-        spot = pricing.fx_spots.get("EURUSD")
-        if spot is None or spot <= 0:
-            raise ExposureFraPricingError("EURUSD source spot is required")
+        usd_to_eur = pricing.local_to_eur("USD")
         rows: list[ExposureFraCashflow] = []
         residuals: list[float] = []
         fra = trades[0]
@@ -199,7 +197,7 @@ def price_original_exposure_fra(ore_xml: Path) -> ExposureFraPricingDiagnostic:
                     df = usd_discount.discount(payment)
                     rows.append(ExposureFraCashflow(trade_id, leg_number, _pd(payment),
                         _pd(accrual_start), _pd(accrual_end), "USD", amount, df,
-                        1.0 / spot, amount * df / spot, fixing_date, projected_rate))
+                        usd_to_eur, amount * df * usd_to_eur, fixing_date, projected_rate))
         npvs = {trade.get("id"): sum(row.present_value_eur for row in rows if row.trade_id == trade.get("id"))
                 for trade in trades}
         if abs(npvs["averageOIS"] - npvs["averageOIS1"] - npvs["averageOIS2"]) > 1e-7:

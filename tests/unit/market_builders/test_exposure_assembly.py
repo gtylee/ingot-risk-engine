@@ -1,6 +1,7 @@
 """Unchanged original Exposure market stage, independent of analytics."""
 from pathlib import Path
 from shutil import copy2
+from dataclasses import replace
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -23,6 +24,7 @@ def test_fx_pricing_and_calibration_use_distinct_usd_curves():
     assert pricing.discount_curves["USD"] is not calibration.discount_curves["USD"]
     assert pricing.discount_curves["EUR"] is calibration.discount_curves["EUR"]
     assert pricing.fx_spots["EURUSD"] == pytest.approx(result.roles["simulation"].fx_spots["EURUSD"])
+    assert pricing.local_to_eur("USD") * pricing.fx_spots["EURUSD"] == pytest.approx(1.0, abs=1e-15)
     assert pricing.missing == ("pricing:FxVolatilities:EURUSD:FXVolatility/EUR/USD/EURUSD",)
     assert not calibration.missing
     assert len(result.source_sha256["marketDataFile"]) == 64
@@ -55,6 +57,11 @@ def test_capfloor_binds_usd_index_and_reports_vol_dependency():
     assert pricing.index_curves["USD-LIBOR-3M"] is calibration.index_curves["USD-LIBOR-3M"]
     assert pricing.discount_curves["USD"] is not calibration.discount_curves["USD"]
     assert pricing.missing == ("pricing:CapFloorVolatilities:USD:CapFloorVolatility/USD/USD_CF_N",)
+    assert pricing.local_to_eur("USD") == pytest.approx(1.0 / pricing.fx_spots["EURUSD"])
+    assert pricing.fx_volatilities["EURUSD"] is calibration.fx_volatilities["EURUSD"]
+    assert len(pricing.fx_volatilities["EURUSD"].pillars) == 7
+    with pytest.raises(ExposureMarketAssemblyError, match="source FX conversion USD/EUR is unavailable"):
+        replace(pricing, fx_spots={}).local_to_eur("USD")
     diagnostic = result.cubic_optionlet_diagnostic
     assert diagnostic is not None
     assert diagnostic.source == "pinned_raw_QuantExt_Cubic_Cubic_mathematical_diagnostic"

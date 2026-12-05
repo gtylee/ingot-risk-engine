@@ -20,6 +20,8 @@ from ingot.adapters.ore_market_selection import ResolvedMarketRole, resolve_mark
 from ingot.reports.ore_curves_request import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.products.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.products.raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets
+from .exposure_fx_vol import (ExposureFxVolClosure, ExposureFxVolSources,
+                              build_exposure_eurusd_fx_vol)
 from .exposure_eur6m import build_exposure_eur6m_closure
 from .exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from .exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
@@ -54,11 +56,25 @@ class ExposureRoleMarket:
     discount_curves: Mapping[str, ql.YieldTermStructure]
     index_curves: Mapping[str, ql.YieldTermStructure]
     fx_spots: Mapping[str, float]
+    fx_volatilities: Mapping[str, ExposureFxVolClosure]
     missing: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        for name in ("discount_curves", "index_curves", "fx_spots"):
+        for name in ("discount_curves", "index_curves", "fx_spots", "fx_volatilities"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+
+    def local_to_eur(self, currency: str) -> float:
+        """ORE local-to-EUR factor from the selected source spot orientation."""
+        currency = currency.upper()
+        if currency == "EUR":
+            return 1.0
+        pair = "EUR" + currency
+        reverse = currency + "EUR"
+        if pair in self.fx_spots:
+            return 1.0 / self.fx_spots[pair]
+        if reverse in self.fx_spots:
+            return self.fx_spots[reverse]
+        raise ExposureMarketAssemblyError(f"source FX conversion {currency}/EUR is unavailable")
 
 
 @dataclass(frozen=True)
@@ -204,6 +220,14 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         available["Yield/EUR/EUR6M"] = eur6m.eur6m
         quote_key_digests["EUR6M"] = sha256("\n".join(eur6m.quote_ids).encode()).hexdigest()
     spots = {"FX/EUR/USD": cross.spot_eur_usd}
+    volatilities = {}
+    if case == "capfloor":
+        fx_vol = build_exposure_eurusd_fx_vol(ExposureFxVolSources(
+            entrypoint, paths["curveConfigFile"], paths["marketConfigFile"],
+            paths["marketDataFile"]))
+        if fx_vol.spot_quote_id != "FX/RATE/EUR/USD" or fx_vol.spot != cross.spot_eur_usd:
+            raise ExposureMarketAssemblyError("FX volatility and curve spot sources differ")
+        volatilities["FXVolatility/EUR/USD/EURUSD"] = fx_vol
     cubic_optionlets = None
     if case == "capfloor":
         capfloor_case = read_raw_usd_capfloor_case(entrypoint)
@@ -214,6 +238,7 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         bound_discount = {}
         bound_index = {}
         bound_spot = {}
+        bound_vol = {}
         missing = []
         for currency in sorted(required_currencies):
             ref = selected.objects["DiscountingCurves"].values.get(currency)
@@ -233,11 +258,15 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
                 missing.append(f"{role_name}:FxSpots:{pair}:{ref or 'unmapped'}")
             else:
                 bound_spot[pair] = spots[ref]
+            vol_ref = selected.objects["FxVolatilities"].values.get(pair)
+            if vol_ref in volatilities:
+                bound_vol[pair] = volatilities[vol_ref]
         if role_name == "pricing":
             if "FxOption" in kinds:
                 for pair in sorted(required_pairs):
                     ref = selected.objects["FxVolatilities"].values.get(pair)
-                    missing.append(f"pricing:FxVolatilities:{pair}:{ref or 'unmapped'}")
+                    if pair not in bound_vol:
+                        missing.append(f"pricing:FxVolatilities:{pair}:{ref or 'unmapped'}")
             if "CapFloor" in kinds:
                 for currency in sorted(required_currencies):
                     ref = selected.objects["CapFloorVolatilities"].values.get(currency)
@@ -248,7 +277,7 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
                     missing.append(f"pricing:SwaptionVolatilities:{currency}:{ref or 'unmapped'}")
                 missing.append("pricing:Swaption/CallableSwap model and exercise engine:unavailable")
         role_markets[role_name] = ExposureRoleMarket(selected, bound_discount, bound_index,
-                                                    bound_spot, tuple(missing))
+                                                    bound_spot, bound_vol, tuple(missing))
     digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
     digests["oreXml"] = sha256(entrypoint.read_bytes()).hexdigest()
     blockers = _curves_report_blockers(root, paths["marketConfigFile"], available)
@@ -290,6 +319,12 @@ def main(argv: list[str] | None = None) -> int:
             "index_curves": {key: role.selector.objects["IndexForwardingCurves"].values[key]
                              for key in role.index_curves},
             "fx_spots": dict(role.fx_spots),
+            "fx_volatilities": {pair: {
+                "source": "pinned_Exposure_EURUSD_ATM_BlackVarianceCurve",
+                "curve_id": vol.curve_id,
+                "pillar_count": len(vol.pillars),
+                "max_quote_residual": max(abs(p.residual) for p in vol.pillars),
+            } for pair, vol in role.fx_volatilities.items()},
             "missing": role.missing,
         } for name, role in assembly.roles.items()},
     }, indent=2, sort_keys=True))
