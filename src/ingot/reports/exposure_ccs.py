@@ -237,6 +237,42 @@ def _principal_fixing(event: CCSPrincipalEvent, flow: CCSValuedFlow
     return event.reset_notional.fixing_date, 1.0 / flow.source_fx_usd_per_eur
 
 
+def _additional_result_manifest(leg_types: Mapping[int, str]) -> dict[str, str]:
+    """Exact pinned Trade::additionalData keys and scalar types for original CCS swaps."""
+    manifest = {
+        "startDate": "string",
+        "isdaAssetClass": "string",
+        "isdaBaseProduct": "string",
+        "isdaSubProduct": "string",
+        "isdaTransaction": "string",
+        "PricingConfigProductType": "string",
+        "PricingConfigModel": "string",
+        "PricingConfigEngine": "string",
+    }
+    if set(leg_types) != {0, 1}:
+        raise ExposureCCSReportError("original CCS report requires exactly two source legs")
+    for leg_no, leg_type in sorted(leg_types.items()):
+        if leg_type not in {"Fixed", "Floating"}:
+            raise ExposureCCSReportError(f"unsupported original CCS leg type {leg_type!r}")
+        label = leg_no + 1
+        manifest.update({
+            f"legType[{label}]": "string",
+            f"isPayer[{label}]": "bool",
+            f"notionalCurrency[{label}]": "string",
+            f"legNPV[{label}]": "double",
+            f"legNPVCCY[{label}]": "double",
+            f"originalNotional[{label}]": "double",
+            f"amount[{label}]": "double",
+            f"paymentDate[{label}]": "string",
+            f"currentNotional[{label}]": "double",
+            f"rate[{label}]": "double",
+        })
+        if leg_type == "Floating":
+            manifest[f"index[{label}]"] = "string"
+            manifest[f"spread[{label}]"] = "double"
+    return manifest
+
+
 def _additional_results(
     contract: CCSContract,
     contract_flows: tuple[CCSValuedFlow, ...],
@@ -324,6 +360,31 @@ def _additional_results(
             put(f"index[{label}]", "string", coupon.index)
             put(f"spread[{label}]", "double", coupon.spread)
 
+        original_coupons = [c for c in contract.coupons if c.leg_no == leg_no]
+        if not original_coupons:
+            raise ExposureCCSReportError(f"source leg {label} has no original coupon")
+        original_coupon = min(original_coupons, key=lambda c: c.number)
+        original_flow = by_id.get(
+            f"{contract.trade_id}:{leg_no}:{original_coupon.number}:coupon")
+        if original_coupon.fixed_notional is not None:
+            original_notional = original_coupon.fixed_notional
+        elif original_flow is not None:
+            original_notional = _coupon_notional(original_coupon, original_flow)
+        else:
+            raise ExposureCCSReportError(f"original notional is unresolved for {contract.trade_id}:{label}")
+        put(f"originalNotional[{label}]", "double", original_notional)
+
+    expected_manifest = _additional_result_manifest(source_leg_types)
+    actual_manifest = {key: result.result_type for key, result in fields.items()}
+    if actual_manifest != expected_manifest:
+        missing = sorted(set(expected_manifest) - set(actual_manifest))
+        unexpected = sorted(set(actual_manifest) - set(expected_manifest))
+        wrong_types = sorted(key for key in set(actual_manifest) & set(expected_manifest)
+                             if actual_manifest[key] != expected_manifest[key])
+        raise ExposureCCSReportError(
+            f"native CCS additional-results manifest mismatch; missing={missing}, "
+            f"unexpected={unexpected}, wrong_types={wrong_types}"
+        )
     return NativeAdditionalResultSet(contract.trade_id, fields, {})
 
 

@@ -68,6 +68,47 @@ def test_native_additional_results_are_computed_in_source_currency(population):
     assert reset["notionalCurrency[2]"].value == "EUR"
     assert reset["isPayer[1]"].value is False
     assert reset["isPayer[2]"].value is True
+    assert reset["originalNotional[1]"].value == pytest.approx(100_000_000)
+    assert reset["originalNotional[2]"].value == pytest.approx(88_312_931.57)
+
+    common_fields = {
+        "startDate", "isdaAssetClass", "isdaBaseProduct", "isdaSubProduct", "isdaTransaction",
+        "PricingConfigProductType", "PricingConfigModel", "PricingConfigEngine",
+    }
+    per_leg_fields = {
+        "legType", "isPayer", "notionalCurrency", "legNPV", "legNPVCCY",
+        "originalNotional", "amount", "paymentDate", "currentNotional", "rate",
+    }
+    expected_original_notionals = {
+        "CCSwap": (10_000_000, 11_000_000),
+        "XCCY_Swap_EUR_USD": (100_000_000, 88_312_931.57),
+        "XCCY_Swap_EUR_USD_RESET": (100_000_000, 88_312_931.57),
+    }
+    for trade_id, result_set in result_sets.items():
+        floating_legs = (1,) if trade_id == "CCSwap" else (1, 2)
+        for leg, notional in enumerate(expected_original_notionals[trade_id], start=1):
+            assert result_set.trade_data[f"originalNotional[{leg}]"].value == pytest.approx(notional)
+        expected_fields = set(common_fields)
+        expected_types = {key: "string" for key in common_fields}
+        for leg in (1, 2):
+            expected_fields.update(f"{field}[{leg}]" for field in per_leg_fields)
+            expected_types.update({
+                f"legType[{leg}]": "string",
+                f"isPayer[{leg}]": "bool",
+                f"notionalCurrency[{leg}]": "string",
+                f"legNPV[{leg}]": "double",
+                f"legNPVCCY[{leg}]": "double",
+                f"originalNotional[{leg}]": "double",
+                f"amount[{leg}]": "double",
+                f"paymentDate[{leg}]": "string",
+                f"currentNotional[{leg}]": "double",
+                f"rate[{leg}]": "double",
+            })
+        for leg in floating_legs:
+            expected_fields.update({f"index[{leg}]", f"spread[{leg}]"})
+            expected_types.update({f"index[{leg}]": "string", f"spread[{leg}]": "double"})
+        assert set(result_set.trade_data) == expected_fields
+        assert {key: value.result_type for key, value in result_set.trade_data.items()} == expected_types
 
     for trade_id, result_set in result_sets.items():
         flows = diagnostic_by_trade[trade_id]
