@@ -24,3 +24,17 @@ market registry, raw ORE parser, or top-level build graph. The pinned ORE
 `yieldcurve.cpp` futures path uses `FuturesRateHelper` for MM futures; its
 tenor basis path uses a richer `TenorBasisSwapHelper`, so unsupported ORE
 features are not represented as equivalent here.
+
+`market.curve_segments.build_raw_ore_imm_futures_segment` now selects the
+pure USD LIBOR 3M MM Future configuration in pinned ORE source
+`OREData/test/input/yieldcurve/mm_future/before_ibor_start`. It reads its
+curve config, Future convention, and dated market quote rows, retaining the
+source `MM_FUTURE/PRICE/...` IDs and 100-minus-rate price scale. It checks
+that the selected projection and discount curve IDs are self-contained,
+preserves the configured A365 curve clock, and independently reprices all
+three monthly IMM contracts within 1e-10 price points. Mixed deposit/swap
+segments, alternate quote units, other exchanges and convention fields fail
+before bootstrap. The repo's EUR 3M/6M ORE basis configuration uses
+`Tenor Basis Two Swaps`; `reject_unsupported_ore_basis_segment` identifies
+that mismatch explicitly. Raw basis ingestion remains unsupported because
+its contractual helper is not the Ibor–Ibor helper above.

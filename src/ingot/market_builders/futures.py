@@ -9,6 +9,7 @@ import QuantLib as ql
 
 from ingot.market_builders.ibor import SUPPORTED, _named_index
 from ingot.market_graph import CacheInputError
+from ingot.conventions.daycounts import day_counter
 
 
 def _qdate(value: date) -> ql.Date:
@@ -31,7 +32,7 @@ class FutureQuote:
 
 
 def build_imm_future_snapshot(asof: date, quotes: tuple[FutureQuote, ...],
-                              *, index_name: str) -> dict:
+                              *, index_name: str, curve_day_count: str | None = None) -> dict:
     """Bootstrap one named IBOR projection curve from exact IMM futures.
 
     The independent contract check uses the index's value/maturity dates,
@@ -39,6 +40,10 @@ def build_imm_future_snapshot(asof: date, quotes: tuple[FutureQuote, ...],
     """
     if index_name not in SUPPORTED or type(asof) is not date or not quotes:
         raise CacheInputError("unsupported index, asof, or empty future strip")
+    if curve_day_count is None:
+        curve_day_count = "A365F" if index_name.startswith("GBP") else "A360"
+    if curve_day_count not in {"A360", "A365F"}:
+        raise CacheInputError("unsupported explicit futures curve day count")
     old = ql.Settings.instance().evaluationDate
     ql.Settings.instance().evaluationDate = _qdate(asof)
     try:
@@ -51,7 +56,7 @@ def build_imm_future_snapshot(asof: date, quotes: tuple[FutureQuote, ...],
                     or not quote.quote_id or quote.quote_id in seen_ids
                     or not isfinite(quote.price) or not 0 < quote.price < 100
                     or not isfinite(quote.convexity_adjustment)
-                    or quote.imm_date < asof or not ql.IMM.isIMMdate(_qdate(quote.imm_date))):
+                    or quote.imm_date < asof or not ql.IMM.isIMMdate(_qdate(quote.imm_date), False)):
                 raise CacheInputError("unsupported, duplicate, or non-IMM future quote")
             helper = ql.FuturesRateHelper(quote.price, _qdate(quote.imm_date), index,
                                           quote.convexity_adjustment, ql.Futures.IMM)
@@ -62,7 +67,7 @@ def build_imm_future_snapshot(asof: date, quotes: tuple[FutureQuote, ...],
             seen_pillars.add(pillar)
             helpers.append((quote, helper))
         curve = ql.PiecewiseLogLinearDiscount(_qdate(asof), [h for _, h in helpers],
-                                               index.dayCounter())
+                                               day_counter(curve_day_count))
         curve.discount(curve.maxDate())
         handle.linkTo(curve)
         diagnostics = []
@@ -76,7 +81,7 @@ def build_imm_future_snapshot(asof: date, quotes: tuple[FutureQuote, ...],
                 raise CacheInputError("future contractual price residual exceeds 1e-10")
             diagnostics.append((quote.quote_id, _pdate(end), contract_price - quote.price))
         return {"asof": asof, "currency": SUPPORTED[index_name].currency,
-                "index_name": index_name, "day_counter": "A365F" if index_name.startswith("GBP") else "A360",
+                "index_name": index_name, "day_counter": curve_day_count,
                 "knots": tuple((_pdate(d), float(curve.discount(d))) for d in curve.dates()),
                 "diagnostics": tuple(diagnostics), "quote_scale": "price_points_100_minus_rate",
                 "convexity_unit": "decimal_rate"}
