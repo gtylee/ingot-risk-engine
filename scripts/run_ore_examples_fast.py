@@ -105,8 +105,8 @@ MINIMAL_SETUP_PARTIAL_RAW_INPUTS = frozenset({
 })
 MINIMAL_SETUP_PARTIAL_VALIDATION_SCOPE = (
     "Declared schemas, row counts, unique keys, finite values, basic ranges, and selected "
-    "internal consistency checks only; every calibration, curve, cashflow, and path "
-    "aggregate value is not independently recomputed or repriced."
+    "internal consistency checks, including rounded ORE cube/report rows against the "
+    "higher-precision diagnostic cube; source pricing and XVA are not independently repriced."
 )
 
 sys.path.insert(0, str(REPO / "scripts"))
@@ -905,6 +905,107 @@ def _validate_minimal_setup_partial_diagnostics(
     return ordered_dates
 
 
+def _validate_minimal_setup_joint_reports(
+    output_root: Path, ordered_dates: tuple[date, ...], metrics: dict[str, float],
+) -> None:
+    """Check ORE schemas and reconcile rounded cubes/profiles to path diagnostics."""
+    path_count = 1000
+    cube_rows = 1 + (len(ordered_dates) - 1) * path_count
+    cube_columns = ("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value")
+    raw_rows = _partial_csv_rows(output_root, "rawcube.csv", cube_columns, cube_rows)
+    net_rows = _partial_csv_rows(output_root, "netcube.csv", cube_columns, cube_rows)
+    diagnostic_rows = _partial_csv_rows(
+        output_root, "ingot_compatibility_cube.csv",
+        MINIMAL_SETUP_PARTIAL_CUBE_COLUMNS, cube_rows)
+    for row_number, (raw, net, diagnostic) in enumerate(
+            zip(raw_rows, net_rows, diagnostic_rows), start=2):
+        if row_number == 2:
+            expected_raw = ("Swap_20y", "CPTY_A", "0", ordered_dates[0].isoformat(), "0", "0")
+            expected_net = ("CPTY_A", "", "0", ordered_dates[0].isoformat(), "0", "0")
+        else:
+            expected_raw = ("Swap_20y", "CPTY_A", diagnostic[2], diagnostic[3],
+                            diagnostic[4], diagnostic[5])
+            expected_net = ("CPTY_A", "", diagnostic[2], diagnostic[3],
+                            diagnostic[4], diagnostic[5])
+        if (tuple(raw[:6]) != expected_raw or tuple(net[:6]) != expected_net
+                or raw[6] != net[6]):
+            raise ValueError(f"rawcube.csv/netcube.csv row {row_number} keys or net values differ")
+        raw_value = _partial_number(raw[6], "rawcube.csv", row_number, "Value")
+        net_value = _partial_number(net[6], "netcube.csv", row_number, "Value")
+        diagnostic_value = _partial_number(
+            diagnostic[6], "ingot_compatibility_cube.csv", row_number, "Value")
+        if (raw_value is None or net_value is None or diagnostic_value is None
+                or abs(raw_value - diagnostic_value) > 5.1e-5
+                or abs(net_value - diagnostic_value) > 5.1e-5):
+            raise ValueError(f"rawcube.csv/netcube.csv row {row_number} differs from computed marks")
+    if (abs(float(raw_rows[0][6]) - metrics["scenario_t0"]) > 5.1e-5
+            or abs(float(net_rows[0][6]) - metrics["scenario_t0"]) > 5.1e-5):
+        raise ValueError("rawcube.csv/netcube.csv t0 differs from the source NPV")
+
+    net_columns = (
+        "#NettingSet", "Date", "Time", "EPE", "ENE", "PFE", "ExpectedCollateral",
+        "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
+    )
+    trade_columns = (
+        "#TradeId", "Date", "Time", "EPE", "ENE", "AllocatedEPE", "AllocatedENE",
+        "PFE", "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
+    )
+    xva_columns = (
+        "#TradeId", "NettingSetId", "CVA", "DVA", "FBA", "FCA", "FBAexOwnSP",
+        "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP", "COLVA", "MVA", "OurKVACCR",
+        "TheirKVACCR", "OurKVACVA", "TheirKVACVA", "CollateralFloor", "AllocatedCVA",
+        "AllocatedDVA", "AllocationMethod", "BaselEPE", "BaselEEPE",
+    )
+    net_exposure = _partial_csv_rows(
+        output_root, "exposure_nettingset_CPTY_A.csv", net_columns, len(ordered_dates))
+    trade_exposure = _partial_csv_rows(
+        output_root, "exposure_trade_Swap_20y.csv", trade_columns, len(ordered_dates))
+    xva = _partial_csv_rows(output_root, "xva.csv", xva_columns, 2)
+    diagnostic_exposure = _partial_csv_rows(
+        output_root, "ingot_compatibility_exposure.csv",
+        MINIMAL_SETUP_PARTIAL_EXPOSURE_COLUMNS, len(ordered_dates))
+    for index, (net, trade, diagnostic) in enumerate(
+            zip(net_exposure, trade_exposure, diagnostic_exposure)):
+        row_number = index + 2
+        if (net[0] != "CPTY_A" or trade[0] != "Swap_20y"
+                or net[1] != ordered_dates[index].isoformat()
+                or trade[1] != ordered_dates[index].isoformat()
+                or diagnostic[0] != ordered_dates[index].isoformat()):
+            raise ValueError(f"MinimalSetup exposure row {row_number} date or key differs")
+        process_time = _partial_number(diagnostic[1], "ingot_compatibility_exposure.csv",
+                                       row_number, "ProcessTime")
+        report_time = _partial_number(net[2], "exposure_nettingset_CPTY_A.csv",
+                                      row_number, "Time")
+        trade_time = _partial_number(trade[2], "exposure_trade_Swap_20y.csv",
+                                     row_number, "Time")
+        if (process_time is None or report_time is None or trade_time is None
+                or abs(process_time - report_time) > 5.1e-7
+                or abs(process_time - trade_time) > 5.1e-7):
+            raise ValueError(f"MinimalSetup exposure row {row_number} time differs from process grid")
+        for diagnostic_index, net_index, trade_index in ((2, 3, 3), (3, 4, 4), (4, 5, 7)):
+            expected = _partial_number(diagnostic[diagnostic_index],
+                                       "ingot_compatibility_exposure.csv", row_number,
+                                       MINIMAL_SETUP_PARTIAL_EXPOSURE_COLUMNS[diagnostic_index])
+            net_value = _partial_number(net[net_index], "exposure_nettingset_CPTY_A.csv",
+                                        row_number, net_columns[net_index])
+            trade_value = _partial_number(trade[trade_index], "exposure_trade_Swap_20y.csv",
+                                          row_number, trade_columns[trade_index])
+            if (expected is None or net_value is None or trade_value is None
+                    or abs(net_value - expected) > 5.1e-3
+                    or abs(trade_value - net_value) > 0.51):
+                raise ValueError(f"MinimalSetup exposure row {row_number} profile differs from cube")
+    if (xva[0][0:2] != ["", "CPTY_A"]
+            or xva[1][0:2] != ["Swap_20y", "CPTY_A"]):
+        raise ValueError("xva.csv rows must contain the source netting set and trade")
+    for index, row in enumerate(xva, start=2):
+        cva = _partial_number(row[2], "xva.csv", index, "CVA")
+        dva = _partial_number(row[3], "xva.csv", index, "DVA")
+        if (cva is None or dva is None
+                or abs(cva - metrics["cva"]) > 0.0051
+                or abs(dva - metrics["dva_diagnostic_not_requested"]) > 0.0051):
+            raise ValueError(f"xva.csv row {index} differs from computed endpoint XVA")
+
+
 def _validate_minimal_setup_partial_outputs(
     output_root: Path, entrypoint: Path, active: list[dict[str, Any]],
     staged_input_sha256: dict[str, str] | None = None,
@@ -939,6 +1040,54 @@ def _validate_minimal_setup_partial_outputs(
     source_hashes = manifest.get("source_hashes")
     digest_values = (list(raw_hashes.values()) if isinstance(raw_hashes, dict) else [])
     digest_values += (list(source_hashes.values()) if isinstance(source_hashes, dict) else [])
+    pathwise_reports = (
+        "rawcube.csv", "netcube.csv", "exposure_nettingset_CPTY_A.csv",
+        "exposure_trade_Swap_20y.csv", "xva.csv",
+    )
+    calibration_source_hashes = manifest.get("joint_calibration_source_sha256")
+    state_hashes = manifest.get("joint_path_state_sha256")
+    calibration_residuals = manifest.get("calibration_max_abs_price_residuals")
+    normalized_ore = (manifest.get("selector_resolution", {}).get(
+        "normalized_ore_xml_sha256")
+        if isinstance(manifest.get("selector_resolution"), dict) else None)
+    raw_provenance = ({key.removeprefix("raw-"): value
+                       for key, value in source_hashes.items()
+                       if key.startswith("raw-")}
+                      if isinstance(source_hashes, dict) else {})
+    normalized_provenance = ({key.removeprefix("normalized-"): value
+                              for key, value in source_hashes.items()
+                              if key.startswith("normalized-")}
+                             if isinstance(source_hashes, dict) else {})
+    calibration_source_names = (
+        "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
+        "todaysmarket.xml", "market_20160205_flat.txt",
+    )
+    calibration_source_ok = (
+        isinstance(raw_hashes, dict) and isinstance(calibration_source_hashes, dict)
+        and raw_provenance == raw_hashes
+        and set(normalized_provenance) == set(raw_hashes)
+        and normalized_provenance.get("ore.xml") == normalized_ore
+        and all(normalized_provenance.get(name) == digest
+                for name, digest in raw_hashes.items() if name != "ore.xml")
+        and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in calibration_source_hashes.values())
+        and all(calibration_source_hashes.get(f"engine/{name}") == raw_hashes.get(name)
+                and calibration_source_hashes.get(f"pythonore-pin/{name}")
+                    == normalized_provenance.get(name)
+                for name in calibration_source_names)
+    )
+    residuals_ok = (
+        isinstance(calibration_residuals, dict)
+        and set(calibration_residuals) == {"EUR", "GBP", "GBPEUR"}
+        and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(float(value)) and 0 <= float(value) <= 1e-8
+                for value in calibration_residuals.values())
+    )
+    state_hashes_ok = (
+        isinstance(state_hashes, dict) and set(state_hashes) == {"EUR", "GBP", "GBPEUR"}
+        and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in state_hashes.values())
+    )
     if (manifest.get("schema") != "ingot-minimal-setup-ordinary-cli-diagnostic-v1"
             or manifest.get("source_ore_xml_sha256") != source_sha
             or manifest.get("run_id") != f"minimal-setup-ordinary:{source_sha}:1000:42"
@@ -956,6 +1105,9 @@ def _validate_minimal_setup_partial_outputs(
             or manifest.get("path_count") != 1000 or manifest.get("seed") != 42
             or manifest.get("native_ore_executable_run") is not False
             or manifest.get("reference_outputs_read") is not False
+            or tuple(manifest.get("computed_pathwise_reports", ())) != pathwise_reports
+            or manifest.get("sample_count_status") != "SAMPLE_COUNT_MATCH"
+            or not calibration_source_ok or not state_hashes_ok or not residuals_ok
             or not isinstance(metrics, dict)
             or any(not isinstance(metrics.get(key), (int, float))
                    or isinstance(metrics.get(key), bool)
@@ -971,14 +1123,16 @@ def _validate_minimal_setup_partial_outputs(
             or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("deflated_cube_sha256", ""))
             or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                    for digest in digest_values)
-            or manifest.get("process_clock") != "ACT/ACT-ISDA"
+            or manifest.get("process_clock") != "Actual/Actual (ISDA)"
             or manifest.get("calibration_clock") != "ACT/360"
-            or manifest.get("source_curve_clock") != "ACT/360"
-            or manifest.get("source_observation_grid") != "81x6M EUR/GBP; EUR state only"
+            or manifest.get("source_curve_clock") != "EUR ACT/360; GBP ACT/365F"
+            or manifest.get("source_observation_grid")
+               != "81x6M EUR/GBP; joint IR:EUR, IR:GBP and FX:GBPEUR factors"
             or not isinstance(manifest.get("computed_pathwise_diagnostic"), str)
-            or "GBP/FX not valued" not in manifest["computed_pathwise_diagnostic"]
+            or "joint EUR/GBP/GBPEUR LGM paths" not in manifest["computed_pathwise_diagnostic"]
+            or "native XVA parity not established" not in manifest["computed_pathwise_diagnostic"]
             or not isinstance(manifest.get("report_status"), str)
-            or "native joint simulation and XVA reports remain gated"
+            or "fresh native comparison and full ORE acceptance remain gated"
                not in manifest["report_status"]):
         raise ValueError("MinimalSetup partial manifest differs from the bounded source contract")
     if staged_input_sha256 is not None:
@@ -996,8 +1150,9 @@ def _validate_minimal_setup_partial_outputs(
     typed_metrics = {key: float(metrics[key]) for key in required_metrics}
     _validate_minimal_setup_partial_reports(output_root, asof, typed_metrics)
     _validate_minimal_setup_partial_calibration(output_root)
-    _validate_minimal_setup_partial_diagnostics(
+    ordered_dates = _validate_minimal_setup_partial_diagnostics(
         output_root, asof, int(manifest["path_count"]), typed_metrics)
+    _validate_minimal_setup_joint_reports(output_root, ordered_dates, typed_metrics)
     full_manifest = build_report_manifest(
         output_root, active,
         source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}))

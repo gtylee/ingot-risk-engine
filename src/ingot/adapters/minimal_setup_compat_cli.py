@@ -13,6 +13,9 @@ from contextlib import contextmanager
 from hashlib import sha256
 from xml.etree import ElementTree as ET
 
+import numpy as np
+
+from ingot.exposure.kernels import numeraire_paths_from_date_path
 from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import (
     MARKET_CALIBRATION_CASHFLOWS_FILENAME,
@@ -87,12 +90,12 @@ def _packaged_default_selector_view(native_input: Path):
 
 
 def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = None) -> dict[str,object]:
-    """Run the ordinary one-argument CLI's exact-input bounded XVA route.
+    """Run the ordinary one-argument CLI's exact-input joint-path diagnostic.
 
     It emits supported deterministic reports, source-bound market calibration
-    reports, and separately labelled INGOT path/XVA diagnostics. The return
-    manifest remains incomplete because native joint simulation and XVA
-    reports are not yet supported.
+    reports, ORE-schema raw/net cubes, and separately labelled pathwise/XVA
+    diagnostics. The return manifest remains incomplete because fresh native
+    comparison and full ORE acceptance have not been completed.
     """
     original_path=Path(ore_xml)
     if original_path.is_symlink():
@@ -111,13 +114,25 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         reports=render_original_minimal_setup_reports(native,companion)
         calibration_reports=build_minimal_setup_default_calibration_reports(
             native,companion)
-        diagnostic=run_minimal_setup_ore_compatibility(native,companion,
-            path_count=1000,run_id=run_id)
-    ordinary_npv=diagnostic.ordinary_t0
-    scenario_t0=float(diagnostic.raw_marks_eur[0,0])
+        from ingot.reports.minimal_setup_xva import (
+            postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
+        from ingot.scenario_pricing.minimal_setup_joint_xva import (
+            run_minimal_setup_joint_xva)
+        joint_run=run_minimal_setup_joint_xva(
+            native,companion,path_count=1000,run_id=run_id)
+        xva_reports=postprocess_minimal_setup_joint(joint_run)
+    numeraires=numeraire_paths_from_date_path(
+        joint_run.paths.grid.calendar_dates,joint_run.numeraires_eur,
+        clock_id=joint_run.paths.grid.model_clock,identity=joint_run.paths.identity)
+    discounted_cube=joint_run.portfolio_cube.deflated(numeraires,view="ordinary_overlay")
+    deflated_marks=np.asarray(discounted_cube.values[0],dtype=float).T
+    ordinary_npv=joint_run.contract.npv
+    scenario_t0=float(joint_run.raw_marks_eur[0,0])
     if (abs(scenario_t0-ordinary_npv)>1e-8
-            or diagnostic.paths.identity.run_id!=run_id
-            or diagnostic.paths.identity.path_ids!=tuple(range(1000))):
+            or joint_run.paths.identity.run_id!=run_id
+            or joint_run.paths.identity.path_ids!=tuple(range(1000))
+            or xva_reports.actual_samples != 1000
+            or xva_reports.requested_samples != 1000):
         raise ArithmeticError("ordinary report NPV and raw XVA t0 differ")
     calibration_detail=tuple(item for item in reports.unavailable_report_details
                              if item[0]=="curves:today_market_calibration")
@@ -149,54 +164,78 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
             "helper_cashflow_rows":max(
                 0,len(calibration_reports.helper_cashflows_csv.splitlines())-1),
         },
-        "computed_pathwise_diagnostic":diagnostic.scope,
+        "computed_pathwise_diagnostic":joint_run.scope,
+        "computed_pathwise_reports":(
+            "rawcube.csv","netcube.csv","exposure_nettingset_CPTY_A.csv",
+            "exposure_trade_Swap_20y.csv","xva.csv"),
         "blocked_analytics":reports.blocked_analytics,
         "unavailable_report_details":unavailable_report_details,
         "path_count":1000,
         "seed":42,
-        "run_id":diagnostic.paths.identity.run_id,
+        "run_id":joint_run.paths.identity.run_id,
         "source_hashes":{**{f"raw-{name}":digest for name,digest in
                              {name:sha256((native/name).read_bytes()).hexdigest()
                               for name in _SOURCE_FILES}.items()},
-                         "source_simulation":diagnostic.source_simulation_sha256,
-                         "source_curve":diagnostic.paths.curve_fingerprints["EUR"],
-                         "source_model":diagnostic.paths.model_fingerprints["EUR"],
-                         "source_stream":diagnostic.paths.stream_fingerprint},
-        "raw_mark_cube_sha256":sha256(diagnostic.raw_marks_eur.tobytes(order="C")).hexdigest(),
-        "deflated_cube_sha256":sha256(diagnostic.cube_marks_eur.tobytes(order="C")).hexdigest(),
+                         **{f"normalized-{name}":digest for name,digest
+                            in joint_run.companion_input_sha256},
+                         "source_simulation":joint_run.paths.source_simulation_sha256,
+                         "source_curve_eur":joint_run.paths.eur_curve_fingerprint,
+                         "source_curve_gbp":joint_run.paths.gbp_curve_fingerprint,
+                         "source_model_eur":joint_run.paths.eur_parameter_fingerprint,
+                         "source_model_gbp":joint_run.paths.gbp_parameter_fingerprint,
+                         "joint_calibration":joint_run.calibration.fit_fingerprint,
+                         "source_stream":joint_run.stream_fingerprint,
+                         "credit_market":xva_reports.credit_market_sha256,
+                         "deflated_cube":xva_reports.path_cube_sha256},
+        "joint_calibration_source_sha256":dict(joint_run.calibration.source_hashes),
+        "calibration_max_abs_price_residuals":{
+            "EUR":max(map(abs,joint_run.calibration.eur_fit.price_residuals)),
+            "GBP":max(map(abs,joint_run.calibration.gbp_fit.price_residuals)),
+            "GBPEUR":max(map(abs,joint_run.calibration.fx_fit.price_residuals)),
+        },
+        "joint_path_state_sha256":joint_run.state_sha256,
+        "raw_mark_cube_sha256":sha256(joint_run.raw_marks_eur.tobytes(order="C")).hexdigest(),
+        "deflated_cube_sha256":sha256(deflated_marks.tobytes(order="C")).hexdigest(),
         "metrics_eur":{"ordinary_npv":ordinary_npv,
                         "scenario_t0":scenario_t0,
-                        "cva":diagnostic.xva.cva,
-                        "dva_diagnostic_not_requested":diagnostic.xva.dva},
-        "process_clock":"ACT/ACT-ISDA",
+                        "cva":xva_reports.cva,
+                        "dva_diagnostic_not_requested":xva_reports.dva},
+        "process_clock":"Actual/Actual (ISDA)",
         "calibration_clock":"ACT/360",
-        "source_curve_clock":"ACT/360",
-        "calibration_convention":"ORE EUR proRata floating-spread mapping; constant kappa 0.03",
-        "source_observation_grid":"81x6M EUR/GBP; EUR state only",
-        "market_view":"ORE sampled-tenor curves with separate process and source-curve clocks",
+        "source_curve_clock":"EUR ACT/360; GBP ACT/365F",
+        "calibration_convention":"source EUR/GBP ORE proRata swaptions and GBPEUR cross-currency options; kappa 0.03",
+        "source_observation_grid":"81x6M EUR/GBP; joint IR:EUR, IR:GBP and FX:GBPEUR factors",
+        "market_view":"ORE sampled tenors; discount uses process time and forwarding uses observation-date time",
         "random_stream":"SobolBrownianBridge / JoeKuoD7 / Steps / seed 42 from raw simulation.xml",
-        "report_status":"partial; source-bound market calibration reports and an EUR simulation/XVA diagnostic are emitted, while native joint simulation and XVA reports remain gated",
+        "cube_value_unit":"EUR/numeraire; ORE rawcube and netcube schema",
+        "sample_count_status":xva_reports.sample_count_status,
+        "report_status":"partial; deterministic, calibration, joint path, cube, exposure and XVA diagnostic files are emitted; fresh native comparison and full ORE acceptance remain gated",
         "native_ore_executable_run":False,
         "reference_outputs_read":False,
     }
     content=dict(reports.reports)
     content[MARKET_CALIBRATION_FILENAME]=calibration_reports.market_calibration_csv
     content[MARKET_CALIBRATION_CASHFLOWS_FILENAME]=calibration_reports.helper_cashflows_csv
+    content["rawcube.csv"],content["netcube.csv"] = render_minimal_setup_joint_cubes(
+        discounted_cube)
+    content["exposure_nettingset_CPTY_A.csv"] = xva_reports.netting_exposure_report.to_csv()
+    content["exposure_trade_Swap_20y.csv"] = xva_reports.trade_exposure_report.to_csv()
+    content["xva.csv"] = xva_reports.xva_report.to_csv()
     content["ingot_compatibility_xva.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
-    dates=diagnostic.paths.grid.calendar_dates
-    process_times=diagnostic.paths.grid.model_times
+    dates=joint_run.paths.grid.calendar_dates
+    process_times=joint_run.paths.grid.model_times
     cube_rows=chain((("Swap_20y","CPTY_A",0,dates[0].isoformat(),0,0,
-                      format(float(diagnostic.cube_marks_eur[0,0]),".15g"),
+                      format(float(deflated_marks[0,0]),".15g"),
                       "EUR/numeraire"),),
                     (("Swap_20y","CPTY_A",i,day.isoformat(),path+1,0,
-                      format(float(diagnostic.cube_marks_eur[i,path]),".15g"),
+                      format(float(deflated_marks[i,path]),".15g"),
                       "EUR/numeraire")
                      for i,day in enumerate(dates[1:],start=1)
                      for path in range(1000)))
     content["ingot_compatibility_cube.csv"]=_csv(
         ("TradeId","NettingSet","DateIndex","Date","Sample","Depth","Value","ValueUnit"),
         cube_rows)
-    exposure=diagnostic.exposures
+    exposure=xva_reports.profile
     content["ingot_compatibility_exposure.csv"]=_csv(
         ("Date","ProcessTime","EPE","ENE","PFE","ValueUnit"),
         ((day.isoformat(),format(float(t),".15g"),format(float(e),".15g"),

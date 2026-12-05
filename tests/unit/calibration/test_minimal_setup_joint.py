@@ -23,6 +23,11 @@ from ingot.simulation.minimal_setup_joint_paths import (
     simulate_minimal_setup_joint,
 )
 from ingot.simulation.sobol_bridge import SobolBridgeStream
+from ingot.scenario_pricing.minimal_setup_joint_xva import run_minimal_setup_joint_xva
+from ingot.reports.minimal_setup_xva import (
+    postprocess_minimal_setup_joint,
+    render_minimal_setup_joint_cubes,
+)
 
 
 ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
@@ -31,7 +36,8 @@ GBP_PIN = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
 
 @pytest.fixture(scope="module")
 def joint():
-    return calibrate_minimal_setup_joint(ENGINE, GBP_PIN, max_alpha=0.2,
+    return calibrate_minimal_setup_joint(ENGINE, GBP_PIN,
+                                         through_date=date(2080, 12, 31), max_alpha=0.2,
                                          max_sigma=0.5)
 
 
@@ -224,4 +230,34 @@ def test_joint_paths_reject_different_source_process_xml(joint, tmp_path):
     (modified / "simulation.xml").write_text(raw.replace("<Seed>42</Seed>", "<Seed>43</Seed>"))
     with pytest.raises(ValueError, match="calibration and process simulation XML differ"):
         simulate_minimal_setup_joint(joint, modified, path_count=8)
+
+
+def test_joint_pathwise_swap_xva_binds_source_and_emits_ore_cube_schema(joint):
+    run = run_minimal_setup_joint_xva(
+        ENGINE, GBP_PIN, path_count=4, run_id="joint-xva-test", calibration=joint)
+    reports = postprocess_minimal_setup_joint(run)
+    assert run.paths.identity.measure == "LGM"
+    assert run.paths.grid.model_clock == "Actual/Actual (ISDA)"
+    assert run.paths.source_factor_order == ("IR:EUR", "IR:GBP", "FX:GBPEUR")
+    assert run.raw_marks_eur.shape == (82, 4)
+    assert np.allclose(run.raw_marks_eur[0], run.contract.npv, rtol=0, atol=0)
+    assert reports.requested_samples == 1000
+    assert reports.actual_samples == 4
+    assert reports.sample_count_status == "DIAGNOSTIC_ONLY_SAMPLE_COUNT_MISMATCH"
+    assert reports.simulation_t0_npv == pytest.approx(run.contract.npv, abs=1e-8)
+    assert reports.xva_report.columns[0] == "#TradeId"
+
+    from ingot.exposure.kernels import numeraire_paths_from_date_path
+    discounted = run.portfolio_cube.deflated(
+        numeraire_paths_from_date_path(
+            run.paths.grid.calendar_dates, run.numeraires_eur,
+            clock_id=run.paths.grid.model_clock, identity=run.paths.identity),
+        view="ordinary_overlay")
+    raw_csv, net_csv = render_minimal_setup_joint_cubes(discounted)
+    assert raw_csv.splitlines()[0] == "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value"
+    assert net_csv.splitlines()[0] == raw_csv.splitlines()[0]
+    assert len(raw_csv.splitlines()) == 1 + 1 + 81 * 4
+    assert len(net_csv.splitlines()) == len(raw_csv.splitlines())
+    assert raw_csv.splitlines()[1].startswith("Swap_20y,CPTY_A,0,2016-02-05,0,0,")
+    assert raw_csv.splitlines()[-1].startswith("Swap_20y,CPTY_A,81,2056-08-07,4,0,")
 

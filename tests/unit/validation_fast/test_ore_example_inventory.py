@@ -192,6 +192,8 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         "curves.csv": "PASS",
         "todaysmarketcalibration.csv": "PASS",
         "todaysmarketcalibration_cashflows.csv": "PASS",
+        "rawcube.csv": "INCOMPLETE",
+        "netcube.csv": "INCOMPLETE",
     }
     helper_report = next(item for item in full["reports"]
                          if item["file"] == "todaysmarketcalibration_cashflows.csv")
@@ -202,7 +204,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
     claim = runner._partial_diagnostic_validation_metadata()
     assert claim["partial_diagnostic_schema_validated"] is True
     assert claim["partial_diagnostic_independent_numeric_validation"] == "NOT_PERFORMED"
-    assert "not independently recomputed or repriced" in claim[
+    assert "source pricing and XVA are not independently repriced" in claim[
         "partial_diagnostic_validation_scope"]
     assert "partial_diagnostic_validated" not in claim
 
@@ -265,6 +267,16 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         "ingot_compatibility_cube.csv",
         lambda index, row: [*row[:6], "Infinity", *row[7:]] if index == 1 else row,
         "non-finite numeric Value")
+    check_mutation(
+        "rawcube.csv",
+        lambda index, row: [*row[:6], format(float(row[6]) + 1.0, ".15g"), *row[7:]]
+        if index == 1 else row,
+        "rawcube.csv/netcube.csv row")
+    check_mutation(
+        "xva.csv",
+        lambda index, row: [*row[:2], format(float(row[2]) + 1.0, ".15g"), *row[3:]]
+        if index == 1 else row,
+        "xva.csv row")
 
     check_mutation(
         "todaysmarketcalibration.csv",
@@ -276,7 +288,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
                             *row[3:]] if index == 1 else row)
     check_mutation(
         "ingot_compatibility_exposure.csv",
-        lambda index, row: [*row[:2], format(float(row[2]) + 0.01, ".15g"),
+        lambda index, row: [*row[:2], format(float(row[2]) + 0.001, ".15g"),
                             *row[3:]] if index == 2 else row)
 
 def test_exercise_fee_classification_excludes_unrelated_upfront_fees():

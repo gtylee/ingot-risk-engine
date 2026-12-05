@@ -96,8 +96,11 @@ def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F,
                 or tuple(paths.source_curve_times)!=tuple(
                     (day-contract.asof).days/360. for day in dates)):
             raise ValueError("ORE process and source curve time maps differ")
+    process_clock = paths.grid.model_clock
+    allowed_process_clocks = {"ACT/ACT-ISDA", "Actual/Actual (ISDA)"}
     if (paths.identity.measure!="LGM" or paths.identity.base_currency!="EUR"
-            or paths.grid.model_clock!=("ACT/ACT-ISDA" if ore_process_compatibility else "ACT/360")
+            or (process_clock not in allowed_process_clocks if ore_process_compatibility
+                else process_clock != "ACT/360")
             or dates[0]!=contract.asof
             or (not ore_process_compatibility and any(
                 abs(t-(day-contract.asof).days/360.)>1e-14

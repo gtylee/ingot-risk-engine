@@ -28,6 +28,7 @@ from ingot.market.minimal_setup_credit import MinimalSetupCreditFundingClosure
 
 if TYPE_CHECKING:
     from ingot.scenario_pricing.minimal_setup_xva import MinimalSetupSwapXvaDiagnostic
+    from ingot.scenario_pricing.minimal_setup_joint_xva import MinimalSetupJointXvaRun
 
 
 ORE_MINIMAL_SETUP_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
@@ -633,3 +634,171 @@ def postprocess_minimal_setup(run: "MinimalSetupSwapXvaDiagnostic") -> MinimalSe
         run_id=run.paths.identity.run_id,
         simulation_t0_npv=float(run.values.marks_eur[0, 0]),
     )
+
+
+def postprocess_minimal_setup_joint(
+    run: "MinimalSetupJointXvaRun",
+) -> MinimalSetupXvaOutput:
+    """Emit XVA diagnostics from the source-bound joint EUR/GBP/FX path run.
+
+    The joint path generator uses ORE's Actual/Actual ISDA process clock and
+    LGM measure. Source credit curves are sampled by date; their probabilities
+    are passed to the endpoint kernel with the same date-clock identity.
+    """
+    from ingot.scenario_pricing.minimal_setup_joint_xva import MinimalSetupJointXvaRun
+
+    if not isinstance(run, MinimalSetupJointXvaRun):
+        raise TypeError("MinimalSetup joint XVA post-processing requires its typed source run")
+    source = MINIMAL_SETUP_SOURCE
+    if (dict(run.source_input_sha256) != dict(MINIMAL_SETUP_INPUT_SHA256)
+            or dict(run.companion_input_sha256).get("ore.xml")
+               != dict(PYTHONORE_CREDIT_INPUT_SHA256)["ore.xml"]
+            or run.contract.trade_id != source.trade_id
+            or run.contract.asof != ASOF or run.contract.currency != "EUR"
+            or run.contract.coupon_projection != "at_par"
+            or run.paths.source_simulation_sha256
+               != dict(run.calibration.source_hashes).get("engine/simulation.xml")):
+        raise ValueError("joint XVA run differs from the pinned MinimalSetup source contract")
+
+    from ingot.simulation.lgm import parameter_fingerprint
+
+    dates = tuple(run.paths.grid.calendar_dates)
+    identity = run.paths.identity
+    if (dates != (ASOF, *run.observation_dates)
+            or dates[-1] != max(dates)
+            or any(a >= b for a, b in zip(dates, dates[1:]))
+            or run.paths.grid.model_clock != "Actual/Actual (ISDA)"
+            or identity.measure != "LGM" or identity.base_currency != "EUR"
+            or identity.measure_currency != "EUR"
+            or identity.clock_reference_date != ASOF
+            or identity.day_counter != run.paths.grid.model_clock
+            or len(identity.path_ids) != run.paths.eur_state.shape[1]
+            or run.paths.source_factor_order != ("IR:EUR", "IR:GBP", "FX:GBPEUR")
+            or run.paths.eur_parameter_fingerprint
+               != parameter_fingerprint(run.calibration.eur_params)
+            or run.paths.calibration_fingerprint != run.calibration.fit_fingerprint
+            or run.paths.source_simulation_sha256
+               != dict(run.calibration.source_hashes).get("engine/simulation.xml")):
+        raise ValueError("joint MinimalSetup path identity, factors, clock, or calibration differ")
+
+    expected_input_hashes = dict(MINIMAL_SETUP_INPUT_SHA256)
+    raw_hashes = dict(run.source_input_sha256)
+    if raw_hashes != expected_input_hashes:
+        raise ValueError("joint MinimalSetup path run is not bound to the exact original raw inputs")
+    companion_hashes = dict(run.companion_input_sha256)
+    if (set(companion_hashes) != set(raw_hashes)
+            or companion_hashes.get("ore.xml")
+               != dict(PYTHONORE_CREDIT_INPUT_SHA256)["ore.xml"]
+            or any(companion_hashes[name] != digest
+                   for name, digest in raw_hashes.items() if name != "ore.xml")):
+        raise ValueError("normalized MinimalSetup source view changed files beyond the market selector")
+    calibration_sources = dict(run.calibration.source_hashes)
+    for namespace, expected in (("engine", raw_hashes),
+                                ("pythonore-pin", companion_hashes)):
+        for name in ("ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
+                     "todaysmarket.xml", "market_20160205_flat.txt"):
+            if calibration_sources.get(f"{namespace}/{name}") != expected[name]:
+                raise ValueError(f"joint calibration {namespace} source digest differs for {name}")
+    eur_sources = dict(run.actual.closure.source_hashes)
+    contract_eur_sources = dict(run.contract.eur_source_hashes)
+    contract_gbp_sources = dict(run.contract.gbp_fx_source_hashes)
+    if (any(eur_sources.get(name) != raw_hashes[name]
+            or contract_eur_sources.get(name) != raw_hashes[name]
+            or contract_gbp_sources.get(name) != companion_hashes[name]
+            for name in ("curveconfig.xml", "conventions.xml", "todaysmarket.xml",
+                         "market_20160205_flat.txt"))):
+        raise ValueError("MinimalSetup trade and EUR/GBP market source digests differ")
+    from ingot.curve_views import curve_fingerprint
+    eur_times = tuple(run.actual.discount.source.time_from_date(day) for day in dates)
+    gbp_times = tuple(run.calibration.gbp_curve.time_from_date(day) for day in dates)
+    if (run.paths.eur_curve_fingerprint
+            != curve_fingerprint(run.actual.discount.source, dates, eur_times)
+            or run.paths.eur_curve_fingerprint
+            != curve_fingerprint(run.calibration.eur_curve, dates, eur_times)
+            or run.paths.gbp_curve_fingerprint
+            != curve_fingerprint(run.calibration.gbp_curve, dates, gbp_times)):
+        raise ValueError("joint EUR/GBP scenario curves differ from their source-bound inputs")
+    credit_curve = MinimalSetupCreditCurves(run.credit_market, dates, source)
+    sampled_credit = credit_curve.values
+    credit = CreditInputs(
+        dates, sampled_credit.counterparty_survival, sampled_credit.own_survival,
+        sampled_credit.counterparty_recovery, sampled_credit.own_recovery,
+        identity.day_counter, sampled_credit.provenance)
+    discount = MinimalSetupDiscountFactors(run.credit_market, dates, source)
+
+    marks = run.portfolio_cube.marks
+    expected_marks = tuple(
+        tuple(float(run.raw_marks_eur[date_index, path_index])
+              for date_index in range(len(dates)))
+        for path_index in range(len(identity.path_ids)))
+    if (marks.identity != identity or marks.dates != dates
+            or marks.trade_ids != (source.trade_id,) or marks.path_ids != identity.path_ids
+            or marks.currency != "EUR" or marks.clock_id != identity.day_counter
+            or marks.marks != (expected_marks,)
+            or run.portfolio_cube.assignments != NettingAssignments(
+                (source.trade_id,), (source.netting_set,))
+            or run.portfolio_cube.ordinary_t0 != (run.contract.npv,)
+            or not all(value == run.contract.npv for value in run.raw_marks_eur[0])):
+        raise ValueError("joint MinimalSetup raw marks or one-trade netting cube were altered")
+
+    numeraires = numeraire_paths_from_date_path(
+        dates, run.numeraires_eur, clock_id=identity.day_counter, identity=identity)
+    cube = run.portfolio_cube.deflated(numeraires, view="ordinary_overlay")
+    if cube.values[0][0][0] != run.contract.npv:
+        raise ValueError("ordinary and pathwise MinimalSetup NPV differ at t0")
+    return _postprocess_components(
+        cube, credit, discount.dates, discount.values, source=source,
+        path_cube_sha256=_path_cube_sha256(cube),
+        credit_market_sha256=credit_curve.market_sha256,
+        run_id=identity.run_id,
+        simulation_t0_npv=float(run.raw_marks_eur[0, 0]),
+    )
+
+
+def render_minimal_setup_joint_cubes(
+    cube: DiscountedMarkCube,
+    *,
+    netting_set: str = "CPTY_A",
+) -> tuple[str, str]:
+    """Render ORE `rawcube.csv` and `netcube.csv` schemas for one trade.
+
+    ORE's raw cube report contains already-numeraire-deflated marks. T0 is
+    written once with sample zero; future sample numbers are one-based.
+    """
+    if (not isinstance(cube, DiscountedMarkCube)
+            or cube.trade_ids != (MINIMAL_SETUP_SOURCE.trade_id,)
+            or cube.currency != "EUR" or cube.identity.measure != "LGM"
+            or cube.identity.base_currency != "EUR"
+            or cube.identity.measure_currency != "EUR"
+            or cube.identity.clock_reference_date != ASOF or cube.dates[0] != ASOF
+            or cube.path_ids != tuple(range(len(cube.path_ids)))
+            or not netting_set):
+        raise ValueError("one source-bound EUR MinimalSetup discounted cube is required")
+    header = ("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value")
+    trade_id = MINIMAL_SETUP_SOURCE.trade_id
+    npaths = len(cube.path_ids)
+    t0_values = tuple(path[0] for path in cube.values[0])
+    if not t0_values or any(value != t0_values[0] for value in t0_values):
+        raise ValueError("MinimalSetup cube t0 must be path independent")
+
+    def write_rows(rows) -> str:
+        stream = StringIO(newline="")
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header)
+        for identifier, label, date_index, day, sample, depth, value in rows:
+            writer.writerow((identifier, label, date_index, day, sample, depth,
+                             f"{float(value):.4f}"))
+        return stream.getvalue()
+
+    raw_rows = [(trade_id, netting_set, 0, ASOF.isoformat(), 0, 0, t0_values[0])]
+    for date_index, day in enumerate(cube.dates[1:], start=1):
+        raw_rows.extend((trade_id, netting_set, date_index, day.isoformat(), path + 1,
+                         0, cube.values[0][path][date_index])
+                        for path in range(npaths))
+    net_rows = [(netting_set, "", 0, ASOF.isoformat(), 0, 0, t0_values[0])]
+    for date_index, day in enumerate(cube.dates[1:], start=1):
+        net_rows.extend((netting_set, "", date_index, day.isoformat(), path + 1,
+                         0, sum(cube.values[trade][path][date_index]
+                                for trade in range(len(cube.trade_ids)))
+                         ) for path in range(npaths))
+    return write_rows(raw_rows), write_rows(net_rows)

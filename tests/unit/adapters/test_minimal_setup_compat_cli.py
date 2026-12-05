@@ -96,6 +96,17 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert manifest['unavailable_report_details']==[]
     assert manifest['computed_market_calibration_reports']==[
         'todaysmarketcalibration.csv','todaysmarketcalibration_cashflows.csv']
+    assert manifest['computed_pathwise_reports']==[
+        'rawcube.csv','netcube.csv','exposure_nettingset_CPTY_A.csv',
+        'exposure_trade_Swap_20y.csv','xva.csv']
+    assert manifest['sample_count_status']=='SAMPLE_COUNT_MATCH'
+    assert manifest['path_count']==1000 and manifest['seed']==42
+    assert manifest['metrics_eur']['scenario_t0']==manifest['metrics_eur']['ordinary_npv']
+    assert set(manifest['joint_path_state_sha256'])=={'EUR','GBP','GBPEUR'}
+    assert max(manifest['calibration_max_abs_price_residuals'].values())<=1e-8
+    assert all(len(value)==64 for value in manifest['joint_calibration_source_sha256'].values())
+    assert manifest['native_ore_executable_run'] is False
+    assert manifest['reference_outputs_read'] is False
     assert manifest['market_calibration_manifest']=={
         'yield_curve_ids':['EUR1D','GBP1D','EUR6M','GBP6M'],
         'fx_vol_ids':['EURGBP'],
@@ -108,7 +119,9 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert set(path.name for path in output.iterdir())=={
         'npv.csv','flows.csv','curves.csv','todaysmarketcalibration.csv',
         'todaysmarketcalibration_cashflows.csv','ingot_compatibility_xva.json',
-        'ingot_compatibility_cube.csv','ingot_compatibility_exposure.csv'}
+        'ingot_compatibility_cube.csv','ingot_compatibility_exposure.csv',
+        'rawcube.csv','netcube.csv','exposure_nettingset_CPTY_A.csv',
+        'exposure_trade_Swap_20y.csv','xva.csv'}
     calibration=(output/'todaysmarketcalibration.csv').read_text()
     assert len(calibration.splitlines())==223
     helper_cashflows=(output/'todaysmarketcalibration_cashflows.csv').read_text()
@@ -119,4 +132,20 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         'Notional,DiscountFactor,PresentValue,FXRate(Local-Base),'
         'PresentValue(Base),BaseCurrency']
     assert [name for name,_ in manifest['blocked_analytics']]==['simulation','xva']
-    assert 'native joint simulation and XVA reports remain gated' in manifest['report_status']
+    assert 'fresh native comparison and full ORE acceptance remain gated' in manifest['report_status']
+    with (output/'rawcube.csv').open(newline='') as stream:
+        reader=csv.reader(stream)
+        assert next(reader)==['#Id','NettingSet','DateIndex','Date','Sample','Depth','Value']
+        rows=list(reader)
+    assert len(rows)==81001
+    assert rows[0]==['Swap_20y','CPTY_A','0','2016-02-05','0','0','1335.2142']
+    assert rows[-1][:6]==['Swap_20y','CPTY_A','81','2056-08-07','1000','0']
+    with (output/'netcube.csv').open(newline='') as stream:
+        reader=csv.reader(stream)
+        assert next(reader)==['#Id','NettingSet','DateIndex','Date','Sample','Depth','Value']
+        first=next(reader)
+    assert first==['CPTY_A','','0','2016-02-05','0','0','1335.2142']
+    with (output/'xva.csv').open(newline='') as stream:
+        reader=csv.reader(stream)
+        assert len(next(reader))==22
+        assert len(list(reader))==2
