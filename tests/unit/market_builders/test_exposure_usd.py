@@ -34,7 +34,7 @@ def test_pinned_source_hashes_quotes_pillars_and_residuals():
         assert abs(p.residual) < 2e-12
     assert result.pillars[0].maturity == date(2016, 2, 8)
     assert result.pillars[1].maturity == date(2016, 3, 11)
-    assert result.pillars[20].maturity == date(2016, 2, 18)
+    assert result.pillars[20].maturity == date(2016, 2, 16)
     assert result.pillars[28].maturity == date(2018, 2, 9)
     assert result.pillars[-1].maturity == date(2046, 2, 9)
 
@@ -88,3 +88,90 @@ def test_source_convention_schedule_dates():
         elif pillar.segment == 'Swap':
             years = int(pillar.key.rsplit('/',1)[1][:-1])
             assert pillar.maturity == d(us.adjust(spot + ql.Period(years, ql.Years), ql.ModifiedFollowing))
+
+
+def test_all_instruments_reprice_from_cashflow_schedules():
+    result = build_exposure_usd_closure(SOURCES)
+    today = ql.Date(5, 2, 2016)
+    overnight = ql.FedFunds()
+    libor = ql.USDLibor(ql.Period(3, ql.Months))
+    on_cal = overnight.fixingCalendar()
+    libor_cal = libor.fixingCalendar()
+    swap_cal = ql.JointCalendar(ql.UnitedStates(ql.UnitedStates.Settlement),
+                                ql.UnitedKingdom(ql.UnitedKingdom.Exchange))
+    on_spot = on_cal.advance(today, 2, ql.Days)
+    libor_spot = libor_cal.advance(today, 2, ql.Days)
+    for p in result.pillars:
+        if p.curve == 'USD1D' and p.segment == 'Deposit':
+            end = on_cal.advance(today, 1, ql.Days)
+            accrual = overnight.dayCounter().yearFraction(today, end)
+            calculated = (result.usd1d.discount(today)/result.usd1d.discount(end)-1)/accrual
+        elif p.segment == 'OIS':
+            tenor = p.key.rsplit('/', 1)[1]
+            import re
+            months = sum(int(n)*(12 if u == 'Y' else 1) for n,u in re.findall(r'(\d+)([YM])', tenor))
+            end = on_spot + ql.Period(months, ql.Months)
+            schedule = ql.Schedule(on_spot, end, ql.Period(1, ql.Years), on_cal,
+                                   ql.Following, ql.Following, ql.DateGeneration.Backward, False)
+            annuity = 0.0
+            floating = 0.0
+            for start, finish in zip(list(schedule)[:-1], list(schedule)[1:]):
+                pay = on_cal.advance(finish, 2, ql.Days)
+                df = result.usd1d.discount(pay)
+                annuity += ql.Actual360().yearFraction(start, finish)*df
+                floating += (result.usd1d.discount(start)/result.usd1d.discount(finish)-1)*df
+            calculated = floating/annuity
+        elif p.segment in ('Deposit', 'FRA'):
+            if p.segment == 'Deposit':
+                tenor = ql.Period(p.key.rsplit('/', 1)[1])
+                index = ql.USDLibor(tenor)
+                start = index.fixingCalendar().advance(today, 2, ql.Days)
+                finish = index.fixingCalendar().advance(start, tenor, index.businessDayConvention(), index.endOfMonth())
+            else:
+                forward = p.key.split('/')[-2]
+                months = int(forward[:-1])*(12 if forward.endswith('Y') else 1)
+                start = libor_cal.advance(libor_spot, ql.Period(months, ql.Months), libor.businessDayConvention())
+                finish = libor_cal.advance(start, ql.Period(3, ql.Months), libor.businessDayConvention())
+                index = libor
+            accrual = index.dayCounter().yearFraction(start, finish)
+            calculated = (result.usd3m.discount(start)/result.usd3m.discount(finish)-1)/accrual
+        else:
+            years = int(p.key.rsplit('/',1)[1][:-1])
+            end = libor_spot + ql.Period(years, ql.Years)
+            fixed = ql.Schedule(libor_spot, end, ql.Period(6, ql.Months), swap_cal,
+                                ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
+            floating_schedule = ql.Schedule(libor_spot, end, ql.Period(3, ql.Months), swap_cal,
+                                ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
+            annuity = sum(ql.Thirty360(ql.Thirty360.USA).yearFraction(start, finish)*result.usd1d.discount(finish)
+                          for start,finish in zip(list(fixed)[:-1], list(fixed)[1:]))
+            floating = sum((result.usd3m.discount(start)/result.usd3m.discount(finish)-1)*result.usd1d.discount(finish)
+                           for start,finish in zip(list(floating_schedule)[:-1], list(floating_schedule)[1:]))
+            calculated = floating/annuity
+        assert abs(calculated-p.quote) < 2e-12, p.key
+
+
+def test_ambient_globals_cannot_change_fixed_curves():
+    import subprocess
+    import sys
+    code = """
+from pathlib import Path
+import QuantLib as ql
+from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+p = Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+s = ExposureUsdSources(p/'curveconfig.xml', p/'conventions.xml', p/'market_20160205.txt')
+a = build_exposure_usd_closure(s)
+ql.Settings.instance().evaluationDate = ql.Date(1, 1, 2025)
+ql.IborCoupon.createIndexedCoupons()
+ql.USDLibor(ql.Period(3, ql.Months)).addFixing(ql.Date(5, 2, 2016), 0.9, True)
+ql.FedFunds().addFixing(ql.Date(5, 2, 2016), 0.9, True)
+b = build_exposure_usd_closure(s)
+assert ql.Settings.instance().evaluationDate == ql.Date(1, 1, 2025)
+assert not ql.IborCoupon.usingAtParCoupons()
+for name in ('usd1d','usd3m'):
+    left, right = getattr(a,name), getattr(b,name)
+    assert left.dates() == right.dates()
+    assert left.discounts() == right.discounts()
+    assert left.discount(ql.Date(9, 2, 2046)) == right.discount(ql.Date(9, 2, 2046))
+"""
+    completed = subprocess.run([sys.executable, '-c', code], text=True, capture_output=True)
+    assert completed.returncode == 0, completed.stderr

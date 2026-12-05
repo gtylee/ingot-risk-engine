@@ -5,10 +5,14 @@ This module does not select a collateral discount curve for USD cashflows.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+import subprocess
+import sys
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import re
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
@@ -78,6 +82,8 @@ def _period(raw: str) -> ql.Period:
     pieces = re.findall(r'(\d+)([DWMY])', raw)
     if not pieces or ''.join(n + u for n, u in pieces) != raw:
         raise ExposureUsdSourceError(f'unsupported tenor {raw}')
+    if len(pieces) == 1 and pieces[0][1] == 'W':
+        return ql.Period(int(pieces[0][0]), ql.Weeks)
     months = sum(int(n) * (12 if u == 'Y' else 1) for n, u in pieces if u in 'MY')
     days = sum(int(n) * (7 if u == 'W' else 1) for n, u in pieces if u in 'DW')
     if months and days:
@@ -142,23 +148,29 @@ def _validate_sources(sources: ExposureUsdSources) -> dict[str, float]:
     return quotes
 
 
-def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosure:
-    """Bootstrap source quoted USD1D and USD3M; QL global evaluation date is restored."""
+def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
+    """Worker-only bootstrap; the process exits after serializing frozen nodes."""
     quotes = _validate_sources(sources)
     previous = ql.Settings.instance().evaluationDate
+    previous_at_par = ql.IborCoupon.usingAtParCoupons()
+    ql.IborCoupon.createAtParCoupons()
     ql.Settings.instance().evaluationDate = ql.Date(5, ql.February, 2016)
     try:
         us = ql.UnitedStates(ql.UnitedStates.Settlement)
         us_uk = ql.JointCalendar(us, ql.UnitedKingdom(ql.UnitedKingdom.Exchange))
-        overnight = ql.FedFunds()
-        libor = ql.USDLibor(ql.Period(3, ql.Months))
+        # Unique history keys keep unrelated process-wide fixings out of this build.
+        nonce = uuid4().hex
+        fed = ql.FedFunds()
+        overnight = ql.OvernightIndex('INGOT-FedFunds-' + nonce, fed.fixingDays(), ql.USDCurrency(), fed.fixingCalendar(), fed.dayCounter())
+        usd_libor = ql.USDLibor(ql.Period(3, ql.Months))
+        libor = ql.IborIndex('INGOT-USDLibor-' + nonce, usd_libor.tenor(), usd_libor.fixingDays(), ql.USDCurrency(), usd_libor.fixingCalendar(), usd_libor.businessDayConvention(), usd_libor.endOfMonth(), usd_libor.dayCounter())
         first = []
         for segment, convention, keys in _EXPECTED['USD1D']:
             for key in keys:
                 if segment == 'Deposit':
                     helper = ql.DepositRateHelper(quotes[key], ql.Period(1, ql.Days), 0, overnight.fixingCalendar(), overnight.businessDayConvention(), overnight.endOfMonth(), overnight.dayCounter())
                 else:
-                    helper = ql.OISRateHelper(2, _period(key.rsplit('/',1)[1]), quotes[key], overnight, paymentLag=2, paymentConvention=ql.Following, paymentFrequency=ql.Annual, paymentCalendar=overnight.fixingCalendar(), lockoutDays=1, rule=ql.DateGeneration.Backward, convention=ql.Following, fixedDayCount=ql.Actual360())
+                    helper = ql.OISRateHelper(2, _period(key.rsplit('/',1)[1]), quotes[key], overnight, paymentLag=2, paymentConvention=ql.Following, paymentFrequency=ql.Annual, paymentCalendar=overnight.fixingCalendar(), lockoutDays=0, rule=ql.DateGeneration.Backward, convention=ql.Following, fixedDayCount=ql.Actual360())
                 first.append((segment,key,helper))
         usd1d = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate, [x[2] for x in first], ql.Actual365Fixed())
         usd1d.enableExtrapolation()
@@ -173,7 +185,8 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
             for key in keys:
                 tenor = key.rsplit('/',1)[1]
                 if segment == 'Deposit':
-                    helper = ql.DepositRateHelper(quotes[key], _period(tenor), libor.fixingDays(), libor.fixingCalendar(), libor.businessDayConvention(), libor.endOfMonth(), libor.dayCounter())
+                    deposit_index = ql.USDLibor(_period(tenor))
+                    helper = ql.DepositRateHelper(quotes[key], _period(tenor), deposit_index.fixingDays(), deposit_index.fixingCalendar(), deposit_index.businessDayConvention(), deposit_index.endOfMonth(), deposit_index.dayCounter())
                 elif segment == 'FRA':
                     start = _period(key.split('/')[-2]); months = start.length() * (12 if start.units() == ql.Years else 1)
                     helper = ql.FraRateHelper(quotes[key], months, libor)
@@ -194,3 +207,60 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
         return ExposureUsdClosure(sources.asof, usd1d, usd3m, pillars, hashes, key_hash)
     finally:
         ql.Settings.instance().evaluationDate = previous
+        if previous_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
+
+
+def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosure:
+    """Build in a fresh process, returning fixed-node curves free of QL global state."""
+    request = json.dumps({
+        'curveconfig': str(sources.curveconfig.resolve()),
+        'conventions': str(sources.conventions.resolve()),
+        'market': str(sources.market.resolve()),
+        'asof': sources.asof.isoformat(),
+    })
+    completed = subprocess.run(
+        [sys.executable, '-m', 'ingot.market_builders.exposure_usd', '--worker'],
+        input=request, text=True, capture_output=True, timeout=30, check=False,
+    )
+    if completed.returncode:
+        raise ExposureUsdSourceError(completed.stderr.strip() or 'USD curve worker failed')
+    result = json.loads(completed.stdout)
+    def restore_curve(name: str) -> ql.YieldTermStructure:
+        dates = [ql.Date.from_date(date.fromisoformat(x[0])) for x in result[name]]
+        curve = ql.DiscountCurve(dates, [x[1] for x in result[name]], ql.Actual365Fixed())
+        curve.enableExtrapolation()
+        return curve
+    return ExposureUsdClosure(
+        date.fromisoformat(result['asof']), restore_curve('usd1d'), restore_curve('usd3m'),
+        tuple(ExposureUsdPillar(p['curve'], p['segment'], p['key'], p['quote'],
+             date.fromisoformat(p['maturity']), p['implied_quote'], p['residual'])
+             for p in result['pillars']),
+        tuple(tuple(x) for x in result['source_sha256']), result['quote_key_sha256'],
+    )
+
+
+def _worker() -> None:
+    data = json.load(sys.stdin)
+    sources = ExposureUsdSources(Path(data['curveconfig']), Path(data['conventions']),
+                                 Path(data['market']), date.fromisoformat(data['asof']))
+    result = _build_in_process(sources)
+    def nodes(curve: ql.YieldTermStructure) -> list[tuple[str, float]]:
+        return [(_date(d).isoformat(), float(v)) for d, v in zip(curve.dates(), curve.discounts())]
+    print(json.dumps({
+        'asof': result.asof.isoformat(), 'usd1d': nodes(result.usd1d), 'usd3m': nodes(result.usd3m),
+        'pillars': [dict(curve=p.curve, segment=p.segment, key=p.key, quote=p.quote,
+                         maturity=p.maturity.isoformat(), implied_quote=p.implied_quote,
+                         residual=p.residual) for p in result.pillars],
+        'source_sha256': result.source_sha256, 'quote_key_sha256': result.quote_key_sha256,
+    }))
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--worker']:
+    try:
+        _worker()
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
