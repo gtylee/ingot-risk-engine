@@ -12,7 +12,7 @@ from ingot.adapters.ore_input import UnsupportedInputError, read_request
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.calibration import (LGMCalibrationSpec, SwaptionConvention, calibrate_lgm,
-                               compile_instrument, parse_ore_swaption_quotes, source_curve_digest)
+                               compile_lgm_basket, parse_ore_swaption_quotes, source_curve_digest)
 from ingot.credit.bootstrap import (BootstrappedCreditCurve, bootstrap_spread_cds,
                                     credit_inputs_on_dates)
 from ingot.domain import Swap
@@ -30,14 +30,14 @@ from .orchestration import (CalibratedRawXvaRun, RawScenarioSwapRun,
 
 @dataclass(frozen=True, slots=True)
 class RawNamedIndexXvaRun:
-    """Raw dual-curve swap XVA with SINGLE-CURVE PROXY LGM calibration."""
+    """Raw swap XVA with dual-curve deterministic-basis LGM calibration."""
     xva: CalibratedRawXvaRun
     counterparty_credit: BootstrappedCreditCurve
     own_credit: BootstrappedCreditCurve
     funding: FundingResult
     projection_diagnostics: dict
     funding_source_digests: dict[str, str]
-    calibration_scope: str = "SINGLE-CURVE PROXY"
+    calibration_scope: str = "DUAL-CURVE DETERMINISTIC BASIS"
 
     @property
     def computed_metrics(self) -> dict[str, float]:
@@ -68,9 +68,9 @@ def price_raw_named_index_xva(
 ) -> RawNamedIndexXvaRun:
     """Price one raw EURIBOR-6M swap with separate quoted market roles.
 
-    LGM swaption calibration uses the EUR discount curve alone: SINGLE-CURVE
-    PROXY. The separately quoted projection curve enters coupon valuation,
-    not swaption calibration. The input fixtures may be synthetic quotes, but every model input is read
+    LGM swaption calibration and coupon valuation use the same separately
+    quoted projection view and EUR discount view. The projection basis is
+    deterministic. The input fixtures may be synthetic quotes, but every model input is read
     from a named raw file and retains its source digest. No report field is
     synthesized for an unavailable adjustment.
     """
@@ -123,15 +123,18 @@ def price_raw_named_index_xva(
     discount = build_model_clock_discount_views(market, ("EUR",), dates)["EUR"]
     projection = build_model_clock_projection_view(market, "EUR-EURIBOR-6M", dates)
     quotes = parse_ore_swaption_quotes(swaption_file, asof, tuple(swaption_quote_specs),
-                                       discount, convention)
-    instruments = tuple(compile_instrument(q, asof, discount, convention) for q in quotes)
+                                       discount, convention, projection_curve=projection)
+    instruments = compile_lgm_basket(quotes, asof, discount, projection, convention)
     calibration = calibrate_lgm(instruments,
         LGMCalibrationSpec(asof, kappa, "ACT/365F", source_curve_digest(discount),
-                           quadrature_order=32, bracket_steps=40), discount)
+                           quadrature_order=32, bracket_steps=40,
+                           projection_curve_digest=source_curve_digest(projection)),
+        discount, projection_curve=projection)
     if not calibration.success:
         raise ValueError(f"raw LGM calibration failed: {calibration.status}")
     grid = SimulationGrid(dates, tuple(discount.time_from_date(day) for day in dates), "ACT/365F")
-    params = to_lgm_params(calibration, simulation_curve=discount, simulation_grid=grid)
+    params = to_lgm_params(calibration, simulation_curve=discount, simulation_grid=grid,
+                           simulation_projection_curve=projection)
     paths = simulate(MultiCcyLgmParams({"EUR": params}, {}, ((1.,),)),
                      {"EUR": discount}, {}, grid,
                      SimulationConfig(path_count, seed, "EUR", "EUR", "LGM", run_id=run_id))

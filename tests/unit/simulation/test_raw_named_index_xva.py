@@ -6,6 +6,9 @@ import numpy as np
 import pytest
 
 from ingot.calibration import SwaptionConvention, SwaptionQuoteSpec, source_curve_digest
+from ingot.adapters.lgm_calibration_input import to_lgm_params
+from ingot.curve_views import ModelClockCurveView
+from dataclasses import replace
 from ingot.funding.kernel import calculate_funding
 from ingot.market.raw_funding import build_raw_funding_views
 from ingot.scenario_pricing.raw_xva import price_raw_named_index_xva
@@ -46,10 +49,19 @@ def run():
 
 def test_raw_credit_projection_calibration_and_identity(run):
     scenario = run.xva.scenario
-    assert run.calibration_scope == "SINGLE-CURVE PROXY"
+    assert run.calibration_scope == "DUAL-CURVE DETERMINISTIC BASIS"
     discount = scenario.curves["EUR"]
+    projection = scenario.curves["EUR-EURIBOR-6M"]
     assert scenario.values.rate_projection_convention == "named-index-forward"
     assert scenario.calibration_result.source_curve_digest == source_curve_digest(discount)
+    assert scenario.calibration_result.projection_curve_digest == source_curve_digest(projection)
+    assert max(map(abs, scenario.calibration_result.price_residuals)) < 1e-8
+    changed = ModelClockCurveView(replace(projection.source, provenance="substituted"),
+                                  projection.dated_knots)
+    with pytest.raises(ValueError, match="projection curve digest"):
+        to_lgm_params(scenario.calibration_result, simulation_curve=discount,
+                      simulation_grid=scenario.paths.grid,
+                      simulation_projection_curve=changed)
     assert run.counterparty_credit.discount_source_digest == source_curve_digest(discount)
     assert run.own_credit.discount_source_digest == source_curve_digest(discount)
     assert run.counterparty_credit.day_count == "Actual/365 (Fixed)"
@@ -66,6 +78,12 @@ def test_funding_credit_isolation_and_payment_gap(run):
     assert run.funding.fva == pytest.approx(run.funding.fca + run.funding.fba)
     assert set(run.computed_metrics) == {"npv", "cva", "dva", "fca", "fba", "fva"}
     assert run.xva.credit_adjustment.cva == run.computed_metrics["cva"]
+    close = run.xva.raw_closeout.closeout_dates[0]
+    close_row = run.xva.scenario.paths.grid.calendar_dates.index(close)
+    np.testing.assert_allclose(
+        run.xva.deflated_closeout.values[0],
+        np.asarray(run.xva.raw_closeout.raw_exposure[0]) /
+        run.xva.scenario.paths.numeraires["EUR"][close_row], rtol=0, atol=1e-12)
     payment = date(2027, 1, 7)
     assert any(payment_id in included for included in run.xva.gap_cashflows.included_payment_ids
                for payment_id, day in zip(run.xva.paid_ledger.payment_ids,
