@@ -35,7 +35,10 @@ pre-contract settlement dates are rejected. The typed
 `euribor_swap_pricer` values one future-start EUR fixed versus EURIBOR-6M swap
 with a rebuilt EUR discount curve and an explicit frozen projection snapshot;
 it constructs disposable QuantLib curves and a vanilla swap for each call. A
-first index fixing on or before as-of is rejected because this slice does not
-bind an observed fixing history or a same-day fixing policy.
+floating coupon fixing on or before as-of is rejected after QuantLib resolves
+the actual adjusted schedule and coupon dates. This slice does not bind an
+observed fixing history or a same-day fixing policy. A March 2024 regression
+shows the unguarded valuation changes under an ambient same-day fixing while
+the adapter rejects that contract in either global history state.
 Both adapters reject unsupported contracts. Swap and FX tests check quote-unit
 P&L, incremental versus clean equality, and a smaller-shift derivative check.

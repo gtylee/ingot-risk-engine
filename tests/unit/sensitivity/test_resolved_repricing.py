@@ -156,7 +156,7 @@ def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental(
     price = euribor_swap_pricer(Swap("S1", "CP", "NET", (fixed, floating)), projection)
     early_fixed = __import__("dataclasses").replace(fixed, start=date(2025, 2, 28))
     early_float = __import__("dataclasses").replace(floating, start=date(2025, 2, 28))
-    with pytest.raises(UnsupportedSensitivityError, match="first swap fixing"):
+    with pytest.raises(UnsupportedSensitivityError, match="swap coupon fixing"):
         euribor_swap_pricer(Swap("S2", "CP", "NET", (early_fixed, early_float)), projection)
     shifts = resolve_sensitivity(parse_sensitivity_xml(XML), registry(), "v1")[:1]
     base = {RATE: 0.02, second: 0.025}
@@ -181,3 +181,47 @@ def test_future_euribor_swap_discount_fd_converges_and_clean_equals_incremental(
             [s.npv for s in clean.scenarios], abs=1e-10)
     finally:
         index.clearFixings()
+
+
+def test_adjusted_march_schedule_rejects_ambient_asof_fixing():
+    import QuantLib as ql
+    asof = date(2024, 3, 26)
+    projection = {"asof": asof, "currency": "EUR", "index_name": "EUR-EURIBOR-6M",
+                  "day_counter": "A360", "knots": ((asof, 1.0),
+                  (date(2025, 3, 26), exp(-0.025)), (date(2026, 3, 26), exp(-0.05)))}
+    fixed = SwapLeg(True, "EUR", 1_000_000, "fixed", date(2024, 3, 31), date(2025, 3, 31),
+                    "1Y", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "30/360", fixed_rate=0.025)
+    floating = SwapLeg(False, "EUR", 1_000_000, "float", fixed.start, fixed.end,
+                       "6M", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "A360",
+                       index="EUR-EURIBOR-6M")
+    trade = Swap("S3", "CP", "NET", (fixed, floating))
+    start, end = ql.Date(31, 3, 2024), ql.Date(31, 3, 2025)
+    schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), ql.TARGET(),
+                           ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+    assert schedule[0] == ql.Date(28, 3, 2024)
+    assert ql.Euribor6M().fixingDate(schedule[0]) == ql.Date(26, 3, 2024)
+    with pytest.raises(UnsupportedSensitivityError, match="swap coupon fixing"):
+        euribor_swap_pricer(trade, projection)
+    old_date = ql.Settings.instance().evaluationDate
+    ql.Settings.instance().evaluationDate = ql.Date(26, 3, 2024)
+    index = ql.Euribor6M()
+    try:
+        discount = ql.FlatForward(ql.Date(26, 3, 2024), 0.02, ql.Actual365Fixed())
+        forward = ql.FlatForward(ql.Date(26, 3, 2024), 0.025, ql.Actual365Fixed())
+        priced_index = ql.Euribor6M(ql.YieldTermStructureHandle(forward))
+        fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), ql.TARGET(),
+                                     ql.ModifiedFollowing, ql.ModifiedFollowing,
+                                     ql.DateGeneration.Forward, False)
+        vanilla = ql.VanillaSwap(ql.VanillaSwap.Payer, 1_000_000, fixed_schedule, 0.025,
+                                 ql.Thirty360(ql.Thirty360.USA), schedule, priced_index,
+                                 0.0, ql.Actual360())
+        vanilla.setPricingEngine(ql.DiscountingSwapEngine(ql.YieldTermStructureHandle(discount)))
+        clean_npv = vanilla.NPV()
+        index.addFixing(ql.Date(26, 3, 2024), 0.9, True)
+        contaminated_npv = vanilla.NPV()
+        assert abs(contaminated_npv - clean_npv) > 10_000
+        with pytest.raises(UnsupportedSensitivityError, match="swap coupon fixing"):
+            euribor_swap_pricer(trade, projection)
+    finally:
+        index.clearFixings()
+        ql.Settings.instance().evaluationDate = old_date

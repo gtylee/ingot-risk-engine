@@ -192,12 +192,24 @@ def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
             or fixed.start <= projection_snapshot["asof"]):
         raise UnsupportedSensitivityError("swap is outside future-start EURIBOR-6M vanilla subset")
     import QuantLib as ql
-    start_date = ql.Date(floating.start.day, floating.start.month, floating.start.year)
-    first_fixing = ql.Euribor6M().fixingDate(start_date)
+    start = ql.Date(fixed.start.day, fixed.start.month, fixed.start.year)
+    end = ql.Date(fixed.end.day, fixed.end.month, fixed.end.year)
+    calendar = ql.TARGET()
+    fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), calendar,
+                                 ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+    float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), calendar,
+                                 ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
+    index_for_dates = ql.Euribor6M()
+    date_swap = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
+                               fixed.notional, fixed_schedule, fixed.fixed_rate,
+                               day_counter("30/360"), float_schedule, index_for_dates, 0.0,
+                               index_for_dates.dayCounter())
+    coupon_fixings = tuple(ql.as_floating_rate_coupon(coupon).fixingDate()
+                           for coupon in date_swap.floatingLeg())
     asof = projection_snapshot["asof"]
     asof_ql = ql.Date(asof.day, asof.month, asof.year)
-    if first_fixing <= asof_ql:
-        raise UnsupportedSensitivityError("first swap fixing is on or before asof; observed fixing policy required")
+    if not coupon_fixings or any(fixing <= asof_ql for fixing in coupon_fixings):
+        raise UnsupportedSensitivityError("swap coupon fixing is on or before asof; observed fixing policy required")
 
     def price(curve_snapshot: Mapping[str, object], _spots: Mapping[RiskFactorKey, float]) -> float:
         import QuantLib as ql
@@ -206,13 +218,6 @@ def euribor_swap_pricer(trade: Swap, projection_snapshot: Mapping[str, object]
         discount = runtime_eur_discount_curve(curve_snapshot)
         projection = runtime_ibor_curve(projection_snapshot)
         index = ql.Euribor6M(ql.YieldTermStructureHandle(projection))
-        start = ql.Date(fixed.start.day, fixed.start.month, fixed.start.year)
-        end = ql.Date(fixed.end.day, fixed.end.month, fixed.end.year)
-        calendar = ql.TARGET()
-        fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), calendar,
-                                     ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
-        float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), calendar,
-                                     ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Forward, False)
         vanilla = ql.VanillaSwap(ql.VanillaSwap.Payer if fixed.payer else ql.VanillaSwap.Receiver,
                                 fixed.notional, fixed_schedule, fixed.fixed_rate,
                                 day_counter("30/360"), float_schedule, index, 0.0, index.dayCounter())
