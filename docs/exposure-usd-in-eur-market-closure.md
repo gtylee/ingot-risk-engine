@@ -1,0 +1,11 @@
+# Exposure USD discounting under EUR collateral
+
+This bounded market builder uses the original Exposure XML and quotes at PythonORE input commit `e2dff507ce68d30a8f23aa067f4a7112270bf635` and the corresponding native ORE convention logic at `bf423b2bfe863914618ff8062a28c58038a0d0ab`. It verifies full source-file SHA-256 digests, all ordered curve segment keys, the EUR1D discount and EUR3M/USD3M projection references, spot quote identity, and exact convention fields before bootstrapping. No native ORE executable or saved curve output is used.
+
+The four EUR/USD forwards are quoted as points per 10,000 against spot `1.132337` USD per EUR. The FX convention has zero spot days, TARGET/US/UK advance calendar, following adjustment, and spot-relative tenors. QuantLib `FxSwapRateHelper` uses EUR1D as the known EUR collateral curve and bootstraps the unknown USD discount curve. Independent covered-interest parity checks reproduce all four points.
+
+The 11 basis quotes are for a 3M USD LIBOR flat leg and 3M EUR Euribor spread leg. The source convention resets the USD flat-leg notional, settles after two business days on TARGET/US/UK, and rolls modified following. QuantLib's `MtMCrossCurrencyBasisSwapRateHelper` is used with EUR as FX base and collateral currency, spread on the EUR base leg, and USD quote leg resettable. Independently constructed `MtMCrossCurrencyBasisSwap` instruments with a separate discounting engine reprice all 11 source basis spreads. This checks the reset, basis and FX orientation without relying on helper `impliedQuote()` alone.
+
+All 15 helper residuals are below `7.3e-14` in decimal quote units; independent forward residuals are below `8e-14`, and independent MtM swap fair-spread residuals are below `3e-16`. Exact pillar dates span 5 May 2016 to 9 February 2066. The bootstrap runs in a fresh process and returns fixed-node curves so unrelated QuantLib evaluation dates, fixings, and coupon mode cannot alter results.
+
+This closes the pinned deterministic USD-IN-EUR discount curve input. It does not select this curve in the scenario pricing pipeline, calibrate stochastic dynamics, or claim full Exposure XVA reproduction. Native ORE output comparison was not run in this task.
