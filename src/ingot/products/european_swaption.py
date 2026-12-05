@@ -116,8 +116,17 @@ class SwaptionPrice:
 def price_european_swaption(spec: EuropeanSwaptionSpec, *, asof: date,
                             discount_curve: ql.YieldTermStructureHandle,
                             forwarding_curve: ql.YieldTermStructureHandle) -> SwaptionPrice:
-    """Return signed EUR PV, restoring QuantLib's process-global evaluation date."""
+    """Return signed EUR PV before exercise, restoring QuantLib evaluation date.
+
+    Exercise-day valuation needs an explicit event-time/exercise policy that
+    this prerequisite does not carry. Post-expiry physical exercise can leave
+    swap obligations, so neither case is assigned a guessed zero trade PV.
+    """
     q_asof = _date(asof, "valuation")
+    if asof == spec.expiry:
+        raise ValueError("expiry-day valuation requires an explicit exercise event policy")
+    if asof > spec.expiry and spec.settlement == "Physical":
+        raise ValueError("post-expiry physical swaption requires exercise history and underlying obligations")
     try:
         discount_curve.currentLink()
         forwarding_curve.currentLink()
@@ -133,8 +142,8 @@ def price_european_swaption(spec: EuropeanSwaptionSpec, *, asof: date,
         if spec.premium is not None and _date(spec.premium.pay_date, "premium payment") >= q_asof:
             premium_pv = -position * spec.premium.amount * discount_curve.discount(_date(spec.premium.pay_date, "premium payment"))
         if _date(spec.expiry, "expiry") < q_asof:
-            # Without explicit exercise history there is no live option value.
-            # A future unconditional premium remains a separate cashflow.
+            # Cash settlement occurred at expiry by this contract's narrow
+            # convention; a later unconditional premium remains separate.
             return SwaptionPrice(0.0, premium_pv, premium_pv, None, None)
         u = spec.underlying
         start, end, expiry = _date(u.start_date, "swap start"), _date(u.end_date, "swap end"), _date(spec.expiry, "expiry")
@@ -174,7 +183,7 @@ def price_european_swaption(spec: EuropeanSwaptionSpec, *, asof: date,
             engine = ql.BlackSwaptionEngine(discount_curve, quote, ql.Actual365Fixed(),
                                             spec.displacement, annuity_model)
         option.setPricingEngine(engine)
-        option_pv = 0.0 if expiry < q_asof else float(option.NPV())
+        option_pv = float(option.NPV())
         return SwaptionPrice(position * option_pv, premium_pv,
                              position * option_pv + premium_pv, fair_rate, fixed_annuity)
     finally:

@@ -67,22 +67,58 @@ def test_premium_is_signed_separate_discounted_cashflow_and_survives_expiry():
     assert long.premium_pv == pytest.approx(expected, abs=1e-12)
     assert short.premium_pv == pytest.approx(-expected, abs=1e-12)
     assert long.total_pv == pytest.approx(long.option_pv + expected, abs=1e-12)
-    expired = price(spec(premium=premium), asof=date(2026, 1, 3))
+    expired = price(spec(premium=premium, settlement="Cash",
+                         settlement_method="ParYieldCurve", settlement_date=EXPIRY),
+                    asof=date(2026, 1, 3))
     assert expired.option_pv == 0
     assert expired.premium_pv < 0
-    after_start = price(spec(premium=premium), asof=date(2026, 1, 12))
+    after_start = price(spec(premium=premium, settlement="Cash",
+                             settlement_method="ParYieldCurve", settlement_date=EXPIRY),
+                        asof=date(2026, 1, 12))
     assert after_start.option_pv == after_start.premium_pv == 0
-    assert after_start.fair_rate is None
     paid = price(spec(premium=Premium(2500, date(2025, 1, 1))))
     assert paid.premium_pv == 0
+    due_today = price(spec(premium=Premium(2500, ASOF)))
+    assert due_today.premium_pv == -2500
+    due_today_short = price(spec(premium=Premium(2500, ASOF), long=False))
+    assert due_today_short.premium_pv == 2500
 
 
-def test_zero_volatility_and_at_expiry_intrinsic():
+def test_zero_volatility_before_expiry_intrinsic():
     zero = price(spec(volatility=0.0))
     assert zero.option_pv == pytest.approx(zero.fixed_annuity * max(zero.fair_rate - .03, 0), abs=1e-8)
-    at_expiry = price(spec(), asof=EXPIRY)
-    assert at_expiry.option_pv == pytest.approx(
-        at_expiry.fixed_annuity * max(at_expiry.fair_rate - .03, 0), abs=1e-8)
+
+
+@pytest.mark.parametrize("payer,strike", [(True, .01), (False, .05)])
+@pytest.mark.parametrize("include_event", [False, True])
+def test_itm_expiry_day_fails_closed_independent_of_global_event_setting(payer, strike, include_event):
+    settings = ql.Settings.instance()
+    old_date, old_event = settings.evaluationDate, settings.includeReferenceDateEvents
+    settings.includeReferenceDateEvents = include_event
+    try:
+        contract = spec(underlying=replace(spec().underlying, payer=payer, fixed_rate=strike),
+                        premium=Premium(2500, EXPIRY))
+        with pytest.raises(ValueError, match="expiry-day valuation"):
+            price(contract, asof=EXPIRY)
+        assert settings.includeReferenceDateEvents == include_event
+        assert settings.evaluationDate == old_date
+    finally:
+        settings.includeReferenceDateEvents = old_event
+        settings.evaluationDate = old_date
+
+
+@pytest.mark.parametrize("include_event", [False, True])
+def test_post_expiry_physical_trade_requires_exercise_history(include_event):
+    settings = ql.Settings.instance()
+    old_event = settings.includeReferenceDateEvents
+    settings.includeReferenceDateEvents = include_event
+    try:
+        with pytest.raises(ValueError, match="exercise history and underlying obligations"):
+            price(spec(underlying=replace(spec().underlying, fixed_rate=.01)),
+                  asof=date(2026, 1, 3))
+        assert settings.includeReferenceDateEvents == include_event
+    finally:
+        settings.includeReferenceDateEvents = old_event
 
 
 @pytest.mark.parametrize("method", ["ParYieldCurve", "CollateralizedCashPrice"])
