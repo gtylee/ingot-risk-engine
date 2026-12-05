@@ -28,13 +28,18 @@ class MinimalEurQuoteTarget:
     requested_basket: tuple[tuple[str, str], ...]
     source_hashes: tuple[tuple[str, str], ...]
 
-    @property
-    def missing_basket_quotes(self) -> tuple[tuple[str, str], ...]:
-        return tuple(pair for pair in self.requested_basket if pair != ("1Y", "1Y"))
 
-    def require_complete_basket(self) -> None:
-        if self.missing_basket_quotes:
-            raise ValueError(f"MinimalSetup calibration basket lacks raw EUR lognormal quotes: {self.missing_basket_quotes}")
+@dataclass(frozen=True, slots=True)
+class MinimalEurSurfaceBasket:
+    """Eleven dated QL Black targets evaluated on one observed constant surface."""
+    instruments: tuple[SwaptionInstrument, ...]
+    evaluated_points: tuple[tuple[str, str, date, float, float], ...]
+    observation: MinimalEurQuoteTarget
+    surface_type: str = "QuantLib ConstantSwaptionVolatility"
+
+    def __post_init__(self):
+        if len(self.instruments)!=len(self.observation.requested_basket) or len(self.evaluated_points)!=len(self.instruments):
+            raise ValueError("surface basket must cover every configured point")
 
 
 def build_minimal_eur_quote_target(input_dir: str | Path, discount_curve: DateDiscountCurve,
@@ -76,6 +81,8 @@ def build_minimal_eur_quote_target(input_dir: str | Path, discount_curve: DateDi
     vol_node=xml["curveconfig.xml"].find("./SwaptionVolatilities/SwaptionVolatility[CurveId='EUR_SWPTN']")
     if vol_node is None: raise ValueError("MinimalSetup EUR swaption volatility definition is missing")
     required(vol_node,"./VolatilityType","Lognormal")
+    required(vol_node,"./Dimension","ATM")
+    required(vol_node,"./Extrapolation","Flat")
     required(vol_node,"./DayCounter","Actual/365 (Fixed)")
     required(vol_node,"./Calendar","TARGET")
     required(vol_node,"./BusinessDayConvention","Following")
@@ -124,3 +131,51 @@ def build_minimal_eur_quote_target(input_dir: str | Path, discount_curve: DateDi
         raise ArithmeticError("normal-equivalent target does not reprice the QuantLib Black target")
     return MinimalEurQuoteTarget(instrument,"Lognormal",vol,float(target),normal,
                                  discount_id,projection_id,basket,hashes)
+
+
+def build_minimal_eur_surface_basket(input_dir: str | Path, discount_curve: DateDiscountCurve,
+                                     projection_curve: DateDiscountCurve) -> MinimalEurSurfaceBasket:
+    """Evaluate all configured EUR points on ORE's one-quote constant vol surface."""
+    import QuantLib as ql
+
+    observed=build_minimal_eur_quote_target(input_dir,discount_curve,projection_curve)
+    asof=observed.instrument.asof
+    q_asof=ql.Date(asof.day,asof.month,asof.year)
+    calendar=ql.TARGET()
+    surface=ql.ConstantSwaptionVolatility(q_asof,calendar,ql.Following,
+                                          observed.source_volatility,ql.Actual365Fixed(),
+                                          ql.ShiftedLognormal)
+    instruments=[]; points=[]
+    convention=observed.instrument.convention
+    def pydate(value): return date(value.year(),value.month(),value.dayOfMonth())
+    for expiry_text,term_text in observed.requested_basket:
+        try:
+            expiry_period=ql.Period(expiry_text)
+            term_period=ql.Period(term_text)
+        except Exception as exc:
+            raise ValueError("unsupported MinimalSetup calibration tenor") from exc
+        expiry=calendar.advance(q_asof,expiry_period,ql.Following)
+        start=calendar.advance(expiry,2,ql.Days,ql.Following)
+        end=calendar.advance(start,term_period,ql.ModifiedFollowing)
+        volatility=float(surface.volatility(expiry,term_period,0.0))
+        provisional=SwaptionQuote(f"EUR-{expiry_text}x{term_text}-ATM",pydate(expiry),
+                                  pydate(start),pydate(end),None,0.,
+                                  volatility_day_counter="ACT/365F",
+                                  provenance=f"constant-surface:{observed.instrument.quote.provenance}:{expiry_text}x{term_text}")
+        resolved=compile_instrument(provisional,asof,discount_curve,convention,
+                                    projection_curve=projection_curve)
+        if resolved.forward<=0: raise ValueError("lognormal Black target requires a positive basket forward")
+        target=float(ql.blackFormula(ql.Option.Call,resolved.forward,resolved.forward,
+                                     volatility*sqrt(resolved.quote_expiry_time),resolved.annuity))
+        normal=normal_vol_from_price(target,resolved.forward,resolved.forward,
+                                      resolved.quote_expiry_time,resolved.annuity,True)
+        quote=SwaptionQuote(provisional.quote_id,provisional.expiry,provisional.swap_start,
+                            provisional.swap_end,None,normal,provenance=provisional.provenance,
+                            volatility_day_counter="ACT/365F")
+        instrument=compile_instrument(quote,asof,discount_curve,convention,
+                                      projection_curve=projection_curve)
+        if abs(instrument.target_price-target)>1e-12:
+            raise ArithmeticError("basket normal-equivalent price does not match QuantLib Black target")
+        instruments.append(instrument)
+        points.append((expiry_text,term_text,pydate(expiry),volatility,target))
+    return MinimalEurSurfaceBasket(tuple(instruments),tuple(points),observed)
