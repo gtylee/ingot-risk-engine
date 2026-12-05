@@ -7,6 +7,7 @@ from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from typing import Sequence
+import re
 
 from ingot.market_builders import IborQuote, build_ibor_snapshot, runtime_ibor_curve
 from ingot.market_builders.ibor import SUPPORTED
@@ -15,6 +16,32 @@ from ingot.market_types import BuiltMarket
 from ingot.risk_factors import (QuoteKey, RiskFactorDefinition, RiskFactorKey,
                                 RiskFactorRegistry)
 from .conventions import _pydate
+
+
+def _validate_quote_economics(quote_id: str, kind: str, tenor: str,
+                              currency: str, index_months: int,
+                              fixing_days: int) -> None:
+    """Keep each declared helper aligned with the ORE quote's economic axis."""
+    parts = quote_id.upper().split("/")
+    if kind == "deposit":
+        expected = ("MM", "RATE", currency, f"{fixing_days}D", f"{index_months}M")
+        if tuple(parts) != expected or tenor.upper() != expected[-1]:
+            raise ValueError("deposit quote settlement lag or index tenor differs from helper")
+    elif kind == "fra":
+        if (len(parts) != 5 or tuple(parts[:3]) != ("FRA", "RATE", currency)
+                or not all(re.fullmatch(r"[0-9]+M", token) for token in parts[3:])):
+            raise ValueError("FRA quote must declare exact start and end months")
+        start, end = (int(token[:-1]) for token in parts[3:])
+        if start <= 0 or end - start != index_months or tenor.lower() != f"{start}x{end}":
+            raise ValueError("FRA quote endpoints differ from helper tenor or named index")
+    elif kind == "swap":
+        if (len(parts) != 6 or tuple(parts[:3]) != ("IR_SWAP", "RATE", currency)
+                or parts[3] != f"{fixing_days}D" or parts[4] != f"{index_months}M"
+                or not re.fullmatch(r"[1-9][0-9]*Y", parts[5])
+                or tenor.upper() != parts[5]):
+            raise ValueError("swap quote maturity, settlement lag or index tenor differs from helper")
+    else:
+        raise ValueError("unsupported raw IBOR helper kind")
 
 
 def build_raw_named_index_market(
@@ -61,10 +88,8 @@ def build_raw_named_index_market(
     quotes = []
     definitions = []
     for quote_id, kind, tenor in specs:
-        if kind not in {"deposit", "fra", "swap"} or not quote_id.startswith(
-                {"deposit": "MM/RATE/", "fra": "FRA/RATE/", "swap": "IR_SWAP/RATE/"}[kind]
-                + convention.currency + "/"):
-            raise ValueError("quote ID and helper kind/currency disagree")
+        _validate_quote_economics(quote_id, kind, tenor, convention.currency,
+                                  convention.tenor_months, convention.fixing_days)
         factor = RiskFactorKey("INDEX_CURVE", key,
                                {"instrument": kind, "tenor": tenor, "source": quote_id})
         quotes.append(IborQuote(quote_id, kind, tenor, raw[quote_id], factor))

@@ -153,3 +153,18 @@ def test_explicit_raw_ibor_quotes_build_separate_projection_and_reprice_helpers(
     with pytest.raises(ValueError, match="exactly match"):
         build_raw_named_index_market(market, "EUR-EURIBOR-6M", quote_file,
                                      quote_specs[:-1], projection_curve_id="EUR6M-PROJECTION")
+
+
+@pytest.mark.parametrize("quote_id,kind,tenor,match", [
+    ("MM/RATE/EUR/2D/6M", "deposit", "3M", "deposit quote"),
+    ("MM/RATE/EUR/1D/6M", "deposit", "6M", "deposit quote"),
+    ("FRA/RATE/EUR/6M/12M", "fra", "3x9", "FRA quote"),
+    ("FRA/RATE/EUR/6M/13M", "fra", "6x13", "FRA quote"),
+    ("IR_SWAP/RATE/EUR/2D/6M/2Y", "swap", "3Y", "swap quote"),
+    ("IR_SWAP/RATE/EUR/1D/6M/2Y", "swap", "2Y", "swap quote"),
+    ("IR_SWAP/RATE/EUR/2D/3M/2Y", "swap", "2Y", "swap quote"),
+])
+def test_raw_quote_id_cannot_disagree_with_helper_economics(quote_id, kind, tenor, match):
+    from ingot.market.raw_projection import _validate_quote_economics
+    with pytest.raises(ValueError, match=match):
+        _validate_quote_economics(quote_id, kind, tenor, "EUR", 6, 2)
