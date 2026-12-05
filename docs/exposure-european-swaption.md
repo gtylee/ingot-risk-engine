@@ -17,7 +17,16 @@ forward and fixed strike, queries normal variance at the source exercise date
 and rounded swap length, and applies the Bachelier formula. For cash settlement
 it uses the source `ParYieldCurve` annuity; physical settlement uses the
 discounted fixed-leg annuity. The explicit premiums are separate discounted
-cashflows with the source long/short sign.
+cashflows with the source long/short sign. The underlying option call/put is
+selected from the source fixed-leg payer flag, after checking that fixed and
+floating payer flags describe opposite sides of one swap.
+
+QuantLib's Ibor coupon convention is process-global. The report pins the source
+at-par coupon convention across market construction and pricing, constructs
+each Ibor coupon with that convention explicitly, and restores the caller's
+coupon mode and evaluation date on success or failure. This keeps the same
+source hashes from producing different prices when the caller started in
+indexed-coupon mode.
 
 ## Computed subset
 
@@ -39,11 +48,15 @@ targets. No pinned `Output/swaption/npv.csv` or `flows.csv` files are present.
 
 The returned `npv_csv`, `cashflows_csv`, and `additional_results_csv` contain
 only this five-trade European subset. They are not replacements for the
-requested whole-portfolio reports. The cashflow rows represent the source
-underlying swap legs: all future EURIBOR coupons are projected and separately
-reported; their signed discounted amounts reconcile to the underlying swap
-NPV. The native additional-results shape carries the swaption trade-data map
-and source Bachelier-engine values, including both `underlyingNPV` spellings.
+requested whole-portfolio reports. The cashflow rows include both source
+underlying swap legs and each explicit premium leg. All future EURIBOR coupons
+are projected and separately reported; their signed discounted amounts
+reconcile to the underlying swap NPV. Premium rows use the source `Premium`
+flow type, leg number, signed amount, and discount factor, and their present
+values reconcile to the separate premium PV in the NPV decomposition. The
+native additional-results shape carries the selected European swaption builder
+configuration, swaption trade-data map, and source Bachelier-engine values,
+including both `underlyingNPV` spellings.
 
 ## Explicit exclusions
 

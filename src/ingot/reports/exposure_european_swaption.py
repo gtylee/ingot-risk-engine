@@ -539,8 +539,8 @@ def _price_contract(
         [contract.notional], float_schedule, index, float_day_count,
         _business_day_convention(contract.float_payment_convention),
         [], [1.0], [contract.float_spread],
+        withIndexedCoupons=False,
     )
-    ql.setCouponPricer(floating_leg, ql.BlackIborCouponPricer())
     fixed_sign = -1.0 if contract.fixed_payer else 1.0
     float_sign = -1.0 if contract.floating_payer else 1.0
     exercise = _ql_date(contract.exercise_date)
@@ -581,6 +581,16 @@ def _price_contract(
     forward = -floating_npv / fixed_bps - spread_correction
     strike = weighted_fixed_rate - spread_correction + simple_cf_correction
     underlying_npv = fixed_npv + floating_npv + simple_cf_npv
+    if contract.fixed_payer == contract.floating_payer:
+        raise ExposureEuropeanSwaptionError(
+            f"{contract.trade_id} must have opposite fixed and floating payer flags"
+        )
+    underlying_is_payer = contract.fixed_payer
+    expected_fixed_bps_sign = -1.0 if underlying_is_payer else 1.0
+    if fixed_bps * expected_fixed_bps_sign <= 0:
+        raise ExposureEuropeanSwaptionError(
+            f"{contract.trade_id} fixed-leg sign does not match its source swap direction"
+        )
     first_accrual_start = min(c.accrualStartDate() for c in fixed_coupons)
     last_accrual_end = max(c.accrualEndDate() for c in floating_coupons)
     swap_length, swap_period = _source_swap_length(first_accrual_start, last_accrual_end)
@@ -589,7 +599,7 @@ def _price_contract(
     if variance < 0.0 or not math.isfinite(variance) or time_to_expiry <= 0:
         raise ExposureEuropeanSwaptionError(f"invalid variance or time for {contract.trade_id}")
     std_dev = math.sqrt(variance)
-    option_type = ql.Option.Put if fixed_bps > 0 else ql.Option.Call
+    option_type = ql.Option.Call if underlying_is_payer else ql.Option.Put
     if contract.settlement == "Physical":
         annuity = abs(fixed_bps)
     else:
@@ -713,6 +723,40 @@ def _cashflow_rows(
                 "EffectiveCapVolatility": NA,
             }
             rows.append(row)
+    if contract.premium_pay_date is not None and contract.premium_amount:
+        pay_date = _ql_date(contract.premium_pay_date)
+        amount = -contract.position_sign * contract.premium_amount
+        df = 0.0 if pay_date < asof else float(discount.discount(pay_date))
+        pv = amount * df
+        rows.append({
+            "#TradeId": contract.trade_id,
+            "Type": "Swaption",
+            "CashflowNo": 1,
+            "LegNo": 2,
+            "PayDate": contract.premium_pay_date.isoformat(),
+            "FlowType": "Premium",
+            "Amount": amount,
+            "Currency": contract.premium_currency,
+            "Coupon": NA,
+            "Accrual": NA,
+            "AccrualStartDate": NA,
+            "AccrualEndDate": NA,
+            "AccruedAmount": NA,
+            "fixingDate": NA,
+            "fixingValue": NA,
+            "Notional": NA,
+            "DiscountFactor": df,
+            "PresentValue": pv,
+            "FXRate(Local-Base)": 1.0,
+            "PresentValue(Base)": pv,
+            "BaseCurrency": "EUR",
+            "FloorStrike": NA,
+            "CapStrike": NA,
+            "FloorVolatility": NA,
+            "CapVolatility": NA,
+            "EffectiveFloorVolatility": NA,
+            "EffectiveCapVolatility": NA,
+        })
     return tuple(rows)
 
 
@@ -760,6 +804,11 @@ def _result_sets(
         float_amount = abs(float(float_row["Amount"]))
         fixed_amount = abs(float(fixed_row["Amount"]))
         trade_data = {
+            "PricingConfigProductType": NativeAdditionalResult(
+                "vector_string", ("EuropeanSwaption", "EuropeanSwaption_NonStandard"),
+            ),
+            "PricingConfigModel": NativeAdditionalResult("string", "BlackBachelier"),
+            "PricingConfigEngine": NativeAdditionalResult("string", "BlackBachelierSwaptionEngine"),
             "isdaAssetClass": NativeAdditionalResult("string", "Interest Rate"),
             "isdaBaseProduct": NativeAdditionalResult("string", "Option"),
             "isdaSubProduct": NativeAdditionalResult("string", "Swaption"),
@@ -822,10 +871,11 @@ def _render_flows(prices: tuple[EuropeanSwaptionPrice, ...]) -> str:
     for price in prices:
         for item in price.cashflow_rows:
             rows.append(tuple(
-                item[column] if column not in {"Amount", "Coupon", "Accrual", "AccruedAmount",
-                                               "Notional", "DiscountFactor", "PresentValue",
-                                               "FXRate(Local-Base)", "PresentValue(Base)"}
-                else f"{float(item[column]):.15g}"
+                (item[column] if item[column] == NA else f"{float(item[column]):.15g}")
+                if column in {"Amount", "Coupon", "Accrual", "AccruedAmount", "Notional",
+                              "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
+                              "PresentValue(Base)"}
+                else item[column]
                 for column in FLOW_COLUMNS
             ))
     return _render_csv(FLOW_COLUMNS, rows)
@@ -872,7 +922,7 @@ def _analytic_scope(root: ET.Element) -> tuple[tuple[str, str], ...]:
     )
 
 
-def build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanSwaptionReport:
+def _build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanSwaptionReport:
     """Price the pinned raw European subset and return subset CSVs plus provenance.
 
     The return values are deliberately named subset reports, not replacements
@@ -948,6 +998,28 @@ def build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanSw
             _result_sets(contracts, prices, asof=asof), precision=12,
         ),
     )
+
+
+def build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanSwaptionReport:
+    """Build the pinned report under ORE's source QuantLib coupon convention.
+
+    QuantLib exposes the Ibor coupon convention as process-global state. ORE's
+    pinned source uses the legacy at-par convention; hold that setting across
+    source market construction and pricing, and restore both it and the caller's
+    evaluation date even if report construction fails.
+    """
+    settings = ql.Settings.instance()
+    original_evaluation_date = settings.evaluationDate
+    original_at_par_mode = bool(ql.IborCoupon.usingAtParCoupons())
+    try:
+        ql.IborCoupon.createAtParCoupons()
+        return _build_exposure_european_swaption_report(ore_xml)
+    finally:
+        settings.evaluationDate = original_evaluation_date
+        if original_at_par_mode:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
 
 
 __all__ = [

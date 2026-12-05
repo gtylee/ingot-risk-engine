@@ -44,6 +44,7 @@ def test_signed_multileg_bachelier_prices_and_cash_premium(report):
     physical = by_id["EuropeanSwaptionPhysical"]
     assert cash.option_pv == pytest.approx(1_054_339.0922337044, abs=1e-7)
     assert physical.option_pv == pytest.approx(1_058_929.0685803446, abs=1e-7)
+    assert by_id["Swaption"].option_pv == pytest.approx(-7_381_160.939170763, abs=1e-6)
     assert cash.additional_results["fixedBps"] > 0
     assert cash.additional_results["floatingBps"] < 0
     assert cash.additional_results["atmForward"] == pytest.approx(0.01567540601593385, abs=1e-14)
@@ -86,8 +87,8 @@ def test_cashflow_subset_projects_every_euribor_coupon_and_reconciles_underlying
     expected_counts = {
         "EuropeanSwaptionCash": 50,
         "EuropeanSwaptionPhysical": 50,
-        "EuropeanSwaptionCashPremium": 50,
-        "EuropeanSwaptionPhysicalPremium": 50,
+        "EuropeanSwaptionCashPremium": 51,
+        "EuropeanSwaptionPhysicalPremium": 51,
         "Swaption": 105,
     }
     assert len(report.cashflows_csv.splitlines()) == 1 + sum(expected_counts.values())
@@ -97,10 +98,26 @@ def test_cashflow_subset_projects_every_euribor_coupon_and_reconciles_underlying
         assert len(rows_for_trade) == expected_counts[price.trade_id]
         floating = [row for row in rows_for_trade if row["LegNo"] == "0"]
         fixed = [row for row in rows_for_trade if row["LegNo"] == "1"]
+        premiums = [row for row in rows_for_trade if row["FlowType"] == "Premium"]
         assert all(row["FlowType"] == "InterestProjected" for row in floating)
         assert all(row["fixingDate"] != "#N/A" and row["fixingValue"] != "#N/A" for row in floating)
         assert all(row["FlowType"] == "Interest" for row in fixed)
-        pv_sum = sum(float(row["PresentValue"]) for row in rows_for_trade)
+        assert len(premiums) == (1 if price.premium_pv else 0)
+        if premiums:
+            premium = premiums[0]
+            assert premium["LegNo"] == "2" and premium["CashflowNo"] == "1"
+            assert premium["Currency"] == "EUR"
+            assert float(premium["Amount"]) < 0.0
+            assert float(premium["PresentValue"]) == pytest.approx(price.premium_pv, abs=1e-7)
+            for field in (
+                "Coupon", "Accrual", "AccrualStartDate", "AccrualEndDate", "AccruedAmount",
+                "fixingDate", "fixingValue", "Notional", "FloorStrike", "CapStrike",
+                "FloorVolatility", "CapVolatility", "EffectiveFloorVolatility",
+                "EffectiveCapVolatility",
+            ):
+                assert premium[field] == "#N/A"
+        underlying_rows = [row for row in rows_for_trade if row["LegNo"] in {"0", "1"}]
+        pv_sum = sum(float(row["PresentValue"]) for row in underlying_rows)
         expected = price.underlying_npv * (1 if price.trade_id != "Swaption" else -1)
         assert pv_sum == pytest.approx(expected, abs=1e-7)
 
@@ -126,11 +143,68 @@ def test_report_keeps_whole_portfolio_exclusions_and_analytics_explicit(report):
         assert (trade_id, "annuity") in keys
         assert (trade_id, "underlyingNpv") in keys
         assert (trade_id, "instMultiplier") in keys
+    result_values = {(row["#TradeId"], row["ResultId"]): (row["ResultType"], row["ResultValue"])
+                     for row in additional}
+    for trade_id in (
+        "EuropeanSwaptionCash", "EuropeanSwaptionPhysical", "EuropeanSwaptionCashPremium",
+        "EuropeanSwaptionPhysicalPremium", "Swaption",
+    ):
+        assert result_values[(trade_id, "PricingConfigProductType[0]")] == (
+            "string", "EuropeanSwaption",
+        )
+        assert result_values[(trade_id, "PricingConfigProductType[1]")] == (
+            "string", "EuropeanSwaption_NonStandard",
+        )
+        assert result_values[(trade_id, "PricingConfigModel")] == ("string", "BlackBachelier")
+        assert result_values[(trade_id, "PricingConfigEngine")] == (
+            "string", "BlackBachelierSwaptionEngine",
+        )
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_report_pins_at_par_coupon_mode_and_restores_caller_quantlib_state():
+    settings = ql.Settings.instance()
+    caller_date = settings.evaluationDate
+    caller_mode = bool(ql.IborCoupon.usingAtParCoupons())
+    marker_date = ql.Date(17, ql.January, 2001)
+    reports = []
+    try:
+        settings.evaluationDate = marker_date
+        for start_at_par in (True, False):
+            (ql.IborCoupon.createAtParCoupons if start_at_par
+             else ql.IborCoupon.createIndexedCoupons)()
+            report = build_exposure_european_swaption_report(SOURCE)
+            reports.append({
+                value.trade_id: (value.option_pv, value.premium_pv, value.npv)
+                for value in report.prices
+            })
+            assert bool(ql.IborCoupon.usingAtParCoupons()) is start_at_par
+            assert settings.evaluationDate == marker_date
+        assert reports[0].keys() == reports[1].keys()
+        for trade_id in reports[0]:
+            assert reports[0][trade_id] == pytest.approx(reports[1][trade_id], abs=1e-9)
+    finally:
+        settings.evaluationDate = caller_date
+        (ql.IborCoupon.createAtParCoupons if caller_mode
+         else ql.IborCoupon.createIndexedCoupons)()
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
 def test_mutated_entrypoint_is_rejected_before_pricing(tmp_path):
     altered = tmp_path / "ore_swaption.xml"
     altered.write_bytes(SOURCE.read_bytes() + b"\n<!-- local mutation -->\n")
-    with pytest.raises(ExposureEuropeanSwaptionError, match="source oreXml differs"):
-        build_exposure_european_swaption_report(altered)
+    settings = ql.Settings.instance()
+    caller_date = settings.evaluationDate
+    caller_mode = bool(ql.IborCoupon.usingAtParCoupons())
+    marker_date = ql.Date(17, ql.January, 2001)
+    try:
+        settings.evaluationDate = marker_date
+        ql.IborCoupon.createIndexedCoupons()
+        with pytest.raises(ExposureEuropeanSwaptionError, match="source oreXml differs"):
+            build_exposure_european_swaption_report(altered)
+        assert settings.evaluationDate == marker_date
+        assert not ql.IborCoupon.usingAtParCoupons()
+    finally:
+        settings.evaluationDate = caller_date
+        (ql.IborCoupon.createAtParCoupons if caller_mode
+         else ql.IborCoupon.createIndexedCoupons)()
