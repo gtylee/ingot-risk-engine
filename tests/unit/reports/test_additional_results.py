@@ -6,7 +6,8 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ingot.reports.additional_results import (
-    ADDITIONAL_RESULTS_FILENAME, AdditionalCashflowResult, AdditionalTradeResults,
+    ADDITIONAL_RESULTS_FILENAME, AdditionalCashflowResult, AdditionalResultsEventContext,
+    AdditionalTradeResults,
     NativeAdditionalResult, NativeAdditionalResultSet,
     populate_fx_forward_additional_results, render_additional_results, render_configured_additional_results,
     render_native_additional_results,
@@ -52,6 +53,21 @@ def _fx(**overrides):
         "valueDate": date(2027, 1, 5), "payDate": date(2027, 1, 5),
         "settlement": "Physical",
     }, instrument, multiplier=-1.0)
+
+
+def _source_hashes():
+    return tuple((key, "a" * 64) for key in (
+        "curveconfig", "conventions", "market", "ore_fx", "portfolio", "pricingengine",
+    ))
+
+
+def _option_trade_data():
+    return {
+        "isdaAssetClass": "Foreign Exchange", "isdaBaseProduct": "Vanilla Option",
+        "isdaSubProduct": "", "isdaTransaction": "",
+        "boughtCurrency": "EUR", "boughtAmount": 1_000_000.0,
+        "soldCurrency": "USD", "soldAmount": 1_100_000.0,
+    }
 
 
 def _raw_exposure_fx_forward():
@@ -101,6 +117,99 @@ def test_default_precision_and_no_empty_placeholder_report():
     incomplete = {"legNPV[1]": 1.0}
     with pytest.raises(ValueError, match="missing required"):
         AdditionalTradeResults("x", "Swap", "DiscountingSwapEngine", incomplete, {})
+
+
+def test_reduced_fx_forward_result_map_requires_matching_same_day_source_context():
+    complete = _fx()
+    reduced = {key: complete.instrument_results[key] for key in (
+        "fairForwardRate", "currency[1]", "currency[2]",
+    )}
+    with pytest.raises(ValueError, match="source-bound event context"):
+        AdditionalTradeResults(
+            complete.trade_id, complete.product, complete.engine,
+            complete.trade_data, reduced,
+        )
+
+    context = AdditionalResultsEventContext.bind(
+        trade_id=complete.trade_id,
+        product="FxForward",
+        event_status="settled",
+        event_date=date(2026, 1, 5),
+        valuation_date=date(2026, 1, 5),
+        source_sha256=_source_hashes(),
+        trade_data=complete.trade_data,
+    )
+    with pytest.raises(ValueError, match="pay date on the valuation date"):
+        AdditionalTradeResults(
+            complete.trade_id, complete.product, complete.engine,
+            complete.trade_data, reduced, complete.multiplier, context,
+        )
+
+    bad_value_date = {**complete.trade_data, "valueDate": date(2028, 1, 6)}
+    same_day_context = AdditionalResultsEventContext.bind(
+        trade_id=complete.trade_id,
+        product="FxForward",
+        event_status="settled",
+        event_date=date(2027, 1, 5),
+        valuation_date=date(2027, 1, 5),
+        source_sha256=_source_hashes(),
+        trade_data=bad_value_date,
+    )
+    with pytest.raises(ValueError, match="pay date on the valuation date"):
+        AdditionalTradeResults(
+            complete.trade_id, complete.product, complete.engine,
+            bad_value_date, reduced, complete.multiplier, same_day_context,
+        )
+
+
+def test_empty_fx_option_result_map_requires_matching_expired_source_context():
+    from dataclasses import replace
+
+    data = _option_trade_data()
+    with pytest.raises(ValueError, match="source-bound event context"):
+        AdditionalTradeResults(
+            "FX_OPTION", "FxOption", "AnalyticEuropeanEngine", data, {},
+        )
+
+    future_context = AdditionalResultsEventContext.bind(
+        trade_id="FX_OPTION",
+        product="FxOption",
+        event_status="expired",
+        event_date=date(2027, 1, 5),
+        valuation_date=date(2026, 1, 5),
+        source_sha256=_source_hashes(),
+        trade_data=data,
+    )
+    with pytest.raises(ValueError, match="must have expired by valuation date"):
+        AdditionalTradeResults(
+            "FX_OPTION", "FxOption", "AnalyticEuropeanEngine", data, {},
+            1_000_000.0, future_context,
+        )
+
+    expired_context = AdditionalResultsEventContext.bind(
+        trade_id="FX_OPTION",
+        product="FxOption",
+        event_status="expired",
+        event_date=date(2026, 1, 5),
+        valuation_date=date(2026, 1, 5),
+        source_sha256=_source_hashes(),
+        trade_data=data,
+    )
+    changed_data = {**data, "soldAmount": 1_200_000.0}
+    with pytest.raises(ValueError, match="do not match the bound source trade data"):
+        AdditionalTradeResults(
+            "FX_OPTION", "FxOption", "AnalyticEuropeanEngine", changed_data, {},
+            1_000_000.0, expired_context,
+        )
+    other_source = replace(
+        expired_context,
+        source_sha256=tuple((key, "b" * 64) for key, _ in expired_context.source_sha256),
+    )
+    with pytest.raises(ValueError, match="do not match the bound source trade data"):
+        AdditionalTradeResults(
+            "FX_OPTION", "FxOption", "AnalyticEuropeanEngine", data, {},
+            1_000_000.0, other_source,
+        )
 
 
 @pytest.mark.parametrize("bad", ["vega", "arbitraryResult"])

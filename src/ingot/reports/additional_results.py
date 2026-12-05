@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from hashlib import sha256
+import json
 from math import isclose, isfinite
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -123,6 +125,7 @@ class AdditionalTradeResults:
     trade_data: Mapping[str, object]
     instrument_results: Mapping[str, object]
     multiplier: float = 1.0
+    event_context: AdditionalResultsEventContext | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trade_id", name(self.trade_id, "additional-results trade id"))
@@ -133,6 +136,8 @@ class AdditionalTradeResults:
             raise ValueError(f"unsupported {self.product} additional-results engine {self.engine!r}")
         if not isinstance(self.trade_data, Mapping) or not isinstance(self.instrument_results, Mapping):
             raise ValueError("additional results require trade and instrument mappings")
+        if self.event_context is not None and not isinstance(self.event_context, AdditionalResultsEventContext):
+            raise ValueError("event_context must be an AdditionalResultsEventContext")
         trade = dict(self.trade_data)
         instrument = dict(self.instrument_results)
         _, trade_keys, instrument_keys, required_trade, required_instrument = _PRODUCTS[self.product]
@@ -194,19 +199,50 @@ class AdditionalTradeResults:
             if keys != _FX_ENGINE_MINIMUM and keys not in (
                     required_live_keys, set(_FX_ENGINE)):
                 raise ValueError("FX forward engine results must be complete for live or same-day settlement")
-            if keys != _FX_ENGINE_MINIMUM:
+            if keys == _FX_ENGINE_MINIMUM:
+                context = self._validated_event_context(trade, "settled")
+                if (context.event_date != trade["payDate"]
+                        or context.valuation_date != trade["payDate"]
+                        or trade["valueDate"] > context.valuation_date):
+                    raise ValueError("reduced FX forward results require the source pay date on the valuation date")
+            else:
                 cashflows = instrument["cashFlowResults"]
                 if (len(cashflows) != 2 or {flow.currency for flow in cashflows} !=
                         {trade["soldCurrency"], trade["boughtCurrency"]}
                         or any(flow.pay_date != trade["payDate"] for flow in cashflows)):
                     raise ValueError("physical FX cashFlowResults must contain both pay-date currencies")
-        if self.product == "FxOption" and instrument:
-            cashflows = instrument["cashFlowResults"]
-            if len(cashflows) != 1 or cashflows[0].currency != "":
-                raise ValueError("live FX option CashFlowResults must match the native unit expected-flow record")
+        if self.product == "FxOption":
+            if instrument:
+                cashflows = instrument["cashFlowResults"]
+                if len(cashflows) != 1 or cashflows[0].currency != "":
+                    raise ValueError("live FX option CashFlowResults must match the native unit expected-flow record")
+            else:
+                context = self._validated_event_context(trade, "expired")
+                if context.event_date > context.valuation_date:
+                    raise ValueError("an FX option without engine results must have expired by valuation date")
         _format(self.multiplier, "double", 6, "instMultiplier")
         object.__setattr__(self, "trade_data", MappingProxyType(trade))
         object.__setattr__(self, "instrument_results", MappingProxyType(instrument))
+
+    def _validated_event_context(
+        self,
+        trade_data: Mapping[str, object],
+        event_status: str,
+    ) -> AdditionalResultsEventContext:
+        context = self.event_context
+        if not isinstance(context, AdditionalResultsEventContext):
+            raise ValueError("reduced FX engine results require a source-bound event context")
+        if context.trade_id != self.trade_id or context.product != self.product:
+            raise ValueError("reduced FX engine results are bound to a different source trade")
+        if context.event_status != event_status:
+            raise ValueError("reduced FX engine results have the wrong source event status")
+        expected_digest = _event_trade_data_digest(
+            self.trade_id, self.product, trade_data, context.event_date, context.valuation_date,
+            context.source_sha256,
+        )
+        if context.trade_data_sha256 != expected_digest:
+            raise ValueError("reduced FX engine results do not match the bound source trade data")
+        return context
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,6 +305,103 @@ def _validate_cashflows(value: object) -> tuple[AdditionalCashflowResult, ...]:
             or any(not isinstance(item, AdditionalCashflowResult) for item in value)):
         raise ValueError("cashFlowResults must be a nonempty CashFlowResults vector")
     return tuple(value)
+
+
+def _event_trade_data_digest(
+    trade_id: str,
+    product: str,
+    trade_data: Mapping[str, object],
+    event_date: date,
+    valuation_date: date,
+    source_sha256: Sequence[tuple[str, str]],
+) -> str:
+    values: dict[str, object] = {}
+    for key, value in trade_data.items():
+        if isinstance(value, datetime):
+            raise ValueError("event-bound trade data cannot contain datetime values")
+        if isinstance(value, date):
+            values[key] = {"date": value.isoformat()}
+        elif type(value) in (str, bool, int, float):
+            values[key] = value
+        else:
+            raise ValueError(f"event-bound trade data has unsupported value for {key!r}")
+    payload = {
+        "trade_id": trade_id,
+        "product": product,
+        "event_date": event_date.isoformat(),
+        "valuation_date": valuation_date.isoformat(),
+        "source_sha256": sorted(tuple(item) for item in source_sha256),
+        "trade_data": values,
+    }
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class AdditionalResultsEventContext:
+    """Source-bound date facts for a native engine that omits expired results."""
+
+    trade_id: str
+    product: str
+    event_status: str
+    event_date: date
+    valuation_date: date
+    source_sha256: tuple[tuple[str, str], ...]
+    trade_data_sha256: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", name(self.trade_id, "event-context trade id"))
+        if self.product not in {"FxForward", "FxOption"}:
+            raise ValueError("event context is only supported for FX forwards and options")
+        expected_status = {"FxForward": "settled", "FxOption": "expired"}[self.product]
+        if self.event_status != expected_status:
+            raise ValueError(f"{self.product} event context must be marked {expected_status}")
+        for field_name in ("event_date", "valuation_date"):
+            value = getattr(self, field_name)
+            if isinstance(value, datetime) or not isinstance(value, date):
+                raise ValueError(f"event-context {field_name} must be a date")
+        if not isinstance(self.source_sha256, (tuple, list)):
+            raise ValueError("event-context source identities must be a sequence")
+        source_items = []
+        for item in self.source_sha256:
+            if (not isinstance(item, (tuple, list)) or len(item) != 2
+                    or not isinstance(item[0], str) or not isinstance(item[1], str)):
+                raise ValueError("event-context source identities must be name/SHA-256 pairs")
+            source_items.append((item[0], item[1]))
+        sources = tuple(sorted(source_items))
+        required_sources = {"curveconfig", "conventions", "market", "ore_fx", "portfolio", "pricingengine"}
+        if (len(sources) != len(required_sources)
+                or {item[0] for item in sources} != required_sources
+                or any(len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                       for _, digest in sources)):
+            raise ValueError("event context must retain all six source SHA-256 identities")
+        if (not isinstance(self.trade_data_sha256, str) or len(self.trade_data_sha256) != 64
+                or any(c not in "0123456789abcdef" for c in self.trade_data_sha256)):
+            raise ValueError("event context trade-data digest must be lowercase SHA-256")
+        object.__setattr__(self, "source_sha256", sources)
+
+    @classmethod
+    def bind(
+        cls,
+        *,
+        trade_id: str,
+        product: str,
+        event_status: str,
+        event_date: date,
+        valuation_date: date,
+        source_sha256: Sequence[tuple[str, str]],
+        trade_data: Mapping[str, object],
+    ) -> AdditionalResultsEventContext:
+        if (isinstance(event_date, datetime) or not isinstance(event_date, date)
+                or isinstance(valuation_date, datetime) or not isinstance(valuation_date, date)):
+            raise ValueError("event-context dates must be date values")
+        source_items = tuple(tuple(item) for item in source_sha256)
+        return cls(
+            trade_id, product, event_status, event_date, valuation_date,
+            source_items,
+            _event_trade_data_digest(
+                trade_id, product, trade_data, event_date, valuation_date, source_items,
+            ),
+        )
 
 
 def _format(value: object, kind: str, precision: int, key: str) -> str:
@@ -456,6 +589,7 @@ def populate_fx_forward_additional_results(
     market: BuiltMarket,
     *,
     multiplier: float = 1.0,
+    source_sha256: Sequence[tuple[str, str]] | None = None,
 ) -> AdditionalTradeResults:
     """Build the supported physical FX-forward rows from existing market data.
 
@@ -464,7 +598,9 @@ def populate_fx_forward_additional_results(
     The source-backed output fields follow ``FxForward::build`` and
     ``DiscountingFxForwardEngine::calculate`` in pinned Engine bf423b2bf. This
     adapter supports only the physical, default-pay-currency, no-discount-curve
-    override represented by INGOT's ``FXForward`` domain type.
+    override represented by INGOT's ``FXForward`` domain type. If payment is
+    on the valuation date, callers must also provide the six validated source
+    hashes so the reduced native result map can be bound to that exact event.
     """
     if (not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward)
             or not isinstance(market, BuiltMarket)):
@@ -545,13 +681,24 @@ def populate_fx_forward_additional_results(
     if pay_date == market.asof:
         # The pinned engine sets these before checking its event date. Under
         # its default QuantLib Settings, a same-day payment has occurred.
+        event_context = None
+        if source_sha256 is not None:
+            event_context = AdditionalResultsEventContext.bind(
+                trade_id=trade.trade_id,
+                product="FxForward",
+                event_status="settled",
+                event_date=pay_date,
+                valuation_date=market.asof,
+                source_sha256=source_sha256,
+                trade_data=trade_data,
+            )
         return AdditionalTradeResults(
             trade.trade_id, "FxForward", "DiscountingFxForwardEngine", trade_data,
             {
                 "fairForwardRate": trade.sold_amount / trade.bought_amount,
                 "currency[1]": sold,
                 "currency[2]": bought,
-            }, multiplier,
+            }, multiplier, event_context,
         )
     discount_factors = {
         bought: (float(bought_curve.discount(ql_asof)), float(bought_curve.discount(ql_pay_date))),

@@ -188,6 +188,10 @@ def test_same_day_source_fx_forward_has_native_expired_engine_results_and_zero_n
         "currency[1]": "USD",
         "currency[2]": "EUR",
     }
+    assert population.rows[0].event_context.event_status == "settled"
+    assert population.rows[0].event_context.event_date == ASOF
+    assert population.rows[0].event_context.valuation_date == ASOF
+    assert population.rows[0].event_context.source_sha256 == population.source_sha256
     config_path = Path(__file__).parents[2] / "fixtures" / "additional_results" / "ore_fx_npv.xml"
     csv = render_configured_additional_results(
         parse_npv_report_config(config_path), population.rows,
@@ -223,6 +227,10 @@ def test_original_source_options_use_ql_garman_kohlhagen_and_native_additional_r
     assert call_row.instrument_results["cashFlowResults"][0].currency == ""
     assert call_row.instrument_results["cashFlowResults"][0].pay_date == date(2026, 3, 1)
     assert dict(expired_row.instrument_results) == {}
+    assert expired_row.event_context.event_status == "expired"
+    assert expired_row.event_context.event_date == ASOF
+    assert expired_row.event_context.valuation_date == ASOF
+    assert expired_row.event_context.source_sha256 == population.source_sha256
 
     # Independent Garman-Kohlhagen value in USD using source spot, both
     # selected pricing curves, the raw 10Y ATM volatility, and the exact expiry.

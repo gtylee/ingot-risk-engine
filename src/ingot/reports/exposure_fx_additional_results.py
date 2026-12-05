@@ -22,6 +22,7 @@ from ingot.market_types import BuiltMarket
 from ingot.pricing import price
 from ingot.reports.additional_results import (
     AdditionalCashflowResult,
+    AdditionalResultsEventContext,
     AdditionalTradeResults,
     populate_fx_forward_additional_results,
 )
@@ -609,15 +610,18 @@ def populate_exposure_fx_forward_additional_results(
         pricing = PricingResult(
             pricing.context, pricing.trades, pricing.cashflows, npvs, valuations,
         )
+    source_sha256 = tuple(sorted((*closure.source_sha256,
+                                  ("portfolio", portfolio_digest),
+                                  ("ore_fx", ore_digest),
+                                  ("pricingengine", engine_digest))))
     rows = tuple(
-        populate_fx_forward_additional_results(trade, evaluated, market, multiplier=multiplier)
+        populate_fx_forward_additional_results(
+            trade, evaluated, market, multiplier=multiplier, source_sha256=source_sha256,
+        )
         for trade, evaluated in zip(request.portfolio, evaluations, strict=True)
     )
     return ExposureFxAdditionalResultsPopulation(
-        tuple(sorted((*closure.source_sha256,
-                      ("portfolio", portfolio_digest),
-                      ("ore_fx", ore_digest),
-                      ("pricingengine", engine_digest)))),
+        source_sha256,
         market, evaluations, pricing, rows,
     )
 
@@ -659,6 +663,10 @@ def populate_exposure_fx_option_additional_results(
     market = _built_market(closure)
     _validate_selected_market(request, market)
     volatility = _source_fx_volatility(request)
+    source_sha256 = tuple(sorted((*closure.source_sha256,
+                                  ("portfolio", portfolio_digest),
+                                  ("ore_fx", ore_digest),
+                                  ("pricingengine", engine_digest))))
 
     try:
         eur_curve, usd_curve = market.discount_curves["EUR"], market.discount_curves["USD"]
@@ -740,22 +748,35 @@ def populate_exposure_fx_option_additional_results(
                 terms.trade_id, terms.expiry, terms.strike, terms.sold_currency,
                 npv_local, npv_base, is_expired,
             ))
+            trade_data = {
+                "isdaAssetClass": "Foreign Exchange",
+                "isdaBaseProduct": "Vanilla Option",
+                "isdaSubProduct": "",
+                "isdaTransaction": "",
+                "boughtCurrency": terms.bought_currency,
+                "boughtAmount": terms.bought_amount,
+                "soldCurrency": terms.sold_currency,
+                "soldAmount": terms.sold_amount,
+            }
+            event_context = None
+            if is_expired:
+                event_context = AdditionalResultsEventContext.bind(
+                    trade_id=terms.trade_id,
+                    product="FxOption",
+                    event_status="expired",
+                    event_date=terms.expiry,
+                    valuation_date=request.context.asof,
+                    source_sha256=source_sha256,
+                    trade_data=trade_data,
+                )
             rows.append(AdditionalTradeResults(
                 terms.trade_id,
                 "FxOption",
                 "AnalyticEuropeanEngine",
-                {
-                    "isdaAssetClass": "Foreign Exchange",
-                    "isdaBaseProduct": "Vanilla Option",
-                    "isdaSubProduct": "",
-                    "isdaTransaction": "",
-                    "boughtCurrency": terms.bought_currency,
-                    "boughtAmount": terms.bought_amount,
-                    "soldCurrency": terms.sold_currency,
-                    "soldAmount": terms.sold_amount,
-                },
+                trade_data,
                 instrument_results,
                 signed_multiplier,
+                event_context,
             ))
     finally:
         settings.evaluationDate = previous_eval_date
@@ -763,9 +784,6 @@ def populate_exposure_fx_option_additional_results(
         settings.includeTodaysCashFlows = previous_today_cashflows
 
     return ExposureFxOptionPopulation(
-        tuple(sorted((*closure.source_sha256,
-                      ("portfolio", portfolio_digest),
-                      ("ore_fx", ore_digest),
-                      ("pricingengine", engine_digest)))),
+        source_sha256,
         market, tuple(evaluations), tuple(rows),
     )
