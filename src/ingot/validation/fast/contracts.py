@@ -158,14 +158,33 @@ REPORT_ARTIFACT_CONTRACTS = {
     "simulation": {
         "name": "ore_simulation_intermediates",
         "version": SCHEMA_VERSION,
-        "status": "DECLARED_OPAQUE_ARTIFACTS",
+        "status": "DECLARED_SOURCE_FORMATS",
         "artifacts": {
-            "cubeFile": {"format": "source-declared ORE intermediate", "parsed": False},
+            "cubeFile": {"schema": "ore_npv_cube", "format": "ORE NPVCubeWithMetaData gzip",
+                         "parsed": True},
             "aggregationScenarioDataFileName": {
-                "format": "source-declared ORE intermediate", "parsed": False,
+                "schema": "ore_aggregation_scenario_data",
+                "format": "ORE AggregationScenarioData gzip", "parsed": True,
             },
         },
         "acceptance": "requires native output and artifact comparison",
+    },
+    "ore_npv_cube": {
+        "name": "ore_npv_cube",
+        "version": SCHEMA_VERSION,
+        "status": "DECLARED_SOURCE_FORMAT",
+        "compression": "gzip",
+        "layout": "ORE NPVCubeWithMetaData header, date/id metadata, sparse indexed values",
+        "numeric_precision": "usesDblPrc metadata; MinimalSetup source uses float32",
+        "native_acceptance": "NOT_ESTABLISHED_BY_SCHEMA_VALIDATION",
+    },
+    "ore_aggregation_scenario_data": {
+        "name": "ore_aggregation_scenario_data",
+        "version": SCHEMA_VERSION,
+        "status": "DECLARED_SOURCE_FORMAT",
+        "compression": "gzip",
+        "layout": "ORE AggregationScenarioData dimensions, typed keys, dense indexed values",
+        "native_acceptance": "NOT_ESTABLISHED_BY_SCHEMA_VALIDATION",
     },
 }
 

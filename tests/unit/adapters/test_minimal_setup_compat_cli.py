@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -103,7 +104,35 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert report_contract['requested_analytics']==['simulation','xva']
     assert report_contract['simulation']['required_intermediate_artifacts']==[
         'cube.csv.gz','scenariodata.csv.gz']
-    assert report_contract['simulation']['emitted_intermediate_artifacts']==[]
+    assert report_contract['simulation']['emitted_intermediate_artifacts']==[
+        'cube.csv.gz','scenariodata.csv.gz']
+    assert report_contract['simulation']['status']==(
+        'SOURCE_FORMAT_EMITTED_NATIVE_COMPARISON_PENDING')
+    assert report_contract['simulation']['native_numerical_acceptance']=='NOT_RUN'
+    assert manifest['computed_simulation_intermediates']==[
+        'cube.csv.gz','scenariodata.csv.gz']
+    assert manifest['simulation_artifact_source_commit']==(
+        'bf423b2bfe863914618ff8062a28c58038a0d0ab')
+    for name in ('cube.csv.gz','scenariodata.csv.gz'):
+        payload=(output/name).read_bytes()
+        assert payload.startswith(b'\x1f\x8b')
+        assert manifest['simulation_artifact_sha256'][name]==hashlib.sha256(payload).hexdigest()
+    from ingot.validation.fast.ore_simulation_artifacts import (
+        read_ore_aggregation_scenario_data, read_ore_npv_cube)
+    source_cube=read_ore_npv_cube(output/'cube.csv.gz')
+    source_scenarios=read_ore_aggregation_scenario_data(output/'scenariodata.csv.gz')
+    assert source_cube.asof.isoformat()=='2016-02-05'
+    assert len(source_cube.dates)==81 and source_cube.ids==('Swap_20y',)
+    assert source_cube.samples==1000 and source_cube.uses_double_precision is False
+    assert source_scenarios.keys==(
+        (0,'EUR-EONIA'),(0,'EUR-EURIBOR-6M'),(2,''))
+    assert source_scenarios.values.shape==(81,1000,3)
+    assert all(kind != 1 for kind, _ in source_scenarios.keys)
+    with (output/'rawcube.csv').open() as stream:
+        raw_first_future=list(csv.DictReader(stream))[1]
+    expected_first_future=(source_cube.values[0,0,0,0]
+                           / source_scenarios.values[0,0,2])
+    assert raw_first_future['Value']==f'{expected_first_future:.4f}'
     assert report_contract['xva']['requested_components']=={
         'CVA':True,'DVA':False,'FVA':False,'COLVA':False,
         'exposureProfiles':True,'exposureProfilesByTrade':True,
@@ -138,7 +167,7 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         'todaysmarketcalibration_cashflows.csv','ingot_compatibility_xva.json',
         'ingot_compatibility_cube.csv','ingot_compatibility_exposure.csv',
         'rawcube.csv','netcube.csv','exposure_nettingset_CPTY_A.csv',
-        'exposure_trade_Swap_20y.csv','xva.csv'}
+        'exposure_trade_Swap_20y.csv','xva.csv','cube.csv.gz','scenariodata.csv.gz'}
     calibration=(output/'todaysmarketcalibration.csv').read_text()
     assert len(calibration.splitlines())==223
     helper_cashflows=(output/'todaysmarketcalibration_cashflows.csv').read_text()

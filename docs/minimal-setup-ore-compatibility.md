@@ -127,10 +127,24 @@ higher-precision path diagnostic. The matrix manifest reports those emitted
 artifacts as structurally valid; that is not native numerical acceptance.
 
 The active simulation analytic also requests `cube.csv.gz` and
-`scenariodata.csv.gz` as simulation-stage intermediates. This diagnostic route
-does not emit either file. `rawcube.csv` and `netcube.csv` are XVA reports and
-do not substitute for those simulation inputs, so the requested simulation
-analytic remains incomplete even when the emitted report schemas pass.
+`scenariodata.csv.gz` as simulation-stage intermediates. The bounded raw-only
+route now emits both in the pinned ORE gzip formats from its calibrated source
+path run. `cube.csv.gz` contains un-deflated EUR marks with an as-of value and
+sparse future date/sample rows. Future cube cells use the source float32
+storage; the separate t0 field is double-backed and serialized at the stream's
+nine-significant-digit precision.
+`scenariodata.csv.gz` contains dense values for the EUR-EONIA fixing,
+EUR-EURIBOR-6M fixing, and EUR LGM numeraire at 81 future valuation dates and
+1,000 samples. EUR is domestic, so ORE omits the EUR FX spot factor. The
+validator checks both payload schemas and joins the cube marks divided by the
+stored numeraire to `rawcube.csv` and `netcube.csv` at their four-decimal report
+precision. This is source-format and internal-consistency validation; these
+files have not been compared to a fresh native ORE run.
+
+The full report manifest can therefore report all 12 requested files as
+structurally present and valid, while `ordinary_request_complete` remains
+false and the ordinary CLI exits 2. A complete report manifest does not mean
+the requested analytics or native numerical acceptance passed.
 
 For XVA, the raw XML requests CVA and exposure profiles by netting set and
 trade, and disables DVA, FVA, and COLVA. The fixed ORE `xva.csv` schema contains
@@ -159,8 +173,9 @@ PYTHONPATH=/Users/gordonlee/Documents/ingot/src \
 ```
 
 The selected 11-case original-input matrix (one complete Example51 report
-contract, one intentionally incomplete MinimalSetup report contract, and nine
-first-blocker classifications) can be rerun with the preserved inventory:
+contract, one MinimalSetup route with structurally validated reports but
+native acceptance pending, and nine first-blocker classifications) can be
+rerun with the preserved inventory:
 
 ```sh
 env -u INGOT_NATIVE_ORACLE -u PYTHONPATH \

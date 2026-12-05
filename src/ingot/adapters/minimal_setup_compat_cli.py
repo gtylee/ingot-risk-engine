@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import tempfile
 from contextlib import contextmanager
-from hashlib import sha256
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -23,6 +22,10 @@ from ingot.reports.market_calibration_full import (
 from ingot.reports.minimal_setup import render_original_minimal_setup_reports
 from ingot.reports.minimal_setup_calibration import (
     build_minimal_setup_default_calibration_reports,
+)
+from ingot.reports.minimal_setup_simulation import (
+    _ORE_SOURCE_COMMIT as MINIMAL_SETUP_SIMULATION_IO_COMMIT,
+    render_minimal_setup_simulation_artifacts,
 )
 from ingot.scenario_pricing.minimal_setup_ore_compatibility import (
     run_minimal_setup_ore_compatibility)
@@ -88,12 +91,19 @@ def minimal_setup_analytic_report_contract(
             "requested":True,
             "required_intermediate_artifacts":[
                 simulation["cubeFile"],simulation["aggregationScenarioDataFileName"]],
-            "emitted_intermediate_artifacts":[],
+            "emitted_intermediate_artifacts":[
+                simulation["cubeFile"],simulation["aggregationScenarioDataFileName"]],
+            "emitted_artifact_formats":{
+                simulation["cubeFile"]:"ORE NPVCubeWithMetaData gzip",
+                simulation["aggregationScenarioDataFileName"]:
+                    "ORE AggregationScenarioData gzip",
+            },
             "diagnostic_reports":{
                 "rawcube.csv":"ORE XVA raw-cube report; not the simulation cubeFile",
                 "netcube.csv":"ORE XVA net-cube report; not the simulation cubeFile",
             },
-            "status":"INCOMPLETE_REQUIRED_INTERMEDIATES_NOT_EMITTED",
+            "status":"SOURCE_FORMAT_EMITTED_NATIVE_COMPARISON_PENDING",
+            "native_numerical_acceptance":"NOT_RUN",
         },
         "xva":{
             "requested":True,
@@ -212,11 +222,16 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         joint_run=run_minimal_setup_joint_xva(
             native,companion,path_count=1000,run_id=run_id)
         xva_reports=postprocess_minimal_setup_joint(joint_run)
+        simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
+            joint_run,native)
     numeraires=numeraire_paths_from_date_path(
         joint_run.paths.grid.calendar_dates,joint_run.numeraires_eur,
         clock_id=joint_run.paths.grid.model_clock,identity=joint_run.paths.identity)
     discounted_cube=joint_run.portfolio_cube.deflated(numeraires,view="ordinary_overlay")
     deflated_marks=np.asarray(discounted_cube.values[0],dtype=float).T
+    source_cube_marks=np.asarray(joint_run.raw_marks_eur,dtype=np.float32).astype(float)
+    source_cube_marks[0,:]=np.asarray(joint_run.raw_marks_eur[0,:],dtype=float)
+    source_deflated_marks=source_cube_marks/np.asarray(joint_run.numeraires_eur,dtype=float)
     ordinary_npv=joint_run.contract.npv
     scenario_t0=float(joint_run.raw_marks_eur[0,0])
     if (abs(scenario_t0-ordinary_npv)>1e-8
@@ -259,6 +274,12 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "computed_pathwise_reports":(
             "rawcube.csv","netcube.csv","exposure_nettingset_CPTY_A.csv",
             "exposure_trade_Swap_20y.csv","xva.csv"),
+        "computed_simulation_intermediates":("cube.csv.gz","scenariodata.csv.gz"),
+        "simulation_artifact_source_commit":MINIMAL_SETUP_SIMULATION_IO_COMMIT,
+        "simulation_artifact_sha256":{
+            "cube.csv.gz":sha256(simulation_cube_gzip).hexdigest(),
+            "scenariodata.csv.gz":sha256(scenario_data_gzip).hexdigest(),
+        },
         "analytic_report_contract":minimal_setup_analytic_report_contract(
             native,diagnostic_dva_eur=xva_reports.dva),
         "blocked_analytics":reports.blocked_analytics,
@@ -289,6 +310,8 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "joint_path_state_sha256":joint_run.state_sha256,
         "raw_mark_cube_sha256":sha256(joint_run.raw_marks_eur.tobytes(order="C")).hexdigest(),
         "deflated_cube_sha256":sha256(deflated_marks.tobytes(order="C")).hexdigest(),
+        "float_cube_deflated_sha256":sha256(
+            source_deflated_marks.tobytes(order="C")).hexdigest(),
         "metrics_eur":{"ordinary_npv":ordinary_npv,
                         "scenario_t0":scenario_t0,
                         "cva":xva_reports.cva,
@@ -300,7 +323,8 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "source_observation_grid":"81x6M EUR/GBP; joint IR:EUR, IR:GBP and FX:GBPEUR factors",
         "market_view":"ORE sampled tenors; discount uses process time and forwarding uses observation-date time",
         "random_stream":"SobolBrownianBridge / JoeKuoD7 / Steps / seed 42 from raw simulation.xml",
-        "cube_value_unit":"EUR/numeraire; ORE rawcube and netcube schema",
+        "cube_file_value_unit":"EUR un-deflated mark; float-backed ORE NPVCube",
+        "raw_net_cube_value_unit":"EUR/numeraire; four-decimal ORE XVA report",
         "sample_count_status":xva_reports.sample_count_status,
         "report_status":"partial; deterministic, calibration, joint path, cube, exposure and XVA diagnostic files are emitted; fresh native comparison and full ORE acceptance remain gated",
         "native_ore_executable_run":False,
@@ -309,8 +333,11 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     content=dict(reports.reports)
     content[MARKET_CALIBRATION_FILENAME]=calibration_reports.market_calibration_csv
     content[MARKET_CALIBRATION_CASHFLOWS_FILENAME]=calibration_reports.helper_cashflows_csv
+    content["cube.csv.gz"]=simulation_cube_gzip
+    content["scenariodata.csv.gz"]=scenario_data_gzip
     content["rawcube.csv"],content["netcube.csv"] = render_minimal_setup_joint_cubes(
-        discounted_cube)
+        discounted_cube,source_npv_marks=joint_run.raw_marks_eur.T,
+        source_numeraires=joint_run.numeraires_eur.T)
     content["exposure_nettingset_CPTY_A.csv"] = xva_reports.netting_exposure_report.to_csv()
     content["exposure_trade_Swap_20y.csv"] = xva_reports.trade_exposure_report.to_csv()
     content["xva.csv"] = xva_reports.xva_report.to_csv()
@@ -318,10 +345,10 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     dates=joint_run.paths.grid.calendar_dates
     process_times=joint_run.paths.grid.model_times
     cube_rows=chain((("Swap_20y","CPTY_A",0,dates[0].isoformat(),0,0,
-                      format(float(deflated_marks[0,0]),".15g"),
+                      format(float(source_deflated_marks[0,0]),".15g"),
                       "EUR/numeraire"),),
                     (("Swap_20y","CPTY_A",i,day.isoformat(),path+1,0,
-                      format(float(deflated_marks[i,path]),".15g"),
+                      format(float(source_deflated_marks[i,path]),".15g"),
                       "EUR/numeraire")
                      for i,day in enumerate(dates[1:],start=1)
                      for path in range(1000)))
@@ -342,8 +369,9 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
             target=output_dir/name
             fd,temp=tempfile.mkstemp(prefix=f".{name}.",suffix=".tmp",dir=output_dir)
             temp_path=Path(temp)
-            with os.fdopen(fd,"w",encoding="utf-8",newline="") as stream:
-                stream.write(text)
+            payload=text if isinstance(text,bytes) else text.encode("utf-8")
+            with os.fdopen(fd,"wb") as stream:
+                stream.write(payload)
             staged.append((temp_path,target))
         for temp_path,target in staged:
             os.replace(temp_path,target)

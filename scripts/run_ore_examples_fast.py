@@ -121,6 +121,11 @@ from ingot.adapters.ore_historical_request import (historical_swap_contract,
                                                    read_historical_swap_request)  # noqa: E402
 from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402
 from ingot.validation.fast.contracts import REPORT_ARTIFACT_CONTRACTS  # noqa: E402
+from ingot.validation.fast.ore_simulation_artifacts import (  # noqa: E402
+    inspect_ore_simulation_artifact,
+    read_ore_aggregation_scenario_data,
+    read_ore_npv_cube,
+)
 from ingot.validation.compare import compare_csv  # noqa: E402
 
 
@@ -339,11 +344,18 @@ def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]
                     spec["schema_name"] = schema_name
                 specs.append(spec)
         if analytic["type"] == "simulation":
-            for name in ("cubeFile", "aggregationScenarioDataFileName"):
+            artifact_contracts = {
+                "cubeFile": ("ore_npv_cube", "ore_npv_cube"),
+                "aggregationScenarioDataFileName": (
+                    "ore_aggregation_scenario_data", "ore_aggregation_scenario_data"),
+            }
+            for name, (schema_name, artifact_format) in artifact_contracts.items():
                 value = analytic["parameters"].get(name)
                 if value:
                     specs.append({"analytic": "simulation", "parameter": name,
-                                  "file": value, "artifact_only": True})
+                                  "file": value, "artifact_only": True,
+                                  "schema_name": schema_name,
+                                  "artifact_format": artifact_format})
         if analytic["type"] == "xva" and not any(
                 spec.get("analytic") == "xva" and spec.get("file") == "xva.csv"
                 for spec in specs):
@@ -504,10 +516,24 @@ def build_report_manifest(
             "status": "INCOMPLETE",
         }
         if spec.get("artifact_only"):
-            item.update({"artifact_status": "PRESENT_UNPARSED",
-                         "validation_errors": [
-                             "source-declared simulation intermediate has no parser contract"]})
-            issues.append(f"{spec['file']!r} is present but its simulation payload is unparsed")
+            artifact_format = spec.get("artifact_format")
+            if not artifact_format:
+                item.update({"artifact_status": "PRESENT_UNPARSED",
+                             "validation_errors": [
+                                 "source-declared simulation intermediate has no parser contract"]})
+                issues.append(f"{spec['file']!r} is present but its simulation payload is unparsed")
+                report_items.append(item)
+                continue
+            try:
+                artifact_validation = inspect_ore_simulation_artifact(
+                    candidate, str(artifact_format))
+            except (OSError, ValueError, EOFError, UnicodeError) as exc:
+                item.update({"artifact_status": "INVALID",
+                             "validation_errors": [f"{type(exc).__name__}: {exc}"]})
+                issues.append(f"{spec['file']!r} does not match its declared ORE artifact format")
+            else:
+                item.update({"status": "PASS", "artifact_status": "SCHEMA_PASS",
+                             "artifact_validation": artifact_validation})
             report_items.append(item)
             continue
         try:
@@ -910,7 +936,7 @@ def _validate_minimal_setup_partial_diagnostics(
             sample_ids[index] != set(range(1, path_count + 1))
             for index in range(1, date_count)):
         raise ValueError("ingot_compatibility_cube.csv sample keys are incomplete")
-    if t0_value is None or abs(t0_value - metrics["scenario_t0"]) > 1e-10:
+    if t0_value is None or cube_rows[0][6] != format(metrics["scenario_t0"], ".15g"):
         raise ValueError("ingot_compatibility_cube.csv t0 differs from the partial manifest")
 
     exposure_rows = _partial_csv_rows(output_root, "ingot_compatibility_exposure.csv",
@@ -951,6 +977,47 @@ def _validate_minimal_setup_joint_reports(
     """Check ORE schemas and reconcile rounded cubes/profiles to path diagnostics."""
     path_count = 1000
     cube_rows = 1 + (len(ordered_dates) - 1) * path_count
+    npv_cube = read_ore_npv_cube(output_root / "cube.csv.gz")
+    scenario_data = read_ore_aggregation_scenario_data(output_root / "scenariodata.csv.gz")
+    expected_dates = ordered_dates[1:]
+    if (npv_cube.asof != ordered_dates[0] or npv_cube.dates != expected_dates
+            or npv_cube.ids != ("Swap_20y",) or npv_cube.samples != path_count
+            or npv_cube.depth != 1 or npv_cube.uses_double_precision
+            or npv_cube.scenario_generator_xml is None):
+        raise ValueError("cube.csv.gz metadata differs from the source MinimalSetup run")
+    if npv_cube.t0_values[0] != float(format(metrics["scenario_t0"], ".9g")):
+        raise ValueError("cube.csv.gz t0 differs from the source NPV")
+    generator = ET.fromstring(npv_cube.scenario_generator_xml)
+    generator_parameters = generator.find("./Parameters")
+    if generator.tag != "Simulation" or generator_parameters is None:
+        raise ValueError("cube.csv.gz scenario-generator metadata is malformed")
+    expected_generator = {
+        "Calendar": "JoinHolidays(TARGET, UK settlement)",
+        "DayCounter": "Actual/Actual (ISDA)",
+        "Grid": "81,6M",
+        "Sequence": "SobolBrownianBridge",
+        "Seed": "42",
+        "Samples": "1000",
+        "Ordering": "Steps",
+        "DirectionIntegers": "JoeKuoD7",
+        "MporMode": "ActualDate",
+    }
+    if {name: (generator_parameters.findtext(f"./{name}") or "").strip()
+            for name in expected_generator} != expected_generator:
+        raise ValueError("cube.csv.gz scenario-generator settings differ from source")
+    expected_scenario_keys = (
+        (0, "EUR-EONIA"), (0, "EUR-EURIBOR-6M"), (2, ""),
+    )
+    if (scenario_data.dim_dates != len(expected_dates)
+            or scenario_data.dim_samples != path_count
+            or scenario_data.keys != expected_scenario_keys):
+        raise ValueError("scenariodata.csv.gz dimensions or factors differ from source")
+    numeraire_key = expected_scenario_keys.index((2, ""))
+    if (not all(math.isfinite(float(value)) for value in scenario_data.values.flat)
+            or any(float(value) <= 0 for value in
+                   scenario_data.values[:, :, numeraire_key].flat)):
+        raise ValueError("scenariodata.csv.gz has invalid fixing or numeraire values")
+
     cube_columns = ("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value")
     raw_rows = _partial_csv_rows(output_root, "rawcube.csv", cube_columns, cube_rows)
     net_rows = _partial_csv_rows(output_root, "netcube.csv", cube_columns, cube_rows)
@@ -974,10 +1041,28 @@ def _validate_minimal_setup_joint_reports(
         net_value = _partial_number(net[6], "netcube.csv", row_number, "Value")
         diagnostic_value = _partial_number(
             diagnostic[6], "ingot_compatibility_cube.csv", row_number, "Value")
+        date_index = int(raw[2])
+        sample = int(raw[4])
+        if date_index == 0:
+            npv_value = float(npv_cube.t0_values[0])
+            # The native in-memory cube holds the double t0 value; the gzip
+            # file's separate t0 row is serialized at the float cube's stream
+            # precision, while rawcube's four decimals are computed in memory.
+            expected_deflated = metrics["scenario_t0"]
+        else:
+            npv_value = float(npv_cube.values[0, date_index - 1, sample - 1, 0])
+            numeraire = float(scenario_data.values[
+                date_index - 1, sample - 1, numeraire_key])
+            expected_deflated = npv_value / numeraire
+        expected_report_value = float(f"{expected_deflated:.4f}")
         if (raw_value is None or net_value is None or diagnostic_value is None
-                or abs(raw_value - diagnostic_value) > 5.1e-5
-                or abs(net_value - diagnostic_value) > 5.1e-5):
+                or raw[6] != f"{expected_deflated:.4f}"
+                or net[6] != raw[6]
+                or abs(diagnostic_value - expected_deflated) > max(
+                    1e-10, abs(expected_deflated) * 5e-15)):
             raise ValueError(f"rawcube.csv/netcube.csv row {row_number} differs from computed marks")
+        if abs(raw_value - expected_report_value) > 1e-12:
+            raise ValueError(f"rawcube.csv/netcube.csv row {row_number} float serialization differs")
     if (abs(float(raw_rows[0][6]) - metrics["scenario_t0"]) > 5.1e-5
             or abs(float(net_rows[0][6]) - metrics["scenario_t0"]) > 5.1e-5):
         raise ValueError("rawcube.csv/netcube.csv t0 differs from the source NPV")
@@ -1049,6 +1134,11 @@ def _validate_minimal_setup_joint_reports(
         "internal_numeric_consistency": "PASS",
         "native_numerical_acceptance": "NOT_RUN",
         "reports": {
+            "cube.csv.gz": {"schema": "ore_npv_cube", "status": "PASS",
+                            "row_count": npv_cube.data_rows},
+            "scenariodata.csv.gz": {
+                "schema": "ore_aggregation_scenario_data", "status": "PASS",
+                "row_count": scenario_data.data_rows},
             "rawcube.csv": {"schema": "rawcube", "status": "PASS",
                              "row_count": len(raw_rows)},
             "netcube.csv": {"schema": "netcube", "status": "PASS",
@@ -1096,6 +1186,7 @@ def _validate_minimal_setup_partial_outputs(
     required_metrics = ("ordinary_npv", "scenario_t0", "cva", "dva_diagnostic_not_requested")
     raw_hashes = manifest.get("raw_input_sha256")
     source_hashes = manifest.get("source_hashes")
+    simulation_artifact_hashes = manifest.get("simulation_artifact_sha256")
     digest_values = (list(raw_hashes.values()) if isinstance(raw_hashes, dict) else [])
     digest_values += (list(source_hashes.values()) if isinstance(source_hashes, dict) else [])
     pathwise_reports = (
@@ -1146,6 +1237,21 @@ def _validate_minimal_setup_partial_outputs(
         and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in state_hashes.values())
     )
+    simulation_artifact_hashes_ok = (
+        manifest.get("simulation_artifact_source_commit")
+        == "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+        and tuple(manifest.get("computed_simulation_intermediates", ()))
+        == ("cube.csv.gz", "scenariodata.csv.gz")
+        and isinstance(simulation_artifact_hashes, dict)
+        and set(simulation_artifact_hashes) == {"cube.csv.gz", "scenariodata.csv.gz"}
+        and all(
+            isinstance(simulation_artifact_hashes.get(name), str)
+            and re.fullmatch(r"[0-9a-f]{64}", simulation_artifact_hashes[name])
+            and simulation_artifact_hashes[name]
+            == sha256_bytes((output_root / name).read_bytes())
+            for name in ("cube.csv.gz", "scenariodata.csv.gz")
+        )
+    )
     if (manifest.get("schema") != "ingot-minimal-setup-ordinary-cli-diagnostic-v1"
             or manifest.get("source_ore_xml_sha256") != source_sha
             or manifest.get("run_id") != f"minimal-setup-ordinary:{source_sha}:1000:42"
@@ -1164,6 +1270,7 @@ def _validate_minimal_setup_partial_outputs(
             or manifest.get("native_ore_executable_run") is not False
             or manifest.get("reference_outputs_read") is not False
             or tuple(manifest.get("computed_pathwise_reports", ())) != pathwise_reports
+            or not simulation_artifact_hashes_ok
             or manifest.get("sample_count_status") != "SAMPLE_COUNT_MATCH"
             or not calibration_source_ok or not state_hashes_ok or not residuals_ok
             or not isinstance(metrics, dict)
@@ -1239,8 +1346,9 @@ def _validate_minimal_setup_partial_outputs(
         "native_numerical_acceptance":"NOT_RUN",
         "full_requested_analytics":"NOT_ACHIEVED",
     }
-    if full_manifest.get("complete") is not False:
-        raise ValueError("partial MinimalSetup route unexpectedly passed the full report manifest")
+    if (full_manifest.get("complete") is not True or full_manifest.get("missing")
+            or full_manifest.get("issues")):
+        raise ValueError("MinimalSetup source-format report artifacts are incomplete or invalid")
     return manifest, full_manifest
 
 

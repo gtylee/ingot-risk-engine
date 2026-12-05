@@ -1,0 +1,335 @@
+"""Structural readers for ORE's gzip simulation intermediates at the pinned IO contract."""
+from __future__ import annotations
+
+import csv
+import gzip
+import math
+import re
+import struct
+import zlib
+from io import BytesIO
+from dataclasses import dataclass
+from datetime import date
+from io import StringIO
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import numpy as np
+
+
+_MAX_CELLS = 5_000_000
+_MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024
+_CUBE_HEADER = "#id,date,sample,depth,value"
+_SCENARIO_HEADER = "#date,sample,key,value"
+
+
+@dataclass(frozen=True, slots=True)
+class OreNpvCube:
+    asof: date
+    dates: tuple[date, ...]
+    ids: tuple[str, ...]
+    samples: int
+    depth: int
+    uses_double_precision: bool
+    scenario_generator_xml: str | None
+    values: np.ndarray  # [id,date,sample,depth], absent native zero rows remain zero
+    t0_values: np.ndarray
+    data_rows: int
+
+
+@dataclass(frozen=True, slots=True)
+class OreAggregationScenarioData:
+    dim_dates: int
+    dim_samples: int
+    keys: tuple[tuple[int, str], ...]
+    values: np.ndarray  # [date,sample,key], date one-based in the file
+    data_rows: int
+
+
+def _decompress(path: Path, artifact: str) -> list[str]:
+    path = Path(path)
+    if path.stat().st_size > _MAX_DECOMPRESSED_BYTES:
+        raise ValueError(f"{artifact} compressed file exceeds the size limit")
+    raw = path.read_bytes()
+    if not raw.startswith(b"\x1f\x8b"):
+        raise ValueError(f"{artifact} must be gzip compressed")
+    try:
+        with gzip.GzipFile(fileobj=BytesIO(raw), mode="rb") as stream:
+            payload = stream.read(_MAX_DECOMPRESSED_BYTES + 1)
+        if len(payload) > _MAX_DECOMPRESSED_BYTES:
+            raise ValueError(f"{artifact} exceeds the decompressed size limit")
+        text = payload.decode("utf-8")
+    except (OSError, EOFError, UnicodeError, zlib.error) as exc:
+        raise ValueError(f"{artifact} gzip payload is invalid") from exc
+    return text.splitlines()
+
+
+def _metadata(line: str, prefix: str, artifact: str) -> str:
+    if not line.startswith(prefix):
+        raise ValueError(f"{artifact} metadata line does not start with {prefix!r}")
+    return line[len(prefix):]
+
+
+def _positive_int(value: str, label: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError(f"{label} must be a non-negative integer")
+    number = int(value)
+    if number <= 0:
+        raise ValueError(f"{label} must be positive")
+    return number
+
+
+def _index(value: str, label: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError(f"{label} must be a non-negative integer")
+    return int(value)
+
+
+def _float32_from_serialized(value: str, parsed: float) -> float | None:
+    try:
+        stored = struct.unpack("=f", struct.pack("=f", parsed))[0]
+        return stored if format(stored, ".9g") == value else None
+    except OverflowError:
+        return None
+
+
+def read_ore_npv_cube(path: Path) -> OreNpvCube:
+    """Read ORE cube_io.cpp's metadata-plus-sparse-value gzip format."""
+    lines = _decompress(path, "ORE NPVCube")
+    if len(lines) < 13:
+        raise ValueError("ORE NPVCube is truncated before its data section")
+    cursor = 0
+    asof_raw = _metadata(lines[cursor], "# asof       : ", "ORE NPVCube")
+    cursor += 1
+    num_ids = _positive_int(_metadata(lines[cursor], "# numIds     : ", "ORE NPVCube"), "numIds")
+    cursor += 1
+    num_dates = _positive_int(_metadata(lines[cursor], "# numDates   : ", "ORE NPVCube"), "numDates")
+    cursor += 1
+    samples = _positive_int(_metadata(lines[cursor], "# samples    : ", "ORE NPVCube"), "samples")
+    cursor += 1
+    depth = _positive_int(_metadata(lines[cursor], "# depth      : ", "ORE NPVCube"), "depth")
+    cursor += 1
+    precision = _metadata(lines[cursor], "# usesDblPrc : ", "ORE NPVCube")
+    if precision not in {"true", "false"}:
+        raise ValueError("ORE NPVCube usesDblPrc must be true or false")
+    uses_double = precision == "true"
+    cursor += 1
+    if lines[cursor] != "# dates      : ":
+        raise ValueError("ORE NPVCube dates metadata is missing")
+    cursor += 1
+    if cursor + num_dates > len(lines):
+        raise ValueError("ORE NPVCube date metadata is truncated")
+    try:
+        asof = date.fromisoformat(asof_raw)
+        dates = tuple(date.fromisoformat(lines[cursor + i][2:]) for i in range(num_dates)
+                      if lines[cursor + i].startswith("# "))
+    except (ValueError, IndexError) as exc:
+        raise ValueError("ORE NPVCube asof or date list is invalid") from exc
+    if len(dates) != num_dates or dates[0] <= asof or any(
+            right <= left for left, right in zip(dates, dates[1:])):
+        raise ValueError("ORE NPVCube dates must be unique, ordered, and after asof")
+    cursor += num_dates
+    if cursor >= len(lines):
+        raise ValueError("ORE NPVCube id metadata is missing")
+    if lines[cursor] != "# ids        : ":
+        raise ValueError("ORE NPVCube ids metadata is missing")
+    cursor += 1
+    if cursor + num_ids > len(lines):
+        raise ValueError("ORE NPVCube id metadata is truncated")
+    ids = tuple(lines[cursor + i][2:] for i in range(num_ids)
+                if lines[cursor + i].startswith("# "))
+    if (len(ids) != num_ids or any(not value for value in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("ORE NPVCube ids are missing or duplicated")
+    cursor += num_ids
+
+    scenario_generator_xml: str | None = None
+    while cursor < len(lines) and lines[cursor] != _CUBE_HEADER:
+        line = lines[cursor]
+        if line.startswith("# scenGenDta : "):
+            if scenario_generator_xml is not None:
+                raise ValueError("ORE NPVCube has duplicate scenario-generator metadata")
+            scenario_generator_xml = line[len("# scenGenDta : "):]
+            try:
+                node = ET.fromstring(scenario_generator_xml)
+            except ET.ParseError as exc:
+                raise ValueError("ORE NPVCube scenario-generator XML is malformed") from exc
+            if node.tag != "Simulation":
+                raise ValueError("ORE NPVCube scenario-generator root must be Simulation")
+        elif line.startswith("# storeFlows : "):
+            if line[len("# storeFlows : "):] not in {"true", "false"}:
+                raise ValueError("ORE NPVCube storeFlows metadata is invalid")
+        elif line.startswith("# storeCrSt  : "):
+            _index(line[len("# storeCrSt  : "):], "storeCrSt")
+        else:
+            raise ValueError("ORE NPVCube contains unsupported metadata")
+        cursor += 1
+    if cursor >= len(lines) or lines[cursor] != _CUBE_HEADER:
+        raise ValueError("ORE NPVCube data header is missing")
+    cursor += 1
+
+    cells = num_ids * num_dates * samples * depth
+    if cells > _MAX_CELLS:
+        raise ValueError("ORE NPVCube dimensions exceed this validator's bounded memory contract")
+    values = np.zeros((num_ids, num_dates, samples, depth), dtype=np.float64)
+    seen = np.zeros((num_ids, num_dates, samples, depth), dtype=bool)
+    t0_values = np.zeros(num_ids, dtype=np.float64)
+    t0_seen = np.zeros(num_ids, dtype=bool)
+    previous: tuple[int, int, int, int] | None = None
+    rows = 0
+    reader = csv.reader(StringIO("\n".join(lines[cursor:]), newline=""))
+    for row_number, row in enumerate(reader, start=1):
+        if len(row) != 5:
+            raise ValueError(f"ORE NPVCube row {row_number} must have five fields")
+        i, d, sample, level = (_index(raw, f"ORE NPVCube row {row_number} index")
+                               for raw in row[:4])
+        try:
+            value = float(row[4])
+        except ValueError as exc:
+            raise ValueError(f"ORE NPVCube row {row_number} value is invalid") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"ORE NPVCube row {row_number} value is nonfinite")
+        if i >= num_ids or level >= depth:
+            raise ValueError(f"ORE NPVCube row {row_number} id or depth is out of range")
+        # The source NPVCube keeps t0 in a separate double vector even when
+        # future scenario cells use float storage. Its get() values are exact
+        # float32s, so expose that stored value rather than the rounded decimal
+        # text as a float64 approximation.
+        if not uses_double and d > 0:
+            stored = _float32_from_serialized(row[4], value)
+            if stored is None:
+                raise ValueError(f"ORE NPVCube row {row_number} is not a float-backed cube value")
+            value = stored
+        key = (i, d, sample, level)
+        if previous is not None and key <= previous:
+            raise ValueError("ORE NPVCube data keys are not strictly ordered")
+        previous = key
+        if d == 0:
+            if sample != 0 or level != 0 or t0_seen[i]:
+                raise ValueError("ORE NPVCube t0 row is invalid or duplicated")
+            t0_values[i] = value
+            t0_seen[i] = True
+        else:
+            if d > num_dates or sample >= samples or value == 0.0:
+                raise ValueError(f"ORE NPVCube row {row_number} date, sample, or sparse value is invalid")
+            if seen[i, d - 1, sample, level]:
+                raise ValueError("ORE NPVCube contains duplicate future data keys")
+            values[i, d - 1, sample, level] = value
+            seen[i, d - 1, sample, level] = True
+        rows += 1
+    if rows < num_ids or not t0_seen.all():
+        raise ValueError("ORE NPVCube is missing its per-id t0 rows")
+    values.setflags(write=False)
+    t0_values.setflags(write=False)
+    return OreNpvCube(asof, dates, ids, samples, depth, uses_double,
+                      scenario_generator_xml, values, t0_values, rows)
+
+
+def read_ore_aggregation_scenario_data(path: Path) -> OreAggregationScenarioData:
+    """Read ORE cube_io.cpp's dense aggregation-scenario-data gzip format."""
+    lines = _decompress(path, "ORE aggregation scenario data")
+    if len(lines) < 5:
+        raise ValueError("ORE aggregation scenario data is truncated")
+    dim_dates = _positive_int(
+        _metadata(lines[0], "# dimDates   : ", "ORE aggregation scenario data"), "dimDates")
+    dim_samples = _positive_int(
+        _metadata(lines[1], "# dimSamples : ", "ORE aggregation scenario data"), "dimSamples")
+    n_keys = _positive_int(
+        _metadata(lines[2], "# keys       : ", "ORE aggregation scenario data"), "keys")
+    cursor = 3
+    keys: list[tuple[int, str]] = []
+    for key_index in range(n_keys):
+        if cursor + key_index >= len(lines):
+            raise ValueError("ORE aggregation scenario key metadata is truncated")
+        line = lines[cursor + key_index]
+        if not line.startswith("# "):
+            raise ValueError("ORE aggregation scenario key metadata is malformed")
+        parts = line[2:].split(",", 1)
+        if len(parts) != 2:
+            raise ValueError("ORE aggregation scenario key must contain type and qualifier")
+        kind = _index(parts[0], "aggregation scenario key type")
+        if kind > 6:
+            raise ValueError("ORE aggregation scenario key type is outside its enum")
+        keys.append((kind, parts[1]))
+    if len(set(keys)) != n_keys or tuple(keys) != tuple(sorted(keys)):
+        raise ValueError("ORE aggregation scenario keys are duplicated or unordered")
+    cursor += n_keys
+    if cursor >= len(lines):
+        raise ValueError("ORE aggregation scenario data header is missing")
+    if cursor >= len(lines) or lines[cursor] != _SCENARIO_HEADER:
+        raise ValueError("ORE aggregation scenario data header is missing")
+    cursor += 1
+
+    cells = dim_dates * dim_samples * n_keys
+    if cells > _MAX_CELLS:
+        raise ValueError("ORE aggregation dimensions exceed this validator's bounded memory contract")
+    values = np.empty((dim_dates, dim_samples, n_keys), dtype=np.float64)
+    seen = np.zeros((dim_dates, dim_samples, n_keys), dtype=bool)
+    previous: tuple[int, int, int] | None = None
+    rows = 0
+    reader = csv.reader(StringIO("\n".join(lines[cursor:]), newline=""))
+    for row_number, row in enumerate(reader, start=1):
+        if len(row) != 4:
+            raise ValueError(f"ORE aggregation scenario row {row_number} must have four fields")
+        day_index, sample_index, key_index = (
+            _index(raw, f"ORE aggregation scenario row {row_number} index")
+            for raw in row[:3])
+        try:
+            value = float(row[3])
+        except ValueError as exc:
+            raise ValueError(f"ORE aggregation scenario row {row_number} value is invalid") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"ORE aggregation scenario row {row_number} value is nonfinite")
+        if (day_index < 1 or day_index > dim_dates or sample_index >= dim_samples
+                or key_index >= n_keys):
+            raise ValueError(f"ORE aggregation scenario row {row_number} index is out of range")
+        key = (day_index, sample_index, key_index)
+        if previous is not None and key <= previous:
+            raise ValueError("ORE aggregation scenario data keys are not strictly ordered")
+        previous = key
+        i = day_index - 1
+        if seen[i, sample_index, key_index]:
+            raise ValueError("ORE aggregation scenario data contains duplicate keys")
+        values[i, sample_index, key_index] = value
+        seen[i, sample_index, key_index] = True
+        rows += 1
+    if rows != cells or not seen.all():
+        raise ValueError("ORE aggregation scenario data must contain every date/sample/key value")
+    values.setflags(write=False)
+    return OreAggregationScenarioData(dim_dates, dim_samples, tuple(keys), values, rows)
+
+
+def inspect_ore_simulation_artifact(path: Path, artifact_format: str) -> dict[str, object]:
+    """Parse one declared simulation intermediate and return JSON-safe structure."""
+    if artifact_format == "ore_npv_cube":
+        cube = read_ore_npv_cube(path)
+        return {
+            "format": "ORE NPVCubeWithMetaData gzip",
+            "status": "PASS",
+            "asof": cube.asof.isoformat(),
+            "id_count": len(cube.ids),
+            "ids": list(cube.ids),
+            "date_count": len(cube.dates),
+            "samples": cube.samples,
+            "depth": cube.depth,
+            "uses_double_precision": cube.uses_double_precision,
+            "scenario_generator_metadata": cube.scenario_generator_xml is not None,
+            "data_row_count": cube.data_rows,
+        }
+    if artifact_format == "ore_aggregation_scenario_data":
+        data = read_ore_aggregation_scenario_data(path)
+        return {
+            "format": "ORE AggregationScenarioData gzip",
+            "status": "PASS",
+            "date_count": data.dim_dates,
+            "samples": data.dim_samples,
+            "keys": [{"type": kind, "qualifier": qualifier} for kind, qualifier in data.keys],
+            "data_row_count": data.data_rows,
+        }
+    raise ValueError(f"unsupported ORE simulation artifact format {artifact_format!r}")
+
+
+__all__ = [
+    "OreNpvCube", "OreAggregationScenarioData", "read_ore_npv_cube",
+    "read_ore_aggregation_scenario_data", "inspect_ore_simulation_artifact",
+]

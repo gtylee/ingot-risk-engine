@@ -184,9 +184,11 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
     parsed, full = runner._validate_minimal_setup_partial_outputs(
         output, entrypoint, active, staged_hashes)
     assert parsed["ordinary_request_complete"] is False
-    assert full["complete"] is False
+    assert full["complete"] is True
     report_status = {item["file"]: item["status"] for item in full["reports"]}
     assert report_status == {
+        "cube.csv.gz": "PASS",
+        "scenariodata.csv.gz": "PASS",
         "npv.csv": "PASS",
         "flows.csv": "PASS",
         "curves.csv": "PASS",
@@ -199,13 +201,12 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         "xva.csv": "PASS",
     }
     assert full["expected_report_count"] == 12
-    assert {item["file"] for item in full["missing"]} == {
-        "cube.csv.gz", "scenariodata.csv.gz"}
+    assert full["missing"] == []
     assert full["issues"] == []
-    assert full["complete"] is False
+    assert full["complete"] is True
     request_contract = full["analytic_report_contract"]
     assert request_contract["simulation"]["status"] == (
-        "INCOMPLETE_REQUIRED_INTERMEDIATES_NOT_EMITTED")
+        "SOURCE_FORMAT_EMITTED_NATIVE_COMPARISON_PENDING")
     assert request_contract["xva"]["requested_components"] == {
         "CVA": True, "DVA": False, "FVA": False, "COLVA": False,
         "exposureProfiles": True, "exposureProfilesByTrade": True,
@@ -255,7 +256,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
                 mutated_manifest, mutated_full = runner._validate_minimal_setup_partial_outputs(
                     output, entrypoint, active, staged_hashes)
                 assert mutated_manifest["ordinary_request_complete"] is False
-                assert mutated_full["complete"] is False
+                assert mutated_full["complete"] is True
             else:
                 with pytest.raises(ValueError, match=expected_error):
                     runner._validate_minimal_setup_partial_outputs(
@@ -568,7 +569,11 @@ def test_runner_report_records_contract_and_effective_source_hash():
         ],
     }])
     assert minimal_setup_contracts["simulation"]["status"] == (
-        "DECLARED_OPAQUE_ARTIFACTS")
+        "DECLARED_SOURCE_FORMATS")
+    assert minimal_setup_contracts["ore_npv_cube"]["native_acceptance"] == (
+        "NOT_ESTABLISHED_BY_SCHEMA_VALIDATION")
+    assert minimal_setup_contracts["ore_aggregation_scenario_data"]["native_acceptance"] == (
+        "NOT_ESTABLISHED_BY_SCHEMA_VALIDATION")
     assert minimal_setup_contracts["rawcube"]["status"] == "DECLARED"
     assert minimal_setup_contracts["netcube"]["status"] == "DECLARED"
     assert minimal_setup_contracts["exposure_nettingset"]["status"] == "DECLARED"

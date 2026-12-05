@@ -18,6 +18,7 @@ from io import StringIO
 import math
 from typing import TYPE_CHECKING
 
+import numpy as np
 import QuantLib as ql
 
 from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
@@ -759,6 +760,8 @@ def render_minimal_setup_joint_cubes(
     cube: DiscountedMarkCube,
     *,
     netting_set: str = "CPTY_A",
+    source_npv_marks: np.ndarray | None = None,
+    source_numeraires: np.ndarray | None = None,
 ) -> tuple[str, str]:
     """Render ORE `rawcube.csv` and `netcube.csv` schemas for one trade.
 
@@ -777,7 +780,26 @@ def render_minimal_setup_joint_cubes(
     header = ("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value")
     trade_id = MINIMAL_SETUP_SOURCE.trade_id
     npaths = len(cube.path_ids)
-    t0_values = tuple(path[0] for path in cube.values[0])
+    if (source_npv_marks is None) != (source_numeraires is None):
+        raise ValueError("source NPV marks and numeraires must be supplied together")
+    if source_npv_marks is None:
+        serialized_values = np.asarray(cube.values[0], dtype=float)
+    else:
+        marks = np.asarray(source_npv_marks, dtype=float)
+        numeraires = np.asarray(source_numeraires, dtype=float)
+        expected_shape = (npaths, len(cube.dates))
+        if (marks.shape != expected_shape or numeraires.shape != expected_shape
+                or not np.isfinite(marks).all() or not np.isfinite(numeraires).all()
+                or np.any(numeraires <= 0)):
+            raise ValueError("source NPV cube and numeraire arrays have incorrect shape or values")
+        # MinimalSetup's pinned xvaUseDoublePrecisionCubes default is false.
+        # XvaAnalytic therefore stores NPVCube marks as float before its raw
+        # cube report applies the numeraire and rounds to four decimals.
+        serialized_values = np.asarray(marks, dtype=np.float32).astype(float) / numeraires
+        # ORE stores t0 in a separate double vector; only future cube cells
+        # are float-backed.
+        serialized_values[:, 0] = marks[:, 0]
+    t0_values = tuple(float(path[0]) for path in serialized_values)
     if not t0_values or any(value != t0_values[0] for value in t0_values):
         raise ValueError("MinimalSetup cube t0 must be path independent")
 
@@ -793,12 +815,12 @@ def render_minimal_setup_joint_cubes(
     raw_rows = [(trade_id, netting_set, 0, ASOF.isoformat(), 0, 0, t0_values[0])]
     for date_index, day in enumerate(cube.dates[1:], start=1):
         raw_rows.extend((trade_id, netting_set, date_index, day.isoformat(), path + 1,
-                         0, cube.values[0][path][date_index])
+                         0, serialized_values[path][date_index])
                         for path in range(npaths))
     net_rows = [(netting_set, "", 0, ASOF.isoformat(), 0, 0, t0_values[0])]
     for date_index, day in enumerate(cube.dates[1:], start=1):
         net_rows.extend((netting_set, "", date_index, day.isoformat(), path + 1,
-                         0, sum(cube.values[trade][path][date_index]
-                                for trade in range(len(cube.trade_ids)))
+                         0, sum(serialized_values[path][date_index]
+                                for _ in range(len(cube.trade_ids)))
                          ) for path in range(npaths))
     return write_rows(raw_rows), write_rows(net_rows)
