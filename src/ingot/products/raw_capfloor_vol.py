@@ -2,6 +2,10 @@
 
 The stripping discount is USD1D and the index projection is USD3M. The
 selected trade-pricing USD-IN-EUR discount curve is a separate dependency.
+This QL OptionletStripper1/StrippedOptionletAdapter calculation uses QL's
+linear stripped-vol interpolation. The pinned QuantExt implementation uses a
+piecewise cubic strip and cubic adapter; quote repricing here does not prove
+surface equivalence between those algorithms.
 """
 from __future__ import annotations
 
@@ -13,7 +17,8 @@ from pathlib import Path
 import QuantLib as ql
 
 from ingot.capfloor.stripping import _native_helper
-from ingot.market_builders.exposure_usd import ExposureUsdClosure
+from ingot.market_builders.exposure_usd import (ExposureUsdClosure,
+    ExposureUsdSources, build_exposure_usd_closure)
 from .raw_capfloor import RawUsdCapFloorCase
 
 
@@ -39,8 +44,16 @@ class RawUsdNormalOptionlets:
     source_sha256: tuple[tuple[str, str], ...]
     min_optionlet_vol: float
     zero_optionlet_count: int
+    zero_optionlet_target_unit_pv: float | None
     max_abs_unit_pv_residual: float
-    source: str = "pinned_raw_quotes_ql_strip_diagnostic_no_runtime_handle"
+    source: str = "pinned_raw_quotes_ql_linear_strip_diagnostic_no_runtime_handle"
+
+
+def _dated_nodes(curve: ql.YieldTermStructure) -> tuple[tuple[str, float], ...]:
+    if curve.dayCounter().name() != "Actual/365 (Fixed)":
+        raise ValueError("USD source curve day counter differs from pinned closure")
+    return tuple((str(day.ISO()), float(df)) for day, df in
+                 zip(curve.dates(), curve.discounts()))
 
 
 def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
@@ -66,6 +79,16 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
     if hashes != curves.source_sha256 or (hashes[0][1], hashes[2][1]) != (
             case.source_sha256[2], case.source_sha256[4]):
         raise ValueError("cap/floor quotes and USD curves must share identical pinned raw sources")
+    # Hash labels alone cannot bind a supplied closure's curve roles: a caller
+    # could swap its two objects or alter a DF while retaining the same labels.
+    source_curves = build_exposure_usd_closure(ExposureUsdSources(*source_files,
+                                                                  asof=case.asof))
+    for role in ("usd1d", "usd3m"):
+        supplied = getattr(curves, role)
+        expected = getattr(source_curves, role)
+        if (supplied.referenceDate() != expected.referenceDate()
+                or _dated_nodes(supplied) != _dated_nodes(expected)):
+            raise ValueError(f"{role} dated curve nodes differ from pinned source closure")
     quotes: dict[str, float] = {}
     for line in case.source_paths[4].read_text().splitlines():
         fields = line.split()
@@ -135,6 +158,14 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
         vol_rows = tuple(tuple(map(float, stripper.optionletVolatilities(i)))
                          for i in range(len(dates)))
         optionlet_vols = [v for row in vol_rows for v in row]
+        # One far OTM first optionlet is returned as zero by QL's close_enough
+        # root shortcut although its tiny target PV is positive. An independent
+        # root check gave 0.0175907471 for the ~7.47672e-30 unit PV. This is a
+        # numerical identifiability limit, not an economically identified zero.
+        optionlet_prices = stripper.optionletPrices()
+        zeros = [(i, j) for i, row in enumerate(vol_rows) for j, v in enumerate(row)
+                 if v == 0]
+        zero_target = float(optionlet_prices[zeros[0][0]][zeros[0][1]]) if len(zeros) == 1 else None
         if not optionlet_vols or any(not isfinite(v) or v < 0 for v in optionlet_vols):
             raise ValueError("stripped optionlet volatility is negative or nonfinite")
         maximum = max(abs(row.residual_unit_pv) for row in rows)
@@ -142,7 +173,7 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
             raise ValueError(f"USD normal term quotes fail independent helper repricing: {maximum:g}")
         return RawUsdNormalOptionlets(dates, row_strikes, vol_rows, tuple(rows),
                                       hashes, min(optionlet_vols),
-                                      sum(v == 0 for v in optionlet_vols), maximum)
+                                      len(zeros), zero_target, maximum)
     finally:
         settings.evaluationDate = old_date
         if old_at_par:
