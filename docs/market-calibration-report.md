@@ -31,8 +31,13 @@ selection resolves to four distinct yield curves (`EUR1D`, `GBP1D`, `EUR6M`,
 `GBP6M`), one FX volatility surface (`EURGBP`), and two swaption volatility
 surfaces. `MinimalCalibrationManifest.from_raw_todaysmarket` derives those
 IDs from the raw XML and `require_complete` rejects absent computed objects.
-The full-report gate continues to reject even a nominally complete object map
-until the volatility and helper-cashflow sections have executable serializers.
+`build_minimal_setup_volatility_calibration_objects` uses the existing raw FX,
+EUR swaption, and GBP swaption source builders to validate selected quote
+values and independently reprice configured targets. It emits the static FX
+and IR volatility metadata rows that ORE writes for this input. The pinned
+curve configuration has no `Report` section, so ORE's volatility report grids
+are empty; no expiry or strike rows are invented. The volatility objects keep
+source hashes and quote IDs alongside rendered rows.
 
 `render_calibration_cashflows` covers the pinned 24-column yield-helper
 cash-flow schema using already computed typed rows, with native column order,
@@ -41,5 +46,5 @@ explicitly absent optional values. It requires every requested curve to have
 supplied rows or explicit source-proven direct-zero status. All four raw
 MinimalSetup curves are direct-zero, so their helper cash-flow subreport has
 only its header. It does not calculate helper cash flows. The complete original
-default report remains gated and is not connected to the CLI. No native ORE
-executable or historical output was used.
+default report remains gated by complete yield-curve metadata and is not
+connected to the CLI. No native ORE executable or historical output was used.

@@ -8,6 +8,7 @@ from ingot.reports.market_calibration_full import (
     MARKET_CALIBRATION_CASHFLOWS_FILENAME, CalibrationCashflow,
     MinimalCalibrationManifest, render_calibration_cashflows,
 )
+from ingot.reports.market_calibration_vols import build_minimal_setup_volatility_calibration_objects
 
 
 SOURCE = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input/todaysmarket.xml")
@@ -35,11 +36,16 @@ def test_raw_minimal_setup_manifest_has_all_selected_market_object_ids():
             ir_vol_metadata={key: object() for key in manifest.ir_vol_ids},
             helper_cashflows={key: object() for key in manifest.yield_curve_ids},
         )
-    with pytest.raises(ValueError, match="not implemented"):
+    objects = build_minimal_setup_volatility_calibration_objects(
+        "/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input",
+        "/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+    fx = {obj.market_object_id: obj for obj in objects if obj.market_object_type == "fxVol"}
+    ir = {obj.market_object_id: obj for obj in objects if obj.market_object_type == "irVol"}
+    with pytest.raises(ValueError, match="full default report still requires complete yield"):
         manifest.require_complete(
             yield_metadata={key: object() for key in manifest.yield_curve_ids},
-            fx_vol_metadata={key: object() for key in manifest.fx_vol_ids},
-            ir_vol_metadata={key: object() for key in manifest.ir_vol_ids},
+            fx_vol_metadata=fx,
+            ir_vol_metadata=ir,
             helper_cashflows={key: object() for key in manifest.yield_curve_ids},
         )
 

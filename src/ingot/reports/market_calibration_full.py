@@ -11,6 +11,7 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.reports.schema import NA, csv_report, currency, day, name, number
+from ingot.reports.market_calibration_vols import VolatilityCalibrationObject
 
 
 MARKET_CALIBRATION_CASHFLOWS_FILENAME = "todaysmarketcalibration_cashflows.csv"
@@ -70,7 +71,13 @@ class MinimalCalibrationManifest:
         for label, expected, supplied in requested:
             if set(supplied) != expected or any(value is None for value in supplied.values()):
                 raise ValueError(f"complete computed {label} calibration metadata is required")
-        raise ValueError("full native volatility and helper-cashflow calibration serialization is not implemented")
+        if any(not isinstance(value, VolatilityCalibrationObject) or value.market_object_id != key
+               for key, value in fx_vol_metadata.items()):
+            raise ValueError("computed FX volatility report objects are required")
+        if any(not isinstance(value, VolatilityCalibrationObject) or value.market_object_id != key
+               for key, value in ir_vol_metadata.items()):
+            raise ValueError("computed IR volatility report objects are required")
+        raise ValueError("full default report still requires complete yield curve and helper cash-flow serialization")
 
 
 @dataclass(frozen=True, slots=True)
