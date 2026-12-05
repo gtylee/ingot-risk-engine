@@ -34,6 +34,10 @@ from ingot.market_builders.exposure_usd_in_eur import (
     ExposureUsdInEurSources,
     build_exposure_usd_in_eur_closure,
 )
+from ingot.market_builders.curvebuilding_raw import (
+    CurveBuildingRawSources,
+    build_curvebuilding_raw_curves,
+)
 from ingot.reports.ore_curves_request import (
     CurvesRequest,
     UnsupportedCurvesReport,
@@ -357,8 +361,14 @@ def _verified_candidates(
     market_data_path: Path,
     shared_input_dir: Path,
     asof: date,
+    case_id: str,
+    actual_curve_config_path: Path,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str]]:
-    supported_ids = {"EUR1D", "EUR3M", "USD1D", "USD3M", "USD6M", "EUR6M", "USD-IN-EUR"}
+    supported_ids = {
+        "EUR1D", "EUR3M", "USD1D", "USD3M", "USD6M", "EUR6M", "USD-IN-EUR",
+        "GBP1D", "GBP3M", "GBP6M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M",
+    }
+    cross_ids = {"EUR-IN-USD", "GBP-IN-USD", "GBP-IN-EUR"}
     wanted: dict[str, str] = {}
     blockers: dict[str, str] = {}
     for _, name, reference in selected:
@@ -369,6 +379,16 @@ def _verified_candidates(
         currency, curve_id = parsed
         actual = curve_config.get(curve_id)
         baseline = builder_config.get(curve_id)
+        if curve_id in cross_ids:
+            if case_id != "CurveBuilding/ore_discountratio_eur.xml":
+                blockers[reference] = "cross-currency discount-ratio recipe is not selected by this raw case"
+            elif actual is None or (actual.findtext("Currency") or "").strip() != currency:
+                blockers[reference] = "selected cross-currency source differs from its raw curve identity"
+            else:
+                # These three custom definitions are checked against their exact
+                # pinned raw config and conventions by the dedicated builder.
+                wanted[reference] = curve_id
+            continue
         if actual is None or baseline is None:
             blockers[reference] = "raw and verified builder curve definitions must both exist"
             continue
@@ -388,6 +408,27 @@ def _verified_candidates(
         builder_curve_config_path, conventions_path, market_data_path, asof
     )
     wanted_ids = set(wanted.values())
+    raw_curve_ids = wanted_ids & {
+        "GBP1D", "GBP3M", "GBP6M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M",
+        "EUR-IN-USD", "GBP-IN-USD", "GBP-IN-EUR",
+    }
+    if raw_curve_ids:
+        raw_config = (
+            actual_curve_config_path
+            if case_id == "CurveBuilding/ore_discountratio_eur.xml"
+            else builder_curve_config_path
+        )
+        closure = build_curvebuilding_raw_curves(
+            CurveBuildingRawSources(
+                raw_config, builder_curve_config_path, conventions_path, market_data_path, asof
+            )
+        )
+        if closure.asof != asof:
+            raise UnsupportedCurvesReport("raw CurveBuilding builder asof differs from original request")
+        raw_curves = closure.curves
+        for reference, curve_id in wanted.items():
+            if curve_id in raw_curve_ids and curve_id in raw_curves:
+                candidates[reference] = raw_curves[curve_id]
     if wanted_ids & {"EUR1D", "EUR3M"} and "USD-IN-EUR" not in wanted_ids:
         eur = build_exposure_eur_closure(
             ExposureEurSources(builder_curve_config_path, conventions_path, market_data_path, asof)
@@ -526,6 +567,8 @@ def inspect_curvebuilding_curves_report(
         market_data_path,
         market_data_path.parent,
         asof,
+        case_id,
+        curve_config_path,
     )
     hashes = tuple(sorted(source_hashes.items()))
     columns: list[CurveBuildingColumn] = []

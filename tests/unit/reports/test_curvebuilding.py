@@ -15,21 +15,43 @@ ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
 
 EXPECTED = {
     "ore_discountratio_eur.xml": (
-        ("EUR", "EUR-EURIBOR-3M", "USD-FedFunds", "USD-LIBOR-3M"),
+        (
+            "EUR",
+            "GBP",
+            "EUR-IN-USD",
+            "GBP-IN-USD",
+            "EUR-EURIBOR-3M",
+            "GBP-LIBOR-3M",
+            "GBP-LIBOR-6M",
+            "GBP-SONIA",
+            "USD-FedFunds",
+            "USD-LIBOR-3M",
+        ),
         10,
+        0,
     ),
     "ore_consistency_ois.xml": (
         (
             "EUR",
+            "JPY",
             "USD",
+            "CHF-LIBOR-3M",
+            "CHF-LIBOR-6M",
+            "CHF-TOIS",
             "EUR-EONIA",
             "EUR-EURIBOR-3M",
             "EUR-EURIBOR-6M",
+            "GBP-LIBOR-3M",
+            "GBP-LIBOR-6M",
+            "GBP-SONIA",
+            "JPY-LIBOR-6M",
+            "JPY-TONAR",
             "USD-FedFunds",
             "USD-LIBOR-3M",
             "USD-LIBOR-6M",
         ),
         37,
+        20,
     ),
 }
 
@@ -46,7 +68,7 @@ def test_original_curvebuilding_requests_have_raw_builder_coverage():
         "CurveBuilding/ore_discountratio_eur.xml",
         "CurveBuilding/ore_consistency_ois.xml",
     )
-    for filename, (computed_names, count) in EXPECTED.items():
+    for filename, (computed_names, count, blocked_count) in EXPECTED.items():
         report = inspect_curvebuilding_curves_report(_entrypoint(filename))
         assert report.case_id == f"CurveBuilding/{filename}"
         assert report.asof == date(2016, 2, 5)
@@ -59,9 +81,9 @@ def test_original_curvebuilding_requests_have_raw_builder_coverage():
         assert report.grid[-1] == ("240M", date(2036, 2, 5))
         assert len(report.columns) == count
         assert report.computed_column_names == computed_names
-        assert len(report.blocked_columns) == count - len(computed_names)
+        assert len(report.blocked_columns) == blocked_count
+        assert report.complete_curves_csv_available == (blocked_count == 0)
         assert report.market_calibration_blocker
-        assert not report.complete_curves_csv_available
         assert not report.complete_original_request_available
         assert report.source_hashes
         for column in report.columns:
@@ -72,8 +94,13 @@ def test_original_curvebuilding_requests_have_raw_builder_coverage():
             else:
                 assert column.blocker
                 assert not column.source_hashes
-        with pytest.raises(UnsupportedCurvesReport, match="complete selected"):
-            report.render_curves_csv()
+        if blocked_count:
+            with pytest.raises(UnsupportedCurvesReport, match="complete selected"):
+                report.render_curves_csv()
+        else:
+            rows = report.render_curves_csv().splitlines()
+            assert len(rows) == 241
+            assert rows[0].split(",") == ["#Tenor", "Date", *(column.name for column in report.columns)]
 
 
 def test_discountratio_default_configuration_uses_pinned_role_selector():
@@ -84,8 +111,36 @@ def test_discountratio_default_configuration_uses_pinned_role_selector():
     assert columns["EUR"].reference == "Yield/EUR/EUR1D"
     assert columns["EUR"].computed
     assert columns["GBP"].reference == "Yield/GBP/GBP-IN-EUR"
-    assert not columns["GBP"].computed
+    assert columns["GBP"].computed
+    for name in (
+        "EUR-IN-USD",
+        "GBP-IN-USD",
+        "GBP-LIBOR-3M",
+        "GBP-LIBOR-6M",
+        "GBP-SONIA",
+    ):
+        assert columns[name].computed
     assert "default" == report.selected_market_configuration
+
+
+def test_consistency_ois_adds_repriced_gbp_chf_and_jpy_curves():
+    if not _entrypoint("ore_consistency_ois.xml").is_file():
+        pytest.skip("pinned raw ORE source checkout is unavailable")
+    report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
+    columns = {column.name: column for column in report.columns}
+    for name in (
+        "GBP-SONIA",
+        "GBP-LIBOR-3M",
+        "GBP-LIBOR-6M",
+        "CHF-TOIS",
+        "CHF-LIBOR-3M",
+        "CHF-LIBOR-6M",
+        "JPY-TONAR",
+        "JPY-LIBOR-6M",
+    ):
+        assert columns[name].computed
+        assert len(columns[name].values) == len(report.grid)
+    assert len(report.blocked_columns) == 20
 
 
 def test_curvebuilding_entrypoint_and_source_identity_fail_closed(tmp_path):
