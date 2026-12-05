@@ -1,0 +1,130 @@
+"""Original Exposure CCS deterministic report contracts."""
+from __future__ import annotations
+
+import csv
+from datetime import date
+from io import StringIO
+from pathlib import Path
+
+import pytest
+import QuantLib as ql
+
+from ingot.reports.exposure_ccs import (
+    ExposureCCSReportError,
+    build_original_exposure_ccs_reports,
+    render_original_exposure_ccs_reports,
+)
+from ingot.reports.ore_csv import FLOW_COLUMNS
+
+
+ENTRY = Path(
+    "/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/"
+    "Examples/Exposure/Input/ore_ccs.xml"
+)
+
+
+@pytest.fixture(scope="module")
+def population():
+    if not ENTRY.is_file():
+        pytest.skip("pinned raw Exposure CCS entrypoint unavailable")
+    return build_original_exposure_ccs_reports(ENTRY)
+
+
+def _rows(population):
+    rendered = render_original_exposure_ccs_reports(population)
+    cashflow = list(csv.DictReader(StringIO(rendered["flows.csv"])))
+    additional = list(csv.DictReader(StringIO(rendered["additional_results.csv"])))
+    return rendered, cashflow, additional
+
+
+def test_source_bound_reports_cover_every_unpaid_original_flow(population):
+    rendered, flows, additional = _rows(population)
+    assert tuple(next(csv.reader(StringIO(rendered["flows.csv"])))) == FLOW_COLUMNS
+    assert len(flows) == len(population.diagnostic.flows) == 226
+    assert {row["#TradeId"] for row in flows} == {
+        "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET",
+    }
+    assert len(additional) == sum(len(item.trade_data) for item in population.additional_results)
+    assert dict(population.source_sha256)["oreXml"]
+    assert dict(population.source_sha256)["portfolio_ccs.xml"]
+    assert population.scenario_limitation.startswith("Existing resettable ExposureCCSPathValues")
+    assert rendered == render_original_exposure_ccs_reports(population)
+
+
+def test_native_additional_results_are_computed_in_source_currency(population):
+    result_sets = {item.trade_id: item for item in population.additional_results}
+    diagnostic_by_trade = {}
+    for flow in population.diagnostic.flows:
+        diagnostic_by_trade.setdefault(flow.trade_id, []).append(flow)
+
+    reset = result_sets["XCCY_Swap_EUR_USD_RESET"].trade_data
+    assert reset["PricingConfigProductType"].value == "CrossCurrencySwap"
+    assert reset["PricingConfigModel"].value == "DiscountedCashflows"
+    assert reset["PricingConfigEngine"].value == "DiscountingCrossCurrencySwapEngine"
+    assert reset["isdaAssetClass"].value == "Interest Rate"
+    assert reset["isdaBaseProduct"].value == "Cross Currency"
+    assert reset["isdaSubProduct"].value == "Basis"
+    assert reset["notionalCurrency[1]"].value == "USD"
+    assert reset["notionalCurrency[2]"].value == "EUR"
+    assert reset["isPayer[1]"].value is False
+    assert reset["isPayer[2]"].value is True
+
+    for trade_id, result_set in result_sets.items():
+        flows = diagnostic_by_trade[trade_id]
+        npv_currency = "EUR" if trade_id == "CCSwap" else "USD"
+        npv_to_eur = next(flow.fx_local_to_eur for flow in flows if flow.currency == npv_currency)
+        for original_leg in (0, 1):
+            leg_flows = [flow for flow in flows if int(flow.flow_id.split(":")[1]) == original_leg]
+            expected_local = sum(flow.signed_amount_local * flow.discount_factor for flow in leg_flows)
+            expected_npv_currency = sum(flow.present_value_eur for flow in leg_flows) / npv_to_eur
+            assert result_set.trade_data[f"legNPVCCY[{original_leg + 1}]"].value == pytest.approx(
+                expected_local, abs=2e-8,
+            )
+            assert result_set.trade_data[f"legNPV[{original_leg + 1}]"].value == pytest.approx(
+                expected_npv_currency, abs=2e-8,
+            )
+        assert result_set.instrument_results == {}
+
+
+def test_cashflow_signs_numbers_fixings_and_accrued_amount(population):
+    _, flows, _ = _rows(population)
+    by_key = {(row["#TradeId"], int(row["LegNo"]), int(row["CashflowNo"])): row for row in flows}
+
+    # ORE numbers principal exchanges within each appended notional leg and
+    # keeps the initial as-of event in the numbering even though it is omitted.
+    reset_start = by_key[("XCCY_Swap_EUR_USD_RESET", 3, 3)]
+    assert reset_start["FlowType"] == "Notional"
+    assert reset_start["PayDate"] == "2016-08-05"
+    assert reset_start["fixingDate"] == "2016-08-03"
+    assert float(reset_start["fixingValue"]) == pytest.approx(
+        1 / next(flow.source_fx_usd_per_eur for flow in population.diagnostic.flows
+                 if flow.flow_id == "XCCY_Swap_EUR_USD_RESET:1:2:start"),
+        abs=5e-11,
+    )
+    assert float(reset_start["Amount"]) > 0
+    assert reset_start["Coupon"] == reset_start["Accrual"] == reset_start["Notional"] == "#N/A"
+
+    projected = by_key[("XCCY_Swap_EUR_USD_RESET", 1, 2)]
+    assert projected["FlowType"] == "InterestProjected"
+    assert projected["fixingDate"] == "2016-08-03"
+    source_coupon = next(flow for flow in population.diagnostic.flows
+                         if flow.flow_id == "XCCY_Swap_EUR_USD_RESET:1:2:coupon")
+    assert float(projected["Amount"]) == pytest.approx(source_coupon.signed_amount_local, abs=5e-5)
+    assert float(projected["fixingValue"]) == pytest.approx(source_coupon.rate - 0.015, abs=5e-11)
+
+    fixed = by_key[("CCSwap", 1, 1)]
+    elapsed = ql.ActualActual(ql.ActualActual.ISDA).yearFraction(
+        ql.Date(2, 3, 2015), ql.Date(5, 2, 2016),
+    )
+    assert float(fixed["AccruedAmount"]) == pytest.approx(
+        11_000_000 * 0.02 * elapsed, abs=5e-5,
+    )
+    assert fixed["FlowType"] == "Interest"
+
+
+def test_raw_request_must_enable_both_requested_reports(population, tmp_path):
+    # The population is source-bound already; a different entrypoint cannot be
+    # relabelled to reuse its report request.
+    assert dict(population.source_sha256)["oreXml"]
+    with pytest.raises(ExposureCCSReportError, match="source CCS valuation failed"):
+        build_original_exposure_ccs_reports(tmp_path / "ore_ccs.xml")

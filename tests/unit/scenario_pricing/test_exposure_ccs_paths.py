@@ -14,6 +14,7 @@ from ingot.market_builders.exposure_usd import ExposureUsdSources
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
 from ingot.products.ore_ccs_contract import compile_exposure_ccs
+from ingot.reports.exposure_ccs import build_original_exposure_ccs_reports
 from ingot.scenario_pricing.exposure_ccs_paths import (ExposureCCSPathError,
     price_exposure_ccs_paths)
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT
@@ -109,6 +110,18 @@ def test_zero_vol_limit_matches_independent_deterministic_ccs(setup):
         assert np.max(np.abs(values.marks_eur[trade]
                              - values.marks_eur[trade][:, :1])) < 2e-8
     assert paths.identity.measure == DOMESTIC_BANK_ACCOUNT
+
+
+def test_deterministic_report_population_reuses_bound_path_marks(setup):
+    book, curves, projections, market, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.004, fx_vol=0.04, count=2)
+    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+                                      initial_fx_spot=spot, source_market=market)
+    population = build_original_exposure_ccs_reports(ENTRY, path_values=values)
+    assert population.path_values is values
+    assert population.path_values.marks_eur["XCCY_Swap_EUR_USD_RESET"] is (
+        values.marks_eur["XCCY_Swap_EUR_USD_RESET"])
+    assert "not converted to the original ORE scenario cube" in population.scenario_limitation
 
 
 def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
