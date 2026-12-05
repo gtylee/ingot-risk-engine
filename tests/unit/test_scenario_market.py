@@ -128,3 +128,27 @@ def test_today_fixing_requires_explicit_observation_and_global_date_is_untouched
                          observed_fixings={key: .03})
     assert locked.fixings[key].value == .03
     assert ql.Settings.instance().evaluationDate == before
+
+
+def test_mutable_curve_callback_cannot_change_fresh_aba_path_or_source_identity():
+    rate = {"value": .02}
+    curve = ContinuousCurveView(
+        ASOF, "ACT/365F", "LogLinearDiscount", 10.0, "same-label",
+        lambda d: (d - ASOF).days / 365,
+        lambda t: exp(-rate["value"] * t),
+        ((0.0, 1.0),),
+    )
+    grid = _grid(curve)
+    a = open_path(grid, "A")
+    original = a.discount("EUR", ASOF + 4 * DAY)
+    rate["value"] = .05
+    b = open_path(grid, "B")
+    again_a = open_path(grid, "A")
+    assert b.discount("EUR", ASOF + 4 * DAY) == original
+    assert again_a.discount("EUR", ASOF + 4 * DAY) == original
+    new_grid = _grid(curve)
+    assert new_grid.source_identities["EUR"] != grid.source_identities["EUR"]
+    assert open_path(new_grid, "A").discount("EUR", ASOF + 4 * DAY) != original
+    with pytest.raises(ValueError, match="identity changed"):
+        type(a)(new_grid, "A", ASOF, ASOF, CloseoutMode.DEFAULT,
+                a.curve_provenance, a.discount_nodes, {})

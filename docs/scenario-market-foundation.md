@@ -5,7 +5,10 @@
 observation dates, absolute discount pillar dates, and existing
 `ContinuousCurveView` or `ModelClockCurveView` sources. The source curve's
 date clock, horizon, provenance, and t0 discounts are checked when the grid is
-created. `open_path` copies source discounts into a fresh path.
+created. The grid snapshots those discounts and pillar clock values at
+construction and fingerprints the sampled values with source metadata.
+`open_path` copies only that immutable snapshot into a fresh path; later
+changes inside a source curve callback cannot alter the same grid's paths.
 
 `update_path` accepts a complete set of positive absolute discount factors at
 the same pillars for one observation date. `PathMarketState.discount` uses

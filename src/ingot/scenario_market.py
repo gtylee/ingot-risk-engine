@@ -5,9 +5,10 @@ It is an additive adapter, not a replacement for lifecycle replay.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
+from hashlib import sha256
 from math import exp, isfinite, log
 from types import MappingProxyType
 from typing import Mapping
@@ -39,6 +40,9 @@ class SimulationMarketGrid:
     observation_dates: tuple[date, ...]
     pillar_dates: tuple[date, ...]
     curves: Mapping[str, CurveView]
+    source_nodes: Mapping[str, tuple[float, ...]] = field(init=False)
+    source_identities: Mapping[str, str] = field(init=False)
+    pillar_times: Mapping[str, tuple[float, ...]] = field(init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, ScenarioIdentity):
@@ -57,6 +61,9 @@ class SimulationMarketGrid:
         curves = dict(self.curves)
         if not curves:
             raise ValueError("simulation market requires source curves")
+        nodes_by_currency = {}
+        identities = {}
+        times_by_currency = {}
         for currency, curve in curves.items():
             if (not isinstance(currency, str) or len(currency) != 3 or
                     currency != currency.upper() or not currency.isascii() or not currency.isalpha()):
@@ -65,15 +72,39 @@ class SimulationMarketGrid:
                 raise ValueError("simulation market requires a source-bound curve view")
             if curve.reference_date != asof or curve.day_counter != self.identity.day_counter:
                 raise ValueError("source curve reference date or model clock differs from ScenarioIdentity")
+            if curve.day_counter not in {"ACT/360", "ACT/365F"}:
+                raise ValueError("immutable scenario date clock supports ACT/360 or ACT/365F")
             for d in set(observations + pillars):
                 curve.discount_date(d)  # fail on the source horizon or unmapped date
+                if abs(curve.time_from_date(d) - self._calendar_time(d, asof, curve.day_counter)) > 1e-12:
+                    raise ValueError("source curve date clock differs from immutable calendar clock")
+            times = tuple(self._calendar_time(d, asof, curve.day_counter) for d in pillars)
+            values = tuple(curve.discount_date(d) for d in pillars)
+            payload = (curve.provenance, curve.interpolation, curve.horizon,
+                       curve.interpolation_knots, pillars, times, values)
+            identities[currency] = sha256(repr(payload).encode("utf-8")).hexdigest()
+            nodes_by_currency[currency] = values
+            times_by_currency[currency] = times
         object.__setattr__(self, "observation_dates", observations)
         object.__setattr__(self, "pillar_dates", pillars)
         object.__setattr__(self, "curves", MappingProxyType(curves))
+        object.__setattr__(self, "source_nodes", MappingProxyType(nodes_by_currency))
+        object.__setattr__(self, "source_identities", MappingProxyType(identities))
+        object.__setattr__(self, "pillar_times", MappingProxyType(times_by_currency))
+
+    @staticmethod
+    def _calendar_time(value_date: date, asof: date, day_counter: str) -> float:
+        return (value_date - asof).days / (360.0 if day_counter == "ACT/360" else 365.0)
+
+    def time_from_date(self, currency: str, value_date: date) -> float:
+        _date(value_date, "market date")
+        if currency not in self.curves:
+            raise ValueError("missing scenario curve currency")
+        return self._calendar_time(value_date, self.identity.clock_reference_date,
+                                   self.curves[currency].day_counter)
 
     def initial_nodes(self) -> Mapping[str, tuple[float, ...]]:
-        return MappingProxyType({ccy: tuple(curve.discount_date(d) for d in self.pillar_dates)
-                                 for ccy, curve in self.curves.items()})
+        return self.source_nodes
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +133,7 @@ class PathMarketState:
                 type(self.path_id) is type(p) and self.path_id == p
                 for p in self.grid.identity.path_ids)):
             raise ValueError("path ID does not belong to ScenarioIdentity")
-        expected = {ccy: curve.provenance for ccy, curve in self.grid.curves.items()}
+        expected = dict(self.grid.source_identities)
         if dict(self.curve_provenance) != expected:
             raise ValueError("scenario curve identity changed")
         nodes = {ccy: tuple(values) for ccy, values in self.discount_nodes.items()}
@@ -134,10 +165,9 @@ class PathMarketState:
     def _absolute(self, currency: str, target_date: date) -> float:
         if currency not in self.discount_nodes:
             raise ValueError("missing scenario curve currency")
-        curve = self.grid.curves[currency]
-        dates, values = self.grid.pillar_dates, self.discount_nodes[currency]
-        t = curve.time_from_date(target_date)
-        times = tuple(curve.time_from_date(d) for d in dates)
+        values = self.discount_nodes[currency]
+        t = self.grid.time_from_date(currency, target_date)
+        times = self.grid.pillar_times[currency]
         if t < times[0] or t > times[-1]:
             raise ValueError("discount target exceeds the sampled pillar horizon")
         for i, node_time in enumerate(times):
@@ -156,7 +186,7 @@ def open_path(grid: SimulationMarketGrid, path_id: int | str,
         raise ValueError("lifecycle plan must share the market as-of date")
     asof = grid.identity.clock_reference_date
     return PathMarketState(grid, path_id, asof, asof, CloseoutMode.DEFAULT,
-                           {ccy: curve.provenance for ccy, curve in grid.curves.items()},
+                           grid.source_identities,
                            grid.initial_nodes(), initial_fixings(plan) if plan is not None else {},
                            plan.semantic_digest if plan is not None else None)
 
