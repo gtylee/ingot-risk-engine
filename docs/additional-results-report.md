@@ -23,6 +23,17 @@ lowercase, dates ISO, and strings retain their value.
 The config parser accepts precision values within ORE's signed `Integer`
 range, while this Python formatter guards against precision above 1000.
 
+`populate_fx_forward_additional_results` maps the supported physical
+`FXForward`, its compiled `EvaluatedFXForward`, and the corresponding
+`BuiltMarket` into the strict FX-forward field manifest. It binds the native
+builder's sold/bought currency order, requires direct spot and both dated
+discount curves, and checks evaluation factors against those curves. Its scope
+is the domain terms INGOT currently accepts: default physical settlement,
+default sold-currency payment, and no trade-level discount-curve override. It
+populates fields from existing market and evaluation inputs; physical cash-flow
+rows retain the engine's bought-leg then sold-leg order. It does not add an
+ORE pricing run or imply parity for the full Exposure FX portfolio.
+
 There are two typed serialization surfaces. `render_additional_results`
 retains the stricter field manifest for a one-fixed, one-floating,
 same-currency `Swap` on `DiscountingSwapEngine` and a physical `FxForward` on
@@ -51,11 +62,15 @@ Required values must be supplied from priced artifacts. Empty placeholder
 reports, nonfinite numbers, incorrect types, and duplicate trade IDs fail
 closed. For native-type rows, matrix, array, currency, map-valued results,
 boolean vectors, and vector strings containing delimiters are not accepted.
+The pinned QuantLib null-real sentinel is emitted as an empty scalar or vector
+value; a null `CashFlowResults` amount follows the native `? currency @ date`
+format.
 
 **Remaining blockers for native completeness:** The typed native serializer
 does not implement nested additional instruments or a product/engine field
-allowlist. The stricter Swap/FxForward surface remains narrower. INGOT does not
-yet populate either surface from pricing engines or route `additionalResults=Y`
-through the CLI. Thus these four configurations have a parsed parameter
-contract and a bounded serializer contract, but the complete portfolio reports
-remain gated. No native ORE executable or output was used here.
+allowlist. The strict FX-forward adapter covers one supported physical product
+from existing compiled inputs; INGOT does not yet connect NPV configuration,
+pricing, and report output through the CLI. Thus these four configurations
+have a parsed parameter contract and a bounded serializer contract, but the
+complete portfolio reports remain gated. No native ORE executable or output
+was used here.

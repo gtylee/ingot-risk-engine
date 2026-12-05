@@ -1,12 +1,14 @@
 """Native ORE additional-results row contract, without a native engine run."""
 from datetime import date
+from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
 from ingot.reports.additional_results import (
     ADDITIONAL_RESULTS_FILENAME, AdditionalCashflowResult, AdditionalTradeResults,
     NativeAdditionalResult, NativeAdditionalResultSet,
-    render_additional_results, render_configured_additional_results,
+    populate_fx_forward_additional_results, render_additional_results, render_configured_additional_results,
     render_native_additional_results,
 )
 
@@ -50,6 +52,22 @@ def _fx(**overrides):
         "valueDate": date(2027, 1, 5), "payDate": date(2027, 1, 5),
         "settlement": "Physical",
     }, instrument, multiplier=-1.0)
+
+
+def _raw_exposure_fx_forward():
+    from ingot.domain import FXForward
+
+    path = Path(__file__).parents[2] / "fixtures" / "additional_results" / "fx_forward_exposure.xml"
+    node = ET.parse(path).getroot()
+    data = node.find("./FxForwardData")
+    envelope = node.find("./Envelope")
+    assert data is not None and envelope is not None
+    return FXForward(
+        node.get("id"), envelope.findtext("./CounterParty"), envelope.findtext("./NettingSetId"),
+        date.fromisoformat(data.findtext("./ValueDate")), data.findtext("./BoughtCurrency"),
+        float(data.findtext("./BoughtAmount")), data.findtext("./SoldCurrency"),
+        float(data.findtext("./SoldAmount")),
+    )
 
 
 def test_ore_header_sorted_trade_then_sorted_source_and_instrument_keys():
@@ -221,6 +239,29 @@ def test_native_result_types_and_delimiters_fail_closed():
         NativeAdditionalResultSet("EMPTY", {}, {})
 
 
+def test_quantlib_null_real_matches_native_blank_and_cashflow_marker_output():
+    import QuantLib as ql
+
+    null_real = ql.nullDouble()
+    result = NativeAdditionalResultSet(
+        "NULLS",
+        {
+            "scalarNull": NativeAdditionalResult("double", null_real),
+            "vectorNull": NativeAdditionalResult("vector_double", (1.25, null_real)),
+        },
+        {
+            "cashFlowResults": NativeAdditionalResult("vector_cashflows", (
+                AdditionalCashflowResult(null_real, "EUR", date(2027, 1, 5)),
+            )),
+        },
+    )
+    lines = render_native_additional_results((result,), precision=2).splitlines()
+    assert "NULLS,scalarNull,double," in lines
+    assert "NULLS,vectorNull[0],double,1.25" in lines
+    assert "NULLS,vectorNull[1],double," in lines
+    assert "NULLS,cashFlowResults[0],cashflows,? EUR @ 2027-01-05" in lines
+
+
 def test_configured_renderer_uses_parsed_precision_and_requires_both_npv_switches():
     from pathlib import Path
 
@@ -241,3 +282,91 @@ def test_configured_renderer_uses_parsed_precision_and_requires_both_npv_switche
         render_configured_additional_results(NpvReportConfig(additional_results=True), (result,))
     with pytest.raises(ValueError, match="did not request additionalResults"):
         render_configured_additional_results(NpvReportConfig(active=True), (result,))
+
+
+def test_raw_exposure_fx_forward_populates_source_allowlisted_results_from_engine_inputs():
+    import QuantLib as ql
+
+    from ingot.domain import EvaluatedFXForward
+    from ingot.market_types import BuiltMarket
+    from ingot.ore_definitions.npv import parse_npv_report_config
+
+    trade = _raw_exposure_fx_forward()
+    asof = date(2016, 2, 5)
+    pay_date = date(2026, 3, 3)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    eur = ql.FlatForward(ql_asof, 0.02, ql.Actual365Fixed())
+    usd = ql.FlatForward(ql_asof, 0.04, ql.Actual365Fixed())
+    spot = 1.13  # USD per EUR, as represented by the selected EUR/USD market object.
+    market = BuiltMarket(
+        asof, "EUR", {"EUR": eur, "USD": usd}, {},
+        {("EUR", "USD"): spot}, {}, {},
+    )
+    ql_pay = ql.Date(pay_date.day, pay_date.month, pay_date.year)
+    evaluated = EvaluatedFXForward(
+        trade.trade_id, eur.discount(ql_pay), usd.discount(ql_pay), 1.0, 1.0 / spot,
+        "USD", "EUR", trade.bought_amount, pay_date,
+    )
+    results = populate_fx_forward_additional_results(trade, evaluated, market, multiplier=-1.0)
+
+    fair = spot * eur.discount(ql_pay) / usd.discount(ql_pay)
+    assert results.trade_id == "FXFWD_EURUSD_10Y"
+    assert results.trade_data["valueDate"] == date(2026, 3, 1)
+    assert results.trade_data["payDate"] == pay_date
+    assert results.instrument_results["currency[1]"] == "USD"
+    assert results.instrument_results["currency[2]"] == "EUR"
+    assert results.instrument_results["fairForwardRate"] == pytest.approx(fair, rel=1e-14)
+    assert results.instrument_results["legNPV[1]"] == pytest.approx(-1_100_000 * usd.discount(ql_pay))
+    assert results.instrument_results["legNPV[2]"] == pytest.approx(1_000_000 * fair * usd.discount(ql_pay))
+    assert results.instrument_results["notionalCurrency"] == "EUR"
+    assert results.instrument_results["cashFlowResults"] == (
+        AdditionalCashflowResult(1_000_000.0, "EUR", pay_date),
+        AdditionalCashflowResult(-1_100_000.0, "USD", pay_date),
+    )
+
+    config_path = Path(__file__).parents[2] / "fixtures" / "additional_results" / "ore_fx_npv.xml"
+    config = parse_npv_report_config(config_path)
+    csv = render_configured_additional_results(config, (results,))
+    assert "FXFWD_EURUSD_10Y,valueDate,date,2026-03-01" in csv
+    assert "FXFWD_EURUSD_10Y,payDate,date,2026-03-03" in csv
+    assert "FXFWD_EURUSD_10Y,cashFlowResults[0],cashflows,1000000.000000000000 EUR @ 2026-03-03" in csv
+    assert "FXFWD_EURUSD_10Y,cashFlowResults[1],cashflows,-1100000.000000000000 USD @ 2026-03-03" in csv
+    assert "FXFWD_EURUSD_10Y,instMultiplier,double,-1.000000000000" in csv
+
+    with pytest.raises(ValueError, match="unsupported additional result key"):
+        AdditionalTradeResults(
+            results.trade_id, results.product, results.engine,
+            {**results.trade_data, "inventedField": 1.0},
+            results.instrument_results, results.multiplier,
+        )
+
+
+def test_raw_exposure_fx_forward_adapter_rejects_unbound_or_inconsistent_market_data():
+    import QuantLib as ql
+
+    from ingot.domain import EvaluatedFXForward
+    from ingot.market_types import BuiltMarket
+
+    trade = _raw_exposure_fx_forward()
+    asof, pay_date = date(2016, 2, 5), date(2026, 3, 3)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    ql_pay = ql.Date(pay_date.day, pay_date.month, pay_date.year)
+    eur = ql.FlatForward(ql_asof, 0.02, ql.Actual365Fixed())
+    usd = ql.FlatForward(ql_asof, 0.04, ql.Actual365Fixed())
+    market = BuiltMarket(asof, "EUR", {"EUR": eur, "USD": usd}, {},
+                         {("EUR", "USD"): 1.13}, {}, {})
+    evaluated = EvaluatedFXForward(
+        trade.trade_id, eur.discount(ql_pay) * 0.9, usd.discount(ql_pay),
+        1.0, 1.0 / 1.13, "USD", "EUR", trade.bought_amount, pay_date,
+    )
+    with pytest.raises(ValueError, match="discount factors do not match"):
+        populate_fx_forward_additional_results(trade, evaluated, market)
+
+    no_direct_spot = BuiltMarket(asof, "EUR", {"EUR": eur, "USD": usd}, {},
+                                 {("USD", "EUR"): 1.0 / 1.13}, {}, {})
+    evaluated = EvaluatedFXForward(
+        trade.trade_id, eur.discount(ql_pay), usd.discount(ql_pay),
+        1.0, 1.0 / 1.13, "USD", "EUR", trade.bought_amount, pay_date,
+    )
+    with pytest.raises(ValueError, match="require direct market spot"):
+        populate_fx_forward_additional_results(trade, evaluated, no_direct_spot)

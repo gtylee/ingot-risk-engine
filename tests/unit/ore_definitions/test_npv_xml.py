@@ -80,6 +80,10 @@ def test_duplicate_unknown_and_missing_npv_analytics_fail_closed():
         parse_npv_report_config(
             '<Analytic type="npv"><Parameter name="includePastCashflows">Y</Parameter></Analytic>'
         )
+    with pytest.raises(NpvXmlError, match="must contain text only"):
+        parse_npv_report_config(
+            '<Analytic type="npv"><Parameter name="active"><Value>Y</Value></Parameter></Analytic>'
+        )
     with pytest.raises(NpvXmlError, match="exactly one NPV"):
         parse_npv_report_config('<ORE><Analytics><Analytic type="cashflow" /></Analytics></ORE>')
     with pytest.raises(NpvXmlError, match="exactly one NPV"):

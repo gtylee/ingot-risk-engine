@@ -102,6 +102,8 @@ def parse_npv_report_config(source: str | Path | ET.Element) -> NpvReportConfig:
         name = child.get("name")
         if not name:
             raise NpvXmlError("NPV Parameter is missing its name")
+        if len(child):
+            raise NpvXmlError(f"NPV Parameter {name!r} must contain text only")
         if name not in _PARAMETERS:
             raise NpvXmlError(f"unsupported NPV parameter {name!r}")
         if name in params:

@@ -7,16 +7,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from math import isfinite
+from math import isclose, isfinite
 from types import MappingProxyType
 from typing import Mapping, Sequence
 
+from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.market_types import BuiltMarket
 from ingot.reports.schema import csv_report, name
 
 
 ADDITIONAL_RESULTS_FILENAME = "additional_results.csv"
 ADDITIONAL_RESULTS_COLUMNS = ("TradeId", "ResultId", "ResultType", "ResultValue")
 _MAX_REPORT_PRECISION = 1000
+# QuantLib null.hpp defines Null<Real>() as numeric_limits<float>::max(),
+# including in the pinned double-Real build. Keep the exact binary32 value.
+_QL_NULL_REAL = float.fromhex("0x1.fffffep+127")
 
 # Native source: Swap::additionalData() and FxForward::build(), together with
 # DiscountingFxForwardEngine::calculate(). The first map is trade data; the
@@ -238,7 +243,11 @@ def _format(value: object, kind: str, precision: int, key: str) -> str:
     if kind == "double":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
             raise ValueError(f"{key} must be a finite double")
-        return format(float(value), f".{precision}f")
+        numeric = float(value)
+        if numeric == _QL_NULL_REAL:
+            # parseBoostAny emits an empty ResultValue for scalar Null<Real>.
+            return ""
+        return format(numeric, f".{precision}f")
     if kind == "bool":
         if type(value) is not bool:
             raise ValueError(f"{key} must be boolean")
@@ -252,6 +261,11 @@ def _format(value: object, kind: str, precision: int, key: str) -> str:
             raise ValueError(f"{key} must be a string")
         return value
     raise ValueError(f"unsupported additional result type {kind!r}")
+
+
+def _format_cashflow_result(flow: AdditionalCashflowResult, precision: int, key: str) -> str:
+    amount = "?" if flow.amount == _QL_NULL_REAL else _format(flow.amount, "double", precision, key)
+    return f"{amount} {flow.currency} @ {flow.pay_date.isoformat()}"
 
 
 def _format_native_value(value: object, kind: str, precision: int, key: str) -> str:
@@ -276,8 +290,7 @@ def _format_native_value(value: object, kind: str, precision: int, key: str) -> 
             if element_kind == "cashflows":
                 if not isinstance(item, AdditionalCashflowResult):
                     raise ValueError(f"{field} must be an AdditionalCashflowResult")
-                rendered = (f"{_format(item.amount, 'double', precision, field)} {item.currency}"
-                            f" @ {item.pay_date.isoformat()}")
+                rendered = _format_cashflow_result(item, precision, field)
             else:
                 rendered = _format(item, element_kind, precision, field)
                 if element_kind == "string" and any(c in rendered for c in ',"\r\n'):
@@ -314,8 +327,7 @@ def render_additional_results(trades: Sequence[AdditionalTradeResults], *, preci
             kind = "double" if key == "instMultiplier" else instrument_types[key]
             if kind == "vector_cashflows":
                 for index, flow in enumerate(instrument[key]):
-                    value = (f"{_format(flow.amount, 'double', precision, key)} "
-                             f"{flow.currency} @ {flow.pay_date.isoformat()}")
+                    value = _format_cashflow_result(flow, precision, key)
                     rows.append((item.trade_id, f"{key}[{index}]", "cashflows", value))
             else:
                 rows.append((item.trade_id, key, kind, _format(instrument[key], kind, precision, key)))
@@ -385,7 +397,10 @@ def _native_result_rows(
     return ((kind, _format_native_value(result.value, kind, precision, key)),)
 
 
-def render_configured_additional_results(config: object, result_sets: Sequence[NativeAdditionalResultSet]) -> str:
+def render_configured_additional_results(
+    config: object,
+    result_sets: Sequence[AdditionalTradeResults | NativeAdditionalResultSet],
+) -> str:
     """Render only when the parsed NPV analytic requests an extra report."""
     from ingot.ore_definitions.npv import NpvReportConfig
 
@@ -395,6 +410,114 @@ def render_configured_additional_results(config: object, result_sets: Sequence[N
         raise ValueError("NPV analytic is inactive; no additional-results report is produced")
     if not config.additional_results:
         raise ValueError("NPV analytic did not request additionalResults")
-    return render_native_additional_results(
-        result_sets, precision=config.additional_results_report_precision,
+    items = tuple(result_sets)
+    if items and all(isinstance(item, AdditionalTradeResults) for item in items):
+        return render_additional_results(items, precision=config.additional_results_report_precision)
+    if items and all(isinstance(item, NativeAdditionalResultSet) for item in items):
+        return render_native_additional_results(items, precision=config.additional_results_report_precision)
+    raise ValueError("configured additional results require a nonempty, consistently typed result set")
+
+
+def populate_fx_forward_additional_results(
+    trade: FXForward,
+    evaluated: EvaluatedFXForward,
+    market: BuiltMarket,
+    *,
+    multiplier: float = 1.0,
+) -> AdditionalTradeResults:
+    """Build the supported physical FX-forward rows from existing market data.
+
+    ``evaluated`` must be the value-date result from INGOT's market compiler;
+    its discount factors are cross-checked against the supplied ``BuiltMarket``.
+    The source-backed output fields follow ``FxForward::build`` and
+    ``DiscountingFxForwardEngine::calculate`` in pinned Engine bf423b2bf. This
+    adapter supports only the physical, default-pay-currency, no-discount-curve
+    override represented by INGOT's ``FXForward`` domain type.
+    """
+    if (not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward)
+            or not isinstance(market, BuiltMarket)):
+        raise ValueError("FX additional results require FXForward, EvaluatedFXForward, and BuiltMarket inputs")
+    pay_date = evaluated.maturity
+    if (evaluated.trade_id != trade.trade_id or pay_date is None or pay_date < trade.maturity
+            or pay_date <= market.asof or evaluated.npv_currency != trade.sold_currency):
+        raise ValueError("FX forward evaluation must match an unsettled physical trade and sold-currency NPV")
+
+    bought, sold = trade.bought_currency, trade.sold_currency
+    spot_key = (bought, sold)  # Native builder requests forCcy + domCcy.
+    if spot_key not in market.fx_spots_asof:
+        raise ValueError(f"FX additional results require direct market spot {bought}/{sold}")
+    spot = market.fx_spots_asof[spot_key]
+    if isinstance(spot, bool) or not isinstance(spot, (int, float)) or not isfinite(spot) or spot <= 0:
+        raise ValueError("FX additional-results spot must be positive and finite")
+    evaluated_spot = evaluated.bought_fx_to_base / evaluated.sold_fx_to_base
+    if not isclose(float(spot), evaluated_spot, rel_tol=1e-12, abs_tol=1e-14):
+        raise ValueError("FX spot does not match the evaluated currency-to-base factors")
+
+    try:
+        bought_curve = market.discount_curves[bought]
+        sold_curve = market.discount_curves[sold]
+    except KeyError as exc:
+        raise ValueError(f"FX additional results require both {bought} and {sold} discount curves") from exc
+    try:
+        import QuantLib as ql
+    except ImportError as exc:
+        raise ValueError("FX additional-results population requires QuantLib-Python") from exc
+    ql_pay_date = ql.Date(pay_date.day, pay_date.month, pay_date.year)
+    ql_asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
+    for currency, curve in ((bought, bought_curve), (sold, sold_curve)):
+        if curve.referenceDate().to_date() != market.asof:
+            raise ValueError(f"{currency} discount curve reference date does not match the market asof")
+    discount_factors = {
+        bought: (float(bought_curve.discount(ql_asof)), float(bought_curve.discount(ql_pay_date))),
+        sold: (float(sold_curve.discount(ql_asof)), float(sold_curve.discount(ql_pay_date))),
+    }
+    if any(not isfinite(value) or value <= 0 for pair in discount_factors.values() for value in pair):
+        raise ValueError("FX additional-results discount factors must be positive and finite")
+    bought_near, bought_far = discount_factors[bought]
+    sold_near, sold_far = discount_factors[sold]
+    if (not isclose(bought_far, evaluated.bought_discount_factor, rel_tol=1e-12, abs_tol=1e-14)
+            or not isclose(sold_far, evaluated.sold_discount_factor, rel_tol=1e-12, abs_tol=1e-14)):
+        raise ValueError("FX evaluation discount factors do not match the supplied market curves")
+
+    fair_forward = float(spot) * (sold_near / sold_far) * (bought_far / bought_near)
+    settlement_discount = sold_far / sold_near
+    if not isfinite(fair_forward) or fair_forward <= 0:
+        raise ValueError("FX fair forward rate must be positive and finite")
+    if trade.sold_amount > trade.bought_amount * fair_forward:
+        current_notional, notional_currency = trade.sold_amount, sold
+    else:
+        current_notional, notional_currency = trade.bought_amount, bought
+
+    trade_data = {
+        "isdaAssetClass": "Foreign Exchange",
+        "isdaBaseProduct": "Forward",
+        "isdaSubProduct": "",
+        "isdaTransaction": "",
+        "soldCurrency": sold,
+        "boughtCurrency": bought,
+        "soldAmount": trade.sold_amount,
+        "boughtAmount": trade.bought_amount,
+        "valueDate": trade.maturity,
+        "payDate": pay_date,
+        "settlement": "Physical",
+    }
+    instrument_results = {
+        "fairForwardRate": fair_forward,
+        "currency[1]": sold,
+        "currency[2]": bought,
+        "fxSpot": float(spot),
+        "discountFactor[1]": sold_far,
+        "discountFactor[2]": bought_far,
+        "legNPV[1]": -trade.sold_amount * settlement_discount,
+        "legNPV[2]": trade.bought_amount * fair_forward * settlement_discount,
+        "currentNotional": current_notional,
+        "notionalCurrency": notional_currency,
+        "cashFlowResults": (
+            AdditionalCashflowResult(trade.bought_amount, bought, pay_date),
+            AdditionalCashflowResult(-trade.sold_amount, sold, pay_date),
+        ),
+    }
+    return AdditionalTradeResults(
+        trade.trade_id, "FxForward", "DiscountingFxForwardEngine",
+        trade_data, instrument_results, multiplier,
     )
