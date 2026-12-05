@@ -86,6 +86,8 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
     for role in ("usd1d", "usd3m"):
         supplied = getattr(curves, role)
         expected = getattr(source_curves, role)
+        if type(supplied) is not type(expected):
+            raise ValueError(f"{role} interpolation type differs from pinned source closure")
         if (supplied.referenceDate() != expected.referenceDate()
                 or _dated_nodes(supplied) != _dated_nodes(expected)):
             raise ValueError(f"{role} dated curve nodes differ from pinned source closure")
@@ -126,8 +128,8 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
         surface = ql.CapFloorTermVolSurface(0, calendar, ql.Following, tenors,
                                             strikes, matrix, day_counter)
         surface.enableExtrapolation()
-        discount = ql.YieldTermStructureHandle(curves.usd1d)
-        index = ql.USDLibor(ql.Period("3M"), ql.YieldTermStructureHandle(curves.usd3m))
+        discount = ql.YieldTermStructureHandle(source_curves.usd1d)
+        index = ql.USDLibor(ql.Period("3M"), ql.YieldTermStructureHandle(source_curves.usd3m))
         stripper = ql.OptionletStripper1(surface, index, accuracy=1e-10,
                                          maxIter=500, discount=discount,
                                          type=ql.Normal, dontThrow=False)
@@ -138,7 +140,7 @@ def build_raw_usd_normal_optionlets(case: RawUsdCapFloorCase,
         for i, tenor in enumerate(tenors):
             for j, strike in enumerate(strikes):
                 helper = _native_helper(index, tenor, strike, asof, calendar)
-                kind = ql.CapFloor.Floor if helper.atmRate(curves.usd1d) > strike else ql.CapFloor.Cap
+                kind = ql.CapFloor.Floor if helper.atmRate(source_curves.usd1d) > strike else ql.CapFloor.Cap
                 helper = _native_helper(index, tenor, strike, asof, calendar, kind)
                 flat = ql.ConstantOptionletVolatility(asof, calendar, ql.Following,
                                                        matrix[i][j], day_counter, ql.Normal)

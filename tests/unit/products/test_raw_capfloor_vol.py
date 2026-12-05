@@ -93,3 +93,10 @@ def test_same_hashes_cannot_hide_swapped_or_changed_curve_nodes(raw):
     with pytest.raises(ValueError, match='usd3m dated curve nodes'):
         build_raw_usd_normal_optionlets(case, replace(curves, usd3m=changed),
                                          EXPOSURE/'Input/conventions.xml')
+    log_cubic = ql.LogCubicDiscountCurve(list(curves.usd1d.dates()),
+        list(curves.usd1d.discounts()), ql.Actual365Fixed())
+    log_cubic.enableExtrapolation()
+    assert list(log_cubic.discounts()) == list(curves.usd1d.discounts())
+    with pytest.raises(ValueError, match='usd1d interpolation type'):
+        build_raw_usd_normal_optionlets(case, replace(curves, usd1d=log_cubic),
+                                         EXPOSURE/'Input/conventions.xml')

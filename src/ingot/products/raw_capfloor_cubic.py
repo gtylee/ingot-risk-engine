@@ -19,7 +19,8 @@ from pathlib import Path
 import QuantLib as ql
 
 from ingot.capfloor.stripping import _native_helper
-from ingot.market_builders.exposure_usd import ExposureUsdClosure
+from ingot.market_builders.exposure_usd import (ExposureUsdClosure,
+    ExposureUsdSources, build_exposure_usd_closure)
 from .raw_capfloor import RawUsdCapFloorCase
 from .raw_capfloor_vol import build_raw_usd_normal_optionlets
 
@@ -63,13 +64,9 @@ class RawUsdCubicOptionlets:
         if not extrapolate and (t < self.fixing_times[0] or t > self.fixing_times[-1]
                                 or strike < self.strikes[0] or strike > self.strikes[-1]):
             raise ValueError("cubic optionlet query outside calibrated date/strike grid")
-        # QuantExt's flatFirstPeriod=true bypasses cubic time interpolation
-        # before the first optionlet fixing date.
-        if t < self.fixing_times[0]:
-            value = _cubic(self.strikes, self.volatilities[0], strike)
-            if not isfinite(value) or value < 0:
-                raise ValueError("cubic interpolation produced invalid normal volatility")
-            return value
+        # The final QuantExt StrippedOptionletAdapter<Cubic,Cubic> applies
+        # cubic extrapolation even before the first fixing. flatFirstPeriod
+        # governs the pillar curve used during stripping, not this adapter.
         along_time = tuple(_cubic(self.strikes, row, strike) for row in self.volatilities)
         value = _cubic(self.fixing_times, along_time, t)
         if not isfinite(value) or value < 0:
@@ -84,6 +81,9 @@ def build_raw_usd_cubic_optionlets(case: RawUsdCapFloorCase,
     checked = build_raw_usd_normal_optionlets(case, curves, conventions_path)
     if len(checked.residuals) != 228 or checked.max_abs_unit_pv_residual > 1e-12:
         raise ValueError("source-bound normal term grid is incomplete")
+    source_curves = build_exposure_usd_closure(ExposureUsdSources(
+        case.source_paths[2], Path(conventions_path).resolve(), case.source_paths[4],
+        asof=case.asof))
     settings = ql.Settings.instance()
     old_date = settings.evaluationDate
     old_at_par = ql.IborCoupon.usingAtParCoupons()
@@ -96,7 +96,7 @@ def build_raw_usd_cubic_optionlets(case: RawUsdCapFloorCase,
         ql.IborCoupon.createIndexedCoupons()
         calendar = ql.UnitedKingdom(ql.UnitedKingdom.Exchange)
         dc = ql.Actual365Fixed()
-        index = ql.USDLibor(ql.Period('3M'), ql.YieldTermStructureHandle(curves.usd3m))
+        index = ql.USDLibor(ql.Period('3M'), ql.YieldTermStructureHandle(source_curves.usd3m))
         quote_matrix = ql.Matrix(len(case.expiries), strike_count)
         for i, expiry in enumerate(case.expiries):
             for j, strike in enumerate(strikes):
@@ -116,13 +116,13 @@ def build_raw_usd_cubic_optionlets(case: RawUsdCapFloorCase,
             row = []
             for strike in strikes:
                 helper = _native_helper(index, tenor, strike, asof, calendar)
-                kind = ql.CapFloor.Floor if helper.atmRate(curves.usd1d) > strike else ql.CapFloor.Cap
+                kind = ql.CapFloor.Floor if helper.atmRate(source_curves.usd1d) > strike else ql.CapFloor.Cap
                 helper = _native_helper(index, tenor, strike, asof, calendar, kind)
                 coupons = tuple(ql.as_floating_rate_coupon(cf) for cf in helper.floatingLeg())
                 if len(coupons) != i + 1:
                     raise ValueError(f"unexpected quarterly cap/floor helper length {tenor}")
                 terms = tuple((dc.yearFraction(asof, c.fixingDate()), float(c.indexFixing()),
-                               float(curves.usd1d.discount(c.date())) * float(c.accrualPeriod())
+                               float(source_curves.usd1d.discount(c.date())) * float(c.accrualPeriod())
                                * float(c.nominal())) for c in coupons)
                 if any(abs(t - fixing_times[k]) > 1e-12 for k, (t, _, _) in enumerate(terms)):
                     raise ValueError('helper fixing dates differ from optionlet grid')

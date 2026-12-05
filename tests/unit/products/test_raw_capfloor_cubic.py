@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
+import QuantLib as ql
 import pytest
 
 from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
@@ -76,8 +77,12 @@ def test_grid_extrapolation_is_explicit_and_source_roles_fail_closed(cubic):
         result.volatility(outside, .03)
     with pytest.raises(ValueError, match='outside calibrated'):
         result.volatility(result.fixing_dates[10], .2)
-    assert result.volatility(outside, .03, extrapolate=True) == pytest.approx(
-        result.volatility(result.fixing_dates[0], .03), abs=1e-15)
+    early = result.volatility(outside, .03, extrapolate=True)
+    assert early == pytest.approx(.007467082486348548, abs=1e-15)
+    across_strike = [_hermite_kruger(result.strikes, row, .03)
+                     for row in result.volatilities]
+    assert early == pytest.approx(_hermite_kruger(result.fixing_times, across_strike,
+        (outside-result.asof).days/365), abs=1e-15)
     with pytest.raises(ValueError, match='usd1d dated curve nodes'):
         build_raw_usd_cubic_optionlets(case,
             replace(curves, usd1d=curves.usd3m, usd3m=curves.usd1d),
@@ -88,3 +93,13 @@ def test_grid_extrapolation_is_explicit_and_source_roles_fail_closed(cubic):
     with pytest.raises(ValueError, match='unsupported USD cap/floor volatility configuration'):
         build_raw_usd_cubic_optionlets(replace(case, interpolation_method='Bilinear'),
                                        curves, EXPOSURE/'Input/conventions.xml')
+    # Identical dated DFs do not imply the same off-pillar discount factors.
+    log_cubic = ql.LogCubicDiscountCurve(list(curves.usd1d.dates()),
+        list(curves.usd1d.discounts()), ql.Actual365Fixed())
+    log_cubic.enableExtrapolation()
+    assert list(log_cubic.discounts()) == list(curves.usd1d.discounts())
+    between = curves.usd1d.dates()[5] + 30
+    assert abs(log_cubic.discount(between) - curves.usd1d.discount(between)) > 1e-10
+    with pytest.raises(ValueError, match='usd1d interpolation type'):
+        build_raw_usd_cubic_optionlets(case, replace(curves, usd1d=log_cubic),
+                                       EXPOSURE/'Input/conventions.xml')
