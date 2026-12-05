@@ -31,6 +31,7 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerp
 from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from .minimal_setup_xva import _observations
+from .ore_sampled_curve import OreSampledCurve, pinned_sampled_tenors
 
 
 _FACTORS = ("IR:EUR", "IR:GBP", "FX:GBPEUR")
@@ -48,6 +49,7 @@ class MinimalSetupSobolObservationDiagnostic:
     projection_fingerprint: str
     source_simulation_sha256: str
     backfilled_coupon_count: int
+    market_view: str = "direct_conditional"
     scope: str = ("source 81-step 3-factor Sobol EUR coordinate; observation-date "
                   "index backfill; no GBP/FX scenario market or native cube parity")
 
@@ -80,7 +82,8 @@ def _source_stream(native_input: Path, observations: tuple[date,...],
     return SobolBridgeStream(42,times,_FACTORS,tuple(range(path_count)),"domestic_cross_asset")
 
 
-def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F):
+def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F,
+                       *, market_view: str = "direct_conditional"):
     dates=paths.grid.calendar_dates
     times=paths.grid.model_times
     if (paths.identity.measure!="LGM" or paths.identity.base_currency!="EUR"
@@ -92,10 +95,17 @@ def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F):
                 actual.discount.source,dates,times)):
         raise ValueError("source observation clock, model or discount fingerprint differs")
     states=paths.rate_states["EUR"]
+    if market_view not in {"direct_conditional","sampled_tenors"}:
+        raise ValueError("unsupported observation market view")
     discount,projection=actual.discount.source,actual.projection.source
     ndate,npath=states.shape
     marks,paid=np.zeros((ndate,npath)),np.zeros((ndate,npath))
     backfilled=0
+    sampled=[]
+    if market_view=="sampled_tenors":
+        sampled=[(OreSampledCurve(day,discount,model,states[i]),
+                  OreSampledCurve(day,projection,model,states[i]))
+                 for i,day in enumerate(dates)]
     index=ql.Euribor6M(ql.YieldTermStructureHandle(
         actual.closure.market.forwarding_curves["EUR-EURIBOR-6M"]))
     for row in contract.rows:
@@ -119,9 +129,13 @@ def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F):
                     tau=(end-value).days/360.
                     basis=(projection.discount_date(value)/projection.discount_date(end)
                            /(discount.discount_date(value)/discount.discount_date(end)))
-                    ratio=(model.conditional_bond(t,vt,x,discount)
-                           /model.conditional_bond(t,et,x,discount))
-                    locked=(basis*ratio-1.)/tau
+                    if sampled:
+                        locked=(sampled[i][1].discount_date(value)
+                                /sampled[i][1].discount_date(end)-1.)/tau
+                    else:
+                        ratio=(model.conditional_bond(t,vt,x,discount)
+                               /model.conditional_bond(t,et,x,discount))
+                        locked=(basis*ratio-1.)/tau
                     if day>row.fixing_date: backfilled+=1
                 if locked is None:
                     vt=discount.time_from_date(row.fixing_value_date)
@@ -132,18 +146,23 @@ def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F):
                            /projection.discount_date(row.fixing_end_date)
                            /(discount.discount_date(row.fixing_value_date)
                              /discount.discount_date(row.fixing_end_date)))
-                    ratio=(model.conditional_bond(t,vt,x,discount)
-                           /model.conditional_bond(t,et,x,discount))
-                    adjust=np.exp((model.H(et)-model.H(vt))
-                                  *(model.H(et)-model.H(payment_t))*(model.zeta(ft)-model.zeta(t)))
-                    rate=(basis*ratio*adjust-1.)/tau
+                    if sampled:
+                        rate=(sampled[i][1].discount_date(row.fixing_value_date)
+                              /sampled[i][1].discount_date(row.fixing_end_date)-1.)/tau
+                    else:
+                        ratio=(model.conditional_bond(t,vt,x,discount)
+                               /model.conditional_bond(t,et,x,discount))
+                        adjust=np.exp((model.H(et)-model.H(vt))
+                                      *(model.H(et)-model.H(payment_t))*(model.zeta(ft)-model.zeta(t)))
+                        rate=(basis*ratio*adjust-1.)/tau
                 else:
                     rate=locked
                 amount=-10_000_000.*row.accrual*rate
             if day==row.payment_date:
                 paid[i]+=amount
             elif day<row.payment_date:
-                marks[i]+=amount*model.conditional_bond(t,payment_t,x,discount)
+                marks[i]+=amount*(sampled[i][0].discount_date(row.payment_date)
+                                  if sampled else model.conditional_bond(t,payment_t,x,discount))
         # Payment on a non-observation date is bucketed only for the
         # diagnostic paid ledger; observation marks are already ex-dividend.
         if row.payment_date not in dates:
@@ -153,19 +172,25 @@ def _observation_marks(contract, actual, paths: ScenarioPaths, model: LGM1F):
                 elif locked is not None: amount=-10_000_000.*row.accrual*locked
                 else: raise ValueError("payment occurred before fixing backfill")
                 paid[next_i]+=amount
+    if sampled:
+        marks[0]=contract.npv  # ORE calculates t0 on the ordinary initial market.
     return marks,paid,backfilled
 
 
 def run_minimal_setup_sobol_observation(native_input: Path, pythonore_input: Path,
-                                        *, path_count: int, run_id: str
+                                        *, path_count: int, run_id: str,
+                                        market_view: str = "direct_conditional"
                                         ) -> MinimalSetupSobolObservationDiagnostic:
     if not run_id: raise ValueError("explicit run identity required")
     native_input,pythonore_input=Path(native_input),Path(pythonore_input)
     contract=value_original_minimal_setup_portfolio(native_input,pythonore_input)
-    actual=build_minimal_setup_actual_eur_basket(native_input,through_date=date(2060,12,31))
+    actual=build_minimal_setup_actual_eur_basket(native_input,
+        through_date=date(2080,12,31) if market_view=="sampled_tenors" else date(2060,12,31))
     fit=fit_minimal_eur_ore_convention(actual,native_input,max_alpha=.2)
     observations=_observations(native_input,contract.asof)
     stream=_source_stream(native_input,observations,contract.asof,path_count,fit.source_simulation_sha256)
+    if market_view=="sampled_tenors":
+        pinned_sampled_tenors((native_input/"simulation.xml").read_bytes())
     dates=(contract.asof,)+observations
     grid=SimulationGrid(dates,stream.model_times,"ACT/360")
     params=LGMParams(fit.alpha_times,fit.alpha_values,(),(.03,),
@@ -185,7 +210,8 @@ def run_minimal_setup_sobol_observation(native_input: Path, pythonore_input: Pat
         identity,MappingProxyType({"EUR":parameter_fingerprint(params)}),
         model_spec_fingerprint(spec),MappingProxyType({"EUR":curve_fingerprint(
             curve,dates,grid.model_times)}),_grid_fingerprint(grid))
-    marks,paid,backfilled=_observation_marks(contract,actual,paths,model)
+    marks,paid,backfilled=_observation_marks(contract,actual,paths,model,
+                                            market_view=market_view)
     credit_market=build_minimal_setup_credit_funding_closure(pythonore_input)
     qdates=tuple(ql.Date(d.day,d.month,d.year) for d in dates)
     credit=CreditInputs(dates,
@@ -202,4 +228,4 @@ def run_minimal_setup_sobol_observation(native_input: Path, pythonore_input: Pat
         profiles,compute_cva_dva(profiles,credit),sha256(repr((stream.algorithm,stream.seed,
         stream.model_times,stream.factor_order,stream.path_ids)).encode()).hexdigest(),
         curve_fingerprint(actual.projection.source,dates,grid.model_times),
-        fit.source_simulation_sha256,backfilled)
+        fit.source_simulation_sha256,backfilled,market_view)
