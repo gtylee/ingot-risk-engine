@@ -9,8 +9,8 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_example51 import parse_example51_portfolio, parse_global_fixings
-from ingot.cashflows.example51 import evaluate_example51_leg, dated_inputs_from_closure
+from ingot.adapters.ore_swap_portfolio import parse_ore_swap_portfolio, parse_global_fixings
+from ingot.cashflows.ore_swap import evaluate_ore_swap_leg, dated_inputs_from_market_closure
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.conventions.daycounts import day_counter
 
@@ -32,13 +32,14 @@ def curves(asof=ASOF):
 
 
 def fixture():
-    return parse_example51_portfolio(PORTFOLIO.read_text()), parse_global_fixings(GLOBAL.read_text())
+    return parse_ore_swap_portfolio(PORTFOLIO.read_text()), parse_global_fixings(GLOBAL.read_text())
 
 
 def evaluate(leg, global_fixings, number):
-    return evaluate_example51_leg(
+    discount, forward = curves()
+    return evaluate_ore_swap_leg(
         leg, asof=ASOF, global_fixings=global_fixings,
-        discount_curve=curves()[0], euribor_6m_curve=curves()[1],
+        discount_curve=discount, projection_curves={"EUR-EURIBOR-6M": forward},
         today_fixing="projected", coupon_numbers=[number])[0]
 
 
@@ -64,7 +65,7 @@ def test_two_identical_legs_conflicting_overrides_do_not_touch_global_history():
     second.set("id", "Swap_Euribor_copy")
     second.find("./SwapData/LegData/FloatingLegData/HistoricalFixings/Fixing").text = "0.02"
     root.append(second)
-    legs = parse_example51_portfolio(ET.tostring(root, encoding="unicode"))
+    legs = parse_ore_swap_portfolio(ET.tostring(root, encoding="unicode"))
     global_fixings = parse_global_fixings(GLOBAL.read_text())
     left = evaluate(legs[1], global_fixings, 2)
     right = evaluate(legs[-1], global_fixings, 2)
@@ -107,15 +108,15 @@ def test_missing_global_history_and_duplicate_override_fail():
         '<Fixing fixingDate="2015-08-28">0.05</Fixing>',
         '<Fixing fixingDate="2015-08-28">0.05</Fixing><Fixing fixingDate="2015-08-28">0.02</Fixing>')
     with pytest.raises(ValueError, match="duplicate"):
-        parse_example51_portfolio(xml)
+        parse_ore_swap_portfolio(xml)
 
 
 def test_all_320_example51_coupons_and_payment_boundary():
     legs, global_fixings = fixture()
     discount, forward = curves()
-    values = [value for leg in legs for value in evaluate_example51_leg(
+    values = [value for leg in legs for value in evaluate_ore_swap_leg(
         leg, asof=ASOF, global_fixings=global_fixings, discount_curve=discount,
-        euribor_6m_curve=forward, today_fixing="projected")]
+        projection_curves={"EUR-EURIBOR-6M": forward}, today_fixing="projected")]
     assert len(values) == 320
     assert sum(value.settled for value in values) == 12
     assert sum(not value.settled for value in values) == 308
@@ -138,7 +139,7 @@ def test_unsupported_ibor_economics_rejected(fragment, error):
     else:
         xml = xml.replace(fragment, "<FixingDays>0</FixingDays>")
     with pytest.raises(ValueError, match=error):
-        parse_example51_portfolio(xml)
+        parse_ore_swap_portfolio(xml)
 
 
 def test_fixed_coupon_ql_amount_accrual_and_payment_inclusion():
@@ -154,10 +155,10 @@ def test_fixed_coupon_ql_amount_accrual_and_payment_inclusion():
     payment_asof = date(2016, 3, 1)
     discount, forward = curves(payment_asof)
     kwargs = dict(asof=payment_asof, global_fixings=global_fixings,
-                  discount_curve=discount, euribor_6m_curve=forward,
+                  discount_curve=discount, projection_curves={"EUR-EURIBOR-6M": forward},
                   today_fixing="projected", coupon_numbers=[1])
-    excluded = evaluate_example51_leg(fixed, **kwargs)[0]
-    included = evaluate_example51_leg(fixed, **kwargs, include_settled_payment=True)[0]
+    excluded = evaluate_ore_swap_leg(fixed, **kwargs)[0]
+    included = evaluate_ore_swap_leg(fixed, **kwargs, include_settled_payment=True)[0]
     assert excluded.settled and excluded.signed_npv == 0
     assert not included.settled
     assert included.signed_npv == pytest.approx(included.signed_amount, abs=1e-10)
@@ -169,8 +170,9 @@ def test_dated_nonflat_discount_matches_independent_ql_curve():
     discount = DatedDiscountCurveInput(ASOF, "EUR1D", "test:nonflat",
                                        "A365F", ((ASOF, 1.0), (middle, .98), (end, .65)))
     forward = curves()[1]
-    value = evaluate_example51_leg(legs[0], asof=ASOF, global_fixings=global_fixings,
-                                   discount_curve=discount, euribor_6m_curve=forward,
+    value = evaluate_ore_swap_leg(legs[0], asof=ASOF, global_fixings=global_fixings,
+                                   discount_curve=discount,
+                                   projection_curves={"EUR-EURIBOR-6M": forward},
                                    today_fixing="projected", coupon_numbers=[1])[0]
     qd = lambda day: ql.Date(day.day, day.month, day.year)
     ql_curve = ql.DiscountCurve([qd(day) for day, _ in discount.knots],
@@ -182,16 +184,16 @@ def test_dated_nonflat_discount_matches_independent_ql_curve():
 def test_floating_day_count_carries_and_stub_dates_fail_closed():
     xml = PORTFOLIO.read_text()
     altered = xml.replace("<DayCounter>A360</DayCounter>", "<DayCounter>A365</DayCounter>", 1)
-    legs = parse_example51_portfolio(altered)
+    legs = parse_ore_swap_portfolio(altered)
     global_fixings = parse_global_fixings(GLOBAL.read_text())
     value = evaluate(legs[1], global_fixings, 2)
     assert value.signed_amount == pytest.approx(-10_000_000 * 182 / 365 * .05, abs=1e-9)
     stub = xml.replace("<FirstDate/>", "<FirstDate>2015-06-01</FirstDate>", 1)
     with pytest.raises(ValueError, match="stub dates"):
-        parse_example51_portfolio(stub)
+        parse_ore_swap_portfolio(stub)
     last_stub = xml.replace("<LastDate/>", "<LastDate>2034-06-01</LastDate>", 1)
     with pytest.raises(ValueError, match="stub dates"):
-        parse_example51_portfolio(last_stub)
+        parse_ore_swap_portfolio(last_stub)
 
 
 def test_parallel_snapshot_shape_preserves_knots_and_source_binding():
@@ -202,7 +204,8 @@ def test_parallel_snapshot_shape_preserves_knots_and_source_binding():
                                                        knots=discount.knots),
                               euribor_6m=SimpleNamespace(curve_id="EUR6M", day_counter="A365F",
                                                           knots=forward.knots))
-    actual_discount, actual_forward = dated_inputs_from_closure(closure)
+    actual_discount, actual_forwards = dated_inputs_from_market_closure(closure)
+    actual_forward = actual_forwards["EUR-EURIBOR-6M"]
     assert actual_discount.knots == discount.knots
     assert actual_forward.knots == forward.knots
     assert actual_discount.extrapolation and not actual_forward.extrapolation
@@ -265,8 +268,9 @@ def test_projected_fixing_today_is_interest_not_projected_type():
         if date(2016, 2, 4) < day < asof:
             history[("EUR-EONIA", day)] = .001
     discount, forward = curves(asof)
-    value = evaluate_example51_leg(legs[3], asof=asof, global_fixings=history,
-                                   discount_curve=discount, euribor_6m_curve=forward,
+    value = evaluate_ore_swap_leg(legs[3], asof=asof, global_fixings=history,
+                                   discount_curve=discount,
+                                   projection_curves={"EUR-EURIBOR-6M": forward},
                                    today_fixing="projected", coupon_numbers=[12])[0]
     assert value.fixing_date == asof
     assert value.flow_type == "Interest"

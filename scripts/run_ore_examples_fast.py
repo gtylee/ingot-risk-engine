@@ -119,8 +119,8 @@ import ore_example_inventory as inventory  # noqa: E402
 
 sys.path.insert(0, str(REPO / "src"))
 from ingot.adapters.ore_input import UnsupportedInputError, read_request  # noqa: E402
-from ingot.adapters.ore_historical_request import (historical_swap_contract,
-                                                   read_historical_swap_request)  # noqa: E402
+from ingot.adapters.ore_swap_request import (requires_fixing_aware_swap_contract,
+                                             read_configured_eur_swap_request)  # noqa: E402
 from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402
 from ingot.validation.fast.contracts import REPORT_ARTIFACT_CONTRACTS  # noqa: E402
 from ingot.validation.fast.ore_simulation_artifacts import (  # noqa: E402
@@ -646,12 +646,12 @@ def compare_recorded_example51(source: inventory.GitSource, case: dict[str, Any]
 
 
 def _parse_probe(entrypoint: Path) -> dict[str, Any]:
-    if historical_swap_contract(entrypoint):
+    if requires_fixing_aware_swap_contract(entrypoint):
         try:
-            read_historical_swap_request(entrypoint)
+            read_configured_eur_swap_request(entrypoint)
         except ValueError as exc:
             return {"status": "PARSE_UNSUPPORTED", "error": str(exc),
-                    "route": "historical_swap_contract"}
+                    "route": "requires_fixing_aware_swap_contract"}
         return {"status": "ROUTED_HISTORICAL_CONTRACT",
                 "reason": "ordinary engine selects the historical swap request boundary"}
     from ingot.adapters.minimal_setup_compat_cli import is_original_minimal_setup_ore

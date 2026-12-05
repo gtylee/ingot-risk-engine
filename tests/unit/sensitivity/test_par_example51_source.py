@@ -7,7 +7,8 @@ import numpy as np
 import QuantLib as ql
 import pytest
 
-from ingot.market.example51 import build_example51_eur_closure
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 from ingot.risk_factors import BuiltNodeKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.par_conversion import convert_zero_to_par, extract_par_jacobian
 
@@ -95,7 +96,12 @@ def _price(nodes, closure, dates):
 def test_source_market_selected_nodes_to_par_bump():
     if not SOURCE.is_dir():
         pytest.skip("pinned original Example 51 source unavailable")
-    closure = build_example51_eur_closure(SOURCE)
+    sources = EurSwapMarketSources(
+        SOURCE / "curveconfig.xml", SOURCE / "conventions.xml",
+        SOURCE / "market_20160205.txt", SOURCE / "todaysmarket.xml")
+    role = resolve_pricing_configuration(SOURCE / "todaysmarket.xml", "default")
+    closure = build_eur_swap_curve_closure(
+        sources, ASOF, role, required_indices=("EUR-EONIA", "EUR-EURIBOR-6M"))
     assert closure.asof == ASOF
     assert set(QIDS[:2]) <= set(closure.discount.quote_ids)
     assert set(QIDS[2:]) <= set(closure.euribor_6m.quote_ids)

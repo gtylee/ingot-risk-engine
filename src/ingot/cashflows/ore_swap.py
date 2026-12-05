@@ -1,4 +1,4 @@
-"""Dated Example51 coupons from leg-local fixings and explicit flat curves."""
+"""Dated EUR ORE swap coupons from configured curves and fixing sources."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import json
 import QuantLib as ql
 from collections.abc import Mapping, Sequence
 
-from ingot.adapters.ore_example51 import Example51Leg
+from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec
 from ingot.conventions.daycounts import day_counter
 from .schedules import compile_schedule
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
@@ -20,7 +20,7 @@ from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
 
 
 @dataclass(frozen=True)
-class Example51CouponValue:
+class DatedSwapCouponValue:
     trade_id: str
     leg_number: int
     coupon_number: int
@@ -77,39 +77,47 @@ def _floating_day_count(value: str) -> str:
         return "Actual/360"
     if key in ("A365", "A365F", "ACT/365F", "ACTUAL/365(FIXED)"):
         return "Actual/365 (Fixed)"
-    raise ValueError("unsupported Example51 floating coupon day count")
+    raise ValueError("unsupported EUR swap floating coupon day count")
 
 
-def dated_inputs_from_closure(closure) -> tuple[DatedDiscountCurveInput, DatedDiscountCurveInput]:
-    """Bind the parallel Example51 EUR snapshot's actual knots and hashes."""
-    if (closure.discount.curve_id != "EUR1D" or closure.euribor_6m.curve_id != "EUR6M" or
-            not closure.graph_digest or not closure.source_hashes):
-        raise ValueError("expected identified Example51 EUR curve closure")
+def dated_inputs_from_market_closure(
+    closure,
+) -> tuple[DatedDiscountCurveInput, dict[str, DatedDiscountCurveInput]]:
+    """Bind configured EUR curve knots and source hashes to cashflow inputs."""
+    if (not closure.discount.curve_id or not closure.euribor_6m.curve_id
+            or not closure.graph_digest or not closure.source_hashes):
+        raise ValueError("expected identified EUR swap market closure")
     source = sha256(json.dumps({"graph": closure.graph_digest,
                                "sources": closure.source_hashes}, sort_keys=True).encode()).hexdigest()
-    return tuple(DatedDiscountCurveInput(
+    curves = tuple(DatedDiscountCurveInput(
         closure.asof, snapshot.curve_id,
-        f"example51:{source}:{snapshot.curve_id}",
+        f"ore-market:{source}:{snapshot.curve_id}",
         snapshot.day_counter, tuple(snapshot.knots), "LogLinear",
-        snapshot.curve_id == "EUR1D")
+        snapshot.curve_id == closure.discount.curve_id)
         for snapshot in (closure.discount, closure.euribor_6m))
+    return curves[0], {"EUR-EURIBOR-6M": curves[1]}
 
 
-def evaluate_example51_leg(
-    leg: Example51Leg, *, asof: date,
+def evaluate_ore_swap_leg(
+    leg: OreSwapLegSpec, *, asof: date,
     global_fixings: Mapping[tuple[str, date], float],
     discount_curve: DatedDiscountCurveInput,
-    euribor_6m_curve: DatedDiscountCurveInput,
+    projection_curves: Mapping[str, DatedDiscountCurveInput],
     today_fixing: str, coupon_numbers: Sequence[int] | None = None,
     include_settled_payment: bool = False,
-) -> tuple[Example51CouponValue, ...]:
-    """Value selected coupons on dated EUR1D and EUR6M source curves."""
-    if not isinstance(leg, Example51Leg):
-        raise ValueError("Example51Leg required")
+) -> tuple[DatedSwapCouponValue, ...]:
+    """Value selected supported EUR coupons on configured dated source curves."""
+    if not isinstance(leg, OreSwapLegSpec):
+        raise ValueError("ORE swap leg specification required")
     terms = leg.terms
-    if (discount_curve.source_id != "EUR1D" or euribor_6m_curve.source_id != "EUR6M" or
-            discount_curve.reference_date != asof or euribor_6m_curve.reference_date != asof):
-        raise ValueError("Example51 requires dated EUR1D/EUR6M curves at valuation date")
+    if discount_curve.reference_date != asof or discount_curve.source_identity == "":
+        raise ValueError("dated discount curve at valuation date is required")
+    projection_curve = projection_curves.get(terms.index_name) if terms.index_name else None
+    if (terms.index_name == "EUR-EURIBOR-6M"
+            and (projection_curve is None or projection_curve.reference_date != asof)):
+        raise ValueError("configured Euribor 6M projection curve at valuation date is required")
+    if terms.index_name not in (None, "EUR-EURIBOR-6M", "EUR-EONIA"):
+        raise ValueError(f"unsupported EUR swap index {terms.index_name!r}")
     if terms.index_name == "EUR-EONIA":
         schedule_terms = replace(terms, index_name=None, fixed_rate=0.0)
     else:
@@ -143,10 +151,11 @@ def evaluate_example51_leg(
             cashflow = HistoricalIborCashflow(index_name, start, end, payment,
                                               terms.notional,
                                               _floating_day_count(terms.coupon_day_count), spread=terms.spread)
+            assert projection_curve is not None
             value = evaluate_historical_ibor(cashflow, asof=asof, historical_fixings=history,
                                              forward_flat_rate=None,
                                              discount_flat_rate=None,
-                                             forward_curve=euribor_6m_curve,
+                                             forward_curve=projection_curve,
                                              discount_curve=discount_curve,
                                              today_fixing=today_fixing,
                                              include_settled_payment=include_settled_payment)
@@ -180,12 +189,14 @@ def evaluate_example51_leg(
             native_accrued = sign * value.quantlib_accrued_amount
             source = "override" if any(day in override for day in value.fixing_dates) else (
                 "global" if any(day in history for day in value.fixing_dates) else "projected")
-        result.append(Example51CouponValue(leg.trade_id, leg.leg_number, coupon.number,
+        forward_source = (projection_curve.source_identity
+                          if index_name == "EUR-EURIBOR-6M" and projection_curve is not None
+                          else discount_curve.source_identity)
+        result.append(DatedSwapCouponValue(leg.trade_id, leg.leg_number, coupon.number,
                                            start, end, payment, amount, accrued,
                                            npv, settled, source,
                                            discount_curve.source_identity,
-                                           (euribor_6m_curve.source_identity if index_name == "EUR-EURIBOR-6M"
-                                            else discount_curve.source_identity),
+                                           forward_source,
                                            coupon_rate, accrual, terms.notional,
                                            fixing_date, fixing_value, df,
                                            overnight_dates, overnight_values,

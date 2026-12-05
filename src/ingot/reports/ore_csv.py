@@ -190,12 +190,12 @@ def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, st
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
     if unsupported:
         raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")
-    from ingot.historical_pricing import HistoricalSwapPricingResult
-    if isinstance(result, HistoricalSwapPricingResult):
-        from .historical_swap import render_historical_swap_reports
-        historical = render_historical_swap_reports(result)
+    from ingot.ore_swap_pricing import ConfiguredEurSwapPricingResult
+    if isinstance(result, ConfiguredEurSwapPricingResult):
+        from .ore_swap import render_ore_swap_reports
+        source_swap = render_ore_swap_reports(result)
     else:
-        historical = None
+        source_swap = None
     rendered: dict[Path, str] = {}
     for analytic, filename in reports.items():
         name = Path(filename)
@@ -204,7 +204,7 @@ def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, st
         path = Path(output_dir) / name
         if path in rendered:
             raise ValueError(f"multiple reports target the same file: {path}")
-        rendered[path] = historical[analytic] if historical is not None else (
+        rendered[path] = source_swap[analytic] if source_swap is not None else (
             _render_npv(result) if analytic == "npv" else _render_flows(result))
 
     # Prepare all contents first; stage files beside destinations before exposing

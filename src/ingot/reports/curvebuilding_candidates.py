@@ -9,7 +9,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market.example51 import build_example51_eur_closure
+from ingot.adapters.ore_market_selection import ResolvedMarketRole
+from ingot.market.eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
 from ingot.market_builders.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
@@ -26,8 +27,8 @@ from ingot.reports.curvebuilding_source_contracts import (
 from ingot.reports.ore_curves_request import UnsupportedCurvesReport
 
 def _curve_from_snapshot(snapshot) -> ql.YieldTermStructure:
-    if snapshot.curve_id != "EUR6M" or snapshot.day_counter != "A365F" or not snapshot.knots:
-        raise UnsupportedCurvesReport("Example 51 EUR6M snapshot has unexpected curve identity")
+    if not snapshot.curve_id or snapshot.day_counter != "A365F" or not snapshot.knots:
+        raise UnsupportedCurvesReport("selected EUR projection snapshot has an unexpected identity")
     curve = ql.DiscountCurve(
         [ql.Date(day.day, day.month, day.year) for day, _ in snapshot.knots],
         [float(value) for _, value in snapshot.knots],
@@ -43,18 +44,27 @@ def _verified_candidates(
     builder_curve_config_path: Path,
     conventions_path: Path,
     market_data_path: Path,
-    shared_input_dir: Path,
+    market_config_path: Path,
+    pricing_role: ResolvedMarketRole,
     asof: date,
     case_id: str,
     actual_curve_config_path: Path,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str]]:
     supported_ids = {
-        "EUR1D", "EUR3M", "USD1D", "USD3M", "USD6M", "EUR6M", "USD-IN-EUR",
+        "EUR1D", "EUR3M", "USD1D", "USD3M", "USD6M", "USD-IN-EUR",
         "GBP1D", "GBP3M", "GBP6M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M",
     }
     cross_ids = {"EUR-IN-USD", "GBP-IN-USD", "GBP-IN-EUR"}
     wanted: dict[str, str] = {}
     blockers: dict[str, str] = {}
+    euribor_reference = pricing_role.objects["IndexForwardingCurves"].values.get(
+        "EUR-EURIBOR-6M")
+    euribor_curve_id = None
+    if euribor_reference:
+        parsed_euribor = _reference(euribor_reference)
+        if parsed_euribor is not None and parsed_euribor[0] == "EUR":
+            euribor_curve_id = parsed_euribor[1]
+            supported_ids.add(euribor_curve_id)
     for _, name, reference in selected:
         parsed = _reference(reference)
         if parsed is None:
@@ -148,11 +158,14 @@ def _verified_candidates(
             "Yield/USD/USD3M": cross.usd3m,
             "Yield/USD/USD-IN-EUR": cross.usd_in_eur,
         })
-    if "EUR6M" in wanted_ids:
-        example = build_example51_eur_closure(shared_input_dir)
-        if example.asof != asof:
-            raise UnsupportedCurvesReport("verified EUR6M builder asof differs from request")
-        candidates["Yield/EUR/EUR6M"] = _curve_from_snapshot(example.euribor_6m)
+    if euribor_curve_id is not None and euribor_curve_id in wanted_ids:
+        closure = build_eur_swap_curve_closure(
+            EurSwapMarketSources(builder_curve_config_path, conventions_path,
+                                 market_data_path, market_config_path),
+            asof, pricing_role, required_indices=("EUR-EURIBOR-6M",))
+        if closure.asof != asof or closure.euribor_6m.curve_id != euribor_curve_id:
+            raise UnsupportedCurvesReport("selected EUR projection builder identity differs from request")
+        candidates[euribor_reference] = _curve_from_snapshot(closure.euribor_6m)
 
     for reference in wanted:
         if reference not in candidates:

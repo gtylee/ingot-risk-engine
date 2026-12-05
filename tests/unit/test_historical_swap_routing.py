@@ -4,16 +4,19 @@ from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 import csv
+from copy import deepcopy
 from shutil import copy2
+from xml.etree import ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_historical_request import (historical_swap_contract,
-                                                    read_historical_swap_request)
+from ingot.adapters.ore_swap_request import (requires_fixing_aware_swap_contract,
+                                             read_configured_eur_swap_request)
 from ingot.engine import run
-from ingot.historical_pricing import _source_digest, price_historical_swaps
-from ingot.reports.historical_swap import render_historical_swap_reports
+from ingot.ore_swap_pricing import _source_digest, price_configured_eur_swaps
+from ingot.reports.ore_swap import render_ore_swap_reports
 from ingot.reports.ore_csv import FLOW_COLUMNS, NPV_COLUMNS
+from ingot.market.eur_swap_curves import build_eur_swap_curve_closure
 
 
 CASE = Path("/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51")
@@ -26,11 +29,11 @@ def result():
     if not ORE.is_file():
         pytest.skip("pinned original Example 51 is unavailable")
     assert sha256(ORE.read_bytes()).hexdigest() == RAW_DIGEST
-    return price_historical_swaps(ORE)
+    return price_configured_eur_swaps(ORE)
 
 
 def test_ordinary_contract_and_two_original_npvs(result):
-    assert historical_swap_contract(ORE)
+    assert requires_fixing_aware_swap_contract(ORE)
     assert len(result.coupons) == 320
     assert sum(not coupon.settled for coupon in result.coupons) == 308
     assert dict(result.npvs) == pytest.approx({
@@ -51,7 +54,7 @@ def test_ordinary_engine_routes_without_writing_original_output(monkeypatch, res
 
 
 def test_report_schema_payment_filter_and_source_columns(result):
-    rendered = render_historical_swap_reports(result)
+    rendered = render_ore_swap_reports(result)
     npv = list(csv.DictReader(StringIO(rendered["npv"])))
     flows = list(csv.DictReader(StringIO(rendered["cashflow"])))
     assert tuple(npv[0]) == NPV_COLUMNS
@@ -66,7 +69,7 @@ def test_report_schema_payment_filter_and_source_columns(result):
 
 
 def test_original_recorded_output_has_no_unexplained_mismatches(result):
-    rendered = render_historical_swap_reports(result)
+    rendered = render_ore_swap_reports(result)
     for analytic, filename in (("npv", "npv.csv"), ("cashflow", "flows.csv")):
         actual = list(csv.DictReader(StringIO(rendered[analytic])))
         expected = list(csv.DictReader((CASE / "ExpectedOutput" / filename).open()))
@@ -96,18 +99,114 @@ def _copied_ore(tmp_path):
     return destination
 
 
-def test_changed_pricing_selector_and_today_fixing_policy_fail_closed(tmp_path):
+def _alternate_config_ore(tmp_path):
+    """Create the same supported economics under different source config IDs."""
+    folder = tmp_path / "alternate" / "Input"
+    folder.mkdir(parents=True)
+    shared = CASE.parents[1] / "Input"
+    names = ("curveconfig.xml", "conventions.xml", "market_20160205.txt",
+             "todaysmarket.xml", "fixings_20160205.txt", "pricingengine.xml")
+    for name in names:
+        copy2(shared / name, folder / name)
+    copy2(CASE / "Input/portfolio_swap.xml", folder / "portfolio_swap.xml")
+
+    market_path = folder / "todaysmarket.xml"
+    market = ET.parse(market_path).getroot()
+    configuration = deepcopy(market.find("./Configuration[@id='default']"))
+    configuration.set("id", "pricing_alt")
+    configuration.find("DiscountingCurvesId").text = "discount_alt"
+    configuration.find("YieldCurvesId").text = "discount_alt"
+    configuration.find("IndexForwardingCurvesId").text = "forward_alt"
+    market.append(configuration)
+
+    discount = deepcopy(market.find("./DiscountingCurves[@id='xois_eur']"))
+    discount.set("id", "discount_alt")
+    for node in discount.findall("DiscountingCurve"):
+        if node.get("currency", "").upper() == "EUR":
+            node.text = "Yield/EUR/ALT_DISC"
+    market.append(discount)
+
+    forwarding = deepcopy(market.find("./IndexForwardingCurves[@id='default']"))
+    forwarding.set("id", "forward_alt")
+    for node in forwarding.findall("Index"):
+        if node.get("name", "").upper() == "EUR-EURIBOR-6M":
+            node.text = "Yield/EUR/ALT_FWD"
+        elif node.get("name", "").upper() == "EUR-EONIA":
+            node.text = "Yield/EUR/ALT_DISC"
+    market.append(forwarding)
+    market_path.write_bytes(ET.tostring(market, encoding="utf-8", xml_declaration=True))
+
+    curve_path = folder / "curveconfig.xml"
+    curves = ET.parse(curve_path).getroot()
+    selected = {}
+    for curve in curves.findall("./YieldCurves/YieldCurve"):
+        curve_id = curve.findtext("CurveId")
+        if curve_id in {"EUR1D", "EUR6M"}:
+            selected[curve_id] = curve
+            curve.find("CurveId").text = {"EUR1D": "ALT_DISC", "EUR6M": "ALT_FWD"}[curve_id]
+    for curve in selected.values():
+        rename = {"EUR1D": "ALT_DISC", "EUR6M": "ALT_FWD"}
+        for node in curve.iter():
+            if node.tag in {"DiscountCurve", "ProjectionCurve"} and (node.text or "").strip() in rename:
+                node.text = rename[node.text.strip()]
+    curve_path.write_bytes(ET.tostring(curves, encoding="utf-8", xml_declaration=True))
+
+    ore = ET.parse(ORE).getroot()
+    for parameter in ore.findall("./Setup/Parameter"):
+        if parameter.get("name") in {"curveConfigFile", "conventionsFile", "marketDataFile",
+                                     "marketConfigFile", "fixingDataFile", "pricingEnginesFile",
+                                     "portfolioFile"}:
+            parameter.text = Path(parameter.text).name
+    for parameter in ore.findall("./Markets/Parameter"):
+        if parameter.get("name") == "pricing":
+            parameter.text = "pricing_alt"
+    destination = folder / "ore.xml"
+    destination.write_bytes(ET.tostring(ore, encoding="utf-8", xml_declaration=True))
+    return destination
+
+
+def test_unmapped_pricing_selector_uses_explicit_ore_default_and_today_policy_fails(tmp_path, result):
     copy = _copied_ore(tmp_path)
     original = copy.read_text()
-    assert historical_swap_contract(copy)
-    assert read_historical_swap_request(copy).asof == date(2016, 2, 5)
+    assert requires_fixing_aware_swap_contract(copy)
+    assert read_configured_eur_swap_request(copy).asof == date(2016, 2, 5)
     copy.write_text(original.replace('name="pricing">default', 'name="pricing">nonexistent'))
-    with pytest.raises(ValueError, match="explicit default pricing market"):
-        read_historical_swap_request(copy)
+    fallback = read_configured_eur_swap_request(copy)
+    assert fallback.pricing_role.requested_configuration == "nonexistent"
+    assert fallback.pricing_role.selected_configuration == "default"
+    assert price_configured_eur_swaps(copy).npvs == result.npvs
     copy.write_text(original.replace('name="implyTodaysFixings">N',
                                      'name="implyTodaysFixings">Y'))
     with pytest.raises(ValueError, match="implyTodaysFixings=N"):
-        read_historical_swap_request(copy)
+        read_configured_eur_swap_request(copy)
+
+
+def test_alternate_raw_market_configuration_routes_by_selected_curve_ids(result, tmp_path):
+    alternate = _alternate_config_ore(tmp_path)
+    alt_result = price_configured_eur_swaps(alternate)
+    assert alt_result.request.pricing_role.requested_configuration == "pricing_alt"
+    assert alt_result.request.pricing_role.selected_configuration == "pricing_alt"
+    assert alt_result.request.pricing_role.objects["DiscountingCurves"].values["EUR"] == \
+        "Yield/EUR/ALT_DISC"
+    assert alt_result.request.pricing_role.objects["IndexForwardingCurves"].values["EUR-EURIBOR-6M"] == \
+        "Yield/EUR/ALT_FWD"
+    closure = build_eur_swap_curve_closure(
+        alt_result.request.market_sources, alt_result.request.asof,
+        alt_result.request.pricing_role, required_indices=("EUR-EONIA", "EUR-EURIBOR-6M"))
+    assert closure.discount.curve_id == "ALT_DISC"
+    assert closure.euribor_6m.curve_id == "ALT_FWD"
+    assert alt_result.npvs == result.npvs
+    assert tuple(row.signed_npv for row in alt_result.coupons) == \
+        tuple(row.signed_npv for row in result.coupons)
+    assert render_ore_swap_reports(alt_result) == render_ore_swap_reports(result)
+
+    market_path = alternate.parent / "todaysmarket.xml"
+    market = ET.parse(market_path).getroot()
+    forward = market.find("./IndexForwardingCurves[@id='forward_alt']/Index[@name='EUR-EURIBOR-6M']")
+    forward.text = "Yield/EUR/ALT_DISC"
+    market_path.write_bytes(ET.tostring(market, encoding="utf-8", xml_declaration=True))
+    with pytest.raises(ValueError, match="selected EUR discount, EONIA, and Euribor roles differ"):
+        price_configured_eur_swaps(alternate)
 
 
 def test_digest_binds_all_raw_files_and_separate_curve_graph(result):
