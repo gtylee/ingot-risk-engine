@@ -1,4 +1,4 @@
-"""Single-curve EUR swap path pricing and mark adaptation."""
+"""Single-currency swap path pricing and mark adaptation."""
 from __future__ import annotations
 
 from math import isfinite
@@ -15,40 +15,60 @@ from .types import (CONTRACTUAL_PERIOD_FORWARD, FixingKey, SwapPathValues,
                     _check_specifications, _fixing_key, _raw_fixing)
 
 
+def _scenario_currency(paths: ScenarioPaths, context: str) -> str:
+    """Return the sole domestic currency declared by the scenario identity."""
+    identity = paths.identity
+    currency = identity.measure_currency
+    if (identity.measure != "LGM" or identity.base_currency != currency
+            or paths.measure != identity.measure
+            or paths.base_currency != identity.base_currency
+            or paths.measure_currency != identity.measure_currency):
+        raise ValueError(
+            f"{context} requires matching base and measure currencies on an LGM scenario"
+        )
+    if paths.fx_spots or set(paths.rate_states) != {currency}:
+        raise ValueError(f"{context} requires one domestic rate state and no FX factors")
+    return currency
+
+
 def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
                      curves: Mapping[str, ContinuousCurveView], params: LGMParams,
                      *, observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None,
                      rate_projection_convention: str | None = None) -> SwapPathValues:
-    """Price one EUR fixed/6M float trade on paths bound to the EUR curve/model.
+    """Price one single-currency fixed/float trade on its scenario paths.
 
-    Exactly one trade and the ``EUR-EURIBOR-6M`` index are supported. A fixing
-    key is ``(trade_id, leg_no, cashflow_no)``; supplied values are raw index
-    rates before spread. Historical fixings are required for active coupons
-    whose fixing date is on or before as-of. Future fixings are projected from
+    The base and measure currency come from ``ScenarioIdentity``. Supported
+    floating index labels and their currency match are resolved through the
+    shared convention registry. A fixing key is
+    ``(trade_id, leg_no, cashflow_no)``; supplied values are raw index rates
+    before spread. Historical fixings are required for active coupons whose
+    fixing date is on or before as-of. Future fixings are projected from
     conditional bonds, then frozen on the fixing date. Delayed payments and
     index/payment accrual mismatches are rejected. Active future accrual,
     fixing and payment dates must be on the grid. At payment, the signed amount
     is recorded separately and removed from the ex-dividend value. Floating
-    forwards use the explicit contractual-accrual-period convention, which can
-    differ from standard EURIBOR-6M index maturity for irregular coupon dates.
+    forwards use the explicit contractual-accrual-period convention.
     The optional convention is required when floating coupons are present.
     """
-    if paths.measure != "LGM" or paths.base_currency != "EUR" or paths.measure_currency != "EUR":
-        raise ValueError("swap path valuation requires EUR LGM measure")
-    if set(curves) != {"EUR"}:
-        raise ValueError("first path valuation requires one explicit EUR curve")
-    curve = curves["EUR"]
-    if (set(paths.curve_fingerprints) != {"EUR"} or set(paths.model_fingerprints) != {"EUR"}
-            or paths.fx_spots or set(paths.rate_states) != {"EUR"}):
-        raise ValueError("first path valuation requires single-currency EUR paths and one EUR curve")
+    currency = _scenario_currency(paths, "swap path valuation")
+    if set(curves) != {currency}:
+        raise ValueError(f"swap path valuation requires one explicit {currency} curve")
+    curve = curves[currency]
+    if (set(paths.curve_fingerprints) != {currency}
+            or set(paths.model_fingerprints) != {currency}):
+        raise ValueError(
+            f"swap path valuation requires one {currency} path model and discount curve"
+        )
     if curve.reference_date != paths.identity.clock_reference_date or curve.day_counter != paths.identity.day_counter:
         raise ValueError("curve clock/reference date must match scenario identity")
-    if paths.model_fingerprints.get("EUR") != parameter_fingerprint(params):
+    if paths.model_fingerprints.get(currency) != parameter_fingerprint(params):
         raise ValueError("model parameters differ from those used to generate scenario paths")
-    expected_model = model_spec_fingerprint(MultiCcyLgmParams({"EUR": params}, {}, ((1.0,),)))
+    expected_model = model_spec_fingerprint(
+        MultiCcyLgmParams({currency: params}, {}, ((1.0,),)))
     if paths.model_spec_fingerprint != expected_model:
-        raise ValueError("scenario model specification differs from the single EUR LGM model")
-    if paths.curve_fingerprints.get("EUR") != curve_fingerprint(curve, paths.grid.calendar_dates, paths.grid.model_times):
+        raise ValueError("scenario model specification differs from the single-currency LGM model")
+    if paths.curve_fingerprints.get(currency) != curve_fingerprint(
+            curve, paths.grid.calendar_dates, paths.grid.model_times):
         raise ValueError("curve provenance or values differ from those used to generate scenario paths")
     if not hasattr(curve, "time_from_date"):
         raise ValueError("path valuation requires an explicit curve date-to-model-time mapping")
@@ -59,7 +79,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
 
     asof = paths.identity.clock_reference_date
     specifications = tuple(specs)
-    rows = _check_specifications(specifications, asof)
+    rows = _check_specifications(specifications, asof, currency)
     trade_id = specifications[0].trade_id
     floating_rows = tuple(row for row in rows if row.index is not None)
     if floating_rows and rate_projection_convention != CONTRACTUAL_PERIOD_FORWARD:
@@ -105,7 +125,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
 
     for di, value_date in enumerate(grid):
         t = paths.grid.model_times[di]
-        x = paths.rate_states["EUR"][di]
+        x = paths.rate_states[currency][di]
         for row in rows:
             if row.pay_date < value_date:
                 continue
@@ -123,7 +143,7 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
                     start_time = float(curve.time_from_date(row.accrual_start))
                     end_time = float(curve.time_from_date(row.accrual_end))
                     if start_time < t or end_time <= start_time:
-                        raise ValueError("future EURIBOR fixing must precede its accrual period")
+                        raise ValueError("future index fixing must precede its accrual period")
                     start_bond = model.conditional_bond(t, start_time, x, curve)
                     end_bond = model.conditional_bond(t, end_time, x, curve)
                     index_rate = (start_bond / end_bond - 1.0) / row.accrual
@@ -151,14 +171,16 @@ def price_swap_paths(specs: Sequence[CashflowSpec], paths: ScenarioPaths,
                           tuple(paid_detail.items()))
 
 
-def to_trade_mark_cube(result: SwapPathValues, trade_id: str, currency: str = "EUR") -> TradeMarkCube:
+def to_trade_mark_cube(result: SwapPathValues, trade_id: str,
+                       currency: str | None = None) -> TradeMarkCube:
     """Adapt this trade's ``[date,path]`` marks to raw exposure-cube order."""
     if trade_id != result.trade_id:
         raise ValueError("mark trade_id must match the priced swap path result")
-    if currency.upper() != result.identity.base_currency:
+    mark_currency = result.identity.base_currency if currency is None else currency.upper()
+    if mark_currency != result.identity.base_currency:
         raise ValueError("path marks must be in scenario base currency")
     return TradeMarkCube((trade_id,), result.dates, (tuple(map(tuple, result.values.T)),),
-                         currency.upper(), result.identity.day_counter,
+                         mark_currency, result.identity.day_counter,
                          result.identity.path_ids, result.identity)
 
 
@@ -169,35 +191,37 @@ def price_named_index_swap_paths(
     params: LGMParams, *,
     observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None,
 ) -> SwapPathValues:
-    """Value EURIBOR-6M coupons with a dated deterministic projection basis.
+    """Value supported named-index coupons with a dated projection basis.
 
     The projection pseudo discount fixes the t0 index forwards, but is never
     used as a tradable conditional bond. For an unfixed coupon, the domestic
     payment-bond measure gives an exact Gaussian ratio adjustment
     exp((H(M)-H(V))*(H(M)-H(P))*(zeta(F)-zeta(t))).
+    Eligible index names, currencies and tenors come from the shared index
+    convention registry and must match the single-currency scenario identity.
     """
     from ingot.conventions.daycounts import year_fraction
-    from ingot.conventions.indices import resolve_index_dates
+    from ingot.conventions.indices import resolve_index, resolve_index_dates
     from .types import NAMED_INDEX_FORWARD
 
-    if (paths.measure != "LGM" or paths.base_currency != "EUR"
-            or paths.measure_currency != "EUR" or paths.fx_spots
-            or set(paths.rate_states) != {"EUR"}
-            or set(paths.curve_fingerprints) != {"EUR"}
-            or set(paths.model_fingerprints) != {"EUR"}):
-        raise ValueError("named-index valuation requires one domestic EUR LGM path set")
+    currency = _scenario_currency(paths, "named-index valuation")
+    if (set(paths.curve_fingerprints) != {currency}
+            or set(paths.model_fingerprints) != {currency}):
+        raise ValueError(
+            f"named-index valuation requires one domestic {currency} LGM path set"
+        )
     if (discount_curve.reference_date != paths.identity.clock_reference_date
             or projection_curve.reference_date != paths.identity.clock_reference_date
             or discount_curve.day_counter != paths.identity.day_counter
             or projection_curve.day_counter != paths.identity.day_counter):
         raise ValueError("discount and projection model clocks must match scenario identity")
-    if (paths.model_fingerprints["EUR"] != parameter_fingerprint(params)
+    if (paths.model_fingerprints[currency] != parameter_fingerprint(params)
             or paths.model_spec_fingerprint != model_spec_fingerprint(
-                MultiCcyLgmParams({"EUR": params}, {}, ((1.0,),)))):
+                MultiCcyLgmParams({currency: params}, {}, ((1.0,),)))):
         raise ValueError("LGM parameters differ from simulated paths")
     grid = paths.grid.calendar_dates
     times = paths.grid.model_times
-    if paths.curve_fingerprints["EUR"] != curve_fingerprint(discount_curve, grid, times):
+    if paths.curve_fingerprints[currency] != curve_fingerprint(discount_curve, grid, times):
         raise ValueError("discount curve differs from the simulated path source")
     for curve in (discount_curve, projection_curve):
         if any(abs(curve.time_from_date(day) - t) > 1e-12
@@ -212,13 +236,30 @@ def price_named_index_swap_paths(
     if len({_fixing_key(row) for row in rows}) != len(rows):
         raise ValueError("named-index coupon IDs must be unique")
     for row in rows:
-        if row.currency != "EUR" or row.pay_date < row.accrual_end:
-            raise ValueError("named-index EUR payment must follow coupon accrual")
+        if row.currency != currency or row.pay_date < row.accrual_end:
+            raise ValueError(
+                f"named-index payment currency must match scenario currency {currency} "
+                "and follow coupon accrual"
+            )
         if row.index is None:
             continue
-        if row.index.upper() != "EUR-EURIBOR-6M" or row.fixing_date is None:
-            raise ValueError("named-index path valuation supports EUR-EURIBOR-6M only")
-        named = resolve_index_dates(row.index, row.fixing_date, tenor="6M")
+        if row.fixing_date is None:
+            raise ValueError("named-index floating coupon requires its fixing date")
+        try:
+            convention = resolve_index(row.index)
+        except ValueError as exc:
+            raise ValueError(f"unsupported named index {row.index!r}") from exc
+        if convention.currency != currency:
+            raise ValueError(
+                f"named index {row.index} currency must match scenario currency {currency}"
+            )
+        try:
+            named = resolve_index_dates(
+                row.index, row.fixing_date, tenor=convention.tenor)
+        except ValueError as exc:
+            raise ValueError(
+                f"named index {row.index} has invalid fixing-date conventions"
+            ) from exc
         if (row.index_value_date != named.value_date
                 or row.index_maturity_date != named.maturity_date
                 or row.index_accrual is None
@@ -251,7 +292,7 @@ def price_named_index_swap_paths(
     paid = np.zeros_like(values)
     paid_detail: dict[FixingKey, tuple[float, ...]] = {}
     for di, day in enumerate(grid):
-        t, x = times[di], paths.rate_states["EUR"][di]
+        t, x = times[di], paths.rate_states[currency][di]
         for row in rows:
             if row.pay_date < day:
                 continue

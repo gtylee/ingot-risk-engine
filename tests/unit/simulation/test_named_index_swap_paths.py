@@ -8,12 +8,15 @@ import pytest
 
 from ingot.adapters.ore_input import read_request
 from ingot.curve_views import ContinuousCurveView
+from ingot.domain import CashflowSpec
 from ingot.market import (NAMED_INDEX_FORWARD, build_market,
                           build_model_clock_discount_views,
                           build_model_clock_projection_view,
                           build_raw_named_index_market, compile_cashflow_specs,
                           evaluate_cashflows, load_market_snapshot)
 from ingot.conventions.daycounts import year_fraction
+from ingot.conventions.indices import resolve_index_dates
+from ingot.scenario_pricing import to_trade_mark_cube
 from ingot.pricing import price
 from ingot.scenario_pricing import price_named_index_swap_paths
 from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams,
@@ -187,3 +190,39 @@ def test_zero_basis_same_curve_reduces_to_domestic_bond_difference():
         (model.conditional_bond(t, v, x, discount) - model.conditional_bond(t, m, x, discount))
         / row.index_accrual + row.spread * model.conditional_bond(t, m, x, discount))
     np.testing.assert_allclose(zero_basis.values[di], expected, rtol=1e-12, atol=1e-8)
+
+
+def test_gbp_named_index_uses_scenario_currency_and_registered_ibor_convention():
+    asof = date(2025, 1, 6)
+    fixing = date(2025, 2, 3)
+    named = resolve_index_dates("GBP-LIBOR-6M", fixing)
+    maturity = named.maturity_date
+    dates = tuple(sorted({asof, fixing, named.value_date, maturity}))
+    times = tuple((day - asof).days / 365.0 for day in dates)
+    curve = ContinuousCurveView(asof, "ACT/365F", "continuous", 2.0,
+        "synthetic:gbp-libor-test", lambda day: (day-asof).days/365.0,
+        lambda time: exp(-0.02*time))
+    grid = SimulationGrid(dates, times, "ACT/365F")
+    params = LGMParams.constant(0.0, 0.03, model_reference_date=asof,
+        model_day_counter="ACT/365F", provenance="gbp-named-index-test")
+    model = MultiCcyLgmParams({"GBP": params}, {}, ((1.0,),))
+    paths = simulate(model, {"GBP": curve}, {}, grid,
+        SimulationConfig(4, 19, "GBP", "GBP", "LGM", run_id="gbp-named-index"))
+    accrual = year_fraction(named.convention.day_count,
+                            named.value_date, named.maturity_date)
+    spec = CashflowSpec("GBP-SWAP", 0, 0, maturity, named.value_date, maturity,
+        accrual, 1_000_000.0, False, "GBP", index="GBP-LIBOR-6M",
+        fixing_date=fixing, index_maturity_date=named.maturity_date,
+        index_value_date=named.value_date, index_accrual=named.index_accrual,
+        index_day_count=named.convention.day_count,
+        coupon_day_count=named.convention.day_count)
+
+    values = price_named_index_swap_paths((spec,), paths, curve, curve, params)
+
+    assert values.identity.base_currency == values.identity.measure_currency == "GBP"
+    assert values.rate_projection_convention == NAMED_INDEX_FORWARD
+    assert np.isfinite(values.values).all()
+    assert to_trade_mark_cube(values, spec.trade_id).currency == "GBP"
+    wrong_index = replace(spec, index="EUR-EURIBOR-6M")
+    with pytest.raises(ValueError, match="currency must match scenario currency GBP"):
+        price_named_index_swap_paths((wrong_index,), paths, curve, curve, params)
