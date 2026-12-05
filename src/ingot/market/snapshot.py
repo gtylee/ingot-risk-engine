@@ -53,7 +53,8 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
     into the selected market.
     """
     discounts, forwards, spot_refs = _selected_mappings(request)
-    curve_specs = _curve_quote_ids(request)
+    selected_curves = set(discounts.values()) | set(forwards.values())
+    curve_specs = _curve_quote_ids(request, selected_curves)
     raw: dict[str, float] = {}
     asof_text = request.context.asof.strftime("%Y%m%d")
     for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):

@@ -36,10 +36,10 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         raise ValueError("market snapshot asof does not match valuation context")
     if snapshot.base_currency != request.context.base_currency:
         raise ValueError("market snapshot base currency does not match valuation context")
-    curve_cfg = _curve_quote_ids(request)
     curve_names = dict(snapshot.index_forward_curves)
     curve_names.update(snapshot.currency_discount_curves)
     curve_ids = set(curve_names.values())
+    curve_cfg = _curve_quote_ids(request, curve_ids)
     curves = {curve_id: _make_curve(request, curve_id, curve_cfg, snapshot.quote_values)
               for curve_id in curve_ids}
     discounts: dict[str, ql.YieldTermStructure] = {}

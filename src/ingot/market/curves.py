@@ -182,11 +182,13 @@ def _make_curve(request: RunRequest, curve_id: str, quote_lines: dict[str, tuple
     return curve
 
 
-def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str, bool], ...]]:
+def _curve_quote_ids(request: RunRequest, selected_curve_ids: set[str] | None = None) -> dict[str, tuple[tuple[str, str, bool], ...]]:
     root = ET.parse(request.curve_config_file).getroot()
     mapping = {}
     for node in root.findall("./YieldCurves/YieldCurve"):
         curve_id = (node.findtext("./CurveId") or "").strip()
+        if selected_curve_ids is not None and curve_id not in selected_curve_ids:
+            continue
         if not curve_id:
             raise ValueError("yield curve is missing CurveId")
         if curve_id in mapping:
@@ -199,4 +201,8 @@ def _curve_quote_ids(request: RunRequest) -> dict[str, tuple[tuple[str, str, boo
         if not qids:
             raise UnsupportedInputError(f"yield curve {curve_id} has no supported quote helpers")
         mapping[curve_id] = tuple(qids)
+    if selected_curve_ids is not None:
+        missing = selected_curve_ids - mapping.keys()
+        if missing:
+            raise UnsupportedInputError(f"selected yield curve definition(s) missing: {sorted(missing)}")
     return mapping
