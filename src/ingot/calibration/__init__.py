@@ -1,10 +1,11 @@
 """Raw quote LGM calibration API."""
 from ingot.calibration.lgm import calibrate_lgm, price_swaption, price_swaption_diagnostics
+from ingot.calibration.minimal_setup import MinimalEurQuoteTarget, build_minimal_eur_quote_target
 from ingot.calibration.ore_quotes import SwaptionQuoteSpec, parse_ore_swaption_quotes
 from ingot.calibration.swaption import bachelier_price, compile_instrument, compile_lgm_basket, normal_vol_from_price, source_curve_digest
 from ingot.calibration.types import (CalibrationResult, FixedSchedule, LGMCalibrationSpec, SwaptionConvention,
                                     SwaptionInstrument, SwaptionPriceDiagnostics, SwaptionQuote)
 
-__all__ = ["CalibrationResult", "FixedSchedule", "LGMCalibrationSpec", "SwaptionInstrument",
+__all__ = ["CalibrationResult", "FixedSchedule", "LGMCalibrationSpec", "MinimalEurQuoteTarget", "build_minimal_eur_quote_target", "SwaptionInstrument",
            "SwaptionConvention", "SwaptionQuote", "bachelier_price", "calibrate_lgm", "compile_instrument", "compile_lgm_basket",
            "normal_vol_from_price", "parse_ore_swaption_quotes", "price_swaption", "price_swaption_diagnostics", "source_curve_digest", "SwaptionPriceDiagnostics", "SwaptionQuoteSpec"]
