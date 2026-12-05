@@ -161,3 +161,29 @@ def test_same_node_quantlib_jump_at_payment_rejected_on_detached_join():
         pricing=replace(role, discount_curves={**role.discount_curves, "EUR": jumped})))
     with pytest.raises(ValueError, match="departs from no-jump log-linear"):
         result.deflated_gain("fra1", changed, paths)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_changed_no_jump_sampled_node_rejected_before_path_valuation():
+    import QuantLib as ql
+
+    source, curves, models, paths = _case(0)
+    role = source.simulation_market.pricing
+    original = role.discount_curves["EUR"]
+    dates = list(original.dates())
+    values = [original.discount(day) for day in dates]
+    values[1] = .95
+    changed_curve = ql.DiscountCurve(dates, values, original.dayCounter(),
+                                     ql.NullCalendar(), ql.LogLinear())
+    changed_curve.enableExtrapolation()
+    changed = replace(source, simulation_market=replace(
+        source.simulation_market,
+        pricing=replace(role, discount_curves={**role.discount_curves,
+                                               "EUR": changed_curve})))
+    with pytest.raises(ValueError, match="canonical source resampling"):
+        price_exposure_fra_supplied_paths(changed, paths, curves, models)
+    changed_fx = replace(source, simulation_market=replace(
+        source.simulation_market,
+        pricing=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
+    with pytest.raises(ValueError, match="canonical source resampling"):
+        price_exposure_fra_supplied_paths(changed_fx, paths, curves, models)

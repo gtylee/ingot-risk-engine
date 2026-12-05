@@ -9,7 +9,8 @@ from typing import Mapping
 import numpy as np
 
 from ingot.curve_views import ContinuousCurveView, curve_fingerprint
-from ingot.market_builders.exposure_simulation_market import build_exposure_fra_path_curves
+from ingot.market_builders.exposure_simulation_market import (
+    build_exposure_fra_path_curves, build_exposure_fra_simulation_market)
 from ingot.products.exposure_fra_pricing import ExposureFraPricingDiagnostic
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
@@ -75,6 +76,34 @@ class ExposureFraPathValues:
             self.paid_eur[trade_id] * deflator, axis=0)
 
 
+def _require_canonical_sampled_pricing(source: ExposureFraPricingDiagnostic) -> None:
+    """Check the exact source resampling before any supplied-path valuation."""
+    sampled = source.simulation_market
+    if sampled is None:
+        raise ValueError("source-resampled FRA pricing market required")
+    canonical = build_exposure_fra_simulation_market(source.market)
+    if (sampled.source_sha256 != canonical.source_sha256
+            or sampled.asof != canonical.asof or sampled.tenors != canonical.tenors
+            or dict(sampled.source_curve_fingerprints) != dict(canonical.source_curve_fingerprints)
+            or dict(sampled.pricing.fx_spots) != dict(canonical.pricing.fx_spots)):
+        raise ValueError("sampled FRA pricing role differs from canonical source resampling")
+    for role in ("discount_curves", "index_curves"):
+        supplied = getattr(sampled.pricing, role)
+        expected = getattr(canonical.pricing, role)
+        if set(supplied) != set(expected):
+            raise ValueError("sampled FRA pricing role differs from canonical source resampling")
+        for name, curve in supplied.items():
+            reference = expected[name]
+            if (type(curve) is not type(reference)
+                    or curve.referenceDate() != reference.referenceDate()
+                    or curve.dayCounter().name() != reference.dayCounter().name()
+                    or tuple(curve.dates()) != tuple(reference.dates())
+                    or any(abs(curve.discount(day) - reference.discount(day)) > 1e-12
+                           for day in reference.dates())):
+                raise ValueError("sampled FRA pricing role differs from canonical source resampling")
+    source.valuation_digest  # enforces the no-jump log-linear pricing recipe
+
+
 def price_exposure_fra_supplied_paths(
     source: ExposureFraPricingDiagnostic, paths: DomesticGaussianPaths,
     curves: Mapping[str, ContinuousCurveView], models: MultiCcyLgmParams,
@@ -88,6 +117,7 @@ def price_exposure_fra_supplied_paths(
     """
     if source.curve_kind != "source_resampled_simulation_t0":
         raise ValueError("path cashflows require source-resampled simulation t0 pricing")
+    _require_canonical_sampled_pricing(source)
     if (paths.identity.measure != DOMESTIC_BANK_ACCOUNT
             or paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
             or set(curves) != {"EUR", "USD"}
