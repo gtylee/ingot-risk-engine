@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from ingot.cli import main
+from ingot.adapters import minimal_setup_compat_cli as compat_cli
 
 
 NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
@@ -38,8 +39,37 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
     assert profiles[0]['Date']=='2016-02-05'
 
 
-def test_ordinary_cli_remains_closed_and_compatibility_flags_are_required(tmp_path):
+def test_one_argument_original_cli_routes_to_scoped_diagnostic_then_fails_full_gate(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(compat_cli,"is_original_minimal_setup_ore",lambda path: True)
+    monkeypatch.setattr(compat_cli,"run_original_minimal_setup_cli",
+                        lambda path: calls.append(path) or {
+                            "blocked_analytics":(("simulation","scope"),("xva","scope")),
+                            "unavailable_report_details":(("curves:today_market_calibration","scope"),)})
     assert main([str(NATIVE/'ore.xml')])==2
+    assert calls==[NATIVE/'ore.xml']
+
+
+def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
     assert main([str(NATIVE/'ore.xml'),'--minimal-setup-compatibility'])==2
     assert main([str(NATIVE/'ore.xml'),'--diagnostic-output',str(tmp_path)])==2
     assert not list(tmp_path.iterdir())
+
+
+def test_packaged_selector_view_uses_only_source_files_and_exact_selector_transform():
+    with compat_cli._packaged_default_selector_view(NATIVE) as companion:
+        assert (companion/'ore.xml').read_bytes()==(
+            NATIVE/'ore.xml').read_bytes().replace(b'>libor</Parameter>',b'>default</Parameter>')
+        assert all((companion/name).read_bytes()==(NATIVE/name).read_bytes()
+                   for name in compat_cli._SOURCE_FILES if name!='ore.xml')
+
+
+def test_packaged_selector_view_rejects_changed_raw_ore(tmp_path):
+    changed=tmp_path/'Input'
+    changed.mkdir()
+    (changed/'ore.xml').write_bytes((NATIVE/'ore.xml').read_bytes().replace(b'libor',b'other'))
+    try:
+        with compat_cli._packaged_default_selector_view(changed):
+            raise AssertionError("changed source unexpectedly accepted")
+    except ValueError as exc:
+        assert "unchanged packaged MinimalSetup ore.xml" in str(exc)

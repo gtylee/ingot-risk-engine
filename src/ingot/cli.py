@@ -34,6 +34,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.pinned_input is not None or args.diagnostic_output is not None:
             raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
+        from ingot.adapters.minimal_setup_compat_cli import (
+            is_original_minimal_setup_ore, run_original_minimal_setup_cli)
+        if is_original_minimal_setup_ore(args.ore_xml):
+            manifest=run_original_minimal_setup_cli(args.ore_xml)
+            blocked=", ".join(name for name,_ in manifest["blocked_analytics"])
+            unavailable=", ".join(name for name,_ in manifest["unavailable_report_details"])
+            print("Computed MinimalSetup bounded diagnostics; the original request "
+                  f"remains incomplete ({blocked}; {unavailable}).",file=sys.stderr)
+            return 2
         result = run(args.ore_xml)
     except Exception as exc:
         print(f"ingot: {exc}", file=sys.stderr)

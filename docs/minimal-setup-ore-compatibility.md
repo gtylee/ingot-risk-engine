@@ -54,8 +54,28 @@ publishing `npv.csv`, `flows.csv`, `curves.csv`, and separate
 `ingot_compatibility_*` cube, exposure, and manifest files. The cube column
 states `EUR/numeraire`; the manifest records ACT/ACT-ISDA process time,
 ACT/360 source curve time, source/model/stream fingerprints, requested
-analytics, and unavailable report details. This option is diagnostic. The
-one-argument CLI remains closed for the original simulation and XVA request.
+analytics, and unavailable report details.
+
+The ordinary one-argument `ingot Input/ore.xml` route now recognizes only the
+exact packaged original by its raw XML digest. It derives the GBP/FX and credit
+builder input from those same raw files by validating all four `libor`
+selectors and changing only those selector values to the sole `default`
+configuration, with a required normalized XML digest. It then runs the
+existing 1,000-path INGOT XVA diagnostic and publishes supported deterministic
+reports plus `ingot_compatibility_xva.json` and
+`ingot_compatibility_exposure.csv` under the configured `Output` directory.
+Run it with:
+
+```sh
+PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot \
+  /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml
+```
+
+The command exits with status 2 and names the remaining simulation, XVA, and
+today's-market calibration report gates. Its manifest sets
+`ordinary_request_complete` to false; these files do not claim unchanged ORE
+acceptance or native simulation parity. No companion checkout or expected
+output is read by this route.
 
 The earlier [sampled-tenor diagnosis](minimal-setup-expected-output-diagnosis.md)
 measured raw mark values against deflated cube values on an ACT/360 process
