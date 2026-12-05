@@ -1,0 +1,68 @@
+"""Raw source CCS valuation diagnostics without native output replay."""
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from ingot.products.exposure_ccs_pricing import price_original_exposure_ccs
+
+
+ENTRY = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_ccs.xml")
+
+
+@pytest.fixture(scope="module")
+def diagnostic():
+    if not ENTRY.is_file():
+        pytest.skip("pinned raw Exposure entrypoint unavailable")
+    return price_original_exposure_ccs(ENTRY)
+
+
+def test_raw_selected_market_and_dated_flow_reconciliation(diagnostic):
+    assert len(diagnostic.flows) == 226
+    assert set(diagnostic.npv_eur) == {
+        "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET"}
+    assert all(flow.payment_date > date(2016, 2, 5) for flow in diagnostic.flows)
+    assert all(flow.present_value_eur == pytest.approx(
+        flow.signed_amount_local * flow.discount_factor * flow.fx_local_to_eur)
+        for flow in diagnostic.flows)
+    for trade, total in diagnostic.npv_eur.items():
+        assert total == pytest.approx(sum(flow.present_value_eur for flow in diagnostic.flows
+                                          if flow.trade_id == trade), abs=1e-8)
+    assert diagnostic.max_forward_rate_residual < 1e-12
+    assert "USD6M_quote_keys" in diagnostic.source_sha256
+    assert "xva" in diagnostic.unfulfilled_analytics
+    assert "diagnostic" in diagnostic.scope
+
+
+def test_independent_first_coupon_and_fx_reset_orientation(diagnostic):
+    by_id = {flow.flow_id: flow for flow in diagnostic.flows}
+    fixed = by_id["CCSwap:1:1:coupon"]
+    assert fixed.payment_date == date(2016, 3, 1)
+    assert fixed.currency == "USD"
+    assert fixed.signed_amount_local == pytest.approx(
+        11_000_000 * 0.02 * (305 / 365 + 60 / 366), abs=1e-8)
+    # The 2016-02-03 source USD6M fixing, 100m notional and ACT/360
+    # 2016-02-05 to 2016-08-05 coupon give 100m * .0086265 * 182/360.
+    usd = by_id["XCCY_Swap_EUR_USD:0:1:coupon"]
+    assert usd.fixing_date == date(2016, 2, 3)
+    assert usd.rate == pytest.approx(0.0086265, abs=0)
+    assert usd.signed_amount_local == pytest.approx(436_117.5, abs=1e-9)
+    # The reset starts from the stated EUR notional; the next coupon and
+    # principal use the inverse of the projected USD-per-EUR source quote.
+    first = by_id["XCCY_Swap_EUR_USD_RESET:1:1:coupon"]
+    second = by_id["XCCY_Swap_EUR_USD_RESET:1:2:coupon"]
+    reset_principal = by_id["XCCY_Swap_EUR_USD_RESET:1:2:start"]
+    assert first.source_fx_usd_per_eur is None
+    assert second.source_fx_usd_per_eur is not None
+    assert second.source_fx_usd_per_eur > 0
+    assert reset_principal.signed_amount_local == pytest.approx(
+        100_000_000 / second.source_fx_usd_per_eur, abs=1e-7)
+    assert second.rate is not None
+    assert second.signed_amount_local == pytest.approx(
+        -(100_000_000 / second.source_fx_usd_per_eur) * second.rate * (185 / 360),
+        rel=1e-12)
+
+
+def test_no_full_analytic_acceptance(diagnostic):
+    assert diagnostic.unfulfilled_analytics == (
+        "curves", "simulation", "xva", "reset FX/rate covariance and stochastic convexity")
