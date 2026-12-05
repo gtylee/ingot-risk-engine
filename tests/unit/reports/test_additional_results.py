@@ -5,7 +5,9 @@ import pytest
 
 from ingot.reports.additional_results import (
     ADDITIONAL_RESULTS_FILENAME, AdditionalCashflowResult, AdditionalTradeResults,
-    render_additional_results,
+    NativeAdditionalResult, NativeAdditionalResultSet,
+    render_additional_results, render_configured_additional_results,
+    render_native_additional_results,
 )
 
 
@@ -136,3 +138,106 @@ def test_input_configuration_requests_separate_additional_report():
         "additionalResultsReportPrecision": "12",
     }
     assert ADDITIONAL_RESULTS_FILENAME != params["outputFileName"]
+
+
+def test_typed_native_contract_covers_fx_capfloor_cross_currency_and_swaption_rows():
+    fx = NativeAdditionalResultSet(
+        "FXFWD_EURUSD_10Y",
+        {"soldCurrency": NativeAdditionalResult("string", "USD")},
+        {
+            "cashFlowResults": NativeAdditionalResult("vector_cashflows", (
+                AdditionalCashflowResult(-1_000_000.0, "USD", date(2027, 1, 5)),
+                AdditionalCashflowResult(910_000.0, "EUR", date(2027, 1, 5)),
+            )),
+        },
+        multiplier=-1.0,
+    )
+    cap = NativeAdditionalResultSet(
+        "cap_01",
+        {
+            "legType": NativeAdditionalResult("string", "Floating"),
+            "amounts": NativeAdditionalResult("vector_double", (12.5, 13.25)),
+            "paymentDates": NativeAdditionalResult("vector_date", (
+                date(2027, 1, 5), date(2028, 1, 5),
+            )),
+        },
+        {"optionletsPrice": NativeAdditionalResult("vector_double", (0.25, 0.5))},
+    )
+    ccs = NativeAdditionalResultSet(
+        "XCCY_Swap_EUR_USD",
+        {"notionalCurrency[2]": NativeAdditionalResult("string", "USD")},
+        {"legNPV[2]": NativeAdditionalResult("double", -175.25)},
+    )
+    swaption = NativeAdditionalResultSet(
+        "EuropeanSwaptionPhysical",
+        {"legType[1]": NativeAdditionalResult("string", "Fixed")},
+        {"probabilities": NativeAdditionalResult("vector_double", (0.1, 0.2, 0.7))},
+    )
+    csv = render_native_additional_results((swaption, cap, ccs, fx), precision=12)
+    assert csv.startswith("#TradeId,ResultId,ResultType,ResultValue\n")
+    assert "FXFWD_EURUSD_10Y,cashFlowResults[0],cashflows,-1000000.000000000000 USD @ 2027-01-05" in csv
+    assert "FXFWD_EURUSD_10Y,cashFlowResults[1],cashflows,910000.000000000000 EUR @ 2027-01-05" in csv
+    assert "FXFWD_EURUSD_10Y,instMultiplier,double,-1.000000000000" in csv
+    assert "cap_01,amounts[0],double,12.500000000000" in csv
+    assert "cap_01,paymentDates[1],date,2028-01-05" in csv
+    assert "cap_01,optionletsPrice[1],double,0.500000000000" in csv
+    assert "XCCY_Swap_EUR_USD,legNPV[2],double,-175.250000000000" in csv
+    assert "EuropeanSwaptionPhysical,probabilities[2],double,0.700000000000" in csv
+
+
+def test_native_result_sections_match_trade_instrument_and_coupon_order():
+    results = NativeAdditionalResultSet(
+        "CAP",
+        {"zTrade": NativeAdditionalResult("bool", False)},
+        {"vega": NativeAdditionalResult("double", 1.25)},
+        multiplier=2.0,
+        coupon_results={"fixingDate[0][1]": NativeAdditionalResult("date", date(2026, 1, 5))},
+    )
+    lines = render_native_additional_results((results,), precision=2).splitlines()
+    assert lines == [
+        "#TradeId,ResultId,ResultType,ResultValue",
+        "CAP,zTrade,bool,false",
+        "CAP,instMultiplier,double,2.00",
+        "CAP,vega,double,1.25",
+        "CAP,fixingDate[0][1],date,2026-01-05",
+    ]
+
+
+def test_native_result_types_and_delimiters_fail_closed():
+    for kind in ("array", "matrix", "currency", "result_type_map", "unsupported_type", "vector_bool"):
+        with pytest.raises(ValueError, match="unsupported native additional-results type"):
+            NativeAdditionalResult(kind, ())
+    with pytest.raises(ValueError, match="delimiter altered"):
+        NativeAdditionalResult("vector_string", ("value,with comma",))
+    with pytest.raises(ValueError, match="native signed int"):
+        NativeAdditionalResult("int", True)
+    with pytest.raises(ValueError, match="nonnegative native size"):
+        NativeAdditionalResult("size", -1)
+    with pytest.raises(ValueError, match="instMultiplier is generated"):
+        NativeAdditionalResultSet("CAP", {}, {"instMultiplier": NativeAdditionalResult("double", 1.0)})
+    with pytest.raises(ValueError, match="finite double"):
+        NativeAdditionalResult("double", float("inf"))
+    with pytest.raises(ValueError, match="at least one result"):
+        NativeAdditionalResultSet("EMPTY", {}, {})
+
+
+def test_configured_renderer_uses_parsed_precision_and_requires_both_npv_switches():
+    from pathlib import Path
+
+    from ingot.ore_definitions.npv import parse_npv_report_config
+
+    fixture = Path(__file__).parents[2] / "fixtures" / "additional_results" / "ore_capfloor_npv.xml"
+    config = parse_npv_report_config(fixture)
+    result = NativeAdditionalResultSet(
+        "cap_01", {}, {"vega": NativeAdditionalResult("double", 0.125)},
+    )
+    csv = render_configured_additional_results(config, (result,))
+    assert "cap_01,vega,double,0.125000000000" in csv
+    assert "cap_01,instMultiplier,double,1.000000000000" in csv
+
+    from ingot.ore_definitions.npv import NpvReportConfig
+
+    with pytest.raises(ValueError, match="inactive"):
+        render_configured_additional_results(NpvReportConfig(additional_results=True), (result,))
+    with pytest.raises(ValueError, match="did not request additionalResults"):
+        render_configured_additional_results(NpvReportConfig(active=True), (result,))

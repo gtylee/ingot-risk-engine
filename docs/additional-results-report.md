@@ -1,41 +1,61 @@
 # Additional NPV results report contract
 
-`ingot.reports.additional_results.render_additional_results` serializes
-explicit, already computed `AdditionalTradeResults` into the separate
-`additional_results.csv` contract. It leaves the existing NPV CSV unchanged.
-The ordered header is `#TradeId,ResultId,ResultType,ResultValue`. Trades sort
-by ID. Within each trade, trade metadata sorts by result ID before instrument
-results sort by result ID. A nonempty instrument result map receives an
-`instMultiplier` row. Doubles use fixed decimal precision, six by default;
-the pinned Exposure NPV inputs request 12 through
-`additionalResultsReportPrecision`. Booleans are lowercase, dates ISO, and
-strings retain their value.
+`ingot.ore_definitions.npv.parse_npv_report_config` reads the pinned NPV
+analytic settings `active`, `baseCurrency`, `outputFileName`,
+`additionalResults`, and `additionalResultsReportPrecision`. Its defaults
+match the pinned Engine source: false for the two switches, unset currency and
+filename, and six decimal places. It accepts the exact `parseBool` spellings
+and rejects duplicate or unrecognized NPV parameters. The four raw Exposure
+sections `ore_fx.xml`, `ore_capfloor.xml`, `ore_ccs.xml`, and
+`ore_swaption.xml` all request NPV active, `additionalResults=Y`, `npv.csv`,
+base currency EUR, and precision 12.
+When `outputFileName` is absent, `resolved_output_file_name` follows ORE's
+`OutputFileNameMap` fallback and returns `npv.csv`; `base_currency` retains
+only the NPV parameter value, since a top-level setup currency can override it.
 
-The schema comes from pinned Engine `bf423b2bf`,
-`OREAnalytics/orea/app/reportwriter.cpp::writeAdditionalResultsReport` and
-`OREData/ored/utilities/parsers.cpp::parseBoostAny`. Product key spellings come
-from `OREData/ored/portfolio/swap.cpp`, `fxforward.cpp`, and
-`QuantExt/qle/pricingengines/discountingfxforwardengine.cpp`. The raw
-`Examples/Exposure/Input/ore_{swap,fx,capfloor,ccs}.xml` files request
-`additionalResults=Y` and precision 12; the NPV analytic registers the
-additional report under `additional_results`.
+`render_configured_additional_results` applies those parsed switches and
+precision to the separate `additional_results.csv` report. The ordered header
+is `#TradeId,ResultId,ResultType,ResultValue`; the existing NPV CSV is not
+changed. Rows sort by trade ID, then trade data, instrument results, and coupon
+results, with fields sorted by result ID. A nonempty instrument result map
+receives `instMultiplier`. Doubles use fixed decimal precision, booleans are
+lowercase, dates ISO, and strings retain their value.
+The config parser accepts precision values within ORE's signed `Integer`
+range, while this Python formatter guards against precision above 1000.
 
-The bounded contract accepts a one-fixed, one-floating, same-currency `Swap`
-for `DiscountingSwapEngine` and a physical `FxForward` for
-`DiscountingFxForwardEngine`. The swap requires start date, ISDA fields, both
-leg NPVs, the first future payment's amount, date, notional and rate on each
-leg, the floating index and spread, and fixed-leg PV01 and ATM forward. The
-FX forward requires its trade and engine fields plus two typed cash flows;
-each `cashFlowResults` vector element becomes a numbered `cashflows` row.
-The cash-flow text contains fixed-precision amount, currency and pay date.
+There are two typed serialization surfaces. `render_additional_results`
+retains the stricter field manifest for a one-fixed, one-floating,
+same-currency `Swap` on `DiscountingSwapEngine` and a physical `FxForward` on
+`DiscountingFxForwardEngine`. It requires the source fields documented in the
+original bounded contract. `render_native_additional_results` accepts
+explicit result maps for other trade and engine outputs, including cap/floor,
+CCS, and swaption results, and validates their value types against the subset
+of `parseBoostAny` implemented here: int, size in the pinned writer's int
+range, double, string, date, bool, vector<double>, vector<Date>,
+vector<string>, and vector<CashFlowResults>. Vector values become indexed
+rows with scalar `ResultType`; cash flows use the pinned `amount currency @
+date` text. This is a serializer for already computed values, not an engine
+adapter or a product-specific semantic whitelist. It does not calculate or
+infer results.
+
+The schema and config semantics come from pinned Engine `bf423b2bf`,
+`OREAnalytics/orea/app/reportwriter.cpp::writeAdditionalResultsReport`,
+`OREAnalytics/orea/app/oreapp.cpp`,
+`OREAnalytics/orea/app/inputparameters.hpp`, and
+`OREData/ored/utilities/parsers.cpp::parseBoostAny`. Product key spellings are
+available in `OREData/ored/portfolio/swap.cpp`, `fxforward.cpp`, `capfloor.cpp`,
+and `swaption.cpp`, and the FX forward engine source. The NPV analytic
+registers the separate report as `additional_results`.
+
 Required values must be supplied from priced artifacts. Empty placeholder
-reports, unknown keys, unsupported engines, nonfinite numbers, incorrect
-types, and duplicate trade IDs fail closed.
+reports, nonfinite numbers, incorrect types, and duplicate trade IDs fail
+closed. For native-type rows, matrix, array, currency, map-valued results,
+boolean vectors, and vector strings containing delimiters are not accepted.
 
-**Remaining blockers for native completeness:** ORE may emit more trade,
-instrument, nested additional-instrument, coupon, vector and matrix rows.
-Cap/floor and cross-currency swap product engines are not admitted. INGOT does
-not yet populate this contract from its pricing engines or route
-`additionalResults=Y` through the CLI. Thus the four Exposure configurations
-remain gated; this serializer makes no native report parity claim. No native
-ORE run or output was used here.
+**Remaining blockers for native completeness:** The typed native serializer
+does not implement nested additional instruments or a product/engine field
+allowlist. The stricter Swap/FxForward surface remains narrower. INGOT does not
+yet populate either surface from pricing engines or route `additionalResults=Y`
+through the CLI. Thus these four configurations have a parsed parameter
+contract and a bounded serializer contract, but the complete portfolio reports
+remain gated. No native ORE executable or output was used here.
