@@ -101,7 +101,7 @@ def _check_source(calibration: MinimalSetupJointCalibration, source_input: Path,
         raise ValueError("regular source simulation.xml required")
     contents = simulation.read_bytes()
     digest = sha256(contents).hexdigest()
-    if digest != dict(calibration.source_hashes).get("simulation.xml"):
+    if digest != dict(calibration.source_hashes).get("engine/simulation.xml"):
         raise ValueError("joint calibration and process simulation XML differ")
     parsed_xml = ET.fromstring(contents)
     parameter_node = parsed_xml.find("./Parameters")

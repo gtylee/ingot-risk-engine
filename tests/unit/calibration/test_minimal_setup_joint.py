@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from math import log
 from pathlib import Path
@@ -57,6 +58,23 @@ def test_pinned_minimalsetup_eur_gbp_and_cross_currency_baskets(joint):
         assert instrument.convention.floating_frequency == expected_tenor
         assert target.price == pytest.approx(target.independent_price, abs=1e-12)
         assert target.price == pytest.approx(instrument.target_price, abs=1e-15)
+
+
+def test_joint_fit_source_hashes_namespace_and_reject_duplicate_identities(joint):
+    hashes = dict(joint.source_hashes)
+    assert len(hashes) == len(joint.source_hashes)
+    assert joint.fx_fit.source_hashes == joint.source_hashes
+    assert hashes["engine/ore.xml"] != hashes["pythonore-pin/ore.xml"]
+    assert hashes["engine/simulation.xml"] == hashes["pythonore-pin/simulation.xml"]
+    assert all("/" in name for name in hashes)
+
+    duplicate_joint_hashes = joint.source_hashes + (joint.source_hashes[0],)
+    with pytest.raises(ValueError, match="source identities"):
+        replace(joint, source_hashes=duplicate_joint_hashes)
+
+    duplicate_fx_hashes = joint.fx_fit.source_hashes + (joint.fx_fit.source_hashes[0],)
+    with pytest.raises(ValueError, match="source identities"):
+        replace(joint.fx_fit, source_hashes=duplicate_fx_hashes)
 
 
 def test_pinned_crosscclgm_target_prices_independent_black_reprice(joint):

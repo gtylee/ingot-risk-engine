@@ -42,6 +42,43 @@ _CURRENCIES = ("EUR", "GBP")
 _RHO_EUR_GBP = 0.3
 
 
+def _valid_namespaced_source_hashes(
+    source_hashes: tuple[tuple[str, str], ...], *, allow_empty: bool = False
+) -> bool:
+    names = tuple(name for name, _ in source_hashes)
+    return ((allow_empty or bool(names))
+            and len(names) == len(set(names))
+            and all("/" in name and name.split("/", 1)[0] and name.split("/", 1)[1]
+                    and len(digest) == 64
+                    and all(char in "0123456789abcdef" for char in digest)
+                    for name, digest in source_hashes))
+
+
+def _merge_namespaced_source_hashes(
+    sources: tuple[tuple[str, tuple[tuple[str, str], ...]], ...],
+) -> tuple[tuple[str, str], ...]:
+    """Merge source lists without losing the input-root identity of each file."""
+    merged: dict[str, str] = {}
+    for namespace, hashes in sources:
+        names = tuple(name for name, _ in hashes)
+        if len(names) != len(set(names)):
+            raise ValueError(f"duplicate source identities under {namespace}")
+        for name, digest in hashes:
+            if (not namespace or "/" in namespace or not name or "/" in name
+                    or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)):
+                raise ValueError("invalid namespaced source identity or SHA-256 digest")
+            identity = f"{namespace}/{name}"
+            previous = merged.get(identity)
+            if previous is not None and previous != digest:
+                raise ValueError(f"conflicting hashes for source identity {identity}")
+            merged[identity] = digest
+    result = tuple(sorted(merged.items()))
+    if not _valid_namespaced_source_hashes(result):
+        raise ValueError("source identities must be unique and namespaced")
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class MinimalSetupSourceLgmFit:
     currency: str
@@ -131,8 +168,9 @@ class MinimalSetupSourceFxFit:
                 or any(value < 0 for value in self.model_variances)
                 or any(value <= 0 for value in self.sigma_times)
                 or any(b <= a for a, b in zip(self.sigma_times, self.sigma_times[1:]))
+                or not _valid_namespaced_source_hashes(self.source_hashes, allow_empty=True)
                 or max((abs(x) for x in self.price_residuals), default=float("inf")) > 1e-8):
-            raise ValueError("invalid or unsuccessful source FX fit")
+            raise ValueError("invalid or unsuccessful source FX fit or source identities")
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,13 +199,16 @@ class MinimalSetupJointCalibration:
                 or self.fx_fit.gbp_model_clock != "ACT/365F"
                 or self.process_clock != "Actual/Actual (ISDA)"
                 or self.measure != "LGM"
+                or not _valid_namespaced_source_hashes(self.source_hashes)
+                or self.fx_fit.source_hashes != self.source_hashes
                 or self.eur_curve.day_counter != "ACT/360"
                 or self.gbp_curve.day_counter != "ACT/365F"
                 or self.eur_curve.reference_date != self.gbp_curve.reference_date
                 or self.eur_fit.source_simulation_sha256 != _SOURCE_SIMULATION_SHA256
                 or self.gbp_fit.source_simulation_sha256 != _SOURCE_SIMULATION_SHA256
-                or dict(self.source_hashes).get("simulation.xml") != _SOURCE_SIMULATION_SHA256
-                or dict(self.fx_fit.source_hashes).get("simulation.xml") != _SOURCE_SIMULATION_SHA256
+                or dict(self.source_hashes).get("engine/simulation.xml") != _SOURCE_SIMULATION_SHA256
+                or dict(self.source_hashes).get("pythonore-pin/simulation.xml") != _SOURCE_SIMULATION_SHA256
+                or dict(self.fx_fit.source_hashes).get("engine/simulation.xml") != _SOURCE_SIMULATION_SHA256
                 or self.eur_fit.model_clock != "ACT/360"
                 or self.gbp_fit.model_clock != "ACT/365F"
                 or self.calibration_source_clock != (
@@ -176,7 +217,7 @@ class MinimalSetupJointCalibration:
                 or self.model_correlation != ((1.0, 0.3, 0.0),
                     (0.3, 1.0, 0.0), (0.0, 0.0, 1.0))
                 or len(self.fit_fingerprint) != 64):
-            raise ValueError("joint calibration currencies, clocks, curves, or fit status differ")
+            raise ValueError("joint calibration currencies, clocks, curves, fit status, or source identities differ")
 
 
 def _time(day: date, asof: date, clock: str) -> float:
@@ -561,13 +602,6 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
     fx_fit = _fit_source_fx(fx_targets.targets, eur_params, gbp_params,
         eur_actual.discount.source, gbp_basket.discount_curve, corr,
         max_sigma=max_sigma)
-    fx_fit = MinimalSetupSourceFxFit(fx_fit.sigma_times, fx_fit.sigma_values,
-        fx_fit.expiries, fx_fit.model_variances, fx_fit.market_prices,
-        fx_fit.model_prices, fx_fit.price_residuals, fx_fit.target_forwards,
-        fx_fit.date_forwards, fx_fit.model_forwards, fx_fit.strikes,
-        fx_fit.option_types, fx_fit.domestic_discounts,
-        fx_fit.eur_model_clock, fx_fit.gbp_model_clock,
-        fx_fit.process_clock, fx_fit.correlation, fx_targets.source_hashes)
     # Date-based model forwards must reproduce the dated forward used to create
     # the strike. Target helper forwards are retained separately because the
     # pinned helper uses the domestic curve's time overload for both currencies.
@@ -577,9 +611,27 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
     # slope. Keep GBP's original calibration view for instrument checks, while
     # extending its immutable path view to the 81 x 6M process horizon.
     gbp_path_curve = replace(gbp_basket.discount_curve, horizon=50.0)
-    hashes = tuple(sorted(set(eur_actual.closure.source_hashes)
-                          | set(gbp_basket.source_hashes)
-                          | set(fx_targets.source_hashes)))
+    # EUR inputs come from the Engine tree; GBP inputs come from the pinned
+    # PythonORE tree. The FX closure repeats EUR inputs and carries the PythonORE
+    # ore.xml under a descriptive alias, so map those references back to their
+    # actual roots before merging. Same-identity duplicates must hash equally.
+    fx_engine_refs = tuple((name, digest) for name, digest in fx_targets.source_hashes
+                           if name != "gbp_pin_ore.xml")
+    fx_pythonore_refs = tuple(("ore.xml", digest) for name, digest in fx_targets.source_hashes
+                              if name == "gbp_pin_ore.xml")
+    hashes = _merge_namespaced_source_hashes((
+        ("engine", eur_actual.closure.source_hashes),
+        ("pythonore-pin", gbp_basket.source_hashes),
+        ("engine", fx_engine_refs),
+        ("pythonore-pin", fx_pythonore_refs),
+    ))
+    fx_fit = MinimalSetupSourceFxFit(fx_fit.sigma_times, fx_fit.sigma_values,
+        fx_fit.expiries, fx_fit.model_variances, fx_fit.market_prices,
+        fx_fit.model_prices, fx_fit.price_residuals, fx_fit.target_forwards,
+        fx_fit.date_forwards, fx_fit.model_forwards, fx_fit.strikes,
+        fx_fit.option_types, fx_fit.domestic_discounts,
+        fx_fit.eur_model_clock, fx_fit.gbp_model_clock,
+        fx_fit.process_clock, fx_fit.correlation, hashes)
     fingerprint = sha256(repr((eur_fit, gbp_raw, fx_fit, hashes)).encode()).hexdigest()
     return MinimalSetupJointCalibration(eur_fit, gbp_raw, fx_fit,
         eur_params, gbp_params, eur_actual.discount.source,
