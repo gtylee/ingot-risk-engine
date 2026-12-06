@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -14,7 +15,7 @@ from ingot.adapters.report_inputs.exposure_fx_source import (
     _source_fx_options, _validate_source_portfolio,
 )
 from ingot.adapters.scenario_inputs.exposure_path_market import (
-    ExposurePathMarket, _setup_files,
+    ExposurePathMarket,
 )
 from ingot.adapters.scenario_inputs.exposure_stochastic_path_types import (
     ExposureStochasticPathValues, _path_arrays_fingerprint,
@@ -31,11 +32,21 @@ from ingot.curve_views import curve_fingerprint
 
 def _source_request(market: ExposurePathMarket) -> RunRequest:
     entrypoint = market.assembly.entrypoint
-    params, files = _setup_files(entrypoint)
-    case_root = entrypoint.parent.parent
-    output = (case_root / params.get("outputPath", "Output")).resolve()
+    setup = ET.parse(entrypoint).getroot().find("./Setup")
+    if setup is None:
+        raise ValueError("source Exposure entrypoint has no Setup block")
+    output_parameters = setup.findall("./Parameter[@name='outputPath']")
+    if len(output_parameters) > 1:
+        raise ValueError("source Exposure Setup has ambiguous outputPath")
+    output_name = ((output_parameters[0].text or "").strip()
+                   if output_parameters else "Output") or "Output"
+    output_path = Path(output_name)
+    files = market.assembly.source_files
+    input_dir = entrypoint.parent
+    case_root = input_dir.parent
+    output = (output_path if output_path.is_absolute() else case_root / output_path).resolve()
     return RunRequest(
-        ValuationContext(market.assembly.asof, "EUR"), (), entrypoint.parent,
+        ValuationContext(market.assembly.asof, "EUR"), (), input_dir,
         output, files["marketDataFile"], None, files["curveConfigFile"],
         files["conventionsFile"], files["marketConfigFile"], "xois_eur", {},
     )

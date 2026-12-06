@@ -29,10 +29,7 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.simulation.random_streams import RandomStreamSpec
 
 
-SOURCE = Path(
-    "/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/"
-    "native/Examples/Exposure/Input"
-)
+SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
 
 
 def _models(asof: date, rate_vol: float = 0.0, fx_vol: float = 0.12):
