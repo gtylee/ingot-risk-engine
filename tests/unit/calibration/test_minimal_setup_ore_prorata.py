@@ -11,7 +11,7 @@ from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_
 from ingot.calibration.lgm.pro_rata import (
     compile_pro_rata_cashflows, price_pro_rata_swaption)
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
-from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 
@@ -51,10 +51,10 @@ def test_prorata_corrections_recover_ql_floating_pv_and_zero_alpha_parity(actual
         source_projection = actual.closure.market.forwarding_curves["EUR-EURIBOR-6M"]
         q_discount = ql.YieldTermStructureHandle(source_discount)
         q_projection = ql.YieldTermStructureHandle(source_projection)
-        for inst,(expiry,term) in zip(actual.basket.instruments,actual.basket.observation.requested_basket):
+        for inst,(expiry,term) in zip(actual.basket.instruments,actual.basket.requested_tenors):
             cash = compile_pro_rata_cashflows(inst,actual.discount,actual.projection)
             helper = ql.SwaptionHelper(ql.Period(expiry),ql.Period(term),
-                ql.QuoteHandle(ql.SimpleQuote(actual.basket.observation.source_volatility)),
+                ql.QuoteHandle(ql.SimpleQuote(actual.basket.source_volatility)),
                 ql.Euribor6M(q_projection),ql.Period(1,ql.Years),ql.Actual365Fixed(),
                 ql.Actual360(),q_discount,ql.BlackCalibrationHelper.PriceError,
                 ql.nullDouble(),1.,ql.ShiftedLognormal)

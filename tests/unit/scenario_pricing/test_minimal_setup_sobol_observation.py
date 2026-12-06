@@ -42,7 +42,7 @@ def test_original_sobol_dimension_clock_prefix_and_model_binding():
 
 
 def _source_curve():
-    from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+    from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
     return build_minimal_setup_actual_eur_basket(NATIVE,through_date=date(2060,12,31)).discount.source
 
 
@@ -50,7 +50,7 @@ def test_ore_stream_increment_is_exact_first_factor_and_credit_is_seeded():
     result=_run(50)
     from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
     from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
-    from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+    from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
     actual=build_minimal_setup_actual_eur_basket(NATIVE,through_date=date(2060,12,31))
     model_configuration=resolve_minimal_setup_lgm_calibration(
         NATIVE,"EUR",actual.discount.source.day_counter)

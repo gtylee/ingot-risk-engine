@@ -21,12 +21,14 @@ def _curve():
 
 
 def _spec(*, exercises=(FIRST, APRIL, LATER), fees=(), payer=True,
-          fixed_rate=.02, amortizing=False, **changes):
+          fixed_rate=.02, amortizing=False, index=None, calendar=None, **changes):
     fixed = (1e6, 8e5, 6e5, 4e5, 2e5) if amortizing else (1e6,) * 5
     floating = tuple(n for n in fixed for _ in range(2))
+    index = ql.Euribor6M() if index is None else index
+    calendar = ql.TARGET() if calendar is None else calendar
     underlying = BermudanUnderlying(date(2026, 1, 9), date(2031, 1, 9), payer,
                                     fixed_rate, fixed, floating,
-                                    ql.Euribor6M(), ql.TARGET())
+                                    index, calendar)
     option = BermudanSwaptionSpec(underlying, exercises, fees)
     return CoterminalResidualSpec(option, **changes)
 
@@ -152,3 +154,21 @@ def test_prior_floating_fixing_and_exact_day_fail_closed():
         price_coterminal_residual(spec, asof=FIRST, discount_curve=curve,
                                  forwarding_curve=curve, volatility=.01,
                                  reversion=.03)
+
+
+def test_residual_uses_explicit_non_eur_index_and_rejects_unsupported_tenor():
+    index = ql.GBPLibor(ql.Period("6M"))
+    calendar = index.fixingCalendar()
+    spec = _spec(index=index, calendar=calendar)
+    parts = residual_exercise_slices(spec)
+    scheduled = ql.Date(9, 1, 2026)
+    assert spec.option.underlying.currency == "GBP"
+    assert parts[0].first_floating_fixing == date(
+        index.fixingDate(scheduled).year(), index.fixingDate(scheduled).month(),
+        index.fixingDate(scheduled).dayOfMonth())
+    assert index.fixingDate(scheduled) != ql.Euribor6M().fixingDate(scheduled)
+    assert _price(spec).option_pv >= 0
+
+    three_month = _spec(index=ql.Euribor3M(), calendar=ql.TARGET())
+    with pytest.raises(ValueError, match="explicit six-month Ibor index"):
+        residual_exercise_slices(three_month)

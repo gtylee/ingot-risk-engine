@@ -10,6 +10,7 @@ from pathlib import Path
 from ingot.adapters.model_inputs.minimal_setup import (
     load_minimal_setup_simulation, resolve_minimal_setup_lgm_calibration,
 )
+from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
 from ingot.calibration.minimal_setup.joint.fx import _fit_source_fx
 from ingot.calibration.minimal_setup.joint.gbp import fit_minimal_gbp_ore_prorata
@@ -18,7 +19,7 @@ from ingot.calibration.minimal_setup.joint.types import (
     _merge_namespaced_source_hashes,
 )
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
-from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 
 
@@ -40,7 +41,7 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
     simulation_sha = model_input.source_sha256
     if (eur_actual.discount.reference_date != gbp_basket.discount_curve.reference_date
             or fx_targets.asof != eur_actual.discount.reference_date
-            or dict(eur_actual.basket.observation.source_hashes).get("simulation.xml") != simulation_sha
+            or dict(eur_actual.basket.source_hashes).get("simulation.xml") != simulation_sha
             or dict(gbp_basket.source_hashes).get("simulation.xml") != simulation_sha
             or gbp_model.source_simulation_sha256 != simulation_sha
             or eur_model.source_simulation_sha256 != simulation_sha):
@@ -107,7 +108,6 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
 
 def build_minimal_setup_joint_spot(gbp_source_input: str | Path) -> float:
     """Return the source EUR-per-GBP spot used by the ORE GBPEUR model."""
-    from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
     closure = build_minimal_setup_gbp_fx_closure(Path(gbp_source_input))
     if not isfinite(closure.gbp_per_eur) or closure.gbp_per_eur <= 0:
         raise ValueError("source GBP-per-EUR spot must be positive")

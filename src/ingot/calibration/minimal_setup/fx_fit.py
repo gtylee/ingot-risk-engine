@@ -89,6 +89,7 @@ class GaussianFxCalibrationFit:
     forward_errors: tuple[float, ...]
     correlation: tuple[tuple[float, ...], ...]
     source_hashes: tuple[tuple[str, str], ...]
+    curve_digests: tuple[tuple[str, str], ...]
     model_day_counter: str
     tail_policy: str = "flat sigma beyond final quoted expiry"
     scope: str = "domestic-bank-account Gaussian FX fit"
@@ -253,7 +254,8 @@ def fit_gaussian_fx_calibration(
     return GaussianFxCalibrationFit(
         times, times[:-1], sigmas, prices, residuals,
         tuple(row[1] for row in priced), discount_errors, forward_errors,
-        inputs.correlation, inputs.source_hashes, inputs.model_day_counter,
+        inputs.correlation, inputs.source_hashes, inputs.curve_digests,
+        inputs.model_day_counter,
     )
 
 

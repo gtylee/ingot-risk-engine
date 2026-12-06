@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
-from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 
 
 def main() -> None:

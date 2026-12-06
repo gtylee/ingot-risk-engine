@@ -18,6 +18,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.direct_zero import SelectedDirectZeroCurve, build_selected_direct_zero_curve
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.conventions.daycounts import day_counter
 from ingot.credit.ore_spread_cds import (
     SpreadCdsCalibrationSpec, SpreadCdsConvention, SpreadQuote,
     calibrate_spread_cds, flat_hazard_curve,
@@ -287,23 +288,14 @@ def build_minimal_setup_credit_funding_closure(source_input: Path) -> MinimalSet
         if (bank_inputs.currency != eur6m.currency
                 or bank_inputs.discount_curve_id != eur6m.market_reference):
             raise UnsupportedInputError("BANK CDS discount curve differs from its resolved market role")
-        spread_convention = dict(bank_inputs.convention)
-        quote_specs = []
-        for quote_id, value in bank_inputs.quotes:
-            tenor_text = quote_id.rsplit("/", 1)[1]
-            tenor_match = re.fullmatch(r"([1-9][0-9]*)([DWMY])", tenor_text)
-            if tenor_match is None:
-                raise UnsupportedInputError(f"unsupported SpreadCDS tenor {tenor_text!r}")
-            unit = {"D": ql.Days, "W": ql.Weeks, "M": ql.Months, "Y": ql.Years}[tenor_match[2]]
-            quote_specs.append(SpreadQuote(ql.Period(int(tenor_match[1]), unit), value))
+        spread_convention = bank_inputs.convention
+        quote_specs = [SpreadQuote(ql.Period(quote.tenor_years, ql.Years), quote.spread)
+                       for quote in bank_inputs.quotes]
         bank_convention = SpreadCdsConvention(
-            int(spread_convention["SettlementDays"]), _ql_calendar(spread_convention["Calendar"]),
-            _ql_frequency(spread_convention["Frequency"]),
-            _ql_business_day(spread_convention["PaymentConvention"]),
-            _ql_rule(spread_convention["Rule"]),
-            _ql_day_counter(spread_convention["DayCounter"]),
-            _boolean(spread_convention["SettlesAccrual"], "SettlesAccrual"),
-            _boolean(spread_convention["PaysAtDefaultTime"], "PaysAtDefaultTime"),
+            spread_convention.settlement_days, spread_convention.calendar,
+            spread_convention.frequency, spread_convention.payment_convention,
+            spread_convention.date_generation_rule, spread_convention.coupon_day_counter,
+            spread_convention.settles_accrual, spread_convention.pays_at_default_time,
             # The current source helper sets this QuantLib option outside XML.
             ql.Actual360(True),
         )
@@ -314,7 +306,7 @@ def build_minimal_setup_credit_funding_closure(source_input: Path) -> MinimalSet
             raise UnsupportedInputError("invalid BANK CDS extrapolation flag")
         bank_result = calibrate_spread_cds(SpreadCdsCalibrationSpec(
             asof, tuple(quote_specs), bank_inputs.recovery,
-            _ql_day_counter(bank_inputs.curve_day_count),
+            day_counter(bank_inputs.curve_day_count),
             ql.YieldTermStructureHandle(eur6m.result.curve), bank_convention,
             extrapolate=bank_extrapolation_text == "true"))
     except (ValueError, KeyError, ET.ParseError) as exc:
@@ -332,7 +324,9 @@ def build_minimal_setup_credit_funding_closure(source_input: Path) -> MinimalSet
     bank_recovery_id = (bank_curve.findtext("./RecoveryRate") or "").strip()
     if not bank_recovery_id:
         raise UnsupportedInputError("BANK recovery quote reference is required")
-    quote_values = (*bank_inputs.quotes, (bank_recovery_id, bank_inputs.recovery),
+    quote_values = (*tuple(zip(bank_inputs.source_quote_keys,
+                               (quote.spread for quote in bank_inputs.quotes))),
+                    (bank_recovery_id, bank_inputs.recovery),
                     (hazard_id, cpty_hazard), (cpty_recovery_id, cpty_recovery),
                     *eur1d.quote_values, *eur6m.quote_values)
     cpty_tenor = ql.Period(1, ql.Years)

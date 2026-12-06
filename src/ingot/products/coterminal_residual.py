@@ -13,12 +13,20 @@ from math import isfinite
 
 import QuantLib as ql
 
-from .bermudan_swaption import (BermudanSwaptionSpec, _date, _rebates,
+from .bermudan_swaption import (BermudanUnderlying, BermudanSwaptionSpec, _date, _rebates,
                                  _schedules)
 
 
 def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
+
+
+def _supported_floating_index(underlying: BermudanUnderlying) -> ql.IborIndex:
+    """Use the trade's explicit Ibor index; residual schedules are six-monthly."""
+    index = underlying.index
+    if not isinstance(index, ql.IborIndex) or index.tenor() != ql.Period("6M"):
+        raise ValueError("coterminal residual requires an explicit six-month Ibor index")
+    return index
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,9 +70,8 @@ class CoterminalResidualPrice:
 def residual_exercise_slices(spec: CoterminalResidualSpec) -> tuple[ResidualExerciseSlice, ...]:
     """Audit QuantLib's separate fixed/floating reset-date inclusion rule."""
     option = spec.option
+    index = _supported_floating_index(option.underlying)
     fixed, floating = _schedules(option.underlying)
-    index = ql.IborIndex("EUR-EURIBOR", ql.Period("6M"), 2, ql.EURCurrency(),
-                         ql.TARGET(), ql.ModifiedFollowing, False, ql.Actual360())
     rebates, notionals = _rebates(option, fixed, floating)
     result = []
     for exercise, nominal, rebate in zip(option.exercise_dates, notionals, rebates):
@@ -110,16 +117,15 @@ def price_coterminal_residual(spec: CoterminalResidualSpec, *, asof: date,
         ql.IborCoupon.createIndexedCoupons()
         slices = residual_exercise_slices(spec)
         u = option.underlying
+        source_index = _supported_floating_index(u)
         fixed, floating = _schedules(u)
-        index = ql.IborIndex("EUR-EURIBOR", ql.Period("6M"), 2, ql.EURCurrency(),
-                             ql.TARGET(), ql.ModifiedFollowing, False, ql.Actual360(),
-                             forwarding_curve)
+        index = source_index.clone(forwarding_curve)
         swap = ql.NonstandardSwap(ql.VanillaSwap.Payer if u.payer else ql.VanillaSwap.Receiver,
                                   list(u.fixed_notionals), list(u.floating_notionals), fixed,
                                   [u.fixed_rate] * len(u.fixed_notionals),
                                   ql.Thirty360(ql.Thirty360.BondBasis), floating, index,
                                   [1.] * len(u.floating_notionals),
-                                  [0.] * len(u.floating_notionals), ql.Actual360(),
+                                  [0.] * len(u.floating_notionals), source_index.dayCounter(),
                                   False, False, ql.ModifiedFollowing)
         exercise = ql.BermudanExercise([_date(d) for d in option.exercise_dates])
         if option.exercise_fees:

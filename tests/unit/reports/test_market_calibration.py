@@ -68,7 +68,7 @@ def test_missing_required_curve_or_calibration_metadata_fails_closed():
 
 
 def test_built_market_adapter_requires_the_actual_raw_closure_and_reprices_quote():
-    from ingot.market.minimal_setup import build_minimal_setup_eur_closure
+    from ingot.adapters.minimal_setup_market import build_minimal_setup_eur_closure
 
     source = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input")
     closure = build_minimal_setup_eur_closure(source)
@@ -109,7 +109,7 @@ def test_helper_report_metadata_rejects_inconsistent_repricing_error():
 
 
 def test_actual_raw_minimal_eur_discount_uses_default_report_dates_and_no_helpers():
-    from ingot.market.minimal_setup import build_minimal_setup_eur_closure
+    from ingot.adapters.minimal_setup_market import build_minimal_setup_eur_closure
 
     source = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input")
     closure = build_minimal_setup_eur_closure(source)

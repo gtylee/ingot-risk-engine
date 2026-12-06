@@ -15,7 +15,7 @@ import QuantLib as ql
 from ingot.adapters.ore_market_selection import (
     MarketSelectionError, ResolvedMarketRole, resolve_market_roles,
 )
-from ingot.adapters.ore_market_snapshot import _curve_build_specs
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.domain import RunRequest, ValuationContext
 from ingot.errors import UnsupportedInputError
@@ -282,7 +282,7 @@ def _assemble_source_market(
     curve_ids = set(discounts.values()) | set(forwards.values())
     curve_request = SimpleNamespace(curve_config_file=paths["curveconfig.xml"],
                                     conventions_file=paths["conventions.xml"])
-    specs = _curve_build_specs(curve_request, curve_ids)
+    specs = resolve_curve_specs(curve_request, curve_ids)
     if set(specs) != curve_ids:
         raise UnsupportedInputError("selected MinimalSetup curve definitions are incomplete")
     for curve_id, spec in specs.items():

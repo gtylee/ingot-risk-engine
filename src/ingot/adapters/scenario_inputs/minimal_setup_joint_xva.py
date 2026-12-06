@@ -18,7 +18,7 @@ from ingot.adapters.model_inputs.cross_asset import MINIMAL_SETUP_SIMULATION_SHA
 from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure.kernels import NettingAssignments, TradeMarkCube
-from ingot.market.minimal_setup import (
+from ingot.adapters.model_inputs.minimal_setup_eur import (
     MinimalSetupActualCurveBasket,
     build_minimal_setup_actual_eur_basket,
 )

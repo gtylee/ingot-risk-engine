@@ -107,11 +107,11 @@ def test_actual_gbp_eleven_target_ingot_fit():
     ("simulation.xml", "<Strikes/>", "<Strikes>0.01</Strikes>", "reviewed ORE pin"),
     ("simulation.xml", '<LGM ccy="default">', '<LGM ccy="other">', "missing for GBP and default"),
     ("todaysmarket.xml", "SwaptionVolatility/GBP/GBP_SWPTN",
-     "SwaptionVolatility/GBP/OTHER", "pinned source"),
+     "SwaptionVolatility/GBP/OTHER", "bounded GBP source"),
     ("curveconfig.xml", "<VolatilityType>Normal</VolatilityType>",
-     "<VolatilityType>Lognormal</VolatilityType>", "pinned source"),
+     "<VolatilityType>Lognormal</VolatilityType>", "bounded GBP source"),
     ("market_20160205_flat.txt", "SWAPTION/RATE_NVOL/GBP/1Y/1Y/ATM",
-     "SWAPTION/RATE_NVOL/GBP/1Y/2Y/ATM", "pinned source"),
+     "SWAPTION/RATE_NVOL/GBP/1Y/2Y/ATM", "bounded GBP source"),
 ])
 def test_selected_gbp_source_mutations_fail_closed(tmp_path, filename, old, new, expected):
     source = tmp_path / "Input"

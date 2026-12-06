@@ -10,12 +10,14 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import QuantLib as ql
 
-from ingot.adapters.lgm_calibration_input import to_lgm_params
-from ingot.calibration.minimal_setup.lgm_fit import MinimalSetupIngotFit, fit_minimal_setup_ingot_lgm
+from ingot.calibration.minimal_setup.lgm_fit import (
+    LgmCalibrationFit, LgmCalibrationInput, fit_lgm_basket,
+)
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
-from ingot.calibration.minimal_setup.gbp import MinimalGbpIngotFit, fit_minimal_gbp_ingot_lgm
-from ingot.calibration.minimal_setup.fx_fit import (MinimalFxGaussianFit,
-    fit_minimal_eurgbp_fx_sigma)
+from ingot.calibration.minimal_setup.fx_fit import (
+    FxCalibrationInput, FxOptionMarketTarget, GaussianFxCalibrationFit,
+    fit_gaussian_fx_calibration,
+)
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.collateral import (CloseoutSchedule, CsaTerms, GapCashflowAccumulationFactors,
     MarginEventSchedule, PaidCashflowLedger, accumulate_gap_cashflows,
@@ -27,8 +29,13 @@ from ingot.exposure.kernels import DeflatedExposureProfiles
 from ingot.exposure.closeout import CloseoutCreditAdjustment
 from ingot.exposure.lifecycle_credit import BoundNettingCredit, integrate_bound_closeout_credit
 from ingot.funding.kernel import FundingResult, calculate_funding
-from ingot.market.minimal_setup import (MinimalSetupActualCurveBasket,
-    build_minimal_setup_actual_eur_basket)
+from ingot.adapters.model_inputs.minimal_setup_eur import (
+    MinimalSetupActualCurveBasket,
+    build_minimal_setup_actual_eur_basket,
+)
+from ingot.adapters.model_inputs.minimal_setup import (
+    load_minimal_setup_simulation, resolve_minimal_setup_lgm_calibration,
+)
 from ingot.adapters.market_inputs.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
     build_minimal_setup_credit_funding_closure)
 from ingot.market.minimal_setup_fx_vol import MinimalFxVolClosure
@@ -54,10 +61,10 @@ _ORE_SHA = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
 class MinimalSetupSwapXvaDiagnostic:
     contract: MinimalSetupPortfolioDiagnostic
     actual: MinimalSetupActualCurveBasket
-    eur_fit: MinimalSetupIngotFit
-    gbp_fit: MinimalGbpIngotFit
+    eur_fit: LgmCalibrationFit
+    gbp_fit: LgmCalibrationFit
     fx_target: MinimalFxVolClosure
-    fx_fit: MinimalFxGaussianFit
+    fx_fit: GaussianFxCalibrationFit
     credit_market: MinimalSetupCreditFundingClosure
     observation_dates: tuple[date, ...]
     paths: DomesticGaussianPaths
@@ -114,8 +121,8 @@ def _extended_gbp_curve(basket, last: date) -> ContinuousCurveView:
 
 def run_minimal_setup_swap_xva(
     native_input: Path, pythonore_input: Path, *, path_count: int, seed: int,
-    run_id: str, eur_fit: MinimalSetupIngotFit | None = None,
-    gbp_fit: MinimalGbpIngotFit | None = None,
+    run_id: str, eur_fit: LgmCalibrationFit | None = None,
+    gbp_fit: LgmCalibrationFit | None = None,
 ) -> MinimalSetupSwapXvaDiagnostic:
     """Run reviewed source economics with INGOT rate and FX Gaussian fits.
 
@@ -146,31 +153,58 @@ def run_minimal_setup_swap_xva(
                           tuple((day - contract.asof).days / 365.0 for day in grid_dates),
                           "ACT/365F")
     actual = build_minimal_setup_actual_eur_basket(native, through_date=date(2060, 12, 31))
-    eur_fit = eur_fit or fit_minimal_setup_ingot_lgm(actual, native, alpha_upper_bound=.1)
-    eur_params = to_lgm_params(eur_fit.result, simulation_curve=actual.discount,
-                               simulation_projection_curve=actual.projection,
-                               simulation_grid=grid)
+    eur_configuration = resolve_minimal_setup_lgm_calibration(
+        native, "EUR", actual.discount.day_counter)
+    eur_inputs = LgmCalibrationInput(actual.basket.instruments, eur_configuration,
+        actual.discount, actual.projection, actual.basket.source_hashes,
+        "selected EUR discount and forwarding roles from the source market snapshot")
+    eur_fit = eur_fit or fit_lgm_basket(eur_inputs, max_alpha=.1,
+                                        quadrature_order=32, bracket_steps=32)
+    if (eur_fit.result.source_curve_digest != source_curve_digest(actual.discount)
+            or eur_fit.result.projection_curve_digest != source_curve_digest(actual.projection)
+            or eur_fit.result.model_reference_date != contract.asof
+            or eur_fit.result.model_day_counter != grid.model_clock
+            or max(abs(x) for x in eur_fit.repricing_residuals) > 1e-8):
+        raise ValueError("EUR fit does not match the selected source basket and scenario clock")
+    eur_params = eur_fit.parameters
     gbp_basket = build_minimal_gbp_swaption_basket(pythonore)
-    gbp_fit = gbp_fit or fit_minimal_gbp_ingot_lgm(gbp_basket, max_alpha=.2)
+    gbp_inputs = LgmCalibrationInput(gbp_basket.instruments,
+        gbp_basket.model_configuration, gbp_basket.discount_curve,
+        gbp_basket.projection_curve, gbp_basket.source_hashes,
+        "selected GBP discount and forwarding roles from the source market snapshot")
+    gbp_fit = gbp_fit or fit_lgm_basket(gbp_inputs, max_alpha=.2,
+                                        quadrature_order=32, bracket_steps=40)
     if (max(abs(x) for x in gbp_fit.repricing_residuals) > 1e-8
-            or gbp_fit.result.source_curve_digest != source_curve_digest(gbp_basket.discount_curve)):
+            or gbp_fit.result.source_curve_digest != source_curve_digest(gbp_basket.discount_curve)
+            or gbp_fit.result.projection_curve_digest != source_curve_digest(gbp_basket.projection_curve)
+            or gbp_fit.result.model_reference_date != contract.asof
+            or gbp_fit.result.model_day_counter != grid.model_clock):
         raise ValueError("GBP fit does not match the source target basket")
     # The fitted GBP quote range ends at 20Y; the source direct zero curve has
     # log-linear flat-forward extrapolation over the original 40.5Y grid.
     gbp_curve = _extended_gbp_curve(gbp_basket, grid_dates[-1])
-    gbp_original = to_lgm_params(gbp_fit.result, simulation_curve=gbp_basket.discount_curve,
-                                 simulation_projection_curve=gbp_basket.projection_curve,
-                                 simulation_grid=grid)
+    gbp_original = gbp_fit.parameters
     gbp_params = replace(gbp_original, provenance=(
         "minimalsetup-gbp-calibrated-extended:" + gbp_fit.result.calibration_digest
         + ":" + gbp_curve.provenance))
     fx_target = build_minimal_setup_eurgbp_fx_vol(native, pythonore)
     if fx_target.source_quote_vol < 0 or fx_target.asof != contract.asof:
         raise ValueError("MinimalSetup FX ATM quote source differs from portfolio")
-    fx_fit = fit_minimal_eurgbp_fx_sigma(fx_target, actual, gbp_basket,
-        eur_fit, gbp_fit, simulation_input=native, max_sigma=.5)
-    if (fx_fit.domestic_calibration_digest != eur_fit.result.calibration_digest
-            or fx_fit.foreign_calibration_digest != gbp_fit.result.calibration_digest
+    model_input = load_minimal_setup_simulation(native)
+    fx_market = tuple(FxOptionMarketTarget(
+        target.expiry, target.gbpeur_spot, target.strike_atmf,
+        target.target_eur_per_gbp, target.tenor, target.date_forward,
+        target.strike_atmf >= target.helper_forward,
+    ) for target in fx_target.targets)
+    fx_inputs = FxCalibrationInput(
+        fx_target.asof, grid.model_clock, fx_market,
+        model_input.cross_asset.correlation, fx_target.source_hashes,
+        (("domestic", source_curve_digest(actual.discount)),
+         ("foreign", source_curve_digest(gbp_basket.discount_curve))),
+    )
+    fx_fit = fit_gaussian_fx_calibration(fx_inputs, eur_params, gbp_original,
+        actual.discount, gbp_basket.discount_curve, max_sigma=.5)
+    if (fx_fit.curve_digests != fx_inputs.curve_digests
             or max(abs(x) for x in fx_fit.price_residuals) > 1e-8):
         raise ValueError("FX sigma fit differs from the selected rate models or option targets")
     model = MultiCcyLgmParams(

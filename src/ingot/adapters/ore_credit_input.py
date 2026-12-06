@@ -90,19 +90,27 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
         settlement_days = int(raw_convention["SettlementDays"])
     except ValueError as exc:
         raise ValueError("invalid CDS settlement days") from exc
-    if (raw_convention["Calendar"] != "WeekendsOnly"
-            or raw_convention["Frequency"] != "Quarterly"
-            or raw_convention["PaymentConvention"] != "Following"
-            or raw_convention["Rule"] != "CDS2015"):
+    if raw_convention["Calendar"] != "WeekendsOnly":
         raise ValueError("unsupported CDS schedule convention")
+    frequency_values = {"Quarterly": ql.Quarterly}
+    payment_values = {"Following": ql.Following,
+                      "ModifiedFollowing": ql.ModifiedFollowing}
+    rule_values = {"CDS2015": ql.DateGeneration.CDS2015,
+                   "TwentiethIMM": ql.DateGeneration.TwentiethIMM}
+    try:
+        frequency = frequency_values[raw_convention["Frequency"]]
+        payment_convention = payment_values[raw_convention["PaymentConvention"]]
+        date_generation_rule = rule_values[raw_convention["Rule"]]
+    except KeyError as exc:
+        raise ValueError("unsupported CDS schedule convention") from exc
     bool_fields = (raw_convention["SettlesAccrual"].lower(),
                    raw_convention["PaysAtDefaultTime"].lower())
     if any(value not in ("true", "false") for value in bool_fields):
         raise ValueError("invalid CDS settlement flags")
     convention = CdsScheduleConvention(
         settlement_days=settlement_days, calendar=ql.WeekendsOnly(),
-        frequency=ql.Quarterly, payment_convention=ql.Following,
-        date_generation_rule=ql.DateGeneration.CDS2015,
+        frequency=frequency, payment_convention=payment_convention,
+        date_generation_rule=date_generation_rule,
         coupon_day_counter=day_counter(raw_convention["DayCounter"]),
         settles_accrual=bool_fields[0] == "true",
         pays_at_default_time=bool_fields[1] == "true")

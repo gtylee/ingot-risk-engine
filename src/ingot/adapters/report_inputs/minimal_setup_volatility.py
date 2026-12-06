@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
 from ingot.reports.market_calibration_vols import VolatilityCalibrationObject
@@ -50,7 +50,7 @@ def build_minimal_setup_volatility_calibration_objects(
             abs(target.target_eur_per_gbp - target.independent_eur_per_gbp) > 1e-12
             for target in fx.targets):
         raise ValueError("FX source volatility did not pass its computed repricing checks")
-    if (eur.basket.observation.source_volatility_type != "Lognormal" or
+    if (eur.basket.market_basket.targets[0].volatility_type != "lognormal" or
             len(eur.basket.evaluated_points) != 11 or
             any(abs(inst.target_price - point[4]) > 1e-12
                 for inst, point in zip(eur.basket.instruments, eur.basket.evaluated_points))):
@@ -75,8 +75,8 @@ def build_minimal_setup_volatility_calibration_objects(
     for object_id, surface_node, quote_id, quote, volatility_type in (
         ("SwaptionVolatility/EUR/EUR_SWPTN",
          config.find("./SwaptionVolatilities/SwaptionVolatility[CurveId='EUR_SWPTN']"),
-         eur.basket.observation.instrument.quote.quote_id,
-         eur.basket.observation.source_volatility, "ShiftedLognormal"),
+         eur.basket.market_basket.targets[0].instrument.quote.quote_id,
+         eur.basket.source_volatility, "ShiftedLognormal"),
         ("SwaptionVolatility/GBP/GBP_SWPTN",
          config.find("./SwaptionVolatilities/SwaptionVolatility[CurveId='GBP_SWPTN']"),
          gbp_basket.observation_id, gbp_basket.observation, "Normal"),
@@ -88,7 +88,7 @@ def build_minimal_setup_volatility_calibration_objects(
         if day_counter != "Actual/365 (Fixed)" or calendar_code not in {"TARGET", "UK"}:
             raise ValueError(f"unsupported MinimalSetup swaption convention {object_id}")
         calendar = "TARGET" if calendar_code == "TARGET" else "UK settlement"
-        hashes = tuple(eur.basket.observation.source_hashes) if "EUR" in object_id else gbp_basket.source_hashes
+        hashes = eur.basket.source_hashes if "EUR" in object_id else gbp_basket.source_hashes
         result.append(VolatilityCalibrationObject(
             "irVol", object_id, (quote_id,), (quote,), hashes,
             (("dayCounter", "string", "Actual/365 (Fixed)"),

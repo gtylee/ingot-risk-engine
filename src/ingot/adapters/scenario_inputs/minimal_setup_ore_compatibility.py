@@ -22,7 +22,7 @@ from ingot.curve_views import curve_fingerprint
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
     aggregate_exposures, deflate_marks, numeraire_paths_from_date_path)
 from ingot.exposure.kernels import DeflatedExposureProfiles, XvaResult, compute_cva_dva
-from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
+from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.adapters.market_inputs.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 from ingot.adapters.product_inputs.minimal_setup_portfolio import value_original_minimal_setup_portfolio
 from ingot.scenario_identity import ScenarioIdentity

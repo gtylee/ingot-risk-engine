@@ -5,7 +5,7 @@ from datetime import date
 
 import QuantLib as ql
 
-from ingot.market.minimal_setup import MinimalSetupEurClosure
+from ingot.adapters.minimal_setup_market import MinimalSetupEurClosure
 from ingot.reports.market_calibration import YieldCalibration
 from ingot.reports.schema import currency, day, number
 
@@ -31,13 +31,30 @@ def discount_calibration_from_built_market(
     curve = market.discount_curves.get("EUR")
     if curve is None or provenance is None or not provenance.get("curve_id"):
         raise ValueError("required built discount curve or source provenance is missing")
+    source_hashes = dict(source.source_hashes)
+    snapshot_hashes = dict(snapshot.source_sha256)
+    source_file_keys = {
+        "curve_config_file": "curveconfig.xml",
+        "conventions_file": "conventions.xml",
+        "market_config_file": "todaysmarket.xml",
+        "market_data_file": "market_20160205_flat.txt",
+    }
     if (provenance.get("curve_id") != "EUR1D"
-            or provenance.get("source_sha256") != dict(source.source_hashes)
+            or provenance.get("source_sha256") != snapshot_hashes
+            or any(not snapshot_hashes.get(key)
+                   or source_hashes.get(filename) != snapshot_hashes[key]
+                   for key, filename in source_file_keys.items())
             or snapshot.asof != market.asof or snapshot.asof != source.snapshot.asof):
         raise ValueError("EUR curve, raw snapshot, and source-file provenance are not bound")
     expected_labels = tuple(provenance.get("quote_ids", ()))
-    if not expected_labels or provenance.get("recipe") not in {
-            "source-direct-zero-simple-a360"}:
+    selected_role = snapshot.selected_market_role
+    if (not expected_labels or selected_role is None
+            or provenance.get("recipe") != "direct-zero"
+            or provenance.get("market_role") != selected_role.role
+            or provenance.get("requested_configuration") != selected_role.requested_configuration
+            or provenance.get("selected_configuration") != source.resolved_configuration
+            or provenance.get("object_reference") != "Yield/EUR/EUR1D"
+            or provenance.get("curve_currency") != "EUR"):
         raise ValueError("EUR report adapter supports only the pinned source direct-zero recipe")
     curve_id = str(provenance["curve_id"]).rsplit("/", 1)[-1]
     curve_quotes = tuple(snapshot.curve_quotes.get(curve_id, ()))

@@ -5,14 +5,16 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING
 
-from ingot.calibration.minimal_setup import (MinimalEurSurfaceBasket,
-                                             build_minimal_eur_surface_basket)
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.curve_views import ModelClockCurveView
 from ingot.adapters.minimal_setup_market import (
     MinimalSetupEurClosure,
     build_minimal_setup_eur_closure,
     minimal_setup_model_views,
+)
+from ingot.adapters.model_inputs.minimal_setup_quotes import (
+    MinimalSetupResolvedSwaptionBasket,
+    resolve_minimal_setup_eur_swaption_basket,
 )
 
 if TYPE_CHECKING:
@@ -26,7 +28,7 @@ class MinimalSetupActualCurveBasket:
     closure: MinimalSetupEurClosure
     discount: ModelClockCurveView
     projection: ModelClockCurveView
-    basket: MinimalEurSurfaceBasket
+    basket: MinimalSetupResolvedSwaptionBasket
 
     def __post_init__(self) -> None:
         discount_curve_id = self.closure.snapshot.currency_discount_curves.get("EUR")
@@ -37,11 +39,11 @@ class MinimalSetupActualCurveBasket:
         projection_digest = source_curve_digest(self.projection)
         if (not discount_curve_id or not projection_curve_id
                 or discount_curve_id == projection_curve_id
-                or self.basket.observation.discount_curve_id != discount_reference
-                or self.basket.observation.projection_curve_id != projection_reference
+                or self.basket.discount_curve_id != discount_reference
+                or self.basket.projection_curve_id != projection_reference
                 or self.discount.reference_date != self.closure.snapshot.asof
                 or self.projection.reference_date != self.closure.snapshot.asof
-                or any(dict(self.basket.observation.source_hashes).get(name) != digest
+                or any(dict(self.basket.source_hashes).get(name) != digest
                        for name, digest in self.closure.source_hashes)
                 or any(instrument.source_curve_digest != discount_digest
                        or instrument.projection_curve_digest != projection_digest
@@ -55,7 +57,7 @@ def build_minimal_setup_actual_eur_basket(
     """Build the source-bounded EUR curves and all eleven quote targets."""
     closure = build_minimal_setup_eur_closure(source_input)
     discount, projection = minimal_setup_model_views(closure, through_date=through_date)
-    basket = build_minimal_eur_surface_basket(source_input, discount, projection)
+    basket = resolve_minimal_setup_eur_swaption_basket(source_input, discount, projection)
     return MinimalSetupActualCurveBasket(closure, discount, projection, basket)
 
 

@@ -8,11 +8,13 @@ from pathlib import Path
 
 import QuantLib as ql
 
-from ingot.market.minimal_setup import (
-    MinimalSetupEurClosure, build_minimal_setup_eur_closure,
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupEurClosure,
+    build_minimal_setup_eur_closure,
 )
-from ingot.market.minimal_setup_gbp_fx import (
-    MinimalSetupGbpFxClosure, build_minimal_setup_gbp_fx_closure,
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupGbpFxClosure,
+    build_minimal_setup_gbp_fx_closure,
 )
 from ingot.reports.market_calibration import (
     YieldCalibration, render_yield_calibration_report,
@@ -128,12 +130,44 @@ def _source_curve_evidence(source: object, curve_id: str):
         ids = tuple(key for key, _ in selected)
         if any(values.get(key) != value for key, value in selected):
             raise ValueError("selected curve quote differs from raw EUR snapshot")
+        source_hashes = dict(source.source_hashes)
+        snapshot_hashes = dict(source.snapshot.source_sha256)
+        source_file_keys = {
+            "curve_config_file": "curveconfig.xml",
+            "conventions_file": "conventions.xml",
+            "market_config_file": "todaysmarket.xml",
+            "market_data_file": "market_20160205_flat.txt",
+        }
+        selected_role = source.snapshot.selected_market_role
         provenance = tuple(item for item in source.market.provenance.values()
                            if item.get("curve_id") == curve_id)
-        if not provenance or any(set(item.get("quote_ids", ())) != set(ids)
-                                 or item.get("recipe") != "source-direct-zero-simple-a360"
-                                 or item.get("source_sha256") != dict(source.source_hashes)
-                                 for item in provenance):
+        expected_reference = f"Yield/EUR/{curve_id}"
+        expected_objects = set()
+        if selected_role is not None:
+            for section in ("DiscountingCurves", "IndexForwardingCurves"):
+                mapping = selected_role.objects.get(section)
+                if mapping is not None:
+                    expected_objects.update(
+                        (mapping.selected_id, mapping.source_ids[key], reference)
+                        for key, reference in mapping.values.items()
+                        if reference == expected_reference)
+        convention = source.snapshot.curve_specs[curve_id].zero_convention
+        if (not provenance or not expected_objects or convention is None
+                or any(source_hashes.get(filename) != snapshot_hashes.get(key)
+                       or not snapshot_hashes.get(key)
+                       for key, filename in source_file_keys.items())
+                or any(set(item.get("quote_ids", ())) != set(ids)
+                       or item.get("recipe") != "direct-zero"
+                       or item.get("source_sha256") != snapshot_hashes
+                       or item.get("market_role") != selected_role.role
+                       or item.get("requested_configuration") != selected_role.requested_configuration
+                       or item.get("selected_configuration") != source.resolved_configuration
+                       or item.get("object_reference") != expected_reference
+                       or item.get("curve_currency") != "EUR"
+                       or item.get("zero_convention_id") != convention.identifier
+                       or (item.get("object_configuration"), item.get("object_source"),
+                           item.get("object_reference")) not in expected_objects
+                       for item in provenance)):
             raise ValueError("EUR raw market provenance does not bind quote and source files")
         asof = source.snapshot.asof
         hashes = source.source_hashes
@@ -180,8 +214,15 @@ def _index_forward_rates(source: object, curve_id: str, curve, pillars):
     """Compute the selected ORE index's forecast fixing at each report pillar."""
     if curve_id == "EUR6M" and isinstance(source, MinimalSetupEurClosure):
         provenance = source.market.provenance.get("forward:EUR-EURIBOR-6M", {})
+        selected_role = source.snapshot.selected_market_role
         if (provenance.get("curve_id") != "EUR6M"
-                or provenance.get("source_sha256") != dict(source.source_hashes)
+                or provenance.get("source_sha256") != dict(source.snapshot.source_sha256)
+                or selected_role is None
+                or provenance.get("market_role") != selected_role.role
+                or provenance.get("requested_configuration") != selected_role.requested_configuration
+                or provenance.get("selected_configuration") != source.resolved_configuration
+                or provenance.get("object_reference") != "Yield/EUR/EUR6M"
+                or provenance.get("curve_currency") != "EUR"
                 or curve is not source.market.forwarding_curves.get("EUR-EURIBOR-6M")):
             raise ValueError("EUR6M forward index is not bound to the selected raw curve")
         index_name = "EUR-EURIBOR-6M"

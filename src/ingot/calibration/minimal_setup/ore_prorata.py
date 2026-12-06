@@ -4,11 +4,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+from typing import Protocol
 
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.calibration.lgm.pro_rata import fit_pro_rata_lgm
 from ingot.calibration.lgm.swaption import source_curve_digest
-from ingot.market.minimal_setup import MinimalSetupActualCurveBasket
+from ingot.calibration.lgm.types import SwaptionInstrument
+
+
+class _ResolvedEurBasket(Protocol):
+    instruments: tuple[SwaptionInstrument, ...]
+    source_hashes: tuple[tuple[str, str], ...]
+
+
+class _ResolvedEurCurves(Protocol):
+    basket: _ResolvedEurBasket
+    discount: object
+    projection: object
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,20 +40,23 @@ class MinimalEurOreConventionFit:
     model_scope: str = "pinned ORE proRata payoff with explicit source clocks; no native engine run"
 
 
-def fit_minimal_eur_ore_convention(actual: MinimalSetupActualCurveBasket,
+def fit_minimal_eur_ore_convention(actual: _ResolvedEurCurves,
                                    model_configuration: LgmCalibrationConfiguration, *,
                                    max_alpha: float,
                                    bracket_steps: int = 48) -> MinimalEurOreConventionFit:
     """Fit the resolved MinimalSetup basket using shared ORE proRata maths."""
-    if not isinstance(actual, MinimalSetupActualCurveBasket):
-        raise TypeError("source-bound MinimalSetup EUR basket required")
+    if (not hasattr(actual, "basket") or not hasattr(actual, "discount")
+            or not hasattr(actual, "projection")
+            or not hasattr(actual.basket, "instruments")
+            or not hasattr(actual.basket, "source_hashes")):
+        raise TypeError("resolved EUR calibration inputs required")
     if not isinstance(model_configuration, LgmCalibrationConfiguration):
         raise TypeError("resolved typed LGM calibration configuration required")
     if (model_configuration.currency != "EUR"
             or model_configuration.float_spread_mapping != "proRata"
             or not isfinite(max_alpha) or max_alpha <= 0 or bracket_steps < 32):
         raise ValueError("MinimalSetup EUR proRata configuration and positive solver bounds required")
-    source_hash = dict(actual.basket.observation.source_hashes).get("simulation.xml")
+    source_hash = dict(actual.basket.source_hashes).get("simulation.xml")
     if source_hash != model_configuration.source_simulation_sha256:
         raise ValueError("resolved EUR model input differs from the source basket simulation")
     if (actual.discount.source.day_counter != model_configuration.model_day_counter

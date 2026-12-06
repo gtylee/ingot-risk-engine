@@ -13,8 +13,8 @@ import QuantLib as ql
 from ingot.adapters.ore_input import _parse_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.domain import Swap
-from ingot.market.minimal_setup import build_minimal_setup_eur_closure
-from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_market import build_minimal_setup_eur_closure
+from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
 
 
 _PORTFOLIO_SHA256 = "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e"

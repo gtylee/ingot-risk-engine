@@ -41,8 +41,8 @@ def test_source_model_grid_t0_and_all_date_gain(actual_run):
     assert len(run.fx_fit.sigma_values) == 6
     assert run.fx_fit.correlation == ((1., .3, 0.), (.3, 1., 0.), (0., 0., 1.))
     assert max(abs(x) for x in run.fx_fit.price_residuals) < 1e-8
-    assert run.fx_fit.domestic_calibration_digest == run.eur_fit.result.calibration_digest
-    assert run.fx_fit.foreign_calibration_digest == run.gbp_fit.result.calibration_digest
+    assert dict(run.fx_fit.curve_digests)["domestic"] == run.eur_fit.result.source_curve_digest
+    assert dict(run.fx_fit.curve_digests)["foreign"] == run.gbp_fit.result.source_curve_digest
     assert run.eur_fit.result.success and run.gbp_fit.result.success
     assert max(abs(x) for x in run.eur_fit.repricing_residuals) < 1e-8
     assert max(abs(x) for x in run.gbp_fit.repricing_residuals) < 1e-8

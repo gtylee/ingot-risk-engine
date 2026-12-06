@@ -72,6 +72,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             "object_source": role_object.source_ids[currency],
             "object_reference": role_object.values[currency],
             "curve_currency": snapshot.curve_specs[curve_id].currency,
+            "source_sha256": snapshot.source_sha256,
             "zero_convention_id": (snapshot.curve_specs[curve_id].zero_convention.identifier
                                     if snapshot.curve_specs[curve_id].zero_convention else None),
             "curve_config_sha256": curve_config_digest,
@@ -95,6 +96,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             "object_source": role_object.source_ids[index],
             "object_reference": role_object.values[index],
             "curve_currency": snapshot.curve_specs[curve_id].currency,
+            "source_sha256": snapshot.source_sha256,
             "zero_convention_id": (snapshot.curve_specs[curve_id].zero_convention.identifier
                                     if snapshot.curve_specs[curve_id].zero_convention else None),
             "curve_config_sha256": curve_config_digest,

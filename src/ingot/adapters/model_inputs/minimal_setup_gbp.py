@@ -16,7 +16,7 @@ from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, Swaption
     SwaptionInstrument, SwaptionModelProfile, SwaptionQuote)
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.curve_views import ContinuousCurveView
-from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
 
 
 @dataclass(frozen=True, slots=True)

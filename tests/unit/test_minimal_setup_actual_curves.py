@@ -76,9 +76,9 @@ def test_dated_loglinear_interpolation_and_declared_extrapolation(actual):
 def test_actual_curves_price_all_eleven_independent_quantlib_targets(actual):
     basket = actual.basket
     assert len(basket.instruments) == len(basket.evaluated_points) == 11
-    assert basket.observation.source_volatility == .1
-    assert basket.observation.discount_curve_id == "Yield/EUR/EUR1D"
-    assert basket.observation.projection_curve_id == "Yield/EUR/EUR6M"
+    assert basket.source_volatility == .1
+    assert basket.discount_curve_id == "Yield/EUR/EUR1D"
+    assert basket.projection_curve_id == "Yield/EUR/EUR6M"
     assert basket.instruments[0].source_curve_digest != basket.instruments[0].projection_curve_digest
     previous_date = ql.Settings.instance().evaluationDate
     previous_coupon = ql.IborCoupon.usingAtParCoupons()

@@ -12,10 +12,14 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.errors import UnsupportedInputError
-from ingot.market.minimal_setup import (MinimalSetupActualCurveBasket,
-                                        build_minimal_setup_actual_eur_basket)
-from ingot.market.minimal_setup_gbp_fx import (MinimalSetupGbpFxClosure,
-                                               build_minimal_setup_gbp_fx_closure)
+from ingot.adapters.model_inputs.minimal_setup_eur import (
+    MinimalSetupActualCurveBasket,
+    build_minimal_setup_actual_eur_basket,
+)
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupGbpFxClosure,
+    build_minimal_setup_gbp_fx_closure,
+)
 from ingot.adapters.market_inputs.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
                                                build_minimal_setup_credit_funding_closure)
 from ingot.market.minimal_setup_fx_vol import MinimalFxVolClosure
@@ -186,10 +190,9 @@ def run_minimal_setup_market_model_diagnostic(native_input: Path,
             or credit_roles.get('credit:CPTY_B')!=credit_roles.get('credit:CPTY_A')
             or credit_roles.get('funding:BANK_EUR_LEND')!=credit_roles.get('funding:BANK_EUR_BORROW')
             or credit.cpty_b is not credit.cpty_a or credit.funding_lend is not credit.funding_borrow
-            or eur.basket.observation.discount_curve_id!='Yield/EUR/EUR1D'
-            or eur.basket.observation.projection_curve_id!='Yield/EUR/EUR6M'
-            or gbp_swaption.discount_role!='Yield/GBP/GBP1D'
-            or gbp_swaption.projection_role!='Yield/GBP/GBP6M'):
+            or eur.basket.discount_curve_id!='Yield/EUR/EUR1D'
+            or eur.basket.projection_curve_id!='Yield/EUR/EUR6M'
+            or roles.get('forward:GBP-LIBOR-6M')!='Yield/GBP/GBP6M'):
         raise UnsupportedInputError('MinimalSetup role identities differ')
     if (len(eur.basket.instruments)!=11 or len(gbp_swaption.targets)!=11 or len(fx.targets)!=6
             or fx.source_quote_vol!=.129775 or fx.calibration_pair!='GBPEUR'

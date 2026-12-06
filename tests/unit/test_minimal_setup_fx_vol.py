@@ -42,8 +42,8 @@ def test_source_atm_quote_and_inverse_pair_targets(actual):
 
 
 def test_independent_atmf_black_prices_and_clock_distinction(actual):
-    from ingot.market.minimal_setup import build_minimal_setup_eur_closure
-    from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
+    from ingot.adapters.minimal_setup_market import build_minimal_setup_eur_closure
+    from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
     eur = build_minimal_setup_eur_closure(ENGINE).market.discount_curves['EUR']
     gbp = build_minimal_setup_gbp_fx_closure(GBP_PIN).gbp1d
     spot = 1/.811938
