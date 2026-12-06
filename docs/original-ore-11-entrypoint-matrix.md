@@ -123,7 +123,17 @@ The isolated acceptance branch also includes two completed source-bound lanes:
 | `a786bac` | Build configured zero-spread and USD SIFMA BMA ratio curves from pinned ORE raw configuration, quotes, and fixings. | 7 focused tests pass. On the exact pinned raw files, 10 zero-spread quotes reprice with maximum error `4.683753385137379e-17`; all 16 BMA ratio pillars reprice with maximum absolute quote residual `1.391533555050728e-10`. | The original `ore_discountratio_eur.xml` uses a `DiscountRatio` segment, outside this builder's ZeroSpread/BMA support. It remains unsupported in the generic matrix. |
 | `85c4152` | Resolve supported ORE stress dimensions to registered raw quotes and reprice base and simultaneous-stress states. | 86 focused risk/sensitivity tests pass. On the EUR swap fixture, base NPV `1335.2141766389686`, stressed NPV `-31578.393348048194`, and P&L `-32913.60752468716`; an independent raw-state rebuild agrees within `1e-10`. The FX fixture moves `EUR/GBP` from `0.75` to `0.7575` and independently reprices. | Support is limited to direct discount/index zero-rate quotes and oriented FX spots. Par, spreaded-structure, and cap/floor surface stresses remain unsupported. The original MarketRisk request is not accepted by this subset. |
 | `13f8293` | Resolve a same-currency ORE `CallableSwapData` subset with schedules, notices, and exercise fees. | 59 focused tests pass, including coterminal regression checks. The first raw exercise price differs from an independent QL notice-date cashflow sum by about `1.35e-6`, inside a `2e-6` bound. | The six-date fee schedule has notice-to-payment lags `(6, 7, 7, 7, 7, 6)`; it fails closed because QL accepts one common rebate lag. Fractional exercise is absent from the pinned ORE schema. Multi-currency legs/fees are unsupported. No full CallableSwap basket acceptance is claimed. |
+| `f4aa2d3` | Produce source-bound original Exposure cap/floor/collar and EUR/USD FX product marks and paid amounts on caller-supplied domestic paths. | 14 focused tests pass. Zero-rate-volatility t0 cap/floor marks match the deterministic source route within `1e-7` EUR; live FX forward/call/put t0 marks match source-bound valuations within `1e-7`. | Paths, rate/FX parameters, and correlations are caller supplied. The lane does not calibrate ORE's model or random sequence and does not add credit, collateral, CLI, full report, or XVA support. |
 
 The architecture gate remains at 0 current, 0 new, and 0 stale findings after
 these integrations. These scoped lanes do not change the original-entrypoint
 acceptance status, and no fresh native ORE run was performed.
+
+For the cap/floor portfolio, the source t0 marks are `cap_01 = -29179.0296961043`,
+`floor_01 = 15880.8724836583`, and `collar_02 = 13298.1572124458` EUR. Under a
+32-path rate-shock diagnostic, cap and floor paid cash amounts are nonzero and
+the collar paid ledger cancels pathwise under the source signs. For the FX
+portfolio, the live t0 marks are EUR forward `179397.7919009`, call
+`255094.0689081`, and put `75717.5081811`; expired and matured source trades
+remain explicit zero rows. These path outputs are bounded product diagnostics;
+the original FX/cap-floor entrypoint report gates remain open.
