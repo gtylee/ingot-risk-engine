@@ -1,6 +1,7 @@
 """Bounded source-resampled FRA cashflows on supplied EUR domestic paths."""
 from pathlib import Path
 from dataclasses import replace
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
@@ -8,6 +9,11 @@ import pytest
 from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_path_curves
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_original_exposure_fra
 from ingot.adapters.scenario_inputs.exposure_fra_paths import price_exposure_fra_supplied_paths
+from ingot.adapters.scenario_inputs.exposure_product_closeout import (
+    fra_closeout_inputs, closeout_with_selected_csa,
+    domestic_bank_account_numeraire,
+)
+from ingot.collateral import CsaTerms, CloseoutSchedule, MarginEventSchedule
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGMParams
@@ -39,6 +45,12 @@ def _case(fx_vol: float, count: int = 1):
     return source, curves, models, paths
 
 
+def _first_netting_set(source):
+    portfolio = source.market.entrypoint.parent / "portfolio_fra.xml"
+    root = ET.parse(portfolio).getroot()
+    return root.find("./Trade/Envelope/NettingSetId").text.strip()
+
+
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
 def test_zero_vol_t0_fixing_payment_and_maturity():
     source, curves, models, paths = _case(0)
@@ -63,6 +75,51 @@ def test_zero_vol_t0_fixing_payment_and_maturity():
     with pytest.raises(ValueError, match="source-resampled"):
         ordinary = price_original_exposure_fra(SOURCE)
         price_exposure_fra_supplied_paths(ordinary, paths, curves, models)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_original_fra_path_values_feed_resolved_active_csa_closeout():
+    source, curves, models, paths = _case(0)
+    values = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    netting_set = _first_netting_set(source)
+    inputs = fra_closeout_inputs(source, values, netting_set=netting_set)
+    payment = min(row.payment_date for row in source.cashflows
+                  if row.payment_date > values.identity.clock_reference_date)
+    close_index = values.dates.index(payment)
+    assert close_index > 0
+    default = values.dates[close_index - 1]
+    numeraire = domestic_bank_account_numeraire(paths)
+    rate, opening_vm = 0.02, 100.0
+    result = closeout_with_selected_csa(
+        inputs, MarginEventSchedule(values.dates, ()),
+        CloseoutSchedule((default,), (payment,)), numeraire,
+        CsaTerms(currency="EUR", remuneration_rate=rate), initial_vm=opening_vm)
+
+    selected = tuple(i for i, assigned in enumerate(inputs.assignments.netting_sets)
+                     if assigned == netting_set)
+    frozen = opening_vm * (1 + rate) ** ((payment - default).days / 365)
+    expected = []
+    for path in range(len(values.identity.path_ids)):
+        marks = sum(inputs.marks.marks[i][path][close_index] for i in selected)
+        gap = sum(inputs.payments.amounts[row][path]
+                  * numeraire.values[path][close_index]
+                  / numeraire.values[path][values.dates.index(payment_date)]
+                  for row, payment_date in enumerate(inputs.payments.payment_dates)
+                  if default < payment_date <= payment)
+        expected.append(marks + gap - frozen)
+    assert result.raw_exposure[0] == pytest.approx(tuple(expected))
+    assert result.frozen_collateral[0] == pytest.approx((frozen,) * len(expected))
+    assert result.currency == "EUR"
+    assert result.identity == values.identity
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_fra_closeout_adapter_rejects_marks_from_another_source_valuation():
+    source, curves, models, paths = _case(0)
+    values = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    changed = replace(source, cashflows=source.cashflows[:-1])
+    with pytest.raises(ValueError, match="do not match the selected source valuation"):
+        fra_closeout_inputs(changed, values, netting_set=_first_netting_set(source))
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")

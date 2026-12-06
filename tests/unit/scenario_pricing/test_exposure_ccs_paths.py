@@ -16,7 +16,12 @@ from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_origina
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_pricing import price_exposure_ccs_paths
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
+from ingot.adapters.scenario_inputs.exposure_product_closeout import (
+    ccs_closeout_inputs, closeout_with_selected_csa,
+    domestic_bank_account_numeraire,
+)
 from ingot.adapters.report_inputs.exposure_ccs_report import build_original_exposure_ccs_reports
+from ingot.collateral import CsaTerms, CloseoutSchedule, MarginEventSchedule
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
@@ -122,6 +127,44 @@ def test_deterministic_report_population_reuses_bound_path_marks(setup):
     assert population.path_values.marks_eur["XCCY_Swap_EUR_USD_RESET"] is (
         values.marks_eur["XCCY_Swap_EUR_USD_RESET"])
     assert "not converted to the original ORE scenario cube" in population.scenario_limitation
+
+
+def test_original_ccs_path_values_feed_resolved_active_csa_closeout(setup):
+    book, curves, projections, market, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0, count=2)
+    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+                                      initial_fx_spot=spot, source_market=market)
+    netting_set = book.contracts[0].netting_set
+    inputs = ccs_closeout_inputs(book, values, netting_set=netting_set)
+    candidate = next(row for row in values.ledger
+                     if row.trade_id == book.contracts[0].trade_id
+                     and row.payment_date > values.dates[0]
+                     and values.dates.index(row.payment_date) > 2)
+    close_index = values.dates.index(candidate.payment_date)
+    default = values.dates[close_index - 1]
+    closeout = candidate.payment_date
+    numeraire = domestic_bank_account_numeraire(paths)
+    schedule = MarginEventSchedule(values.dates, (values.dates[1],))
+    result = closeout_with_selected_csa(
+        inputs, schedule, CloseoutSchedule((default,), (closeout,)), numeraire,
+        CsaTerms(currency="EUR", remuneration_rate=0.01), initial_vm=0.0)
+
+    selected = tuple(i for i, assigned in enumerate(inputs.assignments.netting_sets)
+                     if assigned == netting_set)
+    close_row = values.dates.index(closeout)
+    expected = []
+    for path in range(len(values.identity.path_ids)):
+        raw_mark = sum(inputs.marks.marks[i][path][close_row] for i in selected)
+        gap = sum(inputs.payments.amounts[payment][path]
+                  * numeraire.values[path][close_row]
+                  / numeraire.values[path][values.dates.index(payment_date)]
+                  for payment, payment_date in enumerate(inputs.payments.payment_dates)
+                  if default < payment_date <= closeout)
+        expected.append(raw_mark + gap - result.frozen_collateral[0][path])
+    np.testing.assert_allclose(result.raw_exposure[0], expected, rtol=0, atol=1e-9)
+    assert any(abs(value) > 1e-8 for value in result.frozen_collateral[0])
+    assert result.currency == "EUR"
+    assert result.identity == values.identity
 
 
 def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
