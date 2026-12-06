@@ -78,7 +78,12 @@ class AggregationScenarioReportValues:
         object.__setattr__(self, "values", tuple((key, value_map[key]) for key, _ in values))
 
 
-def render_npv_cube_report(values: NpvCubeReportValues) -> bytes:
+DEFAULT_REPORT_COMPRESSION_LEVEL = 1
+
+
+def render_npv_cube_report(
+    values: NpvCubeReportValues, *, compression_level: int = DEFAULT_REPORT_COMPRESSION_LEVEL
+) -> bytes:
     """Serialize generic typed mark and numeraire values as ORE rawcube data."""
     if not isinstance(values, NpvCubeReportValues):
         raise TypeError("typed NPV cube report values are required")
@@ -111,10 +116,12 @@ def render_npv_cube_report(values: NpvCubeReportValues) -> bytes:
             value = float(cube_values[date_index + 1, sample_index])
             if value != 0.0:
                 lines.append(f"0,{date_index + 1},{path_id},0,{format(value, '.9g')}")
-    return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), mtime=0)
+    return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=compression_level, mtime=0)
 
 
-def render_aggregation_scenario_data_report(values: AggregationScenarioReportValues) -> bytes:
+def render_aggregation_scenario_data_report(
+    values: AggregationScenarioReportValues, *, compression_level: int = DEFAULT_REPORT_COMPRESSION_LEVEL
+) -> bytes:
     """Serialize generic factor matrices in ORE aggregation-data order."""
     if not isinstance(values, AggregationScenarioReportValues):
         raise TypeError("typed aggregation scenario report values are required")
@@ -131,4 +138,4 @@ def render_aggregation_scenario_data_report(values: AggregationScenarioReportVal
             for key_index, (_, qualifier) in enumerate(values.keys):
                 value = value_map[qualifier][date_index][sample_index]
                 lines.append(f"{date_index + 1},{path_id},{key_index},{format(value, '.17g')}")
-    return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), mtime=0)
+    return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=compression_level, mtime=0)

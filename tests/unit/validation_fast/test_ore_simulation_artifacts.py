@@ -144,6 +144,7 @@ def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tm
         tuple(tuple(float(value) for value in row) for row in numeraires),
         "<Simulation><Parameters/></Simulation>", False, 0)
     payload = render_npv_cube_report(report_values)
+    assert gzip.decompress(payload) == gzip.decompress(render_npv_cube_report(report_values, compression_level=9))
     path = tmp_path / "cube.csv.gz"
     path.write_bytes(payload)
     cube = read_ore_npv_cube(path)
