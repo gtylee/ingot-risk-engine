@@ -12,8 +12,8 @@ import QuantLib as ql
 
 from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.calibration.minimal_setup.lgm_fit import MinimalSetupIngotFit, fit_minimal_setup_ingot_lgm
-from ingot.calibration.minimal_setup.gbp import (MinimalGbpIngotFit,
-    build_minimal_gbp_swaption_basket, fit_minimal_gbp_ingot_lgm)
+from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.calibration.minimal_setup.gbp import MinimalGbpIngotFit, fit_minimal_gbp_ingot_lgm
 from ingot.calibration.minimal_setup.fx_fit import (MinimalFxGaussianFit,
     fit_minimal_eurgbp_fx_sigma)
 from ingot.calibration.lgm.swaption import source_curve_digest

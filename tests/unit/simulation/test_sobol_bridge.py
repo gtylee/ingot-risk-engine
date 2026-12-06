@@ -9,6 +9,7 @@ import QuantLib as ql
 
 from ingot.ore_definitions import parse_simulation_xml
 from ingot.simulation.sobol_bridge import SobolBridgeStream
+from ingot.adapters.model_inputs.sobol_bridge import sobol_bridge_from_ore_parameters
 
 
 def _stream():
@@ -59,7 +60,7 @@ def test_seed_replay_chunking_and_independent_ql_step_factor_order():
 def test_actual_minimal_setup_settings_bind_resolved_observation_grid():
     parameters = _minimal_parameters()
     assert parameters is not None
-    stream = SobolBridgeStream.from_ore_parameters(
+    stream = sobol_bridge_from_ore_parameters(
         parameters, factor_order=("IR:EUR", "IR:GBP", "FX:GBPEUR"),
         process_role="domestic_cross_asset")
     assert parameters.sequence == "SobolBrownianBridge"
@@ -82,7 +83,7 @@ def test_unsupported_settings_and_distinct_process_roles_fail_closed():
         replace(params, discretization="Euler"),
     ):
         with pytest.raises(ValueError):
-            SobolBridgeStream.from_ore_parameters(
+            sobol_bridge_from_ore_parameters(
                 modified, factor_order=("IR:EUR",), process_role="lgm")
     with pytest.raises(ValueError, match="process role"):
         replace(_stream(), process_role="generic")

@@ -10,7 +10,8 @@ from datetime import date
 from pathlib import Path
 
 from ingot.calibration.minimal_setup.lgm_fit import fit_minimal_setup_ingot_lgm
-from ingot.calibration.minimal_setup.gbp import (build_minimal_gbp_swaption_basket,
+from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.calibration.minimal_setup.gbp import (
                                                  fit_minimal_gbp_ingot_lgm)
 from ingot.calibration.minimal_setup.fx_fit import fit_minimal_eurgbp_fx_sigma
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket

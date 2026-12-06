@@ -6,7 +6,8 @@ from dataclasses import replace
 
 import pytest
 
-from ingot.calibration.minimal_setup.gbp import (build_minimal_gbp_swaption_basket,
+from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.calibration.minimal_setup.gbp import (
                                                  fit_minimal_gbp_ingot_lgm)
 from ingot.calibration.lgm import calibrate_lgm, price_swaption
 from ingot.calibration.lgm.swaption import normal_vol_from_price, source_curve_digest

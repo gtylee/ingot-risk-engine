@@ -51,6 +51,24 @@ def _spec(currencies: tuple[str, str]) -> CrossAssetLgmSpec:
     )
 
 
+def _constant_spec(currencies: tuple[str, ...], alpha_by_currency: dict[str, float],
+                   correlations: tuple[tuple[str, str, float], ...] = ()) -> CrossAssetLgmSpec:
+    domestic = currencies[0]
+    params = tuple((code, LGMParams.constant(alpha_by_currency[code], 0.0,
+        model_reference_date=ASOF, model_day_counter="ACT/365F", provenance="manual-test"))
+        for code in currencies)
+    curves = tuple((code, _curve(code, "ACT/365F", 0.0)) for code in currencies)
+    factors = tuple(FxLgmFactor(code, domestic, (), (.1,)) for code in currencies[1:])
+    labels = tuple(f"IR:{code}" for code in currencies) + tuple(
+        f"FX:{code}{domestic}" for code in currencies[1:])
+    matrix = np.eye(len(labels))
+    for left, right, rho in correlations:
+        i, j = labels.index(left), labels.index(right)
+        matrix[i, j] = matrix[j, i] = rho
+    return CrossAssetLgmSpec(domestic, currencies, params, curves, factors,
+        tuple(map(tuple, matrix)), "LGM", "ACT/365F")
+
+
 def test_non_eur_fx_orientation_and_currency_relabel_preserve_transition():
     source_named = _spec(("USD", "CAD"))
     relabelled = _spec(("CHF", "AUD"))
@@ -83,6 +101,62 @@ def test_fx_mean_requires_dated_curves_while_variance_does_not():
     with pytest.raises(ValueError, match="explicit dated curves"):
         cross_asset_transition(variance_only, 0.0, 1.3)
     assert cross_asset_fx_variance(variance_only, 1.3) > 0
+
+
+def test_domestic_fx_drift_uses_h_weighted_ir_correlation():
+    independent = _constant_spec(("USD", "CAD"), {"USD": .01, "CAD": .01})
+    correlated = _constant_spec(("USD", "CAD"), {"USD": .01, "CAD": .01},
+        (("IR:USD", "FX:CADUSD", .5),))
+    base = cross_asset_transition(independent, 0.0, 1.0)
+    actual = cross_asset_transition(correlated, 0.0, 1.0)
+    # ORE integrates rho * H_0(t) * alpha_0 * sigma over [0, 1].
+    assert actual.mean[2] - base.mean[2] == pytest.approx(.5 * .01 * .1 * .5, abs=1e-15)
+
+
+def test_foreign_rate_drift_uses_only_its_ordered_fx_factor_and_reorders():
+    def build(currencies):
+        return _constant_spec(currencies, {"USD": .01, "CAD": .02, "JPY": .03},
+            (("IR:CAD", "FX:JPYUSD", .4),))
+
+    original = build(("USD", "CAD", "JPY"))
+    reordered = build(("USD", "JPY", "CAD"))
+    original_moments = cross_asset_transition(original, 0.0, 1.0)
+    reordered_moments = cross_asset_transition(reordered, 0.0, 1.0)
+    assert original_moments.mean[1] == pytest.approx(-.0002, abs=1e-14)
+    assert reordered_moments.mean[2] == pytest.approx(-.0002, abs=1e-14)
+    original_indices = {factor: i for i, factor in enumerate(original.factor_order)}
+    reordered_indices = {factor: i for i, factor in enumerate(reordered.factor_order)}
+    for factor in original.factor_order:
+        assert original_moments.mean[original_indices[factor]] == pytest.approx(
+            reordered_moments.mean[reordered_indices[factor]], abs=1e-14)
+    for left in original.factor_order:
+        for right in original.factor_order:
+            assert original_moments.covariance[original_indices[left]][original_indices[right]] == pytest.approx(
+                reordered_moments.covariance[reordered_indices[left]][reordered_indices[right]], abs=1e-14)
+
+
+def test_seeded_three_currency_paths_are_repeatable_with_nonzero_fx_correlation():
+    spec = _constant_spec(("USD", "CAD", "JPY"), {"USD": .01, "CAD": .02, "JPY": .03},
+        (("IR:CAD", "FX:JPYUSD", .4), ("IR:USD", "FX:CADUSD", -.2)))
+    grid = SimulationGrid((ASOF, date(2026, 7, 2), date(2027, 1, 2)),
+        (0.0, .5, 1.0), "ACT/365F")
+    def simulate():
+        stream = SobolBridgeStream(37, grid.model_times, spec.factor_order,
+            tuple(range(8)), "domestic_cross_asset")
+        return simulate_cross_asset_paths(spec, grid, stream, 8,
+            initial_rate_states={code: 0.0 for code in spec.currencies},
+            initial_fx_spots={factor.pair: 1.0 for factor in spec.fx_factors})
+    first, second = simulate(), simulate()
+    for currency in spec.currencies:
+        np.testing.assert_array_equal(first.rate(currency), second.rate(currency))
+    for factor in spec.fx_factors:
+        np.testing.assert_array_equal(first.fx_log_spot(factor.pair), second.fx_log_spot(factor.pair))
+    np.testing.assert_allclose(first.rate("CAD")[:, 0],
+        (0.0, -0.00005, -0.0002), rtol=0, atol=1e-16)
+    np.testing.assert_allclose(first.fx_log_spot("CADUSD")[:, 0],
+        (0.0, -0.00252916666666667, -0.00513333333333333), rtol=0, atol=1e-15)
+    np.testing.assert_allclose(first.rate("CAD")[-1, 1:3],
+        (-0.01368979500446845, 0.01328979500446845), rtol=0, atol=1e-14)
 
 
 def test_generic_path_kernel_relabels_currencies_without_changing_seeded_paths():

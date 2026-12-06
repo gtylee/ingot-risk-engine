@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
-from ingot.calibration.minimal_setup.gbp import build_minimal_gbp_swaption_basket
+from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
 from ingot.reports.market_calibration_vols import VolatilityCalibrationObject
 
 

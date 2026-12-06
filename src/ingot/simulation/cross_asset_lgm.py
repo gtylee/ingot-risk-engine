@@ -215,8 +215,11 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
     means = np.zeros(dim, dtype=float)
     for i in range(1, n_rates):
         means[i] = -int_h_self[i] + corr[0, i] * int_h_rate_pair[0, i]
-        means[i] -= sum(corr[i, n_rates + j] * int_rate_sigma[i, j]
-                        for j in range(n_fx))
+        # ORE CrossAssetStateProcess binds foreign IR i to its own FX i - 1.
+        fx_index = i - 1
+        if fx_index >= n_fx:
+            raise ValueError("foreign interest-rate factors require their ordered domestic FX factor")
+        means[i] -= corr[i, n_rates + fx_index] * int_rate_sigma[i, fx_index]
     for j, factor in enumerate(spec.fx_factors):
         foreign = spec.currencies.index(factor.base_currency)
         domestic_end, foreign_end = models[0].H(end), models[foreign].H(end)
@@ -242,9 +245,8 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
             - rho_fx * int_rate_sigma[foreign, j])
         mean += -int_h2[foreign] + rho_df * int_h_pair[0, foreign]
         mean -= rho_fx * int_h_rate_sigma[foreign, j]
-        # ORE's FX expectation uses the integrated instantaneous rate/FX
-        # covariance, not its loading-weighted counterpart.
-        mean += rho_dx * int_rate_sigma[0, j]
+        # ORE fx_expectation_1 weights the domestic IR/FX correlation by H_0.
+        mean += rho_dx * int_h_rate_sigma[0, j]
         means[n_rates + j] = mean
     if not np.isfinite(means).all():
         raise ArithmeticError("cross-asset conditional mean is nonfinite")

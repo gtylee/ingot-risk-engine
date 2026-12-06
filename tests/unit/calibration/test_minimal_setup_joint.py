@@ -9,11 +9,9 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup.joint import (
-    calibrate_minimal_setup_joint,
-    cross_cclgm_fx_variance,
-)
-from ingot.calibration.minimal_setup.gbp import build_minimal_gbp_swaption_basket
+from ingot.adapters.model_inputs.minimal_setup_joint import calibrate_minimal_setup_joint
+from ingot.calibration.minimal_setup.joint.fx import cross_cclgm_fx_variance
+from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
 from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.adapters.scenario_inputs.minimal_setup_joint_paths import (
     _cross_asset_spec, simulate_minimal_setup_joint,
