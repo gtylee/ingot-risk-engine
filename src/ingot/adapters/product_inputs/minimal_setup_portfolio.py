@@ -13,8 +13,10 @@ import QuantLib as ql
 from ingot.adapters.ore_input import _parse_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.domain import Swap
-from ingot.adapters.minimal_setup_market import build_minimal_setup_eur_closure
-from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupEurClosure, MinimalSetupGbpFxClosure,
+    build_minimal_setup_eur_closure, build_minimal_setup_gbp_fx_closure,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +118,8 @@ def _selected_source_files(root: Path) -> tuple[Path, Path]:
 def value_original_minimal_setup_portfolio(
     native_input: Path, pythonore_input: Path, *,
     coupon_projection: str = "at_par",
+    eur_closure: MinimalSetupEurClosure | None = None,
+    gbp_fx_closure: MinimalSetupGbpFxClosure | None = None,
 ) -> MinimalSetupPortfolioDiagnostic:
     """Value the supported one-trade EUR swap from source-bound curves.
 
@@ -126,8 +130,23 @@ def value_original_minimal_setup_portfolio(
     if coupon_projection not in {"at_par", "indexed"}:
         raise ValueError("coupon_projection must be at_par or indexed")
     native_input, pythonore_input = Path(native_input), Path(pythonore_input)
-    eur = build_minimal_setup_eur_closure(native_input)
-    gbp_fx = build_minimal_setup_gbp_fx_closure(pythonore_input)
+    eur = (build_minimal_setup_eur_closure(native_input)
+           if eur_closure is None else eur_closure)
+    gbp_fx = (build_minimal_setup_gbp_fx_closure(pythonore_input)
+              if gbp_fx_closure is None else gbp_fx_closure)
+    if (not isinstance(eur, MinimalSetupEurClosure)
+            or not isinstance(gbp_fx, MinimalSetupGbpFxClosure)):
+        raise UnsupportedInputError("portfolio valuation requires typed EUR and GBP/FX closures")
+    for source_root, closure, label in (
+        (native_input, eur, "EUR"), (pythonore_input, gbp_fx, "GBP/FX")):
+        source_hashes = dict(closure.source_hashes)
+        for name in ("curveconfig.xml", "conventions.xml", "todaysmarket.xml",
+                     "market_20160205_flat.txt"):
+            path = source_root / name
+            if (path.is_symlink() or not path.is_file()
+                    or source_hashes.get(name) != sha256(path.read_bytes()).hexdigest()):
+                raise UnsupportedInputError(
+                    f"supplied {label} closure does not match its raw {name} input")
     if eur.snapshot.asof != gbp_fx.asof:
         raise UnsupportedInputError("MinimalSetup EUR and GBP/FX source dates differ")
     eur_hashes, gbp_hashes = dict(eur.source_hashes), dict(gbp_fx.source_hashes)

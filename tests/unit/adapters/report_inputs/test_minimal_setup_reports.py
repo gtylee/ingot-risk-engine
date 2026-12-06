@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.report_inputs import minimal_setup_reports as report_module
 from ingot.adapters.report_inputs.minimal_setup_reports import (
     _analytic_contract, render_original_minimal_setup_reports)
 
@@ -51,6 +52,39 @@ def test_original_report_bundle_has_computed_pricing_and_all_curve_roles():
         assert row['GBP']==row['GBP-SONIA']
         assert row['GBP-LIBOR-3M']==row['GBP-LIBOR-6M']
         assert row['CPTY_A']==row['CPTY_B']
+
+
+def test_deterministic_market_view_reuses_the_selected_curve_closures(monkeypatch):
+    from ingot.adapters.product_inputs import minimal_setup_portfolio as portfolio_module
+
+    calls = {"eur": 0, "gbp": 0}
+    eur_builder = report_module.build_minimal_setup_eur_closure
+    gbp_builder = report_module.build_minimal_setup_gbp_fx_closure
+
+    def build_eur(*args, **kwargs):
+        calls["eur"] += 1
+        return eur_builder(*args, **kwargs)
+
+    def build_gbp(*args, **kwargs):
+        calls["gbp"] += 1
+        return gbp_builder(*args, **kwargs)
+
+    def unexpected_portfolio_eur(*args, **kwargs):
+        raise AssertionError("portfolio valuation rebuilt an already selected EUR closure")
+
+    def unexpected_portfolio_gbp(*args, **kwargs):
+        raise AssertionError("portfolio valuation rebuilt an already selected GBP closure")
+
+    monkeypatch.setattr(report_module, "build_minimal_setup_eur_closure", build_eur)
+    monkeypatch.setattr(report_module, "build_minimal_setup_gbp_fx_closure", build_gbp)
+    monkeypatch.setattr(portfolio_module, "build_minimal_setup_eur_closure",
+                        unexpected_portfolio_eur)
+    monkeypatch.setattr(portfolio_module, "build_minimal_setup_gbp_fx_closure",
+                        unexpected_portfolio_gbp)
+
+    market = report_module._deterministic_market_view(NATIVE, PINNED)
+    assert calls == {"eur": 1, "gbp": 1}
+    assert market.portfolio_t0.npv == pytest.approx(1335.21417664428, abs=1e-8)
 
 
 def test_original_analytic_contract_accepts_xml_formatting_and_custom_output_names():

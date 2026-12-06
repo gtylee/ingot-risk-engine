@@ -9,6 +9,9 @@ import pytest
 
 from ingot.adapters.product_inputs.minimal_setup_portfolio import (
     _ibor_projection_dates, value_original_minimal_setup_portfolio)
+from ingot.adapters.minimal_setup_market import (
+    build_minimal_setup_eur_closure, build_minimal_setup_gbp_fx_closure,
+)
 from ingot.errors import UnsupportedInputError
 
 
@@ -38,6 +41,20 @@ def test_original_portfolio_has_source_bound_deterministic_ledger():
                                                        coupon_projection="indexed")
     assert indexed.npv == pytest.approx(1305.1733869134623, abs=1e-8)
     assert indexed.npv != first.npv
+
+
+def test_supplied_market_closures_must_match_raw_market_files(tmp_path):
+    for name in ("curveconfig.xml", "conventions.xml", "todaysmarket.xml",
+                 "market_20160205_flat.txt"):
+        copy2(NATIVE / name, tmp_path / name)
+    changed = tmp_path / "curveconfig.xml"
+    changed.write_bytes(changed.read_bytes() + b"\n<!-- changed -->\n")
+
+    with pytest.raises(UnsupportedInputError, match="EUR closure does not match"):
+        value_original_minimal_setup_portfolio(
+            tmp_path, PYTHONORE,
+            eur_closure=build_minimal_setup_eur_closure(NATIVE),
+            gbp_fx_closure=build_minimal_setup_gbp_fx_closure(PYTHONORE))
 
 
 def test_coupon_pricer_rolls_distinct_coupon_and_index_lags_over_holiday():

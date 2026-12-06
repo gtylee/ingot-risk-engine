@@ -64,7 +64,8 @@ def _deterministic_market_view(native: Path, pinned: Path) -> _DeterministicMark
     eur=build_minimal_setup_eur_closure(native)
     gbp=build_minimal_setup_gbp_fx_closure(pinned)
     credit=build_minimal_setup_credit_funding_closure(pinned)
-    portfolio=value_original_minimal_setup_portfolio(native,pinned)
+    portfolio=value_original_minimal_setup_portfolio(
+        native, pinned, eur_closure=eur, gbp_fx_closure=gbp)
     shared=("curveconfig.xml","conventions.xml","todaysmarket.xml",
             "market_20160205_flat.txt")
     sources=(dict(eur.source_hashes),dict(gbp.source_hashes),
