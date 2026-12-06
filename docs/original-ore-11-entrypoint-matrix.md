@@ -197,6 +197,22 @@ samples reconstruct means of EUR 71,034.4987069 (native) and EUR
 exposure cube before it can be called a formatting-only difference. No
 tolerance was widened and no parity claim is made for this unresolved row.
 
+### Next owner contract: MinimalSetup model fixings
+
+Keep the 11.14 bp scenario mismatch isolated to the joint-model and fixing
+lane. Bind the candidate model parameters, process clock, selected EUR
+discount/forward curves, factor order and path IDs to one exact source run.
+Compare the conditional `EUR-EONIA` and `EUR-EURIBOR-6M` values sample-by-sample
+with the pinned ORE `LgmImpliedYtsFwdFwdCorrected` construction, starting with
+scenario file date 61/sample 596 and the first-date cross-path means recorded
+above. Reconcile model calibration/proRata conventions and calendar/value-date,
+maturity and accrual conventions separately before changing the fixing
+adapter. Preserve the shared `ScenarioPaths` identity and do not change XVA
+metrics to compensate for scenario drift. Keep this work separate from the
+CCS Gaussian ownership refactor and selected-market consolidation. The PFE
+rounding correction is already covered by its report-serializer regression;
+the ENE row still requires its own raw-cube reconciliation.
+
 Reproduce the lane with:
 
 ```text
