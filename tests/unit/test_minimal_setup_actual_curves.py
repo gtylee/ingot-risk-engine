@@ -4,14 +4,15 @@ from hashlib import sha256
 from math import exp, log, sqrt
 from pathlib import Path
 from shutil import copy2
+import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 import pytest
 
 from ingot.errors import UnsupportedInputError
-from ingot.market.minimal_setup import (build_minimal_setup_actual_eur_basket,
-                                        build_minimal_setup_eur_closure,
-                                        minimal_setup_model_views)
+from ingot.adapters.minimal_setup_market import (build_minimal_setup_eur_closure,
+                                                 minimal_setup_model_views)
+from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
@@ -118,7 +119,7 @@ def test_unsupported_selector_quote_and_convention_fail_closed(tmp_path):
     quotes = tmp_path / "market_20160205_flat.txt"
     original = quotes.read_text()
     quotes.write_text(original.replace("ZERO/RATE/EUR/EUR1D/A360/1Y", "ZERO/RATE/EUR/OTHER/A360/1Y"))
-    with pytest.raises(UnsupportedInputError, match="missing or duplicate"):
+    with pytest.raises(UnsupportedInputError, match="missing MinimalSetup source quote"):
         build_minimal_setup_eur_closure(tmp_path)
     quotes.write_text(original)
     conventions = tmp_path / "conventions.xml"
@@ -145,5 +146,65 @@ def test_standalone_closure_rejects_alternate_forward_selector(tmp_path):
         "<IndexForwardingCurves id=\"default\">", 1)
     assert changed != original and "<IndexForwardingCurvesId>alternate" in changed
     mapping.write_text(changed)
-    with pytest.raises(UnsupportedInputError, match="unsupported market selector"):
+    with pytest.raises(UnsupportedInputError, match="selected pricing role lacks forwarding"):
+        build_minimal_setup_eur_closure(tmp_path)
+
+
+def test_selected_curve_ids_are_configuration_driven(tmp_path, actual):
+    for name in FILES:
+        copy2(SOURCE / name, tmp_path / name)
+    replacements = {"EUR1D": "DISC_ALT", "EUR6M": "FWD_ALT"}
+    curve_file = tmp_path / "curveconfig.xml"
+    curves = ET.parse(curve_file).getroot()
+    for node in curves.findall("./YieldCurves/YieldCurve"):
+        original = node.findtext("CurveId")
+        if original in replacements:
+            node.find("CurveId").text = replacements[original]
+            for quote in node.findall("./Segments/Direct/Quotes/Quote"):
+                quote.text = quote.text.replace(original, replacements[original])
+    curve_file.write_bytes(ET.tostring(curves, encoding="utf-8", xml_declaration=True))
+
+    mapping_file = tmp_path / "todaysmarket.xml"
+    mapping = ET.parse(mapping_file).getroot()
+    references = {
+        "./DiscountingCurves[@id='default']/DiscountingCurve[@currency='EUR']": "Yield/EUR/DISC_ALT",
+        "./IndexForwardingCurves[@id='default']/Index[@name='EUR-EONIA']": "Yield/EUR/DISC_ALT",
+        "./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']": "Yield/EUR/FWD_ALT",
+    }
+    for selector, reference in references.items():
+        mapping.find(selector).text = reference
+    mapping_file.write_bytes(ET.tostring(mapping, encoding="utf-8", xml_declaration=True))
+
+    market_file = tmp_path / "market_20160205_flat.txt"
+    market = market_file.read_text()
+    for original, replacement in replacements.items():
+        market = market.replace(f"/EUR/{original}/", f"/EUR/{replacement}/")
+    market_file.write_text(market)
+
+    alternate = build_minimal_setup_eur_closure(tmp_path)
+    assert alternate.snapshot.currency_discount_curves["EUR"] == "DISC_ALT"
+    assert alternate.snapshot.index_forward_curves["EUR-EURIBOR-6M"] == "FWD_ALT"
+    assert alternate.graph_digest != actual.closure.graph_digest
+    for left, right in zip(
+        (actual.closure.market.discount_curves["EUR"],
+         actual.closure.market.forwarding_curves["EUR-EURIBOR-6M"]),
+        (alternate.market.discount_curves["EUR"],
+         alternate.market.forwarding_curves["EUR-EURIBOR-6M"]),
+    ):
+        for day in (ql.Date(5, 2, 2016), ql.Date(6, 2, 2017), ql.Date(5, 2, 2025)):
+            assert left.discount(day, True) == pytest.approx(right.discount(day, True), abs=1e-14)
+
+
+def test_missing_selected_forward_mapping_is_rejected(tmp_path):
+    if not SOURCE.is_dir():
+        pytest.skip("pinned original MinimalSetup inputs unavailable")
+    for name in FILES:
+        copy2(SOURCE / name, tmp_path / name)
+    market_file = tmp_path / "todaysmarket.xml"
+    market = ET.parse(market_file).getroot()
+    mapping = market.find("./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']")
+    parent = market.find("./IndexForwardingCurves[@id='default']")
+    parent.remove(mapping)
+    market_file.write_bytes(ET.tostring(market, encoding="utf-8", xml_declaration=True))
+    with pytest.raises(UnsupportedInputError, match="lacks forwarding for EUR-EURIBOR-6M"):
         build_minimal_setup_eur_closure(tmp_path)

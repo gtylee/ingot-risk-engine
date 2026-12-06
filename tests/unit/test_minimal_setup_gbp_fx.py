@@ -7,7 +7,7 @@ import QuantLib as ql
 import pytest
 
 from ingot.errors import UnsupportedInputError
-from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
 
 SOURCE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
 
@@ -61,13 +61,13 @@ def test_rejects_changed_quote_and_role(tmp_path):
         (tmp_path/name).write_bytes((SOURCE/name).read_bytes())
     market=tmp_path/'market_20160205_flat.txt'
     market.write_bytes(market.read_bytes().replace(b'GBP1D/A365F/1Y 0.025',b'GBP1D/A365F/1Y 0.024'))
-    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
+    with pytest.raises(UnsupportedInputError,match='differs from the bounded GBP source'):
         build_minimal_setup_gbp_fx_closure(tmp_path)
     market.write_bytes((SOURCE/'market_20160205_flat.txt').read_bytes())
     today=tmp_path/'todaysmarket.xml'
     today.write_bytes(today.read_bytes().replace(b'GBP-LIBOR-3M">Yield/GBP/GBP6M',
                                                b'GBP-LIBOR-3M">Yield/GBP/GBP1D'))
-    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
+    with pytest.raises(UnsupportedInputError,match='differs from the bounded GBP source'):
         build_minimal_setup_gbp_fx_closure(tmp_path)
 
 
