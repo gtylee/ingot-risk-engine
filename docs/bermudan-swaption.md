@@ -1,11 +1,71 @@
-# Full-exercise Bermudan swaption prerequisite
+# Bermudan swaption pricing scope
 
-`ingot.products.bermudan_swaption` prices a bounded EUR fixed-versus-six-month-Ibor Bermudan swaption with QuantLib 1.44 `Gsr`, `NonstandardSwaption` and `Gaussian1dNonstandardSwaptionEngine`. It gives multiple rights to enter **one unstarted swap**, with all of its obligations. It is not a residual coterminal or cancellable swap contract. It does not implement partial exercise, cancelable-notional fractions, notice periods, deferred fee settlement, cash settlement, or cross-currency fees. The caller supplies QuantLib discount and forwarding handles, constant GSR volatility and reversion, and coupon notionals for both legs. No raw ORE parser or calibration is included.
+The bounded ORE adapter resolves a simple `CallableSwapData` into explicit
+QuantLib schedules, coupon day counters, rates, notionals, an Ibor index, notice
+terms, and exercise fees. Calendar, day-counter, and index construction are
+provided by caller-supplied resolvers. The pricing kernel uses
+`Gaussian1dNonstandardSwaptionEngine` and prices whole coupons from the
+notification date.
 
-The fixed schedule is TARGET annual, the floating schedule TARGET semiannual, both modified following. Fixed coupons use 30/360 BondBasis; floating coupons use ACT/360 with a two-day EUR-EURIBOR fixing. The wrapper explicitly builds **indexed Ibor coupons** because the Gaussian1d engine forecasts the named index; QuantLib's process-global default may otherwise construct at-par coupons and leave a deterministic residual even near zero volatility. It restores the prior coupon setting and evaluation date after pricing. Notional vectors must match the actual coupon counts, so amortizing underlying schedules are representable. The integration is limited to physical OTC settlement. Every exercise date must be **strictly before the first floating fixing date and before accrual begins on either leg**. The wrapper checks actual QuantLib schedule dates and the index's fixing date. A later reset or mid-accrual date is rejected because the Gaussian1d nonstandard engine can drop an unpaid begun coupon, changing the full remaining-obligation value. This narrows the current Bermudan scope to multiple pre-commencement exercise dates; later exercisability needs an explicit accrued-coupon and reset treatment. Valuation on or after the first exercise date is also rejected because an event-time convention and exercise history are needed to distinguish the option from an exercised physical swap.
+The regression fixture is based on the raw ORE
+`Examples/Products/Example_Trades/IR_Callable_Swap_Bermudan.xml` input at ORE
+source revision `bf423b2bfe863914618ff8062a28c58038a0d0ab`. It exercises a 1Y
+fixed / 3M EUR Ibor callable swap, step-down notionals from 10m to 1m, six
+exercise dates, a two-day notice, percentage and absolute fees, and a five-day
+fee settlement period.
 
-Each optional `ExerciseFee` is a **positive fee paid upon exercise** in EUR. The corresponding QuantLib rebate is negative. An `Absolute` fee is a EUR amount; a `Percentage` fee is a decimal fraction of the next coupon nominal whose accrual start is at or after that exercise date, matching pinned ORE `optiondata.cpp`. The search spans both legs. If they have different notionals at the first eligible start date, a percentage fee is ambiguous and rejected. Under the current exercise restriction, priced percentage fees select the first coupon nominal even when the underlying later amortizes. The lookup can identify later amortized notionals, but those later exercise dates are rejected for valuation. Fees are paid on exercise day; fee settlement lags and currency conversion are unsupported. A long option receives the QuantLib PV, and a short position negates it. `BermudanPrice` reports the un-signed long option value, signed position value, selected nominal and negative rebate for audit.
+## ORE conventions represented
 
-The pinned ORE reference is `bf423b2bfe863914618ff8062a28c58038a0d0ab`, `OREData/ored/portfolio/optiondata.cpp` lines 308–408: ORE negates a positive fee to form a rebate, converts a percentage using the next eligible coupon nominal, and wraps exercise with a rebate. In QuantLib 1.44, `Gaussian1dSwaptionEngine` on a vanilla `Swaption` did not change PV when `RebatedExercise` was varied in a direct local check. `Gaussian1dNonstandardSwaptionEngine` on `NonstandardSwaption` did; this wrapper uses that engine even for constant notionals. This is a local engine behavior observation, not native ORE price parity.
+- `ExerciseBuilder` creates notice dates from contractual exercise dates and
+  resolves exercise-fee settlement from the contractual exercise date.
+- `NumericLgmMultiLegOptionEngine` selects whole Bermudan coupons at the
+  notification time using coupon accrual start dates. The QL exercise grid uses
+  those notice dates; percentage-fee notionals are selected from the next
+  coupon whose accrual start is on or after the contractual exercise date.
+- ORE schedules fee values positionally when no `startDate` attributes are
+  given, extending the last value. A dated fee schedule needs an undated base
+  node followed by dated changes. `Percentage` is converted using the selected
+  nominal. ORE accepts `Relative` but routes it through the absolute amount
+  branch; the adapter preserves that behavior.
+- Notional, fixed-rate, gearing, and spread values can be positional or
+  effective-dated. The adapter adjusts their `startDate` with the coupon
+  schedule calendar and business-day convention, as ORE does.
+- ORE's absent physical settlement method defaults to `PhysicalOTC`.
 
-Run `PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest -q tests/unit/products/test_bermudan_swaption.py`. Tests cover no fee, monotonicity under larger fees, rebate sign, short position, amortizing underlying and fee lookup, zero-volatility rejection, finite small-positive-volatility behavior, the adverse April mid-accrual case, exact-date failure under both QuantLib reference-date settings, and unsupported terms. At volatility `1e-7`, payer and receiver, constant and amortizing swaps, and fee/no-fee cases match a separately constructed indexed-coupon QuantLib swap intrinsic value within `1e-5` EUR per EUR 1 million notional, under either ambient coupon setting. A zero GSR volatility is rejected rather than letting QuantLib return NaN; all returned option values must be finite. No native C++ ORE execution is involved.
+These mappings are sourced from ORE `OREData/ored/portfolio/optiondata.cpp`,
+`OREData/ored/portfolio/schedule.cpp`, and
+`QuantExt/qle/pricingengines/numericlgmmultilegoptionengine.cpp` at the revision
+above. Exercise-fee fields are defined in `xsd/instruments.xsd`.
+
+## Deliberate limits
+
+ORE's `optionData` schema has no fractional exercise field. The kernel rejects
+`exercise_fraction != 1`; partial exercise would need a separately defined
+contract. Amortizing or partially redeemed underlying swaps are supported
+through their actual coupon notional schedules.
+
+This adapter accepts only one fixed leg and one Ibor floating leg, explicit
+`ExerciseDates`, rules-based forward or backward schedules, and whole-coupon
+physical OTC exercise. It rejects cash settlement, mid-coupon exercise,
+unsupported leg features, non-day notice/fee periods, and unresolved
+conventions. It does not infer currency or index from the example name.
+
+QuantLib's Python `RebatedExercise` accepts one business-day settlement lag
+from each exercise event. ORE's `QuantExt::RebatedExercise` applies a period to
+the separate contractual exercise dates. The adapter maps ORE fee payment
+dates onto notice events only when one common QuantLib lag reproduces all
+dates. The full six-date fixture needs lags `(6, 7, 7, 7, 7, 6)` from notice to
+fee payment, so pricing that complete fee schedule fails closed. Its first
+exercise date has a single exact lag and is independently repriced in the
+tests. Supporting the full basket requires a QL interface that carries
+per-exercise rebate payment dates or periods; this limitation is not hidden by
+approximating the fee dates.
+
+## Numerical evidence
+
+The first raw exercise date, with GSR volatility `1e-7`, reprices against an
+independent QL cashflow sum filtered at the notice date and the exact fee
+payment date. The absolute price difference is about `1.35e-6` currency units
+and the regression gate is `2e-6`. The complete ORE fee schedule is checked
+for its exact fee/notional mapping and rejected by the nonuniform-lag gate.
+The tests use QuantLib 1.44; no native ORE executable was run for this change.

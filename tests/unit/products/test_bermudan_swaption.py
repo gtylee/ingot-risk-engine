@@ -6,7 +6,7 @@ import pytest
 
 from ingot.products import (BermudanSwaptionSpec, BermudanUnderlying, ExerciseFee,
                             price_bermudan_swaption)
-from ingot.products.bermudan_swaption import _rebates, _schedules
+from ingot.products.bermudan_swaption import _rebates, _schedules, _scheduled_fees
 
 
 ASOF = date(2025, 1, 2)
@@ -35,6 +35,42 @@ def price(spec, *, asof=ASOF):
     return price_bermudan_swaption(spec, asof=asof, discount_curve=curve,
                                    forwarding_curve=curve, volatility=.01,
                                    reversion=.03)
+
+
+def direct_remaining_swap_pv(spec, notice_date):
+    """Independent QL cashflow sum using ORE's whole-coupon notice cutoff."""
+    settings = ql.Settings.instance()
+    old_date, old_at_par = settings.evaluationDate, ql.IborCoupon.usingAtParCoupons()
+    settings.evaluationDate = ql.Date(ASOF.day, ASOF.month, ASOF.year)
+    ql.IborCoupon.createIndexedCoupons()
+    try:
+        curve = ql.YieldTermStructureHandle(ql.FlatForward(settings.evaluationDate, .025,
+                                                            ql.Actual365Fixed()))
+        u = spec.underlying
+        fixed, floating = _schedules(u, allow_resolved=True)
+        index = u.index.clone(curve)
+        swap = ql.NonstandardSwap(
+            ql.VanillaSwap.Payer if u.payer else ql.VanillaSwap.Receiver,
+            list(u.fixed_notionals), list(u.floating_notionals), fixed,
+            list(u.fixed_rates) if u.fixed_rates is not None else [u.fixed_rate] * len(u.fixed_notionals),
+            u.fixed_day_counter or ql.Thirty360(ql.Thirty360.BondBasis),
+            floating, index,
+            list(u.floating_gearings) if u.floating_gearings is not None else [1.] * len(u.floating_notionals),
+            list(u.floating_spreads) if u.floating_spreads is not None else [0.] * len(u.floating_notionals),
+            u.floating_day_counter or ql.Actual360(), False, False,
+            u.payment_convention if u.payment_convention is not None else ql.ModifiedFollowing)
+        cutoff = ql.Date(notice_date.day, notice_date.month, notice_date.year)
+        fixed_pv = sum(cf.amount() * curve.discount(cf.date()) for cf in swap.fixedLeg()
+                       if ql.as_coupon(cf).accrualStartDate() >= cutoff)
+        floating_pv = sum(cf.amount() * curve.discount(cf.date()) for cf in swap.floatingLeg()
+                          if ql.as_coupon(cf).accrualStartDate() >= cutoff)
+        return floating_pv - fixed_pv if u.payer else fixed_pv - floating_pv
+    finally:
+        if old_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
+        settings.evaluationDate = old_date
 
 
 def test_no_fee_and_fee_monotonicity_with_quantlib_rebated_exercise():
@@ -147,21 +183,51 @@ def test_amortizing_underlying_and_percentage_fee_use_eligible_nominal():
                               fees=(ExerciseFee(1000, currency="EUR"),
                                     ExerciseFee(1000, currency="EUR"))))
     assert result.option_pv == pytest.approx(absolute.option_pv, abs=1e-10)
-    # ORE's next-eligible lookup still resolves the later amortized nominal;
-    # its exercise date is outside this pricing kernel's safe reset scope.
+    # ORE's next-eligible lookup and QL whole-coupon engine both support later
+    # exercise into the amortizing residual swap.
     later = contract(amortizing=True, exercise_dates=(EX1, date(2027, 1, 4)),
                      exercise_fees=(ExerciseFee(.001, "Percentage", currency="EUR"),) * 2)
     fixed, floating = _schedules(later.underlying)
     assert _rebates(later, fixed, floating) == ((-1000, -800), (1e6, 8e5))
-    with pytest.raises(ValueError, match="accrued or prior-fixing"):
-        price(later)
+    assert price(later).option_pv >= 0
 
 
 @pytest.mark.parametrize("exercise_date", [date(2026, 1, 7), date(2026, 1, 9),
                                              date(2026, 4, 1), date(2027, 1, 4)])
-def test_reset_and_mid_accrual_dates_fail_before_valuation(exercise_date):
-    with pytest.raises(ValueError, match="accrued or prior-fixing"):
-        price(contract(exercise_dates=(EX1, exercise_date)))
+def test_exercise_timing_matches_independent_remaining_cashflows(exercise_date):
+    spec = contract(exercise_dates=(exercise_date,))
+    actual = price_bermudan_swaption(
+        spec, asof=ASOF,
+        discount_curve=ql.YieldTermStructureHandle(ql.FlatForward(ql.Date(2, 1, 2025), .025,
+                                                                   ql.Actual365Fixed())),
+        forwarding_curve=ql.YieldTermStructureHandle(ql.FlatForward(ql.Date(2, 1, 2025), .025,
+                                                                     ql.Actual365Fixed())),
+        volatility=1e-7, reversion=.03)
+    notice = actual.notice_dates[0]
+    expected = max(direct_remaining_swap_pv(spec, notice), 0.0)
+    assert actual.option_pv == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("exercise_date", [EX1, EX2, date(2027, 1, 4)])
+def test_notice_and_deferred_penalty_follow_resolved_ore_dates(exercise_date):
+    calendar = ql.TARGET()
+    fee = ExerciseFee(500.0, currency="EUR")
+    spec = contract(exercise_dates=(exercise_date,), fees=(fee,), notice_days=2,
+                    notice_calendar=calendar, notice_convention=ql.Following,
+                    fee_settlement_days=5, fee_settlement_calendar=calendar,
+                    fee_settlement_convention=ql.ModifiedFollowing)
+    curve = ql.YieldTermStructureHandle(ql.FlatForward(ql.Date(2, 1, 2025), .025,
+                                                       ql.Actual365Fixed()))
+    result = price_bermudan_swaption(spec, asof=ASOF, discount_curve=curve,
+                                     forwarding_curve=curve, volatility=1e-7, reversion=.03)
+    q_exercise = ql.Date(exercise_date.day, exercise_date.month, exercise_date.year)
+    expected_notice = calendar.advance(q_exercise, -2, ql.Days, ql.Following)
+    expected_payment = calendar.advance(q_exercise, 5, ql.Days, ql.ModifiedFollowing)
+    assert result.notice_dates == (date(expected_notice.year(), expected_notice.month(), expected_notice.dayOfMonth()),)
+    assert result.rebate_payment_dates == (date(expected_payment.year(), expected_payment.month(), expected_payment.dayOfMonth()),)
+    expected = max(direct_remaining_swap_pv(spec, result.notice_dates[0])
+                   - 500.0 * curve.discount(expected_payment), 0.0)
+    assert result.option_pv == pytest.approx(expected, abs=1e-5)
 
 
 def test_zero_volatility_rejected_and_small_positive_limit_finite_with_fee():
@@ -204,11 +270,23 @@ def test_exact_first_exercise_day_fails_closed_and_restores_settings(include_eve
     ({"settlement_method":"PhysicalCleared"}, "physical OTC"),
     ({"exercise_dates":(EX2, EX1)}, "strictly increasing"),
     ({"exercise_dates":(date(2031, 1, 9),)}, "maturity"),
-    ({"exercise_fees":(ExerciseFee(100, currency="EUR"),)}, "per exercise"),
 ])
 def test_unrepresented_exercise_terms_rejected(changes, match):
     with pytest.raises(ValueError, match=match):
         contract(**changes)
+
+
+def test_ore_fee_nodes_support_positional_and_effective_date_schedules():
+    positionally_scheduled = contract(exercise_dates=(EX1, EX2, date(2026, 1, 7)), fees=(
+        ExerciseFee(100.0, currency="EUR"), ExerciseFee(0.001, "Percentage", currency="EUR")))
+    assert tuple((fee.amount, fee.kind) for fee in _scheduled_fees(positionally_scheduled)) == (
+        (100.0, "Absolute"), (0.001, "Percentage"), (0.001, "Percentage"))
+    dated = contract(exercise_dates=(EX1, EX2, date(2026, 1, 7)), fees=(
+        ExerciseFee(0.001, "Percentage", currency="EUR"),
+        ExerciseFee(1500.0, "Absolute", currency="EUR", start_date=date(2026, 1, 4)),
+        ExerciseFee(0.0005, "Percentage", currency="EUR", start_date=date(2026, 1, 6))))
+    assert tuple((fee.amount, fee.kind) for fee in _scheduled_fees(dated)) == (
+        (0.001, "Percentage"), (0.0005, "Percentage"), (0.0005, "Percentage"))
 
 
 def test_ambiguous_currency_and_schedule_rejected():
