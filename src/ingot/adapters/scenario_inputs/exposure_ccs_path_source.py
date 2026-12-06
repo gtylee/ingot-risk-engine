@@ -1,18 +1,9 @@
-"""Bounded stochastic path valuation for the original EUR/USD CCS contracts.
-
-The implementation uses exact Gaussian exponential moments under the supplied
-EUR domestic account measure. FX reset amounts and at-par index coupons stay
-path dependent through their fixing dates. Projection curves and fixing data
-are bound to the pinned raw Exposure inputs. Native scenario-date FX settlement
-parity remains gated because supplied paths carry no scenario yield curves.
-"""
+"""Raw-source validation and resolved schedule bindings for Exposure CCS paths."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from math import exp, isfinite
-from types import MappingProxyType
+from math import isfinite
 from pathlib import Path
 from typing import Mapping
 
@@ -24,16 +15,15 @@ from ingot.adapters.ore_exposure_market import (ExposureMarketAssembly,
     _PINNED_FIXINGS_SHA256)
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources
 from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
-from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
-from ingot.simulation.domestic_transition import (DomesticGaussianSpec,
-    domestic_transition, innovation_cross_covariance)
-from ingot.simulation.lgm import DiscountCurve, LGM1F, parameter_fingerprint
+from ingot.simulation.domestic_transition import DomesticGaussianSpec
+from ingot.simulation.lgm import DiscountCurve, parameter_fingerprint
 from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerprint
-from ingot.products.ccs import CCSCoupon, CCSContractBook, CCSPrincipalEvent
+from ingot.products.ccs import CCSContractBook
 from ingot.adapters.product_inputs.ore_ccs import _CONVENTIONS_SHA256, _PORTFOLIO_SHA256
 
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
+from ingot.scenario_pricing.ccs import CCSProjectionPeriod
 
 def _qd(day: date) -> ql.Date:
     return ql.Date.from_date(day)
@@ -49,6 +39,35 @@ def _index(name: str):
         return constructors[name]()
     except KeyError as exc:
         raise ExposureCCSPathError(f"unsupported floating index {name}") from exc
+
+def _projection_periods(book: CCSContractBook, projections: Mapping[str, DiscountCurve],
+                        asof: date
+                        ) -> dict[tuple[str, int, int], CCSProjectionPeriod]:
+    """Resolve source index calendars and accruals before scenario valuation."""
+    result = {}
+    for contract in book.contracts:
+        for coupon in contract.coupons:
+            if (coupon.payment_date <= asof or coupon.index is None
+                    or coupon.fixing_date is None or coupon.fixing_date <= asof):
+                continue
+            index = _index(coupon.index)
+            fixing = _qd(coupon.fixing_date)
+            value_date = index.valueDate(fixing)
+            next_fixing = index.fixingCalendar().advance(
+                _qd(coupon.accrual_end), -2, ql.Days)
+            projection_end = index.fixingCalendar().advance(
+                next_fixing, index.fixingDays(), ql.Days)
+            value = _py(value_date)
+            maturity = _py(projection_end)
+            curve = projections[coupon.index]
+            period = CCSProjectionPeriod(value, maturity,
+                curve.time_from_date(value), curve.time_from_date(maturity),
+                float(index.dayCounter().yearFraction(value_date, projection_end)))
+            key = (coupon.trade_id, coupon.leg_no, coupon.number)
+            if key in result:
+                raise ExposureCCSPathError(f"duplicate CCS coupon projection key {key}")
+            result[key] = period
+    return result
 
 def _source_fixings(source_market: ExposureMarketAssembly
                     ) -> tuple[dict[tuple[str, date], float], str, Path]:
@@ -94,8 +113,8 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
               models: MultiCcyLgmParams, curves: Mapping[str, DiscountCurve],
               projections: Mapping[str, DiscountCurve], initial_fx_spot: float,
               source_market: ExposureMarketAssembly
-              ) -> tuple[dict[date, int], DomesticGaussianSpec,
-                         dict[tuple[str, date], float], tuple[tuple[str, str], ...], str]:
+              ) -> tuple[DomesticGaussianSpec, dict[tuple[str, date], float],
+                         tuple[tuple[str, str], ...], str]:
     if (set(models.ir_params) != {"EUR", "USD"} or set(models.fx_vols) != {"USD/EUR"}
             or paths.identity.measure != DOMESTIC_BANK_ACCOUNT
             or paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
@@ -238,5 +257,37 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
                     and (coupon.index, coupon.fixing_date) not in observed_fixings):
                 raise ExposureCCSPathError(
                     f"missing historical index fixing {(coupon.index, coupon.fixing_date)}")
-    return (date_index, _build_spec(models, curves), observed_fixings,
+    return (_build_spec(models, curves), observed_fixings,
             tuple(projection_fingerprints), fixing_source_sha256)
+
+
+def _fx_reset_adjustments(book: CCSContractBook,
+                          curves: Mapping[str, DiscountCurve],
+                          asof: date) -> dict[date, float]:
+    """Resolve the pinned source's fixing-date/value-date FX correction."""
+    calendar = ql.JointCalendar(ql.TARGET(),
+        ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom())
+    reference = _qd(asof)
+    spot_value = calendar.advance(calendar.adjust(reference), 2, ql.Days)
+
+    def ratio(day: ql.Date) -> float:
+        value_date = _py(day)
+        domestic = curves["EUR"].discount(curves["EUR"].time_from_date(value_date))
+        foreign = curves["USD"].discount(curves["USD"].time_from_date(value_date))
+        return foreign / domestic
+
+    spot_ratio = ratio(spot_value)
+    reset_dates = {coupon.reset_notional.fixing_date
+                   for contract in book.contracts for coupon in contract.coupons
+                   if coupon.reset_notional is not None}
+    reset_dates.update(event.reset_notional.fixing_date
+                       for contract in book.contracts for event in contract.principal_events
+                       if event.reset_notional is not None)
+    result = {}
+    for fixing_day in reset_dates:
+        fixing = _qd(fixing_day)
+        value_day = calendar.advance(fixing, 2, ql.Days)
+        result[fixing_day] = ratio(value_day) / (spot_ratio * ratio(fixing))
+        if not isfinite(result[fixing_day]) or result[fixing_day] <= 0:
+            raise ExposureCCSPathError("invalid source FX reset settlement adjustment")
+    return result

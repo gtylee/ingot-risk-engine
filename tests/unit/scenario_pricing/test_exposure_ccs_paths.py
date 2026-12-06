@@ -261,3 +261,22 @@ def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
     with pytest.raises(ExposureCCSPathError, match="historical fixings differ"):
         price_exposure_ccs_paths(book, paths, models, curves, projections,
                                  initial_fx_spot=spot, source_market=unbound_fixing_source)
+
+
+def test_alternate_currency_and_curve_identity_fail_closed(setup):
+    book, curves, projections, market, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0)
+    alternate_identity = replace(paths.identity, base_currency="CHF",
+                                 measure_currency="CHF")
+    alternate_paths = replace(paths, identity=alternate_identity,
+                              foreign_currency="GBP")
+    with pytest.raises(ExposureCCSPathError, match="original EUR/USD"):
+        price_exposure_ccs_paths(book, alternate_paths, models, curves, projections,
+                                 initial_fx_spot=spot, source_market=market)
+
+    alternate_curves = dict(curves)
+    alternate_curves["EUR"] = replace(
+        curves["EUR"], provenance=curves["EUR"].provenance + ":independent-identity")
+    with pytest.raises(ExposureCCSPathError, match="EUR source discount curve differs"):
+        price_exposure_ccs_paths(book, paths, models, alternate_curves, projections,
+                                 initial_fx_spot=spot, source_market=market)

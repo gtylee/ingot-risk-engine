@@ -5,9 +5,7 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 
-from ingot.adapters.scenario_inputs.exposure_ccs_path_types import (
-    CCSCashflowPathLedger, ExposureCCSPathValues,
-)
+from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathValues
 from ingot.adapters.scenario_inputs.exposure_product_closeout import (
     ccs_closeout_inputs, closeout_with_selected_csa,
 )
@@ -16,6 +14,7 @@ from ingot.exposure import NumerairePaths
 from ingot.products.ccs import CCSContract, CCSContractBook
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT
+from ingot.scenario_pricing.ccs import CCSCashflowPathLedger
 
 
 ASOF = date(2025, 1, 2)

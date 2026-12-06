@@ -7,29 +7,10 @@ from typing import Mapping
 import numpy as np
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
+from ingot.scenario_pricing.ccs import CCSCashflowPathLedger
 
 class ExposureCCSPathError(ValueError):
     """The source CCS or supplied path set is outside the bounded route."""
-
-@dataclass(frozen=True, slots=True)
-class CCSCashflowPathLedger:
-    trade_id: str
-    flow_id: str
-    kind: str
-    payment_date: date
-    currency: str
-    local_amount: np.ndarray
-    paid_amount_eur: np.ndarray
-
-    def __post_init__(self) -> None:
-        for name in ("local_amount", "paid_amount_eur"):
-            value = np.array(getattr(self, name), dtype=float, copy=True)
-            if value.ndim != 1 or not np.isfinite(value).all():
-                raise ValueError(f"{name} must be a finite path vector")
-            value.setflags(write=False)
-            object.__setattr__(self, name, value)
-        if self.local_amount.shape != self.paid_amount_eur.shape:
-            raise ValueError("local and EUR paid flow path axes differ")
 
 @dataclass(frozen=True)
 class ExposureCCSPathValues:

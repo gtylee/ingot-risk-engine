@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from ingot.products.gaussian_moments import gaussian_exponential_moment
+from ingot.simulation.domestic_gaussian_moments import gaussian_exponential_moment
 
 
 def test_vector_gaussian_moment_matches_direct_quadratic_form():
@@ -15,7 +15,7 @@ def test_vector_gaussian_moment_matches_direct_quadratic_form():
 
 
 @pytest.mark.parametrize("covariance", [
-    np.array([[1.0, .2], [0.1, 1.0]]),
+    np.array([[1.0, .2], [.1, 1.0]]),
     np.array([[1.0, 2.0], [2.0, 1.0]]),
 ])
 def test_invalid_gaussian_covariance_is_rejected(covariance):
