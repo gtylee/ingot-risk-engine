@@ -55,6 +55,7 @@ class MarketSnapshot:
     source_sha256: Mapping[str, str] = field(default_factory=dict)
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     fx_spot_conventions: Mapping[tuple[str, str], FXSpotConventionSpec] = field(default_factory=dict)
+    fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
@@ -62,7 +63,7 @@ class MarketSnapshot:
         for field in ("quote_values", "curve_quotes", "currency_discount_curves",
                       "index_forward_curves", "fx_spots", "curve_specs",
                       "fx_spot_references", "source_sha256", "index_overrides",
-                      "fx_spot_conventions"):
+                      "fx_spot_conventions", "fixings"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
@@ -122,6 +123,62 @@ class CurveQuoteSpec:
     optional: bool
     segment_type: str
     convention_id: str
+    forward_start_days: int | None = None
+    quote_day_counter: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedDepositConventionSpec:
+    """Deposit helper terms resolved from one ORE convention definition."""
+    identifier: str
+    index_based: bool
+    index_name: str | None = None
+    calendar: str | None = None
+    business_day_convention: str | None = None
+    end_of_month: bool | None = None
+    day_counter: str | None = None
+    settlement_days: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedOisConventionSpec:
+    """OIS helper terms resolved from one ORE convention definition."""
+    identifier: str
+    index_name: str
+    spot_lag: int
+    payment_lag: int
+    payment_frequency: str
+    payment_convention: str
+    fixed_convention: str
+    fixed_day_counter: str
+    fixed_calendar: str | None
+    payment_calendar: str | None
+    rule: str
+    end_of_month: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CurveHelperSegmentSpec:
+    """Typed helper segment with its selected quotes and resolved terms."""
+    segment_type: str
+    convention_id: str
+    quote_ids: tuple[str, ...]
+    deposit: ResolvedDepositConventionSpec | None = None
+    ois: ResolvedOisConventionSpec | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "quote_ids", tuple(self.quote_ids))
+        if (not self.convention_id.strip() or not self.quote_ids
+                or len(self.quote_ids) != len(set(self.quote_ids))):
+            raise ValueError("helper segment requires a convention and unique quote IDs")
+        if self.segment_type == "Deposit":
+            valid = self.deposit is not None and self.ois is None
+        elif self.segment_type == "OIS":
+            valid = self.ois is not None and self.deposit is None
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("helper segment terms do not match its instrument type")
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +208,8 @@ class SelectedCurveSpec:
     quote_specs: tuple[CurveQuoteSpec, ...]
     zero_convention: ZeroRateConventionSpec | None = None
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
+    helper_segments: tuple[CurveHelperSegmentSpec, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "index_overrides", MappingProxyType(dict(self.index_overrides)))
+        object.__setattr__(self, "helper_segments", tuple(self.helper_segments))

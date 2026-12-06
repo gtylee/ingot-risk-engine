@@ -1,4 +1,5 @@
 from datetime import date
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
@@ -11,7 +12,8 @@ from ingot.conventions.indices import make_index
 from ingot.domain import RunRequest, Swap, SwapLeg, ValuationContext
 from ingot.market.contracts import compile_cashflow_specs, compile_capfloor_contracts
 from ingot.market.curves import _make_helper_curve
-from ingot.adapters.ore_market_snapshot import _curve_build_specs, load_market_snapshot
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.market_types import IndexOverrideSpec
 from ingot.adapters.ore_fx_conventions import (resolve_fx_spot_convention,
                                                resolve_fx_value_date)
@@ -80,8 +82,10 @@ def test_capfloor_contract_compiler_uses_non_eur_index_and_trade_daycounts() -> 
 
 def _curve_node(segment_type: str, convention_id: str,
                 quote_ids: tuple[str, ...]) -> ET.Element:
+    currency = quote_ids[0].split("/")[2]
     node = ET.fromstring(
-        f"<YieldCurve><CurveId>TEST</CurveId><InterpolationVariable>Discount</InterpolationVariable>"
+        f"<YieldCurve><CurveId>TEST</CurveId><Currency>{currency}</Currency>"
+        f"<InterpolationVariable>Discount</InterpolationVariable>"
         f"<InterpolationMethod>LogLinear</InterpolationMethod><YieldCurveDayCounter>A365F</YieldCurveDayCounter>"
         f"<Segments><Simple><Type>{segment_type}</Type><Conventions>{convention_id}</Conventions>"
         f"<Quotes>{''.join(f'<Quote>{quote}</Quote>' for quote in quote_ids)}</Quotes>"
@@ -99,23 +103,54 @@ def _helper_request(tmp_path: Path, conventions_xml: str):
     )
 
 
+def _resolved_curve_spec(tmp_path: Path, node: ET.Element,
+                         conventions_xml: str, curve_id: str = "TEST"):
+    request = _helper_request(tmp_path, conventions_xml)
+    node.find("./CurveId").text = curve_id
+    curve_config = tmp_path / "curveconfig.xml"
+    curve_config.write_text(
+        "<CurveConfiguration><YieldCurves>" + ET.tostring(node, encoding="unicode")
+        + "</YieldCurves></CurveConfiguration>", encoding="utf-8")
+    request.curve_config_file = curve_config
+    return resolve_curve_specs(request, {curve_id})[curve_id]
+
+
 def test_gbp_ois_helper_uses_explicit_index_spot_lag_and_daycounts(tmp_path: Path) -> None:
     quote_ids = ("IR_SWAP/RATE/GBP/0D/1D/1M",
                  "IR_SWAP/RATE/GBP/0D/1D/1Y",
                  "IR_SWAP/RATE/GBP/0D/1D/5Y")
     node = _curve_node("OIS", "GBP-OIS", quote_ids)
-    request = _helper_request(tmp_path, """<Conventions><OIS><Id>GBP-OIS</Id>
+    spec = _resolved_curve_spec(tmp_path, node, """<Conventions><OIS><Id>GBP-OIS</Id>
         <SpotLag>0</SpotLag><Index>GBP-SONIA</Index><FixedDayCounter>A365F</FixedDayCounter>
+        <EOM>false</EOM>
         <FixedCalendar>UK</FixedCalendar><FixedConvention>Following</FixedConvention>
         <FixedPaymentConvention>Following</FixedPaymentConvention></OIS></Conventions>""")
-    quote_cfg = tuple((quote, quote.rsplit("/", 1)[1], False) for quote in quote_ids)
     values = dict(zip(quote_ids, (0.04, 0.04, 0.04)))
-    curve = _make_helper_curve(request, node, quote_cfg, values)
+    curve = _make_helper_curve(date(2025, 2, 3), spec, values)
     assert curve.referenceDate() == _qld(date(2025, 2, 3))
     assert curve.discount(curve.maxDate()) > 0
 
 
-@pytest.mark.parametrize("missing_field", ["Index", "SpotLag", "FixedDayCounter"])
+def test_helper_curve_restores_quantlib_evaluation_date(tmp_path: Path) -> None:
+    quote = "MM/RATE/GBP/0D/3M"
+    spec = _resolved_curve_spec(
+        tmp_path, _curve_node("Deposit", "GBP-DEP", (quote,)),
+        "<Conventions><Deposit><Id>GBP-DEP</Id><IndexBased>true</IndexBased>"
+        "<Index>GBP-LIBOR</Index></Deposit></Conventions>",
+    )
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    sentinel = ql.Date(6, ql.June, 2001)
+    settings.evaluationDate = sentinel
+    try:
+        curve = _make_helper_curve(date(2025, 2, 3), spec, {quote: 0.04})
+        assert curve.referenceDate() == _qld(date(2025, 2, 3))
+        assert settings.evaluationDate == sentinel
+    finally:
+        settings.evaluationDate = previous
+
+
+@pytest.mark.parametrize("missing_field", ["Index", "SpotLag", "FixedDayCounter", "EOM"])
 def test_ois_helper_requires_source_conventions_instead_of_quote_currency_fallback(
     tmp_path: Path, missing_field: str,
 ) -> None:
@@ -124,38 +159,34 @@ def test_ois_helper_requires_source_conventions_instead_of_quote_currency_fallba
         "Index": "<Index>GBP-SONIA</Index>",
         "SpotLag": "<SpotLag>0</SpotLag>",
         "FixedDayCounter": "<FixedDayCounter>A365F</FixedDayCounter>",
+        "EOM": "<EOM>false</EOM>",
     }
     fields.pop(missing_field)
-    request = _helper_request(
-        tmp_path,
-        "<Conventions><OIS><Id>GBP-OIS</Id>" + "".join(fields.values()) + "</OIS></Conventions>",
-    )
     with pytest.raises(UnsupportedInputError, match=f"requires explicit {missing_field}"):
-        _make_helper_curve(request, _curve_node("OIS", "GBP-OIS", (quote,)),
-                          ((quote, "1Y", False),), {quote: 0.04})
+        _resolved_curve_spec(
+            tmp_path, _curve_node("OIS", "GBP-OIS", (quote,)),
+        "<Conventions><OIS><Id>GBP-OIS</Id>" + "".join(fields.values()) + "</OIS></Conventions>",
+        )
 
 
 def test_deposit_helper_resolves_configured_index_family_and_quote_tenor(tmp_path: Path) -> None:
     quote = "MM/RATE/GBP/0D/3M"
-    request = _helper_request(
-        tmp_path,
+    spec = _resolved_curve_spec(
+        tmp_path, _curve_node("Deposit", "GBP-DEP", (quote,)),
         "<Conventions><Deposit><Id>GBP-DEP</Id><IndexBased>true</IndexBased>"
         "<Index>GBP-LIBOR</Index></Deposit></Conventions>",
     )
-    curve = _make_helper_curve(request, _curve_node("Deposit", "GBP-DEP", (quote,)),
-                              ((quote, "3M", False),), {quote: 0.04})
+    curve = _make_helper_curve(date(2025, 2, 3), spec, {quote: 0.04})
     assert curve.discount(curve.maxDate()) > 0
 
 
 def test_index_based_deposit_requires_explicit_index(tmp_path: Path) -> None:
     quote = "MM/RATE/GBP/0D/3M"
-    request = _helper_request(
-        tmp_path,
-        "<Conventions><Deposit><Id>GBP-DEP</Id><IndexBased>true</IndexBased></Deposit></Conventions>",
-    )
     with pytest.raises(UnsupportedInputError, match="requires explicit Index"):
-        _make_helper_curve(request, _curve_node("Deposit", "GBP-DEP", (quote,)),
-                          ((quote, "3M", False),), {quote: 0.04})
+        _resolved_curve_spec(
+            tmp_path, _curve_node("Deposit", "GBP-DEP", (quote,)),
+            "<Conventions><Deposit><Id>GBP-DEP</Id><IndexBased>true</IndexBased></Deposit></Conventions>",
+        )
 
 
 def test_selected_curve_resolves_source_ibor_index_override(tmp_path: Path) -> None:
@@ -174,19 +205,18 @@ def test_selected_curve_resolves_source_ibor_index_override(tmp_path: Path) -> N
         "<FixingCalendar>UK</FixingCalendar><DayCounter>A360</DayCounter>"
         "<SettlementDays>0</SettlementDays><BusinessDayConvention>ModifiedFollowing</BusinessDayConvention>"
         "<EndOfMonth>true</EndOfMonth></IborIndex></Conventions>", encoding="utf-8")
-    specs = _curve_build_specs(
+    specs = resolve_curve_specs(
         SimpleNamespace(curve_config_file=curve_config, conventions_file=conventions_file),
         {"GBP_TEST"})
     override = specs["GBP_TEST"].index_overrides["GBP-LIBOR-3M"]
     assert override == IndexOverrideSpec("GBP-LIBOR-3M", "UK", "A360", 0,
                                          "ModifiedFollowing", True)
 
-    request = _helper_request(tmp_path, conventions_file.read_text(encoding="utf-8"))
-    curve_node = ET.parse(curve_config).getroot().find("./YieldCurves/YieldCurve")
     values = {quote: 0.04}
-    baseline = _make_helper_curve(request, curve_node, ((quote, "3M", False),), values)
-    configured = _make_helper_curve(request, curve_node, ((quote, "3M", False),), values,
-                                    index_overrides=specs["GBP_TEST"].index_overrides)
+    selected_spec = specs["GBP_TEST"]
+    baseline = _make_helper_curve(date(2025, 2, 3),
+                                  replace(selected_spec, index_overrides={}), values)
+    configured = _make_helper_curve(date(2025, 2, 3), selected_spec, values)
     assert configured.discount(configured.maxDate()) != pytest.approx(
         baseline.discount(baseline.maxDate()), abs=1e-12)
 
@@ -208,7 +238,7 @@ def test_selected_ibor_index_override_missing_required_field_fails_closed(tmp_pa
         "<SettlementDays>0</SettlementDays><BusinessDayConvention>Following</BusinessDayConvention>"
         "</IborIndex></Conventions>", encoding="utf-8")
     with pytest.raises(UnsupportedInputError, match="lacks EndOfMonth"):
-        _curve_build_specs(
+        resolve_curve_specs(
             SimpleNamespace(curve_config_file=curve_config, conventions_file=conventions_file),
             {"GBP_TEST"})
 
@@ -383,16 +413,37 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
 
 def test_non_index_deposit_uses_explicit_calendar_and_day_count(tmp_path: Path) -> None:
     quote = "MM/RATE/CHF/0D/3M"
-    request = _helper_request(
-        tmp_path,
+    spec = _resolved_curve_spec(
+        tmp_path, _curve_node("Deposit", "CHF-DEP", (quote,)),
         "<Conventions><Deposit><Id>CHF-DEP</Id><IndexBased>false</IndexBased>"
         "<Calendar>UK</Calendar><Convention>ModifiedFollowing</Convention>"
         "<EOM>true</EOM><DayCounter>A365F</DayCounter><SettlementDays>2</SettlementDays>"
         "</Deposit></Conventions>",
     )
-    curve = _make_helper_curve(request, _curve_node("Deposit", "CHF-DEP", (quote,)),
-                              ((quote, "3M", False),), {quote: 0.04})
+    curve = _make_helper_curve(date(2025, 2, 3), spec, {quote: 0.04})
     assert curve.discount(curve.maxDate()) > 0
+
+
+@pytest.mark.parametrize("missing_field", ["Calendar", "Convention", "EOM", "DayCounter", "SettlementDays"])
+def test_non_index_deposit_requires_explicit_source_conventions(
+    tmp_path: Path, missing_field: str,
+) -> None:
+    quote = "MM/RATE/CHF/0D/3M"
+    fields = {
+        "Calendar": "<Calendar>UK</Calendar>",
+        "Convention": "<Convention>ModifiedFollowing</Convention>",
+        "EOM": "<EOM>true</EOM>",
+        "DayCounter": "<DayCounter>A365F</DayCounter>",
+        "SettlementDays": "<SettlementDays>2</SettlementDays>",
+    }
+    fields.pop(missing_field)
+
+    with pytest.raises(UnsupportedInputError, match=f"requires explicit {missing_field}"):
+        _resolved_curve_spec(
+            tmp_path, _curve_node("Deposit", "CHF-DEP", (quote,)),
+            "<Conventions><Deposit><Id>CHF-DEP</Id><IndexBased>false</IndexBased>"
+            + "".join(fields.values()) + "</Deposit></Conventions>",
+        )
 
 
 def test_fx_convention_uses_ore_null_calendar_default_and_requires_spot_days(tmp_path: Path) -> None:

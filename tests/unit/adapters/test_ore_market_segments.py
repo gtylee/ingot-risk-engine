@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 
 from ingot.errors import UnsupportedInputError
-from ingot.market.curve_segments import (build_raw_ore_imm_futures_segment,
-                                         reject_unsupported_ore_basis_segment)
+from ingot.adapters.ore_market_segments import (
+    build_raw_ore_imm_futures_segment,
+    reject_unsupported_ore_basis_segment,
+)
 
 
 ENGINE = Path(os.environ.get("INGOT_PINNED_ORE_ENGINE", Path.home() / "Documents/Engine"))

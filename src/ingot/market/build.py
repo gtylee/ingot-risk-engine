@@ -1,29 +1,19 @@
 """Focused ORE market compilation and evaluation helpers."""
 from __future__ import annotations
-from bisect import bisect_left
-from calendar import monthrange
-from datetime import date, datetime
+from datetime import date
 from hashlib import sha256
-from math import exp, isfinite, log
 from pathlib import Path
-from typing import Mapping, Sequence
-import re
-import xml.etree.ElementTree as ET
 try:
     import QuantLib as ql
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
-from ingot.curve_views import ContinuousCurveView
-from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
-                          CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
-                          ValuationContext)
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.market_types import BuiltMarket, MarketSnapshot
-from ingot.scenario_identity import canonical_day_counter
 from .ql_conventions import _date, _source_calendar
 from .curves import _make_curve
-from .fixings import _project_asof_fixing, _read_fixings
+from .fixings import _project_asof_fixing
 
 
 def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
@@ -57,12 +47,13 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         if (reference != f"Yield/{currency}/{curve_id}"
                 or snapshot.curve_specs[curve_id].currency != currency):
             raise UnsupportedInputError("index forwarding curve binding changed after selection")
-    curves = {curve_id: _make_curve(request, snapshot.curve_specs[curve_id], snapshot.quote_values)
+    curves = {curve_id: _make_curve(snapshot.asof, snapshot.curve_specs[curve_id],
+                                    snapshot.quote_values)
               for curve_id in curve_ids}
     discounts: dict[str, ql.YieldTermStructure] = {}
     forwards: dict[str, ql.YieldTermStructure] = {}
-    curve_config_digest = sha256(request.curve_config_file.read_bytes()).hexdigest()
-    conventions_digest = sha256(request.conventions_file.read_bytes()).hexdigest()
+    curve_config_digest = snapshot.source_sha256.get("curve_config_file")
+    conventions_digest = snapshot.source_sha256.get("conventions_file")
     source_digest = sha256(Path(__file__).read_bytes()).hexdigest()
     provenance: dict[str, dict[str, object]] = {}
     for currency, curve_id in snapshot.currency_discount_curves.items():
@@ -112,7 +103,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             "recipe": "direct-zero" if snapshot.curve_specs[curve_id].zero_convention else "simple-overnight-deposit-ois",
         }
     fx_asof: dict[tuple[str, str], float] = {}
-    fixings = _read_fixings(request)
+    fixings = dict(snapshot.fixings)
     requested_indexes = set()
     if request.imply_todays_fixings:
         for trade in request.portfolio:
