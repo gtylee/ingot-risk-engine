@@ -11,6 +11,9 @@ from typing import Mapping
 
 import QuantLib as ql
 
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.market_builders.helper_curve import bootstrap_helper_curve
+
 
 def _series(prefix: str, tenors: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(prefix + tenor for tenor in tenors)
@@ -90,13 +93,10 @@ class CurveBuildingRawClosure:
     def curves(self) -> Mapping[str, ql.YieldTermStructure]:
         result: dict[str, ql.YieldTermStructure] = {}
         for curve_id, values in self.curve_nodes:
-            curve = ql.DiscountCurve(
-                [ql.Date(day.day, day.month, day.year) for day, _ in values],
-                [value for _, value in values],
-                ql.Actual365Fixed(),
-            )
-            curve.enableExtrapolation()
-            result[curve_id] = curve
+            result[curve_id] = DiscountCurveNodes(
+                tuple(day for day, _ in values),
+                tuple(value for _, value in values),
+            ).to_quantlib(ql.Actual365Fixed())
         return MappingProxyType(result)
 
     @property
@@ -232,29 +232,16 @@ def _as_date(value: ql.Date) -> date:
 
 
 
-def _check_helpers(curve_id: str, entries: list[tuple[str, float, ql.RateHelper]]) -> tuple[CurveBuildingRawPillar, ...]:
-    pillars = []
-    for key, quote, helper in entries:
-        source_scale = 10000.0 if key.startswith("FXFWD/") else 1.0
-        implied = float(helper.impliedQuote()) * source_scale
-        residual = float(helper.quoteError()) * source_scale
-        if not math.isfinite(implied) or not math.isfinite(residual) or abs(residual) > _RESIDUAL_LIMIT:
-            raise CurveBuildingRawError(f"{curve_id} helper failed raw quote repricing at {key}")
-        pillars.append(CurveBuildingRawPillar(curve_id, key, quote, _as_date(helper.latestDate()), implied, residual))
-    return tuple(pillars)
-
 def _bootstrap(curve_id: str, entries: list[tuple[str, float, ql.RateHelper]]) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...]]:
-    if not entries:
-        raise CurveBuildingRawError(f"{curve_id} has no raw bootstrap helpers")
-    curve = ql.PiecewiseLogLinearDiscount(
-        ql.Settings.instance().evaluationDate,
-        [helper for _, _, helper in entries],
-        ql.Actual365Fixed(),
-    )
-    curve.enableExtrapolation()
-    curve.discount(max(helper.latestDate() for _, _, helper in entries))
-    pillars = _check_helpers(curve_id, entries)
-    dates = sorted({ql.Settings.instance().evaluationDate, *(helper.latestDate() for _, _, helper in entries)})
-    frozen = ql.DiscountCurve(dates, [curve.discount(day, True) for day in dates], ql.Actual365Fixed())
-    frozen.enableExtrapolation()
-    return frozen, pillars
+    rows = tuple((key, quote, helper,
+                  10000.0 if key.startswith("FXFWD/") else 1.0)
+                 for key, quote, helper in entries)
+    try:
+        curve, repriced = bootstrap_helper_curve(
+            curve_id, rows, residual_limit=_RESIDUAL_LIMIT)
+    except ValueError as exc:
+        raise CurveBuildingRawError(str(exc)) from exc
+    pillars = tuple(CurveBuildingRawPillar(
+        curve_id, item.quote_key, item.quote, item.maturity,
+        item.implied_quote, item.residual) for item in repriced)
+    return curve, pillars

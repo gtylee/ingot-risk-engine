@@ -6,8 +6,8 @@ from pathlib import Path
 import QuantLib as ql
 import pytest
 
-from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from ingot.market_builders.exposure_usd6m import (
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd6m import (
     ExposureUsd6mSourceError, build_exposure_usd6m_closure, _basis_fair)
 
 

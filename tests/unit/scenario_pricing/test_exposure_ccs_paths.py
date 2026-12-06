@@ -10,8 +10,8 @@ import QuantLib as ql
 
 from ingot.curve_views import ContinuousCurveView
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.market_builders.exposure_usd import ExposureUsdSources
-from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources
+from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_pricing import price_exposure_ccs_paths

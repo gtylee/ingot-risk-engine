@@ -6,9 +6,9 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from ingot.market_builders.exposure_fx_vol import (
+from ingot.adapters.market_inputs.exposure_fx_vol import (
     ExposureFxVolSources, ExposureFxVolSourceError, build_exposure_eurusd_fx_vol)
-import ingot.market_builders.exposure_fx_vol as fx_module
+import ingot.adapters.market_inputs.exposure_fx_vol as fx_module
 
 
 BASE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples')

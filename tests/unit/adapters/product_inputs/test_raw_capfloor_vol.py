@@ -7,7 +7,7 @@ from pathlib import Path
 import QuantLib as ql
 import pytest
 
-from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.adapters.product_inputs.raw_capfloor_vol import build_raw_usd_normal_optionlets
 

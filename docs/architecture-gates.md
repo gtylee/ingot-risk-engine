@@ -41,11 +41,7 @@ These are recorded violations, not accepted architecture. In particular, the dir
 
 ## Integrated candidate status
 
-The integrated candidate has removed 127 stale entries whose exact findings are
-resolved, reducing the inherited baseline from 224 to 97. The current scan has
-no new findings. Source Exposure assembly and EUR curve source parsing now sit
-behind adapter boundaries; the QL bootstrap routine and MinimalSetup CLI routes
-are split into focused modules.
+At baseline `460f5ac`, this pass resolved 55 exact market-builder findings by moving Exposure and CurveBuilding source selection, XML validation, and pinned recipe details into `adapters/market_inputs`. Reusable dated-node construction and helper-curve repricing remain in `market_builders`. The current gate has 42 inherited findings, with no new or stale entries.
 
 ## Focused tests
 

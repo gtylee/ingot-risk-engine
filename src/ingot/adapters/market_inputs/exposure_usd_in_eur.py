@@ -12,8 +12,9 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market_builders.exposure_eur import ExposureEurSources, build_exposure_eur_closure
-from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure, _date, _PINNED_SHA256
+from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure, _date, _PINNED_SHA256
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
 
 
 class ExposureUsdInEurSourceError(ValueError):
@@ -181,8 +182,8 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
         usd_coupons = tuple(ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,usd_index))
         maturity = schedule[-1]
         def residual(last_df: float) -> float:
-            trial = ql.DiscountCurve(dates+[maturity],dfs+[last_df],ql.Actual365Fixed())
-            trial.enableExtrapolation()
+            trial = DiscountCurveNodes.from_quantlib(
+                dates+[maturity],dfs+[last_df]).to_quantlib(ql.Actual365Fixed())
             return _native_style_spread(eur.eur1d,trial,eur_coupons,usd_coupons,
                                         reset_reference,cal,quotes[_SPOT])-quotes[key]
         lo, hi = 1e-6, 3.0
@@ -203,8 +204,7 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
         dates.append(maturity)
         dfs.append(solved)
         pillars.append(ExposureUsdInEurPillar('MtM basis',key,quotes[key],_date(maturity),gap))
-    curve = ql.DiscountCurve(dates,dfs,ql.Actual365Fixed())
-    curve.enableExtrapolation()
+    curve = DiscountCurveNodes.from_quantlib(dates,dfs).to_quantlib(ql.Actual365Fixed())
     pillars = tuple(pillars)
     return ExposureUsdInEurClosure(s.asof,curve,eur.eur1d,eur.eur3m,usd.usd3m,quotes[_SPOT],pillars,
         eur.source_sha256,sha256('\n'.join(p.key for p in pillars).encode()).hexdigest())
@@ -214,17 +214,17 @@ def build_exposure_usd_in_eur_closure(s: ExposureUsdInEurSources) -> ExposureUsd
     """Return independently frozen curves from a fresh QuantLib worker process."""
     request=json.dumps(dict(curveconfig=str(s.curveconfig.resolve()),conventions=str(s.conventions.resolve()),
                             market=str(s.market.resolve()),asof=s.asof.isoformat()))
-    run=subprocess.run([sys.executable,'-m','ingot.market_builders.exposure_usd_in_eur','--worker'],
+    run=subprocess.run([sys.executable,'-m','ingot.adapters.market_inputs.exposure_usd_in_eur','--worker'],
                        input=request,text=True,capture_output=True,timeout=60,check=False)
     if run.returncode:
         raise ExposureUsdInEurSourceError(run.stderr.strip() or 'USD-IN-EUR worker failed')
     data=json.loads(run.stdout)
     def curve(name: str) -> ql.YieldTermStructure:
         nodes=data[name]
-        result=ql.DiscountCurve([ql.Date.from_date(date.fromisoformat(x[0])) for x in nodes],
-                                [x[1] for x in nodes],ql.Actual365Fixed())
-        result.enableExtrapolation()
-        return result
+        return DiscountCurveNodes(
+            tuple(date.fromisoformat(x[0]) for x in nodes),
+            tuple(x[1] for x in nodes),
+        ).to_quantlib(ql.Actual365Fixed())
     return ExposureUsdInEurClosure(date.fromisoformat(data['asof']),curve('usd_in_eur'),curve('eur1d'),
         curve('eur3m'),curve('usd3m'),data['spot_eur_usd'],
         tuple(ExposureUsdInEurPillar(x['kind'],x['key'],x['quote'],date.fromisoformat(x['maturity']),x['residual']) for x in data['pillars']),

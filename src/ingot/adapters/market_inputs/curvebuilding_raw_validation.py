@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
-from ingot.market_builders.curvebuilding_raw_contracts import (
+from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawError,
     _CONVENTION_FIELDS,
     _CURVE_RECIPES,

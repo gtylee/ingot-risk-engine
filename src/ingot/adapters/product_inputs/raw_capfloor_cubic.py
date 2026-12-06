@@ -19,7 +19,7 @@ from pathlib import Path
 import QuantLib as ql
 
 from ingot.capfloor.stripping import _native_helper
-from ingot.market_builders.exposure_usd import (ExposureUsdClosure,
+from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdClosure,
     ExposureUsdSources, build_exposure_usd_closure)
 from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase
 from .raw_capfloor_vol import build_raw_usd_normal_optionlets

@@ -10,14 +10,14 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources, build_eur_swap_curve_closure
-from ingot.market_builders.exposure_eur import ExposureEurSources, build_exposure_eur_closure
-from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure
-from ingot.market_builders.exposure_usd_in_eur import (
+from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
+from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     ExposureUsdInEurSources,
     build_exposure_usd_in_eur_closure,
 )
-from ingot.market_builders.curvebuilding_raw import CurveBuildingRawSources, build_curvebuilding_raw_curves
+from ingot.adapters.market_inputs.curvebuilding_raw import CurveBuildingRawSources, build_curvebuilding_raw_curves
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _curve_nodes,
     _normal_form,

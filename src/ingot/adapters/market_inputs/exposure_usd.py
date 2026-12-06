@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
+
 
 class ExposureUsdSourceError(ValueError):
     """The supplied files are not the supported Exposure USD curve specification."""
@@ -177,8 +179,10 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
         # Force the first calibration before constructing dependent helpers.
         usd1d.discount(first[-1][2].latestDate())
         first_pillars = tuple(ExposureUsdPillar('USD1D', segment, key, quotes[key], _date(helper.latestDate()), helper.impliedQuote(), helper.impliedQuote()-quotes[key]) for segment,key,helper in first)
-        usd1d = ql.DiscountCurve([ql.Settings.instance().evaluationDate] + [h.latestDate() for _,_,h in first], [1.0] + [usd1d.discount(h.latestDate()) for _,_,h in first], ql.Actual365Fixed())
-        usd1d.enableExtrapolation()
+        usd1d = DiscountCurveNodes.from_quantlib(
+            [ql.Settings.instance().evaluationDate] + [h.latestDate() for _,_,h in first],
+            [1.0] + [usd1d.discount(h.latestDate()) for _,_,h in first],
+        ).to_quantlib(ql.Actual365Fixed())
         discount = ql.YieldTermStructureHandle(usd1d)
         second = []
         for segment, convention, keys in _EXPECTED['USD3M']:
@@ -200,8 +204,10 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
         usd3m.discount(second[-1][2].latestDate())
         second_pillars = tuple(ExposureUsdPillar('USD3M', segment, key, quotes[key], _date(helper.latestDate()), helper.impliedQuote(), helper.impliedQuote()-quotes[key]) for segment,key,helper in second)
         pillars = first_pillars + second_pillars
-        usd3m = ql.DiscountCurve([ql.Settings.instance().evaluationDate] + [h.latestDate() for _,_,h in second], [1.0] + [usd3m.discount(h.latestDate()) for _,_,h in second], ql.Actual365Fixed())
-        usd3m.enableExtrapolation()
+        usd3m = DiscountCurveNodes.from_quantlib(
+            [ql.Settings.instance().evaluationDate] + [h.latestDate() for _,_,h in second],
+            [1.0] + [usd3m.discount(h.latestDate()) for _,_,h in second],
+        ).to_quantlib(ql.Actual365Fixed())
         hashes = tuple((name, sha256(getattr(sources,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market'))
         key_hash = sha256('\n'.join(p.key for p in pillars).encode()).hexdigest()
         return ExposureUsdClosure(sources.asof, usd1d, usd3m, pillars, hashes, key_hash)
@@ -222,17 +228,18 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
         'asof': sources.asof.isoformat(),
     })
     completed = subprocess.run(
-        [sys.executable, '-m', 'ingot.market_builders.exposure_usd', '--worker'],
+        [sys.executable, '-m', 'ingot.adapters.market_inputs.exposure_usd', '--worker'],
         input=request, text=True, capture_output=True, timeout=30, check=False,
     )
     if completed.returncode:
         raise ExposureUsdSourceError(completed.stderr.strip() or 'USD curve worker failed')
     result = json.loads(completed.stdout)
     def restore_curve(name: str) -> ql.YieldTermStructure:
-        dates = [ql.Date.from_date(date.fromisoformat(x[0])) for x in result[name]]
-        curve = ql.DiscountCurve(dates, [x[1] for x in result[name]], ql.Actual365Fixed())
-        curve.enableExtrapolation()
-        return curve
+        nodes = result[name]
+        return DiscountCurveNodes(
+            tuple(date.fromisoformat(x[0]) for x in nodes),
+            tuple(x[1] for x in nodes),
+        ).to_quantlib(ql.Actual365Fixed())
     return ExposureUsdClosure(
         date.fromisoformat(result['asof']), restore_curve('usd1d'), restore_curve('usd3m'),
         tuple(ExposureUsdPillar(p['curve'], p['segment'], p['key'], p['quote'],

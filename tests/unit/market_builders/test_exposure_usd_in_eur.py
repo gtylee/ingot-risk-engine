@@ -7,7 +7,7 @@ import sys
 import QuantLib as ql
 import pytest
 
-from ingot.market_builders.exposure_usd_in_eur import (
+from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     ExposureUsdInEurSourceError, ExposureUsdInEurSources,
     build_exposure_usd_in_eur_closure,
 )
@@ -108,7 +108,7 @@ def test_ambient_quantlib_state_cannot_change_discount_nodes():
     code='''
 from pathlib import Path
 import QuantLib as ql
-from ingot.market_builders.exposure_usd_in_eur import ExposureUsdInEurSources,build_exposure_usd_in_eur_closure
+from ingot.adapters.market_inputs.exposure_usd_in_eur import ExposureUsdInEurSources,build_exposure_usd_in_eur_closure
 p=Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
 s=ExposureUsdInEurSources(p/'curveconfig.xml',p/'conventions.xml',p/'market_20160205.txt')
 a=build_exposure_usd_in_eur_closure(s)

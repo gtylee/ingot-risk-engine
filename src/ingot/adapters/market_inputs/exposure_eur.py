@@ -16,7 +16,8 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market_builders.exposure_usd import _date, _period, _PINNED_SHA256
+from ingot.adapters.market_inputs.exposure_usd import _date, _period, _PINNED_SHA256
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
 
 
 class ExposureEurSourceError(ValueError):
@@ -141,9 +142,10 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
     raw1d = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,[h for _,_,h in first],ql.Actual365Fixed())
     raw1d.discount(first[-1][2].latestDate())
     first_pillars = tuple(ExposureEurPillar('EUR1D',seg,key,quotes[key],_date(h.latestDate()),h.impliedQuote()-quotes[key]) for seg,key,h in first)
-    eur1d = ql.DiscountCurve([ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in first],
-                             [1.0]+[raw1d.discount(h.latestDate()) for _,_,h in first],ql.Actual365Fixed())
-    eur1d.enableExtrapolation()
+    eur1d = DiscountCurveNodes.from_quantlib(
+        [ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in first],
+        [1.0]+[raw1d.discount(h.latestDate()) for _,_,h in first],
+    ).to_quantlib(ql.Actual365Fixed())
     second = []
     for segment, _, keys in _EXPECTED['EUR3M']:
         for key in keys:
@@ -162,9 +164,10 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
     raw3m = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,[h for _,_,h in second],ql.Actual365Fixed())
     raw3m.discount(second[-1][2].latestDate())
     second_pillars = tuple(ExposureEurPillar('EUR3M',seg,key,quotes[key],_date(h.latestDate()),h.impliedQuote()-quotes[key]) for seg,key,h in second)
-    eur3m = ql.DiscountCurve([ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in second],
-                             [1.0]+[raw3m.discount(h.latestDate()) for _,_,h in second],ql.Actual365Fixed())
-    eur3m.enableExtrapolation()
+    eur3m = DiscountCurveNodes.from_quantlib(
+        [ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in second],
+        [1.0]+[raw3m.discount(h.latestDate()) for _,_,h in second],
+    ).to_quantlib(ql.Actual365Fixed())
     pillars = first_pillars+second_pillars
     return ExposureEurClosure(s.asof,eur1d,eur3m,pillars,
         tuple((name,sha256(getattr(s,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market')),
@@ -175,17 +178,17 @@ def build_exposure_eur_closure(s: ExposureEurSources) -> ExposureEurClosure:
     """Bootstrap in a fresh interpreter and return fixed-node QuantLib curves."""
     request = json.dumps(dict(curveconfig=str(s.curveconfig.resolve()),conventions=str(s.conventions.resolve()),
                               market=str(s.market.resolve()),asof=s.asof.isoformat()))
-    run = subprocess.run([sys.executable,'-m','ingot.market_builders.exposure_eur','--worker'],
+    run = subprocess.run([sys.executable,'-m','ingot.adapters.market_inputs.exposure_eur','--worker'],
                          input=request,text=True,capture_output=True,timeout=30,check=False)
     if run.returncode:
         raise ExposureEurSourceError(run.stderr.strip() or 'EUR curve worker failed')
     data = json.loads(run.stdout)
     def curve(name: str) -> ql.YieldTermStructure:
         nodes = data[name]
-        result = ql.DiscountCurve([ql.Date.from_date(date.fromisoformat(x[0])) for x in nodes],
-                                  [x[1] for x in nodes],ql.Actual365Fixed())
-        result.enableExtrapolation()
-        return result
+        return DiscountCurveNodes(
+            tuple(date.fromisoformat(x[0]) for x in nodes),
+            tuple(x[1] for x in nodes),
+        ).to_quantlib(ql.Actual365Fixed())
     return ExposureEurClosure(date.fromisoformat(data['asof']),curve('eur1d'),curve('eur3m'),
         tuple(ExposureEurPillar(x['curve'],x['segment'],x['key'],x['quote'],date.fromisoformat(x['maturity']),x['residual']) for x in data['pillars']),
         tuple(tuple(x) for x in data['source_sha256']),data['quote_key_sha256'])

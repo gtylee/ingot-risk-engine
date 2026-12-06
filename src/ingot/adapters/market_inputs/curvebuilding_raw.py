@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import sys
 
-from ingot.market_builders.curvebuilding_raw_contracts import (
+from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     ORE_SOURCE_COMMIT,
     CurveBuildingRawClosure,
     CurveBuildingRawError,
     CurveBuildingRawPillar,
     CurveBuildingRawSources,
 )
-from ingot.market_builders.curvebuilding_raw_worker import _worker, build_curvebuilding_raw_curves
+from ingot.adapters.market_inputs.curvebuilding_raw_worker import _worker, build_curvebuilding_raw_curves
 
 if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
     try:

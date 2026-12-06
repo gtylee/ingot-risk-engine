@@ -5,7 +5,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.market_builders.curvebuilding_raw_contracts import (
+from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawError,
     _CURVE_RECIPES,
     _period,

@@ -5,12 +5,12 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.market_builders.curvebuilding_raw import (
+from ingot.adapters.market_inputs.curvebuilding_raw import (
     CurveBuildingRawError,
     CurveBuildingRawSources,
     build_curvebuilding_raw_curves,
 )
-from ingot.market_builders.exposure_eur import ExposureEurSources, build_exposure_eur_closure
+from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 
 
 EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")

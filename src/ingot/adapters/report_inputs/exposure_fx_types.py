@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.domain import EvaluatedFXForward, FXForward, PricingResult, RunRequest
-from ingot.market_builders.exposure_usd_in_eur import (
+from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     ExposureUsdInEurClosure,
     ExposureUsdInEurSources,
     build_exposure_usd_in_eur_closure,

@@ -16,8 +16,9 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market_builders.exposure_usd import (ExposureUsdSources,
+from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdSources,
     build_exposure_usd_closure, _PINNED_SHA256, _period, _date)
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
 
 
 class ExposureUsd6mSourceError(ValueError):
@@ -105,9 +106,7 @@ def _validate(sources: ExposureUsdSources) -> dict[str, float]:
 
 
 def _curve(days: list[ql.Date], dfs: list[float]) -> ql.YieldTermStructure:
-    result = ql.DiscountCurve(days,dfs,ql.Actual365Fixed())
-    result.enableExtrapolation()
-    return result
+    return DiscountCurveNodes.from_quantlib(days, dfs).to_quantlib(ql.Actual365Fixed())
 
 
 def _basis_fair(tenor: ql.Period, projection6: ql.YieldTermStructure,

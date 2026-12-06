@@ -15,8 +15,8 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from ingot.market_builders.exposure_usd_in_eur import (
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     ExposureUsdInEurSources, build_exposure_usd_in_eur_closure)
 from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade, read_raw_usd_capfloor_case
 from .raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets

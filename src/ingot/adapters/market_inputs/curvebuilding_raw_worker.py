@@ -10,7 +10,7 @@ import sys
 
 import QuantLib as ql
 
-from ingot.market_builders.curvebuilding_raw_contracts import (
+from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawClosure,
     CurveBuildingRawError,
     CurveBuildingRawPillar,
@@ -24,7 +24,7 @@ from ingot.market_builders.curvebuilding_raw_contracts import (
     _bootstrap,
     _series,
 )
-from ingot.market_builders.curvebuilding_raw_validation import (
+from ingot.adapters.market_inputs.curvebuilding_raw_validation import (
     _parse_curve_config,
     _quotes,
     _required_domestic_quotes,
@@ -33,8 +33,8 @@ from ingot.market_builders.curvebuilding_raw_validation import (
     _validate_curve_recipe,
     _validate_discount_ratio,
 )
-from ingot.market_builders.curvebuilding_raw_cross_currency import _cross_currency_curves
-from ingot.market_builders.curvebuilding_raw_domestic import _domestic_helpers
+from ingot.adapters.market_inputs.curvebuilding_raw_cross_currency import _cross_currency_curves
+from ingot.adapters.market_inputs.curvebuilding_raw_domestic import _domestic_helpers
 
 def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosure:
     if sources.asof != _ASOF:
@@ -116,7 +116,7 @@ def build_curvebuilding_raw_curves(sources: CurveBuildingRawSources) -> CurveBui
         "asof": sources.asof.isoformat(),
     })
     completed = subprocess.run(
-        [sys.executable, "-m", "ingot.market_builders.curvebuilding_raw", "--worker"],
+        [sys.executable, "-m", "ingot.adapters.market_inputs.curvebuilding_raw", "--worker"],
         input=request, text=True, capture_output=True, timeout=90, check=False,
     )
     if completed.returncode:

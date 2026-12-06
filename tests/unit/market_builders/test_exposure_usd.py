@@ -5,7 +5,7 @@ from pathlib import Path
 import QuantLib as ql
 import pytest
 
-from ingot.market_builders.exposure_usd import (
+from ingot.adapters.market_inputs.exposure_usd import (
     ExposureUsdSourceError, ExposureUsdSources, build_exposure_usd_closure,
 )
 
@@ -156,7 +156,7 @@ def test_ambient_globals_cannot_change_fixed_curves():
     code = """
 from pathlib import Path
 import QuantLib as ql
-from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 p = Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
 s = ExposureUsdSources(p/'curveconfig.xml', p/'conventions.xml', p/'market_20160205.txt')
 a = build_exposure_usd_closure(s)
