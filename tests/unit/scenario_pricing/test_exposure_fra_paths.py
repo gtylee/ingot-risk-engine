@@ -8,7 +8,10 @@ import pytest
 
 from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_path_curves
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_original_exposure_fra
-from ingot.adapters.scenario_inputs.exposure_fra_paths import price_exposure_fra_supplied_paths
+from ingot.adapters.scenario_inputs.exposure_fra_paths import (
+    price_exposure_fra_supplied_paths as _price_fra_with_context,
+)
+from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.adapters.scenario_inputs.exposure_product_closeout import (
     fra_closeout_inputs, closeout_with_selected_csa,
     domestic_bank_account_numeraire,
@@ -22,6 +25,11 @@ from ingot.simulation.random_streams import RandomStreamSpec
 
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+
+
+def _price_fra(source, paths, curves, models):
+    context = ExposureScenarioContext(source, paths, models)
+    return _price_fra_with_context(context, curves)
 
 
 def _case(fx_vol: float, count: int = 1):
@@ -54,7 +62,7 @@ def _first_netting_set(source):
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
 def test_zero_vol_t0_fixing_payment_and_maturity():
     source, curves, models, paths = _case(0)
-    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    result = _price_fra(source, paths, curves, models)
     assert result.scope.endswith("zero_rate_volatility")
     for trade, value in source.npv_eur.items():
         assert result.marks_eur[trade][0, 0] == pytest.approx(value, abs=1e-7)
@@ -74,13 +82,13 @@ def test_zero_vol_t0_fixing_payment_and_maturity():
         same_date * paths.fx_spot[usd_pay, 0], abs=1e-8)
     with pytest.raises(ValueError, match="source-resampled"):
         ordinary = price_original_exposure_fra(SOURCE)
-        price_exposure_fra_supplied_paths(ordinary, paths, curves, models)
+        _price_fra(ordinary, paths, curves, models)
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
 def test_original_fra_path_values_feed_resolved_active_csa_closeout():
     source, curves, models, paths = _case(0)
-    values = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    values = _price_fra(source, paths, curves, models)
     netting_set = _first_netting_set(source)
     inputs = fra_closeout_inputs(source, values, netting_set=netting_set)
     payment = min(row.payment_date for row in source.cashflows
@@ -116,7 +124,7 @@ def test_original_fra_path_values_feed_resolved_active_csa_closeout():
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
 def test_fra_closeout_adapter_rejects_marks_from_another_source_valuation():
     source, curves, models, paths = _case(0)
-    values = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    values = _price_fra(source, paths, curves, models)
     changed = replace(source, cashflows=source.cashflows[:-1])
     with pytest.raises(ValueError, match="do not match the selected source valuation"):
         fra_closeout_inputs(changed, values, netting_set=_first_netting_set(source))
@@ -125,7 +133,7 @@ def test_fra_closeout_adapter_rejects_marks_from_another_source_valuation():
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
 def test_stochastic_fx_deflated_gain_family_mean_within_five_standard_errors():
     source, curves, models, paths = _case(.15, 2500)
-    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    result = _price_fra(source, paths, curves, models)
     for trade, value in source.npv_eur.items():
         gain = result.deflated_gain(trade, source, paths)
         for row in gain:
@@ -140,7 +148,7 @@ def test_path_binding_rejects_changed_curve_and_stochastic_rate_model():
     changed = dict(curves)
     changed["EUR"] = replace(curves["EUR"], provenance="unrelated-curve")
     with pytest.raises(ValueError, match="curve differs"):
-        price_exposure_fra_supplied_paths(source, paths, changed, models)
+        _price_fra(source, paths, changed, models)
     stochastic = MultiCcyLgmParams(
         {"EUR": LGMParams.constant(.01, 0), "USD": LGMParams.constant(0, 0)},
         models.fx_vols, models.correlation)
@@ -150,8 +158,8 @@ def test_path_binding_rejects_changed_curve_and_stochastic_rate_model():
                                   source.market.roles["pricing"].local_to_eur("USD"),
                                   paths.grid, stream, "EUR", "USD", run_id="stochastic-rate-reject")
     with pytest.raises(ValueError, match="stochastic rates"):
-        price_exposure_fra_supplied_paths(source, alt_paths, curves, stochastic)
-    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+        _price_fra(source, alt_paths, curves, stochastic)
+    result = _price_fra(source, paths, curves, models)
     with pytest.raises(ValueError, match="matching scenario identity"):
         result.deflated_gain("fra1", source, replace(paths, identity=alt_paths.identity))
     with pytest.raises(ValueError, match="matching source valuation"):
@@ -169,7 +177,7 @@ def test_detached_gain_rejects_tampered_sampled_pricing_curve():
     import QuantLib as ql
 
     source, curves, models, paths = _case(0)
-    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    result = _price_fra(source, paths, curves, models)
     role = source.simulation_market.selected_role
     original = role.discount_curves["EUR"]
     dates = list(original.dates())
@@ -197,7 +205,7 @@ def test_same_node_quantlib_jump_at_payment_rejected_on_detached_join():
     import QuantLib as ql
 
     source, curves, models, paths = _case(0)
-    result = price_exposure_fra_supplied_paths(source, paths, curves, models)
+    result = _price_fra(source, paths, curves, models)
     role = source.simulation_market.selected_role
     original = role.discount_curves["EUR"]
     dates = list(original.dates())
@@ -238,9 +246,9 @@ def test_changed_no_jump_sampled_node_rejected_before_path_valuation():
         selected_role=replace(role, discount_curves={**role.discount_curves,
                                                      "EUR": changed_curve})))
     with pytest.raises(ValueError, match="canonical source resampling"):
-        price_exposure_fra_supplied_paths(changed, paths, curves, models)
+        _price_fra(changed, paths, curves, models)
     changed_fx = replace(source, simulation_market=replace(
         source.simulation_market,
         selected_role=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
     with pytest.raises(ValueError, match="canonical source resampling"):
-        price_exposure_fra_supplied_paths(changed_fx, paths, curves, models)
+        _price_fra(changed_fx, paths, curves, models)

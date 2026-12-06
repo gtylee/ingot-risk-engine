@@ -13,6 +13,7 @@ from ingot.cashflows.path_valuation import add_dated_cashflow_paths
 from ingot.adapters.ore_exposure_simulation_market import (
     build_exposure_fra_path_curves, build_exposure_fra_simulation_market)
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import ExposureFraPricingDiagnostic
+from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.lgm import LGMParams, parameter_fingerprint
@@ -106,8 +107,8 @@ def _require_canonical_sampled_pricing(source: ExposureFraPricingDiagnostic) -> 
 
 
 def price_exposure_fra_supplied_paths(
-    source: ExposureFraPricingDiagnostic, paths: DomesticGaussianPaths,
-    curves: Mapping[str, ContinuousCurveView], models: MultiCcyLgmParams,
+    context: ExposureScenarioContext[ExposureFraPricingDiagnostic],
+    curves: Mapping[str, ContinuousCurveView],
 ) -> ExposureFraPathValues:
     """Value original dated flows with source t0 rates and pathwise EUR/USD FX.
 
@@ -116,6 +117,12 @@ def price_exposure_fra_supplied_paths(
     Stochastic rate coupon projection and native cross-asset calibration are
     outside this bounded supplied-path diagnostic.
     """
+    if (not isinstance(context, ExposureScenarioContext)
+            or not isinstance(context.market, ExposureFraPricingDiagnostic)):
+        raise TypeError("FRA supplied paths require the resolved ExposureScenarioContext")
+    source, paths, models = context.market, context.paths, context.models
+    if context.historical_fixings is not None:
+        raise ValueError("FRA supplied paths use fixing values already bound to the source valuation")
     if source.curve_kind != "source_resampled_simulation_t0":
         raise ValueError("path cashflows require source-resampled simulation t0 pricing")
     _require_canonical_sampled_pricing(source)

@@ -5,11 +5,10 @@ from datetime import date
 from math import isfinite
 from typing import Mapping
 
-from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.lgm import DiscountCurve
-from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.products.ccs import CCSContractBook, ResetNotional
 from ingot.adapters.ore_exposure_market import ExposureMarketAssembly
+from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.scenario_pricing.ccs import (CCSPathPricingBindings,
                                          price_ccs_path_economics)
 
@@ -41,10 +40,10 @@ def _historical_fx_per_foreign(book: CCSContractBook,
 
 
 def price_exposure_ccs_paths(
-    book: CCSContractBook, paths: DomesticGaussianPaths,
-    models: MultiCcyLgmParams, discount_curves: Mapping[str, DiscountCurve],
+    book: CCSContractBook,
+    context: ExposureScenarioContext[ExposureMarketAssembly],
+    discount_curves: Mapping[str, DiscountCurve],
     projection_curves: Mapping[str, DiscountCurve], *, initial_fx_spot: float,
-    source_market: ExposureMarketAssembly,
 ) -> ExposureCCSPathValues:
     """Validate original Exposure bindings, then value resolved CCS path economics.
 
@@ -52,9 +51,16 @@ def price_exposure_ccs_paths(
     resolution, and provenance. Conditional Gaussian valuation runs in the
     simulation and scenario-pricing layers against these typed bindings.
     """
+    if (not isinstance(context, ExposureScenarioContext)
+            or not isinstance(context.market, ExposureMarketAssembly)):
+        raise TypeError("CCS path valuation requires a resolved ExposureScenarioContext")
+    paths, models, source_market = context.paths, context.models, context.market
     spec, observed_fixings, projection_fingerprints, fixing_source_sha256 = _validate(
         book, paths, models, discount_curves, projection_curves, initial_fx_spot,
         source_market)
+    if (context.historical_fixings is not None
+            and dict(context.historical_fixings) != observed_fixings):
+        raise ExposureCCSPathError("scenario context fixings differ from the pinned CCS source")
     asof = paths.grid.calendar_dates[0]
     reset_adjustments = _fx_reset_adjustments(book, discount_curves, asof)
     bindings = CCSPathPricingBindings(

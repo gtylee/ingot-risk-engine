@@ -5,6 +5,7 @@ from ingot.adapters.scenario_inputs.exposure_capfloor_paths import (
     price_exposure_capfloor_domestic_paths,
 )
 from ingot.adapters.scenario_inputs.exposure_fx_paths import price_exposure_fx_domestic_paths
+from ingot.adapters.scenario_inputs.exposure_path_market import ExposurePathMarket
 from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.adapters.scenario_inputs.exposure_stochastic_path_types import ExposureStochasticPathValues
 
@@ -16,6 +17,8 @@ def price_original_exposure_paths(
     if not isinstance(context, ExposureScenarioContext):
         raise TypeError("a resolved ExposureScenarioContext is required")
     market = context.market
+    if not isinstance(market, ExposurePathMarket):
+        raise TypeError("cap/floor and FX path valuation require their configured market binding")
     market.assert_sources_unchanged()
     products = set(market.assembly.product_types)
     if products == {"CapFloor"}:

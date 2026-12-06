@@ -16,6 +16,7 @@ from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_origina
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_pricing import price_exposure_ccs_paths
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
+from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.adapters.scenario_inputs.exposure_product_closeout import (
     ccs_closeout_inputs, closeout_with_selected_csa,
     domestic_bank_account_numeraire,
@@ -35,6 +36,13 @@ ENTRY = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_cap
 ORE = Path("/Users/gordonlee/Documents/Engine")
 PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 ASOF = date(2016, 2, 5)
+
+
+def _price_ccs(book, paths, models, curves, projections, *, initial_fx_spot, source_market):
+    context = ExposureScenarioContext(source_market, paths, models)
+    return price_exposure_ccs_paths(
+        book, context, curves, projections, initial_fx_spot=initial_fx_spot,
+    )
 
 
 def _raw(path: str) -> bytes:
@@ -110,7 +118,7 @@ def zero_vol_path_values(setup):
     # Both deterministic path checks share this same four-path zero-vol run.
     book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.0, fx_vol=0.0, count=4)
-    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+    values = _price_ccs(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
     return setup, paths, values
 
@@ -128,7 +136,7 @@ def test_zero_vol_limit_matches_independent_deterministic_ccs(zero_vol_path_valu
 def test_deterministic_report_population_reuses_bound_path_marks(setup):
     book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.004, fx_vol=0.04, count=2)
-    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+    values = _price_ccs(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
     population = build_original_exposure_ccs_reports(ENTRY, path_values=values)
     assert population.path_values is values
@@ -176,7 +184,7 @@ def test_original_ccs_path_values_feed_resolved_active_csa_closeout(zero_vol_pat
 def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
     book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.004, fx_vol=0.08, count=8)
-    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+    values = _price_ccs(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
     trade = "XCCY_Swap_EUR_USD_RESET"
     first_reset = next(c for c in book.contracts[2].coupons
@@ -235,7 +243,7 @@ def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
 def test_deflated_ccs_gain_is_a_martingale_within_sampling_error(setup):
     book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.002, fx_vol=0.04, count=512)
-    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
+    values = _price_ccs(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
     gain = values.deflated_gain("XCCY_Swap_EUR_USD_RESET", paths)
     reference = float(gain[0].mean())
@@ -253,14 +261,21 @@ def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
     wrong_orientation = MultiCcyLgmParams(models.ir_params,
         {"EUR/USD": ((), (0.0,))}, models.correlation)
     with pytest.raises(ExposureCCSPathError, match="EUR/USD paths"):
-        price_exposure_ccs_paths(book, paths, wrong_orientation, curves, projections,
+        _price_ccs(book, paths, wrong_orientation, curves, projections,
                                  initial_fx_spot=spot, source_market=market)
     source_hashes = dict(market.source_sha256)
     source_hashes["fixingDataFile"] = "0" * 64
     unbound_fixing_source = replace(market, source_sha256=source_hashes)
     with pytest.raises(ExposureCCSPathError, match="historical fixings differ"):
-        price_exposure_ccs_paths(book, paths, models, curves, projections,
+        _price_ccs(book, paths, models, curves, projections,
                                  initial_fx_spot=spot, source_market=unbound_fixing_source)
+    context_fixings = ExposureScenarioContext(
+        market, paths, models, {("EURUSD", ASOF): spot},
+    )
+    with pytest.raises(ExposureCCSPathError, match="context fixings differ"):
+        price_exposure_ccs_paths(
+            book, context_fixings, curves, projections, initial_fx_spot=spot,
+        )
 
 
 def test_alternate_currency_and_curve_identity_fail_closed(setup):
@@ -271,12 +286,12 @@ def test_alternate_currency_and_curve_identity_fail_closed(setup):
     alternate_paths = replace(paths, identity=alternate_identity,
                               foreign_currency="GBP")
     with pytest.raises(ExposureCCSPathError, match="original EUR/USD"):
-        price_exposure_ccs_paths(book, alternate_paths, models, curves, projections,
+        _price_ccs(book, alternate_paths, models, curves, projections,
                                  initial_fx_spot=spot, source_market=market)
 
     alternate_curves = dict(curves)
     alternate_curves["EUR"] = replace(
         curves["EUR"], provenance=curves["EUR"].provenance + ":independent-identity")
     with pytest.raises(ExposureCCSPathError, match="EUR source discount curve differs"):
-        price_exposure_ccs_paths(book, paths, models, alternate_curves, projections,
+        _price_ccs(book, paths, models, alternate_curves, projections,
                                  initial_fx_spot=spot, source_market=market)

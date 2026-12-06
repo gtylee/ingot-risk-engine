@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
@@ -51,6 +52,11 @@ class ExposurePathMarket:
             {name: Path(path).resolve() for name, path in self.source_files.items()}))
         if set(self.source_sha256) != set(self.source_files):
             raise ExposurePathMarketError("every path valuation source hash needs its source file")
+
+    @property
+    def asof(self) -> date:
+        """Configured valuation date exposed to the shared scenario context."""
+        return self.assembly.asof
 
     def assert_sources_unchanged(self) -> None:
         """Reject source edits made after the market and contracts were resolved."""

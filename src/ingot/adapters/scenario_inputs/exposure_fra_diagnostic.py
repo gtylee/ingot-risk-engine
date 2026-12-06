@@ -65,6 +65,11 @@ class ExposureFraPricingDiagnostic:
         return "source_resampled_simulation_t0" if self.simulation_market else "ordinary_pricing"
 
     @property
+    def asof(self) -> date:
+        """Resolved ORE valuation clock used by the supplied-path adapter."""
+        return self.market.asof
+
+    @property
     def valuation_role(self):
         return self.simulation_market.selected_role if self.simulation_market else self.market.roles["pricing"]
 
