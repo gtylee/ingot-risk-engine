@@ -1,5 +1,5 @@
 from datetime import date
-from math import exp, pi, sqrt
+from math import erf, exp, pi, sqrt
 from pathlib import Path
 from dataclasses import replace
 from xml.etree import ElementTree as ET
@@ -10,13 +10,37 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
 from ingot.calibration.lgm.pro_rata import (
-    compile_pro_rata_cashflows, price_pro_rata_swaption)
+    _ProRataPricingTerms, _alpha_zeta, _compile_pricing_terms,
+    _exercise_boundary, compile_pro_rata_cashflows, price_pro_rata_swaption)
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+
+
+def _fixed96_exercise_boundary(terms, zeta):
+    def signed_swap(state):
+        return sum(c * exp(-h * state - .5 * h * h * zeta)
+                   for c, h in zip(terms.coefficients, terms.loadings)) - terms.constant
+
+    width = max(.1, 10. * sqrt(zeta))
+    left, right = -width, width
+    for _ in range(24):
+        if signed_swap(left) > 0 > signed_swap(right):
+            break
+        left *= 2.
+        right *= 2.
+    else:
+        raise ArithmeticError("reference exercise boundary is unbracketed")
+    for _ in range(96):
+        middle = .5 * (left + right)
+        if signed_swap(middle) > 0:
+            left = middle
+        else:
+            right = middle
+    return .5 * (left + right)
 
 
 @pytest.fixture(scope="module")
@@ -40,6 +64,64 @@ def test_source_clock_and_eleven_market_prices(actual,fit):
     assert max(abs(x) for x in fit.price_residuals) < 1e-8
     assert fit.alpha_values[0] == pytest.approx(.002723325977822455, abs=1e-10)
     assert fit.alpha_values[-1] == pytest.approx(.004543448635407187, abs=1e-10)
+
+
+def test_safeguarded_exercise_root_preserves_legacy_selection(actual):
+    source = _ProRataPricingTerms(
+        1.0, (.05, .2, .8, 1.4), (1.1, .002, 2.7, .4), 1.35, True)
+    cancellation = _ProRataPricingTerms(
+        2.0, (.08, .4, 1.1), (1e8, .0001, 1e8), 1.993808e8, False)
+    deep_itm = _ProRataPricingTerms(
+        1.0, (.1, .3, .7), (1e6, 2e6, 3e6), 1.0, True)
+    deep_otm = _ProRataPricingTerms(
+        1.0, (.1, .3, .7), (1e-3, .5, 1.2), 10.0, False)
+    non_monotone = _ProRataPricingTerms(
+        1.0, (.1, .5, 1.0), (2.0, -2.0, 1.0), 1.0, True)
+    cases = ((source, .03), (cancellation, .02), (deep_itm, .01),
+             (deep_otm, .04), (non_monotone, 1.0))
+    for terms, zeta in cases:
+        root = _exercise_boundary(terms, zeta)
+        reference = _fixed96_exercise_boundary(terms, zeta)
+        assert root == pytest.approx(reference, rel=0.0, abs=2e-14)
+    # The mixed-sign payoff has three crossings; keep the fixed-bisection
+    # selection at the original bracket's first sign transition.
+    assert _exercise_boundary(non_monotone, 1.0) == _fixed96_exercise_boundary(
+        non_monotone, 1.0)
+
+
+def test_negative_rate_and_coupon_cashflow_terms_keep_fixed96_price(actual):
+    inst = actual.basket.instruments[0]
+    source_cashflows = compile_pro_rata_cashflows(
+        inst, actual.discount, actual.projection)
+    negative_cashflows = replace(source_cashflows,
+        settlement_discount=1.001,
+        fixed_discounts=tuple(1.0002 + index * .0001
+                              for index in range(len(source_cashflows.fixed_discounts))),
+        fixed_amount_corrections=tuple(-.0001 - index * 1e-6
+                                       for index in range(len(source_cashflows.fixed_amount_corrections))),
+        settlement_correction=-.01)
+    assert negative_cashflows.settlement_discount > 1.0
+    assert all(value > 1.0 for value in negative_cashflows.fixed_discounts)
+    assert all(value < 0.0 for value in negative_cashflows.fixed_amount_corrections)
+    terms = _compile_pricing_terms(inst, negative_cashflows,
+        model_clock="ACT/360", kappa=.03)
+    alpha_values = (.003,)
+    zeta = _alpha_zeta(terms.expiry, (), alpha_values)
+    root = _exercise_boundary(terms, zeta)
+    assert root == pytest.approx(_fixed96_exercise_boundary(terms, zeta),
+                                 rel=0.0, abs=2e-14)
+    actual_price = price_pro_rata_swaption(inst, negative_cashflows, (), alpha_values,
+        model_clock="ACT/360", kappa=.03)
+    scale = sqrt(zeta)
+    if terms.payer:
+        reference_price = (terms.constant * .5 * (1. + erf(-root / scale / sqrt(2.)))
+            - sum(c * .5 * (1. + erf(-(root + h * zeta) / scale / sqrt(2.)))
+                  for c, h in zip(terms.coefficients, terms.loadings)))
+    else:
+        reference_price = (sum(c * .5 * (1. + erf((root + h * zeta) / scale / sqrt(2.)))
+            for c, h in zip(terms.coefficients, terms.loadings))
+            - terms.constant * .5 * (1. + erf(root / scale / sqrt(2.))))
+    assert actual_price == pytest.approx(reference_price, rel=0.0, abs=2e-13)
 
 
 def test_prorata_corrections_recover_ql_floating_pv_and_zero_alpha_parity(actual):

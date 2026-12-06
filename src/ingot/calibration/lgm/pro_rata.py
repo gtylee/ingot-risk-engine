@@ -90,15 +90,20 @@ def _alpha_zeta(expiry: float, alpha_times: tuple[float, ...],
     return total
 
 
-def _price_from_terms(terms: _ProRataPricingTerms, zeta: float) -> float:
+def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
     coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
-    if zeta <= 1e-24:
-        sign = -1.0 if terms.payer else 1.0
-        return max(sign * (sum(coefficients) - constant), 0.0)
-
     def signed_swap(state: float) -> float:
         return sum(c * exp(-h * state - 0.5 * h * h * zeta)
                    for c, h in zip(coefficients, loadings)) - constant
+
+    def value_and_derivative(state: float) -> tuple[float, float]:
+        total = derivative = 0.0
+        for coefficient, loading in zip(coefficients, loadings):
+            term = coefficient * exp(
+                -loading * state - 0.5 * loading * loading * zeta)
+            total += term
+            derivative -= loading * term
+        return total - constant, derivative
 
     width = max(0.1, 10.0 * sqrt(zeta))
     left, right = -width, width
@@ -109,13 +114,52 @@ def _price_from_terms(terms: _ProRataPricingTerms, zeta: float) -> float:
         right *= 2.0
     else:
         raise ArithmeticError("proRata exercise boundary is unbracketed")
+
+    # Positive bond coefficients and loadings guarantee a monotone decreasing
+    # exercise function. Use safeguarded Newton only in that provable case;
+    # mixed-sign or unusual terms retain the original bisection root choice.
+    monotone = (all(c >= 0.0 and h >= 0.0 for c, h in zip(coefficients, loadings))
+                and any(c > 0.0 and h > 0.0
+                        for c, h in zip(coefficients, loadings)))
+    if monotone:
+        state = 0.5 * (left + right)
+        for _ in range(12):
+            value, derivative = value_and_derivative(state)
+            if value == 0.0:
+                return state
+            if value > 0:
+                left = state
+            else:
+                right = state
+            if not isfinite(derivative) or derivative >= 0.0:
+                break
+            candidate = state - value / derivative
+            if not isfinite(candidate) or not left < candidate < right:
+                candidate = 0.5 * (left + right)
+            if candidate == state:
+                break
+            state = candidate
+
+    # Refine to floating-point adjacency, using the exact sign choices from
+    # the fixed-step reference solver. No price or volatility tolerance is
+    # introduced by the accelerated root solve.
     for _ in range(96):
         middle = 0.5 * (left + right)
+        if middle == left or middle == right:
+            break
         if signed_swap(middle) > 0:
             left = middle
         else:
             right = middle
-    root = 0.5 * (left + right)
+    return 0.5 * (left + right)
+
+
+def _price_from_terms(terms: _ProRataPricingTerms, zeta: float) -> float:
+    coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
+    if zeta <= 1e-24:
+        sign = -1.0 if terms.payer else 1.0
+        return max(sign * (sum(coefficients) - constant), 0.0)
+    root = _exercise_boundary(terms, zeta)
     scale = sqrt(zeta)
     if terms.payer:
         price = (constant * _normal_cdf(-root / scale)
