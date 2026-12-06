@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import csv
+from hashlib import sha256
 import importlib.util
 import json
 import sys
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -115,6 +117,105 @@ class MemorySource:
 
     def read(self, path: str) -> bytes:
         return self._values[path]
+
+
+def test_minimal_setup_pythonore_reference_view_is_explicit_and_pinned(tmp_path):
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("""<ORE><Markets>
+      <Parameter name="lgmcalibration">libor</Parameter>
+      <Parameter name="fxcalibration">libor</Parameter>
+      <Parameter name="pricing">libor</Parameter>
+      <Parameter name="simulation">libor</Parameter>
+    </Markets></ORE>""", encoding="utf-8")
+    case = {
+        "entrypoint": runner.MINIMAL_SETUP_ENTRYPOINT,
+        "source_xml_sha256": runner.MINIMAL_SETUP_SOURCE_ORE_SHA256,
+    }
+
+    projection = runner._normalize_minimal_setup_pythonore_selector(
+        runner.MINIMAL_SETUP_SOURCE_COMMIT, case, entrypoint)
+
+    assert projection["status"] == "SOURCE_BOUNDED_REFERENCE_VIEW"
+    assert projection["source_entrypoint_sha256"] == runner.MINIMAL_SETUP_SOURCE_ORE_SHA256
+    assert projection["projected_entrypoint_sha256"] == sha256(
+        entrypoint.read_bytes()).hexdigest()
+    root = ET.parse(entrypoint).getroot()
+    assert [(row.get("name"), row.text) for row in root.findall("./Markets/Parameter")] == [
+        (name, "default") for name, _ in runner.MINIMAL_SETUP_PYTHONORE_SELECTOR_VIEW]
+
+
+def test_minimal_setup_pythonore_reference_view_rejects_wrong_source(tmp_path):
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("<ORE><Markets/></ORE>", encoding="utf-8")
+    case = {"entrypoint": runner.MINIMAL_SETUP_ENTRYPOINT,
+            "source_xml_sha256": "0" * 64}
+
+    with pytest.raises(ValueError, match="pinned raw ore.xml"):
+        runner._normalize_minimal_setup_pythonore_selector(
+            runner.MINIMAL_SETUP_SOURCE_COMMIT, case, entrypoint)
+
+
+def _xva_csv(*, cva_delta=0.0, dva_delta=0.0):
+    schema = runner.REPORT_SCHEMAS["xva"]
+    output = __import__("io").StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(schema.columns)
+    for trade_id in ("", "Swap_20y"):
+        row = []
+        for name in schema.columns:
+            if name == "#TradeId":
+                value = trade_id
+            elif name == "NettingSetId":
+                value = "CPTY_A"
+            elif name == "AllocationMethod":
+                value = "None"
+            elif name == "CVA":
+                value = str(10.0 + cva_delta)
+            elif name == "DVA":
+                value = str(20.0 + dva_delta)
+            elif name in schema.numeric:
+                value = "0.0"
+            else:
+                value = ""
+            row.append(value)
+        writer.writerow(row)
+    return output.getvalue().encode()
+
+
+def test_minimal_setup_recorded_xva_is_reported_as_diagnostic_not_acceptance(tmp_path):
+    reference_path = "Examples/MinimalSetup/ExpectedOutput/xva.csv"
+    source = MemorySource({reference_path: _xva_csv()})
+    case = {"case_root": "Examples/MinimalSetup"}
+    (tmp_path / "xva.csv").write_bytes(_xva_csv(cva_delta=2.5, dva_delta=0.5))
+
+    result = runner._compare_minimal_setup_recorded_xva(source, case, tmp_path)
+
+    assert result["classification"] == "DIAGNOSTIC_ONLY"
+    assert result["status"] == "DIFFERS_FROM_RECORDED"
+    assert result["structural_schema_and_keys"] == "PASS"
+    assert result["max_absolute_error_by_column_eur"]["CVA"] == 2.5
+    assert result["max_absolute_error_by_column_eur"]["DVA"] == 0.5
+    assert result["native_numerical_acceptance"] == "NOT_RUN"
+
+
+def test_minimal_setup_xva_recorded_diagnostic_never_accepts_original_request():
+    case = _acceptance_case(
+        runner.MINIMAL_SETUP_ENTRYPOINT,
+        original_status="INCOMPLETE_REQUESTED_ANALYTICS")
+    case["ingot_original"]["recorded_minimal_setup_xva_diagnostic"] = {
+        "classification": "DIAGNOSTIC_ONLY", "status": "DIFFERS_FROM_RECORDED",
+        "max_absolute_error_by_column_eur": {"CVA": 420.1539},
+    }
+
+    report = runner._numerical_acceptance_evidence(
+        [case], compare_recorded=True, compare_pythonore=False, reference_lanes=[])
+
+    assert report["numerical_acceptance_status"] == "NOT_ACHIEVED"
+    assert report["minimal_setup_xva_recorded_output_diagnostic_status"] == "DIFFERS_FROM_RECORDED"
+    evidence = report["numerical_evidence_by_case"][0]
+    assert evidence["recorded_minimal_setup_xva_diagnostic_status"] == "DIFFERS_FROM_RECORDED"
+    assert evidence["fresh_matched_native_acceptance_status"] == "NOT_RUN"
+    assert "RECORDED_MINIMAL_SETUP_XVA_DIAGNOSTIC_ONLY" in evidence["numerical_acceptance_basis"]
 
 
 def source_case() -> MemorySource:

@@ -113,6 +113,13 @@ MINIMAL_SETUP_PARTIAL_VALIDATION_SCOPE = (
     "internal consistency checks, including rounded ORE cube/report rows against the "
     "higher-precision diagnostic cube; source pricing and XVA are not independently repriced."
 )
+MINIMAL_SETUP_ENTRYPOINT = "Examples/MinimalSetup/Input/ore.xml"
+MINIMAL_SETUP_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+MINIMAL_SETUP_SOURCE_ORE_SHA256 = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
+MINIMAL_SETUP_PYTHONORE_SELECTOR_VIEW = (
+    ("lgmcalibration", "libor"), ("fxcalibration", "libor"),
+    ("pricing", "libor"), ("simulation", "libor"),
+)
 
 sys.path.insert(0, str(REPO / "scripts"))
 import ore_example_inventory as inventory  # noqa: E402
@@ -128,7 +135,7 @@ from ingot.validation.fast.ore_simulation_artifacts import (  # noqa: E402
     read_ore_aggregation_scenario_data,
     read_ore_npv_cube,
 )
-from ingot.validation.compare import compare_csv  # noqa: E402
+from ingot.validation.compare import ComparisonError, compare_csv  # noqa: E402
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -1435,6 +1442,9 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
             payload["status"] = "INCOMPLETE_REPORT_MANIFEST"
             payload["manifest_error"] = f"{type(exc).__name__}: {exc}"
             return payload
+        if compare_recorded:
+            payload["recorded_minimal_setup_xva_diagnostic"] = (
+                _compare_minimal_setup_recorded_xva(source, case, output_root))
         payload["status"] = "INCOMPLETE_REQUESTED_ANALYTICS"
         payload["accepted_as_full_example"] = False
         payload.update(_partial_diagnostic_validation_metadata())
@@ -1487,6 +1497,17 @@ def _pythonore_lane(source: inventory.GitSource, case: dict[str, Any], lane_root
     entrypoint = case_root / entry_rel
     active = _analytics_from_file(entrypoint)
     try:
+        selector_projection = _normalize_minimal_setup_pythonore_selector(
+            source.commit, case, entrypoint)
+    except (OSError, ET.ParseError, ValueError) as exc:
+        return {"status": "REFERENCE_INPUT_BLOCKED",
+                "reference_input_error": f"{type(exc).__name__}: {exc}",
+                "staging": staged, "pin": expected_commit}
+    if selector_projection is not None:
+        staged["effective_xml_sha256"] = selector_projection["projected_entrypoint_sha256"]
+        staged["staged_input_sha256"][case["entrypoint"]] = selector_projection[
+            "projected_entrypoint_sha256"]
+    try:
         _validated_input_directory(entrypoint, case_root, examples_root)
     except ValueError as exc:
         return {"status": "PARSE_UNSUPPORTED", "input_path_error": str(exc),
@@ -1502,9 +1523,16 @@ def _pythonore_lane(source: inventory.GitSource, case: dict[str, Any], lane_root
                                "root": str(pyroot), "execution": execution,
                                "active_analytics": [item["type"] for item in active]}
     if execution.get("exit_code") != 0:
-        payload["status"] = "EXECUTION_FAILURE"
+        if "input-only rates pricing supports exactly one vanilla swap" in execution.get("stderr", ""):
+            payload["status"] = "REFERENCE_SCOPE_UNSUPPORTED"
+            payload["scope_blocker"] = "the pinned PythonORE input-only pricing adapter supports exactly one vanilla swap"
+        else:
+            payload["status"] = "EXECUTION_FAILURE"
         return payload
-    manifest = build_report_manifest(output_root, active)
+    if selector_projection is not None:
+        payload["reference_input_projection"] = selector_projection
+    case_output_root = (output_root / PurePosixPath(case["case_root"]).name).resolve()
+    manifest = build_report_manifest(case_output_root, active)
     payload["report_manifest"] = manifest
     payload["status"] = "PRICING_ONLY" if derived and manifest["complete"] else (
         "INCOMPLETE_REPORT_MANIFEST" if not manifest["complete"] else
@@ -1539,6 +1567,116 @@ def compare_manifests(ingot: dict[str, Any], reference: dict[str, Any]) -> dict[
     return {"status": "PASS", "comparisons": comparisons}
 
 
+def _normalize_minimal_setup_pythonore_selector(
+    source_commit: str, case: dict[str, Any], entrypoint: Path,
+) -> dict[str, Any] | None:
+    """Map the pinned ORE alias to its one source-proven PythonORE default view."""
+    if case.get("entrypoint") != MINIMAL_SETUP_ENTRYPOINT:
+        return None
+    if (source_commit != MINIMAL_SETUP_SOURCE_COMMIT
+            or case.get("source_xml_sha256") != MINIMAL_SETUP_SOURCE_ORE_SHA256):
+        raise ValueError("MinimalSetup PythonORE selector mapping requires the pinned raw ore.xml")
+    raw = entrypoint.read_bytes()
+    root = ET.fromstring(raw)
+    selected = tuple((node.get("name", ""), (node.text or "").strip())
+                     for node in root.findall("./Markets/Parameter"))
+    if selected != MINIMAL_SETUP_PYTHONORE_SELECTOR_VIEW:
+        raise ValueError("MinimalSetup PythonORE selector mapping differs from pinned ORE input")
+    for node in root.findall("./Markets/Parameter"):
+        node.text = "default"
+    projected = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    entrypoint.write_bytes(projected)
+    return {
+        "status": "SOURCE_BOUNDED_REFERENCE_VIEW",
+        "source_commit": source_commit,
+        "source_entrypoint_sha256": case["source_xml_sha256"],
+        "source_markets_selectors": [list(row) for row in selected],
+        "pythonore_resolved_markets_selectors": [[name, "default"] for name, _ in selected],
+        "reason": "Pinned ORE resolves libor to its sole default market; this PythonORE pin requires the resolved ID explicitly.",
+        "projected_entrypoint_sha256": sha256_bytes(projected),
+    }
+
+
+def _normalize_minimal_setup_xva_aggregate_key(payload: bytes) -> bytes:
+    """Give the blank ORE netting aggregate row a stable comparison key."""
+    stream = io.StringIO(payload.decode("utf-8-sig"), newline="")
+    rows = list(csv.reader(stream, strict=True))
+    if not rows or not rows[0] or rows[0][0] != "#TradeId":
+        raise ValueError("MinimalSetup xva.csv has no ORE TradeId header")
+    if any(len(row) != len(rows[0]) for row in rows[1:]):
+        raise ValueError("MinimalSetup xva.csv contains a malformed row")
+    for row in rows[1:]:
+        if row[0] == "":
+            row[0] = "<NETTING_SET_AGGREGATE>"
+    output = io.StringIO(newline="")
+    csv.writer(output, lineterminator="\n").writerows(rows)
+    return output.getvalue().encode("utf-8")
+
+
+def _compare_minimal_setup_recorded_xva(
+    source: inventory.GitSource, case: dict[str, Any], output_root: Path,
+) -> dict[str, Any]:
+    """Compare computed XVA to recorded ORE rows as diagnostics, never acceptance."""
+    reference_path = f"{case['case_root']}/ExpectedOutput/xva.csv"
+    if reference_path not in source.files:
+        return {"classification": "DIAGNOSTIC_ONLY", "status": "NOT_AVAILABLE",
+                "reference_path": reference_path, "native_numerical_acceptance": "NOT_RUN"}
+    candidate_path = output_root / "xva.csv"
+    if candidate_path.is_symlink() or not candidate_path.is_file():
+        raise ValueError("computed MinimalSetup xva.csv is missing or unsafe")
+    reference_raw = source.read(reference_path)
+    candidate_raw = candidate_path.read_bytes()
+    try:
+        reference = _normalize_minimal_setup_xva_aggregate_key(reference_raw)
+        candidate = _normalize_minimal_setup_xva_aggregate_key(candidate_raw)
+    except (UnicodeDecodeError, csv.Error, ValueError) as exc:
+        return {"classification": "DIAGNOSTIC_ONLY", "status": "STRUCTURAL_MISMATCH",
+                "reference_path": reference_path, "error": str(exc),
+                "native_numerical_acceptance": "NOT_RUN"}
+    schema = REPORT_SCHEMAS["xva"]
+    strict_tolerances = {name: (field.atol, field.rtol)
+                         for name, field in schema.numeric.items()}
+    with tempfile.TemporaryDirectory(prefix="minimal-setup-recorded-xva-") as temporary:
+        reference_file = Path(temporary) / "recorded-xva.csv"
+        candidate_file = Path(temporary) / "computed-xva.csv"
+        reference_file.write_bytes(reference)
+        candidate_file.write_bytes(candidate)
+        try:
+            comparison = compare_csv(
+                reference_file, candidate_file, key_columns=schema.keys,
+                numeric_columns=tuple(schema.numeric), tolerances=strict_tolerances)
+            numeric_status = "WITHIN_REPORT_TOLERANCES"
+        except ComparisonError:
+            wide_tolerances = {name: (1e300, 0.0) for name in schema.numeric}
+            try:
+                comparison = compare_csv(
+                    reference_file, candidate_file, key_columns=schema.keys,
+                    numeric_columns=tuple(schema.numeric), tolerances=wide_tolerances)
+            except ComparisonError as exc:
+                return {
+                    "classification": "DIAGNOSTIC_ONLY", "status": "STRUCTURAL_MISMATCH",
+                    "reference_path": reference_path,
+                    "reference_sha256": sha256_bytes(reference_raw),
+                    "candidate_sha256": sha256_bytes(candidate_raw),
+                    "error": str(exc), "native_numerical_acceptance": "NOT_RUN",
+                }
+            numeric_status = "DIFFERS_FROM_RECORDED"
+    return {
+        "classification": "DIAGNOSTIC_ONLY", "status": numeric_status,
+        "reference_path": reference_path, "reference_commit": source.commit,
+        "reference_sha256": sha256_bytes(reference_raw),
+        "candidate_sha256": sha256_bytes(candidate_raw),
+        "structural_schema_and_keys": "PASS",
+        "numeric_tolerance_status": numeric_status,
+        "max_absolute_error_by_column_eur": comparison.max_absolute_error,
+        "comparison_tolerances": {name: list(value)
+                                   for name, value in strict_tolerances.items()},
+        "empty_trade_id_key_normalization": "<NETTING_SET_AGGREGATE>",
+        "reason": "Historical rows are compared after pricing; the INGOT path model and calibration are not native-equivalent.",
+        "native_numerical_acceptance": "NOT_RUN",
+    }
+
+
 def _numerical_acceptance_evidence(
     records: list[dict[str, Any]], *, compare_recorded: bool,
     compare_pythonore: bool, reference_lanes: list[str],
@@ -1560,6 +1698,13 @@ def _numerical_acceptance_evidence(
         evidence_basis: list[str] = []
 
         recorded_status = "NOT_RUN"
+        recorded_xva_diagnostic = original.get("recorded_minimal_setup_xva_diagnostic", {})
+        recorded_xva_status = "NOT_RUN"
+        if recorded_xva_diagnostic:
+            recorded_xva_status = recorded_xva_diagnostic.get("status", "NOT_RUN")
+            if recorded_xva_status != "NOT_AVAILABLE":
+                any_comparison_ran = True
+                evidence_basis.append("RECORDED_MINIMAL_SETUP_XVA_DIAGNOSTIC_ONLY")
         if compare_recorded:
             comparison = original.get("recorded_comparison", {})
             recorded_status = comparison.get("status", "NOT_RUN")
@@ -1622,6 +1767,8 @@ def _numerical_acceptance_evidence(
             case_status = "FAIL"
         elif original_complete and required_all_pass:
             case_status = "PASS"
+        elif recorded_xva_diagnostic and recorded_xva_status != "NOT_AVAILABLE":
+            case_status = "NOT_ACHIEVED"
         elif not any(status in {"PASS", "FAIL"} for status in required_statuses):
             case_status = (
                 "NOT_ACHIEVED" if pythonore_derived_status != "NOT_RUN"
@@ -1633,6 +1780,9 @@ def _numerical_acceptance_evidence(
             "entrypoint": entrypoint,
             "original_report_manifest_status": "PASS" if original_complete else "NOT_ACHIEVED",
             "recorded_output_diagnostic_status": recorded_status,
+            "recorded_minimal_setup_xva_diagnostic_status": recorded_xva_status,
+            "recorded_minimal_setup_xva_max_absolute_error_eur":
+                recorded_xva_diagnostic.get("max_absolute_error_by_column_eur", {}),
             "pythonore_original_raw_comparison_status": pythonore_status,
             "pythonore_derived_pricing_only_comparison_status": pythonore_derived_status,
             "numerical_acceptance_basis": evidence_basis,
@@ -1669,6 +1819,10 @@ def _numerical_acceptance_evidence(
         recorded_results, enabled=compare_recorded,
         all_not_applicable=bool(recorded_statuses)
         and all(status == "NOT_APPLICABLE" for status in recorded_statuses))
+    minimal_setup_xva_recorded = next((
+        item["recorded_minimal_setup_xva_diagnostic_status"]
+        for item in case_evidence
+        if item["recorded_minimal_setup_xva_diagnostic_status"] != "NOT_RUN"), "NOT_RUN")
     pythonore_aggregate = aggregate(pythonore_results, enabled=compare_pythonore)
     if "FAIL" in derived_results:
         derived_aggregate = "FAIL"
@@ -1683,6 +1837,7 @@ def _numerical_acceptance_evidence(
         "numerical_acceptance_status": numerical_status,
         "numerical_acceptance_scope": "all selected original XML requests and complete report manifests",
         "recorded_output_diagnostic_status": recorded_aggregate,
+        "minimal_setup_xva_recorded_output_diagnostic_status": minimal_setup_xva_recorded,
         "pythonore_original_raw_comparison_status": pythonore_aggregate,
         "pythonore_derived_pricing_only_comparison_status": derived_aggregate,
         "fresh_matched_native_acceptance_status": "NOT_RUN",
@@ -1820,25 +1975,25 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
         compare_pythonore=args.compare_pythonore, reference_lanes=args.reference_lane)
     for case, evidence in zip(records, numerical_acceptance["numerical_evidence_by_case"]):
         case["numerical_evidence"] = evidence
+    recognized_lane_statuses = {
+        "PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST", "PARSE_UNSUPPORTED",
+        "INCOMPLETE_REPORT_MANIFEST", "INCOMPLETE_REQUESTED_ANALYTICS",
+        "EXECUTION_FAILURE", "NOT_REQUIRED",
+    }
+    matrix_classified = all(
+        lane.get("status") in recognized_lane_statuses
+        for case in records for lane in
+        ([case.get("ingot_original", {})] +
+         ([case.get("ingot_derived_pricing_only", {})]
+          if "ingot_derived_pricing_only" in case else [])))
+    harness_completed = matrix_classified and all(
+        case.get("ingot_original", {}).get("status") in recognized_lane_statuses
+        for case in records)
     return {
         "schema_version": 1,
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "status": "PASS" if all(
-            lane.get("status") in {"PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST",
-                                    "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST",
-                                    "INCOMPLETE_REQUESTED_ANALYTICS",
-                                    "EXECUTION_FAILURE", "NOT_REQUIRED"}
-            for case in records for lane in [case.get("ingot_original", {}),
-                                             case.get("ingot_derived_pricing_only", {})]
-            if lane
-        ) else "FAIL",
-        "harness_completed": all(
-            case.get("ingot_original", {}).get("status") in {
-                "PRICING_ONLY", "ACCEPTED_COMPLETE_REPORT_MANIFEST",
-                "PARSE_UNSUPPORTED", "INCOMPLETE_REPORT_MANIFEST",
-                "INCOMPLETE_REQUESTED_ANALYTICS", "EXECUTION_FAILURE"
-            } for case in records
-        ),
+        "status": "HARNESS_COMPLETED" if matrix_classified else "HARNESS_INCOMPLETE",
+        "harness_completed": harness_completed,
         **numerical_acceptance,
         "source": {**_source_provenance(),
                    "ore_repository": source.repo, "ore_commit": source.commit,
@@ -1897,10 +2052,19 @@ def main() -> int:
         args.reference_lane = ["historical", "current"]
     report = run_matrix(args)
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps({"status": report["status"], "cases": len(report["cases"]),
+    print(json.dumps({"status": report["status"],
+                      "numerical_acceptance_status": report["numerical_acceptance_status"],
+                      "recorded_output_diagnostic_status": report["recorded_output_diagnostic_status"],
+                      "minimal_setup_xva_recorded_output_diagnostic_status":
+                          report["minimal_setup_xva_recorded_output_diagnostic_status"],
+                      "pythonore_derived_pricing_only_comparison_status":
+                          report["pythonore_derived_pricing_only_comparison_status"],
+                      "fresh_matched_native_acceptance_status":
+                          report["fresh_matched_native_acceptance_status"],
+                      "cases": len(report["cases"]),
                       "status_counts": report["status_counts"], "output": str(args.output)},
                      sort_keys=True))
-    return 0 if report["status"] == "PASS" else 1
+    return 0 if report["harness_completed"] else 1
 
 
 if __name__ == "__main__":
