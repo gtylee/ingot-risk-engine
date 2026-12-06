@@ -16,24 +16,32 @@ from ingot.scenario_identity import ScenarioIdentity
 FixingKey = tuple[str, int, int]
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
+MODEL_CONSISTENT_CONDITIONAL = "model-consistent-conditional"
+MARKET_SURFACE_DIAGNOSTIC = "market-surface-diagnostic"
 
 
 @dataclass(frozen=True, slots=True)
 class ScenarioTradePathValues:
-    """One trade's marks and signed payment amounts in its stated currency."""
+    """One trade's path values, with the conditional-pricing basis declared."""
     dates: tuple[date, ...]
     marks: np.ndarray
     paid_cashflows: np.ndarray
     trade_id: str
     currency: str
     identity: ScenarioIdentity
+    pricing_semantics: str
+    model_spec_fingerprint: str
 
     def __post_init__(self):
         dates = tuple(self.dates)
         currency = self.currency.strip().upper()
         if (not dates or dates[0] != self.identity.clock_reference_date
                 or not self.trade_id.strip() or len(currency) != 3
-                or not currency.isalpha()):
+                or not currency.isalpha()
+                or self.pricing_semantics not in {
+                    MODEL_CONSISTENT_CONDITIONAL, MARKET_SURFACE_DIAGNOSTIC,
+                }
+                or not self.model_spec_fingerprint):
             raise ValueError("scenario trade values need dates, trade, currency, and path identity")
         shape = (len(dates), len(self.identity.path_ids))
         for name in ("marks", "paid_cashflows"):
@@ -44,6 +52,11 @@ class ScenarioTradePathValues:
             object.__setattr__(self, name, values)
         object.__setattr__(self, "dates", dates)
         object.__setattr__(self, "currency", currency)
+
+    @property
+    def is_model_consistent_conditional(self) -> bool:
+        """Whether the value uses the stochastic model rather than a market surface."""
+        return self.pricing_semantics == MODEL_CONSISTENT_CONDITIONAL
 
 @dataclass(frozen=True, slots=True)
 class SwapPathValues:

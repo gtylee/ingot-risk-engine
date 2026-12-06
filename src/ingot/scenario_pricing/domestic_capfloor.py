@@ -11,7 +11,10 @@ import numpy as np
 from ingot.curve_views import curve_fingerprint
 from ingot.products.capfloor import (CapFloorContract, bachelier_optionlet_unit_value,
                                      capfloor_forward_from_bonds)
-from ingot.scenario_pricing.types import ScenarioTradePathValues
+from ingot.scenario_pricing.types import (
+    MARKET_SURFACE_DIAGNOSTIC, MODEL_CONSISTENT_CONDITIONAL,
+    ScenarioTradePathValues,
+)
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.lgm import DiscountCurve, LGM1F, LGMParams, parameter_fingerprint
 from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerprint
@@ -27,12 +30,57 @@ def price_domestic_capfloor_paths(
     volatility_for_remaining: Callable[[date, date, float], float],
     historical_fixings: Mapping[date, float],
 ) -> ScenarioTradePathValues:
-    """Price optionlets using source index dates and conditional LGM bonds.
+    """Reprice optionlets from an external volatility surface for diagnostics.
 
-    The function returns values in the contract's coupon currency. Source
-    adapters supply the resolved ORE schedule, curve roles, fixings and
-    volatility-decay query; this kernel has no XML or fixture knowledge.
+    This route deliberately accepts market volatility independent of the LGM
+    path model. Its result is tagged ``market-surface-diagnostic`` and must not
+    be treated as a model-consistent XVA conditional value.
     """
+    if not callable(volatility_for_remaining):
+        raise TypeError("diagnostic surface volatility query is required")
+    return _price_domestic_capfloor_paths(
+        contract, paths, models, curves, discount_curve, projection_curve,
+        historical_fixings, volatility_for_remaining, model_consistent=False,
+    )
+
+
+def price_domestic_capfloor_model_paths(
+    contract: CapFloorContract,
+    paths: DomesticGaussianPaths,
+    models: MultiCcyLgmParams,
+    curves: Mapping[str, DiscountCurve],
+    discount_curve: DiscountCurve,
+    projection_curve: DiscountCurve,
+    historical_fixings: Mapping[date, float],
+) -> ScenarioTradePathValues:
+    """Price caplets from the same LGM dynamics that generated the paths.
+
+    Under the coupon-payment measure, the shifted index quantity
+    ``1 + accrual * forward`` is lognormal in the one-factor LGM state. Its
+    conditional log standard deviation is
+    ``abs(H(end)-H(value))*sqrt(zeta(fixing)-zeta(observation))``. The Black
+    value uses the model forward and conditional payment bond; no external
+    optionlet volatility can be supplied. Other product shapes fail through
+    the resolved contract and schedule checks shared with the diagnostic path.
+    """
+    return _price_domestic_capfloor_paths(
+        contract, paths, models, curves, discount_curve, projection_curve,
+        historical_fixings, None, model_consistent=True,
+    )
+
+
+def _price_domestic_capfloor_paths(
+    contract: CapFloorContract,
+    paths: DomesticGaussianPaths,
+    models: MultiCcyLgmParams,
+    curves: Mapping[str, DiscountCurve],
+    discount_curve: DiscountCurve,
+    projection_curve: DiscountCurve,
+    historical_fixings: Mapping[date, float],
+    volatility_for_remaining: Callable[[date, date, float], float] | None,
+    *,
+    model_consistent: bool,
+) -> ScenarioTradePathValues:
     if not isinstance(contract, CapFloorContract) or not isinstance(paths, DomesticGaussianPaths):
         raise TypeError("resolved cap/floor contract and domestic paths are required")
     domestic, foreign = paths.domestic_currency, paths.foreign_currency
@@ -43,8 +91,8 @@ def price_domestic_capfloor_paths(
             or set(models.fx_vols) != {paths.fx_pair}
             or paths.model_spec_fingerprint != model_spec_fingerprint(models)):
         raise ValueError("cap/floor currency, curves, or model differs from domestic path pair")
-    if not callable(volatility_for_remaining):
-        raise TypeError("source optionlet volatility query is required")
+    if model_consistent == callable(volatility_for_remaining):
+        raise TypeError("model pricing takes no surface callback; diagnostic pricing requires one")
     if any(day > paths.grid.calendar_dates[0] or not isfinite(float(value))
            for day, value in historical_fixings.items()):
         raise ValueError("historical fixings must be finite and no later than path as-of")
@@ -63,6 +111,9 @@ def price_domestic_capfloor_paths(
                 or any(abs(curve.time_from_date(day)-time) > 1e-12
                        for day, time in zip(dates, times))):
             raise ValueError("cap/floor discount/projection clock differs from path grid")
+    discount_position = 0 if currency == domestic else 1
+    if curve_fingerprint(discount_curve, dates, times) != paths.curve_fingerprints[discount_position]:
+        raise ValueError("cap/floor discount curve differs from the simulated currency curve")
     if any(abs(curve.time_from_date(day)-time) > 1e-12
            for day, time in zip(dates, times)):
         raise ValueError("cap/floor rate curve clock differs from path grid")
@@ -168,17 +219,41 @@ def price_domestic_capfloor_paths(
                     # rate. Convert the coupon strike back through the signed
                     # gearing and spread before querying its strike dimension.
                     index_strike = (strike-contract.spread)/contract.gearing
-                    volatility = float(volatility_for_remaining(day, fixing, index_strike))
-                    if not isfinite(volatility) or volatility < 0:
-                        raise ValueError("optionlet normal volatility must be finite and nonnegative")
-                    unit = bachelier_optionlet_unit_value(
-                        contract.gearing * forward + contract.spread,
-                        strike,
-                        abs(contract.gearing) * volatility * sqrt(max(ftime-time, 0.0)),
-                        is_cap)
+                    if model_consistent:
+                        shifted_forward = 1.0 + index_accrual * forward
+                        shifted_strike = 1.0 + index_accrual * index_strike
+                        if (not np.isfinite(shifted_forward).all()
+                                or np.any(shifted_forward <= 0)
+                                or not isfinite(shifted_strike)):
+                            raise ValueError("LGM shifted-forward option inputs must be finite and positive")
+                        call_on_shifted = ((is_cap and contract.gearing > 0)
+                                           or (not is_cap and contract.gearing < 0))
+                        option_type = ql.Option.Call if call_on_shifted else ql.Option.Put
+                        log_stddev = abs(model.H(etime)-model.H(vtime)) * sqrt(max(variance, 0.0))
+                        if shifted_strike <= 0:
+                            shifted_value = (shifted_forward-shifted_strike
+                                             if call_on_shifted else np.zeros_like(pay_bond))
+                        else:
+                            shifted_value = np.fromiter((
+                                ql.blackFormula(option_type, shifted_strike, float(fwd),
+                                                log_stddev, 1.0)
+                                for fwd in shifted_forward
+                            ), dtype=float, count=len(paths.identity.path_ids))
+                        unit = abs(contract.gearing)/index_accrual * shifted_value
+                    else:
+                        volatility = float(volatility_for_remaining(day, fixing, index_strike))
+                        if not isfinite(volatility) or volatility < 0:
+                            raise ValueError("optionlet normal volatility must be finite and nonnegative")
+                        unit = bachelier_optionlet_unit_value(
+                            contract.gearing * forward + contract.spread,
+                            strike,
+                            abs(contract.gearing) * volatility * sqrt(max(ftime-time, 0.0)),
+                            is_cap)
                     values[row] += contract.position*leg_sign*contract.notional*accrual*pay_bond*unit
         return ScenarioTradePathValues(dates, values, paid, contract.trade_id,
-                                       currency, paths.identity)
+            currency, paths.identity,
+            MODEL_CONSISTENT_CONDITIONAL if model_consistent else MARKET_SURFACE_DIAGNOSTIC,
+            model_spec_fingerprint(models))
     finally:
         ql.Settings.instance().evaluationDate = old_date
         if old_at_par:
