@@ -1,9 +1,10 @@
 """Strict file, XML-parameter, and pricing-engine contract readers."""
 from __future__ import annotations
 
-from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
+
+from .source_binding import bind_source_file
 
 
 class UnsupportedMinimalSetupRequest(ValueError):
@@ -23,12 +24,6 @@ def _parameters(root: ET.Element, path: str, label: str) -> dict[str, str]:
     return values
 
 
-def _regular(path: Path, label: str) -> Path:
-    if path.is_symlink() or not path.is_file():
-        raise UnsupportedMinimalSetupRequest(f"{label} must resolve to a regular file")
-    return path.resolve(strict=True)
-
-
 def _referenced_file(root: Path, value: str, label: str) -> Path:
     if not value:
         raise UnsupportedMinimalSetupRequest(f"{label} is required")
@@ -37,13 +32,17 @@ def _referenced_file(root: Path, value: str, label: str) -> Path:
         path = ref
     else:
         path = root / ref
-    return _regular(path, label)
+    try:
+        return bind_source_file(path, label).path
+    except ValueError as exc:
+        raise UnsupportedMinimalSetupRequest(str(exc)) from exc
 
 
 def _engine_contract(path: Path, label: str) -> str:
     try:
-        root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError) as exc:
+        source = bind_source_file(path, label)
+        root = ET.fromstring(source.contents)
+    except (ET.ParseError, OSError, ValueError) as exc:
         raise UnsupportedMinimalSetupRequest(f"{label} is not readable PricingEngines XML") from exc
     if root.tag != "PricingEngines":
         raise UnsupportedMinimalSetupRequest(f"{label} must have PricingEngines root")
@@ -64,4 +63,4 @@ def _engine_contract(path: Path, label: str) -> str:
                    "Engine": "DiscountingSwapEngine", "EngineParameters": ""}):
         raise UnsupportedMinimalSetupRequest(
             f"unsupported Swap pricing engine in {label}; requires DiscountingSwapEngine")
-    return sha256(path.read_bytes()).hexdigest()
+    return source.sha256

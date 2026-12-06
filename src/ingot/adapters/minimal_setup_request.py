@@ -20,7 +20,8 @@ from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.minimal_setup_request_files import (
     UnsupportedMinimalSetupRequest as _UnsupportedMinimalSetupRequest,
     _engine_contract, _parameters,
-    _referenced_file, _regular)
+    _referenced_file)
+from ingot.adapters.source_binding import bind_source_file
 from ingot.market_types import ResolvedMarketRole
 
 
@@ -63,8 +64,12 @@ class MinimalSetupRequest:
         """Fail if any resolved file changed after this request was parsed."""
         paths = {**self.files, "ore.xml": self.ore_file}
         for name, path in paths.items():
-            if (path.is_symlink() or not path.is_file()
-                    or sha256(path.read_bytes()).hexdigest() != self.source_sha256.get(name)):
+            try:
+                actual = bind_source_file(path, name).sha256
+            except ValueError as exc:
+                raise _UnsupportedMinimalSetupRequest(
+                    f"MinimalSetup resolved source changed after request resolution: {name}") from exc
+            if actual != self.source_sha256.get(name):
                 raise _UnsupportedMinimalSetupRequest(
                     f"MinimalSetup resolved source changed after request resolution: {name}")
 
@@ -72,7 +77,10 @@ def resolve_minimal_setup_request(
     ore_xml: Path, *, working_directory: Path | None = None,
 ) -> MinimalSetupRequest:
     """Parse and validate the supported active MinimalSetup request profile."""
-    ore = _regular(Path(ore_xml), "ORE entrypoint")
+    try:
+        ore = bind_source_file(Path(ore_xml), "ORE entrypoint").path
+    except ValueError as exc:
+        raise _UnsupportedMinimalSetupRequest(str(exc)) from exc
     base = Path.cwd() if working_directory is None else Path(working_directory)
     try:
         root = ET.parse(ore).getroot()
@@ -291,9 +299,9 @@ def resolve_minimal_setup_request(
     # The entrypoint engine is the engine used for ordinary trade NPV. The
     # simulation analytic can point at a separate engine configuration.
     _engine_contract(files["pricingengine.xml"], "Setup pricingEnginesFile")
-    hashes = {name: sha256(path.read_bytes()).hexdigest()
+    hashes = {name: bind_source_file(path, name).sha256
               for name, path in files.items()}
-    hashes["ore.xml"] = sha256(ore.read_bytes()).hexdigest()
+    hashes["ore.xml"] = bind_source_file(ore, "ORE entrypoint").sha256
     return MinimalSetupRequest(
         ore, input_root, output_root, MappingProxyType(setup),
         MappingProxyType(active), MappingProxyType(files),

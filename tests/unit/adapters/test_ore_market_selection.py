@@ -66,6 +66,37 @@ def test_explicit_selected_key_overrides_default_but_missing_key_falls_back(tmp_
     assert resolve_pricing_configuration(file, "unknown").selected_configuration == "default"
 
 
+def test_renamed_market_source_and_alternate_currency_role(tmp_path):
+    source = tmp_path / "source.xml"
+    source.write_text("""<TodaysMarket>
+      <Configuration id='default'><DiscountingCurvesId>base</DiscountingCurvesId></Configuration>
+      <Configuration id='cleared'><DiscountingCurvesId>cleared-rates</DiscountingCurvesId></Configuration>
+      <DiscountingCurves id='base'><DiscountingCurve currency='GBP'>Yield/GBP/GBP-SONIA</DiscountingCurve></DiscountingCurves>
+      <DiscountingCurves id='cleared-rates'><DiscountingCurve currency='GBP'>Yield/GBP/GBP-SONIA-CSA</DiscountingCurve></DiscountingCurves>
+      </TodaysMarket>""")
+    renamed = tmp_path / "renamed-market-definition.xml"
+    source.rename(renamed)
+    root = ET.fromstring("""<ORE><Markets>
+      <Parameter name='pricing'>cleared</Parameter>
+      </Markets></ORE>""")
+    role = resolve_market_roles(root, renamed)["pricing"]
+    assert role.selected_configuration == "cleared"
+    assert role.objects["DiscountingCurves"].values == {
+        "GBP": "Yield/GBP/GBP-SONIA-CSA"}
+
+
+def test_market_source_must_be_a_regular_non_symlink_file(tmp_path):
+    target = tmp_path / "actual.xml"
+    target.write_text("<TodaysMarket/>")
+    link = tmp_path / "alias.xml"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(MarketSelectionError, match="regular raw file"):
+        resolve_pricing_configuration(link, "default")
+
+
 def test_duplicate_configuration_or_object_mapping_fails_closed(tmp_path):
     file = tmp_path / "todaysmarket.xml"
     file.write_text("<TodaysMarket><Configuration id='default'/><Configuration id='default'/></TodaysMarket>")

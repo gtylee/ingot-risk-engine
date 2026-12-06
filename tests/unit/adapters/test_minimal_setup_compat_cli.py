@@ -187,6 +187,18 @@ def test_minimal_setup_dispatch_uses_resolved_paths_whitespace_and_market_roles(
     assert set(request.selected_markets.values())=={'default'}
 
 
+def test_resolved_minimal_setup_source_digest_rejects_later_mutation(tmp_path, monkeypatch):
+    case, input_dir = _relocated_case(tmp_path, aliases=True)
+    monkeypatch.chdir(case)
+    request = original_cli.resolve_minimal_setup_request(input_dir / 'ore.xml')
+    request.validate_source_files()
+    source = request.files['market_20160205_flat.txt']
+    source.write_bytes(source.read_bytes() + b'\n# changed after resolution\n')
+    with pytest.raises(UnsupportedMinimalSetupRequest,
+                       match='source changed after request resolution'):
+        request.validate_source_files()
+
+
 @pytest.mark.parametrize('market_variant,accepted', [('same',True),('different',False)])
 def test_market_selector_aliases_must_resolve_to_the_selected_objects(
     tmp_path,monkeypatch,capsys,market_variant,accepted):

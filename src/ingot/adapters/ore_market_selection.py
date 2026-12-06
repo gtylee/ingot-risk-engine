@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from ingot.errors import MarketSelectionError
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
+from .source_binding import bind_source_file
 
 
 ROLES = frozenset({"pricing", "lgmcalibration", "fxcalibration", "eqcalibration",
@@ -105,11 +106,11 @@ def resolve_market_roles(run_root: ET.Element, market_file: Path) -> Mapping[str
         selected[role] = value
     if "pricing" not in selected:
         raise MarketSelectionError("Markets pricing selector is required")
-    path = Path(market_file)
-    if path.is_symlink() or not path.is_file():
-        raise MarketSelectionError("market configuration must be a regular raw file")
     try:
-        root = ET.fromstring(path.read_bytes())
+        source = bind_source_file(Path(market_file), "market configuration")
+        root = ET.fromstring(source.contents)
+    except ValueError as exc:
+        raise MarketSelectionError(str(exc)) from exc
     except ET.ParseError as exc:
         raise MarketSelectionError("invalid raw TodayMarket XML") from exc
     if root.tag != "TodaysMarket":
