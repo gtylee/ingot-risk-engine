@@ -6,6 +6,7 @@ from typing import Sequence
 
 from ingot.domain import EvaluatedFXForward, FXForward
 from ingot.market_types import BuiltMarket
+from ingot.market.fx import fx_spot_conversion_factor
 from ingot.reports.additional_result_schema import (
     AdditionalResultsEventContext, AdditionalTradeResults,
 )
@@ -48,18 +49,15 @@ def populate_fx_forward_additional_results(
 
     def market_fx_to_base(currency: str) -> float:
         """Resolve each currency factor from this market's base and FX quotes."""
-        base = market.base_currency
-        if currency == base:
-            return 1.0
-        base_per_currency = (base, currency)
-        currency_per_base = (currency, base)
-        if base_per_currency in market.fx_spots_asof:
-            return 1.0 / market.fx_spots_asof[base_per_currency]
-        if currency_per_base in market.fx_spots_asof:
-            return market.fx_spots_asof[currency_per_base]
-        raise ValueError(
-            f"FX additional results require source FX from {currency} to market base {base}"
-        )
+        try:
+            return fx_spot_conversion_factor(
+                market.fx_spots_asof, currency, market.base_currency,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"FX additional results require source FX from {currency} "
+                f"to market base {market.base_currency}: {exc}"
+            ) from exc
 
     expected_bought_fx_to_base = market_fx_to_base(bought)
     expected_sold_fx_to_base = market_fx_to_base(sold)

@@ -2,6 +2,7 @@ import csv
 import io
 import math
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 import pytest
@@ -21,6 +22,19 @@ SOURCE = INPUT / "ore_swaption.xml"
 @pytest.fixture(scope="module")
 def report():
     return build_exposure_european_swaption_report(SOURCE)
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_alternate_source_report_base_fails_before_curve_assembly(tmp_path):
+    root = ET.parse(SOURCE).getroot()
+    parameter = root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']")
+    assert parameter is not None
+    parameter.text = "USD"
+    altered = tmp_path / "ore_swaption.xml"
+    ET.ElementTree(root).write(altered, encoding="utf-8", xml_declaration=True)
+    with pytest.raises(ExposureEuropeanSwaptionError,
+                       match="supports only EUR base currency, not 'USD'"):
+        build_exposure_european_swaption_report(altered)
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")

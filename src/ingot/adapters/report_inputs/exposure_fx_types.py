@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
-from math import isfinite, sqrt
+from math import isclose, isfinite, sqrt
 from pathlib import Path
 from typing import Mapping
 import xml.etree.ElementTree as ET
@@ -16,6 +16,7 @@ from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 from ingot.market_types import BuiltMarket
+from ingot.market.fx import fx_spot_conversion_factor
 from ingot.pricing import price
 from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
 from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
@@ -46,6 +47,10 @@ class ExposureFxAdditionalResultsPopulation:
         evaluations, rows = tuple(self.evaluations), tuple(self.rows)
         if not isinstance(self.market, BuiltMarket) or not isinstance(self.pricing, PricingResult):
             raise ExposureFxAdditionalResultsError("population requires BuiltMarket and PricingResult")
+        if self.market.base_currency != self.pricing.context.base_currency:
+            raise ExposureFxAdditionalResultsError(
+                "FX report population market and pricing result use different base currencies"
+            )
         if not source_sha256 or any(len(item) != 2 for item in source_sha256):
             raise ExposureFxAdditionalResultsError("population must retain source SHA-256 provenance")
         if not evaluations or len(evaluations) != len(rows):
@@ -97,12 +102,29 @@ class ExposureFxOptionPopulation:
         source_sha256 = tuple(tuple(item) for item in self.source_sha256)
         evaluations, rows = tuple(self.evaluations), tuple(self.rows)
         ids = tuple(item.trade_id for item in evaluations)
-        if (not isinstance(self.market, BuiltMarket) or self.market.base_currency != "EUR"
+        if (not isinstance(self.market, BuiltMarket) or self.market.base_currency not in {"EUR", "USD"}
                 or not source_sha256 or any(len(item) != 2 for item in source_sha256)
                 or not ids or len(ids) != len(set(ids))
                 or tuple(row.trade_id for row in rows) != ids
                 or any(row.product != "FxOption" for row in rows)):
             raise ExposureFxAdditionalResultsError("FX option population must preserve source ordering and provenance")
+        for evaluation in evaluations:
+            try:
+                factor = fx_spot_conversion_factor(
+                    self.market.fx_spots_asof,
+                    evaluation.npv_currency,
+                    self.market.base_currency,
+                )
+            except ValueError as exc:
+                raise ExposureFxAdditionalResultsError(
+                    f"FX option population has no explicit source conversion to base "
+                    f"{self.market.base_currency}: {exc}"
+                ) from exc
+            if not isclose(evaluation.npv_local * factor, evaluation.npv_base,
+                           rel_tol=1e-12, abs_tol=1e-10):
+                raise ExposureFxAdditionalResultsError(
+                    f"FX option {evaluation.trade_id} local/base NPV does not reconcile"
+                )
         object.__setattr__(self, "source_sha256", source_sha256)
         object.__setattr__(self, "evaluations", evaluations)
         object.__setattr__(self, "rows", rows)

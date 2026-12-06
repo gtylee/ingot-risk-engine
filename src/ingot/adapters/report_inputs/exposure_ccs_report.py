@@ -36,22 +36,24 @@ def build_original_exposure_ccs_reports(
     ore_xml: Path, *, path_values: ExposureCCSPathValues | None = None,
 ) -> ExposureCCSReportPopulation:
     """Compute reports and optionally retain already-computed CCS path marks."""
-    # Compute raw values before looking at any historical report output.
-    try:
-        diagnostic = price_original_exposure_ccs(Path(ore_xml))
-    except Exception as exc:
-        raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
-
     entrypoint = Path(ore_xml).resolve()
     try:
         root = ET.fromstring(entrypoint.read_bytes())
-        _source_analytics(root)
+        report_request = _source_analytics(root)
         asof = _source_asof(root)
         portfolio_xml = (entrypoint.parent / "portfolio_ccs.xml").read_bytes()
         conventions_xml = (entrypoint.parent / "../../Input/conventions.xml").resolve().read_bytes()
         book = compile_exposure_ccs(portfolio_xml, conventions_xml)
-    except (OSError, ET.ParseError, UnsupportedCCSContract) as exc:
+    except OSError as exc:
+        raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
+    except (ET.ParseError, UnsupportedCCSContract) as exc:
         raise ExposureCCSReportError(f"cannot bind reports to original CCS source: {exc}") from exc
+
+    # Validate the configured report capability before running the valuation.
+    try:
+        diagnostic = price_original_exposure_ccs(entrypoint)
+    except Exception as exc:
+        raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
 
     hashes = dict(diagnostic.source_sha256)
     if (hashes.get("oreXml") is None
@@ -67,9 +69,13 @@ def build_original_exposure_ccs_reports(
 
     results = tuple(_additional_results(contract, tuple(flow_by_trade[contract.trade_id]), asof)
                     for contract in book.contracts)
+    base_currency = report_request.base_currency
+    if base_currency is None:
+        raise ExposureCCSReportError("raw CCS report request must configure NPV baseCurrency")
     cashflows = tuple(row for contract in book.contracts
                       for row in _cashflow_rows(contract, tuple(flow_by_trade[contract.trade_id]),
-                                                day_counters, asof))
+                                                day_counters, asof,
+                                                base_currency))
     if len(cashflows) != len(diagnostic.flows):
         raise ExposureCCSReportError("not every computed unpaid coupon or principal has a report row")
     return ExposureCCSReportPopulation(

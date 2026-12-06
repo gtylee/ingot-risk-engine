@@ -35,6 +35,7 @@ def _cashflow_rows(
     contract_flows: tuple[CCSValuedFlow, ...],
     day_counters: Mapping[tuple[str, int], ql.DayCounter],
     asof: date,
+    base_currency: str,
 ) -> tuple[OreCashflowReportRow, ...]:
     # The source diagnostic's FX and PV fields are explicitly EUR-valued; pass
     # that source role into the report type instead of relying on a type default.
@@ -70,7 +71,7 @@ def _cashflow_rows(
             fixing_value=flow.rate - coupon.spread if coupon.index is not None else None,
             notional=notional, discount_factor=flow.discount_factor,
             present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_eur,
-            present_value_base=flow.present_value_eur, base_currency="EUR",
+            present_value_base=flow.present_value_eur, base_currency=base_currency,
         ))
 
     for event in contract.principal_events:
@@ -95,7 +96,7 @@ def _cashflow_rows(
             accrued_amount=None, fixing_date=fixing_date, fixing_value=fixing_value,
             notional=None, discount_factor=flow.discount_factor,
             present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_eur,
-            present_value_base=flow.present_value_eur, base_currency="EUR",
+            present_value_base=flow.present_value_eur, base_currency=base_currency,
         ))
 
     # The native report loops the portfolio's ordered trade map, then leg and cashflow.

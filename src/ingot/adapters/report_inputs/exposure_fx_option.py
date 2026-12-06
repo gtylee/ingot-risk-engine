@@ -22,7 +22,10 @@ from ingot.reports.additional_result_events import (AdditionalResultsEventContex
 from ingot.reports.additional_result_schema import (AdditionalTradeResults)
 from ingot.reports.additional_result_values import (AdditionalCashflowResult)
 from ingot.adapters.report_inputs.exposure_fx_market import _validate_selected_market, _validate_source_engine
-from ingot.adapters.report_inputs.exposure_fx_source import _built_market, _market_fx_to_base, _source_fx_options, _source_fx_volatility, _validate_source_portfolio
+from ingot.adapters.report_inputs.exposure_fx_source import (
+    _built_market, _market_fx_to_base, _require_supported_base_currency,
+    _source_fx_options, _source_fx_volatility, _validate_source_portfolio,
+)
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, ExposureFxOptionEvaluation, ExposureFxOptionPopulation
 
 def populate_exposure_fx_option_additional_results(
@@ -43,9 +46,7 @@ def populate_exposure_fx_option_additional_results(
         raise ExposureFxAdditionalResultsError(
             "FX option source adapter requires an empty typed portfolio; source option terms are read from XML"
         )
-    if request.context.base_currency != "EUR":
-        raise ExposureFxAdditionalResultsError("the original Exposure FX option slice requires EUR base currency")
-
+    _require_supported_base_currency(request.context.base_currency)
     _, portfolio_digest = _validate_source_portfolio(request)
     ore_digest, engine_digest = _validate_source_engine(request)
     option_terms, _ = _source_fx_options(request)
@@ -59,7 +60,7 @@ def populate_exposure_fx_option_additional_results(
         closure = build_exposure_usd_in_eur_closure(source)
     except ValueError as exc:
         raise ExposureFxAdditionalResultsError(f"source-bound FX curves could not be built: {exc}") from exc
-    market = _built_market(closure)
+    market = _built_market(closure, request.context.base_currency)
     _validate_selected_market(request, market)
     volatility = _source_fx_volatility(request)
     source_sha256 = tuple(sorted((*closure.source_sha256,

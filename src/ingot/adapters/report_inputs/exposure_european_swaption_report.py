@@ -68,7 +68,12 @@ def _analytic_scope(root: ET.Element) -> tuple[tuple[str, str], ...]:
     if set(active) != expected:
         raise ExposureEuropeanSwaptionError("pinned active analytic set differs")
     npv = active["npv"].parameters
-    if (request.base_currency != "EUR" or npv.get("additionalResults") != "Y"
+    if request.base_currency != "EUR":
+        raise ExposureEuropeanSwaptionError(
+            f"the pinned European swaption report route supports only EUR base currency, "
+            f"not {request.base_currency!r}"
+        )
+    if (npv.get("additionalResults") != "Y"
             or npv.get("additionalResultsReportPrecision") != "12"
             or npv.get("outputFileName") != "npv.csv"
             or active["cashflow"].parameter("outputFileName") != "flows.csv"):
@@ -88,6 +93,7 @@ def _build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanS
     """
     ore_xml = Path(ore_xml).resolve()
     root, paths = _read_setup_paths(ore_xml)
+    blocked_analytics = _analytic_scope(root)
     source_sha256 = _check_source_identities(paths)
     # Reuse the independently checked source market builders and resolved
     # pricing role; no curve name is treated as evidence without this closure.
@@ -142,7 +148,7 @@ def _build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanS
         asof=asof,
         prices=prices,
         unsupported_trade_ids=unsupported,
-        blocked_analytics=_analytic_scope(root),
+        blocked_analytics=blocked_analytics,
         source_sha256=source_sha256,
         pricing_configuration=role.selector.selected_configuration,
         discount_curve_reference=discount_id,

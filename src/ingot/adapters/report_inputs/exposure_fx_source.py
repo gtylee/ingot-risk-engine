@@ -16,6 +16,7 @@ from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 from ingot.market_types import BuiltMarket
+from ingot.market.fx import fx_spot_conversion_factor
 from ingot.pricing import price
 from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
 from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
@@ -23,9 +24,20 @@ from ingot.reports.additional_result_schema import (AdditionalTradeResults)
 from ingot.reports.additional_result_values import (AdditionalCashflowResult)
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _EXPOSURE_FX_SOURCE_SHA256, _ExposureFxOptionTerms
 
-def _built_market(closure: ExposureUsdInEurClosure) -> BuiltMarket:
+def _require_supported_base_currency(base_currency: str) -> None:
+    if base_currency not in {"EUR", "USD"}:
+        raise ExposureFxAdditionalResultsError(
+            f"the pinned EUR/USD market supports EUR or USD report bases, not {base_currency!r}"
+        )
+
+
+def _built_market(
+    closure: ExposureUsdInEurClosure,
+    base_currency: str,
+) -> BuiltMarket:
     if not isinstance(closure, ExposureUsdInEurClosure):
         raise ExposureFxAdditionalResultsError("expected source-built USD-IN-EUR closure")
+    _require_supported_base_currency(base_currency)
     if closure.asof != date(2016, 2, 5):
         raise ExposureFxAdditionalResultsError("only the pinned 2016-02-05 Exposure market is supported")
     if not isfinite(closure.spot_eur_usd) or closure.spot_eur_usd <= 0:
@@ -53,7 +65,7 @@ def _built_market(closure: ExposureUsdInEurClosure) -> BuiltMarket:
     }
     return BuiltMarket(
         closure.asof,
-        "EUR",
+        base_currency,
         {"EUR": closure.eur1d, "USD": closure.usd_in_eur},
         {},
         {("EUR", "USD"): closure.spot_eur_usd},
@@ -107,17 +119,14 @@ def _source_pay_date(value_date: date, conventions_file: Path) -> date:
     return _date(calendar.advance(ql_value, 0, ql.Days, ql.Following))
 
 def _market_fx_to_base(market: BuiltMarket, currency: str) -> float:
-    if currency == market.base_currency:
-        return 1.0
-    pair = (market.base_currency, currency)
-    reverse = (currency, market.base_currency)
-    if pair in market.fx_spots_asof:
-        return 1.0 / market.fx_spots_asof[pair]
-    if reverse in market.fx_spots_asof:
-        return market.fx_spots_asof[reverse]
-    raise ExposureFxAdditionalResultsError(
-        f"source FX spot from {currency} to EUR is missing"
-    )
+    try:
+        return fx_spot_conversion_factor(
+            market.fx_spots_asof, currency, market.base_currency,
+        )
+    except ValueError as exc:
+        raise ExposureFxAdditionalResultsError(
+            f"source FX spot from {currency} to base {market.base_currency} is unavailable: {exc}"
+        ) from exc
 
 def _required_text(node: ET.Element, path: str, label: str) -> str:
     value = node.findtext(path)

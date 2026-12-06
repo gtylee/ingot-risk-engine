@@ -1,5 +1,6 @@
 """Source-backed raw Exposure EUR/USD additional-results report adapter."""
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date
 from math import log
 from pathlib import Path
@@ -51,12 +52,13 @@ def _request(
     tmp_path: Path,
     trades,
     *,
+    base_currency: str = "EUR",
     market_configuration: str = "xois_eur",
     input_dir: Path = RAW_EXPOSURE,
     market_config_file: Path = RAW_INPUT / "todaysmarket.xml",
 ) -> RunRequest:
     return RunRequest(
-        ValuationContext(ASOF, "EUR"),
+        ValuationContext(ASOF, base_currency),
         tuple(trades),
         input_dir,
         tmp_path / "Output",
@@ -70,8 +72,8 @@ def _request(
     )
 
 
-def _empty_request(tmp_path: Path) -> RunRequest:
-    return _request(tmp_path, ())
+def _empty_request(tmp_path: Path, *, base_currency: str = "EUR") -> RunRequest:
+    return _request(tmp_path, (), base_currency=base_currency)
 
 
 def test_original_exposure_fx_forward_uses_source_curves_fx_and_reports_npv(tmp_path):
@@ -131,6 +133,44 @@ def test_original_exposure_fx_forward_uses_source_curves_fx_and_reports_npv(tmp_
     assert "FXFWD_EURUSD_10Y,payDate,date,2026-03-02" in csv
     assert "FXFWD_EURUSD_10Y,fxSpot,double,1.132337000000" in csv
     assert "FXFWD_EURUSD_10Y,fairForwardRate,double,1.352818343682" in csv
+
+
+def test_exposure_fx_forward_and_option_use_configured_usd_report_base(tmp_path):
+    trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
+    forward = populate_exposure_fx_forward_additional_results(
+        _request(tmp_path, (trade,), base_currency="USD"),
+    )
+    assert forward.market.base_currency == "USD"
+    assert forward.evaluations[0].bought_fx_to_base == pytest.approx(1.132337)
+    assert forward.evaluations[0].sold_fx_to_base == 1.0
+    expected_usd_npv = (
+        trade.bought_amount * forward.evaluations[0].bought_discount_factor * 1.132337
+        - trade.sold_amount * forward.evaluations[0].sold_discount_factor
+    )
+    assert forward.pricing.valuations[0].npv_base == pytest.approx(expected_usd_npv, abs=1e-8)
+
+    options = populate_exposure_fx_option_additional_results(
+        _empty_request(tmp_path, base_currency="USD"),
+    )
+    assert options.market.base_currency == "USD"
+    assert all(value.npv_base == pytest.approx(value.npv_local)
+               for value in options.evaluations)
+    with pytest.raises(ExposureFxAdditionalResultsError, match="local/base NPV does not reconcile"):
+        replace(options, market=replace(options.market, base_currency="EUR"))
+    with pytest.raises(ExposureFxAdditionalResultsError, match="different base currencies"):
+        replace(forward, market=replace(forward.market, base_currency="EUR"))
+
+
+def test_exposure_fx_entrypoints_reject_unquoted_report_base(tmp_path):
+    trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
+    with pytest.raises(ExposureFxAdditionalResultsError, match="supports EUR or USD report bases"):
+        populate_exposure_fx_forward_additional_results(
+            _request(tmp_path, (trade,), base_currency="CAD"),
+        )
+    with pytest.raises(ExposureFxAdditionalResultsError, match="supports EUR or USD report bases"):
+        populate_exposure_fx_option_additional_results(
+            _empty_request(tmp_path, base_currency="CAD"),
+        )
 
 
 def test_original_exposure_option_terms_are_read_only_by_scoped_adapter(tmp_path):

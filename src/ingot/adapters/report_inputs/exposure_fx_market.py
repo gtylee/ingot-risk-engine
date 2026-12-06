@@ -16,6 +16,7 @@ from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 from ingot.market_types import BuiltMarket
+from ingot.market.fx import fx_spot_conversion_factor
 from ingot.pricing import price
 from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
 from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
@@ -109,8 +110,14 @@ def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXF
     return tuple(result)
 
 def _validate_selected_market(request: RunRequest, market: BuiltMarket) -> None:
-    if request.context.base_currency != "EUR" or market.base_currency != "EUR":
-        raise ExposureFxAdditionalResultsError("the original Exposure FX slice requires EUR base currency")
+    if request.context.base_currency != market.base_currency:
+        raise ExposureFxAdditionalResultsError(
+            "FX report base currency differs between the typed request and bound market"
+        )
+    if market.base_currency not in {"EUR", "USD"}:
+        raise ExposureFxAdditionalResultsError(
+            f"the pinned EUR/USD market supports EUR or USD report bases, not {market.base_currency!r}"
+        )
     if request.context.asof != market.asof:
         raise ExposureFxAdditionalResultsError("source market and request as-of dates differ")
     role = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
@@ -139,6 +146,13 @@ def _validate_selected_market(request: RunRequest, market: BuiltMarket) -> None:
             or spot_metadata.get("source_quote_id") != "FX/RATE/EUR/USD"
             or spot_metadata.get("source_value") != spot):
         raise ExposureFxAdditionalResultsError("built EUR/USD spot is not bound to its raw source quote")
+    try:
+        for currency in ("EUR", "USD"):
+            fx_spot_conversion_factor(market.fx_spots_asof, currency, market.base_currency)
+    except ValueError as exc:
+        raise ExposureFxAdditionalResultsError(
+            f"selected source market cannot convert EUR/USD values to base {market.base_currency}: {exc}"
+        ) from exc
     source_hashes = dict(market.provenance["discount:USD"].get("source_sha256", ()))
     for key in ("discount:EUR", "discount:USD", "fxspot:EUR/USD"):
         metadata_hashes = dict(market.provenance[key].get("source_sha256", ()))

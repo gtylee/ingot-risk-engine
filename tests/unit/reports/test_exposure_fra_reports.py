@@ -3,6 +3,7 @@ import csv
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -13,11 +14,24 @@ from ingot.adapters.report_inputs.exposure_fra_types import (
     UNSUPPORTED,
     ExposureFraAnalyticStatus,
     ExposureFraReportBundle,
+    ExposureFraReportError,
 )
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 
 
 ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+
+
+@pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")
+def test_alternate_source_report_base_fails_before_pinned_market_valuation(tmp_path):
+    root = ET.parse(ORIGINAL).getroot()
+    parameter = root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']")
+    assert parameter is not None
+    parameter.text = "USD"
+    altered = tmp_path / "ore_fra.xml"
+    ET.ElementTree(root).write(altered, encoding="utf-8", xml_declaration=True)
+    with pytest.raises(ExposureFraReportError, match="supports only EUR base currency, not 'USD'"):
+        render_original_exposure_fra_reports(altered)
 
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")

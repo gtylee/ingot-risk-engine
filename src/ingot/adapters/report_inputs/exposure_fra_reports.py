@@ -33,13 +33,15 @@ from ingot.adapters.report_inputs.exposure_fra_source import _raw_metadata
 from ingot.adapters.report_inputs.exposure_fra_types import COMPLETE, ExposureFraAnalyticStatus, ExposureFraReportBundle, ExposureFraReportError, INACTIVE, UNSUPPORTED
 
 def _npv_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnalyticRequest],
-             metadata: dict[str, dict[str, object]]) -> tuple[str, int]:
+             metadata: dict[str, dict[str, object]],
+             base_currency: str) -> tuple[str, int]:
     request = analytics.get("npv")
     if request is None or not request.active:
         raise ExposureFraReportError("the original FRA NPV analytic must be active")
-    base_currency = request.parameter("baseCurrency")
     if base_currency != "EUR":
-        raise ExposureFraReportError("only the original EUR NPV report basis is supported")
+        raise ExposureFraReportError(
+            f"the pinned Exposure FRA report route supports only EUR base currency, not {base_currency!r}"
+        )
     asof = source.market.asof
     role = source.market.roles["pricing"]
     rows: list[OreNpvReportRow] = []
@@ -76,7 +78,8 @@ def _accrual_fraction(row: ExposureFraCashflow, leg_kind: str) -> float:
     return float(ql.Actual360().yearFraction(start, end))
 
 def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnalyticRequest],
-                  metadata: dict[str, dict[str, object]]) -> tuple[str, int]:
+                  metadata: dict[str, dict[str, object]],
+                  base_currency: str) -> tuple[str, int]:
     request = analytics.get("cashflow")
     if request is None or not request.active:
         raise ExposureFraReportError("the original FRA cashflow analytic must be active")
@@ -130,7 +133,7 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, Ore
             fixing_date=row.fixing_date, fixing_value=fixing_value,
             notional=notional, discount_factor=row.discount_factor,
             present_value=local_npv, fx_rate_local_to_base=row.fx_local_to_eur,
-            present_value_base=base_npv, base_currency="EUR",
+            present_value_base=base_npv, base_currency=base_currency,
         ))
     report_rows.sort(key=lambda item: (item.trade_id, item.leg_no, item.cashflow_no))
     return render_ore_cashflow_report(
@@ -144,18 +147,29 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
     beside the generated reports, including explicit blockers for unsupported
     curves, simulation, and XVA work.
     """
-    source = price_original_exposure_fra(Path(ore_xml))
-    if source.curve_kind != "ordinary_pricing" or source.simulation_market is not None:
-        raise ExposureFraReportError("ordinary pricing basis required for deterministic reports")
-    entrypoint = source.market.entrypoint
-    raw = entrypoint.read_bytes()
-    root = ET.fromstring(raw)
+    entrypoint = Path(ore_xml).resolve()
+    try:
+        raw = entrypoint.read_bytes()
+        root = ET.fromstring(raw)
+    except (OSError, ET.ParseError) as exc:
+        raise ExposureFraReportError("cannot read original FRA ORE report request") from exc
     try:
         report_request = read_ore_report_request(root)
         for item in report_request.analytics:
             _ = item.active
     except OreReportRequestError as exc:
         raise ExposureFraReportError(str(exc)) from exc
+    base_currency = report_request.base_currency
+    if base_currency != "EUR":
+        raise ExposureFraReportError(
+            f"the pinned Exposure FRA report route supports only EUR base currency, not {base_currency!r}"
+        )
+
+    source = price_original_exposure_fra(entrypoint)
+    if source.curve_kind != "ordinary_pricing" or source.simulation_market is not None:
+        raise ExposureFraReportError("ordinary pricing basis required for deterministic reports")
+    if source.market.entrypoint != entrypoint:
+        raise ExposureFraReportError("priced FRA market belongs to a different source entrypoint")
     analytics = report_request.by_name
     metadata = _raw_metadata(root, source)
     if set(metadata) != {"fra1", "averageOIS", "averageOIS1", "averageOIS2"}:
@@ -168,10 +182,10 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
         if analytic is None or not analytic.active:
             raise ExposureFraReportError(f"the original {name} analytic must be active")
         if name == "npv":
-            content, row_count = _npv_csv(source, analytics, metadata)
+            content, row_count = _npv_csv(source, analytics, metadata, base_currency)
             default_file = "npv.csv"
         else:
-            content, row_count = _cashflow_csv(source, analytics, metadata)
+            content, row_count = _cashflow_csv(source, analytics, metadata, base_currency)
             default_file = "flows.csv"
         try:
             output_file = analytic.output_file(default_file)

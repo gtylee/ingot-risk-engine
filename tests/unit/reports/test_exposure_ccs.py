@@ -5,6 +5,7 @@ import csv
 from datetime import date
 from io import StringIO
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import pytest
 import QuantLib as ql
@@ -21,6 +22,18 @@ ENTRY = Path(
     "/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/"
     "Examples/Exposure/Input/ore_ccs.xml"
 )
+
+
+@pytest.mark.skipif(not ENTRY.is_file(), reason="pinned raw Exposure CCS entrypoint unavailable")
+def test_alternate_source_report_base_fails_before_ccs_valuation(tmp_path):
+    root = ET.parse(ENTRY).getroot()
+    parameter = root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']")
+    assert parameter is not None
+    parameter.text = "USD"
+    altered = tmp_path / "ore_ccs.xml"
+    ET.ElementTree(root).write(altered, encoding="utf-8", xml_declaration=True)
+    with pytest.raises(ExposureCCSReportError, match="supports only EUR base currency, not 'USD'"):
+        build_original_exposure_ccs_reports(altered)
 
 
 @pytest.fixture(scope="module")

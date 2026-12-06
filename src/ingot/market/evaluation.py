@@ -18,6 +18,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket
+from ingot.market.fx import fx_spot_conversion_factor
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing
 from .ql_conventions import _date, _fx_adjusted_value_date
@@ -76,15 +77,12 @@ def evaluate_cashflows(
                 if value_date <= request.context.asof:
                     raise UnsupportedInputError(f"FX forward {trade.trade_id} must mature after the valuation date")
                 def fx_to_base(ccy: str) -> float:
-                    if ccy == request.context.base_currency:
-                        return 1.0
-                    pair = (request.context.base_currency, ccy)
-                    reverse = (ccy, request.context.base_currency)
-                    if pair in fx_spots_asof:
-                        return 1.0 / fx_spots_asof[pair]
-                    if reverse in fx_spots_asof:
-                        return fx_spots_asof[reverse]
-                    raise UnsupportedInputError(f"no explicit FX spot from {ccy} to base {request.context.base_currency}")
+                    try:
+                        return fx_spot_conversion_factor(
+                            fx_spots_asof, ccy, request.context.base_currency,
+                        )
+                    except ValueError as exc:
+                        raise UnsupportedInputError(str(exc)) from exc
                 factors: dict[str, float] = {}
                 for ccy in (trade.bought_currency, trade.sold_currency):
                     curve_id = discounts.get(ccy)

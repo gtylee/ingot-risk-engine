@@ -22,7 +22,9 @@ from ingot.reports.additional_result_events import (AdditionalResultsEventContex
 from ingot.reports.additional_result_schema import (AdditionalTradeResults)
 from ingot.reports.additional_result_values import (AdditionalCashflowResult)
 from ingot.adapters.report_inputs.exposure_fx_market import _evaluations, _validate_selected_market, _validate_source_engine
-from ingot.adapters.report_inputs.exposure_fx_source import _built_market, _validate_source_portfolio
+from ingot.adapters.report_inputs.exposure_fx_source import (
+    _built_market, _require_supported_base_currency, _validate_source_portfolio,
+)
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, ExposureFxAdditionalResultsPopulation
 
 def populate_exposure_fx_forward_additional_results(
@@ -39,6 +41,7 @@ def populate_exposure_fx_forward_additional_results(
     """
     if not isinstance(request, RunRequest):
         raise ExposureFxAdditionalResultsError("request must be a typed RunRequest")
+    _require_supported_base_currency(request.context.base_currency)
     if not request.portfolio:
         raise ExposureFxAdditionalResultsError("FX additional-results request must not be empty")
     if any(not isinstance(trade, FXForward) for trade in request.portfolio):
@@ -59,7 +62,7 @@ def populate_exposure_fx_forward_additional_results(
         closure = build_exposure_usd_in_eur_closure(source)
     except ValueError as exc:
         raise ExposureFxAdditionalResultsError(f"source-bound FX curves could not be built: {exc}") from exc
-    market = _built_market(closure)
+    market = _built_market(closure, request.context.base_currency)
     _validate_selected_market(request, market)
     evaluations = _evaluations(request, market)
     pricing = price(request.context, request.portfolio, evaluations, market)
