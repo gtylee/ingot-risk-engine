@@ -5,7 +5,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  unit:
+  fast-unit:
+    name: Fast unit and regression suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,4 +15,17 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e '.[test]'
-      - run: python -m pytest
+      - run: python scripts/run_unit_tests_parallel.py --shards 2 --output-dir /tmp/ingot-unit-shards tests/unit
+
+  nonnative-integration:
+    name: Non-native integration checks
+    needs: fast-unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e '.[test]'
+      - run: python scripts/run_unit_tests_parallel.py --shards 1 --output-dir /tmp/ingot-integration-shards tests/integration

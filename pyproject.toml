@@ -21,4 +21,5 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+pythonpath = ["src", "tests/unit/provenance"]
+addopts = "-ra --import-mode=importlib"
