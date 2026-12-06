@@ -39,17 +39,11 @@ def gaussian_exponential_moment(means: np.ndarray, covariance: np.ndarray,
 
 
 class DomesticGaussianMomentCache:
-    """Cache exact conditional means and cross-time covariances for one path set."""
+    """Cache unadjusted conditional means and covariances for one path set."""
 
-    def __init__(self, spec: DomesticGaussianSpec, paths: DomesticGaussianPaths,
-                 reset_adjustments: Mapping) -> None:
+    def __init__(self, spec: DomesticGaussianSpec, paths: DomesticGaussianPaths) -> None:
         self.spec = spec
         self.paths = paths
-        date_index = {day: i for i, day in enumerate(paths.grid.calendar_dates)}
-        self.reset_adjustments_by_time = {
-            paths.grid.model_times[date_index[day]]: value
-            for day, value in reset_adjustments.items() if day in date_index
-        }
         self.transitions = {}
         self.cross_covariances = {}
         self.domestic_model = LGM1F(spec.domestic)
@@ -90,7 +84,7 @@ class DomesticGaussianMomentCache:
             elif kind == "FOREIGN_RATE":
                 weight = np.array((0., 1., 0., 0., 0.))
                 mean = foreign_state + moment.mean[1]
-            elif kind in {"FX", "FX_RESET"}:
+            elif kind == "FX":
                 weight = _FX_WEIGHT
                 mean = (log_fx + moment.mean[2] - moment.mean[3] + moment.mean[4]
                         - 0.5 * covariance[4, 4]
@@ -98,8 +92,6 @@ class DomesticGaussianMomentCache:
                         * domestic_state
                         - (self.foreign_model.H(end) - self.foreign_model.H(t))
                         * foreign_state)
-                if kind == "FX_RESET":
-                    mean += np.log(self.reset_adjustments_by_time[end])
             elif kind == "DOMESTIC_ACCOUNT":
                 weight = np.array((0., 0., 1., 0., 0.))
                 mean = (moment.mean[2]

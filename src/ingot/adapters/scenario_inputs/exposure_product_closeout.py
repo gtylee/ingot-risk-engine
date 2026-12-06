@@ -81,7 +81,7 @@ def _ccs_flow_digest(values: ExposureCCSPathValues) -> str:
         metadata.append((row.trade_id, row.flow_id, row.kind,
                          row.payment_date.isoformat(), row.currency))
         arrays[f"{key}:local"] = row.local_amount
-        arrays[f"{key}:paid-base"] = row.paid_amount_eur
+        arrays[f"{key}:paid-base"] = row.paid_amount_domestic
     return _path_output_digest(tuple(metadata), values.identity, arrays)
 
 
@@ -144,9 +144,9 @@ def ccs_closeout_inputs(
     for row in values.ledger:
         if row.payment_date not in date_index:
             raise ValueError("CCS path grid omits a source paid cashflow date")
-        if row.paid_amount_eur.shape != (len(values.identity.path_ids),):
+        if row.paid_amount_domestic.shape != (len(values.identity.path_ids),):
             raise ValueError("CCS paid flow path order differs from scenario identity")
-        ledger_totals[row.trade_id][date_index[row.payment_date]] += row.paid_amount_eur
+        ledger_totals[row.trade_id][date_index[row.payment_date]] += row.paid_amount_domestic
     if any(not np.array_equal(ledger_totals[trade_id], values.paid_eur[trade_id])
            for trade_id in trade_ids):
         raise ValueError("CCS source paid paths differ from the dated cashflow ledger")
@@ -160,7 +160,7 @@ def ccs_closeout_inputs(
         if trade_to_netting.get(row.trade_id) != netting_set:
             continue
         payment_id = json.dumps((row.trade_id, row.flow_id), separators=(",", ":"))
-        rows.append((row.payment_date, payment_id, row.paid_amount_eur))
+        rows.append((row.payment_date, payment_id, row.paid_amount_domestic))
     digest = _source_digest(book.source_sha256, book.fx_convention_sha256,
                             values.source_sha256, values.model_spec_fingerprint,
                             values.model_fingerprints, values.curve_fingerprints,

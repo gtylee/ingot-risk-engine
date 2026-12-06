@@ -54,7 +54,7 @@ class ExposureCCSPathValues:
         deflator.setflags(write=False)
         object.__setattr__(self, "domestic_deflator", deflator)
         if any(len(row.local_amount) != len(self.identity.path_ids)
-               or len(row.paid_amount_eur) != len(self.identity.path_ids)
+               or len(row.paid_amount_domestic) != len(self.identity.path_ids)
                for row in self.ledger):
             raise ValueError("CCS event ledger path axis differs from identity")
 

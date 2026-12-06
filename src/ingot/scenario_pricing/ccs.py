@@ -75,17 +75,17 @@ class CCSCashflowPathLedger:
     payment_date: date
     currency: str
     local_amount: np.ndarray
-    paid_amount_eur: np.ndarray
+    paid_amount_domestic: np.ndarray
 
     def __post_init__(self) -> None:
-        for name in ("local_amount", "paid_amount_eur"):
+        for name in ("local_amount", "paid_amount_domestic"):
             value = np.array(getattr(self, name), dtype=float, copy=True)
             if value.ndim != 1 or not np.isfinite(value).all():
                 raise ValueError(f"{name} must be a finite path vector")
             value.setflags(write=False)
             object.__setattr__(self, name, value)
-        if self.local_amount.shape != self.paid_amount_eur.shape:
-            raise ValueError("local and EUR paid flow path axes differ")
+        if self.local_amount.shape != self.paid_amount_domestic.shape:
+            raise ValueError("local and domestic paid flow path axes differ")
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +150,7 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
     indices = {day: row for row, day in enumerate(paths.grid.calendar_dates)}
     dates, times = paths.grid.calendar_dates, paths.grid.model_times
     asof = dates[0]
-    moments = DomesticGaussianMomentCache(bindings.gaussian_spec, paths,
-                                           bindings.reset_adjustments)
+    moments = DomesticGaussianMomentCache(bindings.gaussian_spec, paths)
     lgm = {domestic: LGM1F(bindings.models.ir_params[domestic]),
            foreign: LGM1F(bindings.models.ir_params[foreign])}
     marks = {contract.trade_id: np.zeros(paths.log_fx_spot.shape)
@@ -186,6 +185,7 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
         reset = coupon.reset_notional if coupon is not None else (
             event.reset_notional if event is not None else None)
         reset_value = fx_at_reset(reset, row)
+        reset_adjustment = 1.0
         if reset is None:
             notional_factor = (coupon.fixed_notional if coupon is not None
                                and coupon.fixed_notional is not None else 1.0)
@@ -194,8 +194,9 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
         else:
             notional_factor = reset.foreign_amount
             reset_fix_time = times[indices[reset.fixing_date]]
-            base_terms[("FX_RESET", reset_fix_time)] = base_terms.get(
-                ("FX_RESET", reset_fix_time), 0.0) + 1.0
+            base_terms[("FX", reset_fix_time)] = base_terms.get(
+                ("FX", reset_fix_time), 0.0) + 1.0
+            reset_adjustment = bindings.reset_adjustments[reset.fixing_date]
 
         if event is not None:
             direction = event.leg_direction * (-1.0 if event.payer else 1.0)
@@ -203,7 +204,8 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
                 notional_factor = direction * event.fixed_notional
             else:
                 notional_factor *= direction
-            marks[trade_id][row] += notional_factor * moments.expectation(row, base_terms)
+            marks[trade_id][row] += (notional_factor * reset_adjustment
+                                     * moments.expectation(row, base_terms))
             return
 
         assert coupon is not None
@@ -211,14 +213,15 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
         if coupon.fixed_rate is not None:
             coupon_value = coupon.fixed_rate + coupon.spread
             marks[trade_id][row] += (sign * notional_factor * coupon.accrual * coupon_value
-                                     * moments.expectation(row, base_terms))
+                                     * reset_adjustment * moments.expectation(row, base_terms))
             return
         if coupon.index is None or coupon.fixing_date is None:
             raise ValueError("source floating coupon is incomplete")
         rate_value = _event_rate(coupon, row, indices, bindings, lgm, rate_terms)
         if rate_value is not None:
             marks[trade_id][row] += (sign * notional_factor * coupon.accrual
-                * (rate_value + coupon.spread) * moments.expectation(row, base_terms))
+                * (rate_value + coupon.spread) * reset_adjustment
+                * moments.expectation(row, base_terms))
             return
         fixing_t = times[indices[coupon.fixing_date]]
         key = _coupon_key(coupon)
@@ -234,6 +237,7 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
         first = moments.expectation(row, rate_terms_plus)
         second = moments.expectation(row, base_terms)
         marks[trade_id][row] += (sign * notional_factor * coupon.accrual
+            * reset_adjustment
             * (a / tau * first + (coupon.spread - 1.0 / tau) * second))
 
     for contract in book.contracts:
@@ -257,11 +261,11 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
             local = (-1.0 if coupon.payer else 1.0) * notional * coupon.accrual * (
                 coupon_rate + coupon.spread)
             fx_payment = paths.fx_spot[pay_row] if coupon.currency == foreign else 1.0
-            eur_amount = local * fx_payment
-            paid[contract.trade_id][pay_row] += eur_amount
+            domestic_amount = local * fx_payment
+            paid[contract.trade_id][pay_row] += domestic_amount
             ledger.append(CCSCashflowPathLedger(contract.trade_id,
                 f"{contract.trade_id}:{coupon.leg_no}:{coupon.number}:coupon", "coupon",
-                coupon.payment_date, coupon.currency, local, eur_amount))
+                coupon.payment_date, coupon.currency, local, domestic_amount))
             for row in range(pay_row):
                 add_expected_mark(contract.trade_id, coupon.payment_date,
                                   coupon.currency, row, coupon=coupon)
@@ -278,10 +282,10 @@ def price_ccs_path_economics(bindings: CCSPathPricingBindings) -> CCSPathEconomi
                 direction = event.leg_direction * (-1.0 if event.payer else 1.0)
                 local = direction * event.reset_notional.foreign_amount * reset_value
             fx_payment = paths.fx_spot[pay_row] if event.currency == foreign else 1.0
-            eur_amount = local * fx_payment
-            paid[contract.trade_id][pay_row] += eur_amount
+            domestic_amount = local * fx_payment
+            paid[contract.trade_id][pay_row] += domestic_amount
             ledger.append(CCSCashflowPathLedger(contract.trade_id, event.event_id,
-                "principal", event.payment_date, event.currency, local, eur_amount))
+                "principal", event.payment_date, event.currency, local, domestic_amount))
             for row in range(pay_row):
                 add_expected_mark(contract.trade_id, event.payment_date, event.currency,
                                   row, event=event)
