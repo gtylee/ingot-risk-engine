@@ -8,21 +8,19 @@ from hashlib import sha256
 from math import isfinite
 from xml.etree import ElementTree as ET
 
+import QuantLib as ql
 
-@dataclass(frozen=True)
-class RawCreditInputs:
-    asof: date
-    curve_id: str
-    obligor: str
-    currency: str
-    discount_curve_id: str
+from ingot.conventions.daycounts import day_counter
+from ingot.credit.bootstrap import (CdsScheduleConvention, CreditSpreadQuote,
+                                    SpreadCdsBootstrapSpec)
+
+
+@dataclass(frozen=True, slots=True)
+class RawCreditInputs(SpreadCdsBootstrapSpec):
+    """Parsed ORE credit source with the resolved core bootstrap contract."""
+
     convention_id: str
-    curve_day_count: str
-    extrapolation: bool
-    recovery: float
-    quotes: tuple[tuple[str, float], ...]
-    convention: tuple[tuple[str, str], ...]
-    source_digests: tuple[tuple[str, str], ...]
+    source_quote_keys: tuple[str, ...]
 
 
 def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
@@ -55,7 +53,7 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
            ("StartDate", "RunningSpread", "IndexTerm", "ImplyDefaultFromMarket",
             "AllowNegativeRates", "BootstrapConfig")):
         raise ValueError("custom SpreadCDS configuration is unsupported")
-    currency = required(curve, "Currency")
+    currency = required(curve, "Currency").upper()
     convention_id = required(curve, "Conventions")
     discount_id = required(curve, "DiscountCurve")
     recovery_key = required(curve, "RecoveryRate")
@@ -87,7 +85,27 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
         raise ValueError("duplicate CDS convention declaration")
     fields = ("SettlementDays", "Calendar", "Frequency", "PaymentConvention",
               "Rule", "DayCounter", "SettlesAccrual", "PaysAtDefaultTime")
-    convention = tuple((name, required(conventions[0], name)) for name in fields)
+    raw_convention = {name: required(conventions[0], name) for name in fields}
+    try:
+        settlement_days = int(raw_convention["SettlementDays"])
+    except ValueError as exc:
+        raise ValueError("invalid CDS settlement days") from exc
+    if (raw_convention["Calendar"] != "WeekendsOnly"
+            or raw_convention["Frequency"] != "Quarterly"
+            or raw_convention["PaymentConvention"] != "Following"
+            or raw_convention["Rule"] != "CDS2015"):
+        raise ValueError("unsupported CDS schedule convention")
+    bool_fields = (raw_convention["SettlesAccrual"].lower(),
+                   raw_convention["PaysAtDefaultTime"].lower())
+    if any(value not in ("true", "false") for value in bool_fields):
+        raise ValueError("invalid CDS settlement flags")
+    convention = CdsScheduleConvention(
+        settlement_days=settlement_days, calendar=ql.WeekendsOnly(),
+        frequency=ql.Quarterly, payment_convention=ql.Following,
+        date_generation_rule=ql.DateGeneration.CDS2015,
+        coupon_day_counter=day_counter(raw_convention["DayCounter"]),
+        settles_accrual=bool_fields[0] == "true",
+        pays_at_default_time=bool_fields[1] == "true")
     rows = {}
     for line in market_text.splitlines():
         parts = line.split()
@@ -110,16 +128,23 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
     recovery = rows[recovery_key]
     if not 0 <= recovery < 1:
         raise ValueError("recovery must be in [0, 1)")
-    quotes = tuple((key, rows[key]) for key in quote_keys)
-    if any(value <= 0 for _, value in quotes):
-        raise ValueError("CDS spreads must be positive decimal rates")
+    quotes = []
+    for key in quote_keys:
+        tenor = key.rsplit("/", 1)[-1]
+        if not tenor.endswith("Y") or not tenor[:-1].isdigit() or int(tenor[:-1]) <= 0:
+            raise ValueError("only positive year CDS tenors are supported")
+        quotes.append(CreditSpreadQuote(int(tenor[:-1]), rows[key]))
     sources = (("curveconfig", curveconfig_xml), ("conventions", conventions_xml),
                ("market", market_text))
     extrapolation_text = (curve.findtext("Extrapolation") or "false").lower()
     if extrapolation_text not in ("true", "false"):
         raise ValueError("invalid extrapolation flag")
-    return RawCreditInputs(asof, curve_id, obligor, currency, discount_id,
-                           convention_id, required(curve, "DayCounter"),
-                           extrapolation_text == "true",
-                           recovery, quotes, convention,
-                           tuple((name, sha256(raw.encode()).hexdigest()) for name, raw in sources))
+    return RawCreditInputs(
+        asof=asof, curve_id=curve_id, obligor=obligor, currency=currency,
+        discount_curve_id=discount_id,
+        curve_day_count=day_counter(required(curve, "DayCounter")).name(),
+        extrapolation=extrapolation_text == "true", recovery=recovery,
+        quotes=tuple(quotes), convention=convention,
+        source_digests=tuple((name, sha256(raw.encode()).hexdigest())
+                             for name, raw in sources),
+        convention_id=convention_id, source_quote_keys=tuple(quote_keys))

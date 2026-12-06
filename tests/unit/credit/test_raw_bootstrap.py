@@ -19,19 +19,19 @@ CONVENTIONS = """<Conventions><CDS><Id>STD</Id><SettlementDays>1</SettlementDays
 <PaysAtDefaultTime>true</PaysAtDefaultTime></CDS></Conventions>"""
 
 
-def config(obligor="BANK", discount="Yield/USD/OIS", type_="SpreadCDS"):
+def config(obligor="BANK", discount="Yield/USD/OIS", type_="SpreadCDS", currency="USD"):
     return f"""<DefaultCurves><DefaultCurve><CurveId>{obligor}</CurveId>
-<Currency>USD</Currency><Type>{type_}</Type><DiscountCurve>{discount}</DiscountCurve>
-<DayCounter>A365</DayCounter><RecoveryRate>RECOVERY_RATE/RATE/{obligor}/SR/USD</RecoveryRate>
-<Quotes><Quote>CDS/CREDIT_SPREAD/{obligor}/SR/USD/1Y</Quote>
-<Quote>CDS/CREDIT_SPREAD/{obligor}/SR/USD/3Y</Quote>
-<Quote>CDS/CREDIT_SPREAD/{obligor}/SR/USD/5Y</Quote></Quotes>
+<Currency>{currency}</Currency><Type>{type_}</Type><DiscountCurve>{discount}</DiscountCurve>
+<DayCounter>A365</DayCounter><RecoveryRate>RECOVERY_RATE/RATE/{obligor}/SR/{currency}</RecoveryRate>
+<Quotes><Quote>CDS/CREDIT_SPREAD/{obligor}/SR/{currency}/1Y</Quote>
+<Quote>CDS/CREDIT_SPREAD/{obligor}/SR/{currency}/3Y</Quote>
+<Quote>CDS/CREDIT_SPREAD/{obligor}/SR/{currency}/5Y</Quote></Quotes>
 <Conventions>STD</Conventions></DefaultCurve></DefaultCurves>"""
 
 
-def market(obligor="BANK", recovery=.4, spreads=(.01, .012, .014)):
-    return "\n".join([f"20260105 RECOVERY_RATE/RATE/{obligor}/SR/USD {recovery}"] +
-                     [f"20260105 CDS/CREDIT_SPREAD/{obligor}/SR/USD/{tenor}Y {spread}"
+def market(obligor="BANK", recovery=.4, spreads=(.01, .012, .014), currency="USD"):
+    return "\n".join([f"20260105 RECOVERY_RATE/RATE/{obligor}/SR/{currency} {recovery}"] +
+                     [f"20260105 CDS/CREDIT_SPREAD/{obligor}/SR/{currency}/{tenor}Y {spread}"
                       for tenor, spread in zip((1, 3, 5), spreads)])
 
 
@@ -67,6 +67,10 @@ def test_raw_multi_maturity_bootstrap_reprices_and_samples(obligor):
 
 
 def test_missing_quote_recovery_and_discount_mapping_fail_closed():
+    without_discount = config().replace("<DiscountCurve>Yield/USD/OIS</DiscountCurve>", "")
+    with pytest.raises(ValueError, match="missing DiscountCurve"):
+        parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=without_discount,
+                                conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
     with pytest.raises(ValueError, match="missing market quote"):
         parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
                                 conventions_xml=CONVENTIONS,
@@ -184,3 +188,24 @@ def test_changed_configured_discount_curve_changes_survival():
                                    discount_source_digests={"Yield/USD/OIS": "b" * 64})
     assert base.pillar_survival != pytest.approx(changed.pillar_survival, abs=1e-8)
     assert changed.discount_source_digest == "b" * 64
+
+
+def test_bootstrap_uses_explicit_currency_and_qualified_discount_curve_id():
+    discount_id = "Yield/GBP/GBP-OIS-CUSTOM"
+    gbp = parse_spread_cds_inputs(
+        asof=ASOF, curve_id="BANK", curveconfig_xml=config(discount=discount_id, currency="GBP"),
+        conventions_xml=CONVENTIONS, market_text=market(currency="GBP"), obligor="BANK")
+    curve = bootstrap_spread_cds(
+        gbp, discount_curves={discount_id: discount()},
+        discount_source_digests={discount_id: DIGEST})
+    usd = parse_spread_cds_inputs(
+        asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+        conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+    usd_curve = bootstrap_spread_cds(
+        usd, discount_curves={"Yield/USD/OIS": discount()},
+        discount_source_digests={"Yield/USD/OIS": DIGEST})
+    assert curve.currency == "GBP"
+    assert curve.discount_curve_id == discount_id
+    assert curve.pillar_dates == usd_curve.pillar_dates
+    assert curve.pillar_survival == pytest.approx(usd_curve.pillar_survival, abs=0)
+    assert curve.quote_residuals == pytest.approx(usd_curve.quote_residuals, abs=0)

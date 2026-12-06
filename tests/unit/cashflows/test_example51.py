@@ -9,9 +9,11 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_swap_portfolio import parse_ore_swap_portfolio, parse_global_fixings
-from ingot.cashflows.ore_swap import evaluate_ore_swap_leg, dated_inputs_from_market_closure
+from ingot.adapters.ore_swap_portfolio import (dated_inputs_from_market_closure,
+    parse_ore_swap_portfolio, parse_global_fixings)
+from ingot.cashflows.ore_swap import SwapLegInput, evaluate_ore_swap_leg
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
+from ingot.cashflows.schedules import ScheduleTerms
 from ingot.conventions.daycounts import day_counter
 
 
@@ -274,3 +276,42 @@ def test_projected_fixing_today_is_interest_not_projected_type():
                                    today_fixing="projected", coupon_numbers=[12])[0]
     assert value.fixing_date == asof
     assert value.flow_type == "Interest"
+
+
+@pytest.mark.parametrize("currency,index_name,calendar", [
+    ("GBP", "GBP-LIBOR-3M", "UK"),
+    ("USD", "USD-LIBOR-3M", "US"),
+])
+def test_resolved_swap_cashflow_core_uses_explicit_non_eur_currency(currency, index_name, calendar):
+    asof = date(2024, 12, 20)
+    start, end, horizon = date(2025, 1, 6), date(2025, 4, 6), date(2027, 1, 6)
+    discount = DatedDiscountCurveInput(
+        asof, f"{currency}-DISCOUNT", f"synthetic:{currency}:discount", "A365F",
+        ((asof, 1.0), (horizon, exp(-.02 * (horizon - asof).days / 365.0))))
+    projection = DatedDiscountCurveInput(
+        asof, f"{currency}-3M", f"synthetic:{currency}:projection", "A365F",
+        ((asof, 1.0), (horizon, exp(-.027 * (horizon - asof).days / 365.0))))
+    terms = ScheduleTerms(
+        start, end, "3M", calendar, "MF", "MF", "Forward", False, 0,
+        calendar, "MF", "A365F", 1_000_000.0, False,
+        index_name=index_name)
+    leg = SwapLegInput("synthetic", 1, currency, terms)
+    with pytest.raises(ValueError, match="configured .* projection curve"):
+        evaluate_ore_swap_leg(leg, asof=asof, global_fixings={},
+            discount_curve=discount, projection_curves={}, today_fixing="projected")
+    value = evaluate_ore_swap_leg(
+        leg, asof=asof, global_fixings={}, discount_curve=discount,
+        projection_curves={index_name: projection}, today_fixing="projected")[0]
+    assert value.currency == currency
+    assert value.forward_source_identity == projection.source_identity
+    assert value.fixing_source == "projected"
+    assert value.signed_npv > 0
+
+
+def test_resolved_swap_leg_rejects_index_currency_mismatch():
+    terms = ScheduleTerms(
+        date(2025, 1, 6), date(2025, 4, 6), "3M", "UK", "MF", "MF",
+        "Forward", False, 0, "UK", "MF", "A365F", 1_000_000.0, False,
+        index_name="GBP-LIBOR-3M")
+    with pytest.raises(ValueError, match="currency does not match"):
+        SwapLegInput("synthetic", 1, "USD", terms)

@@ -5,19 +5,21 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
+from hashlib import sha256
+import json
 from math import isfinite
 from xml.etree import ElementTree as ET
 
+from ingot.cashflows.ore_swap import SwapLegInput
+from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.cashflows.schedules import ScheduleTerms
+from ingot.conventions.indices import resolve_index
 from ingot.adapters.ore_trade_validation import validate_leg
 
 
 @dataclass(frozen=True)
-class OreSwapLegSpec:
-    trade_id: str
-    leg_number: int
-    terms: ScheduleTerms
-    historical_overrides: tuple[tuple[date, float], ...]
+class OreSwapLegSpec(SwapLegInput):
+    """A source-parsed ORE leg carrying the core's explicit resolved terms."""
 
 
 def _date(value: str) -> date:
@@ -37,6 +39,7 @@ def _text(node: ET.Element, path: str) -> str:
 
 
 def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
+    """Resolve standard ORE swap legs into typed, currency-explicit cashflows."""
     root = ET.fromstring(xml)
     if root.tag != "Portfolio":
         raise ValueError("Portfolio root required")
@@ -76,8 +79,9 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                         if day in overrides or not isfinite(value):
                             raise ValueError("duplicate or nonfinite leg historical fixing")
                         overrides[day] = value
-            if _text(node, "./Currency") != "EUR":
-                raise ValueError("supported ORE swap leg currency must be EUR")
+            currency = _text(node, "./Currency").upper()
+            if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+                raise ValueError("ORE swap leg currency must be a three-letter code")
             schedule = node.find("./ScheduleData/Rules")
             if schedule is None:
                 raise ValueError("rule schedule required")
@@ -87,16 +91,16 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 raise ValueError("ORE swap stub dates are unsupported")
             fixed_rate = float(_text(node, "./FixedLegData/Rates/Rate")) if kind == "Fixed" else None
             index = _text(node, "./FloatingLegData/Index") if kind == "Floating" else None
-            if index is not None and index not in ("EUR-EURIBOR-6M", "EUR-EONIA"):
-                raise ValueError("unsupported EUR ORE swap floating index")
+            index_convention = resolve_index(index) if index is not None else None
+            if index_convention is not None and index_convention.currency != currency:
+                raise ValueError("ORE swap leg currency does not match its configured index")
             if floating is not None:
                 if (floating.findtext("./IsInArrears") or "false").strip().lower() not in ("false", "n", "0"):
                     raise ValueError("in-arrears ORE swap coupons are unsupported")
                 fixing_days = (floating.findtext("./FixingDays") or "").strip()
-                if index == "EUR-EURIBOR-6M" and fixing_days not in ("", "2"):
-                    raise ValueError("EURIBOR6M fixing lag differs from named index")
-                if index == "EUR-EONIA" and fixing_days not in ("", "0"):
-                    raise ValueError("EONIA fixing lag is unsupported")
+                if (index_convention is not None and fixing_days
+                        and fixing_days != str(index_convention.fixing_days)):
+                    raise ValueError("fixing lag differs from named index convention")
             spread = float(node.findtext("./FloatingLegData/Spreads/Spread") or 0)
             terms = ScheduleTerms(
                 _date(_text(schedule, "./StartDate")), _date(_text(schedule, "./EndDate")),
@@ -107,10 +111,29 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 float(_text(node, "./Notionals/Notional")),
                 _text(node, "./Payer").lower() == "true", fixed_rate=fixed_rate,
                 index_name=index, spread=spread)
-            result.append(OreSwapLegSpec(trade_id, number, terms, tuple(sorted(overrides.items()))))
+            result.append(OreSwapLegSpec(trade_id, number, currency, terms,
+                                         tuple(sorted(overrides.items()))))
     if not result:
         raise ValueError("no supported ORE swap legs")
     return tuple(result)
+
+
+def dated_inputs_from_market_closure(
+    closure,
+) -> tuple[DatedDiscountCurveInput, dict[str, DatedDiscountCurveInput]]:
+    """Adapt the bounded EUR market closure into core dated curve inputs."""
+    if (not closure.discount.curve_id or not closure.euribor_6m.curve_id
+            or not closure.graph_digest or not closure.source_hashes):
+        raise ValueError("identified EUR swap market closure is required")
+    source = sha256(json.dumps({"graph": closure.graph_digest,
+                               "sources": closure.source_hashes}, sort_keys=True).encode()).hexdigest()
+    curves = tuple(DatedDiscountCurveInput(
+        closure.asof, snapshot.curve_id,
+        f"ore-market:{source}:{snapshot.curve_id}",
+        snapshot.day_counter, tuple(snapshot.knots), "LogLinear",
+        snapshot.curve_id == closure.discount.curve_id)
+        for snapshot in (closure.discount, closure.euribor_6m))
+    return curves[0], {"EUR-EURIBOR-6M": curves[1]}
 
 
 def parse_global_fixings(text: str) -> dict[tuple[str, date], float]:
