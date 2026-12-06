@@ -5,17 +5,18 @@
 This raw-only matrix used the original examples tree at ORE commit
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`, with INGOT at the isolated
 acceptance-wave branch based on `acce6a06e695fb6bfa618c120e391bae6f072f4e`.
-The run used Python 3.12.13 and QuantLib 1.44. It did not invoke the ORE
-executable. The full JSON result is
+The original matrix invocation used Python 3.12.13 and QuantLib 1.44. It did
+not invoke the ORE executable; the later fresh native comparison is documented
+below. The full JSON result is
 `/private/tmp/ingot-numerical-acceptance-wave-11-entrypoints-final.json`.
 
 The matrix reports `HARNESS_COMPLETED` because all 11 raw entrypoints and
 their requested lanes were classified. This is a harness result, not numerical
-acceptance: the overall `numerical_acceptance_status` is `NOT_ACHIEVED`, and
-`fresh_matched_native_acceptance_status` is `NOT_RUN`. The matrix counts are
-one complete original report manifest, one incomplete original request, nine
-unsupported original requests, one derived pricing-only run, and one
-not-required derived run.
+acceptance: for that invocation, `numerical_acceptance_status` was
+`NOT_ACHIEVED` and `fresh_matched_native_acceptance_status` was `NOT_RUN`.
+The matrix counts are one complete original report manifest, one incomplete
+original request, nine unsupported original requests, one derived pricing-only
+run, and one not-required derived run.
 
 Command used:
 
@@ -87,7 +88,8 @@ pricing-only NPV and cashflows, not simulation or XVA.
 
 The recorded Example 51 comparison passes. The overall recorded-output
 diagnostic status is therefore `PASS`, while MinimalSetup's separate XVA
-comparison is `DIFFERS_FROM_RECORDED`. No fresh native ORE process was run.
+comparison is `DIFFERS_FROM_RECORDED`. That matrix invocation did not run a
+fresh native ORE process.
 
 ### MinimalSetup sample-count diagnosis
 
@@ -102,7 +104,8 @@ paths in the 1,000-path run matches all recorded dates within €0.0049, also
 within the report's cent rounding. The 4,051 recorded raw-cube marks align by
 date and sample with the corresponding first 50 candidate marks; their maximum
 absolute difference is €0.0312. This small path-mark difference remains
-numerical evidence against claiming exact native parity.
+numerical evidence against claiming exact native parity. This was an INGOT
+path-count diagnosis; it did not compare with a fresh native run.
 
 The 1,000-path run computes CVA €19,958.58, DVA €24,672.55, and Basel
 EPE/EEPE €147,874.97. This explains the observed recorded-output differences
@@ -112,6 +115,79 @@ fresh native ORE comparison or proof that the native simulation implementation
 matches. No market or model inputs were fitted to the recorded values. The
 full path-count comparison is saved at
 `/private/tmp/ingot-numerical-acceptance-wave-minimalsetup-xva-pathcount.json`.
+
+### Fresh native ORE comparison (2026-12-06)
+
+The final fresh native run used the optional native lane in the shared runner.
+It used the raw 11-file dependency closure from ORE commit
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`; the native and INGOT staged input
+hash maps were identical. The executable reported ORE `1.8.15.0`, and its
+SHA-256 was
+`4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4`. The
+native source checkout and relevant C++ paths were clean at the pinned commit,
+and the executable's CMake cache pointed to that checkout. The executable did
+not expose an embedded Git hash, so the manifest records the executable hash
+and checkout/build binding instead of claiming a signed binary attestation.
+The native run took 13.81 seconds; ORE's own output reported 1,000 samples.
+The input's default ORE thread count and numerical library thread limits were
+both set to one.
+
+Every report below had identical headers and complete matching keys. Pricing
+and market reports match to their printed precision: the one NPV row is
+€1,335.214177 in both outputs; all 60 cashflow keys match, with maximum
+present-value difference `1.1641532182693481e-10` EUR; and the 240 curve/date
+keys have maximum discount-factor difference `1.1102230246251565e-15`.
+
+The 1,000-path simulation outputs are not pathwise equivalent. Both cubes have
+40,001 keyed rows; 233 cube values differ, with maximum absolute difference
+€0.062. All 243,000 scenario-data keys match, but 240,338 values differ; the
+maximum absolute difference is `0.001113851606788785`. The raw and net cube
+reports each have 81,001 keyed rows; 4,418 values differ in each, with maximum
+absolute difference €0.0625. In the 82-row netting exposure profile, the
+maximum differences are €0.01 for EPE/ENE, €0.04 for PFE, and €0.01 for Basel
+EE/EEE. The trade profile has one €1 difference in ENE and one in PFE.
+
+The two XVA keys match exactly at the report's two-decimal precision: CVA is
+€19,958.58, DVA is €24,672.55, and Basel EPE/EEPE are each €147,874.97. These
+rounded aggregate matches do not establish native XVA parity because the
+scenario and pathwise mark reports differ. The runner therefore reports
+`fresh_matched_native_diagnostic_status=COMPLETE`,
+`fresh_matched_native_acceptance_status=NOT_ACHIEVED`, and leaves the original
+simulation/XVA request incomplete. No native output was read by INGOT runtime
+code or copied into an oracle record. The complete keyed comparison manifest
+is `/private/tmp/ingot-minimal-native-bf4232-20261206-run2/native-comparison.json`.
+
+Reproduce the lane with:
+
+```text
+/private/tmp/pythonore-venv/bin/python scripts/run_ore_examples_fast.py \
+  --ore-root /Users/gordonlee/Documents/Engine \
+  --commit bf423b2bfe863914618ff8062a28c58038a0d0ab \
+  --python /private/tmp/pythonore-venv/bin/python \
+  --case Examples/MinimalSetup/Input/ore.xml \
+  --native-ore /Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore \
+  --native-source-root /Users/gordonlee/Documents/Engine \
+  --output /private/tmp/ingot-minimal-native-bf4232-20261206-run2/native-comparison.json \
+  --timeout 300
+```
+
+The runner's frozen lane interface is:
+
+```text
+--native-ore <pinned executable>
+--native-source-root <matching pinned ORE checkout>  # defaults to --ore-root
+```
+
+It currently applies to `Examples/MinimalSetup/Input/ore.xml`. The native lane
+verifies the source commit, clean engine source paths, CMake source root,
+executable hash, and ORE version; stages its own raw dependency closure; and
+writes native output only inside its isolated temporary case directory. The
+case manifest is `native_ore_reference`; its comparison payload uses schema
+`ingot-native-ore-keyed-report-comparison-v1` and keys NPV by trade, cashflows
+by trade/leg/cashflow, simulated artifacts by their native date/sample/key
+coordinates, cubes by trade or netting set/date/sample/depth, exposure by
+entity/date, and XVA by trade/netting set. This API keeps source selection,
+input staging, and report comparison stable for the product and market lanes.
 
 ## Scoped lane integrations after the matrix run
 
@@ -127,7 +203,7 @@ The isolated acceptance branch also includes two completed source-bound lanes:
 
 The architecture gate remains at 0 current, 0 new, and 0 stale findings after
 these integrations. These scoped lanes do not change the original-entrypoint
-acceptance status, and no fresh native ORE run was performed.
+acceptance status. The separate fresh native comparison is documented above.
 
 For the cap/floor portfolio, the source t0 marks are `cap_01 = -29179.0296961043`,
 `floor_01 = 15880.8724836583`, and `collar_02 = 13298.1572124458` EUR. Under a

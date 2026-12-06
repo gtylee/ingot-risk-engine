@@ -136,6 +136,7 @@ from ingot.validation.fast.ore_simulation_artifacts import (  # noqa: E402
     read_ore_npv_cube,
 )
 from ingot.validation.compare import ComparisonError, compare_csv  # noqa: E402
+from native_ore_reference import run_native_ore_reference  # noqa: E402
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -1875,6 +1876,22 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
             original = _ingot_lane(source, case, original_root, python, args.timeout,
                                    derived=False, compare_recorded=args.compare_recorded)
             case_result["ingot_original"] = original
+            native_executable = getattr(args, "native_ore", None)
+            if native_executable and path == MINIMAL_SETUP_ENTRYPOINT:
+                case_root = (original_root / "Examples"
+                             / PurePosixPath(case["case_root"]).relative_to("Examples"))
+                entry_rel = PurePosixPath(case["entrypoint"]).relative_to(case["case_root"])
+                ingot_output_root = _output_directory(
+                    case_root / entry_rel, case_root, original_root / "Examples")
+                partial = original.get("partial_diagnostic_manifest", {})
+                case_result["native_ore_reference"] = run_native_ore_reference(
+                    source, case, temp_root / f"case-{index + 1}" / "native-ore-reference",
+                    Path(native_executable),
+                    Path(getattr(args, "native_source_root", None) or args.ore_root),
+                    args.commit, args.timeout, stage_case, _output_directory,
+                    ingot_output_root,
+                    original.get("staging", {}).get("staged_input_sha256", {}),
+                    partial.get("path_count"))
             derived = None
             if args.derive_pricing_only:
                 has_nonpricing_analytics = any(
@@ -1973,6 +1990,30 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
     numerical_acceptance = _numerical_acceptance_evidence(
         records, compare_recorded=args.compare_recorded,
         compare_pythonore=args.compare_pythonore, reference_lanes=args.reference_lane)
+    native_results = [case.get("native_ore_reference", {}) for case in records
+                      if case.get("native_ore_reference", {}).get("status")
+                      not in {None, "NOT_APPLICABLE"}]
+    if not native_results:
+        numerical_acceptance["fresh_matched_native_diagnostic_status"] = "NOT_RUN"
+        numerical_acceptance["fresh_matched_native_acceptance_status"] = "NOT_RUN"
+    else:
+        native_complete = all(result.get("status") == "KEYED_DIAGNOSTIC_COMPLETE"
+                              for result in native_results)
+        numerical_acceptance["fresh_matched_native_diagnostic_status"] = (
+            "COMPLETE" if native_complete else "INCOMPLETE")
+        native_exact = native_complete and all(
+            result.get("parity_status") == "EXACT_REPORT_PARITY"
+            and result.get("raw_input_closure_matches_ingot")
+            and result.get("path_count", {}).get("all_equal")
+            for result in native_results)
+        original_complete = all(
+            case.get("ingot_original", {}).get("status") ==
+            "ACCEPTED_COMPLETE_REPORT_MANIFEST"
+            for case in records if case.get("native_ore_reference", {}).get("status")
+            not in {None, "NOT_APPLICABLE"})
+        numerical_acceptance["fresh_matched_native_acceptance_status"] = (
+            "PASS" if native_exact and original_complete else
+            "NOT_ACHIEVED" if native_complete else "INCOMPLETE")
     for case, evidence in zip(records, numerical_acceptance["numerical_evidence_by_case"]):
         case["numerical_evidence"] = evidence
     recognized_lane_statuses = {
@@ -2011,7 +2052,10 @@ def run_matrix(args: argparse.Namespace) -> dict[str, Any]:
                    "full_corpus_execution": False,
                    "input_staging": "only recursively resolved raw blobs from the pinned Examples git tree; separate copy per engine/lane",
                    "outputs_and_references_in_inputs": False,
-                   "native_ore_invoked": False,
+                   "native_ore_requested": bool(getattr(args, "native_ore", None)),
+                   "native_ore_invoked": any(
+                       case.get("native_ore_reference", {}).get("native_executable_invoked", False)
+                       for case in records),
                    "derived_lane": "explicitly retains only active NPV/cashflow analytics; never represents full original analytics",
                    "acceptance": "full-example acceptance requires every requested analytic output, exact header/key contract, row count and SHA-256 in a complete report manifest"},
         "status_counts": dict(sorted(status_counts.items())),
@@ -2043,11 +2087,17 @@ def main() -> int:
                         help="after ordinary CLI completion, compare accepted original Example51 reports with pinned recorded output")
     parser.add_argument("--reference-lane", choices=tuple(REFERENCE_LANES), action="append",
                         help="repeat; defaults to both pinned historical and current lanes")
+    parser.add_argument("--native-ore", type=Path,
+                        help="optional pinned native ORE executable; MinimalSetup keyed comparison only")
+    parser.add_argument("--native-source-root", type=Path,
+                        help="source checkout/build root for --native-ore; defaults to --ore-root")
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--output", type=Path, default=Path("ore-examples-fast.json"))
     args = parser.parse_args()
     if args.compare_pythonore and not args.derive_pricing_only:
         parser.error("--compare-pythonore requires the separate --derive-pricing-only lane")
+    if args.native_source_root and not args.native_ore:
+        parser.error("--native-source-root requires --native-ore")
     if not args.reference_lane:
         args.reference_lane = ["historical", "current"]
     report = run_matrix(args)
@@ -2061,6 +2111,8 @@ def main() -> int:
                           report["pythonore_derived_pricing_only_comparison_status"],
                       "fresh_matched_native_acceptance_status":
                           report["fresh_matched_native_acceptance_status"],
+                      "fresh_matched_native_diagnostic_status":
+                          report["fresh_matched_native_diagnostic_status"],
                       "cases": len(report["cases"]),
                       "status_counts": report["status_counts"], "output": str(args.output)},
                      sort_keys=True))
