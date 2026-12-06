@@ -12,10 +12,8 @@ import QuantLib as ql
 from ingot.adapters.report_inputs.exposure_ccs_report import (
     build_original_exposure_ccs_reports, render_original_exposure_ccs_reports,
 )
-from ingot.adapters.report_inputs.exposure_ccs_types import (
-    ExposureCCSCashflowRow,
-    ExposureCCSReportError,
-)
+from ingot.adapters.report_inputs.exposure_ccs_types import ExposureCCSReportError
+from ingot.reports.ore_cashflow import OreCashflowReportRow
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS
 
 
@@ -42,6 +40,7 @@ def _rows(population):
 def _cashflow_row(**values):
     row = {
         "trade_id": "cross-currency",
+        "trade_type": "Swap",
         "cashflow_no": 1,
         "leg_no": 0,
         "payment_date": date(2026, 1, 2),
@@ -58,19 +57,20 @@ def _cashflow_row(**values):
         "notional": 10000.0,
         "discount_factor": 0.99,
         "present_value": 99.0,
-        "fx_local_to_eur": 1.1,
-        "present_value_eur": 108.9,
+        "fx_rate_local_to_base": 1.1,
+        "present_value_base": 108.9,
+        "base_currency": "USD",
     }
     row.update(values)
-    return ExposureCCSCashflowRow(**row)
+    return OreCashflowReportRow(**row)
 
 
-def test_ccs_cashflow_base_currency_is_required_and_bound_to_eur_fields():
-    with pytest.raises(TypeError, match="base_currency"):
-        _cashflow_row()
-    with pytest.raises(ExposureCCSReportError, match="explicit EUR base currency"):
-        _cashflow_row(base_currency="USD")
-    assert _cashflow_row(base_currency="EUR").base_currency == "EUR"
+def test_shared_cashflow_row_requires_explicit_base_currency_and_paired_conversion():
+    with pytest.raises(ValueError, match="currencies must be explicit"):
+        _cashflow_row(base_currency="")
+    assert _cashflow_row().base_currency == "USD"
+    with pytest.raises(ValueError, match="must be supplied together"):
+        _cashflow_row(present_value_base=None)
 
 
 def test_source_bound_reports_cover_every_unpaid_original_flow(population):

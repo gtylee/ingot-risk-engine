@@ -64,11 +64,11 @@ def _result_sets(
         # and index projection path in _price_contract; this function fills
         # those source fields from the corresponding first cashflow row.
         rows = price.cashflow_rows
-        float_row = next(row for row in rows if row["LegNo"] == 0)
-        fixed_row = next(row for row in rows if row["LegNo"] == 1)
+        float_row = next(row for row in rows if row.leg_no == 0)
+        fixed_row = next(row for row in rows if row.leg_no == 1)
         # Swaption::additionalData uses unsigned Coupon::amount() and rate().
-        float_amount = abs(float(float_row["Amount"]))
-        fixed_amount = abs(float(fixed_row["Amount"]))
+        float_amount = abs(float_row.amount)
+        fixed_amount = abs(fixed_row.amount)
         trade_data = {
             "PricingConfigProductType": NativeAdditionalResult(
                 "vector_string", ("EuropeanSwaption", "EuropeanSwaption_NonStandard"),
@@ -85,7 +85,7 @@ def _result_sets(
             "amount[1]": NativeAdditionalResult("double", float_amount),
             "paymentDate[1]": NativeAdditionalResult("string", _py_date(first_float[2]).isoformat()),
             "currentNotional[1]": NativeAdditionalResult("double", contract.notional),
-            "rate[1]": NativeAdditionalResult("double", float(float_row["Coupon"])),
+            "rate[1]": NativeAdditionalResult("double", float(float_row.coupon)),
             "index[1]": NativeAdditionalResult("string", "Euribor3M Actual/360"),
             "spread[1]": NativeAdditionalResult("double", contract.float_spread),
             "originalNotional[1]": NativeAdditionalResult("double", contract.notional),

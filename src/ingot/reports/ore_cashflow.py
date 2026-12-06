@@ -1,0 +1,156 @@
+"""Typed ORE cashflow rows and the shared CSV report writer."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from enum import Enum
+from math import isfinite
+from typing import Iterable
+
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
+
+
+class OreCashflowNumberFormat(Enum):
+    """Existing numeric conventions used by supported ORE cashflow reports."""
+
+    SOURCE_FIXED = "source_fixed"
+    SOURCE_SIGNIFICANT = "source_significant"
+    CORE = "core"
+
+
+@dataclass(frozen=True, slots=True)
+class OreCashflowReportRow:
+    """One valued flow in the ORE cashflow report schema.
+
+    Product adapters supply already-computed local values and, when known,
+    explicit local-to-base conversion and base value. The writer performs no
+    pricing, FX lookup, or currency inference.
+    """
+
+    trade_id: str
+    trade_type: str
+    cashflow_no: int
+    leg_no: int
+    payment_date: date
+    flow_type: str
+    amount: float
+    currency: str
+    coupon: float | None
+    accrual: float | None
+    accrual_start: date | None
+    accrual_end: date | None
+    accrued_amount: float | None
+    fixing_date: date | None
+    fixing_value: float | None
+    notional: float | None
+    discount_factor: float
+    present_value: float
+    fx_rate_local_to_base: float | None
+    present_value_base: float | None
+    base_currency: str
+    floor_strike: float | None = None
+    cap_strike: float | None = None
+    floor_volatility: float | None = None
+    cap_volatility: float | None = None
+    effective_floor_volatility: float | None = None
+    effective_cap_volatility: float | None = None
+
+    def __post_init__(self) -> None:
+        if (not self.trade_id or not self.trade_type or self.cashflow_no < 1 or self.leg_no < 0
+                or not self.currency or not self.base_currency or not self.flow_type):
+            raise ValueError("ORE cashflow report identity and currencies must be explicit")
+        dates = (self.payment_date, self.accrual_start, self.accrual_end, self.fixing_date)
+        if (isinstance(self.payment_date, datetime) or not isinstance(self.payment_date, date)
+                or any(value is not None
+                       and (isinstance(value, datetime) or not isinstance(value, date))
+                       for value in dates[1:])):
+            raise ValueError("ORE cashflow report dates must be calendar dates")
+        numeric = (
+            self.amount, self.coupon, self.accrual, self.accrued_amount,
+            self.fixing_value, self.notional, self.discount_factor, self.present_value,
+            self.fx_rate_local_to_base, self.present_value_base, self.floor_strike,
+            self.cap_strike, self.floor_volatility, self.cap_volatility,
+            self.effective_floor_volatility, self.effective_cap_volatility,
+        )
+        if any(value is not None and not isfinite(float(value)) for value in numeric):
+            raise ValueError("ORE cashflow report numbers must be finite")
+        if (self.fx_rate_local_to_base is None) != (self.present_value_base is None):
+            raise ValueError("ORE cashflow base FX and base present value must be supplied together")
+        if self.fx_rate_local_to_base is not None and self.fx_rate_local_to_base <= 0:
+            raise ValueError("ORE cashflow local-to-base FX rate must be positive")
+
+
+_NUMERIC_FIELDS = (
+    "Amount", "Coupon", "Accrual", "AccruedAmount", "fixingValue", "Notional",
+    "DiscountFactor", "PresentValue", "FXRate(Local-Base)", "PresentValue(Base)",
+    "FloorStrike", "CapStrike", "FloorVolatility", "CapVolatility",
+    "EffectiveFloorVolatility", "EffectiveCapVolatility",
+)
+
+
+def _number(value: float | None, field: str, style: OreCashflowNumberFormat) -> str:
+    if value is None:
+        return NA
+    if style is OreCashflowNumberFormat.SOURCE_FIXED:
+        places = 4 if field in {"Amount", "AccruedAmount", "Notional"} else 10
+        return format(float(value), f".{places}f")
+    if style is OreCashflowNumberFormat.SOURCE_SIGNIFICANT:
+        # The pinned swaption mapper used Python's float text for fixingValue,
+        # while the other numeric columns used 15 significant digits.
+        if field == "fixingValue":
+            return str(float(value))
+        return format(float(value), ".15g")
+    if field == "Amount":
+        return format(float(value), ".4f")
+    if field == "AccruedAmount" and value == 0:
+        return "0"
+    return format(float(value), ".15g")
+
+
+def render_ore_cashflow_report(
+    rows: Iterable[OreCashflowReportRow],
+    *,
+    number_format: OreCashflowNumberFormat,
+) -> str:
+    """Render typed rows using the ORE cashflow column order and null marker."""
+    if not isinstance(number_format, OreCashflowNumberFormat):
+        raise TypeError("an explicit supported ORE cashflow number format is required")
+    output: list[dict[str, object]] = []
+    for row in rows:
+        if not isinstance(row, OreCashflowReportRow):
+            raise TypeError("ORE cashflow reports require typed valued rows")
+        values: dict[str, object] = {
+            "#TradeId": row.trade_id,
+            "Type": row.trade_type,
+            "CashflowNo": row.cashflow_no,
+            "LegNo": row.leg_no,
+            "PayDate": row.payment_date.isoformat(),
+            "FlowType": row.flow_type,
+            "Amount": row.amount,
+            "Currency": row.currency,
+            "Coupon": row.coupon,
+            "Accrual": row.accrual,
+            "AccrualStartDate": row.accrual_start.isoformat() if row.accrual_start else None,
+            "AccrualEndDate": row.accrual_end.isoformat() if row.accrual_end else None,
+            "AccruedAmount": row.accrued_amount,
+            "fixingDate": row.fixing_date.isoformat() if row.fixing_date else None,
+            "fixingValue": row.fixing_value,
+            "Notional": row.notional,
+            "DiscountFactor": row.discount_factor,
+            "PresentValue": row.present_value,
+            "FXRate(Local-Base)": row.fx_rate_local_to_base,
+            "PresentValue(Base)": row.present_value_base,
+            "BaseCurrency": row.base_currency,
+            "FloorStrike": row.floor_strike,
+            "CapStrike": row.cap_strike,
+            "FloorVolatility": row.floor_volatility,
+            "CapVolatility": row.cap_volatility,
+            "EffectiveFloorVolatility": row.effective_floor_volatility,
+            "EffectiveCapVolatility": row.effective_cap_volatility,
+        }
+        output.append({
+            name: _number(value, name, number_format) if name in _NUMERIC_FIELDS else
+            (NA if value is None else value)
+            for name, value in values.items()
+        })
+    return _csv(FLOW_COLUMNS, output)

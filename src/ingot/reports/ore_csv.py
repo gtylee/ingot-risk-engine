@@ -16,8 +16,11 @@ import tempfile
 
 from ingot.domain import PricingResult
 from ingot.domain import CapFloorTrade, FXForward, Swap
+from ingot.reports.ore_cashflow import (
+    OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
+)
 from ingot.reports.ore_csv_schema import (
-    FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time, _num,
+    NPV_COLUMNS, NA, _csv, _maturity_time, _num,
 )
 
 
@@ -56,69 +59,58 @@ def _render_flows(result: PricingResult) -> str:
     """Render evaluated signed swap flows and cap/floor optionlet rows."""
     if any(isinstance(trade, FXForward) for trade in result.trades):
         raise ValueError("cashflow report for FX forwards is not supported; request NPV only")
-    rows = []
+    rows: list[OreCashflowReportRow] = []
     trades_by_id = {trade.trade_id: trade for trade in result.trades}
     for priced in result.cashflows:
         flow = priced.flow
         trade = trades_by_id[flow.trade_id]
         is_projected = (trade.legs[flow.leg_no].leg_type == "float" and
                         flow.fixing_date is not None and flow.fixing_date > result.context.asof)
-        rows.append({
-            "#TradeId": flow.trade_id,
-            "Type": "Swap",
-            "CashflowNo": flow.cashflow_no,
-            "LegNo": flow.leg_no,
-            "PayDate": flow.pay_date.isoformat(),
-            "FlowType": "InterestProjected" if is_projected else "Interest",
-            "Amount": format(priced.amount, ".4f"), "Currency": flow.currency,
-            "Coupon": _num(flow.coupon), "Accrual": _num(flow.accrual),
-            "AccrualStartDate": flow.accrual_start.isoformat(),
-            "AccrualEndDate": flow.accrual_end.isoformat(),
-            "AccruedAmount": "0",
-            "fixingDate": flow.fixing_date.isoformat() if flow.fixing_date else NA,
-            "fixingValue": _num(flow.fixing_value) if flow.fixing_value is not None else NA,
-            "Notional": _num(flow.notional),
-            "DiscountFactor": _num(flow.discount_factor),
-            "PresentValue": _num(priced.present_value),
-            "FXRate(Local-Base)": "1" if flow.currency == result.context.base_currency else NA,
-            "PresentValue(Base)": _num(priced.present_value) if flow.currency == result.context.base_currency else NA,
-            "BaseCurrency": result.context.base_currency,
-            "FloorStrike": NA, "CapStrike": NA, "FloorVolatility": NA, "CapVolatility": NA,
-            "EffectiveFloorVolatility": NA, "EffectiveCapVolatility": NA,
-        })
+        same_currency = flow.currency == result.context.base_currency
+        rows.append(OreCashflowReportRow(
+            trade_id=flow.trade_id, trade_type="Swap", cashflow_no=flow.cashflow_no,
+            leg_no=flow.leg_no, payment_date=flow.pay_date,
+            flow_type="InterestProjected" if is_projected else "Interest",
+            amount=priced.amount, currency=flow.currency, coupon=flow.coupon,
+            accrual=flow.accrual, accrual_start=flow.accrual_start,
+            accrual_end=flow.accrual_end, accrued_amount=0.0,
+            fixing_date=flow.fixing_date, fixing_value=flow.fixing_value,
+            notional=flow.notional, discount_factor=flow.discount_factor,
+            present_value=priced.present_value,
+            fx_rate_local_to_base=1.0 if same_currency else None,
+            present_value_base=priced.present_value if same_currency else None,
+            base_currency=result.context.base_currency,
+        ))
     for valuation in result.capfloor_valuations:
         trade = trades_by_id[valuation.trade_id]
         for optionlet in valuation.optionlets:
             fixing_date = optionlet.fixing_date
             projected = fixing_date > result.context.asof
             is_cap = trade.option_type == "cap"
-            rows.append({
-                "#TradeId": trade.trade_id, "Type": "CapFloor",
-                "CashflowNo": optionlet.optionlet_no, "LegNo": 0,
-                "PayDate": optionlet.pay_date.isoformat(),
-                "FlowType": "InterestProjected" if projected else "Interest",
-                "Amount": format(optionlet.amount, ".4f"), "Currency": trade.currency,
-                "Coupon": _num(optionlet.option_rate),
-                "Accrual": _num(optionlet.coupon_accrual),
-                "AccrualStartDate": optionlet.coupon_start.isoformat(),
-                "AccrualEndDate": optionlet.coupon_end.isoformat(),
-                "AccruedAmount": "0", "fixingDate": fixing_date.isoformat(),
-                "fixingValue": _num(optionlet.fixing_value) if optionlet.fixing_value is not None else NA,
-                "Notional": _num(optionlet.notional),
-                "DiscountFactor": _num(optionlet.discount_factor),
-                "PresentValue": _num(optionlet.present_value),
-                "FXRate(Local-Base)": "1" if trade.currency == result.context.base_currency else NA,
-                "PresentValue(Base)": _num(optionlet.present_value) if trade.currency == result.context.base_currency else NA,
-                "BaseCurrency": result.context.base_currency,
-                "FloorStrike": _num(optionlet.strike) if not is_cap else NA,
-                "CapStrike": _num(optionlet.strike) if is_cap else NA,
-                "FloorVolatility": _num(optionlet.volatility) if projected and not is_cap else NA,
-                "CapVolatility": _num(optionlet.volatility) if projected and is_cap else NA,
-                "EffectiveFloorVolatility": NA, "EffectiveCapVolatility": NA,
-            })
+            same_currency = trade.currency == result.context.base_currency
+            rows.append(OreCashflowReportRow(
+                trade_id=trade.trade_id, trade_type="CapFloor",
+                cashflow_no=optionlet.optionlet_no, leg_no=0,
+                payment_date=optionlet.pay_date,
+                flow_type="InterestProjected" if projected else "Interest",
+                amount=optionlet.amount, currency=trade.currency,
+                coupon=optionlet.option_rate, accrual=optionlet.coupon_accrual,
+                accrual_start=optionlet.coupon_start, accrual_end=optionlet.coupon_end,
+                accrued_amount=0.0, fixing_date=fixing_date,
+                fixing_value=optionlet.fixing_value, notional=optionlet.notional,
+                discount_factor=optionlet.discount_factor,
+                present_value=optionlet.present_value,
+                fx_rate_local_to_base=1.0 if same_currency else None,
+                present_value_base=optionlet.present_value if same_currency else None,
+                base_currency=result.context.base_currency,
+                floor_strike=optionlet.strike if not is_cap else None,
+                cap_strike=optionlet.strike if is_cap else None,
+                floor_volatility=optionlet.volatility if projected and not is_cap else None,
+                cap_volatility=optionlet.volatility if projected and is_cap else None,
+            ))
     order = {trade.trade_id: i for i, trade in enumerate(result.trades)}
-    rows.sort(key=lambda row: (order.get(str(row["#TradeId"]), 0), int(row["CashflowNo"])))
-    return _csv(FLOW_COLUMNS, rows)
+    rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))
+    return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE)
 
 
 def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str]) -> None:

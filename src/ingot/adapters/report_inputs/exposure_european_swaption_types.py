@@ -22,7 +22,7 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
+from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 class ExposureEuropeanSwaptionError(ValueError):
     """The pinned Exposure European swaption slice cannot be represented."""
@@ -96,7 +96,7 @@ class EuropeanSwaptionPrice:
     annuity: float
     underlying_npv: float
     additional_results: Mapping[str, float]
-    cashflow_rows: tuple[Mapping[str, object], ...]
+    cashflow_rows: tuple[OreCashflowReportRow, ...]
 
     def __post_init__(self) -> None:
         vals = (self.option_pv, self.premium_pv, self.npv, self.forward,
@@ -104,7 +104,9 @@ class EuropeanSwaptionPrice:
         if any(not math.isfinite(float(value)) for value in vals):
             raise ExposureEuropeanSwaptionError("priced swaption contains a nonfinite result")
         object.__setattr__(self, "additional_results", MappingProxyType(dict(self.additional_results)))
-        object.__setattr__(self, "cashflow_rows", tuple(MappingProxyType(dict(x)) for x in self.cashflow_rows))
+        if any(not isinstance(row, OreCashflowReportRow) for row in self.cashflow_rows):
+            raise ExposureEuropeanSwaptionError("swaption cashflows must use the shared typed ORE row")
+        object.__setattr__(self, "cashflow_rows", tuple(self.cashflow_rows))
 
 @dataclass(frozen=True, slots=True)
 class ExposureEuropeanSwaptionReport:

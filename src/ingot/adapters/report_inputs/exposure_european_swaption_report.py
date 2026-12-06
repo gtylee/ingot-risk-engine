@@ -22,7 +22,8 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
+from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
+from ingot.reports.ore_csv_schema import NPV_COLUMNS, _maturity_time
 from ingot.adapters.report_inputs.exposure_european_swaption_results import _result_sets
 from ingot.adapters.report_inputs.exposure_european_swaption_schedule import _ql_date
 from ingot.adapters.report_inputs.exposure_european_swaption_source import _check_source_identities, _contracts, _read_setup_paths, _surface
@@ -57,18 +58,10 @@ def _render_npv(
     return _render_csv(NPV_COLUMNS, rows)
 
 def _render_flows(prices: tuple[EuropeanSwaptionPrice, ...]) -> str:
-    rows: list[tuple[object, ...]] = []
-    for price in prices:
-        for item in price.cashflow_rows:
-            rows.append(tuple(
-                (item[column] if item[column] == NA else f"{float(item[column]):.15g}")
-                if column in {"Amount", "Coupon", "Accrual", "AccruedAmount", "Notional",
-                              "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
-                              "PresentValue(Base)"}
-                else item[column]
-                for column in FLOW_COLUMNS
-            ))
-    return _render_csv(FLOW_COLUMNS, rows)
+    rows = tuple(row for price in prices for row in price.cashflow_rows)
+    return render_ore_cashflow_report(
+        rows, number_format=OreCashflowNumberFormat.SOURCE_SIGNIFICANT,
+    )
 
 def _render_csv(columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> str:
     """Write a native CSV header verbatim (including its existing # marker)."""

@@ -7,8 +7,6 @@ and XVA requests are reported as unsupported instead of being hidden or
 replaced with partial output.
 """
 from __future__ import annotations
-import csv
-import io
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
@@ -23,7 +21,10 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraPricingDiagnostic,
     price_original_exposure_fra,
 )
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
+from ingot.reports.ore_cashflow import (
+    OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
+)
+from ingot.reports.ore_csv_schema import NPV_COLUMNS, _csv, _maturity_time
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 from ingot.adapters.report_inputs.exposure_fra_source import _active, _active_analytics, _fixed, _parameter, _raw_metadata, _relative_output
 from ingot.adapters.report_inputs.exposure_fra_types import COMPLETE, ExposureFraAnalyticStatus, ExposureFraReportBundle, ExposureFraReportError, INACTIVE, UNSUPPORTED
@@ -86,7 +87,7 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, ET.
 
     roles = source.market.roles["pricing"]
     asof = source.market.asof
-    report_rows: list[dict[str, object]] = []
+    report_rows: list[OreCashflowReportRow] = []
     counters: dict[tuple[str, int], int] = {}
     for row in source.cashflows:
         item = metadata[row.trade_id]
@@ -119,37 +120,23 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, ET.
         if abs(base_npv - row.present_value_eur) > 1e-7:
             raise ExposureFraReportError("cashflow local/base present value does not reconcile")
         projected = row.fixing_date is not None and row.fixing_date > asof
-        report_rows.append({
-            "#TradeId": row.trade_id,
-            "Type": item["trade_type"],
-            "CashflowNo": counters[key],
-            "LegNo": row.leg_number,
-            "PayDate": row.payment_date.isoformat(),
-            "FlowType": "InterestProjected" if projected else "Interest",
-            "Amount": _fixed(row.amount_local, 4, "cashflow amount"),
-            "Currency": row.currency,
-            "Coupon": _fixed(coupon, 10, "coupon"),
-            "Accrual": _fixed(accrual, 10, "accrual"),
-            "AccrualStartDate": row.accrual_start.isoformat(),
-            "AccrualEndDate": row.accrual_end.isoformat(),
-            "AccruedAmount": _fixed(0.0, 4, "accrued amount"),
-            "fixingDate": row.fixing_date.isoformat() if row.fixing_date else NA,
-            "fixingValue": _fixed(fixing_value, 10, "fixing value") if fixing_value is not None else NA,
-            "Notional": _fixed(notional, 4, "cashflow notional"),
-            "DiscountFactor": _fixed(row.discount_factor, 10, "discount factor"),
-            "PresentValue": _fixed(local_npv, 10, "cashflow PV"),
-            "FXRate(Local-Base)": _fixed(row.fx_local_to_eur, 10, "cashflow FX"),
-            "PresentValue(Base)": _fixed(base_npv, 10, "cashflow base PV"),
-            "BaseCurrency": "EUR",
-            "FloorStrike": NA,
-            "CapStrike": NA,
-            "FloorVolatility": NA,
-            "CapVolatility": NA,
-            "EffectiveFloorVolatility": NA,
-            "EffectiveCapVolatility": NA,
-        })
-    report_rows.sort(key=lambda item: (str(item["#TradeId"]), int(item["LegNo"]), int(item["CashflowNo"])))
-    return _csv(FLOW_COLUMNS, report_rows), len(report_rows)
+        report_rows.append(OreCashflowReportRow(
+            trade_id=row.trade_id, trade_type=str(item["trade_type"]),
+            cashflow_no=counters[key], leg_no=row.leg_number,
+            payment_date=row.payment_date,
+            flow_type="InterestProjected" if projected else "Interest",
+            amount=row.amount_local, currency=row.currency, coupon=coupon,
+            accrual=accrual, accrual_start=row.accrual_start,
+            accrual_end=row.accrual_end, accrued_amount=0.0,
+            fixing_date=row.fixing_date, fixing_value=fixing_value,
+            notional=notional, discount_factor=row.discount_factor,
+            present_value=local_npv, fx_rate_local_to_base=row.fx_local_to_eur,
+            present_value_base=base_npv, base_currency="EUR",
+        ))
+    report_rows.sort(key=lambda item: (item.trade_id, item.leg_no, item.cashflow_no))
+    return render_ore_cashflow_report(
+        report_rows, number_format=OreCashflowNumberFormat.SOURCE_FIXED,
+    ), len(report_rows)
 
 def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBundle:
     """Price raw source inputs and render supported deterministic ORE reports.

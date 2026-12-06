@@ -17,12 +17,11 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping
 import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
+from ingot.reports.ore_cashflow import OreCashflowReportRow
 from ingot.adapters.report_inputs.exposure_european_swaption_schedule import _py_date, _ql_date
 from ingot.adapters.report_inputs.exposure_european_swaption_types import EuropeanSwaptionContract
 
@@ -32,8 +31,8 @@ def _cashflow_rows(
     discount: ql.YieldTermStructureHandle,
     fixed_leg: ql.Leg,
     floating_leg: ql.Leg,
-) -> tuple[Mapping[str, object], ...]:
-    rows: list[Mapping[str, object]] = []
+) -> tuple[OreCashflowReportRow, ...]:
+    rows: list[OreCashflowReportRow] = []
     multiplier = contract.position_sign
     for leg_no, leg, payer, floating in (
         (0, floating_leg, contract.floating_payer, True),
@@ -56,68 +55,31 @@ def _cashflow_rows(
             amount = payer_sign * multiplier * float(flow.amount())
             df = 0.0 if flow.date() < asof else float(discount.discount(flow.date()))
             amount_currency = contract.currency
-            row = {
-                "#TradeId": contract.trade_id,
-                "Type": "Swaption",
-                "CashflowNo": flow_no,
-                "LegNo": leg_no,
-                "PayDate": _py_date(flow.date()).isoformat(),
-                "FlowType": flow_type,
-                "Amount": amount,
-                "Currency": amount_currency,
-                "Coupon": float(coupon.rate()),
-                "Accrual": float(coupon.accrualPeriod()),
-                "AccrualStartDate": _py_date(coupon.accrualStartDate()).isoformat(),
-                "AccrualEndDate": _py_date(coupon.accrualEndDate()).isoformat(),
-                "AccruedAmount": 0.0,
-                "fixingDate": _py_date(fixing_date).isoformat() if fixing_date is not None else NA,
-                "fixingValue": fixing_value if fixing_value is not None else NA,
-                "Notional": float(coupon.nominal()) * multiplier,
-                "DiscountFactor": df,
-                "PresentValue": amount * df,
-                "FXRate(Local-Base)": 1.0,
-                "PresentValue(Base)": amount * df,
-                "BaseCurrency": "EUR",
-                "FloorStrike": NA,
-                "CapStrike": NA,
-                "FloorVolatility": NA,
-                "CapVolatility": NA,
-                "EffectiveFloorVolatility": NA,
-                "EffectiveCapVolatility": NA,
-            }
-            rows.append(row)
+            rows.append(OreCashflowReportRow(
+                trade_id=contract.trade_id, trade_type="Swaption", cashflow_no=flow_no,
+                leg_no=leg_no, payment_date=_py_date(flow.date()), flow_type=flow_type,
+                amount=amount, currency=amount_currency, coupon=float(coupon.rate()),
+                accrual=float(coupon.accrualPeriod()),
+                accrual_start=_py_date(coupon.accrualStartDate()),
+                accrual_end=_py_date(coupon.accrualEndDate()), accrued_amount=0.0,
+                fixing_date=_py_date(fixing_date) if fixing_date is not None else None,
+                fixing_value=fixing_value,
+                notional=float(coupon.nominal()) * multiplier, discount_factor=df,
+                present_value=amount * df, fx_rate_local_to_base=1.0,
+                present_value_base=amount * df, base_currency="EUR",
+            ))
     if contract.premium_pay_date is not None and contract.premium_amount:
         pay_date = _ql_date(contract.premium_pay_date)
         amount = -contract.position_sign * contract.premium_amount
         df = 0.0 if pay_date < asof else float(discount.discount(pay_date))
         pv = amount * df
-        rows.append({
-            "#TradeId": contract.trade_id,
-            "Type": "Swaption",
-            "CashflowNo": 1,
-            "LegNo": 2,
-            "PayDate": contract.premium_pay_date.isoformat(),
-            "FlowType": "Premium",
-            "Amount": amount,
-            "Currency": contract.premium_currency,
-            "Coupon": NA,
-            "Accrual": NA,
-            "AccrualStartDate": NA,
-            "AccrualEndDate": NA,
-            "AccruedAmount": NA,
-            "fixingDate": NA,
-            "fixingValue": NA,
-            "Notional": NA,
-            "DiscountFactor": df,
-            "PresentValue": pv,
-            "FXRate(Local-Base)": 1.0,
-            "PresentValue(Base)": pv,
-            "BaseCurrency": "EUR",
-            "FloorStrike": NA,
-            "CapStrike": NA,
-            "FloorVolatility": NA,
-            "CapVolatility": NA,
-            "EffectiveFloorVolatility": NA,
-            "EffectiveCapVolatility": NA,
-        })
+        rows.append(OreCashflowReportRow(
+            trade_id=contract.trade_id, trade_type="Swaption", cashflow_no=1,
+            leg_no=2, payment_date=contract.premium_pay_date, flow_type="Premium",
+            amount=amount, currency=contract.premium_currency, coupon=None, accrual=None,
+            accrual_start=None, accrual_end=None, accrued_amount=None,
+            fixing_date=None, fixing_value=None, notional=None, discount_factor=df,
+            present_value=pv, fx_rate_local_to_base=1.0, present_value_base=pv,
+            base_currency="EUR",
+        ))
     return tuple(rows)

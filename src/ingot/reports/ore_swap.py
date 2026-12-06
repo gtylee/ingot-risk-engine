@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from math import isfinite
 from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
-from .ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
+from .ore_cashflow import OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report
+from .ore_csv_schema import NPV_COLUMNS, NA, _csv, _maturity_time
 
 
 def _num(value: float, places: int) -> str:
@@ -31,7 +32,7 @@ def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str,
             "NotionalCurrency": "EUR", "Notional(Base)": _num(notional, 2),
             "NettingSet": netting, "CounterParty": cp,
         })
-    flow_rows = []
+    flow_rows: list[OreCashflowReportRow] = []
     for value in result.coupons:
         if value.settled:
             continue
@@ -48,29 +49,22 @@ def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str,
             raise ValueError("swap report requires computed coupon accrual and discount")
         if not isfinite(factor) or factor <= 0:
             raise ValueError("historical report discount factor is invalid")
-        flow_rows.append({
-            "#TradeId": value.trade_id, "Type": "Swap", "CashflowNo": value.coupon_number,
-            "LegNo": value.leg_number - 1, "PayDate": value.payment_date.isoformat(),
-            "FlowType": value.flow_type,
-            "Amount": _num(value.signed_amount, 4), "Currency": "EUR",
-            "Coupon": _num(rate, 10), "Accrual": _num(accrual, 10),
-            "AccrualStartDate": value.accrual_start.isoformat(),
-            "AccrualEndDate": value.accrual_end.isoformat(),
-            "AccruedAmount": _num(value.signed_accrued_amount, 4),
-            "fixingDate": fixing_date.isoformat() if fixing_date else NA,
-            "fixingValue": _num(fixing_value, 10) if fixing_value is not None else NA,
-            "Notional": _num(value.notional, 4),
-            "DiscountFactor": _num(factor, 10),
-            "PresentValue": _num(value.signed_npv, 10),
-            "FXRate(Local-Base)": _num(1.0, 10),
-            "PresentValue(Base)": _num(value.signed_npv, 10),
-            "BaseCurrency": request.base_currency,
-            "FloorStrike": NA, "CapStrike": NA, "FloorVolatility": NA,
-            "CapVolatility": NA, "EffectiveFloorVolatility": NA,
-            "EffectiveCapVolatility": NA,
-        })
+        flow_rows.append(OreCashflowReportRow(
+            trade_id=value.trade_id, trade_type="Swap",
+            cashflow_no=value.coupon_number, leg_no=value.leg_number - 1,
+            payment_date=value.payment_date, flow_type=value.flow_type,
+            amount=value.signed_amount, currency="EUR", coupon=rate, accrual=accrual,
+            accrual_start=value.accrual_start, accrual_end=value.accrual_end,
+            accrued_amount=value.signed_accrued_amount, fixing_date=fixing_date,
+            fixing_value=fixing_value, notional=value.notional,
+            discount_factor=factor, present_value=value.signed_npv,
+            fx_rate_local_to_base=1.0, present_value_base=value.signed_npv,
+            base_currency=request.base_currency,
+        ))
     expected_unpaid = sum(not value.settled for value in result.coupons)
     if len(flow_rows) != expected_unpaid:
         raise ValueError("swap report unpaid coupon count differs from the priced contract")
     return {"npv": _csv(NPV_COLUMNS, npv_rows),
-            "cashflow": _csv(FLOW_COLUMNS, flow_rows)}
+            "cashflow": render_ore_cashflow_report(
+                flow_rows, number_format=OreCashflowNumberFormat.SOURCE_FIXED,
+            )}

@@ -7,7 +7,6 @@ to ORE's deterministic additional-results and cashflow report schemas.
 from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
-from math import isclose, isfinite
 from pathlib import Path
 from typing import Mapping
 import xml.etree.ElementTree as ET
@@ -27,7 +26,7 @@ from ingot.adapters.product_inputs.ore_ccs import UnsupportedCCSContract, compil
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathValues
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
+from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 class ExposureCCSReportError(ValueError):
     """The raw CCS portfolio or requested deterministic reports are unsupported."""
@@ -38,58 +37,13 @@ _SCENARIO_LIMITATION = (
 )
 
 @dataclass(frozen=True, slots=True)
-class ExposureCCSCashflowRow:
-    trade_id: str
-    cashflow_no: int
-    leg_no: int
-    payment_date: date
-    flow_type: str
-    amount: float
-    currency: str
-    coupon: float | None
-    accrual: float | None
-    accrual_start: date | None
-    accrual_end: date | None
-    accrued_amount: float | None
-    fixing_date: date | None
-    fixing_value: float | None
-    notional: float | None
-    discount_factor: float
-    present_value: float
-    fx_local_to_eur: float
-    present_value_eur: float
-    base_currency: str
-
-    def __post_init__(self) -> None:
-        if not self.trade_id or self.cashflow_no < 1 or self.leg_no not in {0, 1, 2, 3}:
-            raise ExposureCCSReportError("invalid original CCS cashflow identity")
-        if self.flow_type not in {"Interest", "InterestProjected", "Notional"}:
-            raise ExposureCCSReportError(f"unsupported original CCS flow type {self.flow_type!r}")
-        if self.base_currency != "EUR":
-            raise ExposureCCSReportError(
-                "original Exposure CCS EUR-valued flow fields require an explicit EUR base currency"
-            )
-        numeric = (self.amount, self.discount_factor, self.present_value,
-                   self.fx_local_to_eur, self.present_value_eur)
-        if any(not isfinite(value) for value in numeric):
-            raise ExposureCCSReportError("CCS cashflow report values must be finite")
-        if self.discount_factor <= 0 or self.fx_local_to_eur <= 0:
-            raise ExposureCCSReportError("CCS discount and FX factors must be positive")
-        if not isclose(self.amount * self.discount_factor, self.present_value,
-                       rel_tol=0.0, abs_tol=2e-8):
-            raise ExposureCCSReportError("local present value does not match signed amount and discount")
-        if not isclose(self.present_value * self.fx_local_to_eur, self.present_value_eur,
-                       rel_tol=1e-12, abs_tol=2e-8):
-            raise ExposureCCSReportError("base present value does not match local value and FX")
-
-@dataclass(frozen=True, slots=True)
 class ExposureCCSReportPopulation:
     """Source-bound computed CCS report rows, ready for serialization."""
 
     diagnostic: ExposureCCSDiagnostic
     source_sha256: tuple[tuple[str, str], ...]
     additional_results: tuple[NativeAdditionalResultSet, ...]
-    cashflows: tuple[ExposureCCSCashflowRow, ...]
+    cashflows: tuple[OreCashflowReportRow, ...]
     path_values: ExposureCCSPathValues | None = None
     additional_results_precision: int = 12
     scenario_limitation: str = _SCENARIO_LIMITATION
