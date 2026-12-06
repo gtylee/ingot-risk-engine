@@ -19,6 +19,7 @@ from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, val
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_market_selection import resolve_pricing_configuration
+from .ore_fx_conventions import resolve_fx_trade_settlements
 
 
 def _xml(path: Path) -> ET.Element:
@@ -124,7 +125,10 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
             raise UnsupportedInputError("only a single constant spread per leg is supported")
         spread = float(spreads[0].text) if spreads and spreads[0].text else 0.0
         rate = None
-    fixing_days_text = node.findtext("./FloatingLegData/FixingDays") or "2"
+    fixing_days_node = node.find("./FloatingLegData/FixingDays")
+    fixing_days_explicit = (fixing_days_node is not None and bool((fixing_days_node.text or "").strip()))
+    fixing_days_text = ((fixing_days_node.text or "2").strip()
+                        if fixing_days_node is not None else "2")
     if kind == "fixed":
         fixing_days = 2
     else:
@@ -133,7 +137,7 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
     return SwapLeg(payer, currency, notional, "fixed" if kind == "fixed" else "float",
                    start, end, tenor, calendar, convention, term_convention,
                    day_count, fixed_rate=rate, index=index, spread=spread,
-                   fixing_days=fixing_days)
+                   fixing_days=fixing_days, fixing_days_explicit=fixing_days_explicit)
 
 
 def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFloorTrade:
@@ -185,6 +189,8 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
     gearing_nodes = floating.findall("./Gearings/Gearing")
     if len(gearing_nodes) > 1:
         raise UnsupportedInputError("only a single constant cap/floor gearing is supported")
+    fixing_days_node = floating.find("./FixingDays")
+    fixing_days_explicit = (fixing_days_node is not None and bool((fixing_days_node.text or "").strip()))
     return CapFloorTrade(
         trade_id, cp, ns, currency, _single_text(floating, "./Index", "floating index"),
         "cap" if caps else "floor", 1.0 if long_short == "long" else -1.0,
@@ -198,7 +204,8 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
         _single_text(schedule, "./TermConvention", "term convention"),
         _single_text(leg, "./DayCounter", "coupon day counter"),
         _single_text(leg, "./DayCounter", "index day counter"),
-        int(_single_text(floating, "./FixingDays", "fixing days")) if floating.find("./FixingDays") is not None else 2,
+        int((fixing_days_node.text or "2").strip()) if fixing_days_node is not None else 2,
+        fixing_days_explicit,
     )
 
 
@@ -326,8 +333,9 @@ def read_request(ore_xml: Path) -> RunRequest:
     imply_today_text = _param(setup, "implyTodaysFixings", "N").strip().upper()
     if imply_today_text not in {"Y", "N"}:
         raise ValueError("implyTodaysFixings must be Y or N")
+    fx_settlement_dates = resolve_fx_trade_settlements(conventions, portfolio)
     return RunRequest(ValuationContext(asof, base_currency),
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
                       market_config, market_configuration, reports,
-                      imply_today_text == "Y")
+                      imply_today_text == "Y", fx_settlement_dates)

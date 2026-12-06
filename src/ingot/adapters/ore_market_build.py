@@ -26,5 +26,6 @@ def compile_source_cashflows(
     """Load source inputs, build their market, then evaluate contractual cashflows."""
     snapshot = load_market_snapshot(request)
     market = build_source_bound_market(request, snapshot)
-    return evaluate_cashflows(request, compile_cashflow_specs(request), market,
+    return evaluate_cashflows(request, compile_cashflow_specs(
+                                  request, index_overrides=snapshot.index_overrides), market,
                               projection_mode=projection_mode)

@@ -21,7 +21,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from .conventions import _date, _fx_spot_convention
+from .ql_conventions import _date, _source_calendar
 from .curves import _make_curve
 from .fixings import _project_asof_fixing, _read_fixings
 
@@ -51,7 +51,9 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             raise UnsupportedInputError("discount curve binding changed after selection")
     for index, curve_id in snapshot.index_forward_curves.items():
         reference = snapshot.selected_market_role.objects["IndexForwardingCurves"].values.get(index)
-        currency = resolve_index(index).currency
+        index_id = resolve_index(index).name
+        override = snapshot.index_overrides.get(index_id)
+        currency = resolve_index(index, override=override).currency
         if (reference != f"Yield/{currency}/{curve_id}"
                 or snapshot.curve_specs[curve_id].currency != currency):
             raise UnsupportedInputError("index forwarding curve binding changed after selection")
@@ -126,7 +128,9 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             curve = forwards.get(index)
             if curve is None:
                 raise UnsupportedInputError(f"cannot imply as-of fixing for {index}: no forwarding curve")
-            fixings[key] = _project_asof_fixing(index, request.context.asof, curve)
+            fixings[key] = _project_asof_fixing(
+                index, request.context.asof, curve,
+                override=snapshot.index_overrides.get(resolve_index(index).name))
             curve_id = snapshot.index_forward_curves[index]
             used_quotes = tuple(item.quote_id for item in snapshot.curve_specs[curve_id].quote_specs
                                 if item.quote_id in snapshot.quote_values)
@@ -139,14 +143,20 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
     for pair, market_spot in snapshot.fx_spots.items():
         if snapshot.fx_spot_references.get(pair) != f"FX/{pair[0]}/{pair[1]}":
             raise UnsupportedInputError(f"FX spot object binding differs from raw quote pair {pair[0]}/{pair[1]}")
-        spot_days, calendar = _fx_spot_convention(request, pair)
-        spot_date = calendar.advance(_date(request.context.asof), spot_days, ql.Days, ql.Following)
+        convention = snapshot.fx_spot_conventions.get(pair)
+        if convention is None:
+            raise UnsupportedInputError(
+                f"FX spot {pair[0]}/{pair[1]} lacks a resolved source convention")
+        calendar = _source_calendar(convention.advance_calendar, fallback=ql.NullCalendar())
+        assert calendar is not None
+        spot_date = calendar.advance(_date(request.context.asof), convention.spot_days,
+                                     ql.Days, ql.Following)
         if pair[0] not in discounts or pair[1] not in discounts:
             raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
         # Raw ORE quotes are CCY2 per CCY1 for the pair's spot settlement date.
         fx_asof[pair] = market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
     return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
-                       fx_asof, fixings, provenance)
+                       fx_asof, fixings, provenance, snapshot.index_overrides)
 
 
 def build_market_from_snapshot(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:

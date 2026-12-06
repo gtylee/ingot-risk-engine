@@ -75,7 +75,8 @@ def price_raw_gbpusd_forward_scenarios(
             or not {"GBP", "USD"}.issubset(snapshot.currency_discount_curves)):
         raise UnsupportedInputError("raw GBP/USD slice requires both quoted EUR crosses and currency discount curves")
     market = build_source_bound_market(request, snapshot)
-    rows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
+    rows = evaluate_cashflows(request, compile_cashflow_specs(
+        request, index_overrides=snapshot.index_overrides), market)
     evaluated = tuple(row for row in rows if row.trade_id == trade_id)
     if len(evaluated) != 1 or not isinstance(evaluated[0], EvaluatedFXForward):
         raise ValueError("selected forward must have one market-resolved settlement")

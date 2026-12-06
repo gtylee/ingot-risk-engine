@@ -8,7 +8,8 @@ from typing import Callable, Mapping
 
 import QuantLib as ql
 
-from ingot.conventions.indices import IndexDates, resolve_index_dates
+from ingot.conventions.indices import (IndexDates, IndexOverrideSpec, make_index,
+                                       resolve_index_dates)
 from ingot.domain import CashflowSpec
 from ingot.cashflows.amounts import signed_coupon_amount as _signed_coupon_amount
 
@@ -42,15 +43,15 @@ class IborCoupon:
 
 
 def compile_ibor_coupon(spec: CashflowSpec, *, coupon_day_count: str,
-                        index_tenor: str | None = None) -> IborCoupon:
+                        index_tenor: str | None = None,
+                        index_override: IndexOverrideSpec | None = None) -> IborCoupon:
     if not isinstance(spec, CashflowSpec) or spec.index is None or spec.fixing_date is None:
         raise ValueError("IBOR adapter requires a floating CashflowSpec")
-    dates = resolve_index_dates(spec.index, spec.fixing_date, tenor=index_tenor)
+    dates = resolve_index_dates(spec.index, spec.fixing_date, tenor=index_tenor,
+                                 override=index_override)
     if spec.currency != dates.convention.currency:
         raise ValueError("coupon currency differs from index currency")
-    index = {"EUR-EURIBOR-3M": ql.Euribor3M, "EUR-EURIBOR-6M": ql.Euribor6M}.get(
-        dates.convention.name)
-    ql_index = index() if index is not None else ql.GBPLibor(ql.Period(dates.convention.tenor))
+    ql_index = make_index(dates.convention.name, override=index_override)
     expected_fixing = ql_index.fixingDate(_ql_date(spec.accrual_start))
     if spec.fixing_date != date(expected_fixing.year(), expected_fixing.month(), expected_fixing.dayOfMonth()):
         raise ValueError("coupon fixing date differs from the index fixing calendar and lag")

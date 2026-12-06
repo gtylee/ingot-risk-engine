@@ -41,11 +41,13 @@ These are recorded violations, not accepted architecture. In particular, the dir
 
 ## Integrated candidate status
 
-The integrated candidate has removed 107 stale entries whose exact findings are
-resolved, reducing the inherited baseline from 224 to 117. Its current scan
-also reports 15 new findings that remain outside the baseline. The command-line
-gate intentionally exits nonzero for those findings; the architecture unit
-test checks that the exact set stays visible and is not added to the baseline.
+The integrated candidate has removed 111 stale entries whose exact findings are
+resolved, reducing the inherited baseline from 224 to 113. Its current scan
+reports 12 new findings that remain outside the baseline. This market boundary
+pass removes four stale XML-import findings after moving cap/floor volatility
+and FX convention resolution to input adapters. The command-line gate
+intentionally exits nonzero for the remaining findings; the architecture unit
+test checks their exact set and keeps them outside the baseline.
 
 ## Focused tests
 

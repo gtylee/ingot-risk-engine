@@ -6,8 +6,9 @@ from typing import Mapping
 import xml.etree.ElementTree as ET
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.conventions.indices import resolve_index
-from ingot.domain import FXForward, RunRequest
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.market_types import (CurveQuoteSpec, MarketSnapshot, IndexOverrideSpec,
                                 ResolvedMarketRole, SelectedCurveSpec,
                                 ZeroRateConventionSpec)
@@ -130,6 +131,41 @@ def _resolved_index_id(name: str, tenor: str) -> str:
         raise UnsupportedInputError(f"unsupported deposit index {name!r} for tenor {tenor!r}: {exc}") from exc
 
 
+def _requested_index_ids(request: RunRequest, selected_forwards: Mapping[str, str]) -> set[str]:
+    """Resolve selected and traded indexes independently of curve recipes."""
+    names: list[tuple[str, str | None]] = [(name, None) for name in selected_forwards]
+    for trade in request.portfolio:
+        if isinstance(trade, Swap):
+            names.extend((leg.index, leg.tenor) for leg in trade.legs
+                         if leg.leg_type == "float" and leg.index)
+        elif isinstance(trade, CapFloorTrade):
+            names.append((trade.index, trade.index_period))
+    result: set[str] = set()
+    for name, tenor in names:
+        try:
+            result.add(resolve_index(name, tenor=tenor).name)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"unsupported selected or traded index {name!r}: {exc}") from exc
+    return result
+
+
+def _source_index_overrides(request: RunRequest,
+                            selected_forwards: Mapping[str, str]) -> dict[str, IndexOverrideSpec]:
+    conventions = ET.parse(request.conventions_file).getroot()
+    result: dict[str, IndexOverrideSpec] = {}
+    for index_id in sorted(_requested_index_ids(request, selected_forwards)):
+        override = _index_override(conventions, index_id)
+        if override is None:
+            continue
+        try:
+            resolve_index(index_id, override=override)
+        except ValueError as exc:
+            raise UnsupportedInputError(
+                f"unsupported IborIndex override for selected/traded index {index_id!r}: {exc}") from exc
+        result[index_id] = override
+    return result
+
+
 def _curve_build_specs(request: RunRequest, selected_curve_ids: set[str]) -> dict[str, SelectedCurveSpec]:
     config = ET.parse(request.curve_config_file).getroot()
     conventions = ET.parse(request.conventions_file).getroot()
@@ -191,6 +227,24 @@ def _curve_build_specs(request: RunRequest, selected_curve_ids: set[str]) -> dic
                         override = _index_override(conventions, identifier.upper())
                         if override is not None:
                             index_overrides[identifier] = override
+            elif segment_type == "OIS":
+                ois_matches = [item for item in conventions.findall("./OIS")
+                               if (item.findtext("./Id") or "").strip() == convention_id]
+                if len(ois_matches) != 1:
+                    raise UnsupportedInputError(
+                        f"selected OIS convention {convention_id!r} is missing or duplicated")
+                index_name = (ois_matches[0].findtext("./Index") or "").strip()
+                if not index_name:
+                    raise UnsupportedInputError(
+                        f"selected OIS convention {convention_id!r} lacks Index")
+                try:
+                    index_id = resolve_index(index_name).name
+                except ValueError as exc:
+                    raise UnsupportedInputError(
+                        f"unsupported OIS index {index_name!r} in {convention_id!r}: {exc}") from exc
+                override = _index_override(conventions, index_id)
+                if override is not None:
+                    index_overrides[index_id] = override
             if segment.tag == "Direct" and segment_type.lower() == "zero":
                 if len(segments) != 1 or zero_convention is not None:
                     raise UnsupportedInputError("ORE direct zero curves require exactly one zero segment")
@@ -226,8 +280,17 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
             raise UnsupportedInputError(
                 f"selected discount reference for {currency} resolves to curve {curve_id} "
                 f"configured for {curve_specs[curve_id].currency}")
+    index_overrides = _source_index_overrides(request, forwards)
+    for curve_spec in curve_specs.values():
+        for index_id, override in curve_spec.index_overrides.items():
+            try:
+                resolve_index(index_id, override=override)
+            except ValueError as exc:
+                raise UnsupportedInputError(
+                    f"unsupported helper IborIndex override for {index_id!r}: {exc}") from exc
+            index_overrides[index_id] = override
     for index_name, curve_id in forwards.items():
-        currency = resolve_index(index_name).currency
+        currency = resolve_index(index_name, override=index_overrides.get(index_name)).currency
         if curve_specs[curve_id].currency != currency:
             raise UnsupportedInputError(
                 f"selected index reference for {index_name} resolves to curve {curve_id} "
@@ -301,6 +364,11 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
         "market_config_file": sha256(request.market_config_file.read_bytes()).hexdigest(),
         "market_data_file": sha256(request.market_data_file.read_bytes()).hexdigest(),
     }
+    fx_spot_conventions = {
+        pair: resolve_fx_spot_convention(request.conventions_file, pair)
+        for pair in spots
+    }
     return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
                           parsed_curves, discounts, forwards, spots, pricing,
-                          curve_specs, spot_refs, source_sha256)
+                          curve_specs, spot_refs, source_sha256, index_overrides,
+                          fx_spot_conventions)

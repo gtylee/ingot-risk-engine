@@ -22,7 +22,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
 from ingot.market_types import (BuiltMarket, IndexOverrideSpec, MarketSnapshot,
                                 SelectedCurveSpec)
 from ingot.scenario_identity import canonical_day_counter
-from .conventions import _bday, _calendar, _date, _day_counter, _period
+from .ql_conventions import _bday, _calendar, _date, _day_counter, _period, _source_calendar
 
 
 def _required_text(node: ET.Element, field: str, convention_id: str) -> str:
@@ -32,19 +32,6 @@ def _required_text(node: ET.Element, field: str, convention_id: str) -> str:
             f"convention {convention_id!r} requires explicit {field}"
         )
     return value
-
-
-def _source_calendar(name: str | None, *, fallback: ql.Calendar | None = None) -> ql.Calendar | None:
-    if not name or not name.strip():
-        return fallback
-    names = tuple(item.strip() for item in name.split(",") if item.strip())
-    if not names:
-        return fallback
-    calendars = [_calendar(item) for item in names]
-    result = calendars[0]
-    for calendar in calendars[1:]:
-        result = ql.JointCalendar(result, calendar, ql.JoinHolidays)
-    return result
 
 
 def _deposit_index(index_name: str, tenor: str,
@@ -59,12 +46,7 @@ def _deposit_index(index_name: str, tenor: str,
         convention = resolve_index(index_name, tenor=tenor)
         if override is None:
             return make_index(convention.name)
-        base = make_index(convention.name)
-        family, _, index_tenor = convention.name.rpartition("-")
-        return ql.IborIndex(family, _period(index_tenor), override.settlement_days,
-                            base.currency(), _source_calendar(override.fixing_calendar),
-                            _bday(override.business_day_convention), override.end_of_month,
-                            _day_counter(override.day_counter))
+        return make_index(convention.name, override=override)
     except ValueError as exc:
         raise UnsupportedInputError(
             f"unsupported deposit index {index_name!r} for tenor {tenor!r}: {exc}"

@@ -8,7 +8,6 @@ from math import exp, isfinite, log
 from pathlib import Path
 from typing import Mapping, Sequence
 import re
-import xml.etree.ElementTree as ET
 try:
     import QuantLib as ql
 except ImportError as exc:
@@ -21,7 +20,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
 from ingot.market_types import BuiltMarket
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing
-from .conventions import _date, _fx_adjusted_value_date
+from .ql_conventions import _date, _fx_adjusted_value_date
 
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
@@ -120,7 +119,8 @@ def evaluate_cashflows(
                         if projection_mode == NAMED_INDEX_FORWARD:
                             try:
                                 named = compile_ibor_coupon(spec, coupon_day_count=leg.day_count,
-                                                            index_tenor=leg.tenor)
+                                                        index_tenor=leg.tenor,
+                                                        index_override=market.index_overrides.get(spec.index.upper()))
                             except ValueError as exc:
                                 raise UnsupportedInputError(f"named-index coupon is unsupported: {exc}") from exc
                             if (spec.index_value_date != named.index_dates.value_date

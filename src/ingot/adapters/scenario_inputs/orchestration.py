@@ -99,7 +99,7 @@ def price_raw_eur_swap_scenarios(
     if set(market.discount_curves) != {"EUR"} or set(market.forwarding_curves) != {"EUR-EURIBOR-6M"}:
         raise UnsupportedInputError("raw scenario market must contain only the configured EUR discount/index curve")
 
-    specs = compile_cashflow_specs(request)
+    specs = compile_cashflow_specs(request, index_overrides=snapshot.index_overrides)
     asof = request.context.asof
     active = tuple(spec for spec in specs if spec.pay_date > asof)
     if not active:

@@ -12,8 +12,8 @@ from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, strip_normal_optionlets
 from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
-from ingot.market import (capfloor_calibration_specs,
-                           compile_capfloor_contracts, compile_cashflow_specs,
+from ingot.adapters.ore_capfloor_vol import capfloor_calibration_specs
+from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            evaluate_cashflows,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
@@ -50,7 +50,7 @@ def run(ore_xml: Path):
     request = read_request(Path(ore_xml))
     snapshot = load_market_snapshot(request)
     built_market = build_source_bound_market(request, snapshot)
-    specs = compile_cashflow_specs(request)
+    specs = compile_cashflow_specs(request, index_overrides=snapshot.index_overrides)
     flows = evaluate_cashflows(request, specs, built_market,
                                projection_mode=_trade_coupon_projection(Path(ore_xml)))
     linear_trades = tuple(t for t in request.portfolio if not isinstance(t, CapFloorTrade))
@@ -67,7 +67,8 @@ def run(ore_xml: Path):
             surfaces.update(market.surfaces)
             provenance.update(market.provenance)
         capfloor_market = CapFloorMarket(surfaces, provenance)
-        contracts = compile_capfloor_contracts(request.context, capfloor_trades)
+        contracts = compile_capfloor_contracts(
+            request.context, capfloor_trades, index_overrides=snapshot.index_overrides)
         capfloor_values = tuple(price_capfloor(request.context, contract, built_market, capfloor_market)
                                 for contract in contracts)
 

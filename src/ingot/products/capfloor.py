@@ -7,7 +7,7 @@ from math import isfinite
 
 import QuantLib as ql
 
-from ingot.conventions.indices import make_index
+from ingot.conventions.indices import IndexOverrideSpec, make_index
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +36,7 @@ class CapFloorContract:
     fixing_days: int
     gearing: float
     spread: float
+    index_override: IndexOverrideSpec | None = None
 
     def __post_init__(self) -> None:
         if not self.trade_id or self.option_type not in {"cap", "floor", "collar"}:
@@ -75,6 +76,8 @@ class CapFloorContract:
             raise ValueError("coupon tenor must be a positive QuantLib period") from exc
         if not all(isfinite(value) for value in (self.gearing, self.spread)) or self.gearing == 0:
             raise ValueError("gearing must be finite and nonzero; spread must be finite")
+        if self.index_override is not None and self.index_override.identifier != self.index_name.upper():
+            raise ValueError("cap/floor index override differs from the resolved index name")
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +175,8 @@ def price_capfloor(contract: CapFloorContract, *, asof: date,
         ql.Settings.instance().evaluationDate = q_asof
         ql.Settings.instance().enforcesTodaysHistoricFixings = True
         ql.IborCoupon.createIndexedCoupons()
-        index = make_index(contract.index_name, forwarding_curve=forwarding_curve)
+        index = make_index(contract.index_name, forwarding_curve=forwarding_curve,
+                           override=contract.index_override)
         if (index.currency().code().upper() != contract.currency.upper()
                 or index.tenor() != ql.Period(contract.tenor)
                 or index.fixingCalendar().name() != contract.index_calendar.name()

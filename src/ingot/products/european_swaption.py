@@ -11,7 +11,7 @@ from math import isfinite
 
 import QuantLib as ql
 
-from ingot.conventions.indices import make_index
+from ingot.conventions.indices import IndexOverrideSpec, make_index
 
 
 def _date(value: date, name: str) -> ql.Date:
@@ -44,6 +44,7 @@ class UnderlyingSwap:
     fixing_days: int
     schedule_rule: int = ql.DateGeneration.Forward
     end_of_month: bool = False
+    index_override: IndexOverrideSpec | None = None
 
     def __post_init__(self):
         _date(self.start_date, "swap start")
@@ -59,6 +60,9 @@ class UnderlyingSwap:
         if (not self.currency or not self.index_name or not self.fixed_tenor
                 or not self.float_tenor):
             raise ValueError("currency, index and both schedule tenors must be explicit")
+        if (self.index_override is not None
+                and self.index_override.identifier != self.index_name.upper()):
+            raise ValueError("underlying swap index override differs from its index name")
         if any(not isinstance(calendar, ql.Calendar) for calendar in
                (self.fixed_calendar, self.float_calendar, self.index_calendar)):
             raise ValueError("schedule and index calendars must be resolved QuantLib calendars")
@@ -173,7 +177,8 @@ def price_european_swaption(spec: EuropeanSwaptionSpec, *, asof: date,
             return SwaptionPrice(0.0, premium_pv, premium_pv, None, None)
         u = spec.underlying
         start, end, expiry = _date(u.start_date, "swap start"), _date(u.end_date, "swap end"), _date(spec.expiry, "expiry")
-        index = make_index(u.index_name, forwarding_curve=forwarding_curve)
+        index = make_index(u.index_name, forwarding_curve=forwarding_curve,
+                           override=u.index_override)
         if (index.currency().code().upper() != u.currency.upper()
                 or index.tenor() != ql.Period(u.float_tenor)
                 or index.fixingCalendar().name() != u.index_calendar.name()

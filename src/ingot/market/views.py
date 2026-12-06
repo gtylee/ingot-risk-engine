@@ -8,7 +8,6 @@ from math import exp, isfinite, log
 from pathlib import Path
 from typing import Mapping, Sequence
 import re
-import xml.etree.ElementTree as ET
 try:
     import QuantLib as ql
 except ImportError as exc:
@@ -20,7 +19,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from .conventions import _continuous_day_count_time, _date, _pydate
+from .ql_conventions import _continuous_day_count_time, _date, _pydate
 
 
 def _build_source_discount_curve_view(

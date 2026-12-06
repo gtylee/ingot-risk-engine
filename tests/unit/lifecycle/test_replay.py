@@ -166,7 +166,8 @@ def test_fx_settlement_resolves_from_native_convention_adjusted_value_date(tmp_p
                       "EUR", 1_000_000, "USD", 1_080_000)
     request = RunRequest(
         ValuationContext(ASOF, "EUR"), (trade,), tmp_path, tmp_path, tmp_path / "market.txt",
-        None, tmp_path / "curve.xml", convention_file, tmp_path / "market-config.xml", "default", {})
+        None, tmp_path / "curve.xml", convention_file, tmp_path / "market-config.xml", "default", {},
+        fx_settlement_dates={trade.trade_id: date(2025, 1, 7)})
     plan = compile_lifecycle((trade,), ASOF, request=request)
     assert plan.fx_settlement_dates[trade.trade_id] == date(2025, 1, 7)
     maturity = next(event for event in plan.events if event.kind == EventKind.MATURITY)

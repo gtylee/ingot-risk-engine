@@ -1,14 +1,7 @@
 """Focused ORE market compilation and evaluation helpers."""
 from __future__ import annotations
-from bisect import bisect_left
-from calendar import monthrange
-from datetime import date, datetime
-from hashlib import sha256
-from math import exp, isfinite, log
-from pathlib import Path
-from typing import Mapping, Sequence
-import re
-import xml.etree.ElementTree as ET
+from datetime import date
+from typing import Mapping
 try:
     import QuantLib as ql
 except ImportError as exc:
@@ -18,10 +11,10 @@ from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
-from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.market_types import BuiltMarket, IndexOverrideSpec, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
 from ingot.conventions.indices import make_index, resolve_index, resolve_index_dates
-from .conventions import _bday, _calendar, _date, _day_counter, _period, _pydate
+from .ql_conventions import _bday, _calendar, _date, _day_counter, _period, _pydate
 
 
 def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar]:
@@ -38,7 +31,9 @@ def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar
     return periods, calendar
 
 
-def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
+def compile_cashflow_specs(request: RunRequest, *,
+                           index_overrides: Mapping[str, IndexOverrideSpec] | None = None
+                           ) -> tuple[CashflowSpec, ...]:
     """Compile swap dates and contractual amounts without market evaluation.
 
     ``accrual`` is the paid coupon's day-count fraction. Floating-index accrual
@@ -62,23 +57,27 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
                 index_day_count = None
                 if leg.leg_type == "float":
                     try:
-                        convention = resolve_index(leg.index)
+                        convention = resolve_index(leg.index, tenor=leg.tenor)
+                        override = (index_overrides or {}).get(convention.name)
+                        convention = resolve_index(leg.index, tenor=leg.tenor, override=override)
                         if convention.overnight:
                             raise ValueError("overnight indexes are not supported by this term-swap compiler")
-                        index = make_index(leg.index)
+                        index = make_index(leg.index, tenor=leg.tenor, override=override)
                     except ValueError as exc:
                         raise UnsupportedInputError(
                             f"unsupported floating index {leg.index!r}: {exc}"
                         ) from exc
                     fixing_calendar = index.fixingCalendar()
                     start_date = _date(start)
+                    fixing_days = (leg.fixing_days if leg.fixing_days_explicit
+                                   else index.fixingDays())
                     fixing_qld = (index.fixingDate(start_date)
-                                  if leg.fixing_days == index.fixingDays()
-                                  else fixing_calendar.advance(start_date, -leg.fixing_days,
+                                  if fixing_days == index.fixingDays()
+                                  else fixing_calendar.advance(start_date, -fixing_days,
                                                                ql.Days, ql.Preceding))
                     fixing_date = _pydate(fixing_qld)
                     try:
-                        named = resolve_index_dates(leg.index, fixing_date)
+                        named = resolve_index_dates(leg.index, fixing_date, override=override)
                     except ValueError as exc:
                         raise UnsupportedInputError(
                             f"cannot resolve fixing date for {leg.index!r}: {exc}"
@@ -101,7 +100,8 @@ def compile_cashflow_specs(request: RunRequest) -> tuple[CashflowSpec, ...]:
     return tuple(specs)
 
 
-def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloorTrade, ...]):
+def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloorTrade, ...], *,
+                               index_overrides: Mapping[str, IndexOverrideSpec] | None = None):
     """Compile contractual cap/floor optionlet dates without market quotes.
 
     Each row retains both index accrual (for the forward rate) and coupon
@@ -113,10 +113,12 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
     contracts = []
     for trade in trades:
         try:
-            convention = resolve_index(trade.index, tenor=trade.index_period)
+            override = (index_overrides or {}).get(
+                resolve_index(trade.index, tenor=trade.index_period).name)
+            convention = resolve_index(trade.index, tenor=trade.index_period, override=override)
             if convention.overnight:
                 raise ValueError("overnight indexes are not supported for cap/floor optionlets")
-            index = make_index(convention.name)
+            index = make_index(convention.name, override=override)
         except ValueError as exc:
             raise UnsupportedInputError(
                 f"unsupported cap/floor index {trade.index!r}: {exc}"
@@ -136,9 +138,11 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
         rows = []
         for start, end in zip(dates, dates[1:]):
             start_date = _date(start)
+            fixing_days = (trade.fixing_days if trade.fixing_days_explicit
+                           else index.fixingDays())
             fixing_qld = (index.fixingDate(start_date)
-                          if trade.fixing_days == index.fixingDays()
-                          else index.fixingCalendar().advance(start_date, -trade.fixing_days,
+                          if fixing_days == index.fixingDays()
+                          else index.fixingCalendar().advance(start_date, -fixing_days,
                                                               ql.Days, ql.Preceding))
             fixing = _pydate(fixing_qld)
             pay = _pydate(calendar.adjust(_date(end), _bday(trade.convention)))
@@ -151,48 +155,7 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
         contracts.append(CapFloorContract(
             trade.trade_id, trade.currency, trade.index, trade.option_type,
             trade.position, tuple(rows), trade.index_day_count,
-            trade.coupon_day_count, trade.index_period,
+            trade.coupon_day_count, trade.index_period, index_override=override,
+            fixing_days=fixing_days,
         ))
     return tuple(contracts)
-
-
-def capfloor_calibration_specs(request: RunRequest):
-    """Read explicit supported cap/floor surface settings from curve config."""
-    from ingot.capfloor import CapFloorCalibrationSpec
-
-    root = ET.parse(request.curve_config_file).getroot()
-    supported = {trade.index.upper() for trade in request.portfolio if isinstance(trade, CapFloorTrade)}
-    result = {}
-    for node in root.findall("./CapFloorVolatilities/CapFloorVolatility"):
-        index = (node.findtext("./IborIndex") or "").strip().upper()
-        if index not in supported:
-            continue
-        curve_id = (node.findtext("./CurveId") or "").strip()
-        if not curve_id:
-            raise ValueError("cap/floor volatility configuration is missing CurveId")
-        volatility_type = (node.findtext("./VolatilityType") or "Normal").strip()
-        calendar = (node.findtext("./Calendar") or "").strip()
-        bdc = (node.findtext("./BusinessDayConvention") or "").strip()
-        dc = (node.findtext("./DayCounter") or "").strip()
-        include_atm = (node.findtext("./IncludeAtm") or "false").strip().lower() in {"true", "y", "1"}
-        period = index.rsplit("-", 1)[-1]
-        interpolate_on = (node.findtext("./InterpolateOn") or "TermVolatilities").strip()
-        time_interpolation = (node.findtext("./TimeInterpolation") or "LinearFlat").strip()
-        strike_interpolation = (node.findtext("./StrikeInterpolation") or "LinearFlat").strip()
-        if interpolate_on.lower() not in {"optionletvolatilities", "optionlet"}:
-            raise UnsupportedInputError("cap/floor config must explicitly select OptionletVolatilities")
-        if time_interpolation.lower() not in {"linear", "linearflat"} or strike_interpolation.lower() not in {"linear", "linearflat"}:
-            raise UnsupportedInputError("only linear cap/floor optionlet time/strike interpolation is supported")
-        if (node.findtext("./VolatilityType") or "Normal").strip().lower() != "normal":
-            raise UnsupportedInputError("only normal cap/floor volatility is supported")
-        result[index] = CapFloorCalibrationSpec(
-            index, curve_id, period, calendar, bdc, dc,
-            input_type="TermVolatilities", volatility_type=volatility_type,
-            interpolate_on=interpolate_on, include_atm=include_atm,
-            settlement_days=int((node.findtext("./SettlementDays") or "0").strip()),
-            quote_currency=(node.findtext("./Currency") or index[:3]).strip(),
-        )
-    missing = supported - set(result)
-    if missing:
-        raise UnsupportedInputError(f"missing explicit cap/floor volatility settings for {', '.join(sorted(missing))}")
-    return result

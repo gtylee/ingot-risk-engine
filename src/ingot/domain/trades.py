@@ -31,6 +31,7 @@ class SwapLeg:
     index: str | None = None
     spread: float = 0.0
     fixing_days: int = 2
+    fixing_days_explicit: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.payer, bool):
@@ -63,6 +64,8 @@ class SwapLeg:
         _finite(self.spread, "spread")
         if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
             raise ValueError("fixing_days must be a non-negative integer")
+        if not isinstance(self.fixing_days_explicit, bool):
+            raise ValueError("fixing_days_explicit must be bool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +137,7 @@ class CapFloorTrade:
     coupon_day_count: str
     index_day_count: str
     fixing_days: int = 2
+    fixing_days_explicit: bool = True
 
     def __post_init__(self) -> None:
         for name in ("trade_id", "counterparty", "netting_set", "index", "index_period",
@@ -158,5 +162,7 @@ class CapFloorTrade:
             raise ValueError("end must be after start")
         if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
             raise ValueError("fixing_days must be a non-negative integer")
+        if not isinstance(self.fixing_days_explicit, bool):
+            raise ValueError("fixing_days_explicit must be bool")
 
 Trade = Swap | FXForward | CapFloorTrade

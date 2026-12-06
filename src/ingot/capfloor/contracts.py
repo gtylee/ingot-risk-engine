@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+from ingot.conventions.indices import IndexOverrideSpec
 from ingot.errors import UnsupportedInputError
 from .conventions import _day_counter, _period, _qldate
 
@@ -51,6 +52,8 @@ class CapFloorContract:
     index_day_count: str
     coupon_day_count: str
     index_period: str
+    index_override: IndexOverrideSpec | None = None
+    fixing_days: int = 2
 
     def __post_init__(self) -> None:
         for field in ("trade_id", "currency", "index", "option_type"):
@@ -81,6 +84,10 @@ class CapFloorContract:
             )
         if self.currency != self.index[:3]:
             raise UnsupportedInputError("cap/floor currency must match index currency")
+        if self.index_override is not None and self.index_override.identifier != self.index:
+            raise UnsupportedInputError("cap/floor index override does not match resolved index")
+        if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
+            raise ValueError("cap/floor fixing days must be a nonnegative integer")
         object.__setattr__(self, "option_type", self.option_type.lower())
 
 

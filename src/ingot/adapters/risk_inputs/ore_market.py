@@ -194,7 +194,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
                                                   input_keys=("quotes", "fx", "sources", "curve_coupon_policy")),))
     plan = graph.build_plan(request.context.asof)
     market_cache = cache if cache is not None else MarketBuildCache()
-    cashflow_specs = compile_cashflow_specs(request)
+    cashflow_specs = compile_cashflow_specs(request, index_overrides=snapshot.index_overrides)
 
     def evaluate(factor_values: Mapping[RiskFactorKey, float]) -> ScenarioValuation:
         quote_values = dict(snapshot.quote_values)

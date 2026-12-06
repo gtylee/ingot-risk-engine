@@ -17,7 +17,7 @@ from ingot.market import (NAMED_INDEX_FORWARD,
                           build_raw_named_index_market, compile_cashflow_specs,
                           evaluate_cashflows)
 from ingot.conventions.daycounts import year_fraction
-from ingot.conventions.indices import resolve_index_dates
+from ingot.conventions.indices import IndexOverrideSpec, resolve_index_dates
 from ingot.scenario_pricing import to_trade_mark_cube
 from ingot.pricing import price
 from ingot.scenario_pricing import price_named_index_swap_paths
@@ -197,7 +197,9 @@ def test_zero_basis_same_curve_reduces_to_domestic_bond_difference():
 def test_gbp_named_index_uses_scenario_currency_and_registered_ibor_convention():
     asof = date(2025, 1, 6)
     fixing = date(2025, 2, 3)
-    named = resolve_index_dates("GBP-LIBOR-6M", fixing)
+    override = IndexOverrideSpec("GBP-LIBOR-6M", "UK", "A360", 0,
+                                 "ModifiedFollowing", False)
+    named = resolve_index_dates("GBP-LIBOR-6M", fixing, override=override)
     maturity = named.maturity_date
     dates = tuple(sorted({asof, fixing, named.value_date, maturity}))
     times = tuple((day - asof).days / 365.0 for day in dates)
@@ -219,7 +221,9 @@ def test_gbp_named_index_uses_scenario_currency_and_registered_ibor_convention()
         index_day_count=named.convention.day_count,
         coupon_day_count=named.convention.day_count)
 
-    values = price_named_index_swap_paths((spec,), paths, curve, curve, params)
+    values = price_named_index_swap_paths(
+        (spec,), paths, curve, curve, params,
+        index_overrides={"GBP-LIBOR-6M": override})
 
     assert values.identity.base_currency == values.identity.measure_currency == "GBP"
     assert values.rate_projection_convention == NAMED_INDEX_FORWARD

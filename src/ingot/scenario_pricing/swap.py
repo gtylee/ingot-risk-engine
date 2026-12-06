@@ -7,6 +7,7 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView, curve_fingerprint
+from ingot.conventions.indices import IndexOverrideSpec
 from ingot.domain import CashflowSpec
 from ingot.exposure import TradeMarkCube
 from ingot.simulation import (LGM1F, LGMParams, MultiCcyLgmParams, ScenarioPaths,
@@ -190,6 +191,7 @@ def price_named_index_swap_paths(
     projection_curve: ContinuousCurveView | ModelClockCurveView,
     params: LGMParams, *,
     observed_fixings: Mapping[FixingKey, float | Sequence[float]] | None = None,
+    index_overrides: Mapping[str, IndexOverrideSpec] | None = None,
 ) -> SwapPathValues:
     """Value supported named-index coupons with a dated projection basis.
 
@@ -246,7 +248,9 @@ def price_named_index_swap_paths(
         if row.fixing_date is None:
             raise ValueError("named-index floating coupon requires its fixing date")
         try:
-            convention = resolve_index(row.index)
+            base_convention = resolve_index(row.index)
+            override = (index_overrides or {}).get(base_convention.name)
+            convention = resolve_index(row.index, override=override)
         except ValueError as exc:
             raise ValueError(f"unsupported named index {row.index!r}") from exc
         if convention.currency != currency:
@@ -255,7 +259,8 @@ def price_named_index_swap_paths(
             )
         try:
             named = resolve_index_dates(
-                row.index, row.fixing_date, tenor=convention.tenor)
+                row.index, row.fixing_date, tenor=convention.tenor,
+                override=override)
         except ValueError as exc:
             raise ValueError(
                 f"named index {row.index} has invalid fixing-date conventions"

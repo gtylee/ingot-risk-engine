@@ -10,8 +10,8 @@ from typing import Iterable, Mapping
 from ingot.capfloor import CapFloorContract
 from ingot.domain import (CapFloorTrade, CashflowSpec, FXForward, RunRequest,
                           Swap, Trade, ValuationContext)
-from ingot.market import (_fx_adjusted_value_date, compile_capfloor_contracts,
-                          compile_cashflow_specs)
+from ingot.market import compile_capfloor_contracts, compile_cashflow_specs
+from ingot.market.ql_conventions import _fx_adjusted_value_date
 from ingot.lifecycle.types import (
     CashflowId,
     AsOfPaymentTreatment,

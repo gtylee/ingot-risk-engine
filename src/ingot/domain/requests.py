@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from math import isfinite
 from pathlib import Path
+from types import MappingProxyType
 from .context import ValuationContext
 from .trades import CapFloorTrade, FXForward, Swap, Trade
 from .validation import _text
@@ -28,6 +29,7 @@ class RunRequest:
     market_configuration: str
     reports: dict[str, str]
     imply_todays_fixings: bool = False
+    fx_settlement_dates: dict[str, date] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -51,6 +53,15 @@ class RunRequest:
         object.__setattr__(self, "reports", dict(self.reports))
         if not isinstance(self.imply_todays_fixings, bool):
             raise ValueError("imply_todays_fixings must be bool")
+        settlements = dict(self.fx_settlement_dates or {})
+        if (any(not isinstance(key, str) or not key.strip() for key in settlements)
+                or any(isinstance(day, datetime) or not isinstance(day, date)
+                       for day in settlements.values())):
+            raise ValueError("fx_settlement_dates must map trade IDs to calendar dates")
+        fx_ids = {trade.trade_id for trade in portfolio if isinstance(trade, FXForward)}
+        if settlements and set(settlements) != fx_ids:
+            raise ValueError("fx_settlement_dates must cover exactly the FX trades")
+        object.__setattr__(self, "fx_settlement_dates", MappingProxyType(settlements))
         if any(isinstance(trade, FXForward) for trade in portfolio) and any(
             "cashflow" in name.lower() or "cashflow" in path.lower()
             for name, path in self.reports.items()

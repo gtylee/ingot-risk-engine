@@ -9,6 +9,34 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from types import MappingProxyType
 from typing import Any, Mapping
+from ingot.conventions.indices import IndexOverrideSpec
+
+
+@dataclass(frozen=True, slots=True)
+class FXSpotConventionSpec:
+    """Resolved raw FX spot settlement convention for one ordered pair."""
+    identifier: str
+    pair: tuple[str, str]
+    spot_days: int
+    advance_calendar: str
+    points_factor: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.identifier, str) or not self.identifier.strip():
+            raise ValueError("FX convention identifier must be non-empty")
+        if (len(self.pair) != 2 or any(not isinstance(ccy, str) or len(ccy) != 3
+                                       or not ccy.isalpha() for ccy in self.pair)
+                or self.pair[0] == self.pair[1]):
+            raise ValueError("FX convention pair must contain two currency codes")
+        if isinstance(self.spot_days, bool) or not isinstance(self.spot_days, int) or self.spot_days < 0:
+            raise ValueError("FX spot days must be a nonnegative integer")
+        if not isinstance(self.advance_calendar, str):
+            raise ValueError("FX advance calendar must be text")
+        if isinstance(self.points_factor, bool) or not isinstance(self.points_factor, (int, float)):
+            raise ValueError("FX points factor must be numeric")
+        object.__setattr__(self, "identifier", self.identifier.strip())
+        object.__setattr__(self, "pair", tuple(ccy.upper() for ccy in self.pair))
+        object.__setattr__(self, "advance_calendar", self.advance_calendar.strip())
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,13 +53,16 @@ class MarketSnapshot:
     curve_specs: Mapping[str, SelectedCurveSpec] = field(default_factory=dict)
     fx_spot_references: Mapping[tuple[str, str], str] = field(default_factory=dict)
     source_sha256: Mapping[str, str] = field(default_factory=dict)
+    index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
+    fx_spot_conventions: Mapping[tuple[str, str], FXSpotConventionSpec] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("snapshot asof must be a date")
         for field in ("quote_values", "curve_quotes", "currency_discount_curves",
                       "index_forward_curves", "fx_spots", "curve_specs",
-                      "fx_spot_references", "source_sha256"):
+                      "fx_spot_references", "source_sha256", "index_overrides",
+                      "fx_spot_conventions"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
@@ -45,11 +76,13 @@ class BuiltMarket:
     fx_spots_asof: Mapping[tuple[str, str], float]
     fixings: Mapping[tuple[str, date], float]
     provenance: Mapping[str, Mapping[str, Any]]
+    index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("built market asof must be a date")
-        for field in ("discount_curves", "forwarding_curves", "fx_spots_asof", "fixings"):
+        for field in ("discount_curves", "forwarding_curves", "fx_spots_asof", "fixings",
+                      "index_overrides"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
         provenance = {key: MappingProxyType(dict(value))
                       for key, value in self.provenance.items()}
@@ -102,17 +135,6 @@ class ZeroRateConventionSpec:
     spot_lag: int
     spot_calendar: str | None
     roll_convention: str
-    end_of_month: bool
-
-
-@dataclass(frozen=True, slots=True)
-class IndexOverrideSpec:
-    """Source-defined ORE IborIndex convention for one canonical index ID."""
-    identifier: str
-    fixing_calendar: str
-    day_counter: str
-    settlement_days: int
-    business_day_convention: str
     end_of_month: bool
 
 

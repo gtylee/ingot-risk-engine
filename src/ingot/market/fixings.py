@@ -19,16 +19,19 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.conventions.indices import make_index
+from ingot.conventions.indices import IndexOverrideSpec
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from .conventions import _date
+from .ql_conventions import _date
 
 
 def _project_asof_fixing(index_name: str, asof: date,
-                         forwarding_curve: ql.YieldTermStructure) -> float:
+                         forwarding_curve: ql.YieldTermStructure, *,
+                         override: IndexOverrideSpec | None = None) -> float:
     """Project an as-of fixing from an explicitly supported index and curve."""
     try:
-        index = make_index(index_name, forwarding_curve=forwarding_curve)
+        index = make_index(index_name, forwarding_curve=forwarding_curve,
+                           override=override)
     except ValueError as exc:
         raise UnsupportedInputError(
             f"cannot imply as-of fixing for unsupported index {index_name!r}: {exc}"

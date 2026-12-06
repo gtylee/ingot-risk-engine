@@ -15,7 +15,7 @@ from ingot.market_graph import BuildContext, DependencyNode
 from ingot.market_types import BuiltMarket
 from ingot.risk_factors import (QuoteKey, RiskFactorDefinition, RiskFactorKey,
                                 RiskFactorRegistry)
-from .conventions import _pydate
+from .ql_conventions import _pydate
 
 
 def _validate_quote_economics(quote_id: str, kind: str, tenor: str,

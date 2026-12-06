@@ -45,18 +45,6 @@
     },
     {
       "rule": "core-boundary-direct",
-      "module": "ingot.market.contracts",
-      "subject": "XML parser: ingot.market.contracts -> xml.etree.ElementTree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.market.conventions",
-      "subject": "XML parser: ingot.market.conventions -> xml.etree.ElementTree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
       "module": "ingot.market.curve_segments",
       "subject": "XML parser: ingot.market.curve_segments -> xml.etree.ElementTree",
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
@@ -65,12 +53,6 @@
       "rule": "core-boundary-direct",
       "module": "ingot.market.curves",
       "subject": "XML parser: ingot.market.curves -> xml.etree.ElementTree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.market.evaluation",
-      "subject": "XML parser: ingot.market.evaluation -> xml.etree.ElementTree",
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
     },
     {
@@ -107,12 +89,6 @@
       "rule": "core-boundary-direct",
       "module": "ingot.market.raw_funding",
       "subject": "XML parser: ingot.market.raw_funding -> xml.etree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.market.views",
-      "subject": "XML parser: ingot.market.views -> xml.etree.ElementTree",
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
     },
     {

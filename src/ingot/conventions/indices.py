@@ -21,6 +21,27 @@ def _python_date(value: ql.Date) -> date:
 IndexFactory = Callable[[ql.YieldTermStructureHandle], ql.IborIndex]
 
 
+@dataclass(frozen=True, slots=True)
+class IndexOverrideSpec:
+    """Source-defined ORE IborIndex convention for one canonical index ID."""
+    identifier: str
+    fixing_calendar: str
+    day_counter: str
+    settlement_days: int
+    business_day_convention: str
+    end_of_month: bool
+
+    def __post_init__(self) -> None:
+        if not all(isinstance(value, str) and value.strip() for value in
+                   (self.identifier, self.fixing_calendar, self.day_counter,
+                    self.business_day_convention)):
+            raise ValueError("index override fields must be non-empty strings")
+        if (isinstance(self.settlement_days, bool) or not isinstance(self.settlement_days, int)
+                or self.settlement_days < 0 or not isinstance(self.end_of_month, bool)):
+            raise ValueError("invalid index override fixing days or end-of-month flag")
+        object.__setattr__(self, "identifier", self.identifier.strip().upper())
+
+
 def _term_factory(family: str, tenor: str) -> IndexFactory:
     period = ql.Period(tenor)
     if family == "EUR-EURIBOR":
@@ -74,8 +95,71 @@ def _canonical_name(name: str, tenor: str | None = None) -> str:
     raise ValueError(f"unsupported index {name!r}")
 
 
+def _override_calendar(name: str) -> ql.Calendar:
+    calendars = []
+    for raw in name.split(","):
+        key = raw.strip().upper().replace(" ", "")
+        if key == "TARGET":
+            calendars.append(ql.TARGET())
+        elif key in {"UK", "UNITEDKINGDOM"}:
+            calendars.append(ql.UnitedKingdom())
+        elif key in {"WEEKENDSONLY", "NULL"}:
+            calendars.append(ql.NullCalendar())
+        else:
+            raise ValueError(f"unsupported index fixing calendar {raw.strip()!r}")
+    if not calendars:
+        raise ValueError("index fixing calendar must be non-empty")
+    result = calendars[0]
+    for calendar in calendars[1:]:
+        result = ql.JointCalendar(result, calendar, ql.JoinHolidays)
+    return result
+
+
+def _override_day_counter(name: str) -> ql.DayCounter:
+    key = name.strip().upper().replace(" ", "")
+    if key in {"A360", "ACT/360", "ACTUAL/360"}:
+        return ql.Actual360()
+    if key in {"A365", "A365F", "ACT/365", "ACT/365F", "ACTUAL/365(FIXED)"}:
+        return ql.Actual365Fixed()
+    if key in {"30/360", "30U/360"}:
+        return ql.Thirty360(ql.Thirty360.USA)
+    raise ValueError(f"unsupported index day counter {name!r}")
+
+
+def _override_bdc(name: str) -> int:
+    table = {"F": ql.Following, "FOLLOWING": ql.Following,
+             "MF": ql.ModifiedFollowing, "MODIFIEDFOLLOWING": ql.ModifiedFollowing,
+             "P": ql.Preceding, "PRECEDING": ql.Preceding,
+             "U": ql.Unadjusted, "UNADJUSTED": ql.Unadjusted}
+    try:
+        return table[name.strip().upper()]
+    except KeyError as exc:
+        raise ValueError(f"unsupported index business-day convention {name!r}") from exc
+
+
+def _effective_index(key: str, handle: ql.YieldTermStructureHandle,
+                     override: IndexOverrideSpec | None) -> ql.IborIndex:
+    if override is None:
+        if key in _OVERNIGHT_FACTORIES:
+            return _OVERNIGHT_FACTORIES[key](handle)
+        family, _, period = key.rpartition("-")
+        return _term_factory(family, period)(handle)
+    if override.identifier != key:
+        raise ValueError(f"index override {override.identifier!r} does not match {key!r}")
+    if key in _OVERNIGHT_FACTORIES:
+        raise ValueError("explicit overnight IborIndex overrides are unsupported")
+    calendar = _override_calendar(override.fixing_calendar)
+    day_counter = _override_day_counter(override.day_counter)
+    base = _effective_index(key, handle, None)
+    family, _, period = key.rpartition("-")
+    return ql.IborIndex(family, ql.Period(period), override.settlement_days,
+                        base.currency(), calendar, _override_bdc(override.business_day_convention),
+                        override.end_of_month, day_counter, handle)
+
+
 def make_index(name: str, *, tenor: str | None = None,
-               forwarding_curve: ql.YieldTermStructure | ql.YieldTermStructureHandle | None = None
+               forwarding_curve: ql.YieldTermStructure | ql.YieldTermStructureHandle | None = None,
+               override: IndexOverrideSpec | None = None
                ) -> ql.IborIndex:
     """Construct one explicitly supported ORE-named index.
 
@@ -87,20 +171,18 @@ def make_index(name: str, *, tenor: str | None = None,
     handle = (forwarding_curve if isinstance(forwarding_curve, ql.YieldTermStructureHandle)
               else ql.YieldTermStructureHandle(forwarding_curve)
               if forwarding_curve is not None else ql.YieldTermStructureHandle())
-    if key in _OVERNIGHT_FACTORIES:
-        return _OVERNIGHT_FACTORIES[key](handle)
-    family, _, period = key.rpartition("-")
-    return _term_factory(family, period)(handle)
+    return _effective_index(key, handle, override)
 
 
 def make_overnight_index(name: str, *, tenor: str | None = None,
-                         forwarding_curve: ql.YieldTermStructure | ql.YieldTermStructureHandle | None = None
+                         forwarding_curve: ql.YieldTermStructure | ql.YieldTermStructureHandle | None = None,
+                         override: IndexOverrideSpec | None = None
                          ) -> ql.OvernightIndex:
     """Construct a registered overnight index, rejecting term indexes."""
     key = _canonical_name(name, tenor)
     if key not in _OVERNIGHT_FACTORIES:
         raise ValueError(f"index {key!r} is not overnight")
-    return make_index(key, forwarding_curve=forwarding_curve)
+    return make_index(key, forwarding_curve=forwarding_curve, override=override)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +194,8 @@ class IndexConvention:
     fixing_calendar: str
     day_count: str
     overnight: bool = False
+    business_day_convention: int = ql.ModifiedFollowing
+    end_of_month: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,10 +207,11 @@ class IndexDates:
     index_accrual: float
 
 
-def resolve_index(name: str, *, tenor: str | None = None) -> IndexConvention:
+def resolve_index(name: str, *, tenor: str | None = None,
+                  override: IndexOverrideSpec | None = None) -> IndexConvention:
     """Resolve a supported name to the conventions of its QuantLib index."""
     key = _canonical_name(name, tenor)
-    index = make_index(key)
+    index = make_index(key, override=override)
     family, separator, period = key.rpartition("-")
     is_overnight = not (separator and family in _TERM_TENORS)
     return IndexConvention(
@@ -137,15 +222,17 @@ def resolve_index(name: str, *, tenor: str | None = None) -> IndexConvention:
         index.fixingCalendar().name(),
         index.dayCounter().name(),
         is_overnight,
+        index.businessDayConvention(), index.endOfMonth(),
     )
 
 
-def resolve_index_dates(name: str, fixing_date: date, *, tenor: str | None = None) -> IndexDates:
+def resolve_index_dates(name: str, fixing_date: date, *, tenor: str | None = None,
+                        override: IndexOverrideSpec | None = None) -> IndexDates:
     """Resolve a term index's fixing, value, maturity and accrual dates."""
-    convention = resolve_index(name, tenor=tenor)
+    convention = resolve_index(name, tenor=tenor, override=override)
     if convention.overnight:
         raise ValueError(f"overnight index {convention.name} has no term maturity")
-    index = make_index(convention.name)
+    index = make_index(convention.name, override=override)
     fixing = _date(fixing_date)
     if not index.isValidFixingDate(fixing):
         raise ValueError(f"{fixing_date} is not a valid {convention.name} fixing date")
@@ -158,5 +245,5 @@ def resolve_index_dates(name: str, fixing_date: date, *, tenor: str | None = Non
                       _python_date(maturity), accrual)
 
 
-__all__ = ["IndexConvention", "IndexDates", "make_index", "make_overnight_index",
+__all__ = ["IndexConvention", "IndexDates", "IndexOverrideSpec", "make_index", "make_overnight_index",
            "resolve_index", "resolve_index_dates"]

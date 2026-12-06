@@ -109,7 +109,8 @@ def price_raw_named_index_xva(
     market, projection_diagnostics = build_raw_named_index_market(
         market, "EUR-EURIBOR-6M", projection_file, projection_quote_specs,
         projection_curve_id=projection_curve_id)
-    specs = tuple(row for row in compile_cashflow_specs(request) if row.pay_date > asof)
+    specs = tuple(row for row in compile_cashflow_specs(
+        request, index_overrides=snapshot.index_overrides) if row.pay_date > asof)
     if not specs or any(row.currency != "EUR" for row in specs):
         raise UnsupportedInputError("active EUR swap cashflows are required")
     defaults, closes = tuple(default_dates), tuple(closeout_dates)
@@ -150,7 +151,8 @@ def price_raw_named_index_xva(
                 raise UnsupportedInputError(f"missing raw observed fixing {key}")
             history[(row.trade_id, row.leg_no, row.cashflow_no)] = float(fixing)
     values = price_named_index_swap_paths(specs, paths, discount, projection, params,
-                                           observed_fixings=history)
+                                           observed_fixings=history,
+                                           index_overrides=snapshot.index_overrides)
     scenario = RawScenarioSwapRun(snapshot, market, specs, history,
                                   {"EUR": discount, "EUR-EURIBOR-6M": projection},
                                   paths, values, calibration)
