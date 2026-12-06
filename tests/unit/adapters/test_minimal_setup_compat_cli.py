@@ -255,6 +255,8 @@ def test_disabled_simulation_emits_no_simulation_outputs_and_honors_report_names
 
     no_cal_case,no_cal_input=_relocated_case(
         tmp_path/'no-calibration',disabled=True,disable_market_calibration=True)
+    monkeypatch.setattr(original_cli,"resolved_minimal_setup_source_views",
+                        lambda *_: pytest.fail("staged views are unnecessary without simulation or calibration"))
     monkeypatch.chdir(no_cal_case)
     assert main([str(no_cal_input/'ore.xml')])==0
     no_cal_names={path.name for path in (no_cal_case/'Output').iterdir()}

@@ -15,6 +15,7 @@ import QuantLib as ql
 from ingot.adapters.ore_market_selection import (
     MarketSelectionError, ResolvedMarketRole, resolve_market_roles,
 )
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.domain import RunRequest, ValuationContext
@@ -69,14 +70,18 @@ def _selected_selector(root: ET.Element) -> str:
     return selector
 
 
-def _source_files(source: Path, required_pin: Mapping[str, str] | None
+def _source_files(source: Path | MinimalSetupRequest, required_pin: Mapping[str, str] | None
                   ) -> tuple[dict[str, bytes], dict[str, Path]]:
-    files = {
-        name: _read(source / name)
-        for name in ("ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
-                     "market_20160205_flat.txt")
-    }
-    paths = {name: source / name for name in files}
+    names = ("ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+             "market_20160205_flat.txt")
+    if isinstance(source, MinimalSetupRequest):
+        source.validate_source_files()
+        paths = {name: (source.ore_file if name == "ore.xml" else source.files[name])
+                 for name in names}
+    else:
+        root = Path(source)
+        paths = {name: root / name for name in names}
+    files = {name: _read(path) for name, path in paths.items()}
     if required_pin:
         for name, expected in required_pin.items():
             if sha256(files[name]).hexdigest() != expected:
@@ -211,27 +216,35 @@ def _graph_digest(snapshot: MarketSnapshot) -> str:
 
 
 def _assemble_source_market(
-    source_input: Path,
+    source_input: Path | MinimalSetupRequest,
     *,
     required_currencies: tuple[str, ...],
     required_indices: tuple[str, ...],
     required_fx_pairs: tuple[tuple[str, str], ...] = (),
-    expected_selector: str,
+    expected_selector: str | None,
     expected_resolved_configuration: str,
     pinned_source: Mapping[str, str] | None = None,
+    market_role_name: str = "pricing",
 ) -> _SourceMarketAssembly:
-    source = Path(source_input)
-    files, paths = _source_files(source, pinned_source)
+    resolved_request = (source_input if isinstance(source_input, MinimalSetupRequest)
+                        else None)
+    source = (resolved_request.input_root if resolved_request is not None
+              else Path(source_input))
+    files, paths = _source_files(source_input, pinned_source)
     root = ET.fromstring(files["ore.xml"])
     asof = _asof(root)
-    selector = _selected_selector(root)
-    if selector != expected_selector:
+    selector = (resolved_request.selected_markets[market_role_name]
+                if resolved_request is not None else _selected_selector(root))
+    if expected_selector is not None and selector != expected_selector:
         raise UnsupportedInputError("MinimalSetup ORE pricing selector differs from the bounded source")
     base_currency = _base_currency(root)
     try:
-        role = resolve_market_roles(root, paths["todaysmarket.xml"])["pricing"]
+        role = (resolved_request.resolved_market_roles[market_role_name]
+                if resolved_request is not None
+                else resolve_market_roles(root, paths["todaysmarket.xml"])["pricing"])
     except (KeyError, MarketSelectionError) as exc:
-        raise UnsupportedInputError(f"MinimalSetup selected pricing role is invalid: {exc}") from exc
+        raise UnsupportedInputError(
+            f"MinimalSetup selected {market_role_name} role is invalid: {exc}") from exc
     if role.selected_configuration != expected_resolved_configuration:
         raise UnsupportedInputError("MinimalSetup pricing selector resolved to an unsupported configuration")
 

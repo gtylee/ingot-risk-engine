@@ -76,8 +76,10 @@ def run_original_minimal_setup_cli(
         raise ValueError("MinimalSetup outputPath must not be a symlink")
     output_dir=Path(output_dir).resolve() if output_dir is not None else request.output_root
     run_id=f"minimal-setup-ordinary:{source_sha}:{request.simulation_samples or 0}:{request.simulation_seed or 0}"
-    source_views,native,companion=resolved_minimal_setup_source_views(request)
-    reports=render_original_minimal_setup_reports(native,companion)
+    source_views=native=companion=None
+    if request.simulation_active or request.output_todays_market_calibration:
+        source_views,native,companion=resolved_minimal_setup_source_views(request)
+    reports=render_original_minimal_setup_reports(request)
     calibration_reports=(build_minimal_setup_default_calibration_reports(native,companion)
                          if request.output_todays_market_calibration else None)
     if not request.simulation_active:
@@ -124,7 +126,8 @@ def run_original_minimal_setup_cli(
         content["ingot_minimal_setup_manifest.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
         rename_minimal_setup_outputs(content,request)
         write_minimal_setup_outputs(content,output_dir)
-        source_views.cleanup()
+        if source_views is not None:
+            source_views.cleanup()
         return result
     from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
         postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
@@ -304,5 +307,6 @@ def run_original_minimal_setup_cli(
     rename_minimal_setup_outputs(content,request)
     content["ingot_compatibility_xva.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
     write_minimal_setup_outputs(content,output_dir)
-    source_views.cleanup()
+    if source_views is not None:
+        source_views.cleanup()
     return result

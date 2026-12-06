@@ -21,6 +21,7 @@ from ingot.adapters.minimal_setup_request_files import (
     UnsupportedMinimalSetupRequest as _UnsupportedMinimalSetupRequest,
     _engine_contract, _parameters,
     _referenced_file, _regular)
+from ingot.market_types import ResolvedMarketRole
 
 
 _SETUP_FILES = {
@@ -44,6 +45,7 @@ class MinimalSetupRequest:
     analytics: Mapping[str, Mapping[str, str]]
     files: Mapping[str, Path]
     selected_markets: Mapping[str, str]
+    resolved_market_roles: Mapping[str, ResolvedMarketRole]
     resolved_market_signature: tuple[tuple[str, tuple[tuple[str, tuple[tuple[str, str], ...]], ...]], ...]
     source_sha256: Mapping[str, str]
     simulation_active: bool
@@ -56,6 +58,15 @@ class MinimalSetupRequest:
     @property
     def requested_analytics(self) -> tuple[str, ...]:
         return tuple(self.analytics)
+
+    def validate_source_files(self) -> None:
+        """Fail if any resolved file changed after this request was parsed."""
+        paths = {**self.files, "ore.xml": self.ore_file}
+        for name, path in paths.items():
+            if (path.is_symlink() or not path.is_file()
+                    or sha256(path.read_bytes()).hexdigest() != self.source_sha256.get(name)):
+                raise _UnsupportedMinimalSetupRequest(
+                    f"MinimalSetup resolved source changed after request resolution: {name}")
 
 def resolve_minimal_setup_request(
     ore_xml: Path, *, working_directory: Path | None = None,
@@ -286,7 +297,8 @@ def resolve_minimal_setup_request(
     return MinimalSetupRequest(
         ore, input_root, output_root, MappingProxyType(setup),
         MappingProxyType(active), MappingProxyType(files),
-        MappingProxyType(selected_markets), signature, MappingProxyType(hashes),
+        MappingProxyType(selected_markets), MappingProxyType(dict(roles)),
+        signature, MappingProxyType(hashes),
         simulation_active, xva_active, simulation_samples, simulation_seed,
         simulation_engine_sha, output_todays_market_calibration)
 

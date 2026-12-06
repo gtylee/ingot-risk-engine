@@ -18,6 +18,7 @@ import QuantLib as ql
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.scenario_inputs.minimal_setup_diagnostic import (
     MinimalSetupMarketModelDiagnostic, run_minimal_setup_market_model_diagnostic)
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.adapters.minimal_setup_market import (
     MinimalSetupEurClosure, MinimalSetupGbpFxClosure,
     build_minimal_setup_eur_closure, build_minimal_setup_gbp_fx_closure)
@@ -59,13 +60,28 @@ class _DeterministicMarketView:
     source_market_sha256: str
 
 
-def _deterministic_market_view(native: Path, pinned: Path) -> _DeterministicMarketView:
+def _deterministic_market_view(
+    native: Path | MinimalSetupRequest,
+    pinned: Path | None = None,
+) -> _DeterministicMarketView:
     """Build only the source curves and trade marks used by active reports."""
-    eur=build_minimal_setup_eur_closure(native)
-    gbp=build_minimal_setup_gbp_fx_closure(pinned)
-    credit=build_minimal_setup_credit_funding_closure(pinned)
-    portfolio=value_original_minimal_setup_portfolio(
-        native, pinned, eur_closure=eur, gbp_fx_closure=gbp)
+    if isinstance(native, MinimalSetupRequest):
+        if pinned is not None:
+            raise ValueError("a resolved MinimalSetup request is a complete source contract")
+        eur = build_minimal_setup_eur_closure(native)
+        gbp = build_minimal_setup_gbp_fx_closure(native)
+        credit = build_minimal_setup_credit_funding_closure(native)
+        portfolio = value_original_minimal_setup_portfolio(
+            native, eur_closure=eur, gbp_fx_closure=gbp)
+    else:
+        if pinned is None:
+            raise ValueError("deterministic report path inputs require both source roots")
+        native, pinned = Path(native), Path(pinned)
+        eur=build_minimal_setup_eur_closure(native)
+        gbp=build_minimal_setup_gbp_fx_closure(pinned)
+        credit=build_minimal_setup_credit_funding_closure(pinned)
+        portfolio=value_original_minimal_setup_portfolio(
+            native, pinned, eur_closure=eur, gbp_fx_closure=gbp)
     shared=("curveconfig.xml","conventions.xml","todaysmarket.xml",
             "market_20160205_flat.txt")
     sources=(dict(eur.source_hashes),dict(gbp.source_hashes),
@@ -202,20 +218,39 @@ def _curve_report_values(market: MinimalSetupMarketModelDiagnostic,
     return CurveReportValues(tuple(grid),columns)
 
 
-def render_original_minimal_setup_reports(native_input: Path,
-                                          pinned_input: Path) -> MinimalSetupReportBundle:
+def render_original_minimal_setup_reports(
+    native_input: Path | MinimalSetupRequest,
+    pinned_input: Path | None = None,
+) -> MinimalSetupReportBundle:
     """Render three computed reports and record the active analytic boundary."""
-    native,pinned=Path(native_input),Path(pinned_input)
-    source=(native/"ore.xml").read_bytes()
+    resolved_request = (native_input if isinstance(native_input, MinimalSetupRequest)
+                        else None)
+    if resolved_request is not None:
+        if pinned_input is not None:
+            raise ValueError("a resolved MinimalSetup request is a complete source contract")
+        native = pinned = None
+        source = resolved_request.ore_file.read_bytes()
+    else:
+        if pinned_input is None:
+            raise ValueError("deterministic report path inputs require both source roots")
+        native, pinned = Path(native_input), Path(pinned_input)
+        source = (native/"ore.xml").read_bytes()
     requested,params=_analytic_contract(source)
-    if "simulation" in requested:
+    if resolved_request is not None:
+        market = _deterministic_market_view(resolved_request)
+        blocked = (("simulation","original joint EUR/GBP/FX model and cube are not native-equivalent"),
+                   ("xva","source pathwise marks, closeout and native CVA gate remain open")) \
+            if "simulation" in requested else ()
+    elif "simulation" in requested:
         market=run_minimal_setup_market_model_diagnostic(native,pinned)
         blocked=(("simulation","original joint EUR/GBP/FX model and cube are not native-equivalent"),
                  ("xva","source pathwise marks, closeout and native CVA gate remain open"))
     else:
         market=_deterministic_market_view(native,pinned)
         blocked=()
-    market_config=(native/"todaysmarket.xml").read_bytes()
+    market_config=(resolved_request.files["todaysmarket.xml"].read_bytes()
+                   if resolved_request is not None
+                   else (native/"todaysmarket.xml").read_bytes())
     request=CurvesRequest.from_parameters(params["curves"])
     if request.configuration!="default":
         raise UnsupportedInputError("MinimalSetup curve report configuration differs")

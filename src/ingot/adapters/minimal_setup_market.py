@@ -9,6 +9,7 @@ from pathlib import Path
 import QuantLib as ql
 
 from ingot.adapters.minimal_setup_market_source import _assemble_source_market
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.curve_views import ModelClockCurveView
 from ingot.errors import UnsupportedInputError
 from ingot.market_builders.curve_views import build_two_node_quantlib_model_view
@@ -64,16 +65,19 @@ def _validate_eur_zero_recipe(assembly: _SourceMarketAssembly) -> None:
             raise UnsupportedInputError("selected EUR direct-zero source requires a one-year pillar")
 
 
-def build_minimal_setup_eur_closure(source_input: Path, *,
+def build_minimal_setup_eur_closure(source_input: Path | MinimalSetupRequest, *,
                                     required_currencies: tuple[str, ...] = ("EUR",)
                                     ) -> MinimalSetupEurClosure:
     """Resolve the original EUR source roles through the ORE pricing selector."""
     if required_currencies != ("EUR",):
         raise UnsupportedInputError("bounded MinimalSetup EUR source closure requires explicit EUR")
+    direct_request = isinstance(source_input, MinimalSetupRequest)
     assembly = _assemble_source_market(
         source_input, required_currencies=("EUR",),
         required_indices=("EUR-EONIA", "EUR-EURIBOR-6M"),
-        expected_selector=_EUR_SOURCE_SELECTOR, expected_resolved_configuration="default")
+        expected_selector=None if direct_request else _EUR_SOURCE_SELECTOR,
+        expected_resolved_configuration="default",
+        market_role_name="pricing")
     if (assembly.pricing_role.selected_configuration != "default"
             or assembly.snapshot.index_forward_curves["EUR-EONIA"]
             != assembly.snapshot.currency_discount_curves["EUR"]
@@ -88,14 +92,17 @@ def build_minimal_setup_eur_closure(source_input: Path, *,
         assembly.source_hashes, assembly.quote_residuals)
 
 
-def build_minimal_setup_gbp_fx_closure(source_input: Path) -> MinimalSetupGbpFxClosure:
+def build_minimal_setup_gbp_fx_closure(
+    source_input: Path | MinimalSetupRequest,
+) -> MinimalSetupGbpFxClosure:
     """Resolve the pinned GBP curves and EUR/GBP spot through ORE role mappings."""
+    direct_request = isinstance(source_input, MinimalSetupRequest)
     assembly = _assemble_source_market(
         source_input, required_currencies=("EUR", "GBP"),
         required_indices=("GBP-SONIA", "GBP-LIBOR-6M", "GBP-LIBOR-3M"),
         required_fx_pairs=(("EUR", "GBP"),),
-        expected_selector=_GBP_SOURCE_SELECTOR,
-        expected_resolved_configuration="default")
+        expected_selector=None if direct_request else _GBP_SOURCE_SELECTOR,
+        expected_resolved_configuration="default", market_role_name="pricing")
     snapshot = assembly.snapshot
     gbp_discount = snapshot.currency_discount_curves["GBP"]
     gbp_projection = snapshot.index_forward_curves["GBP-LIBOR-6M"]

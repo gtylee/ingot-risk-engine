@@ -18,6 +18,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.direct_zero import SelectedDirectZeroCurve, build_selected_direct_zero_curve
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.conventions.daycounts import day_counter
 from ingot.credit.ore_spread_cds import (
     SpreadCdsCalibrationSpec, SpreadCdsConvention, SpreadQuote,
@@ -66,11 +67,16 @@ class MinimalSetupCreditFundingClosure:
                      for item in self.market_object_roles)
 
 
-def _read_sources(root: Path) -> tuple[dict[str, bytes], dict[str, str]]:
+def _read_sources(
+    root: Path | MinimalSetupRequest,
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    if isinstance(root, MinimalSetupRequest):
+        root.validate_source_files()
     files: dict[str, bytes] = {}
     for name in ("curveconfig.xml", "conventions.xml", "todaysmarket.xml",
                  "market_20160205_flat.txt", "ore.xml"):
-        path = root / name
+        path = ((root.ore_file if name == "ore.xml" else root.files[name])
+                if isinstance(root, MinimalSetupRequest) else root / name)
         if path.is_symlink() or not path.is_file():
             raise UnsupportedInputError(f"MinimalSetup {name} must be a regular file")
         data = path.read_bytes()
@@ -94,7 +100,14 @@ def _date_from_setup(data: bytes) -> date:
         raise UnsupportedInputError("MinimalSetup asof date is invalid") from exc
 
 
-def _resolve_role(source: Path, files: dict[str, bytes], role: str) -> ResolvedMarketRole:
+def _resolve_role(
+    source: Path | MinimalSetupRequest, files: dict[str, bytes], role: str,
+) -> ResolvedMarketRole:
+    if isinstance(source, MinimalSetupRequest):
+        try:
+            return source.resolved_market_roles[role]
+        except KeyError as exc:
+            raise UnsupportedInputError(f"MinimalSetup resolved market role {role!r} is missing") from exc
     try:
         run_root = ET.fromstring(files["ore.xml"])
         return resolve_market_roles(run_root, source / "todaysmarket.xml")[role]
@@ -236,9 +249,11 @@ def _hazard_configuration(config_bytes: bytes, market_role: ResolvedMarketRole,
     return quote_id, recovery_id, values[quote_id], recovery, counter, extrapolation_text == "true"
 
 
-def build_minimal_setup_credit_funding_closure(source_input: Path) -> MinimalSetupCreditFundingClosure:
+def build_minimal_setup_credit_funding_closure(
+    source_input: Path | MinimalSetupRequest,
+) -> MinimalSetupCreditFundingClosure:
     """Resolve raw MinimalSetup roles and build source-bound credit/funding curves."""
-    source = Path(source_input)
+    source = source_input if isinstance(source_input, MinimalSetupRequest) else Path(source_input)
     files, hashes = _read_sources(source)
     asof = _date_from_setup(files["ore.xml"])
     pricing = _resolve_role(source, files, "pricing")
@@ -249,9 +264,14 @@ def build_minimal_setup_credit_funding_closure(source_input: Path) -> MinimalSet
         _binding(pricing, "funding:BANK_EUR_LEND", "YieldCurves", "BANK_EUR_LEND", "Yield/EUR/EUR1D"),
         _binding(pricing, "funding:BANK_EUR_BORROW", "YieldCurves", "BANK_EUR_BORROW", "Yield/EUR/EUR1D"),
     )
-    curve_config = source / "curveconfig.xml"
-    conventions = source / "conventions.xml"
-    market_data = source / "market_20160205_flat.txt"
+    if isinstance(source, MinimalSetupRequest):
+        curve_config = source.files["curveconfig.xml"]
+        conventions = source.files["conventions.xml"]
+        market_data = source.files["market_20160205_flat.txt"]
+    else:
+        curve_config = source / "curveconfig.xml"
+        conventions = source / "conventions.xml"
+        market_data = source / "market_20160205_flat.txt"
     eur1d = build_selected_direct_zero_curve(asof=asof, market_role=pricing,
         object_section="YieldCurves", market_key="BANK_EUR_LEND", curve_config_file=curve_config,
         conventions_file=conventions, market_file=market_data)
@@ -263,7 +283,7 @@ def build_minimal_setup_credit_funding_closure(source_input: Path) -> MinimalSet
     expected_curve_sources = {
         "curveconfig.xml": hashes["curveconfig.xml"],
         "conventions.xml": hashes["conventions.xml"],
-        "market_20160205_flat.txt": hashes["market_20160205_flat.txt"],
+        market_data.name: hashes["market_20160205_flat.txt"],
     }
     for selected_curve in (eur1d, eur6m):
         if dict(selected_curve.source_sha256) != expected_curve_sources:

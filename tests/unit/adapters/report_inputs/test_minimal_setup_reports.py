@@ -8,6 +8,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.adapters.report_inputs import minimal_setup_reports as report_module
 from ingot.adapters.report_inputs.minimal_setup_reports import (
     _analytic_contract, render_original_minimal_setup_reports)
+from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 
 
 NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
@@ -85,6 +86,19 @@ def test_deterministic_market_view_reuses_the_selected_curve_closures(monkeypatc
     market = report_module._deterministic_market_view(NATIVE, PINNED)
     assert calls == {"eur": 1, "gbp": 1}
     assert market.portfolio_t0.npv == pytest.approx(1335.21417664428, abs=1e-8)
+
+
+def test_resolved_request_reports_match_the_existing_report_bytes():
+    request = resolve_minimal_setup_request(
+        NATIVE / "ore.xml", working_directory=NATIVE.parent)
+
+    direct = render_original_minimal_setup_reports(request)
+    staged = render_original_minimal_setup_reports(NATIVE, PINNED)
+
+    assert direct.reports == staged.reports
+    assert direct.requested_analytics == staged.requested_analytics
+    assert direct.report_analytics == staged.report_analytics
+    assert direct.blocked_analytics == staged.blocked_analytics
 
 
 def test_original_analytic_contract_accepts_xml_formatting_and_custom_output_names():
