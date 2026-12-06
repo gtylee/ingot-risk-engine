@@ -19,6 +19,7 @@ import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import bootstrap_helper_curve
+from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 
 
 class ExposureUsdSourceError(ValueError):
@@ -55,11 +56,6 @@ class ExposureUsdClosure:
 
 
 _EXPECTED = {
-    'USD1D': (
-        ('Deposit', 'USD-FED-FUNDS-CONVENTIONS', ('MM/RATE/USD/0D/1D',)),
-        ('OIS', 'USD-OIS-CONVENTIONS', tuple('IR_SWAP/RATE/USD/2D/1D/' + t for t in
-            ('1M','3M','6M','9M','1Y','1Y3M','1Y6M','1Y9M','2Y','3Y','4Y','5Y','7Y','10Y','12Y','15Y','20Y','25Y','30Y'))),
-    ),
     'USD3M': (
         ('Deposit', 'USD-LIBOR-CONVENTIONS', tuple('MM/RATE/USD/2D/' + t for t in ('1W','1M','2M','3M'))),
         ('FRA', 'USD-3M-FRA-CONVENTIONS', tuple('FRA/RATE/USD/' + t + '/3M' for t in ('3M','6M','9M','1Y'))),
@@ -73,11 +69,9 @@ _PINNED_SHA256 = {
     'market': '9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa',
 }
 _CONVENTIONS = {
-    'USD-FED-FUNDS-CONVENTIONS': {'IndexBased':'true','Index':'USD-FedFunds'},
     'USD-LIBOR-CONVENTIONS': {'IndexBased':'true','Index':'USD-LIBOR'},
     'USD-3M-FRA-CONVENTIONS': {'Index':'USD-LIBOR-3M'},
     'USD-3M-SWAP-CONVENTIONS': {'FixedCalendar':'US,UK','FixedFrequency':'Semiannual','FixedConvention':'MF','FixedDayCounter':'30/360','Index':'USD-LIBOR-3M'},
-    'USD-OIS-CONVENTIONS': {'SpotLag':'2','Index':'USD-FedFunds','FixedDayCounter':'A360','PaymentLag':'2','EOM':'false','FixedFrequency':'Annual','FixedConvention':'Following','FixedPaymentConvention':'Following','Rule':'Backward','RateCutoff':'1'},
 }
 
 
@@ -164,26 +158,21 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
         us_uk = ql.JointCalendar(us, ql.UnitedKingdom(ql.UnitedKingdom.Exchange))
         # Unique history keys keep unrelated process-wide fixings out of this build.
         nonce = uuid4().hex
-        fed = ql.FedFunds()
-        overnight = ql.OvernightIndex('INGOT-FedFunds-' + nonce, fed.fixingDays(), ql.USDCurrency(), fed.fixingCalendar(), fed.dayCounter())
         usd_libor = ql.USDLibor(ql.Period(3, ql.Months))
         libor = ql.IborIndex('INGOT-USDLibor-' + nonce, usd_libor.tenor(), usd_libor.fixingDays(), ql.USDCurrency(), usd_libor.fixingCalendar(), usd_libor.businessDayConvention(), usd_libor.endOfMonth(), usd_libor.dayCounter())
-        first = []
-        for segment, convention, keys in _EXPECTED['USD1D']:
-            for key in keys:
-                if segment == 'Deposit':
-                    helper = ql.DepositRateHelper(quotes[key], ql.Period(1, ql.Days), 0, overnight.fixingCalendar(), overnight.businessDayConvention(), overnight.endOfMonth(), overnight.dayCounter())
-                else:
-                    helper = ql.OISRateHelper(2, _period(key.rsplit('/',1)[1]), quotes[key], overnight, paymentLag=2, paymentConvention=ql.Following, paymentFrequency=ql.Annual, paymentCalendar=overnight.fixingCalendar(), lockoutDays=0, rule=ql.DateGeneration.Backward, convention=ql.Following, fixedDayCount=ql.Actual360())
-                first.append((segment,key,helper))
-        usd1d, first_repriced = bootstrap_helper_curve(
-            'USD1D', tuple((key, quotes[key], helper, 1.0) for _,key,helper in first),
-            asof=asof, day_counter=ql.Actual365Fixed(), extrapolate=True,
-            residual_limit=1e-8)
+        first = build_ore_helper_curve(
+            asof=sources.asof, curve_id='USD1D',
+            curve_config_file=sources.curveconfig,
+            conventions_file=sources.conventions, market_file=sources.market)
+        if first.spec.currency != 'USD':
+            raise ExposureUsdSourceError('selected overnight discount curve is not USD')
+        usd1d = first.curve
         first_pillars = tuple(ExposureUsdPillar(
-            'USD1D', segment, item.quote_key, item.quote, item.maturity,
-            item.implied_quote, item.implied_quote-item.quote)
-            for (segment,_,_), item in zip(first, first_repriced))
+            'USD1D', next(q.segment_type for q in first.spec.quote_specs
+                          if q.quote_id == item.quote_key),
+            item.quote_key, item.quote, item.maturity,
+            item.implied_quote, item.residual)
+            for item in first.pillars)
         discount = ql.YieldTermStructureHandle(usd1d)
         second = []
         for segment, convention, keys in _EXPECTED['USD3M']:

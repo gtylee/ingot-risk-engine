@@ -103,6 +103,14 @@ the EUR/USD Exposure source modules still bind different pinned source schedules
 and conventions, so deleting those adapters or making their quote sets
 interchangeable would remove source validation rather than consolidate economics.
 
+This follow-up consolidates the shared overnight Deposit/OIS recipe: the adapter
+resolves selected curve segments, quote IDs, index, and convention fields from
+raw ORE files, and the market curve builder constructs the helpers and reports
+their quote repricing. Exposure EUR1D and USD1D now use this path, including
+renamed curve/convention identifiers and the configured currency/index. The
+source-bound Exposure adapters remain for their different IBOR/FRA/swap and
+basis/XCCY segments, whose current ORE helper semantics are not interchangeable.
+
 ## Lower coupling: typed serialization and calculation bridges
 
 The remaining report, risk, product, model, and scenario modules were checked

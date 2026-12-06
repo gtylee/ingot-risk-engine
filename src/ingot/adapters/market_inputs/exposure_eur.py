@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_usd import _date, _period, _PINNED_SHA256
+from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import bootstrap_helper_curve
 
@@ -53,15 +54,8 @@ class ExposureEurClosure:
     quote_key_sha256: str
 
 
-_OIS = ('1W','2W','1M','2M','3M','4M','5M','6M','7M','8M','9M','10M','11M',
-        '1Y','1Y3M','1Y6M','1Y9M','2Y','3Y','4Y','5Y','6Y','7Y','8Y','9Y',
-        '10Y','12Y','15Y','20Y','25Y','30Y')
 # Exact ordered XML segment membership is part of the source contract.
 _EXPECTED = {
-    'EUR1D': (
-        ('Deposit','EUR-EONIA-CONVENTIONS',('MM/RATE/EUR/0D/1D',)),
-        ('OIS','EUR-OIS-CONVENTIONS',tuple('IR_SWAP/RATE/EUR/2D/1D/'+t for t in _OIS)),
-    ),
     'EUR3M': (
         ('Deposit','EUR-EURIBOR-CONVENTIONS',tuple('MM/RATE/EUR/2D/'+t for t in ('1W','1M','2M','3M'))),
         ('FRA','EUR-3M-FRA-CONVENTIONS',tuple('FRA/RATE/EUR/'+t+'/3M' for t in ('1M','2M','3M','4M','5M','6M','9M','1Y'))),
@@ -69,11 +63,9 @@ _EXPECTED = {
     ),
 }
 _CONVENTIONS = {
-    'EUR-EONIA-CONVENTIONS': {'IndexBased':'true','Index':'EUR-EONIA'},
     'EUR-EURIBOR-CONVENTIONS': {'IndexBased':'true','Index':'EUR-EURIBOR'},
     'EUR-3M-FRA-CONVENTIONS': {'Index':'EUR-EURIBOR-3M'},
     'EUR-3M-SWAP-CONVENTIONS': {'FixedCalendar':'TARGET','FixedFrequency':'Annual','FixedConvention':'MF','FixedDayCounter':'30/360','Index':'EUR-EURIBOR-3M'},
-    'EUR-OIS-CONVENTIONS': {'SpotLag':'2','Index':'EUR-EONIA','FixedDayCounter':'A360','PaymentLag':'1','EOM':'false','FixedFrequency':'Annual','FixedConvention':'Following','FixedPaymentConvention':'Following','Rule':'Backward','RateCutoff':'1'},
 }
 
 
@@ -126,29 +118,19 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
     ql.IborCoupon.createAtParCoupons()
     target = ql.TARGET()
     nonce = uuid4().hex
-    eonia_base = ql.Eonia()
-    eonia = ql.OvernightIndex('INGOT-EONIA-'+nonce, eonia_base.fixingDays(), ql.EURCurrency(), target, eonia_base.dayCounter())
     euribor_base = ql.Euribor(ql.Period(3,ql.Months))
     euribor = ql.IborIndex('INGOT-Euribor-'+nonce,euribor_base.tenor(),euribor_base.fixingDays(),ql.EURCurrency(),target,euribor_base.businessDayConvention(),euribor_base.endOfMonth(),euribor_base.dayCounter())
-    first = []
-    for segment, _, keys in _EXPECTED['EUR1D']:
-        for key in keys:
-            if segment == 'Deposit':
-                helper = ql.DepositRateHelper(quotes[key],ql.Period(1,ql.Days),0,target,eonia.businessDayConvention(),eonia.endOfMonth(),eonia.dayCounter())
-            else:
-                helper = ql.OISRateHelper(2,_period(key.rsplit('/',1)[1]),quotes[key],eonia,
-                    paymentLag=1,paymentConvention=ql.Following,paymentFrequency=ql.Annual,
-                    paymentCalendar=target,lockoutDays=0,rule=ql.DateGeneration.Backward,
-                    convention=ql.Following,fixedDayCount=ql.Actual360())
-            first.append((segment,key,helper))
-    eur1d, first_repriced = bootstrap_helper_curve(
-        'EUR1D', tuple((key, quotes[key], helper, 1.0) for _, key, helper in first),
-        asof=asof,
-        day_counter=ql.Actual365Fixed(), extrapolate=True, residual_limit=1e-8)
+    first = build_ore_helper_curve(
+        asof=s.asof, curve_id='EUR1D', curve_config_file=s.curveconfig,
+        conventions_file=s.conventions, market_file=s.market)
+    if first.spec.currency != 'EUR':
+        raise ExposureEurSourceError('selected overnight discount curve is not EUR')
+    eur1d = first.curve
     first_pillars = tuple(ExposureEurPillar(
-        'EUR1D', segment, item.quote_key, item.quote, item.maturity,
-        item.implied_quote-item.quote)
-        for (segment, _, _), item in zip(first, first_repriced))
+        'EUR1D', next(q.segment_type for q in first.spec.quote_specs
+                      if q.quote_id == item.quote_key),
+        item.quote_key, item.quote, item.maturity, item.residual)
+        for item in first.pillars)
     second = []
     for segment, _, keys in _EXPECTED['EUR3M']:
         for key in keys:

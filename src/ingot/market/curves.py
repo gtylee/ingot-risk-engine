@@ -11,6 +11,7 @@ except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 
 from ingot.errors import UnsupportedInputError
+from ingot.market_builders.helper_curve import HelperPillar
 from ingot.conventions.indices import (IndexOverrideSpec, make_index,
                                        make_overnight_index, resolve_index)
 from ingot.market_types import SelectedCurveSpec
@@ -46,7 +47,8 @@ def _make_helper_curve(asof: date, spec: SelectedCurveSpec,
 
 
 def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
-                        quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
+                        quote_values: Mapping[str, float], *,
+                        with_evidence: bool = False):
     """Build selected OIS/deposit helpers using resolved typed terms only."""
     curve_id = spec.curve_id
     if (spec.interpolation_method.strip().lower() != "loglinear"
@@ -58,6 +60,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
         raise UnsupportedInputError(f"curve {curve_id!r} has no resolved helper segment definitions")
     quote_specs = {item.quote_id: item for item in spec.quote_specs}
     helpers = []
+    helper_quotes: list[tuple[str, float, ql.RateHelper]] = []
     index_cache: dict[str, ql.IborIndex] = {}
     for segment in spec.helper_segments:
         for quote_id in segment.quote_ids:
@@ -114,6 +117,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                         _bday(terms.business_day_convention), terms.end_of_month,
                         _day_counter(terms.day_counter))
                 helpers.append(helper)
+                helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
                 continue
 
             if segment.segment_type != "OIS" or segment.ois is None:
@@ -165,8 +169,9 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
             }
             if payment_calendar is not None:
                 helper_args["paymentCalendar"] = payment_calendar
-            helpers.append(ql.OISRateHelper(
-                terms.spot_lag, period, quote, index, **helper_args))
+            helper = ql.OISRateHelper(terms.spot_lag, period, quote, index, **helper_args)
+            helpers.append(helper)
+            helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
 
     if not helpers:
         raise UnsupportedInputError(
@@ -176,7 +181,35 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
     if spec.extrapolate:
         curve.enableExtrapolation()
     curve.discount(curve.maxDate())
+    if with_evidence:
+        evidence_rows = []
+        for quote_id, quote, helper in helper_quotes:
+            implied = float(helper.impliedQuote())
+            evidence_rows.append(HelperPillar(
+                quote_id, quote,
+                date(helper.latestDate().year(), helper.latestDate().month(),
+                     helper.latestDate().dayOfMonth()),
+                implied, implied - quote))
+        evidence = tuple(evidence_rows)
+        if any(abs(item.residual) > 1e-8 for item in evidence):
+            raise ArithmeticError(f"{curve_id} helper failed independent quote repricing")
+        return curve, evidence
     return curve
+
+
+def build_helper_curve_with_evidence(
+    asof: date, spec: SelectedCurveSpec, quote_values: Mapping[str, float],
+) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
+    """Build one ORE-resolved Deposit/OIS curve with helper quote evidence."""
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    settings.evaluationDate = _date(asof)
+    try:
+        result = _build_helper_curve(asof, spec, quote_values, with_evidence=True)
+        assert isinstance(result, tuple)
+        return result
+    finally:
+        settings.evaluationDate = previous
 
 
 def _make_curve(asof: date, spec: SelectedCurveSpec,

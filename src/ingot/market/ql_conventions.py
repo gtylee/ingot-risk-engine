@@ -47,11 +47,23 @@ def _continuous_day_count_time(reference_date: date, value_date: date,
 
 
 def _period(text: str) -> ql.Period:
-    match = re.fullmatch(r"\s*(\d+)\s*([DWMY])\s*", text.upper())
-    if not match:
+    raw = text.strip().upper()
+    pieces = re.findall(r"(\d+)([DWMY])", raw)
+    if not pieces or "".join(number + unit for number, unit in pieces) != raw:
         raise UnsupportedInputError(f"unsupported tenor {text!r}")
-    n, unit = int(match.group(1)), match.group(2)
-    return ql.Period(n, {"D": ql.Days, "W": ql.Weeks, "M": ql.Months, "Y": ql.Years}[unit])
+    units = {unit for _, unit in pieces}
+    if len(units) == 1:
+        unit = pieces[0][1]
+        length = sum(int(number) for number, _ in pieces)
+        return ql.Period(length, {"D": ql.Days, "W": ql.Weeks,
+                                  "M": ql.Months, "Y": ql.Years}[unit])
+    if units <= {"D", "W"}:
+        raise UnsupportedInputError(f"mixed day/week tenor {text!r}")
+    months = sum(int(number) * (12 if unit == "Y" else 1)
+                 for number, unit in pieces if unit in {"M", "Y"})
+    if not units <= {"M", "Y"}:
+        raise UnsupportedInputError(f"mixed month/day tenor {text!r}")
+    return ql.Period(months, ql.Months)
 
 
 def _calendar(name: str) -> ql.Calendar:
