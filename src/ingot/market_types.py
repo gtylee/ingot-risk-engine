@@ -125,6 +125,10 @@ class CurveQuoteSpec:
     convention_id: str
     forward_start_days: int | None = None
     quote_day_counter: str | None = None
+    forward_start_tenor: str | None = None
+    settlement_days: int | None = None
+    index_tenor: str | None = None
+    basis_leg_tenors: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,13 +162,50 @@ class ResolvedOisConventionSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ResolvedFraConventionSpec:
+    """Named term index selected by an ORE FRA segment."""
+    identifier: str
+    index_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedSwapConventionSpec:
+    """Fixed-leg schedule terms and projection index selected by an ORE swap."""
+    identifier: str
+    index_name: str
+    fixed_calendar: str
+    fixed_frequency: str
+    fixed_convention: str
+    fixed_day_counter: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedTenorBasisConventionSpec:
+    """Explicit ORE pay/receive and spread placement for a tenor-basis segment."""
+    identifier: str
+    pay_index: str
+    receive_index: str
+    receive_frequency: str
+    spread_on_receive: bool
+    include_spread: bool
+    subperiod_coupon_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class CurveHelperSegmentSpec:
     """Typed helper segment with its selected quotes and resolved terms."""
     segment_type: str
     convention_id: str
     quote_ids: tuple[str, ...]
+    segment_tag: str = "Simple"
     deposit: ResolvedDepositConventionSpec | None = None
     ois: ResolvedOisConventionSpec | None = None
+    fra: ResolvedFraConventionSpec | None = None
+    swap: ResolvedSwapConventionSpec | None = None
+    tenor_basis: ResolvedTenorBasisConventionSpec | None = None
+    projection_curve: str | None = None
+    projection_curve_pay: str | None = None
+    projection_curve_receive: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quote_ids", tuple(self.quote_ids))
@@ -172,9 +213,20 @@ class CurveHelperSegmentSpec:
                 or len(self.quote_ids) != len(set(self.quote_ids))):
             raise ValueError("helper segment requires a convention and unique quote IDs")
         if self.segment_type == "Deposit":
-            valid = self.deposit is not None and self.ois is None
+            valid = (self.deposit is not None and self.ois is None and self.fra is None
+                     and self.swap is None and self.tenor_basis is None)
         elif self.segment_type == "OIS":
-            valid = self.ois is not None and self.deposit is None
+            valid = (self.ois is not None and self.deposit is None and self.fra is None
+                     and self.swap is None and self.tenor_basis is None)
+        elif self.segment_type == "FRA":
+            valid = (self.fra is not None and self.deposit is None and self.ois is None
+                     and self.swap is None and self.tenor_basis is None)
+        elif self.segment_type == "Swap":
+            valid = (self.swap is not None and self.deposit is None and self.ois is None
+                     and self.fra is None and self.tenor_basis is None)
+        elif self.segment_type == "Tenor Basis Swap":
+            valid = (self.tenor_basis is not None and self.deposit is None and self.ois is None
+                     and self.fra is None and self.swap is None)
         else:
             valid = False
         if not valid:
@@ -209,6 +261,7 @@ class SelectedCurveSpec:
     zero_convention: ZeroRateConventionSpec | None = None
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     helper_segments: tuple[CurveHelperSegmentSpec, ...] = ()
+    discount_curve_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "index_overrides", MappingProxyType(dict(self.index_overrides)))

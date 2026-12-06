@@ -54,9 +54,9 @@ def _term_factory(family: str, tenor: str) -> IndexFactory:
 
 
 _TERM_TENORS = {
-    "EUR-EURIBOR": frozenset({"1M", "3M", "6M", "12M"}),
-    "GBP-LIBOR": frozenset({"1M", "3M", "6M", "12M"}),
-    "USD-LIBOR": frozenset({"1M", "3M", "6M", "12M"}),
+    "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "GBP-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
 }
 _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     "EUR-EONIA": lambda handle: ql.Eonia(handle),

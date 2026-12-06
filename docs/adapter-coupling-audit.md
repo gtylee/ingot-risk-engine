@@ -103,13 +103,25 @@ the EUR/USD Exposure source modules still bind different pinned source schedules
 and conventions, so deleting those adapters or making their quote sets
 interchangeable would remove source validation rather than consolidate economics.
 
-This follow-up consolidates the shared overnight Deposit/OIS recipe: the adapter
-resolves selected curve segments, quote IDs, index, and convention fields from
-raw ORE files, and the market curve builder constructs the helpers and reports
-their quote repricing. Exposure EUR1D and USD1D now use this path, including
-renamed curve/convention identifiers and the configured currency/index. The
-source-bound Exposure adapters remain for their different IBOR/FRA/swap and
-basis/XCCY segments, whose current ORE helper semantics are not interchangeable.
+This follow-up consolidates shared Deposit/OIS/FRA/Swap helper construction:
+the adapter resolves segment types, quote IDs, index identifiers and overrides,
+fixed-leg convention fields, projection references, and discount dependencies
+from raw ORE files. Quote-key decoding and IborIndex override resolution are
+separate source-input responsibilities. The reusable market builder constructs
+the resolved helpers and independently reports quote repricing. Exposure
+EUR1D/EUR3M and USD1D/USD3M use this path; EUR and USD retain their own selected
+source IDs, index terms, quotes, and discount-role bindings. Tests rename the
+term curve and its conventions, mutate a raw USD quote, and independently
+reprice every selected helper.
+
+The distinct Tenor Basis Swap segment resolves its pay/receive indices, spread
+placement, receive frequency, quote-key leg tenors, and both projection curves
+from ORE. Its reusable same-currency valuation is in
+`market_builders/tenor_basis.py`; the pinned USD6M adapter still owns the raw
+Exposure source pin and its bounded Compounding / spread-on-receive scope. Its
+21 raw pillars reprice within `1e-10`; this is a helper diagnostic, not a claim
+of native ORE off-pillar curve or XVA parity. Cross-currency basis remains a
+separate instrument recipe and is not routed through the same-currency kernel.
 
 ## Lower coupling: typed serialization and calculation bridges
 

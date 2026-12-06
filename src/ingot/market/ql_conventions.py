@@ -70,11 +70,14 @@ def _calendar(name: str) -> ql.Calendar:
     normalized = name.strip().upper().replace(" ", "")
     if normalized == "TARGET":
         return ql.TARGET()
+    if normalized in {"US", "UNITEDSTATES", "UNITED STATES"}:
+        return ql.UnitedStates(ql.UnitedStates.Settlement)
     if normalized in {"UK", "UNITEDKINGDOM"}:
         return ql.UnitedKingdom()
     if normalized in {"WEEKENDSONLY", "NULL"}:
         return ql.NullCalendar()
-    raise UnsupportedInputError(f"unsupported calendar {name!r}; supported calendars are TARGET and UK")
+    raise UnsupportedInputError(
+        f"unsupported calendar {name!r}; supported calendars are TARGET, US, and UK")
 
 
 def _source_calendar(name: str | None, *, fallback: ql.Calendar | None = None) -> ql.Calendar | None:

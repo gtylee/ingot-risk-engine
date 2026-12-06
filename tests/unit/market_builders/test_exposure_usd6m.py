@@ -2,13 +2,16 @@ from dataclasses import replace
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 
 import QuantLib as ql
 import pytest
 
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.adapters.market_inputs.exposure_usd6m import (
-    ExposureUsd6mSourceError, build_exposure_usd6m_closure, _basis_fair)
+    ExposureUsd6mSourceError, build_exposure_usd6m_closure)
+from ingot.market_builders.tenor_basis import fair_tenor_basis_quote
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 
 
 INPUT = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Input')
@@ -47,13 +50,20 @@ def test_raw_curve_roles_pillars_and_quote_repricing(closure):
 def test_basis_implied_spread_repriced_from_frozen_curve(closure):
     old = ql.Settings.instance().evaluationDate
     old_mode = ql.IborCoupon.usingAtParCoupons()
+    recipe = resolve_curve_specs(
+        SimpleNamespace(curve_config_file=SOURCES.curveconfig,
+                        conventions_file=SOURCES.conventions), {"USD6M"})["USD6M"]
+    terms = next(item for item in recipe.helper_segments
+                 if item.segment_type == "Tenor Basis Swap").tenor_basis
+    assert terms is not None
     try:
         ql.Settings.instance().evaluationDate = ql.Date(5,2,2016)
         ql.IborCoupon.createAtParCoupons()
         for pillar in closure.pillars[7:]:
             tenor = ql.Period(pillar.key.rsplit('/',1)[1])
-            maturity, implied = _basis_fair(tenor,closure.usd6m,closure.usd3m,
-                                            closure.usd1d,ql.Date(5,2,2016))
+            maturity, implied = fair_tenor_basis_quote(
+                tenor,closure.usd6m,closure.usd3m,closure.usd1d,
+                ql.Date(5,2,2016),terms,recipe.index_overrides)
             assert date(maturity.year(),maturity.month(),maturity.dayOfMonth()) == pillar.maturity
             assert implied == pytest.approx(pillar.quote, abs=1e-10)
     finally:

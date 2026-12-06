@@ -1,12 +1,13 @@
-"""Resolve and build one ORE Deposit/OIS curve from its declared source recipe."""
+"""Resolve and build ORE deposit, OIS, FRA, and swap helper recipes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Mapping, Sequence
 
 import QuantLib as ql
 
@@ -33,12 +34,15 @@ class OreHelperCurveClosure:
 def build_ore_helper_curve(
     *, asof: date, curve_id: str, curve_config_file: Path,
     conventions_file: Path, market_file: Path,
+    dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None,
+    segment_types: Sequence[str] | None = None,
 ) -> OreHelperCurveClosure:
-    """Resolve one role-selected curve and build its configured Deposit/OIS helpers.
+    """Resolve one role-selected curve and build its configured helper segments.
 
     Curve and convention identifiers come from the caller's resolved market
-    role and the referenced ORE files. Only helper segment types supported by
-    the generic market builder are accepted.
+    role and referenced ORE files. Optional ``segment_types`` permits a caller
+    with a specialized second segment (for example a tenor-basis recipe) to
+    build only an explicitly named supported subset.
     """
     if not isinstance(curve_id, str) or not curve_id.strip():
         raise ValueError("a resolved selected curve ID is required")
@@ -54,17 +58,52 @@ def build_ore_helper_curve(
         conventions_file=sources["conventions_file"].path)
     specs = resolve_curve_specs(source_request, {curve_id})
     spec = specs[curve_id]
-    if (spec.zero_convention is not None or not spec.helper_segments
-            or any(segment.segment_type not in {"Deposit", "OIS"}
-                   for segment in spec.helper_segments)):
+    available_types = {"Deposit", "OIS", "FRA", "Swap"}
+    if spec.zero_convention is not None or not spec.helper_segments:
         raise UnsupportedInputError(
-            f"selected curve {curve_id!r} is outside the resolved Deposit/OIS builder")
+            f"selected curve {curve_id!r} is outside the resolved helper-curve builder")
     if spec.extrapolation_method != "ContinuousForward":
         raise UnsupportedInputError(
             f"selected curve {curve_id!r} uses unsupported extrapolation "
             f"{spec.extrapolation_method!r}")
 
-    requested = {item.quote_id: item for item in spec.quote_specs}
+    dependencies = dict(dependency_curves or {})
+    dependency_specs = {}
+    if spec.discount_curve_id and spec.discount_curve_id != curve_id:
+        dependency_specs = resolve_curve_specs(
+            source_request, {curve_id, spec.discount_curve_id})
+        selected_dependency = dependency_specs[spec.discount_curve_id]
+        if selected_dependency.currency != spec.currency:
+            raise UnsupportedInputError(
+                f"curve {curve_id!r} discount dependency currency differs from the projection curve")
+    if set(dependencies) - ({spec.discount_curve_id} if spec.discount_curve_id else set()):
+        raise UnsupportedInputError("helper curve received an unselected dependency curve")
+    requested_types = (tuple(segment_types) if segment_types is not None else
+                       tuple(sorted({segment.segment_type for segment in spec.helper_segments})))
+    if (not requested_types or len(requested_types) != len(set(requested_types))
+            or any(item not in available_types for item in requested_types)):
+        raise UnsupportedInputError("requested helper segment subset is invalid or unsupported")
+    selected_segments = tuple(segment for segment in spec.helper_segments
+                              if segment.segment_type in requested_types)
+    if (not selected_segments
+            or {segment.segment_type for segment in selected_segments} != set(requested_types)):
+        raise UnsupportedInputError(
+            f"selected curve {curve_id!r} lacks requested helper segment types")
+    for segment in selected_segments:
+        if segment.projection_curve and segment.projection_curve != curve_id:
+            raise UnsupportedInputError(
+                f"{segment.segment_type} segment on {curve_id!r} references unsupported "
+                f"projection curve {segment.projection_curve!r}")
+    if (any(segment.segment_type == "Swap" for segment in selected_segments)
+            and spec.discount_curve_id != curve_id
+            and spec.discount_curve_id not in dependencies):
+        raise UnsupportedInputError(
+            f"curve {curve_id!r} requires dependency curve {spec.discount_curve_id!r}")
+    requested_ids = {quote_id for segment in selected_segments for quote_id in segment.quote_ids}
+    requested = {item.quote_id: item for item in spec.quote_specs
+                 if item.quote_id in requested_ids}
+    build_spec = replace(spec, helper_segments=selected_segments,
+                         quote_specs=tuple(requested.values()))
     quotes: dict[str, float] = {}
     for line in sources["market_file"].contents.decode("utf-8").splitlines():
         fields = line.partition("#")[0].split()
@@ -87,11 +126,18 @@ def build_ore_helper_curve(
     missing = {key for key, item in requested.items() if key not in quotes and not item.optional}
     if missing:
         raise UnsupportedInputError(f"missing selected ORE helper quote(s): {sorted(missing)}")
-    curve, pillars = build_helper_curve_with_evidence(asof, spec, quotes)
-    dates = tuple(curve.dates())
-    curve = DiscountCurveNodes.from_quantlib(
-        dates, tuple(float(curve.discount(day)) for day in dates),
-    ).to_quantlib(_day_counter(spec.day_counter), extrapolate=spec.extrapolate)
+    curve, pillars = build_helper_curve_with_evidence(
+        asof, build_spec, quotes, dependency_curves=dependencies)
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    settings.evaluationDate = ql.Date.from_date(asof)
+    try:
+        dates = tuple(curve.dates())
+        curve = DiscountCurveNodes.from_quantlib(
+            dates, tuple(float(curve.discount(day)) for day in dates),
+        ).to_quantlib(_day_counter(spec.day_counter), extrapolate=spec.extrapolate)
+    finally:
+        settings.evaluationDate = previous
     return OreHelperCurveClosure(
         spec, curve, pillars,
         tuple((name, source.sha256) for name, source in sources.items()))

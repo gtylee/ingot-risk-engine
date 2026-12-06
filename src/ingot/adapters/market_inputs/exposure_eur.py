@@ -11,15 +11,14 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from uuid import uuid4
-import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_usd import _date, _period, _PINNED_SHA256
+from ingot.adapters.market_inputs.exposure_usd import _date, _PINNED_SHA256
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.market_builders.helper_curve import bootstrap_helper_curve
 
 
 class ExposureEurSourceError(ValueError):
@@ -54,22 +53,7 @@ class ExposureEurClosure:
     quote_key_sha256: str
 
 
-# Exact ordered XML segment membership is part of the source contract.
-_EXPECTED = {
-    'EUR3M': (
-        ('Deposit','EUR-EURIBOR-CONVENTIONS',tuple('MM/RATE/EUR/2D/'+t for t in ('1W','1M','2M','3M'))),
-        ('FRA','EUR-3M-FRA-CONVENTIONS',tuple('FRA/RATE/EUR/'+t+'/3M' for t in ('1M','2M','3M','4M','5M','6M','9M','1Y'))),
-        ('Swap','EUR-3M-SWAP-CONVENTIONS',tuple('IR_SWAP/RATE/EUR/2D/3M/'+t for t in ('2Y','3Y','4Y','5Y','6Y','7Y','8Y','9Y','10Y','12Y','15Y','20Y','25Y','40Y','50Y'))),
-    ),
-}
-_CONVENTIONS = {
-    'EUR-EURIBOR-CONVENTIONS': {'IndexBased':'true','Index':'EUR-EURIBOR'},
-    'EUR-3M-FRA-CONVENTIONS': {'Index':'EUR-EURIBOR-3M'},
-    'EUR-3M-SWAP-CONVENTIONS': {'FixedCalendar':'TARGET','FixedFrequency':'Annual','FixedConvention':'MF','FixedDayCounter':'30/360','Index':'EUR-EURIBOR-3M'},
-}
-
-
-def _validate(s: ExposureEurSources) -> dict[str,float]:
+def _validate(s: ExposureEurSources) -> None:
     if s.asof != date(2016,2,5):
         raise ExposureEurSourceError('only pinned 2016-02-05 Exposure snapshot is supported')
     for name, digest in _PINNED_SHA256.items():
@@ -78,86 +62,54 @@ def _validate(s: ExposureEurSources) -> dict[str,float]:
                 raise ExposureEurSourceError(f'{name} differs from pinned Exposure source')
         except OSError as exc:
             raise ExposureEurSourceError(f'{name} unavailable') from exc
-    config = ET.fromstring(s.curveconfig.read_bytes())
-    for curve_id, expected in _EXPECTED.items():
-        matches = [x for x in config.iter('YieldCurve') if x.findtext('CurveId') == curve_id]
-        if len(matches) != 1:
-            raise ExposureEurSourceError(f'{curve_id} missing or duplicated')
-        node = matches[0]
-        if node.findtext('Currency') != 'EUR' or node.findtext('DiscountCurve') != 'EUR1D':
-            raise ExposureEurSourceError(f'{curve_id} currency/discount dependency changed')
-        actual = tuple((n.findtext('Type'),n.findtext('Conventions'),tuple(q.text for q in n.findall('./Quotes/Quote'))) for n in node.findall('./Segments/Simple'))
-        if actual != expected:
-            raise ExposureEurSourceError(f'{curve_id} segment specification changed')
-        if curve_id == 'EUR1D' and (node.findtext('InterpolationVariable'),node.findtext('InterpolationMethod'),node.findtext('YieldCurveDayCounter'),node.findtext('Tolerance')) != ('Discount','LogLinear','A365','0.000000000001'):
-            raise ExposureEurSourceError('EUR1D interpolation changed')
-        if curve_id == 'EUR3M' and any(node.findtext(x) is not None for x in ('InterpolationVariable','InterpolationMethod','YieldCurveDayCounter')):
-            raise ExposureEurSourceError('EUR3M interpolation override requires review')
-    conventions = ET.fromstring(s.conventions.read_bytes())
-    for key, expected in _CONVENTIONS.items():
-        matches = [x for x in conventions.iter() if x.findtext('Id') == key]
-        if len(matches) != 1 or {c.tag:c.text for c in matches[0] if c.tag != 'Id'} != expected:
-            raise ExposureEurSourceError(f'{key} convention changed')
-    keys = {k for segments in _EXPECTED.values() for _,_,quote_keys in segments for k in quote_keys}
-    quotes = {}
-    for line in s.market.read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[1] in keys:
-            if parts[0] != '20160205' or parts[1] in quotes:
-                raise ExposureEurSourceError(f'duplicate or wrong-dated quote {parts[1]}')
-            quotes[parts[1]] = float(parts[2])
-    if quotes.keys() != keys or not all(abs(x)<1 and x==x for x in quotes.values()):
-        raise ExposureEurSourceError('missing or invalid EUR quotes')
-    return quotes
+    request = SimpleNamespace(curve_config_file=s.curveconfig,
+                              conventions_file=s.conventions)
+    specs = resolve_curve_specs(request, {"EUR1D", "EUR3M"})
+    overnight, term = specs["EUR1D"], specs["EUR3M"]
+    if (overnight.currency != "EUR" or term.currency != "EUR"
+            or term.discount_curve_id != "EUR1D"
+            or {segment.segment_type for segment in overnight.helper_segments} != {"Deposit", "OIS"}
+            or {segment.segment_type for segment in term.helper_segments} != {"Deposit", "FRA", "Swap"}):
+        raise ExposureEurSourceError("selected EUR discount/projection roles are unsupported")
 
 
 def _build(s: ExposureEurSources) -> ExposureEurClosure:
-    quotes = _validate(s)
+    _validate(s)
+    previous_date = ql.Settings.instance().evaluationDate
+    previous_at_par = ql.IborCoupon.usingAtParCoupons()
     asof = ql.Date.from_date(s.asof)
     ql.Settings.instance().evaluationDate = asof
     ql.IborCoupon.createAtParCoupons()
-    target = ql.TARGET()
-    nonce = uuid4().hex
-    euribor_base = ql.Euribor(ql.Period(3,ql.Months))
-    euribor = ql.IborIndex('INGOT-Euribor-'+nonce,euribor_base.tenor(),euribor_base.fixingDays(),ql.EURCurrency(),target,euribor_base.businessDayConvention(),euribor_base.endOfMonth(),euribor_base.dayCounter())
-    first = build_ore_helper_curve(
-        asof=s.asof, curve_id='EUR1D', curve_config_file=s.curveconfig,
-        conventions_file=s.conventions, market_file=s.market)
-    if first.spec.currency != 'EUR':
-        raise ExposureEurSourceError('selected overnight discount curve is not EUR')
-    eur1d = first.curve
-    first_pillars = tuple(ExposureEurPillar(
-        'EUR1D', next(q.segment_type for q in first.spec.quote_specs
-                      if q.quote_id == item.quote_key),
-        item.quote_key, item.quote, item.maturity, item.residual)
-        for item in first.pillars)
-    second = []
-    for segment, _, keys in _EXPECTED['EUR3M']:
-        for key in keys:
-            tenor = key.rsplit('/',1)[1]
-            if segment == 'Deposit':
-                idx = ql.Euribor(_period(tenor))
-                helper = ql.DepositRateHelper(quotes[key],_period(tenor),idx.fixingDays(),idx.fixingCalendar(),idx.businessDayConvention(),idx.endOfMonth(),idx.dayCounter())
-            elif segment == 'FRA':
-                forward = key.split('/')[-2]
-                months = int(forward[:-1])*(12 if forward.endswith('Y') else 1)
-                helper = ql.FraRateHelper(quotes[key],months,euribor)
-            else:
-                helper = ql.SwapRateHelper(quotes[key],_period(tenor),target,ql.Annual,ql.ModifiedFollowing,
-                    ql.Thirty360(ql.Thirty360.BondBasis),euribor,ql.QuoteHandle(),ql.Period(0,ql.Days),ql.YieldTermStructureHandle(eur1d))
-            second.append((segment,key,helper))
-    eur3m, second_repriced = bootstrap_helper_curve(
-        'EUR3M', tuple((key, quotes[key], helper, 1.0) for _, key, helper in second),
-        asof=asof,
-        day_counter=ql.Actual365Fixed(), extrapolate=True, residual_limit=1e-8)
-    second_pillars = tuple(ExposureEurPillar(
-        'EUR3M', segment, item.quote_key, item.quote, item.maturity,
-        item.implied_quote-item.quote)
-        for (segment, _, _), item in zip(second, second_repriced))
-    pillars = first_pillars+second_pillars
-    return ExposureEurClosure(s.asof,eur1d,eur3m,pillars,
-        tuple((name,sha256(getattr(s,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market')),
-        sha256('\n'.join(p.key for p in pillars).encode()).hexdigest())
+    try:
+        first = build_ore_helper_curve(
+            asof=s.asof, curve_id="EUR1D", curve_config_file=s.curveconfig,
+            conventions_file=s.conventions, market_file=s.market)
+        second = build_ore_helper_curve(
+            asof=s.asof, curve_id="EUR3M", curve_config_file=s.curveconfig,
+            conventions_file=s.conventions, market_file=s.market,
+            dependency_curves={"EUR1D": first.curve})
+        segment_by_quote = {
+            quote_id: segment.segment_type
+            for closure in (first, second)
+            for segment in closure.spec.helper_segments
+            for quote_id in segment.quote_ids
+        }
+        pillars = tuple(ExposureEurPillar(
+            curve_id, segment_by_quote[item.quote_key], item.quote_key,
+            item.quote, item.maturity, item.residual)
+            for curve_id, closure in (("EUR1D", first), ("EUR3M", second))
+            for item in closure.pillars)
+        hashes = tuple((name, sha256(getattr(s, name).read_bytes()).hexdigest())
+                       for name in ("curveconfig", "conventions", "market"))
+        return ExposureEurClosure(
+            s.asof, first.curve, second.curve, pillars, hashes,
+            sha256("\n".join(p.key for p in pillars).encode()).hexdigest())
+    finally:
+        ql.Settings.instance().evaluationDate = previous_date
+        if previous_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
 
 
 def build_exposure_eur_closure(s: ExposureEurSources) -> ExposureEurClosure:

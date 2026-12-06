@@ -6,7 +6,8 @@ from typing import Mapping
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
-from ingot.adapters.ore_curve_inputs import resolve_curve_specs, resolve_index_overrides
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.adapters.ore_index_inputs import resolve_index_overrides
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
 from ingot.domain import FXForward, RunRequest

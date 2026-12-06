@@ -12,14 +12,13 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import re
-from uuid import uuid4
-import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.market_builders.helper_curve import bootstrap_helper_curve
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 
 
 class ExposureUsdSourceError(ValueError):
@@ -55,23 +54,10 @@ class ExposureUsdClosure:
     quote_key_sha256: str
 
 
-_EXPECTED = {
-    'USD3M': (
-        ('Deposit', 'USD-LIBOR-CONVENTIONS', tuple('MM/RATE/USD/2D/' + t for t in ('1W','1M','2M','3M'))),
-        ('FRA', 'USD-3M-FRA-CONVENTIONS', tuple('FRA/RATE/USD/' + t + '/3M' for t in ('3M','6M','9M','1Y'))),
-        ('Swap', 'USD-3M-SWAP-CONVENTIONS', tuple('IR_SWAP/RATE/USD/2D/3M/' + t for t in
-            ('2Y','3Y','4Y','5Y','6Y','7Y','8Y','9Y','10Y','12Y','15Y','20Y','25Y','30Y'))),
-    ),
-}
 _PINNED_SHA256 = {
     'curveconfig': '56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f',
     'conventions': '50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef',
     'market': '9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa',
-}
-_CONVENTIONS = {
-    'USD-LIBOR-CONVENTIONS': {'IndexBased':'true','Index':'USD-LIBOR'},
-    'USD-3M-FRA-CONVENTIONS': {'Index':'USD-LIBOR-3M'},
-    'USD-3M-SWAP-CONVENTIONS': {'FixedCalendar':'US,UK','FixedFrequency':'Semiannual','FixedConvention':'MF','FixedDayCounter':'30/360','Index':'USD-LIBOR-3M'},
 }
 
 
@@ -92,14 +78,7 @@ def _date(d: ql.Date) -> date:
     return date(d.year(), d.month(), d.dayOfMonth())
 
 
-def _xml(root: Path) -> ET.Element:
-    try:
-        return ET.fromstring(root.read_bytes())
-    except (OSError, ET.ParseError) as exc:
-        raise ExposureUsdSourceError(f'invalid source {root}') from exc
-
-
-def _validate_sources(sources: ExposureUsdSources) -> dict[str, float]:
+def _validate_sources(sources: ExposureUsdSources) -> None:
     if sources.asof != date(2016, 2, 5):
         raise ExposureUsdSourceError('only pinned 2016-02-05 Exposure snapshot is supported')
     for name, expected_hash in _PINNED_SHA256.items():
@@ -109,98 +88,50 @@ def _validate_sources(sources: ExposureUsdSources) -> dict[str, float]:
             raise ExposureUsdSourceError(f'{name} source unavailable') from exc
         if actual_hash != expected_hash:
             raise ExposureUsdSourceError(f'{name} differs from pinned Exposure source')
-    config = _xml(sources.curveconfig)
-    for curve_id, expected in _EXPECTED.items():
-        matches = [n for n in config.iter('YieldCurve') if n.findtext('CurveId') == curve_id]
-        if len(matches) != 1:
-            raise ExposureUsdSourceError(f'{curve_id} definition missing or duplicated')
-        node = matches[0]
-        if node.findtext('Currency') != 'USD' or node.findtext('DiscountCurve') != 'USD1D':
-            raise ExposureUsdSourceError(f'{curve_id} currency/discount dependency changed')
-        actual = tuple((n.findtext('Type'), n.findtext('Conventions'), tuple(x.text for x in n.findall('./Quotes/Quote'))) for n in node.findall('./Segments/Simple'))
-        if actual != expected:
-            raise ExposureUsdSourceError(f'{curve_id} instruments changed')
-        if curve_id == 'USD1D' and (node.findtext('InterpolationVariable'),node.findtext('InterpolationMethod'),node.findtext('YieldCurveDayCounter'),node.findtext('Tolerance')) != ('Discount','LogLinear','A365','0.000000000001'):
-            raise ExposureUsdSourceError('USD1D interpolation changed')
-        if curve_id == 'USD3M' and any(node.findtext(k) is not None for k in ('InterpolationVariable','InterpolationMethod','YieldCurveDayCounter')):
-            raise ExposureUsdSourceError('USD3M interpolation override requires review')
-    conventions = _xml(sources.conventions)
-    for name, expected in _CONVENTIONS.items():
-        matches = [n for n in conventions.iter() if n.findtext('Id') == name]
-        if len(matches) != 1 or {c.tag: c.text for c in matches[0] if c.tag != 'Id'} != expected:
-            raise ExposureUsdSourceError(f'{name} convention changed')
-    quotes = {}
-    required = {key for segments in _EXPECTED.values() for _, _, keys in segments for key in keys}
-    try:
-        for line in sources.market.read_text().splitlines():
-            fields = line.split()
-            if len(fields) == 3 and fields[1] in required:
-                if fields[0] != '20160205' or fields[1] in quotes:
-                    raise ExposureUsdSourceError(f'duplicate or wrong dated quote {fields[1]}')
-                quotes[fields[1]] = float(fields[2])
-    except OSError as exc:
-        raise ExposureUsdSourceError('market source unavailable') from exc
-    if quotes.keys() != required or not all(abs(x) < 1 and x == x for x in quotes.values()):
-        raise ExposureUsdSourceError('missing or invalid USD market quotes')
-    return quotes
+    request = SimpleNamespace(curve_config_file=sources.curveconfig,
+                              conventions_file=sources.conventions)
+    specs = resolve_curve_specs(request, {"USD1D", "USD3M"})
+    overnight, term = specs["USD1D"], specs["USD3M"]
+    if (overnight.currency != "USD" or term.currency != "USD"
+            or term.discount_curve_id != "USD1D"
+            or {segment.segment_type for segment in overnight.helper_segments} != {"Deposit", "OIS"}
+            or {segment.segment_type for segment in term.helper_segments} != {"Deposit", "FRA", "Swap"}):
+        raise ExposureUsdSourceError("selected USD discount/projection roles are unsupported")
 
 
 def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
     """Worker-only bootstrap; the process exits after serializing frozen nodes."""
-    quotes = _validate_sources(sources)
+    _validate_sources(sources)
     previous = ql.Settings.instance().evaluationDate
     previous_at_par = ql.IborCoupon.usingAtParCoupons()
     ql.IborCoupon.createAtParCoupons()
     asof = ql.Date.from_date(sources.asof)
     ql.Settings.instance().evaluationDate = asof
     try:
-        us = ql.UnitedStates(ql.UnitedStates.Settlement)
-        us_uk = ql.JointCalendar(us, ql.UnitedKingdom(ql.UnitedKingdom.Exchange))
-        # Unique history keys keep unrelated process-wide fixings out of this build.
-        nonce = uuid4().hex
-        usd_libor = ql.USDLibor(ql.Period(3, ql.Months))
-        libor = ql.IborIndex('INGOT-USDLibor-' + nonce, usd_libor.tenor(), usd_libor.fixingDays(), ql.USDCurrency(), usd_libor.fixingCalendar(), usd_libor.businessDayConvention(), usd_libor.endOfMonth(), usd_libor.dayCounter())
         first = build_ore_helper_curve(
             asof=sources.asof, curve_id='USD1D',
             curve_config_file=sources.curveconfig,
             conventions_file=sources.conventions, market_file=sources.market)
-        if first.spec.currency != 'USD':
-            raise ExposureUsdSourceError('selected overnight discount curve is not USD')
-        usd1d = first.curve
-        first_pillars = tuple(ExposureUsdPillar(
-            'USD1D', next(q.segment_type for q in first.spec.quote_specs
-                          if q.quote_id == item.quote_key),
-            item.quote_key, item.quote, item.maturity,
-            item.implied_quote, item.residual)
-            for item in first.pillars)
-        discount = ql.YieldTermStructureHandle(usd1d)
-        second = []
-        for segment, convention, keys in _EXPECTED['USD3M']:
-            for key in keys:
-                tenor = key.rsplit('/',1)[1]
-                if segment == 'Deposit':
-                    deposit_index = ql.USDLibor(_period(tenor))
-                    helper = ql.DepositRateHelper(quotes[key], _period(tenor), deposit_index.fixingDays(), deposit_index.fixingCalendar(), deposit_index.businessDayConvention(), deposit_index.endOfMonth(), deposit_index.dayCounter())
-                elif segment == 'FRA':
-                    start = _period(key.split('/')[-2]); months = start.length() * (12 if start.units() == ql.Years else 1)
-                    helper = ql.FraRateHelper(quotes[key], months, libor)
-                else:
-                    helper = ql.SwapRateHelper(quotes[key], _period(tenor), us_uk, ql.Semiannual, ql.ModifiedFollowing, ql.Thirty360(ql.Thirty360.USA), libor, ql.QuoteHandle(), ql.Period(0, ql.Days), discount)
-                second.append((segment,key,helper))
-        # ORE's USD3M segment leaves the interpolation fields unspecified. This
-        # bounded closure uses the ORE default discount/log-linear/ACT365 policy.
-        usd3m, second_repriced = bootstrap_helper_curve(
-            'USD3M', tuple((key, quotes[key], helper, 1.0) for _,key,helper in second),
-            asof=asof, day_counter=ql.Actual365Fixed(), extrapolate=True,
-            residual_limit=1e-8)
-        second_pillars = tuple(ExposureUsdPillar(
-            'USD3M', segment, item.quote_key, item.quote, item.maturity,
-            item.implied_quote, item.implied_quote-item.quote)
-            for (segment,_,_), item in zip(second, second_repriced))
-        pillars = first_pillars + second_pillars
+        second = build_ore_helper_curve(
+            asof=sources.asof, curve_id="USD3M",
+            curve_config_file=sources.curveconfig,
+            conventions_file=sources.conventions, market_file=sources.market,
+            dependency_curves={"USD1D": first.curve})
+        segment_by_quote = {
+            quote_id: segment.segment_type
+            for closure in (first, second)
+            for segment in closure.spec.helper_segments
+            for quote_id in segment.quote_ids
+        }
+        pillars = tuple(ExposureUsdPillar(
+            curve_id, segment_by_quote[item.quote_key], item.quote_key,
+            item.quote, item.maturity, item.implied_quote, item.residual)
+            for curve_id, closure in (("USD1D", first), ("USD3M", second))
+            for item in closure.pillars)
         hashes = tuple((name, sha256(getattr(sources,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market'))
         key_hash = sha256('\n'.join(p.key for p in pillars).encode()).hexdigest()
-        return ExposureUsdClosure(sources.asof, usd1d, usd3m, pillars, hashes, key_hash)
+        return ExposureUsdClosure(sources.asof, first.curve, second.curve,
+                                  pillars, hashes, key_hash)
     finally:
         ql.Settings.instance().evaluationDate = previous
         if previous_at_par:
