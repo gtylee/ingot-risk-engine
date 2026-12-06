@@ -141,16 +141,9 @@ def resolve_minimal_setup_request(
         if setup.get(key) != expected:
             raise UnsupportedMinimalSetupRequest(f"MinimalSetup Setup {key} must be {expected}")
     analytics_options = _parameters(root, "./Analytics/Parameter", "Analytics")
-    unsupported_analytics_options = (
-        set(analytics_options) - {"outputTodaysMarketCalibration"})
-    if unsupported_analytics_options:
+    if analytics_options:
         raise UnsupportedMinimalSetupRequest(
-            f"unsupported MinimalSetup Analytics parameters: {sorted(unsupported_analytics_options)}")
-    calibration_flag = analytics_options.get("outputTodaysMarketCalibration", "Y").upper()
-    if calibration_flag not in {"Y", "N", "TRUE", "FALSE"}:
-        raise UnsupportedMinimalSetupRequest(
-            "outputTodaysMarketCalibration must be Y/N or true/false")
-    output_todays_market_calibration = calibration_flag in {"Y", "TRUE"}
+            f"unsupported top-level Analytics parameters: {sorted(analytics_options)}")
     input_value = setup.get("inputPath", "")
     if not input_value:
         raise UnsupportedMinimalSetupRequest("Setup inputPath is required")
@@ -193,6 +186,12 @@ def resolve_minimal_setup_request(
             f"unsupported active analytics: {sorted(set(active)-{*_DETERMINISTIC, 'simulation', 'xva'})}")
     if not set(_DETERMINISTIC).issubset(active):
         raise UnsupportedMinimalSetupRequest("npv, cashflow, and curves analytics must be active")
+    calibration_flag = all_analytic_parameters["curves"].get(
+        "outputTodaysMarketCalibration", "Y").strip().upper()
+    if calibration_flag not in {"Y", "YES", "TRUE", "1", "N", "NO", "FALSE", "0"}:
+        raise UnsupportedMinimalSetupRequest(
+            "curves outputTodaysMarketCalibration must be a native ORE boolean")
+    output_todays_market_calibration = calibration_flag in {"Y", "YES", "TRUE", "1"}
     simulation_active = "simulation" in active
     xva_active = "xva" in active
     if simulation_active != xva_active:
@@ -218,6 +217,8 @@ def resolve_minimal_setup_request(
             expected_keys.add("baseCurrency")
         if kind == "curves":
             expected_keys.update(("configuration", "grid"))
+            if "outputTodaysMarketCalibration" in params:
+                expected_keys.add("outputTodaysMarketCalibration")
         if set(params) != expected_keys:
             raise UnsupportedMinimalSetupRequest(f"unsupported {kind} analytic parameters")
         if kind == "npv" and params.get("baseCurrency") != "EUR":

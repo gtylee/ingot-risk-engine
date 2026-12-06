@@ -76,8 +76,9 @@ each calculation; the raw entrypoint digest and filenames do not choose this
 route. Unsupported engines and path counts other than 1,000 fail before
 output is written. If simulation and XVA are both disabled, the route emits
 the requested deterministic reports and auxiliary market calibration reports
-unless `outputTodaysMarketCalibration` is explicitly disabled. It emits no
-simulation artifacts in this case.
+unless `outputTodaysMarketCalibration` is explicitly disabled on the active
+`curves` analytic. This option uses ORE boolean spellings and defaults to true.
+The disabled-simulation route emits no simulation artifacts.
 
 For the active simulation/XVA profile, it then runs the source-bound joint
 EUR/GBP/GBPEUR path and one-EUR-swap XVA diagnostic. It publishes supported

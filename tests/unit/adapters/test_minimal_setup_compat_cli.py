@@ -11,6 +11,7 @@ import pytest
 
 from ingot.cli import main
 from ingot.adapters import minimal_setup_original_cli as original_cli
+from ingot.adapters.minimal_setup_request import UnsupportedMinimalSetupRequest
 from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 
@@ -74,8 +75,8 @@ def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False
         ore.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text='N'
         ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']").text='N'
     if disable_market_calibration:
-        analytics=ore.find('./Analytics')
-        ET.SubElement(analytics,'Parameter',{'name':'outputTodaysMarketCalibration'}).text='N'
+        curves=ore.find("./Analytics/Analytic[@type='curves']")
+        ET.SubElement(curves,'Parameter',{'name':'outputTodaysMarketCalibration'}).text='N'
     if custom_outputs:
         names={
             ('npv','outputFileName'):'npv-custom.csv',
@@ -235,6 +236,23 @@ def test_disabled_simulation_emits_no_simulation_outputs_and_honors_report_names
     no_cal_names={path.name for path in (no_cal_case/'Output').iterdir()}
     assert 'todaysmarketcalibration.csv' not in no_cal_names
     assert 'todaysmarketcalibration_cashflows.csv' not in no_cal_names
+
+
+def test_market_calibration_flag_is_only_read_from_curves_analytic(tmp_path,monkeypatch):
+    case,input_dir=_relocated_case(
+        tmp_path,disabled=True,disable_market_calibration=True)
+    ore=input_dir/'ore.xml'
+    root=ET.parse(ore).getroot()
+    curves=root.find("./Analytics/Analytic[@type='curves']")
+    curves.remove(curves.find("./Parameter[@name='outputTodaysMarketCalibration']"))
+    analytics=root.find('./Analytics')
+    ET.SubElement(analytics,'Parameter',{'name':'outputTodaysMarketCalibration'}).text='N'
+    ore.write_bytes(ET.tostring(root,encoding='utf-8',xml_declaration=True))
+    monkeypatch.chdir(case)
+    with pytest.raises(UnsupportedMinimalSetupRequest,
+                       match='unsupported top-level Analytics parameters'):
+        original_cli.resolve_minimal_setup_request(ore)
+    assert not (case/'Output').exists()
 
 
 def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(

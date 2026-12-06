@@ -335,6 +335,22 @@ def _validated_input_directory(entrypoint: Path, case_root: Path,
     return input_root
 
 
+def _market_calibration_output_option(
+    active_analytics: list[dict[str, Any]],
+) -> bool | None:
+    """Resolve ORE's curves-analytic output flag; absent means ORE's true default."""
+    curves = next((item for item in active_analytics if item.get("type") == "curves"), None)
+    if curves is None:
+        return False
+    parameters = curves.get("parameters", {})
+    value = parameters.get("outputTodaysMarketCalibration", "Y")
+    if value in {"Y", "YES", "TRUE", "True", "true", "1"}:
+        return True
+    if value in {"N", "NO", "FALSE", "False", "false", "0"}:
+        return False
+    return None
+
+
 def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]]:
     specs = []
     for analytic in active_analytics:
@@ -381,8 +397,8 @@ def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]
                          and spec.get("parameter") == "outputFileName" for spec in specs):
                 specs.append({"analytic": "curves", "parameter": "outputFileName",
                               "file": parameters["outputFileName"]})
-            calibration_output = analytic["parameters"].get("outputTodaysMarketCalibration", "Y")
-            if calibration_output in {"Y", "YES", "TRUE", "True", "true", "1"}:
+            calibration_output = _market_calibration_output_option([analytic])
+            if calibration_output is True:
                 specs.extend((
                     {"analytic": "curves", "parameter": "outputTodaysMarketCalibration",
                      "file": "todaysmarketcalibration.csv", "schema_name": "market_calibration"},
@@ -390,7 +406,7 @@ def _report_specs(active_analytics: list[dict[str, Any]]) -> list[dict[str, str]
                      "file": "todaysmarketcalibration_cashflows.csv",
                      "schema_name": "market_calibration_cashflows"},
                 ))
-            elif calibration_output not in {"N", "NO", "FALSE", "False", "false", "0"}:
+            elif calibration_output is None:
                 specs.append({
                     "analytic": "curves", "parameter": "outputTodaysMarketCalibration",
                     "file": "todaysmarketcalibration.csv",
@@ -1190,6 +1206,16 @@ def _validate_minimal_setup_partial_outputs(
         raise ValueError("MinimalSetup partial manifest must be a JSON object")
     source_sha = sha256_bytes(entrypoint.read_bytes())
     expected_requested = tuple(item["type"] for item in active)
+    calibration_requested = _market_calibration_output_option(active)
+    if calibration_requested is None:
+        raise ValueError("MinimalSetup curves outputTodaysMarketCalibration is invalid")
+    expected_calibration_reports = (
+        ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
+        if calibration_requested else ())
+    unexpected_calibration_files = (
+        not calibration_requested and any(
+            (output_root / name).exists() for name in (
+                "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")))
     blocked = manifest.get("blocked_analytics")
     if not isinstance(blocked, list) or any(
             not isinstance(item, list) or len(item) != 2
@@ -1204,7 +1230,7 @@ def _validate_minimal_setup_partial_outputs(
         "ir_vol_ids": ["SwaptionVolatility/EUR/EUR_SWPTN",
                         "SwaptionVolatility/GBP/GBP_SWPTN"],
         "helper_cashflow_rows": 0,
-    }
+    } if calibration_requested else None
     metrics = manifest.get("metrics_eur")
     required_metrics = ("ordinary_npv", "scenario_t0", "cva", "dva_diagnostic_not_requested")
     raw_hashes = manifest.get("raw_input_sha256")
@@ -1315,7 +1341,8 @@ def _validate_minimal_setup_partial_outputs(
             or tuple(manifest.get("computed_deterministic_reports", ()))
             != ("npv", "cashflow", "curves")
             or tuple(manifest.get("computed_market_calibration_reports", ()))
-            != ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
+            != expected_calibration_reports
+            or unexpected_calibration_files
             or len(blocked_by_type) != len(blocked)
             or set(blocked_by_type) != {"simulation", "xva"}
             or any(not reason for reason in blocked_by_type.values())

@@ -712,6 +712,13 @@ def test_curves_and_market_calibration_reports_have_declared_native_contracts(tm
             "outputFileName": "curves.csv", "outputTodaysMarketCalibration": "maybe"}}])
     assert invalid_flag["complete"] is False
     assert any("not a native ORE boolean" in issue for issue in invalid_flag["issues"])
+    disabled_flag = runner.build_report_manifest(
+        output, [{"type": "curves", "parameters": {
+            "outputFileName": "curves.csv", "outputTodaysMarketCalibration": "N"}}])
+    assert "todaysmarketcalibration.csv" not in {
+        report["file"] for report in disabled_flag["reports"]}
+    assert "todaysmarketcalibration_cashflows.csv" not in {
+        report["file"] for report in disabled_flag["reports"]}
 
 
 def test_runner_report_records_contract_and_effective_source_hash():
