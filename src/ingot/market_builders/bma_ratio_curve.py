@@ -75,6 +75,7 @@ def bootstrap_bma_ratio_curve(
     index_settlement_days: int,
     index_payment_period: ql.Period,
     bma_payment_period: ql.Period,
+    bma_schedule_convention: int,
     residual_limit: float = 1e-8,
 ) -> tuple[ql.YieldTermStructure, tuple[BmaRatioPillar, ...]]:
     """Solve the configured LIBOR/SIFMA ratio quotes sequentially.
@@ -97,6 +98,13 @@ def bootstrap_bma_ratio_curve(
         or index_settlement_days < 0
         or index_payment_period.length() <= 0
         or bma_payment_period.length() <= 0
+        or bma_schedule_convention not in {
+            ql.Following,
+            ql.ModifiedFollowing,
+            ql.Preceding,
+            ql.ModifiedPreceding,
+            ql.Unadjusted,
+        }
         or not math.isfinite(residual_limit)
         or residual_limit <= 0
         or any(
@@ -137,7 +145,7 @@ def bootstrap_bma_ratio_curve(
             bma_end,
             bma_payment_period,
             bma_calendar,
-            ql.Following,
+            bma_schedule_convention,
         )
         index_schedule = _schedule(
             index_start,

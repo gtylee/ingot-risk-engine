@@ -149,9 +149,14 @@ def _build(request: dict) -> dict:
                     progressed = True
                     continue
 
-                definition, references, index_id, bma_index_id, index_period = bma_definition(
-                    curve_id, node, conventions, quotes
-                )
+                (
+                    definition,
+                    references,
+                    index_id,
+                    bma_index_id,
+                    index_period,
+                    bma_schedule_convention,
+                ) = bma_definition(curve_id, node, conventions, quotes)
                 if not references <= dependencies.keys():
                     waiting_for = sorted(references - dependencies.keys())
                     if all(reference in pending for reference in waiting_for):
@@ -195,6 +200,7 @@ def _build(request: dict) -> dict:
                     index_settlement_days=bma_index.fixingDays(),
                     index_payment_period=index_period,
                     bma_payment_period=bma_index.tenor(),
+                    bma_schedule_convention=bma_schedule_convention,
                 )
                 dependencies[curve_id] = curve
                 bma_nodes.append(

@@ -186,7 +186,7 @@ def bma_definition(
     node: ET.Element,
     conventions: ET.Element,
     quote_values: Mapping[str, float],
-) -> tuple[dict, set[str], str, str, ql.Period]:
+) -> tuple[dict, set[str], str, str, ql.Period, int]:
     currency = _required_text(node, "Currency", curve_id)
     discount_curve_id = _required_text(node, "DiscountCurve", curve_id)
     segments = node.findall("./Segments/Simple")
@@ -239,6 +239,10 @@ def bma_definition(
         index_id,
         bma_index_id,
         index_period,
+        # ORE pins BMAIndexWrapper's business-day convention to
+        # ModifiedFollowing before passing it into BMASwapRateHelper.
+        # See QuantExt/qle/indexes/bmaindexwrapper.hpp at the pinned source.
+        ql.ModifiedFollowing,
     )
 
 

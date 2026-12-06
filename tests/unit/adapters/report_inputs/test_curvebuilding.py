@@ -36,6 +36,9 @@ EXPECTED = {
             "EUR",
             "JPY",
             "USD",
+            "BANK_EUR_BORROW",
+            "BANK_EUR_LEND",
+            "BENCHMARK_EUR",
             "CHF-LIBOR-3M",
             "CHF-LIBOR-6M",
             "CHF-TOIS",
@@ -52,7 +55,7 @@ EXPECTED = {
             "USD-LIBOR-6M",
         ),
         37,
-        20,
+        17,
     ),
 }
 
@@ -124,12 +127,30 @@ def test_discountratio_default_configuration_uses_pinned_role_selector():
     assert "default" == report.selected_market_configuration
 
 
-def test_consistency_ois_adds_repriced_gbp_chf_and_jpy_curves():
+def test_discount_ratio_uses_the_configured_base_numerator_and_denominator():
+    if not _entrypoint("ore_discountratio_eur.xml").is_file():
+        pytest.skip("pinned raw ORE source checkout is unavailable")
+    report = inspect_curvebuilding_curves_report(_entrypoint("ore_discountratio_eur.xml"))
+    columns = {column.name: column for column in report.columns}
+    assert report.complete_curves_csv_available
+    for index in range(len(report.grid)):
+        expected = (
+            columns["EUR"].values[index]
+            * columns["GBP-IN-USD"].values[index]
+            / columns["EUR-IN-USD"].values[index]
+        )
+        assert columns["GBP"].values[index] == pytest.approx(expected, abs=2e-14)
+
+
+def test_consistency_ois_builds_zero_spread_curves_and_keeps_unmatched_bma_gated():
     if not _entrypoint("ore_consistency_ois.xml").is_file():
         pytest.skip("pinned raw ORE source checkout is unavailable")
     report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
     columns = {column.name: column for column in report.columns}
     for name in (
+        "BANK_EUR_BORROW",
+        "BANK_EUR_LEND",
+        "BENCHMARK_EUR",
         "GBP-SONIA",
         "GBP-LIBOR-3M",
         "GBP-LIBOR-6M",
@@ -141,7 +162,9 @@ def test_consistency_ois_adds_repriced_gbp_chf_and_jpy_curves():
     ):
         assert columns[name].computed
         assert len(columns[name].values) == len(report.grid)
-    assert len(report.blocked_columns) == 20
+    assert not columns["USD-SIFMA"].computed
+    assert "parity" in columns["USD-SIFMA"].blocker
+    assert len(report.blocked_columns) == 17
 
 
 def test_curvebuilding_entrypoint_and_source_identity_fail_closed(tmp_path):

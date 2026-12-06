@@ -91,7 +91,8 @@ def inspect_curvebuilding_curves_report(
     actual_curve_config = _curve_nodes(curve_config_bytes)
     builder_curve_config = _curve_nodes(builder_curve_config_bytes)
     grid = _grid(asof, request)
-    candidates, candidate_blockers = _verified_candidates(
+    fixings_path, _ = _raw_file(input_dir, root, "fixingDataFile")
+    candidates, candidate_blockers, extra_source_hashes = _verified_candidates(
         selected,
         actual_curve_config,
         builder_curve_config,
@@ -103,7 +104,13 @@ def inspect_curvebuilding_curves_report(
         asof,
         case_id,
         curve_config_path,
+        fixings_path,
     )
+    for label, digest in extra_source_hashes:
+        previous = source_hashes.get(label)
+        if previous is not None and previous != digest:
+            raise UnsupportedCurvesReport(f"selected curve builders disagree on raw source {label}")
+        source_hashes[label] = digest
     hashes = tuple(sorted(source_hashes.items()))
     columns: list[CurveBuildingColumn] = []
     for role, name, reference in selected:

@@ -19,6 +19,7 @@ def _build(*, asof, discount, projection, index):
         index_settlement_days=2,
         index_payment_period=ql.Period(3, ql.Months),
         bma_payment_period=ql.Period(1, ql.Weeks),
+        bma_schedule_convention=ql.ModifiedFollowing,
     )
 
 
