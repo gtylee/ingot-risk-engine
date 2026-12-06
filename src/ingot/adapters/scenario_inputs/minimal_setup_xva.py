@@ -52,9 +52,7 @@ from ingot.simulation.random_streams import RandomStreamSpec
 from .minimal_setup_swap import MinimalSetupSwapPathValues, price_minimal_setup_swap_paths
 
 
-_SIM_SHA = "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c"
 _NETTING_SHA = "d9d417a2fdde485d22c31a255225b885bbc6e20d8a4043c2e623f99f1a761c34"
-_ORE_SHA = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,9 +87,9 @@ class MinimalSetupSwapXvaDiagnostic:
 
 def _observations(native_input: Path, asof: date) -> tuple[date, ...]:
     source = native_input / "simulation.xml"
+    if source.is_symlink() or not source.is_file():
+        raise ValueError("regular MinimalSetup simulation.xml required")
     raw = source.read_bytes()
-    if source.is_symlink() or sha256(raw).hexdigest() != _SIM_SHA:
-        raise ValueError("unchanged MinimalSetup simulation.xml required")
     root = ET.fromstring(raw)
     if (root.findtext("./Parameters/Grid") or "").strip() != "81,6M" or (
             root.findtext("./Parameters/Calendar") or "").strip() != "EUR,GBP":
@@ -134,9 +132,8 @@ def run_minimal_setup_swap_xva(
     native, pythonore = Path(native_input), Path(pythonore_input)
     if (not run_id or not run_id.strip() or path_count < 2 or seed < 0):
         raise ValueError("explicit run ID, at least two paths and nonnegative seed required")
-    if ((native / "ore.xml").is_symlink()
-            or sha256((native / "ore.xml").read_bytes()).hexdigest() != _ORE_SHA):
-        raise ValueError("unchanged original MinimalSetup ore.xml required")
+    if (native / "ore.xml").is_symlink() or not (native / "ore.xml").is_file():
+        raise ValueError("MinimalSetup ore.xml must be a regular provenance source")
     contract = value_original_minimal_setup_portfolio(native, pythonore)
     observations = _observations(native, contract.asof)
     if (sha256((native / "netting.xml").read_bytes()).hexdigest() != _NETTING_SHA
@@ -272,7 +269,8 @@ def run_minimal_setup_swap_xva(
         own_survival=credit.own_survival)
     hashes = tuple(sorted(("native-" + k, v) for k, v in contract.eur_source_hashes)) + tuple(
         sorted(("pythonore-" + k, v) for k, v in contract.gbp_fx_source_hashes)) + (
-        ("simulation.xml", _SIM_SHA), ("netting.xml", _NETTING_SHA))
+        ("simulation.xml", sha256((native / "simulation.xml").read_bytes()).hexdigest()),
+        ("netting.xml", _NETTING_SHA))
     return MinimalSetupSwapXvaDiagnostic(contract, actual, eur_fit, gbp_fit,
         fx_target, fx_fit, credit_market, observations, paths, values, cube, exposures,
         adjustment, funding, hashes)

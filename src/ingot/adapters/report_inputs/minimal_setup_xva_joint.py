@@ -40,9 +40,9 @@ def postprocess_minimal_setup_joint(
     if not isinstance(run, MinimalSetupJointXvaRun):
         raise TypeError("MinimalSetup joint XVA post-processing requires its typed source run")
     source = MINIMAL_SETUP_SOURCE
-    if (dict(run.source_input_sha256) != dict(MINIMAL_SETUP_INPUT_SHA256)
-            or dict(run.companion_input_sha256).get("ore.xml")
-               != dict(PYTHONORE_CREDIT_INPUT_SHA256)["ore.xml"]
+    raw_hashes=dict(run.source_input_sha256)
+    expected_input_hashes=dict(MINIMAL_SETUP_INPUT_SHA256)
+    if (any(raw_hashes.get(name)!=digest for name,digest in expected_input_hashes.items())
             or run.contract.trade_id != source.trade_id
             or run.contract.asof != ASOF or run.contract.currency != "EUR"
             or run.contract.coupon_projection != "at_par"
@@ -71,24 +71,23 @@ def postprocess_minimal_setup_joint(
                != dict(run.calibration.source_hashes).get("engine/simulation.xml")):
         raise ValueError("joint MinimalSetup path identity, factors, clock, or calibration differ")
 
-    expected_input_hashes = dict(MINIMAL_SETUP_INPUT_SHA256)
-    raw_hashes = dict(run.source_input_sha256)
-    if raw_hashes != expected_input_hashes:
-        raise ValueError("joint MinimalSetup path run is not bound to the exact original raw inputs")
+    if "ore.xml" not in raw_hashes:
+        raise ValueError("joint MinimalSetup path provenance must include the resolved ORE entrypoint")
     companion_hashes = dict(run.companion_input_sha256)
     if (set(companion_hashes) != set(raw_hashes)
-            or companion_hashes.get("ore.xml")
-               != dict(PYTHONORE_CREDIT_INPUT_SHA256)["ore.xml"]
             or any(companion_hashes[name] != digest
                    for name, digest in raw_hashes.items() if name != "ore.xml")):
         raise ValueError("normalized MinimalSetup source view changed files beyond the market selector")
     calibration_sources = dict(run.calibration.source_hashes)
     for namespace, expected in (("engine", raw_hashes),
                                 ("pythonore-pin", companion_hashes)):
-        for name in ("ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
+        for name in ("simulation.xml", "curveconfig.xml", "conventions.xml",
                      "todaysmarket.xml", "market_20160205_flat.txt"):
             if calibration_sources.get(f"{namespace}/{name}") != expected[name]:
                 raise ValueError(f"joint calibration {namespace} source digest differs for {name}")
+    if (calibration_sources.get("engine/ore.xml") != raw_hashes["ore.xml"]
+            or calibration_sources.get("pythonore-pin/ore.xml") != companion_hashes["ore.xml"]):
+        raise ValueError("joint calibration ORE XML provenance differs from the resolved source views")
     eur_sources = dict(run.actual.closure.source_hashes)
     contract_eur_sources = dict(run.contract.eur_source_hashes)
     contract_gbp_sources = dict(run.contract.gbp_fx_source_hashes)
@@ -140,6 +139,7 @@ def postprocess_minimal_setup_joint(
         cube, credit, discount.dates, discount.values, source=source,
         path_cube_sha256=_path_cube_sha256(cube),
         credit_market_sha256=credit_curve.market_sha256,
+        credit_market_input_sha256=run.credit_market.source_hashes,
         run_id=identity.run_id,
         simulation_t0_npv=float(run.raw_marks_eur[0, 0]),
     )

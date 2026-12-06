@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+import shutil
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -120,39 +121,47 @@ class MemorySource:
 
 
 def test_minimal_setup_pythonore_reference_view_is_explicit_and_pinned(tmp_path):
-    entrypoint = tmp_path / "ore.xml"
-    entrypoint.write_text("""<ORE><Markets>
-      <Parameter name="lgmcalibration">libor</Parameter>
-      <Parameter name="fxcalibration">libor</Parameter>
-      <Parameter name="pricing">libor</Parameter>
-      <Parameter name="simulation">libor</Parameter>
-    </Markets></ORE>""", encoding="utf-8")
+    source_input = Path(runner.DEFAULT_ORE_ROOT) / "Examples/MinimalSetup/Input"
+    source_examples = Path(runner.DEFAULT_ORE_ROOT) / "Examples"
+    examples = tmp_path / "Examples"
+    case_root = examples / "MinimalSetup"
+    entrypoint = case_root / "Input" / "alternate-entrypoint.xml"
+    entrypoint.parent.mkdir(parents=True)
+    from ingot.adapters.minimal_setup_original_cli import _SOURCE_FILES
+    for name in _SOURCE_FILES:
+        shutil.copyfile(source_input / name, entrypoint.parent / name)
+    shared = examples / "Input"
+    shared.mkdir(parents=True)
+    shutil.copyfile(source_examples / "Input/pricingengine.xml", shared / "pricingengine.xml")
+    root=ET.parse(source_input/"ore.xml").getroot()
+    for node in root.findall("./Markets/Parameter"):
+        node.text="default"
+    entrypoint.write_bytes(ET.tostring(root,encoding="utf-8",xml_declaration=True))
     case = {
-        "entrypoint": runner.MINIMAL_SETUP_ENTRYPOINT,
-        "source_xml_sha256": runner.MINIMAL_SETUP_SOURCE_ORE_SHA256,
+        "entrypoint": "renamed.xml",
+        "source_xml_sha256": "0" * 64,
     }
 
     projection = runner._normalize_minimal_setup_pythonore_selector(
         runner.MINIMAL_SETUP_SOURCE_COMMIT, case, entrypoint)
 
     assert projection["status"] == "SOURCE_BOUNDED_REFERENCE_VIEW"
-    assert projection["source_entrypoint_sha256"] == runner.MINIMAL_SETUP_SOURCE_ORE_SHA256
-    assert projection["projected_entrypoint_sha256"] == sha256(
-        entrypoint.read_bytes()).hexdigest()
+    assert projection["source_entrypoint_sha256"] != "0" * 64
+    assert projection["projected_entrypoint_sha256"] == sha256(entrypoint.read_bytes()).hexdigest()
     root = ET.parse(entrypoint).getroot()
     assert [(row.get("name"), row.text) for row in root.findall("./Markets/Parameter")] == [
-        (name, "default") for name, _ in runner.MINIMAL_SETUP_PYTHONORE_SELECTOR_VIEW]
+        (name, "default") for name in
+        ("lgmcalibration","fxcalibration","pricing","simulation")]
 
 
-def test_minimal_setup_pythonore_reference_view_rejects_wrong_source(tmp_path):
+def test_minimal_setup_pythonore_reference_view_ignores_unrelated_xml(tmp_path):
     entrypoint = tmp_path / "ore.xml"
     entrypoint.write_text("<ORE><Markets/></ORE>", encoding="utf-8")
     case = {"entrypoint": runner.MINIMAL_SETUP_ENTRYPOINT,
             "source_xml_sha256": "0" * 64}
 
-    with pytest.raises(ValueError, match="pinned raw ore.xml"):
-        runner._normalize_minimal_setup_pythonore_selector(
-            runner.MINIMAL_SETUP_SOURCE_COMMIT, case, entrypoint)
+    assert runner._normalize_minimal_setup_pythonore_selector(
+        runner.MINIMAL_SETUP_SOURCE_COMMIT, case, entrypoint) is None
 
 
 def _xva_csv(*, cva_delta=0.0, dva_delta=0.0):
@@ -307,16 +316,16 @@ def test_exact_source_minimal_setup_routes_before_generic_parser(monkeypatch,tmp
     entrypoint=tmp_path/'Input'/'ore.xml'
     entrypoint.parent.mkdir()
     entrypoint.write_text('<ORE/>',encoding='utf-8')
-    monkeypatch.setattr(minimal_setup_original_cli,"is_original_minimal_setup_ore",
+    monkeypatch.setattr(minimal_setup_original_cli,"is_minimal_setup_candidate",
                         lambda path: True)
 
     result=runner._parse_probe(entrypoint)
 
     assert result["status"]=="ROUTED_MINIMAL_SETUP_DIAGNOSTIC"
-    assert "exact raw MinimalSetup" in result["reason"]
+    assert "parsed active MinimalSetup analytics" in result["reason"]
 
 
-def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
+def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path,monkeypatch):
     from hashlib import sha256
     from ingot.adapters import minimal_setup_original_cli
     from ingot.cli import main
@@ -326,24 +335,21 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
            for name in minimal_setup_original_cli._SOURCE_FILES):
         pytest.skip("pinned raw MinimalSetup input is not available")
 
-    entrypoint = tmp_path / "MinimalSetup" / "Input" / "ore.xml"
+    examples = tmp_path / "Examples"
+    entrypoint = examples / "MinimalSetup" / "Input" / "ore.xml"
     entrypoint.parent.mkdir(parents=True)
     for name in minimal_setup_original_cli._SOURCE_FILES:
         (entrypoint.parent / name).write_bytes((source_input / name).read_bytes())
+    shared_engine = examples / "Input" / "pricingengine.xml"
+    shared_engine.parent.mkdir(parents=True)
+    shared_engine.write_bytes((Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml").read_bytes())
+    monkeypatch.chdir(entrypoint.parent.parent)
     assert main([str(entrypoint)]) == 2
 
     active = runner._analytics_from_file(entrypoint)
     output = entrypoint.parent.parent / "Output"
-    staged_hashes = {
-        f"Examples/MinimalSetup/Input/{name}": sha256(
-            (entrypoint.parent / name).read_bytes()).hexdigest()
-        for name in minimal_setup_original_cli._SOURCE_FILES
-    }
-    shared_pricing_engine = Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml"
-    staged_hashes["Examples/Input/pricingengine.xml"] = sha256(
-        shared_pricing_engine.read_bytes()).hexdigest()
     parsed, full = runner._validate_minimal_setup_partial_outputs(
-        output, entrypoint, active, staged_hashes)
+        output, entrypoint, active)
     assert parsed["ordinary_request_complete"] is False
     assert full["complete"] is True
     report_status = {item["file"]: item["status"] for item in full["reports"]}
@@ -415,13 +421,13 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
             temporary.replace(path)
             if expected_error is None:
                 mutated_manifest, mutated_full = runner._validate_minimal_setup_partial_outputs(
-                    output, entrypoint, active, staged_hashes)
+                    output, entrypoint, active)
                 assert mutated_manifest["ordinary_request_complete"] is False
                 assert mutated_full["complete"] is True
             else:
                 with pytest.raises(ValueError, match=expected_error):
                     runner._validate_minimal_setup_partial_outputs(
-                        output, entrypoint, active, staged_hashes)
+                        output, entrypoint, active)
         finally:
             temporary.unlink(missing_ok=True)
             path.write_bytes(original)
@@ -496,7 +502,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
         manifest_path.write_text(json.dumps(changed_manifest), encoding="utf-8")
         with pytest.raises(ValueError, match="simulation/XVA request contract differs"):
             runner._validate_minimal_setup_partial_outputs(
-                output, entrypoint, active, staged_hashes)
+                output, entrypoint, active)
     finally:
         manifest_path.write_bytes(original_manifest)
 

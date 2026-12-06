@@ -113,10 +113,10 @@ def test_zero_volatility_source_npv_and_paid_gain(actual_run):
     assert np.allclose(values.deflated_gain(paths), run.contract.npv, rtol=0, atol=1e-6)
 
 
-def test_original_entrypoint_source_guard(tmp_path):
+def test_missing_source_inputs_rejected_even_when_entrypoint_bytes_change(tmp_path):
     if not NATIVE.is_dir():
         pytest.skip("pinned MinimalSetup source unavailable")
     (tmp_path / "ore.xml").write_bytes((NATIVE / "ore.xml").read_bytes() + b"\n<!-- changed -->\n")
-    with pytest.raises(ValueError, match="unchanged original MinimalSetup ore.xml"):
+    with pytest.raises(ValueError, match="source input must be a regular file"):
         run_minimal_setup_swap_xva(tmp_path, PYTHONORE, path_count=2, seed=42,
                                    run_id="changed-ore")

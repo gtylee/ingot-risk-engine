@@ -2,6 +2,7 @@ from datetime import date
 from math import exp, pi, sqrt
 from pathlib import Path
 from dataclasses import replace
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
@@ -127,9 +128,9 @@ def test_wrong_clock_or_mapping_source_fails_closed(actual,tmp_path):
         fit_minimal_eur_ore_convention(actual,
             replace(configuration,float_spread_mapping="nextCoupon"),max_alpha=.2)
     source = tmp_path/"simulation.xml"
-    source.write_text((SOURCE/"simulation.xml").read_text().replace(
-        "<ReversionType>HullWhite</ReversionType>",
-        "<ReversionType>Hagan</ReversionType>",1))
-    with pytest.raises(ValueError,match="reviewed ORE pin"):
+    root=ET.parse(SOURCE/"simulation.xml").getroot()
+    root.find("./CrossAssetModel/InterestRateModels/LGM[@ccy='EUR']/Reversion/ReversionType").text="Hagan"
+    source.write_bytes(ET.tostring(root,encoding="utf-8",xml_declaration=True))
+    with pytest.raises(ValueError,match="Reversion/ReversionType=HullWhite"):
         resolve_minimal_setup_lgm_calibration(
             tmp_path,"EUR",actual.discount.source.day_counter)

@@ -23,10 +23,7 @@ _PINNED_COMMON = {
     "todaysmarket.xml": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",
     "market_20160205_flat.txt": "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a",
 }
-_SIMULATION_SHA = "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c"
 _PRICING_SHA = "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"
-_PYTHONORE_ORE_SHA = "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98"
-_ENGINE_ORE_SHA = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
 
 
 def _read(path: Path, label: str) -> bytes:
@@ -106,14 +103,8 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
     for name, expected in _PINNED_COMMON.items():
         if sha256(source_files[name]).hexdigest() != expected or sha256(gbp_files[name]).hexdigest() != expected:
             raise UnsupportedInputError(f"{name} differs from pinned MinimalSetup source")
-    if sha256(source_files["simulation.xml"]).hexdigest() != _SIMULATION_SHA:
-        raise UnsupportedInputError("simulation.xml differs from pinned MinimalSetup")
     if sha256(source_files["pricingengine.xml"]).hexdigest() != _PRICING_SHA:
         raise UnsupportedInputError("pricingengine.xml differs from pinned MinimalSetup")
-    if sha256(source_files["ore.xml"]).hexdigest() != _ENGINE_ORE_SHA:
-        raise UnsupportedInputError("Engine ore.xml differs from pinned MinimalSetup")
-    if sha256(gbp_files["ore.xml"]).hexdigest() != _PYTHONORE_ORE_SHA:
-        raise UnsupportedInputError("PythonORE ore.xml differs from pinned MinimalSetup")
     for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml", "market_20160205_flat.txt"):
         if source_files[name] != gbp_files[name]:
             raise UnsupportedInputError("EUR and GBP raw market source identities differ")
@@ -124,8 +115,6 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
     if asof_text != "2016-02-05":
         raise UnsupportedInputError("MinimalSetup asof differs from pinned source")
     asof = date.fromisoformat(asof_text)
-    _value(ore, "./Markets/Parameter[@name='fxcalibration']", "libor", "FX calibration selector")
-    _value(pythonore_ore, "./Markets/Parameter[@name='pricing']", "default", "PythonORE pricing selector")
     market_path = source / "todaysmarket.xml"
     role = _market_role(source_files["ore.xml"], market_path)
     gbp_role = _market_role(gbp_files["ore.xml"], gbp_source / "todaysmarket.xml")

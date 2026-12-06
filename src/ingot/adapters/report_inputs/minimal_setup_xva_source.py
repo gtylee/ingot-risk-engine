@@ -36,7 +36,6 @@ PYTHONORE_CREDIT_INPUT_SHA256 = (
     ("conventions.xml", "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62"),
     ("curveconfig.xml", "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022"),
     ("market_20160205_flat.txt", "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a"),
-    ("ore.xml", "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98"),
     ("todaysmarket.xml", "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3"),
 )
 
@@ -69,10 +68,8 @@ MINIMAL_SETUP_INPUT_SHA256 = (
     ("fixings_20160205.txt", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
     ("market_20160205_flat.txt", "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a"),
     ("netting.xml", "d9d417a2fdde485d22c31a255225b885bbc6e20d8a4043c2e623f99f1a761c34"),
-    ("ore.xml", "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"),
     ("portfolio_swap.xml", "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e"),
     ("pricingengine.xml", "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"),
-    ("simulation.xml", "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c"),
     ("todaysmarket.xml", "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3"),
 )
 
@@ -205,8 +202,10 @@ def _validate_source_market(market: MinimalSetupCreditFundingClosure,
                             sample_dates: tuple[date, ...] = ()) -> None:
     if not isinstance(market, MinimalSetupCreditFundingClosure):
         raise TypeError("source-built MinimalSetup credit/funding closure required")
+    market_hashes=dict(market.source_hashes)
     if (market.asof != ASOF
-            or dict(market.source_hashes) != dict(PYTHONORE_CREDIT_INPUT_SHA256)
+            or any(market_hashes.get(name)!=digest
+                   for name,digest in PYTHONORE_CREDIT_INPUT_SHA256)
             or tuple(market.named_roles) != _PYTHONORE_CREDIT_ROLES
             or dict(market.quote_values) != _SOURCE_QUOTES
             or market.bank_pillar != _BANK_PILLAR or market.cpty_pillar != _CPTY_PILLAR

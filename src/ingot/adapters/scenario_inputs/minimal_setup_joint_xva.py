@@ -14,7 +14,6 @@ from ingot.adapters.model_inputs.minimal_setup_joint import (
     MinimalSetupJointCalibration,
     calibrate_minimal_setup_joint,
 )
-from ingot.adapters.model_inputs.cross_asset import MINIMAL_SETUP_SIMULATION_SHA256
 from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure.kernels import NettingAssignments, TradeMarkCube
@@ -42,8 +41,6 @@ from .minimal_setup_sobol_observation import _observation_marks
 from .minimal_setup_xva import _observations
 
 
-_ORE_SHA256 = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
-_NORMALIZED_ORE_SHA256 = "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98"
 _SOURCE_FILES = (
     "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
     "todaysmarket.xml", "market_20160205_flat.txt", "fixings_20160205.txt",
@@ -193,11 +190,9 @@ def run_minimal_setup_joint_xva(
 ) -> MinimalSetupJointXvaRun:
     """Fit source EUR/GBP/FX markets, simulate the original grid, and value one swap.
 
-    The companion directory must be exactly the source-compatible `default`
-    view: the only permitted input difference from the original tree is the
-    four ORE `libor` market selectors resolved to the sole `default` section.
-    This is still a bounded diagnostic until the native report comparison is
-    run; it does not claim full MinimalSetup XVA acceptance.
+    The companion directory must have selectors resolving to the same object
+    mappings. Input XML bytes and path spelling are recorded as provenance;
+    they do not decide whether this adapter is selected.
     """
     native, companion = Path(native_input), Path(normalized_input)
     if (native.is_symlink() or companion.is_symlink()
@@ -205,14 +200,19 @@ def run_minimal_setup_joint_xva(
             or isinstance(path_count, bool) or not isinstance(path_count, int)
             or not 1 <= path_count <= 1000):
         raise ValueError("regular source roots, explicit run ID, and 1–1000 paths are required")
+    from ingot.adapters.minimal_setup_request import (
+        resolve_minimal_setup_request_from_input_root,
+    )
+    native_request=resolve_minimal_setup_request_from_input_root(native)
+    companion_request=resolve_minimal_setup_request_from_input_root(companion)
+    if (not native_request.simulation_active or not companion_request.simulation_active
+            or native_request.resolved_market_signature != companion_request.resolved_market_signature):
+        raise ValueError("raw and companion MinimalSetup requests resolve to different market roles")
     native_hashes, companion_hashes = _source_hashes(native), _source_hashes(companion)
     native_map, companion_map = dict(native_hashes), dict(companion_hashes)
-    if (native_map["ore.xml"] != _ORE_SHA256
-            or native_map["simulation.xml"] != MINIMAL_SETUP_SIMULATION_SHA256
-            or companion_map["ore.xml"] != _NORMALIZED_ORE_SHA256
-            or any(native_map[name] != companion_map[name]
+    if (any(native_map[name] != companion_map[name]
                    for name in set(_SOURCE_FILES) - {"ore.xml"})):
-        raise ValueError("original raw and normalized MinimalSetup source files differ")
+        raise ValueError("resolved raw and companion MinimalSetup source files differ")
 
     contract = value_original_minimal_setup_portfolio(native, companion)
     actual = build_minimal_setup_actual_eur_basket(native, through_date=_THROUGH_DATE)
@@ -224,9 +224,9 @@ def run_minimal_setup_joint_xva(
         raise TypeError("source-bound MinimalSetup joint calibration required")
     calibration_sources = dict(calibration.source_hashes)
     if (calibration_sources.get("engine/ore.xml") != native_map["ore.xml"]
-            or calibration_sources.get("engine/simulation.xml") != MINIMAL_SETUP_SIMULATION_SHA256
             or calibration_sources.get("pythonore-pin/ore.xml") != companion_map["ore.xml"]
-            or calibration_sources.get("pythonore-pin/simulation.xml") != MINIMAL_SETUP_SIMULATION_SHA256
+            or calibration_sources.get("engine/simulation.xml") != native_map["simulation.xml"]
+            or calibration_sources.get("pythonore-pin/simulation.xml") != companion_map["simulation.xml"]
             or any(calibration_sources.get(f"engine/{name}") != native_map[name]
                    for name in _CURVE_FILES)
             or any(calibration_sources.get(f"pythonore-pin/{name}") != companion_map[name]

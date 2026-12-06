@@ -35,9 +35,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.pinned_input is not None or args.diagnostic_output is not None:
             raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
         from ingot.adapters.minimal_setup_original_cli import (
-            is_original_minimal_setup_ore, run_original_minimal_setup_cli)
-        if is_original_minimal_setup_ore(args.ore_xml):
+            is_minimal_setup_candidate, run_original_minimal_setup_cli)
+        if is_minimal_setup_candidate(args.ore_xml):
             manifest=run_original_minimal_setup_cli(args.ore_xml)
+            if manifest.get("ordinary_request_complete") is True:
+                print(f"Priced requested deterministic MinimalSetup analytics; wrote outputs to {manifest.get('output_path', 'configured outputPath')}.")
+                return 0
             blocked=", ".join(name for name,_ in manifest["blocked_analytics"])
             unavailable=", ".join(name for name,_ in manifest["unavailable_report_details"])
             remaining="; ".join(value for value in (blocked,unavailable) if value)

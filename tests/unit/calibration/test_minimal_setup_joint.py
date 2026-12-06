@@ -242,7 +242,7 @@ def test_joint_paths_reject_different_source_process_xml(joint, tmp_path):
     modified.mkdir()
     raw = (ENGINE / "simulation.xml").read_text()
     (modified / "simulation.xml").write_text(raw.replace("<Seed>42</Seed>", "<Seed>43</Seed>"))
-    with pytest.raises(ValueError, match="reviewed ORE pin"):
+    with pytest.raises(ValueError, match="process/model configuration differs"):
         bad_input = build_minimal_setup_joint_path_input(modified,
             asof=joint.eur_fit.model_reference_date, path_count=8,
             expected_simulation_sha256=dict(joint.source_hashes)["engine/simulation.xml"])

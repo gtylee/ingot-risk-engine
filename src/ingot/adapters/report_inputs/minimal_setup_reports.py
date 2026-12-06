@@ -18,6 +18,13 @@ import QuantLib as ql
 from ingot.adapters.ore_input import UnsupportedInputError
 from ingot.adapters.scenario_inputs.minimal_setup_diagnostic import (
     MinimalSetupMarketModelDiagnostic, run_minimal_setup_market_model_diagnostic)
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupEurClosure, MinimalSetupGbpFxClosure,
+    build_minimal_setup_eur_closure, build_minimal_setup_gbp_fx_closure)
+from ingot.adapters.market_inputs.minimal_setup_credit import (
+    MinimalSetupCreditFundingClosure, build_minimal_setup_credit_funding_closure)
+from ingot.adapters.product_inputs.minimal_setup_portfolio import (
+    MinimalSetupPortfolioDiagnostic, value_original_minimal_setup_portfolio)
 from ingot.reports.ore_csv_schema import NA, _maturity_time
 from ingot.ore_definitions.curves import CurvesRequest, _grid, _selected_columns
 from ingot.reports.curves import CurveReportColumn, CurveReportValues
@@ -26,7 +33,6 @@ from ingot.reports.minimal_setup import (
 )
 
 
-_ORE_SHA="5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
 _CURVE_ROLES=(
     ("discount","EUR","Yield/EUR/EUR1D"),
     ("discount","GBP","Yield/GBP/GBP1D"),
@@ -41,6 +47,35 @@ _CURVE_ROLES=(
     ("credit","CPTY_A","Default/EUR/CPTY_A_SR_EUR"),
     ("credit","CPTY_B","Default/EUR/CPTY_A_SR_EUR"),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _DeterministicMarketView:
+    asof: date
+    eur: MinimalSetupEurClosure
+    gbp: MinimalSetupGbpFxClosure
+    credit: MinimalSetupCreditFundingClosure
+    portfolio_t0: MinimalSetupPortfolioDiagnostic
+    source_market_sha256: str
+
+
+def _deterministic_market_view(native: Path, pinned: Path) -> _DeterministicMarketView:
+    """Build only the source curves and trade marks used by active reports."""
+    eur=build_minimal_setup_eur_closure(native)
+    gbp=build_minimal_setup_gbp_fx_closure(pinned)
+    credit=build_minimal_setup_credit_funding_closure(pinned)
+    portfolio=value_original_minimal_setup_portfolio(native,pinned)
+    shared=("curveconfig.xml","conventions.xml","todaysmarket.xml",
+            "market_20160205_flat.txt")
+    sources=(dict(eur.source_hashes),dict(gbp.source_hashes),
+             dict(credit.source_hashes),dict(portfolio.eur_source_hashes),
+             dict(portfolio.gbp_fx_source_hashes))
+    if (any(len({source[name] for source in sources}) != 1 for name in shared)
+            or eur.snapshot.asof != gbp.asof
+            or gbp.asof != credit.asof or credit.asof != portfolio.asof):
+        raise UnsupportedInputError("MinimalSetup deterministic market source roles differ")
+    digest=sha256(repr(tuple((name,sources[0][name]) for name in shared)).encode()).hexdigest()
+    return _DeterministicMarketView(eur.snapshot.asof,eur,gbp,credit,portfolio,digest)
 
 
 @dataclass(frozen=True,slots=True)
@@ -65,10 +100,7 @@ class MinimalSetupReportBundle:
 
 
 def _analytic_contract(ore_xml: bytes) -> tuple[tuple[str,...],dict[str,dict[str,str]]]:
-    if sha256(ore_xml).hexdigest()!=_ORE_SHA:
-        raise UnsupportedInputError("unchanged original MinimalSetup ore.xml required")
     root=ET.fromstring(ore_xml)
-    expected=("npv","cashflow","curves","simulation","xva")
     selected=[]
     params={}
     for item in root.findall("./Analytics/Analytic"):
@@ -76,23 +108,27 @@ def _analytic_contract(ore_xml: bytes) -> tuple[tuple[str,...],dict[str,dict[str
         values={}
         for child in item.findall("Parameter"):
             key=child.get("name","")
-            if not key or key in values:
-                raise UnsupportedInputError("duplicate or empty MinimalSetup analytic parameter")
+            if not key or key in values or list(child):
+                raise UnsupportedInputError("duplicate, empty, or nested MinimalSetup analytic parameter")
             values[key]=(child.text or "").strip()
         if values.get("active","N")=="Y":
             if kind in params:
                 raise UnsupportedInputError("duplicate active MinimalSetup analytic")
             selected.append(kind)
             params[kind]=values
-    if tuple(selected)!=expected:
-        raise UnsupportedInputError("MinimalSetup requested analytic set differs")
-    for kind,filename in (("npv","npv.csv"),("cashflow","flows.csv"),
-                          ("curves","curves.csv")):
-        if params[kind].get("outputFileName")!=filename:
-            raise UnsupportedInputError("MinimalSetup report destination differs")
+    deterministic=("npv","cashflow","curves")
+    if (not set(deterministic).issubset(params)
+            or tuple(kind for kind in selected if kind in deterministic)!=deterministic
+            or set(selected) not in (set(deterministic), {*deterministic,"simulation","xva"})
+            or (("simulation" in params) != ("xva" in params))):
+        raise UnsupportedInputError("MinimalSetup active analytics are outside the supported profile")
+    for kind in deterministic:
+        filename=params[kind].get("outputFileName","")
+        if not filename or Path(filename).name!=filename:
+            raise UnsupportedInputError(f"{kind} outputFileName must be a plain filename")
     if params["npv"].get("baseCurrency")!="EUR":
         raise UnsupportedInputError("MinimalSetup NPV base currency differs")
-    return expected,params
+    return tuple(selected),params
 
 
 def _npv_row(market: MinimalSetupMarketModelDiagnostic) -> tuple[str, ...]:
@@ -130,7 +166,8 @@ def _curve_report_values(market: MinimalSetupMarketModelDiagnostic,
     selected=_selected_columns(market_config_xml,request.configuration)
     if selected!=_CURVE_ROLES or request.grid!="240,1M" or request.calendar!="TARGET":
         raise UnsupportedInputError("MinimalSetup curve report selection differs")
-    eur=market.eur.closure.market
+    eur_closure=(market.eur.closure if hasattr(market.eur,"closure") else market.eur)
+    eur=eur_closure.market
     curves={
         "EUR":eur.discount_curves["EUR"],
         "GBP":market.gbp.gbp1d,
@@ -170,10 +207,14 @@ def render_original_minimal_setup_reports(native_input: Path,
     native,pinned=Path(native_input),Path(pinned_input)
     source=(native/"ore.xml").read_bytes()
     requested,params=_analytic_contract(source)
-    market=run_minimal_setup_market_model_diagnostic(native,pinned)
+    if "simulation" in requested:
+        market=run_minimal_setup_market_model_diagnostic(native,pinned)
+        blocked=(("simulation","original joint EUR/GBP/FX model and cube are not native-equivalent"),
+                 ("xva","source pathwise marks, closeout and native CVA gate remain open"))
+    else:
+        market=_deterministic_market_view(native,pinned)
+        blocked=()
     market_config=(native/"todaysmarket.xml").read_bytes()
-    if sha256(market_config).hexdigest()!=dict(market.eur.closure.source_hashes)["todaysmarket.xml"]:
-        raise UnsupportedInputError("curve report market selection differs from source closure")
     request=CurvesRequest.from_parameters(params["curves"])
     if request.configuration!="default":
         raise UnsupportedInputError("MinimalSetup curve report configuration differs")
@@ -185,7 +226,6 @@ def render_original_minimal_setup_reports(native_input: Path,
     }
     return MinimalSetupReportBundle(reports,market.source_market_sha256,
         requested,("npv","cashflow","curves"),(),
-        (("simulation","original joint EUR/GBP/FX model and cube are not native-equivalent"),
-         ("xva","source pathwise marks, closeout and native CVA gate remain open")),
+        blocked,
         (("curves:today_market_calibration",
           "ORE defaults this auxiliary calibration report on; it is not rendered by this bundle"),))

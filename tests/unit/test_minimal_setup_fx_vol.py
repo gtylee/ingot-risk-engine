@@ -2,6 +2,7 @@ from datetime import date
 from hashlib import sha256
 from math import erf, log, sqrt
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 import pytest
@@ -66,20 +67,23 @@ def test_independent_atmf_black_prices_and_clock_distinction(actual):
     assert actual.targets[0].target_eur_per_gbp == pytest.approx(.06243740605692408,abs=2e-14)
 
 
-def test_rejects_changed_simulation_or_unmatched_pin(tmp_path):
+def test_simulation_hash_is_provenance_but_unsupported_fx_terms_reject(tmp_path):
     if not ENGINE.exists() or not GBP_PIN.exists():
         pytest.skip('pinned MinimalSetup source snapshots unavailable')
     for name in ('ore.xml','curveconfig.xml','conventions.xml','todaysmarket.xml',
                  'market_20160205_flat.txt','simulation.xml','pricingengine.xml'):
         (tmp_path/name).write_bytes((ENGINE/name).read_bytes())
     sim=tmp_path/'simulation.xml'
-    sim.write_bytes(sim.read_bytes().replace(b'<Expiries>1Y, 2Y, 3Y, 4Y, 5Y, 10Y</Expiries>',
-                                             b'<Expiries>1Y, 2Y, 3Y, 5Y, 10Y</Expiries>'))
-    # A byte change to the active calibration contract is rejected before fit.
-    sim.write_bytes(sim.read_bytes()+b'\n<!-- changed -->\n')
-    with pytest.raises(UnsupportedInputError,match='simulation.xml differs from pinned'):
+    sim.write_bytes(sim.read_bytes()+b'\n<!-- byte-only provenance change -->\n')
+    reformatted=build_minimal_setup_eurgbp_fx_vol(tmp_path,GBP_PIN)
+    assert reformatted.source_pair=='EURGBP'
+    assert dict(reformatted.source_hashes)['simulation.xml']==sha256(sim.read_bytes()).hexdigest()
+    root=ET.parse(sim).getroot()
+    model=root.find("./CrossAssetModel/ForeignExchangeModels/CrossCcyLGM[@foreignCcy='GBP']")
+    model.find('./CalibrationType').text='MultiStep'
+    sim.write_bytes(ET.tostring(root,encoding='utf-8',xml_declaration=True))
+    with pytest.raises(UnsupportedInputError,match='FX calibration type differs'):
         build_minimal_setup_eurgbp_fx_vol(tmp_path,GBP_PIN)
-    sim.write_bytes((ENGINE/'simulation.xml').read_bytes())
     other=tmp_path/'gbp'
     other.mkdir()
     for name in ('ore.xml','curveconfig.xml','conventions.xml','todaysmarket.xml',

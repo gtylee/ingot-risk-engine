@@ -18,7 +18,6 @@ from ingot.market_types import BuiltMarket, MarketSnapshot
 _EUR_SOURCE_SELECTOR = "libor"
 _GBP_SOURCE_SELECTOR = "default"
 _PINNED_GBP_SOURCE = {
-    "ore.xml": "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98",
     "curveconfig.xml": "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022",
     "conventions.xml": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
     "todaysmarket.xml": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",

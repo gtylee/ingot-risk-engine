@@ -18,8 +18,6 @@ import numpy as np
 from ingot.ore_definitions._xml_common import parse_period
 from ingot.ore_definitions.types import GridInput, PeriodSpec
 
-MINIMAL_SETUP_SIMULATION_SHA256 = "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c"
-
 
 def _fields(node: ET.Element) -> tuple[tuple[str, str], ...]:
     values: list[tuple[str, str]] = []
@@ -314,20 +312,9 @@ def parse_ore_simulation_model(xml: bytes | str) -> OreSimulationModelInput:
     return OreSimulationModelInput(cross_asset, process, digest)
 
 
-def load_pinned_minimal_setup_model_input(source_input: str | Path) -> OreSimulationModelInput:
-    """Load the reviewed MinimalSetup simulation input and enforce its pin."""
-    path = Path(source_input) / "simulation.xml"
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("regular MinimalSetup simulation.xml is required")
-    parsed = parse_ore_simulation_model(path.read_bytes())
-    if parsed.source_sha256 != MINIMAL_SETUP_SIMULATION_SHA256:
-        raise ValueError("MinimalSetup simulation.xml differs from its reviewed ORE pin")
-    return parsed
-
-
 __all__ = [
-    "MINIMAL_SETUP_SIMULATION_SHA256", "OreComponentConfiguration",
+    "OreComponentConfiguration",
     "OreCrossAssetConfiguration", "OreFxConfiguration",
     "OreProcessConfiguration", "OreSimulationModelInput",
-    "load_pinned_minimal_setup_model_input", "parse_ore_simulation_model",
+    "parse_ore_simulation_model",
 ]

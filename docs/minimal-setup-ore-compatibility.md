@@ -63,16 +63,25 @@ ACT/360 source curve time, source/model/stream fingerprints, requested
 analytics, and unavailable report details. It does not run the joint
 EUR/GBP/GBPEUR calibration.
 
-The ordinary one-argument `ingot Input/ore.xml` route now recognizes only the
-exact packaged original by its raw XML digest. It derives the GBP/FX and credit
-builder input from those same raw files by validating all four `libor`
-selectors and changing only those selector values to the sole `default`
-configuration, with a required normalized XML digest. It then runs the
-source-bound joint EUR/GBP/GBPEUR path and one-EUR-swap XVA diagnostic. It
-publishes supported deterministic reports, source calibration reports,
-`rawcube.csv`, `netcube.csv`, `exposure_nettingset_CPTY_A.csv`,
-`exposure_trade_Swap_20y.csv`, `xva.csv`, and labelled
-`ingot_compatibility_*` files under the configured `Output` directory.
+The ordinary one-argument `ingot Input/ore.xml` route recognizes the bounded
+MinimalSetup capability from parsed ORE configuration. It resolves actual
+`Setup` and simulation/XVA file references, the selected pricing engines, base
+currencies, active analytics, simulation model and process parameters, and all
+four selected market roles. A renamed file reference, relocated input tree,
+whitespace-only XML change, or alternate selector spelling is accepted when
+the resolved objects and supported terms are unchanged. Input digests are
+recorded as provenance and bind the files used by each calculation; the raw
+entrypoint digest and filenames do not choose this route. Unsupported engines
+and path counts other than 1,000 fail before output is written. If simulation
+and XVA are both disabled, the route emits only the requested deterministic
+reports.
+
+For the active simulation/XVA profile, it then runs the source-bound joint
+EUR/GBP/GBPEUR path and one-EUR-swap XVA diagnostic. It publishes supported
+deterministic reports, source calibration reports, the configured simulation
+cube and scenario files, the configured raw/net cube reports,
+`exposure_nettingset_CPTY_A.csv`, `exposure_trade_Swap_20y.csv`, `xva.csv`, and
+labelled `ingot_compatibility_*` files under the configured `Output` directory.
 Run it with:
 
 ```sh

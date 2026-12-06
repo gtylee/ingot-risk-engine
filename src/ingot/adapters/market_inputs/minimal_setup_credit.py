@@ -28,7 +28,6 @@ from ingot.market_types import ResolvedMarketRole
 
 
 _PINNED_SHA256 = {
-    "ore.xml": "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98",
     "curveconfig.xml": "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022",
     "conventions.xml": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
     "todaysmarket.xml": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",
@@ -77,13 +76,14 @@ class MinimalSetupCreditFundingClosure:
 
 def _read_sources(root: Path) -> tuple[dict[str, bytes], dict[str, str]]:
     files: dict[str, bytes] = {}
-    for name, expected in _PINNED_SHA256.items():
+    for name in (*_PINNED_SHA256, "ore.xml"):
         path = root / name
         if path.is_symlink() or not path.is_file():
             raise UnsupportedInputError(f"MinimalSetup {name} must be a regular file")
         data = path.read_bytes()
         digest = sha256(data).hexdigest()
-        if digest != expected:
+        expected = _PINNED_SHA256.get(name)
+        if expected is not None and digest != expected:
             raise UnsupportedInputError(f"MinimalSetup {name} differs from pinned source")
         files[name] = data
     return files, {name: sha256(data).hexdigest() for name, data in files.items()}

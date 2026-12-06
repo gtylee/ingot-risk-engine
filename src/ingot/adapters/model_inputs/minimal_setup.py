@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ingot.adapters.model_inputs.cross_asset import (
     OreComponentConfiguration, OreSimulationModelInput,
-    load_pinned_minimal_setup_model_input,
+    parse_ore_simulation_model,
 )
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.ore_definitions._grid import _day_counter, _resolve_grid
@@ -50,8 +50,11 @@ def _numbers(config: OreComponentConfiguration, path: str) -> tuple[float, ...]:
 
 
 def load_minimal_setup_simulation(source_input: str | Path) -> OreSimulationModelInput:
-    """Load and validate the pinned two-currency MinimalSetup model input."""
-    parsed = load_pinned_minimal_setup_model_input(source_input)
+    """Load and validate the supported two-currency MinimalSetup model input."""
+    path = Path(source_input) / "simulation.xml"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("regular MinimalSetup simulation.xml is required")
+    parsed = parse_ore_simulation_model(path.read_bytes())
     model = parsed.cross_asset
     process = parsed.process
     if (model.domestic_currency != "EUR" or model.currencies != _MINIMAL_SETUP_CURRENCIES

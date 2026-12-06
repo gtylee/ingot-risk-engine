@@ -85,7 +85,7 @@ def test_changed_simulation_rejected_before_market_run(tmp_path):
         copy2(NATIVE/name,tmp_path/name)
     path=tmp_path/'simulation.xml'
     path.write_bytes(path.read_bytes().replace(b'<Samples>1000</Samples>',b'<Samples>1001</Samples>'))
-    with pytest.raises(UnsupportedInputError,match='simulation.xml differs'):
+    with pytest.raises(UnsupportedInputError,match='Parameters/Samples differs'):
         run_minimal_setup_market_model_diagnostic(tmp_path,PINNED)
 
 

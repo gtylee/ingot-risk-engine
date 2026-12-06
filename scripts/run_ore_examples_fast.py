@@ -115,11 +115,6 @@ MINIMAL_SETUP_PARTIAL_VALIDATION_SCOPE = (
 )
 MINIMAL_SETUP_ENTRYPOINT = "Examples/MinimalSetup/Input/ore.xml"
 MINIMAL_SETUP_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
-MINIMAL_SETUP_SOURCE_ORE_SHA256 = "5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
-MINIMAL_SETUP_PYTHONORE_SELECTOR_VIEW = (
-    ("lgmcalibration", "libor"), ("fxcalibration", "libor"),
-    ("pricing", "libor"), ("simulation", "libor"),
-)
 
 sys.path.insert(0, str(REPO / "scripts"))
 import ore_example_inventory as inventory  # noqa: E402
@@ -662,10 +657,10 @@ def _parse_probe(entrypoint: Path) -> dict[str, Any]:
                     "route": "requires_fixing_aware_swap_contract"}
         return {"status": "ROUTED_HISTORICAL_CONTRACT",
                 "reason": "ordinary engine selects the historical swap request boundary"}
-    from ingot.adapters.minimal_setup_original_cli import is_original_minimal_setup_ore
-    if is_original_minimal_setup_ore(entrypoint):
+    from ingot.adapters.minimal_setup_original_cli import is_minimal_setup_candidate
+    if is_minimal_setup_candidate(entrypoint):
         return {"status": "ROUTED_MINIMAL_SETUP_DIAGNOSTIC",
-                "reason": "exact raw MinimalSetup selects the source-bound partial CLI route"}
+                "reason": "parsed active MinimalSetup analytics select the bounded CLI adapter"}
     try:
         request = read_request(entrypoint)
         return {"status": "PARSED", "active_reports": sorted(request.reports),
@@ -760,23 +755,27 @@ def _partial_unique_keys(rows: list[list[str]], filename: str,
 
 def _validate_minimal_setup_partial_reports(
     output_root: Path, asof: date, metrics: dict[str, float],
+    filenames: dict[str, str],
 ) -> None:
-    npv_rows = _partial_csv_rows(output_root, "npv.csv",
+    npv_file=filenames["npv"]
+    flow_file=filenames["cashflow"]
+    curve_file=filenames["curves"]
+    npv_rows = _partial_csv_rows(output_root, npv_file,
                                  MINIMAL_SETUP_PARTIAL_NPV_COLUMNS, 1)
-    _partial_unique_keys(npv_rows, "npv.csv", (0,))
+    _partial_unique_keys(npv_rows, npv_file, (0,))
     npv = npv_rows[0]
     if (npv[0] != "Swap_20y" or npv[1] != "Swap" or npv[5] != "EUR"
             or npv[7] != "EUR" or npv[9] != "EUR"
             or npv[11] != "CPTY_A" or npv[12] != "CPTY_A"):
-        raise ValueError("npv.csv trade, currency or netting fields differ from MinimalSetup")
-    maturity = _partial_date(npv[2], "npv.csv", 2, "Maturity")
+        raise ValueError(f"{npv_file} trade, currency or netting fields differ from MinimalSetup")
+    maturity = _partial_date(npv[2], npv_file, 2, "Maturity")
     if maturity is None or maturity <= asof:
-        raise ValueError("npv.csv maturity must follow the source as-of date")
-    maturity_time = _partial_number(npv[3], "npv.csv", 2, "MaturityTime")
-    npv_value = _partial_number(npv[4], "npv.csv", 2, "NPV")
-    npv_base = _partial_number(npv[6], "npv.csv", 2, "NPV(Base)")
-    notional = _partial_number(npv[8], "npv.csv", 2, "Notional")
-    notional_base = _partial_number(npv[10], "npv.csv", 2, "Notional(Base)")
+        raise ValueError(f"{npv_file} maturity must follow the source as-of date")
+    maturity_time = _partial_number(npv[3], npv_file, 2, "MaturityTime")
+    npv_value = _partial_number(npv[4], npv_file, 2, "NPV")
+    npv_base = _partial_number(npv[6], npv_file, 2, "NPV(Base)")
+    notional = _partial_number(npv[8], npv_file, 2, "Notional")
+    notional_base = _partial_number(npv[10], npv_file, 2, "Notional(Base)")
     if (maturity_time is None or maturity_time <= 0
             or npv_value is None or npv_base is None or notional is None
             or notional_base is None
@@ -784,52 +783,52 @@ def _validate_minimal_setup_partial_reports(
             or abs(npv_value - npv_base) > 1e-12
             or abs(notional - 10_000_000.0) > 5e-3
             or abs(notional_base - 10_000_000.0) > 5e-3):
-        raise ValueError("npv.csv numeric values differ from the source-bound MinimalSetup result")
+        raise ValueError(f"{npv_file} numeric values differ from the source-bound MinimalSetup result")
 
-    flow_rows = _partial_csv_rows(output_root, "flows.csv",
+    flow_rows = _partial_csv_rows(output_root, flow_file,
                                   MINIMAL_SETUP_PARTIAL_FLOW_COLUMNS, 60)
-    _partial_unique_keys(flow_rows, "flows.csv", (0, 3, 2))
+    _partial_unique_keys(flow_rows, flow_file, (0, 3, 2))
     for row_number, row in enumerate(flow_rows, start=2):
         if (row[0] != "Swap_20y" or row[1] != "Swap" or row[7] != "EUR"
                 or row[20] != "EUR" or row[5] not in {"Interest", "InterestProjected"}
                 or any(not value for value in row)):
-            raise ValueError(f"flows.csv row {row_number} trade fields differ from MinimalSetup")
+            raise ValueError(f"{flow_file} row {row_number} trade fields differ from MinimalSetup")
         cashflow_no = row[2]
         leg_no = row[3]
         if (not re.fullmatch(r"[0-9]+", cashflow_no)
                 or not re.fullmatch(r"[0-9]+", leg_no)
                 or int(cashflow_no) < 1 or int(leg_no) not in {0, 1}):
-            raise ValueError(f"flows.csv row {row_number} has an invalid cashflow key")
-        pay_date = _partial_date(row[4], "flows.csv", row_number, "PayDate")
-        start_date = _partial_date(row[10], "flows.csv", row_number, "AccrualStartDate")
-        end_date = _partial_date(row[11], "flows.csv", row_number, "AccrualEndDate")
-        fixing_date = _partial_date(row[13], "flows.csv", row_number, "fixingDate", allow_na=True)
+            raise ValueError(f"{flow_file} row {row_number} has an invalid cashflow key")
+        pay_date = _partial_date(row[4], flow_file, row_number, "PayDate")
+        start_date = _partial_date(row[10], flow_file, row_number, "AccrualStartDate")
+        end_date = _partial_date(row[11], flow_file, row_number, "AccrualEndDate")
+        fixing_date = _partial_date(row[13], flow_file, row_number, "fixingDate", allow_na=True)
         if (pay_date is None or start_date is None or end_date is None
                 or start_date >= end_date or pay_date != end_date):
-            raise ValueError(f"flows.csv row {row_number} schedule dates are invalid")
+            raise ValueError(f"{flow_file} row {row_number} schedule dates are invalid")
         numeric = {
-            "Amount": _partial_number(row[6], "flows.csv", row_number, "Amount"),
-            "Coupon": _partial_number(row[8], "flows.csv", row_number, "Coupon"),
-            "Accrual": _partial_number(row[9], "flows.csv", row_number, "Accrual"),
-            "AccruedAmount": _partial_number(row[12], "flows.csv", row_number, "AccruedAmount"),
-            "fixingValue": _partial_number(row[14], "flows.csv", row_number,
+            "Amount": _partial_number(row[6], flow_file, row_number, "Amount"),
+            "Coupon": _partial_number(row[8], flow_file, row_number, "Coupon"),
+            "Accrual": _partial_number(row[9], flow_file, row_number, "Accrual"),
+            "AccruedAmount": _partial_number(row[12], flow_file, row_number, "AccruedAmount"),
+            "fixingValue": _partial_number(row[14], flow_file, row_number,
                                             "fixingValue", allow_na=True),
-            "Notional": _partial_number(row[15], "flows.csv", row_number, "Notional"),
-            "DiscountFactor": _partial_number(row[16], "flows.csv", row_number,
+            "Notional": _partial_number(row[15], flow_file, row_number, "Notional"),
+            "DiscountFactor": _partial_number(row[16], flow_file, row_number,
                                                "DiscountFactor"),
-            "PresentValue": _partial_number(row[17], "flows.csv", row_number,
+            "PresentValue": _partial_number(row[17], flow_file, row_number,
                                              "PresentValue"),
-            "FXRate(Local-Base)": _partial_number(row[18], "flows.csv", row_number,
+            "FXRate(Local-Base)": _partial_number(row[18], flow_file, row_number,
                                                   "FXRate(Local-Base)"),
-            "PresentValue(Base)": _partial_number(row[19], "flows.csv", row_number,
+            "PresentValue(Base)": _partial_number(row[19], flow_file, row_number,
                                                   "PresentValue(Base)"),
         }
         if any(value is None for key, value in numeric.items() if key != "fixingValue"):
-            raise ValueError(f"flows.csv row {row_number} has an invalid numeric value")
+            raise ValueError(f"{flow_file} row {row_number} has an invalid numeric value")
         if ((fixing_date is None) != (numeric["fixingValue"] is None)
                 or (fixing_date is None) != (row[5] == "Interest")
                 or any(row[index] != "#N/A" for index in (21, 22, 23, 24, 25, 26))):
-            raise ValueError(f"flows.csv row {row_number} fixing or option fields are invalid")
+            raise ValueError(f"{flow_file} row {row_number} fixing or option fields are invalid")
         accrual = numeric["Accrual"]
         notional = numeric["Notional"]
         discount = numeric["DiscountFactor"]
@@ -841,23 +840,23 @@ def _validate_minimal_setup_partial_reports(
                 or not 0 < discount <= 1.00000001 or fx is None or abs(fx - 1.0) > 1e-12
                 or present_value is None or present_value_base is None
                 or abs(present_value_base - present_value * fx) > 2e-8):
-            raise ValueError(f"flows.csv row {row_number} violates numeric schedule invariants")
+            raise ValueError(f"{flow_file} row {row_number} violates numeric schedule invariants")
 
-    curve_rows = _partial_csv_rows(output_root, "curves.csv",
+    curve_rows = _partial_csv_rows(output_root, curve_file,
                                    MINIMAL_SETUP_PARTIAL_CURVE_COLUMNS, 240)
-    _partial_unique_keys(curve_rows, "curves.csv", (0, 1))
+    _partial_unique_keys(curve_rows, curve_file, (0, 1))
     previous_date = None
     for row_number, row in enumerate(curve_rows, start=2):
         if not row[0]:
-            raise ValueError(f"curves.csv row {row_number} has an empty tenor")
-        current_date = _partial_date(row[1], "curves.csv", row_number, "Date")
+            raise ValueError(f"{curve_file} row {row_number} has an empty tenor")
+        current_date = _partial_date(row[1], curve_file, row_number, "Date")
         if current_date is None or (previous_date is not None and current_date <= previous_date):
-            raise ValueError(f"curves.csv row {row_number} dates are not strictly increasing")
+            raise ValueError(f"{curve_file} row {row_number} dates are not strictly increasing")
         previous_date = current_date
         for column, value in zip(MINIMAL_SETUP_PARTIAL_CURVE_COLUMNS[2:], row[2:]):
-            number = _partial_number(value, "curves.csv", row_number, column)
+            number = _partial_number(value, curve_file, row_number, column)
             if number is None or not 0 < number <= 1.00000001:
-                raise ValueError(f"curves.csv row {row_number} has invalid value for {column}")
+                raise ValueError(f"{curve_file} row {row_number} has invalid value for {column}")
 
 
 def _validate_minimal_setup_partial_calibration(output_root: Path) -> None:
@@ -984,12 +983,13 @@ def _validate_minimal_setup_partial_diagnostics(
 def _validate_minimal_setup_joint_reports(
     output_root: Path, ordered_dates: tuple[date, ...], metrics: dict[str, float],
     high_precision_cube_sha256: str, float_cube_deflated_sha256: str,
+    *, cube_file: str, scenario_file: str, raw_cube_file: str, net_cube_file: str,
 ) -> dict[str, Any]:
     """Check ORE schemas and reconcile rounded cubes/profiles to path diagnostics."""
     path_count = 1000
     cube_rows = 1 + (len(ordered_dates) - 1) * path_count
-    npv_cube = read_ore_npv_cube(output_root / "cube.csv.gz")
-    scenario_data = read_ore_aggregation_scenario_data(output_root / "scenariodata.csv.gz")
+    npv_cube = read_ore_npv_cube(output_root / cube_file)
+    scenario_data = read_ore_aggregation_scenario_data(output_root / scenario_file)
     expected_dates = ordered_dates[1:]
     if (npv_cube.asof != ordered_dates[0] or npv_cube.dates != expected_dates
             or npv_cube.ids != ("Swap_20y",) or npv_cube.samples != path_count
@@ -1032,8 +1032,8 @@ def _validate_minimal_setup_joint_reports(
         raise ValueError("scenariodata.csv.gz has invalid fixing or numeraire values")
 
     cube_columns = ("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value")
-    raw_rows = _partial_csv_rows(output_root, "rawcube.csv", cube_columns, cube_rows)
-    net_rows = _partial_csv_rows(output_root, "netcube.csv", cube_columns, cube_rows)
+    raw_rows = _partial_csv_rows(output_root, raw_cube_file, cube_columns, cube_rows)
+    net_rows = _partial_csv_rows(output_root, net_cube_file, cube_columns, cube_rows)
     diagnostic_rows = _partial_csv_rows(
         output_root, "ingot_compatibility_cube.csv",
         MINIMAL_SETUP_PARTIAL_CUBE_COLUMNS, cube_rows)
@@ -1158,14 +1158,14 @@ def _validate_minimal_setup_joint_reports(
         "internal_numeric_consistency": "PASS",
         "native_numerical_acceptance": "NOT_RUN",
         "reports": {
-            "cube.csv.gz": {"schema": "ore_npv_cube", "status": "PASS",
+            cube_file: {"schema": "ore_npv_cube", "status": "PASS",
                             "row_count": npv_cube.data_rows},
-            "scenariodata.csv.gz": {
+            scenario_file: {
                 "schema": "ore_aggregation_scenario_data", "status": "PASS",
                 "row_count": scenario_data.data_rows},
-            "rawcube.csv": {"schema": "rawcube", "status": "PASS",
+            raw_cube_file: {"schema": "rawcube", "status": "PASS",
                              "row_count": len(raw_rows)},
-            "netcube.csv": {"schema": "netcube", "status": "PASS",
+            net_cube_file: {"schema": "netcube", "status": "PASS",
                              "row_count": len(net_rows)},
             "exposure_nettingset_CPTY_A.csv": {
                 "schema": "exposure_nettingset", "status": "PASS",
@@ -1180,12 +1180,11 @@ def _validate_minimal_setup_joint_reports(
 
 def _validate_minimal_setup_partial_outputs(
     output_root: Path, entrypoint: Path, active: list[dict[str, Any]],
-    staged_input_sha256: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate the exact-source partial route without accepting it as full."""
+    """Validate a resolved MinimalSetup request without accepting it as full."""
     path = output_root / "ingot_compatibility_xva.json"
     if path.is_symlink() or not path.is_file():
-        raise ValueError("exact-source MinimalSetup partial manifest is missing or unsafe")
+        raise ValueError("resolved-request MinimalSetup partial manifest is missing or unsafe")
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("MinimalSetup partial manifest must be a JSON object")
@@ -1213,40 +1212,72 @@ def _validate_minimal_setup_partial_outputs(
     simulation_artifact_hashes = manifest.get("simulation_artifact_sha256")
     digest_values = (list(raw_hashes.values()) if isinstance(raw_hashes, dict) else [])
     digest_values += (list(source_hashes.values()) if isinstance(source_hashes, dict) else [])
+    params_by_type={item["type"]:item["parameters"] for item in active}
+    report_names={
+        "npv":params_by_type["npv"]["outputFileName"],
+        "cashflow":params_by_type["cashflow"]["outputFileName"],
+        "curves":params_by_type["curves"]["outputFileName"],
+    }
+    simulation_names=params_by_type["simulation"]
+    xva_names=params_by_type["xva"]
+    cube_file=simulation_names["cubeFile"]
+    scenario_file=simulation_names["aggregationScenarioDataFileName"]
+    raw_cube_file=xva_names["rawCubeOutputFile"]
+    net_cube_file=xva_names["netCubeOutputFile"]
     pathwise_reports = (
-        "rawcube.csv", "netcube.csv", "exposure_nettingset_CPTY_A.csv",
+        raw_cube_file, net_cube_file, "exposure_nettingset_CPTY_A.csv",
         "exposure_trade_Swap_20y.csv", "xva.csv",
     )
     calibration_source_hashes = manifest.get("joint_calibration_source_sha256")
     state_hashes = manifest.get("joint_path_state_sha256")
     calibration_residuals = manifest.get("calibration_max_abs_price_residuals")
-    normalized_ore = (manifest.get("selector_resolution", {}).get(
-        "normalized_ore_xml_sha256")
-        if isinstance(manifest.get("selector_resolution"), dict) else None)
-    raw_provenance = ({key.removeprefix("raw-"): value
+    selector_resolution = manifest.get("selector_resolution")
+    resolved_view = ({key.removeprefix("resolved-view-"): value
+                      for key, value in source_hashes.items()
+                      if key.startswith("resolved-view-")}
+                     if isinstance(source_hashes, dict) else {})
+    pythonore_view = ({key.removeprefix("pythonore-view-"): value
                        for key, value in source_hashes.items()
-                       if key.startswith("raw-")}
+                       if key.startswith("pythonore-view-")}
                       if isinstance(source_hashes, dict) else {})
-    normalized_provenance = ({key.removeprefix("normalized-"): value
-                              for key, value in source_hashes.items()
-                              if key.startswith("normalized-")}
-                             if isinstance(source_hashes, dict) else {})
+    raw_references = manifest.get("resolved_input_references")
+    raw_inputs_ok = (
+        isinstance(raw_hashes, dict) and isinstance(raw_references, dict)
+        and set(raw_hashes) == set(raw_references) | {"ore.xml"}
+        and raw_hashes.get("ore.xml") == source_sha
+        and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in raw_hashes.values())
+    )
+    if raw_inputs_ok:
+        try:
+            raw_inputs_ok = all(
+                isinstance(raw_references.get(name), str)
+                and sha256_bytes(Path(raw_references[name]).read_bytes()) == digest
+                for name, digest in raw_hashes.items() if name != "ore.xml")
+        except OSError:
+            raw_inputs_ok = False
     calibration_source_names = (
         "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
         "todaysmarket.xml", "market_20160205_flat.txt",
     )
     calibration_source_ok = (
-        isinstance(raw_hashes, dict) and isinstance(calibration_source_hashes, dict)
-        and raw_provenance == raw_hashes
-        and set(normalized_provenance) == set(raw_hashes)
-        and normalized_provenance.get("ore.xml") == normalized_ore
-        and all(normalized_provenance.get(name) == digest
-                for name, digest in raw_hashes.items() if name != "ore.xml")
+        isinstance(calibration_source_hashes, dict)
+        and isinstance(selector_resolution, dict)
+        and set(resolved_view) == MINIMAL_SETUP_PARTIAL_RAW_INPUTS
+        and set(pythonore_view) == MINIMAL_SETUP_PARTIAL_RAW_INPUTS
+        and selector_resolution.get("resolved_view_ore_xml_sha256")
+            == resolved_view.get("ore.xml")
+        and selector_resolution.get("pythonore_view_ore_xml_sha256")
+            == pythonore_view.get("ore.xml")
+        and all(resolved_view.get(name) == raw_hashes.get(name)
+                and pythonore_view.get(name) == raw_hashes.get(name)
+                for name in calibration_source_names if name != "ore.xml")
         and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-                for value in calibration_source_hashes.values())
-        and all(calibration_source_hashes.get(f"engine/{name}") == raw_hashes.get(name)
+                for value in (*resolved_view.values(), *pythonore_view.values(),
+                              *calibration_source_hashes.values()))
+        and all(calibration_source_hashes.get(f"engine/{name}") == resolved_view.get(name)
                 and calibration_source_hashes.get(f"pythonore-pin/{name}")
-                    == normalized_provenance.get(name)
+                    == pythonore_view.get(name)
                 for name in calibration_source_names)
     )
     residuals_ok = (
@@ -1265,18 +1296,18 @@ def _validate_minimal_setup_partial_outputs(
         manifest.get("simulation_artifact_source_commit")
         == "bf423b2bfe863914618ff8062a28c58038a0d0ab"
         and tuple(manifest.get("computed_simulation_intermediates", ()))
-        == ("cube.csv.gz", "scenariodata.csv.gz")
+        == (cube_file, scenario_file)
         and isinstance(simulation_artifact_hashes, dict)
-        and set(simulation_artifact_hashes) == {"cube.csv.gz", "scenariodata.csv.gz"}
+        and set(simulation_artifact_hashes) == {cube_file, scenario_file}
         and all(
             isinstance(simulation_artifact_hashes.get(name), str)
             and re.fullmatch(r"[0-9a-f]{64}", simulation_artifact_hashes[name])
             and simulation_artifact_hashes[name]
             == sha256_bytes((output_root / name).read_bytes())
-            for name in ("cube.csv.gz", "scenariodata.csv.gz")
+            for name in (cube_file, scenario_file)
         )
     )
-    if (manifest.get("schema") != "ingot-minimal-setup-ordinary-cli-diagnostic-v1"
+    if (manifest.get("schema") != "ingot-minimal-setup-ordinary-cli-diagnostic-v2"
             or manifest.get("source_ore_xml_sha256") != source_sha
             or manifest.get("run_id") != f"minimal-setup-ordinary:{source_sha}:1000:42"
             or tuple(manifest.get("requested_analytics", ())) != expected_requested
@@ -1296,7 +1327,8 @@ def _validate_minimal_setup_partial_outputs(
             or tuple(manifest.get("computed_pathwise_reports", ())) != pathwise_reports
             or not simulation_artifact_hashes_ok
             or manifest.get("sample_count_status") != "SAMPLE_COUNT_MATCH"
-            or not calibration_source_ok or not state_hashes_ok or not residuals_ok
+            or not raw_inputs_ok or not calibration_source_ok or not state_hashes_ok
+            or not residuals_ok
             or not isinstance(metrics, dict)
             or any(not isinstance(metrics.get(key), (int, float))
                    or isinstance(metrics.get(key), bool)
@@ -1328,20 +1360,14 @@ def _validate_minimal_setup_partial_outputs(
             or "fresh native comparison and full ORE acceptance remain gated"
                not in manifest["report_status"]):
         raise ValueError("MinimalSetup partial manifest differs from the bounded source contract")
-    if staged_input_sha256 is not None:
-        if (set(raw_hashes) != MINIMAL_SETUP_PARTIAL_RAW_INPUTS
-                or any(staged_input_sha256.get(
-                    f"Examples/MinimalSetup/Input/{name}") != digest
-                       for name, digest in raw_hashes.items())):
-            raise ValueError("MinimalSetup partial manifest raw input hashes differ from staged source")
-
     setup = ET.parse(entrypoint).getroot()
     asof_text = (setup.findtext("./Setup/Parameter[@name='asofDate']") or "").strip()
     asof = _partial_date(asof_text, "ore.xml", 1, "asofDate")
     if asof is None:
         raise ValueError("MinimalSetup source as-of date is missing")
     typed_metrics = {key: float(metrics[key]) for key in required_metrics}
-    _validate_minimal_setup_partial_reports(output_root, asof, typed_metrics)
+    _validate_minimal_setup_partial_reports(
+        output_root, asof, typed_metrics, report_names)
     _validate_minimal_setup_partial_calibration(output_root)
     ordered_dates = _validate_minimal_setup_partial_diagnostics(
         output_root, asof, int(manifest["path_count"]), typed_metrics)
@@ -1356,7 +1382,9 @@ def _validate_minimal_setup_partial_outputs(
     pathwise_validation = _validate_minimal_setup_joint_reports(
         output_root, ordered_dates, typed_metrics,
         str(manifest.get("high_precision_diagnostic_cube_sha256", "")),
-        str(manifest.get("float_cube_deflated_sha256", "")))
+        str(manifest.get("float_cube_deflated_sha256", "")),
+        cube_file=cube_file, scenario_file=scenario_file,
+        raw_cube_file=raw_cube_file, net_cube_file=net_cube_file)
     full_manifest = build_report_manifest(
         output_root, active,
         source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}),
@@ -1434,11 +1462,11 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
     if parse["status"] == "ROUTED_MINIMAL_SETUP_DIAGNOSTIC":
         if run.get("exit_code") != 2:
             payload["status"] = "EXECUTION_FAILURE"
-            payload["error"] = "exact-source MinimalSetup partial route must exit 2 until full analytics are supported"
+            payload["error"] = "MinimalSetup simulation/XVA request remains incomplete until numerical acceptance"
             return payload
         try:
             partial_manifest, full_manifest = _validate_minimal_setup_partial_outputs(
-                output_root, entrypoint, active, staged.get("staged_input_sha256"))
+                output_root, entrypoint, active)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             payload["status"] = "INCOMPLETE_REPORT_MANIFEST"
             payload["manifest_error"] = f"{type(exc).__name__}: {exc}"
@@ -1571,29 +1599,35 @@ def compare_manifests(ingot: dict[str, Any], reference: dict[str, Any]) -> dict[
 def _normalize_minimal_setup_pythonore_selector(
     source_commit: str, case: dict[str, Any], entrypoint: Path,
 ) -> dict[str, Any] | None:
-    """Map the pinned ORE alias to its one source-proven PythonORE default view."""
-    if case.get("entrypoint") != MINIMAL_SETUP_ENTRYPOINT:
+    """Resolve equivalent selected roles to PythonORE's explicit default view."""
+    from ingot.adapters.minimal_setup_original_cli import is_minimal_setup_candidate
+    if not is_minimal_setup_candidate(entrypoint):
         return None
-    if (source_commit != MINIMAL_SETUP_SOURCE_COMMIT
-            or case.get("source_xml_sha256") != MINIMAL_SETUP_SOURCE_ORE_SHA256):
-        raise ValueError("MinimalSetup PythonORE selector mapping requires the pinned raw ore.xml")
+    if source_commit != MINIMAL_SETUP_SOURCE_COMMIT:
+        raise ValueError("MinimalSetup PythonORE selector projection requires the pinned ORE source commit")
+    from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
+    request=resolve_minimal_setup_request(entrypoint,working_directory=entrypoint.parent.parent)
+    if not request.simulation_active:
+        return None
     raw = entrypoint.read_bytes()
     root = ET.fromstring(raw)
     selected = tuple((node.get("name", ""), (node.text or "").strip())
                      for node in root.findall("./Markets/Parameter"))
-    if selected != MINIMAL_SETUP_PYTHONORE_SELECTOR_VIEW:
-        raise ValueError("MinimalSetup PythonORE selector mapping differs from pinned ORE input")
+    if set(name for name,_ in selected) != set(request.selected_markets):
+        raise ValueError("MinimalSetup ORE market roles differ from the resolved request")
     for node in root.findall("./Markets/Parameter"):
         node.text = "default"
     projected = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     entrypoint.write_bytes(projected)
+    source_digest=sha256_bytes(raw)
     return {
         "status": "SOURCE_BOUNDED_REFERENCE_VIEW",
         "source_commit": source_commit,
-        "source_entrypoint_sha256": case["source_xml_sha256"],
+        "source_entrypoint_sha256": source_digest,
         "source_markets_selectors": [list(row) for row in selected],
         "pythonore_resolved_markets_selectors": [[name, "default"] for name, _ in selected],
-        "reason": "Pinned ORE resolves libor to its sole default market; this PythonORE pin requires the resolved ID explicitly.",
+        "resolved_market_mappings":request.resolved_market_signature,
+        "reason": "Selected ORE roles were checked against the same resolved object mappings before projecting the explicit default selector.",
         "projected_entrypoint_sha256": sha256_bytes(projected),
     }
 

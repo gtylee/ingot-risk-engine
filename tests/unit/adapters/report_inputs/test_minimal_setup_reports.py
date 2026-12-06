@@ -53,9 +53,13 @@ def test_original_report_bundle_has_computed_pricing_and_all_curve_roles():
         assert row['CPTY_A']==row['CPTY_B']
 
 
-def test_original_analytic_contract_fails_on_mutation():
+def test_original_analytic_contract_accepts_xml_formatting_and_custom_output_names():
     original=(NATIVE/'ore.xml').read_bytes()
     selected,_=_analytic_contract(original)
     assert selected==('npv','cashflow','curves','simulation','xva')
-    with pytest.raises(UnsupportedInputError,match='unchanged original'):
-        _analytic_contract(original.replace(b'npv.csv',b'other.csv'))
+    changed=original.replace(b'npv.csv',b'other.csv')
+    assert _analytic_contract(changed)[0]==selected
+    with pytest.raises(UnsupportedInputError,match='nested'):
+        _analytic_contract(original.replace(
+            b'<Parameter name="active">Y</Parameter>',
+            b'<Parameter name="active"><Nested>Y</Nested></Parameter>',1))

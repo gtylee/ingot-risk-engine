@@ -6,10 +6,7 @@ from hashlib import sha256
 from io import StringIO
 from itertools import chain
 import json
-import os
 from pathlib import Path
-import tempfile
-from contextlib import contextmanager
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -29,10 +26,16 @@ from ingot.adapters.report_inputs.minimal_setup_simulation import (
     _ORE_SOURCE_COMMIT as MINIMAL_SETUP_SIMULATION_IO_COMMIT,
     render_minimal_setup_simulation_artifacts,
 )
+from ingot.adapters.minimal_setup_request import (
+    MinimalSetupRequest, resolve_minimal_setup_request,
+)
+from ingot.adapters.minimal_setup_outputs import (
+    rename_minimal_setup_outputs, write_minimal_setup_outputs,
+)
+from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.minimal_setup_source_views import resolved_minimal_setup_source_views
 
 
-_ORIGINAL_ORE_SHA="5e40e2e3ba2e130bede875567ca9ad906c61fd7af26d4eed1cf71cb145d8079a"
-_NORMALIZED_ORE_SHA="6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98"
 _SOURCE_FILES=("ore.xml","simulation.xml","curveconfig.xml","conventions.xml",
                "todaysmarket.xml","market_20160205_flat.txt","fixings_20160205.txt",
                "netting.xml","portfolio_swap.xml","pricingengine.xml")
@@ -46,86 +49,82 @@ def _csv(columns: tuple[str,...], rows) -> str:
     return stream.getvalue()
 
 
-def is_original_minimal_setup_ore(ore_xml: Path) -> bool:
-    """Recognize the exact packaged original input by its raw XML digest."""
-    path=Path(ore_xml)
+def is_minimal_setup_candidate(ore_xml: Path) -> bool:
+    """Route the MinimalSetup analytic capability to its fail-closed adapter."""
     try:
-        return (path.name=="ore.xml" and path.parent.name=="Input"
-                and not path.is_symlink() and path.is_file()
-                and sha256(path.read_bytes()).hexdigest()==_ORIGINAL_ORE_SHA)
-    except OSError:
+        path=Path(ore_xml)
+        if path.is_symlink() or not path.is_file():
+            return False
+        root=ET.parse(path).getroot()
+        if root.tag!="ORE":
+            return False
+        setup=root.findall("./Setup/Parameter[@name='asofDate']")
+        active={
+            (node.get("type") or "").strip()
+            for node in root.findall("./Analytics/Analytic")
+            if (node.findtext("./Parameter[@name='active']") or "N").strip().upper()=="Y"
+        }
+        markets={node.get("name","").strip() for node in root.findall("./Markets/Parameter")}
+        return (len(setup)==1 and (setup[0].text or "").strip()=="2016-02-05"
+                and {"npv","cashflow","curves"}.issubset(active)
+                and {"lgmcalibration","fxcalibration","pricing","simulation"}.issubset(markets))
+    except (OSError, ValueError, TypeError):
         return False
 
 
-@contextmanager
-def _packaged_default_selector_view(native_input: Path):
-    """Derive the known ORE default-selector view from exact raw inputs.
-
-    Original ORE selects ``libor`` while this pinned MinimalSetup defines one
-    ``default`` market configuration. The exact XML digest and four selector
-    values are checked before making the deterministic selector-only view
-    consumed by existing market builders. No companion checkout or expected
-    output is read.
-    """
-    native=Path(native_input)
-    raw_ore=(native/"ore.xml").read_bytes()
-    if sha256(raw_ore).hexdigest()!=_ORIGINAL_ORE_SHA:
-        raise ValueError("unchanged packaged MinimalSetup ore.xml required")
-    root=ET.fromstring(raw_ore)
-    selections=root.findall("./Markets/Parameter")
-    if (tuple(node.get("name") for node in selections)!=
-            ("lgmcalibration","fxcalibration","pricing","simulation")
-            or any((node.text or "").strip()!="libor" for node in selections)):
-        raise ValueError("original MinimalSetup libor selector contract differs")
-    normalized=raw_ore.replace(b">libor</Parameter>",b">default</Parameter>")
-    if (raw_ore.count(b">libor</Parameter>")!=4
-            or sha256(normalized).hexdigest()!=_NORMALIZED_ORE_SHA):
-        raise ValueError("MinimalSetup selector normalization is outside the packaged contract")
-    with tempfile.TemporaryDirectory(prefix="ingot-minimal-setup-source-") as temporary:
-        companion=Path(temporary)
-        for name in _SOURCE_FILES:
-            source=native/name
-            if source.is_symlink() or not source.is_file():
-                raise ValueError(f"MinimalSetup raw source {name} must be a regular file")
-            target=companion/name
-            target.write_bytes(normalized if name=="ore.xml" else source.read_bytes())
-        yield companion
-
-
 def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = None) -> dict[str,object]:
-    """Run the ordinary one-argument CLI's exact-input joint-path diagnostic.
+    """Run the active supported analytics resolved from an ORE entrypoint.
 
-    It emits supported deterministic reports, source-bound market calibration
-    reports, ORE-schema raw/net cubes, and separately labelled pathwise/XVA
-    diagnostics. The return manifest remains incomplete because fresh native
-    comparison and full ORE acceptance have not been completed.
+    Source paths and outputs follow the parsed Setup and analytic references.
+    The pathwise report remains diagnostic until native numerical acceptance.
     """
-    original_path=Path(ore_xml)
-    if original_path.is_symlink():
-        raise ValueError("original MinimalSetup ore.xml must not be a symlink")
-    path=original_path.resolve(strict=True)
-    if not is_original_minimal_setup_ore(path):
-        raise ValueError("ordinary MinimalSetup routing requires the exact packaged ore.xml")
-    native=path.parent
-    source_sha=sha256(path.read_bytes()).hexdigest()
-    case_root=native.parent
-    output_dir=Path(output_dir) if output_dir is not None else case_root/"Output"
-    if output_dir.is_symlink():
-        raise ValueError("MinimalSetup Output must not be a symlink")
-    run_id=f"minimal-setup-ordinary:{source_sha}:1000:42"
-    with _packaged_default_selector_view(native) as companion:
-        reports=render_original_minimal_setup_reports(native,companion)
-        calibration_reports=build_minimal_setup_default_calibration_reports(
-            native,companion)
-        from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
-            postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
-        from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import (
-            run_minimal_setup_joint_xva)
-        joint_run=run_minimal_setup_joint_xva(
-            native,companion,path_count=1000,run_id=run_id)
-        xva_reports=postprocess_minimal_setup_joint(joint_run)
-        simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
-            joint_run,native)
+    request=resolve_minimal_setup_request(ore_xml)
+    source_sha=request.source_sha256["ore.xml"]
+    if output_dir is not None and Path(output_dir).is_symlink():
+        raise ValueError("MinimalSetup outputPath must not be a symlink")
+    output_dir=Path(output_dir).resolve() if output_dir is not None else request.output_root
+    run_id=f"minimal-setup-ordinary:{source_sha}:{request.simulation_samples or 0}:{request.simulation_seed or 0}"
+    source_views,native,companion=resolved_minimal_setup_source_views(request)
+    reports=render_original_minimal_setup_reports(native,companion)
+    if not request.simulation_active:
+        result={
+                "schema":"ingot-minimal-setup-ordinary-cli-diagnostic-v2",
+                "source_ore_xml_sha256":source_sha,
+                "raw_input_sha256":dict(request.source_sha256),
+                "output_path":str(output_dir),
+                "resolved_input_references":{
+                    name:str(path) for name,path in request.files.items()},
+                "selected_market_configurations":dict(request.selected_markets),
+                "resolved_market_roles":{
+                    role:{section:dict(mapping.values)
+                          for section,mapping in resolved.objects.items()}
+                    for role,resolved in resolve_market_roles(
+                        ET.parse(request.ore_file).getroot(),request.files["todaysmarket.xml"]
+                    ).items()},
+                "ordinary_request_complete":True,
+                "requested_analytics":reports.requested_analytics,
+                "computed_deterministic_reports":reports.report_analytics,
+                "blocked_analytics":[],
+                "simulation_outputs_emitted":[],
+                "native_ore_executable_run":False,
+                "reference_outputs_read":False,
+            }
+        content=dict(reports.reports)
+        content["ingot_minimal_setup_manifest.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
+        rename_minimal_setup_outputs(content,request)
+        write_minimal_setup_outputs(content,output_dir)
+        source_views.cleanup()
+        return result
+    calibration_reports=build_minimal_setup_default_calibration_reports(native,companion)
+    from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
+        postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
+    from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import (
+        run_minimal_setup_joint_xva)
+    joint_run=run_minimal_setup_joint_xva(
+        native,companion,path_count=request.simulation_samples,run_id=run_id)
+    xva_reports=postprocess_minimal_setup_joint(joint_run)
+    simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
+        joint_run,native)
     numeraires=numeraire_paths_from_date_path(
         joint_run.paths.grid.calendar_dates,joint_run.numeraires_eur,
         clock_id=joint_run.paths.grid.model_clock,identity=joint_run.paths.identity)
@@ -141,9 +140,9 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     scenario_t0=float(joint_run.raw_marks_eur[0,0])
     if (abs(scenario_t0-ordinary_npv)>1e-8
             or joint_run.paths.identity.run_id!=run_id
-            or joint_run.paths.identity.path_ids!=tuple(range(1000))
-            or xva_reports.actual_samples != 1000
-            or xva_reports.requested_samples != 1000):
+            or joint_run.paths.identity.path_ids!=tuple(range(request.simulation_samples))
+            or xva_reports.actual_samples != request.simulation_samples
+            or xva_reports.requested_samples != request.simulation_samples):
         raise ArithmeticError("ordinary report NPV and raw XVA t0 differ")
     if (not np.all(deflated_marks[0,:] == ordinary_npv)
             or not np.all(source_deflated_marks[0,:] == ordinary_npv)
@@ -160,15 +159,23 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         item for item in reports.unavailable_report_details
         if item[0]!="curves:today_market_calibration")
     result={
-        "schema":"ingot-minimal-setup-ordinary-cli-diagnostic-v1",
+        "schema":"ingot-minimal-setup-ordinary-cli-diagnostic-v2",
         "source_ore_xml_sha256":source_sha,
-        "raw_input_sha256":{name:sha256((native/name).read_bytes()).hexdigest()
-                             for name in _SOURCE_FILES},
+        "raw_input_sha256":dict(request.source_sha256),
+        "resolved_input_references":{name:str(path) for name,path in request.files.items()},
+        "output_path":str(output_dir),
+        "simulation_pricing_engine_sha256":request.simulation_engine_sha256,
         "selector_resolution":{
-            "source":"raw ore.xml Markets selectors",
-            "selected":"libor",
-            "resolved_configuration":"default",
-            "normalized_ore_xml_sha256":_NORMALIZED_ORE_SHA,
+            "source":"parsed ORE Markets selectors and selected object mappings",
+            "selected":dict(request.selected_markets),
+            "resolved_object_mappings":{
+                role:{section:dict(mapping.values)
+                      for section,mapping in resolved.objects.items()}
+                for role,resolved in resolve_market_roles(
+                    ET.parse(request.ore_file).getroot(),request.files["todaysmarket.xml"]
+                ).items()},
+            "resolved_view_ore_xml_sha256":sha256((native/"ore.xml").read_bytes()).hexdigest(),
+            "pythonore_view_ore_xml_sha256":sha256((companion/"ore.xml").read_bytes()).hexdigest(),
         },
         "ordinary_request_complete":False,
         "requested_analytics":reports.requested_analytics,
@@ -184,25 +191,29 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         },
         "computed_pathwise_diagnostic":joint_run.scope,
         "computed_pathwise_reports":(
-            "rawcube.csv","netcube.csv","exposure_nettingset_CPTY_A.csv",
+            request.analytics["xva"]["rawCubeOutputFile"],
+            request.analytics["xva"]["netCubeOutputFile"],"exposure_nettingset_CPTY_A.csv",
             "exposure_trade_Swap_20y.csv","xva.csv"),
-        "computed_simulation_intermediates":("cube.csv.gz","scenariodata.csv.gz"),
+        "computed_simulation_intermediates":(
+            request.analytics["simulation"]["cubeFile"],
+            request.analytics["simulation"]["aggregationScenarioDataFileName"]),
         "simulation_artifact_source_commit":MINIMAL_SETUP_SIMULATION_IO_COMMIT,
         "simulation_artifact_sha256":{
-            "cube.csv.gz":sha256(simulation_cube_gzip).hexdigest(),
-            "scenariodata.csv.gz":sha256(scenario_data_gzip).hexdigest(),
+            request.analytics["simulation"]["cubeFile"]:sha256(simulation_cube_gzip).hexdigest(),
+            request.analytics["simulation"]["aggregationScenarioDataFileName"]:
+                sha256(scenario_data_gzip).hexdigest(),
         },
         "analytic_report_contract":minimal_setup_analytic_report_contract(
-            native,diagnostic_dva_eur=xva_reports.dva),
+            request.ore_file.parent,diagnostic_dva_eur=xva_reports.dva),
         "blocked_analytics":reports.blocked_analytics,
         "unavailable_report_details":unavailable_report_details,
-        "path_count":1000,
-        "seed":42,
+        "path_count":request.simulation_samples,
+        "seed":request.simulation_seed,
         "run_id":joint_run.paths.identity.run_id,
-        "source_hashes":{**{f"raw-{name}":digest for name,digest in
+        "source_hashes":{**{f"resolved-view-{name}":digest for name,digest in
                              {name:sha256((native/name).read_bytes()).hexdigest()
-                              for name in _SOURCE_FILES}.items()},
-                         **{f"normalized-{name}":digest for name,digest
+                      for name in _SOURCE_FILES if (native/name).is_file()}.items()},
+                         **{f"pythonore-view-{name}":digest for name,digest
                             in joint_run.companion_input_sha256},
                          "source_simulation":joint_run.paths.source_simulation_sha256,
                          "source_curve_eur":joint_run.paths.eur_curve_fingerprint,
@@ -266,7 +277,7 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
                       format(float(deflated_marks[i,path]),".17g"),
                       "EUR/numeraire")
                      for i,day in enumerate(dates[1:],start=1)
-                     for path in range(1000)))
+                     for path in range(request.simulation_samples)))
     content["ingot_compatibility_cube.csv"]=_csv(
         ("TradeId","NettingSet","DateIndex","Date","Sample","Depth","Value","ValueUnit"),
         cube_rows)
@@ -277,20 +288,8 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
           format(float(n),".15g"),format(float(q),".15g"),"EUR/numeraire")
          for day,t,e,n,q in zip(exposure.dates,process_times,
                                  exposure.epe,exposure.ene,exposure.pfe)))
-    output_dir.mkdir(parents=True,exist_ok=True)
-    staged=[]
-    try:
-        for name,text in content.items():
-            target=output_dir/name
-            fd,temp=tempfile.mkstemp(prefix=f".{name}.",suffix=".tmp",dir=output_dir)
-            temp_path=Path(temp)
-            payload=text if isinstance(text,bytes) else text.encode("utf-8")
-            with os.fdopen(fd,"wb") as stream:
-                stream.write(payload)
-            staged.append((temp_path,target))
-        for temp_path,target in staged:
-            os.replace(temp_path,target)
-    finally:
-        for temp_path,_ in staged:
-            temp_path.unlink(missing_ok=True)
+    rename_minimal_setup_outputs(content,request)
+    content["ingot_compatibility_xva.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
+    write_minimal_setup_outputs(content,output_dir)
+    source_views.cleanup()
     return result

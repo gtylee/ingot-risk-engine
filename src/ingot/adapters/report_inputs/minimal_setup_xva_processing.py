@@ -233,6 +233,7 @@ def _postprocess_components(
     source: MinimalSetupSource,
     path_cube_sha256: str,
     credit_market_sha256: str,
+    credit_market_input_sha256: tuple[tuple[str, str], ...] | None = None,
     run_id: str,
     simulation_t0_npv: float | None = None,
 ) -> MinimalSetupXvaOutput:
@@ -301,7 +302,8 @@ def _postprocess_components(
         "SAMPLE_COUNT_MATCH" if actual_samples == source.requested_samples
         else "DIAGNOSTIC_ONLY_SAMPLE_COUNT_MISMATCH",
         source.source_commit, source.input_sha256, path_cube_sha256,
-        PYTHONORE_MINIMAL_SETUP_COMMIT, PYTHONORE_CREDIT_INPUT_SHA256,
+        PYTHONORE_MINIMAL_SETUP_COMMIT,
+        tuple(sorted(credit_market_input_sha256 or PYTHONORE_CREDIT_INPUT_SHA256)),
         credit_market_sha256, run_id, initial_npv,
         initial_npv if simulation_t0_npv is None else simulation_t0_npv,
     )
@@ -410,6 +412,7 @@ def postprocess_minimal_setup(run: "MinimalSetupSwapXvaDiagnostic") -> MinimalSe
         cube, credit.values, discount.dates, discount.values, source=source,
         path_cube_sha256=_path_cube_sha256(cube),
         credit_market_sha256=credit.market_sha256,
+        credit_market_input_sha256=run.credit_market.source_hashes,
         run_id=run.paths.identity.run_id,
         simulation_t0_npv=float(run.values.marks_eur[0, 0]),
     )

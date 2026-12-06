@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from xml.etree import ElementTree as ET
 
 import numpy as np
 
@@ -13,6 +14,79 @@ from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
 PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+
+
+def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False,
+                   sample_count=None, future_engine=False, custom_outputs=False,
+                   reformat_simulation=False):
+    examples=tmp_path/'moved-root'/'Examples'
+    case=examples/'MinimalSetup'
+    input_dir=case/'Input'
+    shared=examples/'Input'
+    input_dir.mkdir(parents=True)
+    shared.mkdir(parents=True)
+    for name in original_cli._SOURCE_FILES:
+        shutil.copyfile(NATIVE/name,input_dir/name)
+    shared_engine=Path('/Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml')
+    shutil.copyfile(shared_engine,shared/'pricingengine.xml')
+    ore=ET.parse(input_dir/'ore.xml').getroot()
+    if aliases:
+        rename={
+            'curveConfigFile':('curveconfig.xml','curves-alt.xml'),
+            'conventionsFile':('conventions.xml','conventions-alt.xml'),
+            'marketConfigFile':('todaysmarket.xml','market-alt.xml'),
+            'marketDataFile':('market_20160205_flat.txt','quotes-alt.txt'),
+            'fixingDataFile':('fixings_20160205.txt','fixings-alt.txt'),
+            'portfolioFile':('portfolio_swap.xml','portfolio-alt.xml'),
+            'pricingEnginesFile':('pricingengine.xml','trade-engine-alt.xml'),
+        }
+        for param,(old,new) in rename.items():
+            shutil.copyfile(input_dir/old,input_dir/new)
+            ore.find(f"./Setup/Parameter[@name='{param}']").text=new
+        shutil.copyfile(input_dir/'simulation.xml',input_dir/'simulation-alt.xml')
+        simulation=ore.find("./Analytics/Analytic[@type='simulation']")
+        simulation.find("./Parameter[@name='simulationConfigFile']").text='simulation-alt.xml'
+        shutil.copyfile(shared_engine,shared/'simulation-engine-alt.xml')
+        simulation.find("./Parameter[@name='pricingEnginesFile']").text='../../Input/simulation-engine-alt.xml'
+        shutil.copyfile(input_dir/'netting.xml',input_dir/'csa-alt.xml')
+        ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='csaFile']").text='csa-alt.xml'
+    for node in ore.findall('./Markets/Parameter'):
+        node.text=selector
+    if disabled:
+        ore.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text='N'
+        ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']").text='N'
+    if custom_outputs:
+        names={
+            ('npv','outputFileName'):'npv-custom.csv',
+            ('cashflow','outputFileName'):'flows-custom.csv',
+            ('curves','outputFileName'):'curves-custom.csv',
+            ('simulation','cubeFile'):'cube-custom.csv.gz',
+            ('simulation','aggregationScenarioDataFileName'):'scenarios-custom.csv.gz',
+            ('xva','rawCubeOutputFile'):'rawcube-custom.csv',
+            ('xva','netCubeOutputFile'):'netcube-custom.csv',
+        }
+        for (kind,param),value in names.items():
+            node=ore.find(f"./Analytics/Analytic[@type='{kind}']/Parameter[@name='{param}']")
+            node.text=value
+        ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='cubeFile']").text='cube-custom.csv.gz'
+        ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='scenarioFile']").text='scenarios-custom.csv.gz'
+    (input_dir/'ore.xml').write_bytes(ET.tostring(ore,encoding='utf-8',xml_declaration=True))
+    if sample_count is not None:
+        sim=ET.parse(input_dir/'simulation.xml').getroot()
+        sim.find('./Parameters/Samples').text=str(sample_count)
+        (input_dir/'simulation.xml').write_bytes(ET.tostring(sim,encoding='utf-8',xml_declaration=True))
+    if future_engine:
+        engine=ET.parse(shared/'pricingengine.xml').getroot()
+        engine.find("./Product[@type='Swap']/Engine").text='FUTURE_ENGINE'
+        (shared/'pricingengine.xml').write_bytes(ET.tostring(engine,encoding='utf-8',xml_declaration=True))
+    if reformat_simulation:
+        simulation_ref=ore.findtext(
+            "./Analytics/Analytic[@type='simulation']/Parameter[@name='simulationConfigFile']")
+        simulation_path=input_dir/simulation_ref
+        simulation=ET.parse(simulation_path).getroot()
+        ET.indent(simulation,space='  ')
+        simulation_path.write_bytes(ET.tostring(simulation,encoding='utf-8',xml_declaration=True))
+    return case,input_dir
 
 
 def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_path):
@@ -46,7 +120,7 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
 
 def test_one_argument_original_cli_routes_to_scoped_diagnostic_then_fails_full_gate(monkeypatch):
     calls=[]
-    monkeypatch.setattr(original_cli,"is_original_minimal_setup_ore",lambda path: True)
+    monkeypatch.setattr(original_cli,"is_minimal_setup_candidate",lambda path: True)
     monkeypatch.setattr(original_cli,"run_original_minimal_setup_cli",
                         lambda path: calls.append(path) or {
                             "blocked_analytics":(("simulation","scope"),("xva","scope")),
@@ -61,34 +135,65 @@ def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_packaged_selector_view_uses_only_source_files_and_exact_selector_transform():
-    with original_cli._packaged_default_selector_view(NATIVE) as companion:
-        assert (companion/'ore.xml').read_bytes()==(
-            NATIVE/'ore.xml').read_bytes().replace(b'>libor</Parameter>',b'>default</Parameter>')
-        assert all((companion/name).read_bytes()==(NATIVE/name).read_bytes()
-                   for name in original_cli._SOURCE_FILES if name!='ore.xml')
+def test_minimal_setup_dispatch_uses_resolved_paths_whitespace_and_market_roles(tmp_path,monkeypatch):
+    case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default')
+    monkeypatch.chdir(case)
+    request=original_cli.resolve_minimal_setup_request(input_dir/'ore.xml')
+    assert original_cli.is_minimal_setup_candidate(input_dir/'ore.xml')
+    assert request.simulation_samples==1000
+    assert request.files['curveconfig.xml'].name=='curves-alt.xml'
+    assert request.files['simulation.xml'].name=='simulation-alt.xml'
+    assert request.files['simulation_pricingengine.xml'].name=='simulation-engine-alt.xml'
+    assert set(request.selected_markets.values())=={'default'}
 
 
-def test_packaged_selector_view_rejects_changed_raw_ore(tmp_path):
-    changed=tmp_path/'Input'
-    changed.mkdir()
-    (changed/'ore.xml').write_bytes((NATIVE/'ore.xml').read_bytes().replace(b'libor',b'other'))
-    try:
-        with original_cli._packaged_default_selector_view(changed):
-            raise AssertionError("changed source unexpectedly accepted")
-    except ValueError as exc:
-        assert "unchanged packaged MinimalSetup ore.xml" in str(exc)
+def test_future_engine_and_unsupported_samples_fail_before_output(tmp_path,monkeypatch,capsys):
+    case,input_dir=_relocated_case(tmp_path,future_engine=True)
+    monkeypatch.chdir(case)
+    assert original_cli.is_minimal_setup_candidate(input_dir/'ore.xml')
+    assert main([str(input_dir/'ore.xml')])==2
+    assert 'unsupported Swap pricing engine' in capsys.readouterr().err
+    assert not (case/'Output').exists()
+
+    other,other_input=_relocated_case(tmp_path/'sample-count',sample_count=50)
+    monkeypatch.chdir(other)
+    assert original_cli.is_minimal_setup_candidate(other_input/'ore.xml')
+    assert main([str(other_input/'ore.xml')])==2
+    assert 'only 1000 paths are supported' in capsys.readouterr().err
+    assert not (other/'Output').exists()
+
+
+def test_disabled_simulation_emits_no_simulation_outputs_and_honors_report_names(
+    tmp_path,monkeypatch):
+    case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default',
+                                    disabled=True,custom_outputs=True)
+    monkeypatch.chdir(case)
+    assert main([str(input_dir/'ore.xml')])==0
+    output=case/'Output'
+    names={path.name for path in output.iterdir()}
+    assert {'npv-custom.csv','flows-custom.csv','curves-custom.csv',
+            'ingot_minimal_setup_manifest.json'}<=names
+    assert not any(name in names for name in (
+        'cube-custom.csv.gz','scenarios-custom.csv.gz','rawcube-custom.csv',
+        'netcube-custom.csv','xva.csv','rawcube.csv','netcube.csv'))
+    manifest=json.loads((output/'ingot_minimal_setup_manifest.json').read_text())
+    assert manifest['ordinary_request_complete'] is True
+    assert manifest['simulation_outputs_emitted']==[]
 
 
 def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
-    tmp_path,capsys):
-    input_dir=tmp_path/'Input'
-    input_dir.mkdir()
-    for name in original_cli._SOURCE_FILES:
-        shutil.copyfile(NATIVE/name,input_dir/name)
+    tmp_path,capsys,monkeypatch):
+    case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default',custom_outputs=True,
+                                   reformat_simulation=True)
+    monkeypatch.chdir(case)
     assert main([str(input_dir/'ore.xml')])==2
-    output=tmp_path/'Output'
+    output=case/'Output'
     manifest=json.loads((output/'ingot_compatibility_xva.json').read_text())
+    request=original_cli.resolve_minimal_setup_request(input_dir/'ore.xml')
+    assert manifest['source_ore_xml_sha256']!=hashlib.sha256(
+        (NATIVE/'ore.xml').read_bytes()).hexdigest()
+    assert manifest['raw_input_sha256']['simulation.xml']==hashlib.sha256(
+        request.files['simulation.xml'].read_bytes()).hexdigest()
     assert capsys.readouterr().err==(
         'Computed MinimalSetup bounded diagnostics; the original request remains '
         'incomplete (simulation, xva).\n')
@@ -101,29 +206,30 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert manifest['computed_market_calibration_reports']==[
         'todaysmarketcalibration.csv','todaysmarketcalibration_cashflows.csv']
     assert manifest['computed_pathwise_reports']==[
-        'rawcube.csv','netcube.csv','exposure_nettingset_CPTY_A.csv',
+        'rawcube-custom.csv','netcube-custom.csv','exposure_nettingset_CPTY_A.csv',
         'exposure_trade_Swap_20y.csv','xva.csv']
     report_contract=manifest['analytic_report_contract']
-    assert report_contract['requested_analytics']==['simulation','xva']
+    assert report_contract['requested_analytics']==[
+        'npv','cashflow','curves','simulation','xva']
     assert report_contract['simulation']['required_intermediate_artifacts']==[
-        'cube.csv.gz','scenariodata.csv.gz']
+        'cube-custom.csv.gz','scenarios-custom.csv.gz']
     assert report_contract['simulation']['emitted_intermediate_artifacts']==[
-        'cube.csv.gz','scenariodata.csv.gz']
+        'cube-custom.csv.gz','scenarios-custom.csv.gz']
     assert report_contract['simulation']['status']==(
         'SOURCE_FORMAT_EMITTED_NATIVE_COMPARISON_PENDING')
     assert report_contract['simulation']['native_numerical_acceptance']=='NOT_RUN'
     assert manifest['computed_simulation_intermediates']==[
-        'cube.csv.gz','scenariodata.csv.gz']
+        'cube-custom.csv.gz','scenarios-custom.csv.gz']
     assert manifest['simulation_artifact_source_commit']==(
         'bf423b2bfe863914618ff8062a28c58038a0d0ab')
-    for name in ('cube.csv.gz','scenariodata.csv.gz'):
+    for name in ('cube-custom.csv.gz','scenarios-custom.csv.gz'):
         payload=(output/name).read_bytes()
         assert payload.startswith(b'\x1f\x8b')
         assert manifest['simulation_artifact_sha256'][name]==hashlib.sha256(payload).hexdigest()
     from ingot.validation.fast.ore_simulation_artifacts import (
         read_ore_aggregation_scenario_data, read_ore_npv_cube)
-    source_cube=read_ore_npv_cube(output/'cube.csv.gz')
-    source_scenarios=read_ore_aggregation_scenario_data(output/'scenariodata.csv.gz')
+    source_cube=read_ore_npv_cube(output/'cube-custom.csv.gz')
+    source_scenarios=read_ore_aggregation_scenario_data(output/'scenarios-custom.csv.gz')
     assert source_cube.asof.isoformat()=='2016-02-05'
     assert len(source_cube.dates)==81 and source_cube.ids==('Swap_20y',)
     assert source_cube.dates[-1].isoformat()=='2056-08-07'
@@ -136,7 +242,7 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert all(kind != 1 for kind, _ in source_scenarios.keys)
     assert any(value < 0 for value in source_cube.values.flat)
     assert all(value == 0 for value in source_cube.values[0,-1,:,0])
-    with (output/'rawcube.csv').open() as stream:
+    with (output/'rawcube-custom.csv').open() as stream:
         raw_rows=list(csv.DictReader(stream))
     raw_first_future=raw_rows[1]
     expected_first_future=source_cube.values[0,0,0,0]
@@ -176,11 +282,11 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     assert manifest['native_ore_executable_run'] is False
     assert manifest['reference_outputs_read'] is False
     assert set(path.name for path in output.iterdir())=={
-        'npv.csv','flows.csv','curves.csv','todaysmarketcalibration.csv',
+        'npv-custom.csv','flows-custom.csv','curves-custom.csv','todaysmarketcalibration.csv',
         'todaysmarketcalibration_cashflows.csv','ingot_compatibility_xva.json',
         'ingot_compatibility_cube.csv','ingot_compatibility_exposure.csv',
-        'rawcube.csv','netcube.csv','exposure_nettingset_CPTY_A.csv',
-        'exposure_trade_Swap_20y.csv','xva.csv','cube.csv.gz','scenariodata.csv.gz'}
+        'rawcube-custom.csv','netcube-custom.csv','exposure_nettingset_CPTY_A.csv',
+        'exposure_trade_Swap_20y.csv','xva.csv','cube-custom.csv.gz','scenarios-custom.csv.gz'}
     calibration=(output/'todaysmarketcalibration.csv').read_text()
     assert len(calibration.splitlines())==223
     helper_cashflows=(output/'todaysmarketcalibration_cashflows.csv').read_text()
@@ -192,14 +298,14 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         'PresentValue(Base),BaseCurrency']
     assert [name for name,_ in manifest['blocked_analytics']]==['simulation','xva']
     assert 'fresh native comparison and full ORE acceptance remain gated' in manifest['report_status']
-    with (output/'rawcube.csv').open(newline='') as stream:
+    with (output/'rawcube-custom.csv').open(newline='') as stream:
         reader=csv.reader(stream)
         assert next(reader)==['#Id','NettingSet','DateIndex','Date','Sample','Depth','Value']
         rows=list(reader)
     assert len(rows)==81001
     assert rows[0]==['Swap_20y','CPTY_A','0','2016-02-05','0','0','1335.2142']
     assert rows[-1][:6]==['Swap_20y','CPTY_A','81','2056-08-07','1000','0']
-    cube=read_ore_npv_cube(output/'cube.csv.gz')
+    cube=read_ore_npv_cube(output/'cube-custom.csv.gz')
     with (output/'ingot_compatibility_cube.csv').open(newline='') as stream:
         diagnostic=list(csv.DictReader(stream))
     assert diagnostic[0]['Value']==format(manifest['metrics_eur']['ordinary_npv'],'.17g')
@@ -207,7 +313,7 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     first_future=float(diagnostic[1]['Value'])
     assert float(np.float32(first_future))==cube.values[0,0,0,0]
     assert format(first_future,'.17g')==diagnostic[1]['Value']
-    with (output/'netcube.csv').open(newline='') as stream:
+    with (output/'netcube-custom.csv').open(newline='') as stream:
         reader=csv.reader(stream)
         assert next(reader)==['#Id','NettingSet','DateIndex','Date','Sample','Depth','Value']
         first=next(reader)
@@ -216,3 +322,13 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         reader=csv.reader(stream)
         assert len(next(reader))==22
         assert len(list(reader))==2
+    from scripts import run_ore_examples_fast as runner
+    active=runner._analytics_from_file(input_dir/'ore.xml')
+    partial, reports=runner._validate_minimal_setup_partial_outputs(
+        output,input_dir/'ore.xml',active)
+    assert partial['ordinary_request_complete'] is False
+    assert reports['complete'] is True
+    assert {item['file'] for item in reports['reports']} >= {
+        'npv-custom.csv','flows-custom.csv','curves-custom.csv',
+        'rawcube-custom.csv','netcube-custom.csv',
+        'cube-custom.csv.gz','scenarios-custom.csv.gz'}

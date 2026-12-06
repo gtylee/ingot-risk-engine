@@ -1,7 +1,10 @@
 # Original MinimalSetup deterministic report bundle
 
-`render_original_minimal_setup_reports(native_input, pinned_input)` takes the
-unchanged original `ore.xml` and source-bound market/portfolio closures. It
+`render_original_minimal_setup_reports(native_input, pinned_input)` takes a
+canonical working view built from the parsed source file references and
+source-bound market/portfolio closures. The original entrypoint's bytes and
+filenames are retained separately as provenance; routing uses its parsed
+request and resolved market roles. It
 returns computed, in-memory `npv.csv`, `flows.csv`, and `curves.csv` text plus
 an analytic manifest. The original request activates NPV, cashflow, curves,
 simulation, and XVA. The ordinary ORE CLI remains closed for that request:

@@ -30,7 +30,6 @@ from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupP
                                                     _selected_source_files,
                                                     value_original_minimal_setup_portfolio)
 
-_SIMULATION_SHA='da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c'
 _INITIAL_IR=(.01,)*8
 _INITIAL_FX=(.1,)*8
 _GRID=(1.,2.,3.,4.,5.,7.,10.)
@@ -95,10 +94,8 @@ def _floats(node: ET.Element,path: str) -> tuple[float,...]:
 def _model_inputs(source: Path) -> MinimalSetupModelInputs:
     path=source/'simulation.xml'
     if path.is_symlink() or not path.is_file():
-        raise UnsupportedInputError('regular pinned simulation.xml required')
+        raise UnsupportedInputError('regular MinimalSetup simulation.xml required')
     raw=path.read_bytes(); digest=sha256(raw).hexdigest()
-    if digest!=_SIMULATION_SHA:
-        raise UnsupportedInputError('simulation.xml differs from pinned MinimalSetup')
     root=ET.fromstring(raw)
     for path,value in (('./Parameters/Discretization','Exact'),('./Parameters/Grid','81,6M'),
                        ('./Parameters/Calendar','EUR,GBP'),('./Parameters/Sequence','SobolBrownianBridge'),

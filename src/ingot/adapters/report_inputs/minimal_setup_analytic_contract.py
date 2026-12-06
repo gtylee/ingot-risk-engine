@@ -19,55 +19,74 @@ def minimal_setup_analytic_report_contract(
             if not kind or kind in active:
                 raise ValueError("MinimalSetup analytic report contract has duplicate/empty analytic")
             active[kind]=params
-    if set(active)!={"npv","cashflow","curves","simulation","xva"}:
-        raise ValueError("MinimalSetup requested analytics differ from the pinned report contract")
+    deterministic={"npv","cashflow","curves"}
+    if (not deterministic.issubset(active)
+            or set(active) not in (deterministic, deterministic|{"simulation","xva"})
+            or (("simulation" in active) != ("xva" in active))):
+        raise ValueError("MinimalSetup requested analytics are outside the supported report contract")
+
+    if "simulation" not in active:
+        return {
+            "schema":"ingot-minimal-setup-analytic-report-contract-v1",
+            "requested_analytics":list(active),
+            "simulation":{"requested":False,"emitted_intermediate_artifacts":[],
+                          "status":"NOT_REQUESTED"},
+            "xva":{"requested":False,"requested_reports":[],
+                  "native_numerical_acceptance":"NOT_APPLICABLE",
+                  "status":"NOT_REQUESTED"},
+            "full_requested_analytics_acceptance":"ACHIEVED_FOR_SUPPORTED_DETERMINISTIC_REPORTS",
+        }
 
     simulation=active["simulation"]
     xva=active["xva"]
-    expected_simulation={
-        "simulationConfigFile":"simulation.xml",
-        "pricingEnginesFile":"../../Input/pricingengine.xml",
-        "cubeFile":"cube.csv.gz",
-        "aggregationScenarioDataFileName":"scenariodata.csv.gz",
-        "baseCurrency":"EUR",
-    }
+    expected_simulation={"baseCurrency":"EUR"}
     expected_xva={
-        "csaFile":"netting.xml", "cubeFile":"cube.csv.gz",
-        "scenarioFile":"scenariodata.csv.gz", "baseCurrency":"EUR",
+        "baseCurrency":"EUR",
         "exposureProfiles":"Y", "exposureProfilesByTrade":"Y",
         "cva":"Y", "dva":"N", "dvaName":"BANK", "fva":"N",
         "fvaBorrowingCurve":"BANK_EUR_BORROW", "fvaLendingCurve":"BANK_EUR_LEND",
         "colva":"N", "collateralFloor":"N", "quantile":"0.95",
         "calculationType":"Symmetric", "allocationMethod":"None",
         "marginalAllocationLimit":"1.0", "exerciseNextBreak":"N",
-        "rawCubeOutputFile":"rawcube.csv", "netCubeOutputFile":"netcube.csv",
     }
     if (any(simulation.get(key)!=value for key,value in expected_simulation.items())
             or any(xva.get(key)!=value for key,value in expected_xva.items())):
         raise ValueError("MinimalSetup simulation/XVA parameters differ from the pinned contract")
+    expected_simulation_keys={"active","simulationConfigFile","pricingEnginesFile",
+                              "baseCurrency","cubeFile","aggregationScenarioDataFileName"}
+    expected_xva_keys=set(expected_xva)|{"active","csaFile","cubeFile","scenarioFile",
+                                         "rawCubeOutputFile","netCubeOutputFile"}
+    if set(simulation)!=expected_simulation_keys or set(xva)!=expected_xva_keys:
+        raise ValueError("unsupported MinimalSetup simulation/XVA fields")
+    cube_file=simulation["cubeFile"]
+    scenario_file=simulation["aggregationScenarioDataFileName"]
+    if (xva.get("cubeFile")!=cube_file or xva.get("scenarioFile")!=scenario_file
+            or any(not value or "/" in value or "\\" in value for value in
+                   (cube_file,scenario_file,xva["rawCubeOutputFile"],xva["netCubeOutputFile"]))):
+        raise ValueError("MinimalSetup simulation and XVA file references differ")
 
     pathwise_reports={
-        "rawcube.csv":"rawcube", "netcube.csv":"netcube",
+        xva["rawCubeOutputFile"]:"rawcube", xva["netCubeOutputFile"]:"netcube",
         "exposure_nettingset_CPTY_A.csv":"exposure_nettingset",
         "exposure_trade_Swap_20y.csv":"exposure_trade", "xva.csv":"xva",
     }
     return {
         "schema":"ingot-minimal-setup-analytic-report-contract-v1",
-        "requested_analytics":["simulation","xva"],
+        "requested_analytics":list(active),
         "simulation":{
             "requested":True,
             "required_intermediate_artifacts":[
-                simulation["cubeFile"],simulation["aggregationScenarioDataFileName"]],
+                cube_file,scenario_file],
             "emitted_intermediate_artifacts":[
-                simulation["cubeFile"],simulation["aggregationScenarioDataFileName"]],
+                cube_file,scenario_file],
             "emitted_artifact_formats":{
-                simulation["cubeFile"]:"ORE NPVCubeWithMetaData gzip",
-                simulation["aggregationScenarioDataFileName"]:
+                cube_file:"ORE NPVCubeWithMetaData gzip",
+                scenario_file:
                     "ORE AggregationScenarioData gzip",
             },
             "diagnostic_reports":{
-                "rawcube.csv":"ORE XVA raw-cube report; not the simulation cubeFile",
-                "netcube.csv":"ORE XVA net-cube report; not the simulation cubeFile",
+                xva["rawCubeOutputFile"]:"ORE XVA raw-cube report; not the simulation cubeFile",
+                xva["netCubeOutputFile"]:"ORE XVA net-cube report; not the simulation cubeFile",
             },
             "status":"SOURCE_FORMAT_EMITTED_NATIVE_COMPARISON_PENDING",
             "native_numerical_acceptance":"NOT_RUN",

@@ -246,7 +246,7 @@ def test_unresolved_coupon_policy_rejected(tmp_path):
     ore.write_text(ore.read_text().replace("</Setup>",
                          '<Parameter name="useAtParCouponsTrades">maybe</Parameter></Setup>'))
     registry, shifts = registry_for(SWAP)
-    with pytest.raises(UnsupportedSensitivityError, match="useAtParCouponsTrades"):
+    with pytest.raises(ValueError, match="unsupported useAtParCouponsTrades setting"):
         reprice_raw_request(ore, shifts=shifts, registry=registry,
                             layout_version="raw-v1", compute_gamma=False)
 
