@@ -70,17 +70,20 @@ cashflow tests, and scenario-pricing/simulation files; old logs lack per-module
 timing, so they do not identify each module's individual share. These are
 historical results, not timings from the candidate at `acce6a0`.
 
-The candidate collects 1,209 unit tests and 14 integration tests (1,223 total);
-11 integration cases are native-gated. Full collection took 0.53 seconds.
-A focused 21-module subset (193 tests) passed at each worker setting: 1 worker
-took 8.369 seconds, 12 workers 5.558 seconds, and 24 workers 5.577 seconds.
-The 24-worker run used 21 processes because the subset had 21 files. One
-architecture scan took about 5.4 seconds and set the floor for this sample.
-This verifies isolated execution and measured work scheduling, but the sample
-is too small and too dominated by one file to predict the full suite.
+The integrated candidate at `886aa0cf4768dad12e249f0cbeeabed73f45bc72` ran
+1,250 unit tests across 161 modules: all 1,250 passed with 24 workers on 24
+logical CPUs. Collection took 1.925 seconds; module execution took 229.054
+seconds, for 230.979 seconds combined. The worktree was clean and the runner
+reported native execution disabled. The 180-second target was missed.
 
-The acceptance target for the full non-native unit gate is 180 seconds. Record
-the actual suite wall time, collected and outcome counts, worker count, thread
-settings, and commit from `summary.json`. A full candidate run is still needed
-to determine whether the target is met; the full integrated run is coordinated
-separately because other numerical work is active.
+Three individual modules exceeded 180 seconds:
+`tests/unit/scenario_pricing/test_minimal_setup_xva.py` (219.557 seconds, 4
+passed), `tests/unit/exposure/test_minimal_setup_xva.py` (210.254 seconds, 9
+passed), and `tests/unit/scenario_pricing/test_exposure_ccs_paths.py` (199.415
+seconds, 6 passed). Module-level scheduling cannot run tests within one file
+in parallel; these three files set the floor for this worker design.
+
+The separate non-native integration run collected 14 tests: 3 passed and 11
+native-gated tests skipped. Collection took 0.149 seconds and module execution
+took 0.133 seconds with one worker. The architecture gate passed with 0 current,
+0 new, and 0 stale findings.
