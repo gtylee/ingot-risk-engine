@@ -714,11 +714,19 @@ def test_curves_and_market_calibration_reports_have_declared_native_contracts(tm
     assert any("not a native ORE boolean" in issue for issue in invalid_flag["issues"])
     disabled_flag = runner.build_report_manifest(
         output, [{"type": "curves", "parameters": {
-            "outputFileName": "curves.csv", "outputTodaysMarketCalibration": "N"}}])
+            "outputFileName": "curves.csv", "outputTodaysMarketCalibration": "n"}}])
     assert "todaysmarketcalibration.csv" not in {
         report["file"] for report in disabled_flag["reports"]}
     assert "todaysmarketcalibration_cashflows.csv" not in {
         report["file"] for report in disabled_flag["reports"]}
+    disabled_output = tmp_path / "disabled-calibration"
+    disabled_output.mkdir()
+    runner._validate_minimal_setup_partial_calibration(
+        disabled_output, requested=False)
+    (disabled_output / "todaysmarketcalibration.csv").write_text("stale output")
+    with pytest.raises(ValueError, match="disabled MinimalSetup market calibration"):
+        runner._validate_minimal_setup_partial_calibration(
+            disabled_output, requested=False)
 
 
 def test_runner_report_records_contract_and_effective_source_hash():

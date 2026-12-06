@@ -343,10 +343,10 @@ def _market_calibration_output_option(
     if curves is None:
         return False
     parameters = curves.get("parameters", {})
-    value = parameters.get("outputTodaysMarketCalibration", "Y")
-    if value in {"Y", "YES", "TRUE", "True", "true", "1"}:
+    value = str(parameters.get("outputTodaysMarketCalibration", "Y")).strip().upper()
+    if value in {"Y", "YES", "TRUE", "1"}:
         return True
-    if value in {"N", "NO", "FALSE", "False", "false", "0"}:
+    if value in {"N", "NO", "FALSE", "0"}:
         return False
     return None
 
@@ -875,7 +875,14 @@ def _validate_minimal_setup_partial_reports(
                 raise ValueError(f"{curve_file} row {row_number} has invalid value for {column}")
 
 
-def _validate_minimal_setup_partial_calibration(output_root: Path) -> None:
+def _validate_minimal_setup_partial_calibration(
+    output_root: Path, *, requested: bool = True,
+) -> None:
+    if not requested:
+        if any((output_root / name).exists() for name in (
+                "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")):
+            raise ValueError("disabled MinimalSetup market calibration emitted report files")
+        return
     rows = _partial_csv_rows(
         output_root, "todaysmarketcalibration.csv",
         MINIMAL_SETUP_PARTIAL_CALIBRATION_COLUMNS, 222)
@@ -1395,7 +1402,8 @@ def _validate_minimal_setup_partial_outputs(
     typed_metrics = {key: float(metrics[key]) for key in required_metrics}
     _validate_minimal_setup_partial_reports(
         output_root, asof, typed_metrics, report_names)
-    _validate_minimal_setup_partial_calibration(output_root)
+    _validate_minimal_setup_partial_calibration(
+        output_root, requested=calibration_requested)
     ordered_dates = _validate_minimal_setup_partial_diagnostics(
         output_root, asof, int(manifest["path_count"]), typed_metrics)
     from ingot.adapters.report_inputs.minimal_setup_analytic_contract import (
@@ -1414,7 +1422,9 @@ def _validate_minimal_setup_partial_outputs(
         raw_cube_file=raw_cube_file, net_cube_file=net_cube_file)
     full_manifest = build_report_manifest(
         output_root, active,
-        source_proven_empty_reports=frozenset({"todaysmarketcalibration_cashflows.csv"}),
+        source_proven_empty_reports=(
+            frozenset({"todaysmarketcalibration_cashflows.csv"})
+            if calibration_requested else frozenset()),
         additional_report_specs=(
             {"analytic":"xva", "parameter":"exposureProfiles",
              "file":"exposure_nettingset_CPTY_A.csv",
