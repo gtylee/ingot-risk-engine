@@ -294,5 +294,3 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         for temp_path,_ in staged:
             temp_path.unlink(missing_ok=True)
     return result
-
-
