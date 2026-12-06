@@ -12,7 +12,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.errors import UnsupportedInputError
-from ingot.adapters.ore_input import _parse_portfolio
+from ingot.adapters.ore_trade_input import _parse_portfolio
 from ingot.adapters.model_inputs.minimal_setup_eur import (
     MinimalSetupActualCurveBasket,
     build_minimal_setup_actual_eur_basket,

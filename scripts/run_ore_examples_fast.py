@@ -120,7 +120,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 import ore_example_inventory as inventory  # noqa: E402
 
 sys.path.insert(0, str(REPO / "src"))
-from ingot.adapters.ore_input import UnsupportedInputError, read_request  # noqa: E402
+from ingot.adapters.ore_input import read_request  # noqa: E402
+from ingot.errors import UnsupportedInputError  # noqa: E402
 from ingot.adapters.ore_swap_request import (requires_fixing_aware_swap_contract,
                                              read_configured_eur_swap_request)  # noqa: E402
 from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402

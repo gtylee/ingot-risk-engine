@@ -7,7 +7,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_input import _parse_leg, _use_at_par_coupons_trades, read_request
+from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_trade_input import _parse_leg, _use_at_par_coupons_trades
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot

@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_input import _parse_portfolio
+from ingot.adapters.ore_trade_input import _parse_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.domain import Swap
 from ingot.adapters.minimal_setup_market import (

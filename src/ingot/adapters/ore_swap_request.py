@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_input import _use_at_par_coupons_trades
+from ingot.adapters.ore_trade_input import _use_at_par_coupons_trades
 from ingot.adapters.ore_run_validation import validate_run_configuration
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
