@@ -165,7 +165,8 @@ def run_minimal_setup_market_model_diagnostic(native_input: Path,
     gbp_swaption=build_minimal_gbp_swaption_basket(pinned)
     fx=build_minimal_setup_eurgbp_fx_vol(native,pinned)
     credit=build_minimal_setup_credit_funding_closure(pinned)
-    portfolio=value_original_minimal_setup_portfolio(native,pinned)
+    portfolio=value_original_minimal_setup_portfolio(
+        native, pinned, eur_closure=eur.closure, gbp_fx_closure=gbp)
     if (eur.closure.snapshot.asof!=gbp.asof or gbp.asof!=fx.asof or fx.asof!=credit.asof
             or credit.asof!=portfolio.asof or model.source_sha256!=dict(fx.source_hashes).get('simulation.xml')):
         raise UnsupportedInputError('MinimalSetup market/model asof or simulation source mismatch')
