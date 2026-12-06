@@ -105,11 +105,19 @@ def _paths(setup, *, alpha: float, fx_vol: float, count: int = 4):
     return models, paths
 
 
-def test_zero_vol_limit_matches_independent_deterministic_ccs(setup):
-    book, curves, projections, market, spot, deterministic = setup
-    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0)
+@pytest.fixture(scope="module")
+def zero_vol_path_values(setup):
+    # Both deterministic path checks share this same four-path zero-vol run.
+    book, curves, projections, market, spot, _ = setup
+    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0, count=4)
     values = price_exposure_ccs_paths(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
+    return setup, paths, values
+
+
+def test_zero_vol_limit_matches_independent_deterministic_ccs(zero_vol_path_values):
+    setup, paths, values = zero_vol_path_values
+    book, curves, projections, market, spot, deterministic = setup
     for trade, npv in deterministic.npv_eur.items():
         np.testing.assert_allclose(values.marks_eur[trade][0], npv, rtol=0, atol=2e-6)
         assert np.max(np.abs(values.marks_eur[trade]
@@ -129,11 +137,9 @@ def test_deterministic_report_population_reuses_bound_path_marks(setup):
     assert "not converted to the original ORE scenario cube" in population.scenario_limitation
 
 
-def test_original_ccs_path_values_feed_resolved_active_csa_closeout(setup):
+def test_original_ccs_path_values_feed_resolved_active_csa_closeout(zero_vol_path_values):
+    setup, paths, values = zero_vol_path_values
     book, curves, projections, market, spot, _ = setup
-    models, paths = _paths(setup, alpha=0.0, fx_vol=0.0, count=2)
-    values = price_exposure_ccs_paths(book, paths, models, curves, projections,
-                                      initial_fx_spot=spot, source_market=market)
     netting_set = book.contracts[0].netting_set
     inputs = ccs_closeout_inputs(book, values, netting_set=netting_set)
     candidate = next(row for row in values.ledger
