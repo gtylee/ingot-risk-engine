@@ -7,6 +7,8 @@ import QuantLib as ql
 from ingot.scenario_pricing.ibor_fixings import (
     IborCurveBinding,
     conditional_ibor_fixings,
+    sampled_curve_ibor_fixing,
+    _loglinear_flat_forward_discount,
 )
 from ingot.simulation.lgm import LGM1F, LGMParams
 
@@ -97,4 +99,65 @@ def test_fixing_inputs_reject_bad_state_grid_and_curve_reference_date():
         conditional_ibor_fixings(
             _model(), asof=ASOF, observation_dates=(date(2024, 2, 5),),
             state_paths=np.zeros((1, 1)), index_curves=(wrong_curve,),
+        )
+
+
+def test_sampled_curve_fixing_uses_fixed_tenor_axis_with_zero_model_volatility():
+    curve = DatedCurve(ASOF, 0.047)
+    index = ql.USDLibor(ql.Period("3M"))
+    binding = IborCurveBinding("USD-LIBOR-3M", index, curve)
+    day = date(2024, 2, 5)
+    values = sampled_curve_ibor_fixing(
+        _model(), binding, asof=ASOF, observation_date=day,
+        state_paths=np.zeros(3),
+        tenor_periods=(ql.Period("3M"), ql.Period("6M"), ql.Period("1Y")),
+        curve_day_counter=ql.Actual360(),
+    )
+    qday = ql.Date(day.day, day.month, day.year)
+    fixing_date = index.fixingCalendar().adjust(qday, ql.Following)
+    value_date = index.valueDate(fixing_date)
+    maturity_date = index.maturityDate(value_date)
+    dc = ql.Actual360()
+    qasof = ql.Date(ASOF.day, ASOF.month, ASOF.year)
+    node_times = np.array([
+        0.0,
+        *(dc.yearFraction(qasof, qasof + period) for period in
+          (ql.Period("3M"), ql.Period("6M"), ql.Period("1Y"))),
+    ])
+    node_log_discounts = -0.047 * np.array([
+        0.0,
+        *(dc.yearFraction(qday, qday + period) for period in
+          (ql.Period("3M"), ql.Period("6M"), ql.Period("1Y"))),
+    ])
+    value_time = dc.yearFraction(qday, value_date)
+    maturity_time = dc.yearFraction(qday, maturity_date)
+    p_value = np.exp(np.interp(value_time, node_times, node_log_discounts))
+    p_maturity = np.exp(np.interp(maturity_time, node_times, node_log_discounts))
+    accrual = index.dayCounter().yearFraction(value_date, maturity_date)
+    expected = (p_value / p_maturity - 1.0) / accrual
+    assert values == pytest.approx([expected] * 3, rel=0.0, abs=1e-13)
+    assert not values.flags.writeable
+
+
+def test_sampled_curve_fixing_uses_explicit_loglinear_and_flat_forward_policy():
+    times = np.array([0.0, 0.25, 0.5])
+    log_discounts = -np.array([[0.0], [0.01], [0.02]])
+    assert _loglinear_flat_forward_discount(times, log_discounts, 0.125) == pytest.approx(
+        [np.exp(-0.005)], rel=0.0, abs=1e-15)
+    assert _loglinear_flat_forward_discount(times, log_discounts, 0.75) == pytest.approx(
+        [np.exp(-0.03)], rel=0.0, abs=1e-15)
+
+
+def test_sampled_curve_fixing_rejects_model_clock_mismatch():
+    curve = DatedCurve(ASOF, 0.047)
+    binding = IborCurveBinding("USD-LIBOR-3M", ql.USDLibor(ql.Period("3M")), curve)
+    params = LGMParams.constant(
+        0.0, 0.03, model_reference_date=ASOF, model_day_counter="ACT/365F",
+        provenance="manual-index-fixing-test",
+    )
+    with pytest.raises(ValueError, match="reference date or model clock differ"):
+        sampled_curve_ibor_fixing(
+            LGM1F(params), binding, asof=ASOF, observation_date=date(2024, 2, 5),
+            state_paths=np.zeros(1), tenor_periods=(ql.Period("3M"), ql.Period("6M")),
+            curve_day_counter=ql.Actual360(),
         )

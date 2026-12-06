@@ -20,7 +20,7 @@ from ingot.reports.minimal_setup_simulation import (
     AggregationScenarioReportValues, NpvCubeReportValues,
     render_aggregation_scenario_data_report, render_npv_cube_report,
 )
-from ingot.scenario_pricing.ibor_fixings import IborCurveBinding, conditional_ibor_fixings
+from ingot.scenario_pricing.ibor_fixings import IborCurveBinding, sampled_curve_ibor_fixing
 
 if TYPE_CHECKING:
     from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import MinimalSetupJointXvaRun
@@ -32,6 +32,9 @@ _AGGREGATION_KEYS = (
     (0, "EUR-EONIA"),        # AggregationScenarioDataType::IndexFixing
     (0, "EUR-EURIBOR-6M"),   # AggregationScenarioDataType::IndexFixing
     (2, ""),                 # AggregationScenarioDataType::Numeraire
+)
+_SCENARIO_INDEX_TENORS = (
+    "3M", "6M", "1Y", "2Y", "3Y", "4Y", "5Y", "7Y", "10Y", "12Y", "15Y", "20Y",
 )
 
 
@@ -107,12 +110,48 @@ def _cube_storage_options(source_simulation: bytes) -> tuple[bool, int]:
     return flow_value == "Y", int(credit_value)
 
 
-def _index_fixings(run: MinimalSetupJointXvaRun, observation_dates: tuple[date, ...]
-                   ) -> dict[str, np.ndarray]:
-    """Bind MinimalSetup indices and curves to generic LGM fixing valuation."""
+def _scenario_index_curve_spec(source_simulation: bytes) -> tuple[ql.Period, ...]:
+    """Resolve the pinned ScenarioSimMarket index-curve interpolation recipe."""
+    root = ET.fromstring(source_simulation)
+    market = root.find("./Market")
+    if market is None:
+        raise ValueError("MinimalSetup simulation Market block is missing")
+    index_block = market.find("./Indices")
+    indices = (() if index_block is None else tuple(
+        (node.text or "").strip() for node in index_block
+    ))
+    yield_curves = market.find("./YieldCurves")
+    curves = () if yield_curves is None else tuple(yield_curves)
+    if (index_block is None or any(node.tag != "Index" for node in index_block)
+            or len(indices) != 3 or indices != (
+                "EUR-EURIBOR-6M", "EUR-EONIA", "GBP-LIBOR-6M")):
+        raise ValueError("MinimalSetup ScenarioSimMarket index selection differs from source")
+    if (yield_curves is None or len(curves) != 1 or curves[0].tag != "Configuration"
+            or curves[0].attrib):
+        raise ValueError("MinimalSetup ScenarioSimMarket requires one default yield-curve recipe")
+    config = curves[0]
+    if tuple(child.tag for child in config) != ("Tenors", "Interpolation", "Extrapolation"):
+        raise ValueError("MinimalSetup ScenarioSimMarket yield-curve recipe has unsupported fields")
+    tenor_tokens = tuple(part.strip().upper() for part in
+                         (config.findtext("./Tenors") or "").split(",") if part.strip())
+    if (tenor_tokens != _SCENARIO_INDEX_TENORS
+            or (config.findtext("./Interpolation") or "").strip() != "LogLinear"
+            or (config.findtext("./Extrapolation") or "").strip() != "Y"):
+        raise ValueError(
+            "MinimalSetup ScenarioSimMarket tenor/interpolation recipe differs from source")
+    return tuple(ql.Period(token) for token in tenor_tokens)
+
+
+def _index_fixings(
+    run: MinimalSetupJointXvaRun,
+    observation_dates: tuple[date, ...],
+    source_simulation: bytes,
+) -> dict[str, np.ndarray]:
+    """Bind source indices to the pinned ORE ScenarioSimMarket projection."""
     from ingot.simulation.lgm import LGM1F
 
     asof = run.contract.asof
+    tenor_periods = _scenario_index_curve_spec(source_simulation)
     model = LGM1F(run.calibration.eur_params)
     state = np.asarray(run.paths.eur_state, dtype=float)
     if state.shape != (len(observation_dates) + 1, len(run.paths.identity.path_ids)):
@@ -127,13 +166,18 @@ def _index_fixings(run: MinimalSetupJointXvaRun, observation_dates: tuple[date, 
             raise ValueError(
                 f"MinimalSetup {binding.name} requires its source ACT/360 forwarding curve"
             )
-    return conditional_ibor_fixings(
-        model,
-        asof=asof,
-        observation_dates=observation_dates,
-        state_paths=state[1:],
-        index_curves=bindings,
-    )
+    # The pinned CrossAssetModelScenarioGenerator floors emitted curve nodes at 1e-5.
+    values: dict[str, np.ndarray] = {}
+    for binding in bindings:
+        values[binding.name] = np.vstack([
+            sampled_curve_ibor_fixing(
+                model, binding, asof=asof, observation_date=day,
+                state_paths=state[row + 1], tenor_periods=tenor_periods,
+                curve_day_counter=ql.Actual360(), minimum_discount_factor=1e-5)
+            for row, day in enumerate(observation_dates)
+        ])
+        values[binding.name].setflags(write=False)
+    return values
 
 
 def render_minimal_setup_simulation_artifacts(
@@ -177,7 +221,7 @@ def render_minimal_setup_simulation_artifacts(
             or np.any(numeraires <= 0) or not np.all(numeraires[0] == 1.0)
             or not np.all(raw_marks[0] == run.contract.npv)):
         raise ValueError("MinimalSetup source marks or numeraires have invalid shape, values, or t0")
-    fixing_values = _index_fixings(run, dates)
+    fixing_values = _index_fixings(run, dates, source_bytes)
     source_hashes = dict(run.source_input_sha256)
     expected_fixings = {"EUR-EONIA", "EUR-EURIBOR-6M"}
     if (set(fixing_values) != expected_fixings or not source_hashes.get("simulation.xml")

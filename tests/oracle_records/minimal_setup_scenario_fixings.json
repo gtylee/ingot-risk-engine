@@ -1,0 +1,23 @@
+{
+  "date_1_means": {
+    "EUR-EONIA": 0.020242843902227563,
+    "EUR-EURIBOR-6M": 0.021099615405851542,
+    "numeraire": 1.0098948298348085
+  },
+  "engine_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "native_scenariodata_sha256": "9d8a450448cc04d39b3a2497eaf84ff3ba9ec1d72f4f6ccda3803444aa407859",
+  "path_count": 1000,
+  "selected_rows": {
+    "date_1_sample_0": {
+      "EUR-EONIA": 0.02024122206144341,
+      "EUR-EURIBOR-6M": 0.021097113859552145,
+      "numeraire": 1.0098935888875502
+    },
+    "date_61_sample_596": {
+      "EUR-EONIA": 0.0570732270548735,
+      "EUR-EURIBOR-6M": 0.05809558508153013,
+      "numeraire": 10.262756903149105
+    }
+  },
+  "simulation_sha256": "da10df8fa5f86244f66a327039f04db61d67e9bea7a9281869a9e48cff13e03c"
+}
