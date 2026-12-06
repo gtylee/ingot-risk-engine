@@ -32,13 +32,6 @@ ASOF = date(2016, 2, 5)
 
 TRADE_MATURITY = date(2036, 3, 3)
 
-PYTHONORE_CREDIT_INPUT_SHA256 = (
-    ("conventions.xml", "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62"),
-    ("curveconfig.xml", "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022"),
-    ("market_20160205_flat.txt", "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a"),
-    ("todaysmarket.xml", "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3"),
-)
-
 _PYTHONORE_CREDIT_ROLES = (
     ("credit:BANK", "Default/EUR/BANK_SR_EUR"),
     ("credit:CPTY_A", "Default/EUR/CPTY_A_SR_EUR"),
@@ -62,17 +55,6 @@ _CPTY_PILLAR = date(2017, 2, 6)
 
 _BANK_HAZARD = 0.01689656957304324
 
-MINIMAL_SETUP_INPUT_SHA256 = (
-    ("conventions.xml", "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62"),
-    ("curveconfig.xml", "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022"),
-    ("fixings_20160205.txt", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
-    ("market_20160205_flat.txt", "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a"),
-    ("netting.xml", "d9d417a2fdde485d22c31a255225b885bbc6e20d8a4043c2e623f99f1a761c34"),
-    ("portfolio_swap.xml", "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e"),
-    ("pricingengine.xml", "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"),
-    ("todaysmarket.xml", "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3"),
-)
-
 NETTING_EXPOSURE_COLUMNS = (
     "#NettingSet", "Date", "Time", "EPE", "ENE", "PFE", "ExpectedCollateral",
     "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
@@ -92,10 +74,10 @@ XVA_COLUMNS = (
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MinimalSetupSource:
-    """Pinned inputs and explicit settings for original MinimalSetup."""
+    """Supported source settings; observed input hashes live on each run."""
 
     source_commit: str = ORE_MINIMAL_SETUP_COMMIT
-    input_sha256: tuple[tuple[str, str], ...] = MINIMAL_SETUP_INPUT_SHA256
+    input_sha256: tuple[tuple[str, str], ...] = ()
     requested_samples: int = 1000
     trade_id: str = "Swap_20y"
     counterparty: str = "CPTY_A"
@@ -106,7 +88,6 @@ class MinimalSetupSource:
     active_csa: bool = False
     mpor_period: str = "0W"
     # MinimalSetup omits this XVA parameter; pinned ORE defaults it to false.
-    # The exact raw input hashes above bind this setting for this source only.
     use_double_precision_cubes: bool = False
     base_currency: str
     discount_curve_id: str
@@ -114,8 +95,12 @@ class MinimalSetupSource:
 
     def __post_init__(self) -> None:
         hashes = tuple(sorted(tuple(x) for x in self.input_sha256))
+        if (len({name for name, _ in hashes}) != len(hashes)
+                or any(not name or len(digest) != 64
+                       or any(char not in "0123456789abcdef" for char in digest.lower())
+                       for name, digest in hashes)):
+            raise ValueError("input_sha256 must contain unique source names and SHA-256 values")
         if (self.source_commit != ORE_MINIMAL_SETUP_COMMIT
-                or hashes != MINIMAL_SETUP_INPUT_SHA256
                 or self.requested_samples != 1000
                 or self.trade_id != "Swap_20y"
                 or self.counterparty != "CPTY_A"
@@ -202,10 +187,7 @@ def _validate_source_market(market: MinimalSetupCreditFundingClosure,
                             sample_dates: tuple[date, ...] = ()) -> None:
     if not isinstance(market, MinimalSetupCreditFundingClosure):
         raise TypeError("source-built MinimalSetup credit/funding closure required")
-    market_hashes=dict(market.source_hashes)
     if (market.asof != ASOF
-            or any(market_hashes.get(name)!=digest
-                   for name,digest in PYTHONORE_CREDIT_INPUT_SHA256)
             or tuple(market.named_roles) != _PYTHONORE_CREDIT_ROLES
             or dict(market.quote_values) != _SOURCE_QUOTES
             or market.bank_pillar != _BANK_PILLAR or market.cpty_pillar != _CPTY_PILLAR

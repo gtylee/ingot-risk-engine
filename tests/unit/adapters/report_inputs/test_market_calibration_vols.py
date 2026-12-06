@@ -23,7 +23,7 @@ def test_raw_minimal_setup_volatility_rows_from_computed_source_targets():
         ("irVol", "SwaptionVolatility/GBP/GBP_SWPTN"),
     ]
     assert [obj.source_quote_values for obj in objects] == [(0.129775,), (0.1,), (0.0015,)]
-    assert [len(obj.source_hashes) for obj in objects] == [8, 6, 6]
+    assert [len(obj.source_hashes) for obj in objects] == [12, 6, 6]
     rows = render_volatility_calibration_rows(objects).splitlines()
     assert rows[0] == (
         "#MarketObjectType,MarketObjectId,ResultId,ResultKey1,ResultKey2,"

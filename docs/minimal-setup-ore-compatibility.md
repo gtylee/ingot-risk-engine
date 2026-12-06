@@ -69,12 +69,15 @@ MinimalSetup capability from parsed ORE configuration. It resolves actual
 currencies, active analytics, simulation model and process parameters, and all
 four selected market roles. A renamed file reference, relocated input tree,
 whitespace-only XML change, or alternate selector spelling is accepted when
-the resolved objects and supported terms are unchanged. Input digests are
-recorded as provenance and bind the files used by each calculation; the raw
-entrypoint digest and filenames do not choose this route. Unsupported engines
-and path counts other than 1,000 fail before output is written. If simulation
-and XVA are both disabled, the route emits only the requested deterministic
-reports.
+the resolved objects and supported terms are unchanged. Market selector
+aliases must resolve to the same object mappings used by both staged pricing
+views. Input digests are recorded as provenance and bind the files used by
+each calculation; the raw entrypoint digest and filenames do not choose this
+route. Unsupported engines and path counts other than 1,000 fail before
+output is written. If simulation and XVA are both disabled, the route emits
+the requested deterministic reports and auxiliary market calibration reports
+unless `outputTodaysMarketCalibration` is explicitly disabled. It emits no
+simulation artifacts in this case.
 
 For the active simulation/XVA profile, it then runs the source-bound joint
 EUR/GBP/GBPEUR path and one-EUR-swap XVA diagnostic. It publishes supported
@@ -89,12 +92,13 @@ PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot \
   /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml
 ```
 
-The command also writes `todaysmarketcalibration.csv` and
-`todaysmarketcalibration_cashflows.csv`, computed from the same raw input
-files. The latter contains the native header only because the selected four
-yield curves are direct-zero curves with no rate-helper cashflows. The
-calibration manifest records the four yield curves, EURGBP FX volatility,
-both swaption volatility objects, and zero helper rows. Cube files use ORE's
+When enabled (the pinned ORE default), the command also writes
+`todaysmarketcalibration.csv` and `todaysmarketcalibration_cashflows.csv`,
+computed from the same raw input files. The latter contains the native header
+only because the selected four yield curves are direct-zero curves with no
+rate-helper cashflows. The calibration manifest records the four yield
+curves, EURGBP FX volatility, both swaption volatility objects, and zero
+helper rows. Cube files use ORE's
 seven-column `#Id,NettingSet,DateIndex,Date,Sample,Depth,Value` schema with
 one t0 row and 81 × 1,000 future rows. The command still exits with status 2:
 the full simulation and XVA acceptance gates remain open pending fresh native

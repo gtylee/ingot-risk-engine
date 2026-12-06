@@ -96,7 +96,7 @@ def test_changed_selected_portfolio_rejected_before_market_use(tmp_path,monkeypa
     portfolio.write_bytes(portfolio.read_bytes().replace(b'Swap_20y',b'Swap_20z'))
     monkeypatch.setattr('ingot.adapters.scenario_inputs.minimal_setup_diagnostic.build_minimal_setup_actual_eur_basket',
                         lambda *args,**kwargs: pytest.fail('market builder used before portfolio guard'))
-    with pytest.raises(UnsupportedInputError,match='portfolio differs from pinned'):
+    with pytest.raises(UnsupportedInputError,match='portfolio terms differ'):
         run_minimal_setup_market_model_diagnostic(tmp_path,PINNED)
 
 
@@ -107,5 +107,5 @@ def test_changed_selected_engine_rejected_before_market_use(tmp_path,monkeypatch
     engine.write_bytes(engine.read_bytes().replace(b'DiscountingSwapEngine',b'WrongSwapEngine'))
     monkeypatch.setattr('ingot.adapters.scenario_inputs.minimal_setup_diagnostic.build_minimal_setup_actual_eur_basket',
                         lambda *args,**kwargs: pytest.fail('market builder used before engine guard'))
-    with pytest.raises(UnsupportedInputError,match='pricing engine differs from pinned'):
+    with pytest.raises(UnsupportedInputError,match='requires DiscountedCashflows/DiscountingSwapEngine'):
         run_minimal_setup_market_model_diagnostic(tmp_path,PINNED)

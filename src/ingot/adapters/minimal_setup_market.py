@@ -17,14 +17,6 @@ from ingot.market_types import BuiltMarket, MarketSnapshot
 
 _EUR_SOURCE_SELECTOR = "libor"
 _GBP_SOURCE_SELECTOR = "default"
-_PINNED_GBP_SOURCE = {
-    "curveconfig.xml": "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022",
-    "conventions.xml": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
-    "todaysmarket.xml": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",
-    "market_20160205_flat.txt": "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a",
-}
-
-
 @dataclass(frozen=True, slots=True)
 class MinimalSetupEurClosure:
     """Source-bound closure for the original EUR direct-zero market roles."""
@@ -103,7 +95,7 @@ def build_minimal_setup_gbp_fx_closure(source_input: Path) -> MinimalSetupGbpFxC
         required_indices=("GBP-SONIA", "GBP-LIBOR-6M", "GBP-LIBOR-3M"),
         required_fx_pairs=(("EUR", "GBP"),),
         expected_selector=_GBP_SOURCE_SELECTOR,
-        expected_resolved_configuration="default", pinned_source=_PINNED_GBP_SOURCE)
+        expected_resolved_configuration="default")
     snapshot = assembly.snapshot
     gbp_discount = snapshot.currency_discount_curves["GBP"]
     gbp_projection = snapshot.index_forward_curves["GBP-LIBOR-6M"]

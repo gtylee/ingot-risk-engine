@@ -87,18 +87,19 @@ def test_independent_bank_cds_and_discount_curve_repricing():
         settings.evaluationDate=previous
 
 
-def test_rejects_changed_credit_quote_and_proxy(tmp_path):
+def test_reprices_changed_credit_quote_and_rejects_unsupported_proxy(tmp_path):
     for name in ('ore.xml','curveconfig.xml','conventions.xml','todaysmarket.xml','market_20160205_flat.txt'):
         (tmp_path/name).write_bytes((SOURCE/name).read_bytes())
     market=tmp_path/'market_20160205_flat.txt'
     market.write_bytes(market.read_bytes().replace(b'BANK/SR/EUR/1Y 0.01',b'BANK/SR/EUR/1Y 0.02'))
-    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
-        build_minimal_setup_credit_funding_closure(tmp_path)
+    changed_quote=build_minimal_setup_credit_funding_closure(tmp_path)
+    assert dict(changed_quote.quote_values)['CDS/CREDIT_SPREAD/BANK/SR/EUR/1Y']==0.02
+    assert changed_quote.bank_hazard!=pytest.approx(0.01689656957304324)
     market.write_bytes((SOURCE/'market_20160205_flat.txt').read_bytes())
     mapping=tmp_path/'todaysmarket.xml'
     mapping.write_bytes(mapping.read_bytes().replace(b'name="CPTY_B">Default/EUR/CPTY_A_SR_EUR',
                                                      b'name="CPTY_B">Default/EUR/BANK_SR_EUR'))
-    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
+    with pytest.raises(UnsupportedInputError,match='CPTY_B role'):
         build_minimal_setup_credit_funding_closure(tmp_path)
 
 

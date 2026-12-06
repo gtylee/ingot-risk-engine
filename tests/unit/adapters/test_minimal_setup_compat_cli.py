@@ -1,4 +1,5 @@
 import csv
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -6,6 +7,7 @@ import shutil
 from xml.etree import ElementTree as ET
 
 import numpy as np
+import pytest
 
 from ingot.cli import main
 from ingot.adapters import minimal_setup_original_cli as original_cli
@@ -18,7 +20,8 @@ PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
 
 def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False,
                    sample_count=None, future_engine=False, custom_outputs=False,
-                   reformat_simulation=False):
+                   reformat_simulation=False, reformat_source_xml=False,
+                   alternate_market=None, disable_market_calibration=False):
     examples=tmp_path/'moved-root'/'Examples'
     case=examples/'MinimalSetup'
     input_dir=case/'Input'
@@ -50,11 +53,29 @@ def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False
         simulation.find("./Parameter[@name='pricingEnginesFile']").text='../../Input/simulation-engine-alt.xml'
         shutil.copyfile(input_dir/'netting.xml',input_dir/'csa-alt.xml')
         ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='csaFile']").text='csa-alt.xml'
+    if alternate_market is not None:
+        market_path=input_dir/('market-alt.xml' if aliases else 'todaysmarket.xml')
+        market=ET.parse(market_path).getroot()
+        for node in list(market):
+            if node.get('id')!='default':
+                continue
+            alias=deepcopy(node)
+            alias.set('id','alternate')
+            if alias.tag=='Configuration':
+                for child in alias:
+                    child.text='alternate'
+            elif alternate_market=='different' and alias.tag=='DiscountingCurves':
+                alias.find("./DiscountingCurve[@currency='EUR']").text='Yield/EUR/EUR6M'
+            market.append(alias)
+        market_path.write_bytes(ET.tostring(market,encoding='utf-8',xml_declaration=True))
     for node in ore.findall('./Markets/Parameter'):
         node.text=selector
     if disabled:
         ore.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text='N'
         ore.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']").text='N'
+    if disable_market_calibration:
+        analytics=ore.find('./Analytics')
+        ET.SubElement(analytics,'Parameter',{'name':'outputTodaysMarketCalibration'}).text='N'
     if custom_outputs:
         names={
             ('npv','outputFileName'):'npv-custom.csv',
@@ -86,6 +107,13 @@ def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False
         simulation=ET.parse(simulation_path).getroot()
         ET.indent(simulation,space='  ')
         simulation_path.write_bytes(ET.tostring(simulation,encoding='utf-8',xml_declaration=True))
+    if reformat_source_xml:
+        for path in (*input_dir.glob('*.xml'),*shared.glob('*.xml')):
+            tree=ET.parse(path)
+            ET.indent(tree,space='  ')
+            path.write_bytes(ET.tostring(tree.getroot(),encoding='utf-8',xml_declaration=True))
+        market_path=input_dir/('quotes-alt.txt' if aliases else 'market_20160205_flat.txt')
+        market_path.write_bytes(market_path.read_bytes()+b'\n# formatting-only quote source change\n')
     return case,input_dir
 
 
@@ -147,6 +175,23 @@ def test_minimal_setup_dispatch_uses_resolved_paths_whitespace_and_market_roles(
     assert set(request.selected_markets.values())=={'default'}
 
 
+@pytest.mark.parametrize('market_variant,accepted', [('same',True),('different',False)])
+def test_market_selector_aliases_must_resolve_to_the_staged_objects(
+    tmp_path,monkeypatch,capsys,market_variant,accepted):
+    case,input_dir=_relocated_case(
+        tmp_path,selector='alternate',alternate_market=market_variant)
+    monkeypatch.chdir(case)
+    if accepted:
+        request=original_cli.resolve_minimal_setup_request(input_dir/'ore.xml')
+        assert set(request.selected_markets.values())=={'alternate'}
+        assert request.resolved_market_signature
+    else:
+        assert original_cli.is_minimal_setup_candidate(input_dir/'ore.xml')
+        assert main([str(input_dir/'ore.xml')])==2
+        assert 'cannot be normalized to the supported libor/default views' in capsys.readouterr().err
+        assert not (case/'Output').exists()
+
+
 def test_future_engine_and_unsupported_samples_fail_before_output(tmp_path,monkeypatch,capsys):
     case,input_dir=_relocated_case(tmp_path,future_engine=True)
     monkeypatch.chdir(case)
@@ -172,19 +217,30 @@ def test_disabled_simulation_emits_no_simulation_outputs_and_honors_report_names
     output=case/'Output'
     names={path.name for path in output.iterdir()}
     assert {'npv-custom.csv','flows-custom.csv','curves-custom.csv',
+            'todaysmarketcalibration.csv','todaysmarketcalibration_cashflows.csv',
             'ingot_minimal_setup_manifest.json'}<=names
     assert not any(name in names for name in (
         'cube-custom.csv.gz','scenarios-custom.csv.gz','rawcube-custom.csv',
         'netcube-custom.csv','xva.csv','rawcube.csv','netcube.csv'))
     manifest=json.loads((output/'ingot_minimal_setup_manifest.json').read_text())
     assert manifest['ordinary_request_complete'] is True
+    assert manifest['computed_market_calibration_reports']==[
+        'todaysmarketcalibration.csv','todaysmarketcalibration_cashflows.csv']
     assert manifest['simulation_outputs_emitted']==[]
+
+    no_cal_case,no_cal_input=_relocated_case(
+        tmp_path/'no-calibration',disabled=True,disable_market_calibration=True)
+    monkeypatch.chdir(no_cal_case)
+    assert main([str(no_cal_input/'ore.xml')])==0
+    no_cal_names={path.name for path in (no_cal_case/'Output').iterdir()}
+    assert 'todaysmarketcalibration.csv' not in no_cal_names
+    assert 'todaysmarketcalibration_cashflows.csv' not in no_cal_names
 
 
 def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     tmp_path,capsys,monkeypatch):
     case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default',custom_outputs=True,
-                                   reformat_simulation=True)
+                                   reformat_simulation=True,reformat_source_xml=True)
     monkeypatch.chdir(case)
     assert main([str(input_dir/'ore.xml')])==2
     output=case/'Output'

@@ -43,6 +43,7 @@ from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setu
 from ingot.portfolio_cube import PortfolioValuationCube
 from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
     value_original_minimal_setup_portfolio)
+from ingot.adapters.minimal_setup_netting import validate_supported_inactive_csa
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
@@ -50,9 +51,6 @@ from ingot.simulation.lgm import LGMParams
 from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.simulation.random_streams import RandomStreamSpec
 from .minimal_setup_swap import MinimalSetupSwapPathValues, price_minimal_setup_swap_paths
-
-
-_NETTING_SHA = "d9d417a2fdde485d22c31a255225b885bbc6e20d8a4043c2e623f99f1a761c34"
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,9 +134,10 @@ def run_minimal_setup_swap_xva(
         raise ValueError("MinimalSetup ore.xml must be a regular provenance source")
     contract = value_original_minimal_setup_portfolio(native, pythonore)
     observations = _observations(native, contract.asof)
-    if (sha256((native / "netting.xml").read_bytes()).hexdigest() != _NETTING_SHA
-            or sha256((pythonore / "netting.xml").read_bytes()).hexdigest() != _NETTING_SHA):
-        raise ValueError("unchanged inactive-CSA MinimalSetup netting.xml required")
+    native_csa = validate_supported_inactive_csa(native / "netting.xml")
+    companion_csa = validate_supported_inactive_csa(pythonore / "netting.xml")
+    if native_csa != companion_csa:
+        raise ValueError("native and companion MinimalSetup CSA terms differ")
     dates = {contract.asof, *observations}
     for row in contract.rows:
         dates.add(row.payment_date)
@@ -270,7 +269,7 @@ def run_minimal_setup_swap_xva(
     hashes = tuple(sorted(("native-" + k, v) for k, v in contract.eur_source_hashes)) + tuple(
         sorted(("pythonore-" + k, v) for k, v in contract.gbp_fx_source_hashes)) + (
         ("simulation.xml", sha256((native / "simulation.xml").read_bytes()).hexdigest()),
-        ("netting.xml", _NETTING_SHA))
+        ("netting.xml", sha256((native / "netting.xml").read_bytes()).hexdigest()))
     return MinimalSetupSwapXvaDiagnostic(contract, actual, eur_fit, gbp_fit,
         fx_target, fx_fit, credit_market, observations, paths, values, cube, exposures,
         adjustment, funding, hashes)

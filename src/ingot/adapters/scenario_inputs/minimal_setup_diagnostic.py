@@ -12,6 +12,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_input import _parse_portfolio
 from ingot.adapters.model_inputs.minimal_setup_eur import (
     MinimalSetupActualCurveBasket,
     build_minimal_setup_actual_eur_basket,
@@ -153,6 +154,8 @@ def run_minimal_setup_market_model_diagnostic(native_input: Path,
     model=_model_inputs(native)
     native_portfolio,native_engine=_selected_source_files(native)
     pinned_portfolio,pinned_engine=_selected_source_files(pinned)
+    if _parse_portfolio(native_portfolio) != _parse_portfolio(pinned_portfolio):
+        raise UnsupportedInputError("MinimalSetup native and pinned portfolio terms differ")
     entrypoints=tuple((label,sha256(path.read_bytes()).hexdigest()) for label,path in (
         ('native:ore.xml',native/'ore.xml'),('pinned:ore.xml',pinned/'ore.xml'),
         ('native:portfolio_swap.xml',native_portfolio),('pinned:portfolio_swap.xml',pinned_portfolio),

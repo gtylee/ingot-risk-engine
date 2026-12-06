@@ -344,9 +344,10 @@ def test_exact_path_result_is_used_and_tampering_is_rejected(source_run):
 def test_wrong_source_settings_or_discount_role_fail_closed(synthetic_components, source_market):
     with pytest.raises(ValueError, match="pinned MinimalSetup"):
         replace(MINIMAL_SETUP_SOURCE, active_csa=True)
-    with pytest.raises(ValueError, match="pinned MinimalSetup"):
-        MinimalSetupSource(input_sha256=(("ore.xml", "0" * 64),),
-                           base_currency="EUR", discount_curve_id="Yield/EUR/EUR1D")
+    changed_provenance = MinimalSetupSource(
+        input_sha256=(("ore.xml", "0" * 64),),
+        base_currency="EUR", discount_curve_id="Yield/EUR/EUR1D")
+    assert changed_provenance.input_sha256 == (("ore.xml", "0" * 64),)
     market = source_market
     changed_market = replace(market, funding_lend=market.cds_discount,
                              funding_borrow=market.cds_discount)

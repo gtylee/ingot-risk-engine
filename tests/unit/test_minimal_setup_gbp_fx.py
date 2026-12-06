@@ -56,18 +56,23 @@ def test_log_linear_discount_extrapolation_and_proxy_selection():
     assert dict(c.named_roles)['discount:GBP']!='Yield/GBP/GBP6M'
 
 
-def test_rejects_changed_quote_and_role(tmp_path):
+def test_reprices_changed_quote_and_rejects_unsupported_role(tmp_path):
     for name in ('ore.xml','curveconfig.xml','conventions.xml','todaysmarket.xml','market_20160205_flat.txt'):
         (tmp_path/name).write_bytes((SOURCE/name).read_bytes())
     market=tmp_path/'market_20160205_flat.txt'
     market.write_bytes(market.read_bytes().replace(b'GBP1D/A365F/1Y 0.025',b'GBP1D/A365F/1Y 0.024'))
-    with pytest.raises(UnsupportedInputError,match='differs from the bounded GBP source'):
-        build_minimal_setup_gbp_fx_closure(tmp_path)
+    changed=build_minimal_setup_gbp_fx_closure(tmp_path)
+    assert dict(changed.quote_values)['ZERO/RATE/GBP/GBP1D/A365F/1Y']==0.024
+    baseline=build_minimal_setup_gbp_fx_closure(SOURCE)
+    changed_maturity=ql.Date.from_date(changed.maturity)
+    baseline_maturity=ql.Date.from_date(baseline.maturity)
+    assert changed.gbp1d.discount(changed_maturity)!=pytest.approx(
+        baseline.gbp1d.discount(baseline_maturity))
     market.write_bytes((SOURCE/'market_20160205_flat.txt').read_bytes())
     today=tmp_path/'todaysmarket.xml'
     today.write_bytes(today.read_bytes().replace(b'GBP-LIBOR-3M">Yield/GBP/GBP6M',
                                                b'GBP-LIBOR-3M">Yield/GBP/GBP1D'))
-    with pytest.raises(UnsupportedInputError,match='differs from the bounded GBP source'):
+    with pytest.raises(UnsupportedInputError,match='one separate projection curve'):
         build_minimal_setup_gbp_fx_closure(tmp_path)
 
 

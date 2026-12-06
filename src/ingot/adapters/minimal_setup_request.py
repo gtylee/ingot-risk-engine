@@ -12,6 +12,9 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.minimal_setup_netting import (
+    UnsupportedNettingRequest, validate_supported_inactive_csa,
+)
 from ingot.adapters.ore_market_selection import resolve_market_roles
 
 
@@ -105,6 +108,7 @@ class MinimalSetupRequest:
     simulation_samples: int | None
     simulation_seed: int | None
     simulation_engine_sha256: str | None
+    output_todays_market_calibration: bool
 
     @property
     def requested_analytics(self) -> tuple[str, ...]:
@@ -136,6 +140,17 @@ def resolve_minimal_setup_request(
                           ("observationModel", "Disable")):
         if setup.get(key) != expected:
             raise UnsupportedMinimalSetupRequest(f"MinimalSetup Setup {key} must be {expected}")
+    analytics_options = _parameters(root, "./Analytics/Parameter", "Analytics")
+    unsupported_analytics_options = (
+        set(analytics_options) - {"outputTodaysMarketCalibration"})
+    if unsupported_analytics_options:
+        raise UnsupportedMinimalSetupRequest(
+            f"unsupported MinimalSetup Analytics parameters: {sorted(unsupported_analytics_options)}")
+    calibration_flag = analytics_options.get("outputTodaysMarketCalibration", "Y").upper()
+    if calibration_flag not in {"Y", "N", "TRUE", "FALSE"}:
+        raise UnsupportedMinimalSetupRequest(
+            "outputTodaysMarketCalibration must be Y/N or true/false")
+    output_todays_market_calibration = calibration_flag in {"Y", "TRUE"}
     input_value = setup.get("inputPath", "")
     if not input_value:
         raise UnsupportedMinimalSetupRequest("Setup inputPath is required")
@@ -159,6 +174,7 @@ def resolve_minimal_setup_request(
 
     analytics_nodes = root.findall("./Analytics/Analytic")
     active: dict[str, Mapping[str, str]] = {}
+    all_analytic_parameters: dict[str, dict[str, str]] = {}
     seen: set[str] = set()
     for node in analytics_nodes:
         kind = (node.get("type") or "").strip()
@@ -166,6 +182,7 @@ def resolve_minimal_setup_request(
             raise UnsupportedMinimalSetupRequest("empty or duplicate Analytics type")
         seen.add(kind)
         params = _parameters(node, "./Parameter", f"Analytics/{kind}")
+        all_analytic_parameters[kind] = params
         active_flag = params.get("active", "N").upper()
         if active_flag not in {"Y", "N"}:
             raise UnsupportedMinimalSetupRequest(f"Analytics/{kind} active must be Y or N")
@@ -186,6 +203,14 @@ def resolve_minimal_setup_request(
     for canonical, parameter in _SETUP_FILES.items():
         files[canonical] = _referenced_file(
             input_root, setup.get(parameter, ""), f"Setup/{parameter}")
+    if not simulation_active and output_todays_market_calibration:
+        inactive_simulation = all_analytic_parameters.get("simulation", {})
+        simulation_config = inactive_simulation.get("simulationConfigFile", "")
+        if not simulation_config:
+            raise UnsupportedMinimalSetupRequest(
+                "market calibration requires the configured simulationConfigFile")
+        files["simulation.xml"] = _referenced_file(
+            input_root, simulation_config, "simulationConfigFile")
     for kind, params in (("npv", active["npv"]), ("cashflow", active["cashflow"]),
                          ("curves", active["curves"])):
         expected_keys = {"active", "outputFileName"}
@@ -220,14 +245,27 @@ def resolve_minimal_setup_request(
         raise UnsupportedMinimalSetupRequest(f"cannot resolve selected ORE market roles: {exc}") from exc
     def role_signature(role):
         return tuple(sorted(
-            (section, tuple(sorted(mapping.values.items())),
-             tuple(sorted(mapping.source_ids.items())))
+            (section, tuple(sorted(mapping.values.items())))
             for section, mapping in role.objects.items()))
     signature = tuple(sorted((name, role_signature(role)) for name, role in roles.items()))
     role_signatures = {role_signature(role) for role in roles.values()}
     if len(role_signatures) != 1:
         raise UnsupportedMinimalSetupRequest(
             "MinimalSetup model and pricing selectors must resolve to one equivalent market")
+    for normalized_selector in ("libor", "default"):
+        normalized_root = ET.fromstring(ET.tostring(root, encoding="utf-8"))
+        for node in normalized_root.findall("./Markets/Parameter"):
+            node.text = normalized_selector
+        try:
+            normalized_roles = resolve_market_roles(normalized_root, files["todaysmarket.xml"])
+        except Exception as exc:
+            raise UnsupportedMinimalSetupRequest(
+                f"cannot resolve normalized {normalized_selector!r} market roles: {exc}") from exc
+        normalized_signature = tuple(sorted(
+            (name, role_signature(role)) for name, role in normalized_roles.items()))
+        if normalized_signature != signature:
+            raise UnsupportedMinimalSetupRequest(
+                "selected market objects cannot be normalized to the supported libor/default views")
 
     simulation_samples = simulation_seed = None
     simulation_engine_sha = None
@@ -284,6 +322,10 @@ def resolve_minimal_setup_request(
                 }.items())):
             raise UnsupportedMinimalSetupRequest("unsupported MinimalSetup XVA request")
         files["netting.xml"] = _referenced_file(input_root, xva["csaFile"], "xva csaFile")
+        try:
+            validate_supported_inactive_csa(files["netting.xml"])
+        except UnsupportedNettingRequest as exc:
+            raise UnsupportedMinimalSetupRequest(str(exc)) from exc
         for name in ("rawCubeOutputFile", "netCubeOutputFile"):
             if not xva[name] or Path(xva[name]).name != xva[name]:
                 raise UnsupportedMinimalSetupRequest(f"xva {name} must be a plain filename")
@@ -303,7 +345,7 @@ def resolve_minimal_setup_request(
         MappingProxyType(active), MappingProxyType(files),
         MappingProxyType(selected_markets), signature, MappingProxyType(hashes),
         simulation_active, xva_active, simulation_samples, simulation_seed,
-        simulation_engine_sha)
+        simulation_engine_sha, output_todays_market_calibration)
 
 
 def resolve_minimal_setup_request_from_input_root(input_root: Path) -> MinimalSetupRequest:

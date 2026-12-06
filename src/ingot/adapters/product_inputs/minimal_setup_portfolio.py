@@ -17,10 +17,6 @@ from ingot.adapters.minimal_setup_market import build_minimal_setup_eur_closure
 from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
 
 
-_PORTFOLIO_SHA256 = "2be22ae603855aad976c04e9e45ccee473c7e9a17a78f0c70679f9bf32fe976e"
-_PRICING_ENGINE_SHA256 = "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"
-
-
 @dataclass(frozen=True, slots=True)
 class MinimalSetupCouponRow:
     trade_id: str
@@ -95,21 +91,18 @@ def _ibor_projection_dates(index: ql.IborIndex, fixing_date: ql.Date,
 
 def _selected_source_files(root: Path) -> tuple[Path, Path]:
     setup = ET.fromstring((root / "ore.xml").read_bytes())
-    for name, expected in (("portfolioFile", "portfolio_swap.xml"),
-                           ("pricingEnginesFile", "pricingengine.xml")):
+    resolved = []
+    for name in ("portfolioFile", "pricingEnginesFile"):
         found = setup.findall(f"./Setup/Parameter[@name='{name}']")
-        if len(found) != 1 or (found[0].text or "").strip() != expected:
-            raise UnsupportedInputError(f"MinimalSetup {name} must select {expected}")
-    portfolio = root / "portfolio_swap.xml"
-    engine = root / "pricingengine.xml"
+        if len(found) != 1 or not (found[0].text or "").strip():
+            raise UnsupportedInputError(f"MinimalSetup {name} must select one source file")
+        reference = Path((found[0].text or "").strip())
+        resolved.append(reference if reference.is_absolute() else root / reference)
+    portfolio, engine = resolved
     for path in (portfolio, engine):
         if path.is_symlink() or not path.is_file():
             raise UnsupportedInputError(f"MinimalSetup {path.name} must be a regular source file")
-    if sha256(portfolio.read_bytes()).hexdigest() != _PORTFOLIO_SHA256:
-        raise UnsupportedInputError("MinimalSetup portfolio differs from pinned source")
     engine_bytes = engine.read_bytes()
-    if sha256(engine_bytes).hexdigest() != _PRICING_ENGINE_SHA256:
-        raise UnsupportedInputError("MinimalSetup pricing engine differs from pinned source")
     configured = ET.fromstring(engine_bytes)
     products = configured.findall("./Product[@type='Swap']")
     if (configured.tag != "PricingEngines" or len(products) != 1
@@ -124,11 +117,11 @@ def value_original_minimal_setup_portfolio(
     native_input: Path, pythonore_input: Path, *,
     coupon_projection: str = "at_par",
 ) -> MinimalSetupPortfolioDiagnostic:
-    """Value original Swap_20y with source-bound curves; no report/XVA routing.
+    """Value the supported one-trade EUR swap from source-bound curves.
 
-    The EUR closure is pinned to native ORE's ``libor`` selector and the GBP/FX
-    closure to PythonORE's ``default`` selector. ORE resolves the former to
-    ``default``; the shared market files and portfolio must be byte identical.
+    The EUR closure uses native ORE's ``libor`` selector and the GBP/FX closure
+    uses PythonORE's ``default`` selector. Their resolved market objects and
+    parsed trade terms must agree; raw hashes are retained as provenance.
     """
     if coupon_projection not in {"at_par", "indexed"}:
         raise ValueError("coupon_projection must be at_par or indexed")
@@ -141,9 +134,12 @@ def value_original_minimal_setup_portfolio(
     shared = set(eur_hashes) & set(gbp_hashes) - {"ore.xml"}
     if any(eur_hashes[name] != gbp_hashes[name] for name in shared):
         raise UnsupportedInputError("MinimalSetup EUR and GBP/FX source market files differ")
-    native_portfolio, _ = _selected_source_files(native_input)
-    _selected_source_files(pythonore_input)
+    native_portfolio, native_engine = _selected_source_files(native_input)
+    companion_portfolio, _ = _selected_source_files(pythonore_input)
     trades = _parse_portfolio(native_portfolio)
+    companion_trades = _parse_portfolio(companion_portfolio)
+    if trades != companion_trades:
+        raise UnsupportedInputError("native and companion MinimalSetup portfolio terms differ")
     if len(trades) != 1 or not isinstance(trades[0], Swap):
         raise UnsupportedInputError("MinimalSetup diagnostic supports exactly one vanilla swap")
     swap = trades[0]
@@ -206,7 +202,9 @@ def value_original_minimal_setup_portfolio(
     return MinimalSetupPortfolioDiagnostic(
         swap.trade_id, eur.snapshot.asof, "EUR", fsum(row.present_value for row in ledger),
         ledger, coupon_projection, eur.source_hashes, gbp_fx.source_hashes,
-        _PORTFOLIO_SHA256, _PRICING_ENGINE_SHA256, gbp_fx.gbp_per_eur)
+        sha256(native_portfolio.read_bytes()).hexdigest(),
+        sha256(native_engine.read_bytes()).hexdigest(),
+        gbp_fx.gbp_per_eur)
 
 
 __all__ = ["MinimalSetupCouponRow", "MinimalSetupPortfolioDiagnostic",

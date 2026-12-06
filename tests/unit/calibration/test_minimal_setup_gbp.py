@@ -108,11 +108,11 @@ def test_actual_gbp_eleven_target_ingot_fit():
      "eleven-point ATM calibration basket differs"),
     ("simulation.xml", '<LGM ccy="default">', '<LGM ccy="other">', "missing for GBP and default"),
     ("todaysmarket.xml", "SwaptionVolatility/GBP/GBP_SWPTN",
-     "SwaptionVolatility/GBP/OTHER", "bounded GBP source"),
+     "SwaptionVolatility/GBP/OTHER", "GBP calibration requires"),
     ("curveconfig.xml", "<VolatilityType>Normal</VolatilityType>",
-     "<VolatilityType>Lognormal</VolatilityType>", "bounded GBP source"),
+     "<VolatilityType>Lognormal</VolatilityType>", "VolatilityType=Normal"),
     ("market_20160205_flat.txt", "SWAPTION/RATE_NVOL/GBP/1Y/1Y/ATM",
-     "SWAPTION/RATE_NVOL/GBP/1Y/2Y/ATM", "bounded GBP source"),
+     "SWAPTION/RATE_NVOL/GBP/1Y/2Y/ATM", "missing or duplicate GBP normal-vol observation"),
 ])
 def test_selected_gbp_source_mutations_fail_closed(tmp_path, filename, old, new, expected):
     source = tmp_path / "Input"

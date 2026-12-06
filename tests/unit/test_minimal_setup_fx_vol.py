@@ -67,7 +67,7 @@ def test_independent_atmf_black_prices_and_clock_distinction(actual):
     assert actual.targets[0].target_eur_per_gbp == pytest.approx(.06243740605692408,abs=2e-14)
 
 
-def test_simulation_hash_is_provenance_but_unsupported_fx_terms_reject(tmp_path):
+def test_simulation_hash_is_provenance_but_unsupported_fx_terms_reject(tmp_path,actual):
     if not ENGINE.exists() or not GBP_PIN.exists():
         pytest.skip('pinned MinimalSetup source snapshots unavailable')
     for name in ('ore.xml','curveconfig.xml','conventions.xml','todaysmarket.xml',
@@ -91,5 +91,7 @@ def test_simulation_hash_is_provenance_but_unsupported_fx_terms_reject(tmp_path)
         (other/name).write_bytes((GBP_PIN/name).read_bytes())
     market=other/'market_20160205_flat.txt'
     market.write_bytes(market.read_bytes()+b'\n# changed\n')
-    with pytest.raises(UnsupportedInputError,match='differs from pinned'):
-        build_minimal_setup_eurgbp_fx_vol(ENGINE,other)
+    comment_only=build_minimal_setup_eurgbp_fx_vol(ENGINE,other)
+    assert comment_only.targets==actual.targets
+    assert dict(comment_only.source_hashes)['gbp_pin_market_20160205_flat.txt'] == sha256(
+        market.read_bytes()).hexdigest()

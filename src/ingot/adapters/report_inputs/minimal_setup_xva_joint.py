@@ -24,7 +24,7 @@ from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
                                     compute_cva_dva, numeraire_paths_from_date_path)
 from ingot.adapters.market_inputs.minimal_setup_credit import MinimalSetupCreditFundingClosure
 from ingot.adapters.report_inputs.minimal_setup_xva_processing import MinimalSetupXvaOutput, _path_cube_sha256, _postprocess_components
-from ingot.adapters.report_inputs.minimal_setup_xva_source import ASOF, MINIMAL_SETUP_INPUT_SHA256, MINIMAL_SETUP_SOURCE, MinimalSetupCreditCurves, MinimalSetupDiscountFactors, PYTHONORE_CREDIT_INPUT_SHA256
+from ingot.adapters.report_inputs.minimal_setup_xva_source import ASOF, MINIMAL_SETUP_SOURCE, MinimalSetupCreditCurves, MinimalSetupDiscountFactors
 
 def postprocess_minimal_setup_joint(
     run: "MinimalSetupJointXvaRun",
@@ -41,9 +41,7 @@ def postprocess_minimal_setup_joint(
         raise TypeError("MinimalSetup joint XVA post-processing requires its typed source run")
     source = MINIMAL_SETUP_SOURCE
     raw_hashes=dict(run.source_input_sha256)
-    expected_input_hashes=dict(MINIMAL_SETUP_INPUT_SHA256)
-    if (any(raw_hashes.get(name)!=digest for name,digest in expected_input_hashes.items())
-            or run.contract.trade_id != source.trade_id
+    if (run.contract.trade_id != source.trade_id
             or run.contract.asof != ASOF or run.contract.currency != "EUR"
             or run.contract.coupon_projection != "at_par"
             or run.paths.source_simulation_sha256

@@ -86,7 +86,12 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
     run_id=f"minimal-setup-ordinary:{source_sha}:{request.simulation_samples or 0}:{request.simulation_seed or 0}"
     source_views,native,companion=resolved_minimal_setup_source_views(request)
     reports=render_original_minimal_setup_reports(native,companion)
+    calibration_reports=(build_minimal_setup_default_calibration_reports(native,companion)
+                         if request.output_todays_market_calibration else None)
     if not request.simulation_active:
+        unavailable_report_details=tuple(
+            item for item in reports.unavailable_report_details
+            if item[0]!="curves:today_market_calibration")
         result={
                 "schema":"ingot-minimal-setup-ordinary-cli-diagnostic-v2",
                 "source_ore_xml_sha256":source_sha,
@@ -104,18 +109,31 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
                 "ordinary_request_complete":True,
                 "requested_analytics":reports.requested_analytics,
                 "computed_deterministic_reports":reports.report_analytics,
+                "computed_market_calibration_reports":(
+                    (MARKET_CALIBRATION_FILENAME,MARKET_CALIBRATION_CASHFLOWS_FILENAME)
+                    if calibration_reports is not None else ()),
+                "market_calibration_manifest":({
+                    "yield_curve_ids":calibration_reports.manifest.yield_curve_ids,
+                    "fx_vol_ids":calibration_reports.manifest.fx_vol_ids,
+                    "ir_vol_ids":calibration_reports.manifest.ir_vol_ids,
+                    "helper_cashflow_rows":max(
+                        0,len(calibration_reports.helper_cashflows_csv.splitlines())-1),
+                } if calibration_reports is not None else None),
+                "unavailable_report_details":unavailable_report_details,
                 "blocked_analytics":[],
                 "simulation_outputs_emitted":[],
                 "native_ore_executable_run":False,
                 "reference_outputs_read":False,
             }
         content=dict(reports.reports)
+        if calibration_reports is not None:
+            content[MARKET_CALIBRATION_FILENAME]=calibration_reports.market_calibration_csv
+            content[MARKET_CALIBRATION_CASHFLOWS_FILENAME]=calibration_reports.helper_cashflows_csv
         content["ingot_minimal_setup_manifest.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
         rename_minimal_setup_outputs(content,request)
         write_minimal_setup_outputs(content,output_dir)
         source_views.cleanup()
         return result
-    calibration_reports=build_minimal_setup_default_calibration_reports(native,companion)
     from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
         postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
     from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import (
@@ -181,14 +199,15 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "requested_analytics":reports.requested_analytics,
         "computed_deterministic_reports":reports.report_analytics,
         "computed_market_calibration_reports":(
-            MARKET_CALIBRATION_FILENAME,MARKET_CALIBRATION_CASHFLOWS_FILENAME),
-        "market_calibration_manifest":{
+            (MARKET_CALIBRATION_FILENAME,MARKET_CALIBRATION_CASHFLOWS_FILENAME)
+            if calibration_reports is not None else ()),
+        "market_calibration_manifest":({
             "yield_curve_ids":calibration_reports.manifest.yield_curve_ids,
             "fx_vol_ids":calibration_reports.manifest.fx_vol_ids,
             "ir_vol_ids":calibration_reports.manifest.ir_vol_ids,
             "helper_cashflow_rows":max(
                 0,len(calibration_reports.helper_cashflows_csv.splitlines())-1),
-        },
+        } if calibration_reports is not None else None),
         "computed_pathwise_diagnostic":joint_run.scope,
         "computed_pathwise_reports":(
             request.analytics["xva"]["rawCubeOutputFile"],
@@ -257,8 +276,9 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "reference_outputs_read":False,
     }
     content=dict(reports.reports)
-    content[MARKET_CALIBRATION_FILENAME]=calibration_reports.market_calibration_csv
-    content[MARKET_CALIBRATION_CASHFLOWS_FILENAME]=calibration_reports.helper_cashflows_csv
+    if calibration_reports is not None:
+        content[MARKET_CALIBRATION_FILENAME]=calibration_reports.market_calibration_csv
+        content[MARKET_CALIBRATION_CASHFLOWS_FILENAME]=calibration_reports.helper_cashflows_csv
     content["cube.csv.gz"]=simulation_cube_gzip
     content["scenariodata.csv.gz"]=scenario_data_gzip
     content["rawcube.csv"],content["netcube.csv"] = render_minimal_setup_joint_cubes(

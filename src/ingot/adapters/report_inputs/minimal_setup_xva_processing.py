@@ -23,7 +23,7 @@ from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
                                     aggregate_exposures,
                                     compute_cva_dva, numeraire_paths_from_date_path)
 from ingot.adapters.market_inputs.minimal_setup_credit import MinimalSetupCreditFundingClosure
-from ingot.adapters.report_inputs.minimal_setup_xva_source import ASOF, MINIMAL_SETUP_SOURCE, MinimalSetupCreditCurves, MinimalSetupDiscountFactors, MinimalSetupSource, NETTING_EXPOSURE_COLUMNS, PYTHONORE_CREDIT_INPUT_SHA256, PYTHONORE_MINIMAL_SETUP_COMMIT, TRADE_EXPOSURE_COLUMNS, TRADE_MATURITY, XVA_COLUMNS, _validate_source_market
+from ingot.adapters.report_inputs.minimal_setup_xva_source import ASOF, MINIMAL_SETUP_SOURCE, MinimalSetupCreditCurves, MinimalSetupDiscountFactors, MinimalSetupSource, NETTING_EXPOSURE_COLUMNS, PYTHONORE_MINIMAL_SETUP_COMMIT, TRADE_EXPOSURE_COLUMNS, TRADE_MATURITY, XVA_COLUMNS, _validate_source_market
 
 @dataclass(frozen=True, slots=True)
 class OreCsvTable:
@@ -303,7 +303,7 @@ def _postprocess_components(
         else "DIAGNOSTIC_ONLY_SAMPLE_COUNT_MISMATCH",
         source.source_commit, source.input_sha256, path_cube_sha256,
         PYTHONORE_MINIMAL_SETUP_COMMIT,
-        tuple(sorted(credit_market_input_sha256 or PYTHONORE_CREDIT_INPUT_SHA256)),
+        tuple(sorted(credit_market_input_sha256 or ())),
         credit_market_sha256, run_id, initial_npv,
         initial_npv if simulation_t0_npv is None else simulation_t0_npv,
     )

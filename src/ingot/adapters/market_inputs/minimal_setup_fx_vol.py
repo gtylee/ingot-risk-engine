@@ -17,15 +17,6 @@ from ingot.market.minimal_setup_fx_vol import MinimalFxTarget, MinimalFxVolClosu
 from ingot.products.fx_black import FxBlackExpiry, FxBlackTargetSpec, build_fx_black_targets
 
 
-_PINNED_COMMON = {
-    "curveconfig.xml": "3570f2ab573292cc58311ba88c9f0c50972c6925614217984ec79fe659a01022",
-    "conventions.xml": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
-    "todaysmarket.xml": "782a7b6a9bc7ee6ef9fe2bdf586a84ba9824f84d54634d379056749e811d44d3",
-    "market_20160205_flat.txt": "8fcf97652cf938b692a777c05525d8664d46ab6cb1a973ececce4dfd5d66b85a",
-}
-_PRICING_SHA = "f9b9a6e13cd853c38dc2badf83af764134eee8ed8c791ca4daa3c5e77c5a64ba"
-
-
 def _read(path: Path, label: str) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise UnsupportedInputError(f"{label} must be a regular source file")
@@ -37,6 +28,42 @@ def _one(root: ET.Element, path: str, label: str) -> ET.Element:
     if len(found) != 1:
         raise UnsupportedInputError(f"exactly one {label} is required")
     return found[0]
+
+
+def _semantic_xml(data: bytes):
+    """Return ordered XML content with indentation and comments omitted."""
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise UnsupportedInputError("invalid MinimalSetup market XML") from exc
+
+    def visit(node):
+        return (node.tag, tuple(sorted(node.attrib.items())),
+                (node.text or "").strip(), tuple(visit(child) for child in node))
+
+    return visit(root)
+
+
+def _semantic_market(data: bytes):
+    rows = []
+    try:
+        lines = data.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise UnsupportedInputError("MinimalSetup market data must be UTF-8") from exc
+    for number, line in enumerate(lines, start=1):
+        fields = line.partition("#")[0].split()
+        if not fields:
+            continue
+        if len(fields) != 3:
+            raise UnsupportedInputError(f"invalid MinimalSetup market row on line {number}")
+        try:
+            value = float(fields[2])
+        except ValueError as exc:
+            raise UnsupportedInputError(f"invalid MinimalSetup market value on line {number}") from exc
+        if not isfinite(value):
+            raise UnsupportedInputError(f"nonfinite MinimalSetup market value on line {number}")
+        rows.append((fields[0], fields[1], value.hex()))
+    return tuple(sorted(rows))
 
 
 def _value(root: ET.Element, path: str, expected: str, label: str) -> None:
@@ -100,14 +127,12 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
     gbp_files = {name: _read(gbp_source / name, f"GBP {name}") for name in (
         "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
         "market_20160205_flat.txt")}
-    for name, expected in _PINNED_COMMON.items():
-        if sha256(source_files[name]).hexdigest() != expected or sha256(gbp_files[name]).hexdigest() != expected:
-            raise UnsupportedInputError(f"{name} differs from pinned MinimalSetup source")
-    if sha256(source_files["pricingengine.xml"]).hexdigest() != _PRICING_SHA:
-        raise UnsupportedInputError("pricingengine.xml differs from pinned MinimalSetup")
-    for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml", "market_20160205_flat.txt"):
-        if source_files[name] != gbp_files[name]:
-            raise UnsupportedInputError("EUR and GBP raw market source identities differ")
+    for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml"):
+        if _semantic_xml(source_files[name]) != _semantic_xml(gbp_files[name]):
+            raise UnsupportedInputError("EUR and GBP market XML semantics differ")
+    if _semantic_market(source_files["market_20160205_flat.txt"]
+                        ) != _semantic_market(gbp_files["market_20160205_flat.txt"]):
+        raise UnsupportedInputError("EUR and GBP market quote values differ")
 
     ore = ET.fromstring(source_files["ore.xml"])
     pythonore_ore = ET.fromstring(gbp_files["ore.xml"])
@@ -207,8 +232,9 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
         item.domestic_time, item.target_price, item.independent_price, item.price_residual)
         for item in target_set.targets)
     hashes = tuple(sorted((name, sha256(data).hexdigest())
-                          for name, data in source_files.items())) + (
-        ("gbp_pin_ore.xml", sha256(gbp_files["ore.xml"]).hexdigest()),)
+                          for name, data in source_files.items())) + tuple(
+        sorted((f"gbp_pin_{name}", sha256(data).hexdigest())
+               for name, data in gbp_files.items()))
     return MinimalFxVolClosure(
         asof, f"{source_domestic}{source_foreign}", f"{foreign}{domestic}", quote_id,
         quote_vol, quote_expiry, target_set.quote_residual, targets, hashes,

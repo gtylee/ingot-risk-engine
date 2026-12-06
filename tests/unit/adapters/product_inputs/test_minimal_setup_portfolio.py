@@ -2,6 +2,7 @@
 from datetime import date
 from pathlib import Path
 from shutil import copy2
+from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 import pytest
@@ -85,15 +86,40 @@ def test_unsupported_projection_rejected():
                                                 coupon_projection="guess")
 
 
-def test_changed_original_portfolio_fails_source_binding(tmp_path):
+def test_different_native_and_companion_portfolio_terms_reject(tmp_path):
     for name in ("ore.xml", "todaysmarket.xml", "curveconfig.xml",
                  "conventions.xml", "market_20160205_flat.txt", "portfolio_swap.xml",
                  "pricingengine.xml"):
         copy2(NATIVE / name, tmp_path / name)
     path = tmp_path / "portfolio_swap.xml"
     path.write_text(path.read_text().replace("0.021", "0.022"))
-    with pytest.raises(UnsupportedInputError, match="portfolio differs from pinned source"):
+    with pytest.raises(UnsupportedInputError, match="portfolio terms differ"):
         value_original_minimal_setup_portfolio(tmp_path, PYTHONORE)
+
+
+def test_xml_formatting_changes_preserve_portfolio_valuation(tmp_path):
+    sources=("ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+             "market_20160205_flat.txt", "portfolio_swap.xml", "pricingengine.xml")
+    roots=[]
+    for label, source in (("native",NATIVE), ("companion",PYTHONORE)):
+        root=tmp_path/label
+        root.mkdir()
+        for name in sources:
+            copy2(source/name,root/name)
+        for name in ("ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+                     "portfolio_swap.xml", "pricingengine.xml"):
+            tree=ET.parse(root/name)
+            ET.indent(tree,space="  ")
+            (root/name).write_bytes(ET.tostring(
+                tree.getroot(),encoding="utf-8",xml_declaration=True))
+        market=root/"market_20160205_flat.txt"
+        market.write_bytes(market.read_bytes()+b"\n# formatting-only provenance change\n")
+        roots.append(root)
+    baseline=value_original_minimal_setup_portfolio(NATIVE,PYTHONORE)
+    reformatted=value_original_minimal_setup_portfolio(*roots)
+    assert reformatted.npv==pytest.approx(baseline.npv,abs=1e-12)
+    assert reformatted.portfolio_sha256 != baseline.portfolio_sha256
+    assert reformatted.pricing_engine_sha256 != baseline.pricing_engine_sha256
 
 
 @pytest.mark.parametrize("field, before, after", [
@@ -109,7 +135,7 @@ def test_changed_selected_source_file_rejected(tmp_path, field, before, after):
     setup.write_text(setup.read_text().replace(
         f'<Parameter name="{field}">{before}</Parameter>',
         f'<Parameter name="{field}">{after}</Parameter>'))
-    with pytest.raises(UnsupportedInputError, match=field):
+    with pytest.raises(UnsupportedInputError, match="regular source file"):
         value_original_minimal_setup_portfolio(tmp_path, PYTHONORE)
 
 
@@ -121,5 +147,5 @@ def test_changed_discounting_swap_engine_rejected(tmp_path):
     engine = tmp_path / "pricingengine.xml"
     engine.write_text(engine.read_text().replace(
         "<Engine>DiscountingSwapEngine</Engine>", "<Engine>OtherEngine</Engine>"))
-    with pytest.raises(UnsupportedInputError, match="pricing engine differs from pinned source"):
+    with pytest.raises(UnsupportedInputError, match="requires DiscountedCashflows/DiscountingSwapEngine"):
         value_original_minimal_setup_portfolio(tmp_path, PYTHONORE)
