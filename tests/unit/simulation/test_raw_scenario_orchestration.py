@@ -9,7 +9,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.exposure import (CreditInputs, NettingAssignments, TradeMarkCube,
                             aggregate_exposures, compute_cva_dva, deflate_marks,
                             numeraire_paths_from_scenario)
-from ingot.market import _continuous_day_count_time, build_continuous_curve_view
+from ingot.market import build_continuous_curve_view
+from ingot.market.ql_conventions import _continuous_day_count_time
 from ingot.scenario_pricing import CONTRACTUAL_PERIOD_FORWARD
 from ingot.adapters.scenario_inputs.orchestration import price_raw_eur_swap_scenarios
 from ingot.simulation import LGM1F, LGMParams
