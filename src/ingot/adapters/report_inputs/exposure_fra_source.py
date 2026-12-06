@@ -7,12 +7,9 @@ and XVA requests are reported as unsupported instead of being hidden or
 replaced with partial output.
 """
 from __future__ import annotations
-import csv
-import io
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -23,50 +20,11 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraPricingDiagnostic,
     price_original_exposure_fra,
 )
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 from ingot.adapters.report_inputs.exposure_fra_types import ExposureFraReportError
 
-def _active_analytics(root: ET.Element) -> dict[str, ET.Element]:
-    found: dict[str, ET.Element] = {}
-    for analytic in root.findall("./Analytics/Analytic"):
-        name = analytic.get("type")
-        if not name or name in found:
-            raise ExposureFraReportError("original FRA analytics contain a missing or duplicate type")
-        found[name] = analytic
-    return found
-
-def _parameter(analytic: ET.Element, name: str, default: str | None = None) -> str | None:
-    values = analytic.findall(f"./Parameter[@name='{name}']")
-    if len(values) > 1:
-        raise ExposureFraReportError(f"duplicate {analytic.get('type')} parameter {name}")
-    return (values[0].text or "").strip() if values else default
-
-def _relative_output(analytic: ET.Element, default: str) -> str:
-    value = _parameter(analytic, "outputFileName", default)
-    assert value is not None
-    path = Path(value)
-    if path.is_absolute() or ".." in path.parts or not value:
-        raise ExposureFraReportError(f"unsafe {analytic.get('type')} output file name")
-    return value
-
-def _active(analytic: ET.Element) -> bool:
-    flag = _parameter(analytic, "active")
-    if flag not in {"Y", "N"}:
-        raise ExposureFraReportError(f"{analytic.get('type')} analytic has no valid active flag")
-    return flag == "Y"
-
 def _date(value: str) -> date:
     return date.fromisoformat(value) if "-" in value else date(int(value[:4]), int(value[4:6]), int(value[6:8]))
-
-def _finite(value: float, label: str) -> float:
-    value = float(value)
-    if not isfinite(value):
-        raise ExposureFraReportError(f"non-finite {label} in FRA report")
-    return value
-
-def _fixed(value: float, places: int, label: str) -> str:
-    return format(_finite(value, label), f".{places}f")
 
 def _raw_metadata(root: ET.Element, source: ExposureFraPricingDiagnostic):
     trades = root.findall("./Portfolio/Trade")

@@ -1,0 +1,65 @@
+"""Typed projection of the report settings present in an ORE XML request."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+
+
+class OreReportRequestError(ValueError):
+    """An ORE report selection cannot be represented safely."""
+
+
+@dataclass(frozen=True, slots=True)
+class OreAnalyticRequest:
+    name: str
+    active_flag: str | None
+    parameters: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        parameters = dict(self.parameters)
+        if (not self.name or any(not key for key in parameters)
+                or len(parameters) != len(self.parameters)
+                or (self.active_flag is not None and not self.active_flag)):
+            raise OreReportRequestError("ORE analytic request has invalid identity or parameters")
+        object.__setattr__(self, "parameters", MappingProxyType(parameters))
+
+    @property
+    def active(self) -> bool:
+        if self.active_flag not in {"Y", "N"}:
+            raise OreReportRequestError(f"{self.name} analytic has no active flag")
+        return self.active_flag == "Y"
+
+    def parameter(self, name: str, default: str | None = None) -> str | None:
+        return self.parameters.get(name, default)
+
+    def output_file(self, default: str) -> str:
+        value = self.parameter("outputFileName", default)
+        assert value is not None
+        path = Path(value)
+        if not value or path.is_absolute() or ".." in path.parts:
+            raise OreReportRequestError(f"unsafe {self.name} output file name")
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class OreReportRequest:
+    analytics: tuple[OreAnalyticRequest, ...]
+
+    def __post_init__(self) -> None:
+        analytics = tuple(self.analytics)
+        if (not analytics or any(not isinstance(item, OreAnalyticRequest) for item in analytics)
+                or len({item.name for item in analytics}) != len(analytics)):
+            raise OreReportRequestError("ORE report request requires unique typed analytics")
+        object.__setattr__(self, "analytics", analytics)
+
+    @property
+    def by_name(self) -> Mapping[str, OreAnalyticRequest]:
+        return MappingProxyType({item.name: item for item in self.analytics})
+
+    @property
+    def base_currency(self) -> str | None:
+        npv = self.by_name.get("npv")
+        value = npv.parameter("baseCurrency") if npv is not None else None
+        return value.upper() if value else None

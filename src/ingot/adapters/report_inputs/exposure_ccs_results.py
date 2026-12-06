@@ -27,34 +27,32 @@ from ingot.adapters.product_inputs.ore_ccs import UnsupportedCCSContract, compil
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathValues
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
-from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
+from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.reports.ore_request import OreReportRequestError
 from ingot.adapters.report_inputs.exposure_ccs_types import ExposureCCSReportError
 
 def _ql_date(value: date) -> ql.Date:
     return ql.Date(value.day, value.month, value.year)
 
-def _source_analytics(root: ET.Element) -> None:
-    def parameters(kind: str) -> dict[str, str]:
-        nodes = root.findall(f"./Analytics/Analytic[@type='{kind}']")
-        if len(nodes) != 1:
-            raise ExposureCCSReportError(f"raw ore_ccs.xml must select one {kind} analytic")
-        values: dict[str, str] = {}
-        for node in nodes[0].findall("./Parameter"):
-            name = node.get("name")
-            if not name or name in values:
-                raise ExposureCCSReportError(f"duplicate or unnamed {kind} report parameter")
-            values[name] = (node.text or "").strip()
-        return values
-
-    npv = parameters("npv")
-    cashflow = parameters("cashflow")
-    if (npv.get("active") != "Y" or npv.get("additionalResults") != "Y"
-            or npv.get("additionalResultsReportPrecision") != "12"
-            or cashflow.get("active") != "Y"):
-        raise ExposureCCSReportError("raw CCS request must enable NPV additionalResults and cashflow reports")
-    if (npv.get("baseCurrency") != "EUR" or npv.get("outputFileName") != "npv.csv"
-            or cashflow.get("outputFileName") != "flows.csv"):
-        raise ExposureCCSReportError("raw CCS report request differs from the pinned output contract")
+def _source_analytics(root: ET.Element):
+    try:
+        request = read_ore_report_request(root)
+        npv = request.by_name.get("npv")
+        cashflow = request.by_name.get("cashflow")
+        if npv is None or cashflow is None or not npv.active or not cashflow.active:
+            raise ExposureCCSReportError(
+                "raw CCS request must enable NPV additionalResults and cashflow reports")
+        if (npv.parameter("additionalResults") != "Y"
+                or npv.parameter("additionalResultsReportPrecision") != "12"):
+            raise ExposureCCSReportError(
+                "raw CCS request must enable NPV additionalResults and cashflow reports")
+        if (request.base_currency != "EUR"
+                or npv.output_file("npv.csv") != "npv.csv"
+                or cashflow.output_file("flows.csv") != "flows.csv"):
+            raise ExposureCCSReportError("raw CCS report request differs from the pinned output contract")
+        return request
+    except OreReportRequestError as exc:
+        raise ExposureCCSReportError(str(exc)) from exc
 
 def _source_asof(root: ET.Element) -> date:
     nodes = root.findall("./Setup/Parameter[@name='asofDate']")

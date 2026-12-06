@@ -19,15 +19,14 @@ from ingot.domain import CapFloorTrade, FXForward, Swap
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
-from ingot.reports.ore_csv_schema import (
-    NPV_COLUMNS, NA, _csv, _maturity_time, _num,
-)
+from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
+from ingot.reports.ore_csv_schema import _maturity_time
 
 
 def _render_npv(result: PricingResult) -> str:
     """Render one NPV row per trade using typed local/base valuations."""
     valuations = {valuation.trade_id: valuation for valuation in result.valuations}
-    rows = []
+    rows: list[OreNpvReportRow] = []
     for trade in result.trades:
         valuation = valuations.get(trade.trade_id)
         if valuation is None:
@@ -39,20 +38,17 @@ def _render_npv(result: PricingResult) -> str:
         notional = valuation.notional
         notional_currency = valuation.notional_currency
         notional_base = valuation.notional_base
-        rows.append({
-            "#TradeId": trade.trade_id,
-            "TradeType": "Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxForward",
-            "Maturity": maturity.isoformat(),
-            "MaturityTime": format(_maturity_time(result.context.asof, maturity), ".6f"),
-            "NPV": _num(npv), "NpvCurrency": currency,
-            "NPV(Base)": _num(npv_base) if npv_base is not None else NA,
-            "BaseCurrency": result.context.base_currency,
-            "Notional": _num(notional),
-            "NotionalCurrency": notional_currency,
-            "Notional(Base)": _num(notional_base) if notional_base is not None else NA,
-            "NettingSet": trade.netting_set, "CounterParty": trade.counterparty,
-        })
-    return _csv(NPV_COLUMNS, rows)
+        rows.append(OreNpvReportRow(
+            trade_id=trade.trade_id,
+            trade_type="Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxForward",
+            maturity=maturity,
+            maturity_time=_maturity_time(result.context.asof, maturity),
+            npv_local=npv, npv_currency=currency, npv_base=npv_base,
+            base_currency=result.context.base_currency, notional=notional,
+            notional_currency=notional_currency, notional_base=notional_base,
+            netting_set=trade.netting_set, counterparty=trade.counterparty,
+        ))
+    return render_ore_npv_report(rows, number_format=OreNpvNumberFormat.CORE_SIGNIFICANT)
 
 
 def _render_flows(result: PricingResult) -> str:

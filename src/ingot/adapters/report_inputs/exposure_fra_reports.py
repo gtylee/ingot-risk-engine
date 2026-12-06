@@ -21,24 +21,28 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraPricingDiagnostic,
     price_original_exposure_fra,
 )
+from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
-from ingot.reports.ore_csv_schema import NPV_COLUMNS, _csv, _maturity_time
+from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
+from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequestError
+from ingot.reports.ore_csv_schema import _maturity_time
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
-from ingot.adapters.report_inputs.exposure_fra_source import _active, _active_analytics, _fixed, _parameter, _raw_metadata, _relative_output
+from ingot.adapters.report_inputs.exposure_fra_source import _raw_metadata
 from ingot.adapters.report_inputs.exposure_fra_types import COMPLETE, ExposureFraAnalyticStatus, ExposureFraReportBundle, ExposureFraReportError, INACTIVE, UNSUPPORTED
 
-def _npv_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, ET.Element],
+def _npv_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnalyticRequest],
              metadata: dict[str, dict[str, object]]) -> tuple[str, int]:
     request = analytics.get("npv")
-    if request is None or not _active(request):
+    if request is None or not request.active:
         raise ExposureFraReportError("the original FRA NPV analytic must be active")
-    if _parameter(request, "baseCurrency", "EUR") != "EUR":
+    base_currency = request.parameter("baseCurrency")
+    if base_currency != "EUR":
         raise ExposureFraReportError("only the original EUR NPV report basis is supported")
     asof = source.market.asof
     role = source.market.roles["pricing"]
-    rows = []
+    rows: list[OreNpvReportRow] = []
     for trade_id in sorted(metadata):
         item = metadata[trade_id]
         local_currency = str(item["currency"])
@@ -53,22 +57,17 @@ def _npv_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, ET.Eleme
         notional_base = notional * fx_to_base
         maturity = item["maturity"]
         assert isinstance(maturity, date)
-        rows.append({
-            "#TradeId": trade_id,
-            "TradeType": item["trade_type"],
-            "Maturity": maturity.isoformat(),
-            "MaturityTime": _fixed(_maturity_time(asof, maturity), 6, "maturity time"),
-            "NPV": _fixed(local_npv, 6, "local NPV"),
-            "NpvCurrency": local_currency,
-            "NPV(Base)": _fixed(base_npv, 6, "base NPV"),
-            "BaseCurrency": "EUR",
-            "Notional": _fixed(notional, 2, "notional"),
-            "NotionalCurrency": local_currency,
-            "Notional(Base)": _fixed(notional_base, 2, "base notional"),
-            "NettingSet": item["netting_set"],
-            "CounterParty": item["counterparty"],
-        })
-    return _csv(NPV_COLUMNS, rows), len(rows)
+        rows.append(OreNpvReportRow(
+            trade_id=trade_id, trade_type=str(item["trade_type"]), maturity=maturity,
+            maturity_time=_maturity_time(asof, maturity), npv_local=local_npv,
+            npv_currency=local_currency, npv_base=base_npv, base_currency=base_currency,
+            notional=notional, notional_currency=local_currency,
+            notional_base=notional_base, netting_set=str(item["netting_set"]),
+            counterparty=str(item["counterparty"]),
+        ))
+    return render_ore_npv_report(
+        rows, number_format=OreNpvNumberFormat.SOURCE_FIXED,
+    ), len(rows)
 
 def _accrual_fraction(row: ExposureFraCashflow, leg_kind: str) -> float:
     start, end = ql.Date.from_date(row.accrual_start), ql.Date.from_date(row.accrual_end)
@@ -76,12 +75,12 @@ def _accrual_fraction(row: ExposureFraCashflow, leg_kind: str) -> float:
         return float(ql.Thirty360(ql.Thirty360.USA).yearFraction(start, end))
     return float(ql.Actual360().yearFraction(start, end))
 
-def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, ET.Element],
+def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnalyticRequest],
                   metadata: dict[str, dict[str, object]]) -> tuple[str, int]:
     request = analytics.get("cashflow")
-    if request is None or not _active(request):
+    if request is None or not request.active:
         raise ExposureFraReportError("the original FRA cashflow analytic must be active")
-    include_past = _parameter(request, "includePastCashflows", "N")
+    include_past = request.parameter("includePastCashflows", "N")
     if include_past != "N":
         raise ExposureFraReportError("cashflow report requires includePastCashflows=N")
 
@@ -151,7 +150,13 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
     entrypoint = source.market.entrypoint
     raw = entrypoint.read_bytes()
     root = ET.fromstring(raw)
-    analytics = _active_analytics(root)
+    try:
+        report_request = read_ore_report_request(root)
+        for item in report_request.analytics:
+            _ = item.active
+    except OreReportRequestError as exc:
+        raise ExposureFraReportError(str(exc)) from exc
+    analytics = report_request.by_name
     metadata = _raw_metadata(root, source)
     if set(metadata) != {"fra1", "averageOIS", "averageOIS1", "averageOIS2"}:
         raise ExposureFraReportError("the original FRA trade set changed")
@@ -160,7 +165,7 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
     statuses: list[ExposureFraAnalyticStatus] = []
     for name in ("npv", "cashflow"):
         analytic = analytics.get(name)
-        if analytic is None or not _active(analytic):
+        if analytic is None or not analytic.active:
             raise ExposureFraReportError(f"the original {name} analytic must be active")
         if name == "npv":
             content, row_count = _npv_csv(source, analytics, metadata)
@@ -168,14 +173,17 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
         else:
             content, row_count = _cashflow_csv(source, analytics, metadata)
             default_file = "flows.csv"
-        output_file = _relative_output(analytic, default_file)
+        try:
+            output_file = analytic.output_file(default_file)
+        except OreReportRequestError as exc:
+            raise ExposureFraReportError(str(exc)) from exc
         if output_file in reports:
             raise ExposureFraReportError("active FRA reports target the same output file")
         reports[output_file] = content
         statuses.append(ExposureFraAnalyticStatus(name, True, COMPLETE, output_file, row_count))
 
     curves = analytics.get("curves")
-    if curves is not None and _active(curves):
+    if curves is not None and curves.active:
         coverage = inspect_original_curves_report(entrypoint)
         missing = tuple(column.name for column in coverage.columns if not column.computed)
         blockers = tuple(f"curve object {name} is not built from the pinned Exposure market" for name in missing)
@@ -183,14 +191,18 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
             blockers += (coverage.market_calibration_blocker,)
         if not blockers:
             blockers = ("the requested curves analytic is not fully verified",)
+        try:
+            output_file = curves.output_file("curves.csv")
+        except OreReportRequestError as exc:
+            raise ExposureFraReportError(str(exc)) from exc
         statuses.append(ExposureFraAnalyticStatus(
-            "curves", True, UNSUPPORTED, _relative_output(curves, "curves.csv"), None, blockers))
+            "curves", True, UNSUPPORTED, output_file, None, blockers))
     elif curves is not None:
         statuses.append(ExposureFraAnalyticStatus("curves", False, INACTIVE, None, None))
 
     for name in ("simulation", "xva"):
         analytic = analytics.get(name)
-        if analytic is None or not _active(analytic):
+        if analytic is None or not analytic.active:
             if analytic is not None:
                 statuses.append(ExposureFraAnalyticStatus(name, False, INACTIVE, None, None))
             continue
@@ -203,9 +215,10 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
     for name, analytic in analytics.items():
         if name in {"npv", "cashflow", "curves", "simulation", "xva"}:
             continue
+        active = analytic.active
         statuses.append(ExposureFraAnalyticStatus(
-            name, _active(analytic), INACTIVE if not _active(analytic) else UNSUPPORTED,
-            None, None, () if not _active(analytic) else ("no source-bound report adapter is available",)))
+            name, active, INACTIVE if not active else UNSUPPORTED,
+            None, None, () if not active else ("no source-bound report adapter is available",)))
 
     return ExposureFraReportBundle(
         sha256(raw).hexdigest(), source.market.source_sha256, source.valuation_digest,

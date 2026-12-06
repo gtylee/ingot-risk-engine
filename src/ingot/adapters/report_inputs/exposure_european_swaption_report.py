@@ -7,8 +7,6 @@ BlackMultiLegOptionEngine formula with the resolved EUR1D/EUR3M curves and
 the configured 2D normal ATM volatility matrix.
 """
 from __future__ import annotations
-import csv
-import io
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -20,10 +18,13 @@ from types import MappingProxyType
 from typing import Mapping
 import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
-from ingot.reports.ore_csv_schema import NPV_COLUMNS, _maturity_time
+from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
+from ingot.reports.ore_csv_schema import _maturity_time
+from ingot.reports.ore_request import OreReportRequestError
 from ingot.adapters.report_inputs.exposure_european_swaption_results import _result_sets
 from ingot.adapters.report_inputs.exposure_european_swaption_schedule import _ql_date
 from ingot.adapters.report_inputs.exposure_european_swaption_source import _check_source_identities, _contracts, _read_setup_paths, _surface
@@ -37,25 +38,19 @@ def _render_npv(
     asof: date,
 ) -> str:
     by_id = {price.trade_id: price for price in prices}
-    rows: list[tuple[object, ...]] = []
+    rows: list[OreNpvReportRow] = []
     for contract in contracts:
         value = by_id[contract.trade_id]
-        rows.append((
-            contract.trade_id,
-            "Swaption",
-            value.maturity.isoformat(),
-            f"{_maturity_time(asof, value.maturity):.6f}",
-            f"{value.npv:.6f}",
-            "EUR",
-            f"{value.npv:.6f}",
-            "EUR",
-            f"{contract.notional:.2f}",
-            "EUR",
-            f"{contract.notional:.2f}",
-            contract.netting_set,
-            contract.counterparty,
+        rows.append(OreNpvReportRow(
+            trade_id=contract.trade_id, trade_type="Swaption",
+            maturity=value.maturity,
+            maturity_time=_maturity_time(asof, value.maturity),
+            npv_local=value.npv, npv_currency="EUR", npv_base=value.npv,
+            base_currency="EUR", notional=contract.notional,
+            notional_currency="EUR", notional_base=contract.notional,
+            netting_set=contract.netting_set, counterparty=contract.counterparty,
         ))
-    return _render_csv(NPV_COLUMNS, rows)
+    return render_ore_npv_report(rows, number_format=OreNpvNumberFormat.SOURCE_FIXED)
 
 def _render_flows(prices: tuple[EuropeanSwaptionPrice, ...]) -> str:
     rows = tuple(row for price in prices for row in price.cashflow_rows)
@@ -63,34 +58,20 @@ def _render_flows(prices: tuple[EuropeanSwaptionPrice, ...]) -> str:
         rows, number_format=OreCashflowNumberFormat.SOURCE_SIGNIFICANT,
     )
 
-def _render_csv(columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> str:
-    """Write a native CSV header verbatim (including its existing # marker)."""
-    stream = io.StringIO(newline="")
-    writer = csv.writer(stream, lineterminator="\n")
-    writer.writerow(columns)
-    writer.writerows(rows)
-    return stream.getvalue()
-
 def _analytic_scope(root: ET.Element) -> tuple[tuple[str, str], ...]:
-    analytics = root.findall("./Analytics/Analytic")
     active: dict[str, dict[str, str]] = {}
-    for node in analytics:
-        kind = node.get("type", "").strip()
-        fields: dict[str, str] = {}
-        for p in node.findall("./Parameter"):
-            name = p.get("name", "").strip()
-            if not name or name in fields:
-                raise ExposureEuropeanSwaptionError("duplicate or empty analytic parameter")
-            fields[name] = (p.text or "").strip()
-        if fields.get("active", "N").upper() == "Y":
-            if not kind or kind in active:
-                raise ExposureEuropeanSwaptionError("active analytics must have unique types")
-            active[kind] = fields
+    try:
+        request = read_ore_report_request(root)
+    except OreReportRequestError as exc:
+        raise ExposureEuropeanSwaptionError(str(exc)) from exc
+    for analytic in request.analytics:
+        if (analytic.active_flag or "N").upper() == "Y":
+            active[analytic.name] = dict(analytic.parameters)
     expected = {"npv", "cashflow", "curves", "calibration", "simulation", "xva"}
     if set(active) != expected:
         raise ExposureEuropeanSwaptionError("pinned active analytic set differs")
     npv = active["npv"]
-    if (npv.get("baseCurrency") != "EUR" or npv.get("additionalResults") != "Y"
+    if (request.base_currency != "EUR" or npv.get("additionalResults") != "Y"
             or npv.get("additionalResultsReportPrecision") != "12"
             or npv.get("outputFileName") != "npv.csv"
             or active["cashflow"].get("outputFileName") != "flows.csv"):

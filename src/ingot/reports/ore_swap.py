@@ -1,16 +1,10 @@
 """Computed ORE-format rows for configured source-bound EUR swap pricing."""
 from __future__ import annotations
 
-from math import isfinite
 from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
 from .ore_cashflow import OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report
-from .ore_csv_schema import NPV_COLUMNS, NA, _csv, _maturity_time
-
-
-def _num(value: float, places: int) -> str:
-    if not isfinite(value):
-        raise ValueError("report number must be computed and finite")
-    return format(value, f".{places}f")
+from .ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
+from .ore_csv_schema import _maturity_time
 
 
 def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str, str]:
@@ -19,19 +13,18 @@ def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str,
     request = result.request
     legs = {(leg.trade_id, leg.leg_number): leg for leg in request.legs}
     npvs = dict(result.npvs)
-    npv_rows = []
+    npv_rows: list[OreNpvReportRow] = []
     for trade_id, cp, netting in request.counterparties:
         maturity = max(leg.terms.end for leg in request.legs if leg.trade_id == trade_id)
         notional = max(leg.terms.notional for leg in request.legs if leg.trade_id == trade_id)
         value = npvs[trade_id]
-        npv_rows.append({
-            "#TradeId": trade_id, "TradeType": "Swap", "Maturity": maturity.isoformat(),
-            "MaturityTime": _num(_maturity_time(request.asof, maturity), 6),
-            "NPV": _num(value, 6), "NpvCurrency": "EUR", "NPV(Base)": _num(value, 6),
-            "BaseCurrency": request.base_currency, "Notional": _num(notional, 2),
-            "NotionalCurrency": "EUR", "Notional(Base)": _num(notional, 2),
-            "NettingSet": netting, "CounterParty": cp,
-        })
+        npv_rows.append(OreNpvReportRow(
+            trade_id=trade_id, trade_type="Swap", maturity=maturity,
+            maturity_time=_maturity_time(request.asof, maturity), npv_local=value,
+            npv_currency="EUR", npv_base=value, base_currency=request.base_currency,
+            notional=notional, notional_currency="EUR", notional_base=notional,
+            netting_set=netting, counterparty=cp,
+        ))
     flow_rows: list[OreCashflowReportRow] = []
     for value in result.coupons:
         if value.settled:
@@ -64,7 +57,9 @@ def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str,
     expected_unpaid = sum(not value.settled for value in result.coupons)
     if len(flow_rows) != expected_unpaid:
         raise ValueError("swap report unpaid coupon count differs from the priced contract")
-    return {"npv": _csv(NPV_COLUMNS, npv_rows),
+    return {"npv": render_ore_npv_report(
+                npv_rows, number_format=OreNpvNumberFormat.SOURCE_FIXED,
+            ),
             "cashflow": render_ore_cashflow_report(
                 flow_rows, number_format=OreCashflowNumberFormat.SOURCE_FIXED,
             )}
