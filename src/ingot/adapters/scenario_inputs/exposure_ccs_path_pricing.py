@@ -20,7 +20,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
-from ingot.market_builders.exposure_assembly import (ExposureMarketAssembly,
+from ingot.adapters.ore_exposure_market import (ExposureMarketAssembly,
     _PINNED_FIXINGS_SHA256)
 from ingot.market_builders.exposure_usd import ExposureUsdSources
 from ingot.market_builders.exposure_usd6m import build_exposure_usd6m_closure

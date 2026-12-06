@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.market_builders.exposure_assembly import assemble_exposure_market
-from ingot.market_builders.exposure_simulation_market import (
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_simulation_market import (
     ExposureSimulationMarketError, build_exposure_fra_simulation_market)
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_original_exposure_fra
 

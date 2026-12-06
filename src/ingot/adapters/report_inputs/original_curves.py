@@ -17,7 +17,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market_builders.exposure_assembly import ExposureMarketAssembly, assemble_exposure_market
+from ingot.adapters.ore_exposure_market import ExposureMarketAssembly, assemble_exposure_market
 from ingot.ore_definitions.curves import (
     CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
 )

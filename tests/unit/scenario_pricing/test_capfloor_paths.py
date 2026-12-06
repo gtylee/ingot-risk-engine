@@ -7,7 +7,7 @@ import numpy as np
 import QuantLib as ql
 import pytest
 
-from ingot.market_builders.exposure_assembly import assemble_exposure_market
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.adapters.product_inputs.raw_capfloor import read_capfloor_vol_decay
 from ingot.adapters.product_inputs.raw_capfloor_pricing import _source_fixings

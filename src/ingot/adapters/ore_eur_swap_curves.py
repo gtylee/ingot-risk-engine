@@ -12,11 +12,12 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-import QuantLib as ql
-
 from ingot.errors import UnsupportedInputError
 from ingot.errors import MarketSelectionError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.market_builders.eur_swap_bootstrap import (
+    EurBootstrapCurve, EurBootstrapQuote, build_eur_swap_bootstrap,
+)
 from ingot.market_graph import DependencyEdge, DependencyNode, MarketDependencyGraph
 from ingot.market_types import ResolvedMarketRole
 
@@ -51,14 +52,6 @@ class EurSwapCurveClosure:
     graph_digest: str
     source_hashes: tuple[tuple[str, str], ...]
     skipped_empty_fra_segment: bool
-
-
-def _qdate(value: date) -> ql.Date:
-    return ql.Date(value.day, value.month, value.year)
-
-
-def _pdate(value: ql.Date) -> date:
-    return date(value.year(), value.month(), value.dayOfMonth())
 
 
 def _read(path: Path) -> bytes:
@@ -142,14 +135,39 @@ def _convention(root: ET.Element, tag: str, convention_id: str, expected: dict[s
         raise UnsupportedInputError(f"unsupported configured EUR {tag} convention {convention_id}")
 
 
-def _snapshot(curve_id: str, roles: tuple[str, ...], curve, quotes, helpers, independent) -> EurCurveSnapshot:
-    residuals = []
-    for (kind, quote_id), helper in zip(quotes, helpers):
-        implied = independent(kind, quote_id, helper)
-        residuals.append((quote_id, implied))
+def _snapshot(curve_id: str, roles: tuple[str, ...], built: EurBootstrapCurve) -> EurCurveSnapshot:
     return EurCurveSnapshot(curve_id, roles, "A365F",
-                            tuple((_pdate(d), float(curve.discount(d))) for d in curve.dates()),
-                            tuple(qid for _, qid in quotes), tuple(residuals))
+                            built.knots,
+                            built.quote_ids, built.residuals)
+
+
+def _bootstrap_quotes(quotes: tuple[tuple[str, str], ...], rates: dict[str, float],
+                      *, projection: bool) -> tuple[EurBootstrapQuote, ...]:
+    result = []
+    for kind, quote_id in quotes:
+        if projection:
+            if kind == "Deposit" and quote_id == "MM/RATE/EUR/2D/6M":
+                tenor = "6M"
+            elif kind == "Swap":
+                match = re.fullmatch(r"IR_SWAP/RATE/EUR/2D/6M/(\d+Y)", quote_id)
+                if match is None:
+                    raise UnsupportedInputError("unsupported Euribor6M swap quote ID")
+                tenor = match.group(1)
+            else:
+                raise UnsupportedInputError("unsupported Euribor6M deposit or swap quote ID")
+        else:
+            if kind == "Deposit" and quote_id == "MM/RATE/EUR/0D/1D":
+                tenor = "1D"
+            elif kind == "OIS":
+                match = re.fullmatch(
+                    r"IR_SWAP/RATE/EUR/2D/1D/(\d+Y(?:\d+M)?|\d+[WM])", quote_id)
+                if match is None:
+                    raise UnsupportedInputError("unsupported EUR overnight OIS quote ID")
+                tenor = match.group(1)
+            else:
+                raise UnsupportedInputError("unsupported EUR overnight deposit or OIS quote ID")
+        result.append(EurBootstrapQuote(kind, quote_id, tenor, rates[quote_id]))
+    return tuple(result)
 
 
 def _build_internal(asof: date, curve_bytes: bytes, convention_bytes: bytes,
@@ -206,114 +224,20 @@ def _build_internal(asof: date, curve_bytes: bytes, convention_bytes: bytes,
                        "ql-1.44", "ore-eur-euribor6m-bootstrap-v1",
                        ("forward:EUR-EURIBOR-6M",))),
         (DependencyEdge(discount_curve_id, euribor_curve_id),)).build_plan(asof)
-    old = ql.Settings.instance().evaluationDate
-    ql.Settings.instance().evaluationDate = _qdate(asof)
-    try:
-        overnight = ql.Eonia()
-        dhelpers = []
-        for kind, qid in dquotes:
-            if kind == "Deposit":
-                if qid != "MM/RATE/EUR/0D/1D":
-                    raise UnsupportedInputError("unsupported EUR overnight deposit quote ID")
-                helper = ql.DepositRateHelper(rates[qid], ql.Period(1, ql.Days), 0,
-                    overnight.fixingCalendar(), overnight.businessDayConvention(),
-                    overnight.endOfMonth(), overnight.dayCounter())
-            else:
-                match = re.fullmatch(r"IR_SWAP/RATE/EUR/2D/1D/(\d+Y(?:\d+M)?|\d+[WM])", qid)
-                if match is None:
-                    raise UnsupportedInputError("unsupported EUR overnight OIS quote ID")
-                helper = ql.OISRateHelper(2, ql.Period(match.group(1)), rates[qid], overnight,
-                    paymentLag=1, paymentConvention=ql.Following, paymentFrequency=ql.Annual,
-                    paymentCalendar=ql.TARGET(), endOfMonth=False, fixedCalendar=ql.TARGET(),
-                    lockoutDays=0, rule=ql.DateGeneration.Backward,
-                    convention=ql.Following, fixedDayCount=ql.Actual360())
-            dhelpers.append(helper)
-        discount = ql.PiecewiseLogLinearDiscount(_qdate(asof), dhelpers, ql.Actual365Fixed(),
-                                                 ql.IterativeBootstrap(1e-12))
-        discount.discount(discount.maxDate())
-        # The configured 50Y projection swaps exceed the 30Y OIS strip.
-        # ORE extends the terminal discount segment for their pricing.
-        discount.enableExtrapolation()
-        discount_handle = ql.YieldTermStructureHandle(discount)
-        projection_handle = ql.RelinkableYieldTermStructureHandle()
-        index = ql.Euribor6M(projection_handle)
-        fhelpers = []
-        for kind, qid in fquotes:
-            if kind == "Deposit":
-                if qid != "MM/RATE/EUR/2D/6M":
-                    raise UnsupportedInputError("unsupported Euribor6M deposit quote ID")
-                helper = ql.DepositRateHelper(rates[qid], index)
-            else:
-                match = re.fullmatch(r"IR_SWAP/RATE/EUR/2D/6M/(\d+)Y", qid)
-                if match is None:
-                    raise UnsupportedInputError("unsupported Euribor6M swap quote ID")
-                helper = ql.SwapRateHelper(rates[qid], ql.Period(int(match.group(1)), ql.Years),
-                    ql.TARGET(), ql.Annual, ql.ModifiedFollowing,
-                    ql.Thirty360(ql.Thirty360.USA), index, ql.QuoteHandle(),
-                    ql.Period(0, ql.Days), discount_handle)
-            fhelpers.append(helper)
-        projection = ql.PiecewiseLogLinearDiscount(_qdate(asof), fhelpers, ql.Actual365Fixed())
-        projection.discount(projection.maxDate())
-        projection_handle.linkTo(projection)
-
-        def independent_d(kind, qid, helper):
-            if kind == "Deposit":
-                start, end = helper.earliestDate(), helper.maturityDate()
-                rate = (discount.discount(start) / discount.discount(end) - 1) / overnight.dayCounter().yearFraction(start, end)
-            else:
-                tenor = ql.Period(qid.rsplit("/", 1)[-1])
-                start = ql.TARGET().advance(_qdate(asof), 2, ql.Days)
-                end = start + tenor
-                schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), ql.TARGET(),
-                                       ql.Following, ql.Following, ql.DateGeneration.Backward, False)
-                independent_index = ql.Eonia(discount_handle)
-                swap = ql.OvernightIndexedSwap(
-                    ql.OvernightIndexedSwap.Payer, 1.0, schedule, rates[qid],
-                    ql.Actual360(), independent_index, 0.0, 1, ql.Following,
-                    ql.TARGET(), False, ql.RateAveraging.Compound, ql.nullInt(), 0)
-                swap.setPricingEngine(ql.DiscountingSwapEngine(discount_handle))
-                rate = swap.fairRate()
-            residual = rate - rates[qid]
-            if abs(residual) > 1e-10:
-                raise UnsupportedInputError(f"EUR overnight contractual reprice failed for {qid}: {residual}")
-            return residual
-
-        def independent_f(kind, qid, helper):
-            if kind == "Deposit":
-                start, end = helper.earliestDate(), helper.maturityDate()
-                rate = (projection.discount(start) / projection.discount(end) - 1) / index.dayCounter().yearFraction(start, end)
-            else:
-                tenor = ql.Period(qid.rsplit("/", 1)[-1])
-                start = ql.TARGET().advance(_qdate(asof), 2, ql.Days)
-                end = start + tenor
-                fixed_schedule = ql.Schedule(start, end, ql.Period(1, ql.Years), ql.TARGET(),
-                    ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
-                float_schedule = ql.Schedule(start, end, ql.Period(6, ql.Months), ql.TARGET(),
-                    ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
-                independent_index = ql.Euribor6M(projection_handle)
-                swap = ql.VanillaSwap(ql.VanillaSwap.Payer, 1.0, fixed_schedule,
-                    rates[qid], ql.Thirty360(ql.Thirty360.USA), float_schedule,
-                    independent_index, 0.0, independent_index.dayCounter(),
-                    ql.ModifiedFollowing, False)
-                swap.setPricingEngine(ql.DiscountingSwapEngine(discount_handle))
-                rate = swap.fairRate()
-            residual = rate - rates[qid]
-            if abs(residual) > 1e-10:
-                raise UnsupportedInputError(f"Euribor6M contractual reprice failed for {qid}: {residual}")
-            return residual
-
-        hashes = tuple((name, sha256(raw).hexdigest()) for name, raw in (
-            ("curveConfigFile", curve_bytes), ("conventionsFile", convention_bytes),
-            ("marketDataFile", market_bytes), ("marketConfigFile", mapping_bytes)))
-        return EurSwapCurveClosure(asof,
-            _snapshot(discount_curve_id, ("discount:EUR", "forward:EUR-EONIA"), discount,
-                      dquotes, dhelpers, independent_d),
-            _snapshot(euribor_curve_id, ("forward:EUR-EURIBOR-6M",), projection,
-                      fquotes, fhelpers, independent_f),
-            requested_configuration, selected_configuration, discounting_configuration,
-            forwarding_configuration, plan.digest, hashes, True)
-    finally:
-        ql.Settings.instance().evaluationDate = old
+    bootstrap = build_eur_swap_bootstrap(
+        asof,
+        _bootstrap_quotes(dquotes, rates, projection=False),
+        _bootstrap_quotes(fquotes, rates, projection=True))
+    hashes = tuple((name, sha256(raw).hexdigest()) for name, raw in (
+        ("curveConfigFile", curve_bytes), ("conventionsFile", convention_bytes),
+        ("marketDataFile", market_bytes), ("marketConfigFile", mapping_bytes)))
+    return EurSwapCurveClosure(asof,
+        _snapshot(discount_curve_id, ("discount:EUR", "forward:EUR-EONIA"),
+                  bootstrap.discount),
+        _snapshot(euribor_curve_id, ("forward:EUR-EURIBOR-6M",),
+                  bootstrap.projection),
+        requested_configuration, selected_configuration, discounting_configuration,
+        forwarding_configuration, plan.digest, hashes, True)
 
 
 def _worker() -> None:

@@ -43,7 +43,7 @@ def run(ore_xml: Path):
     """
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
     if requires_fixing_aware_swap_contract(Path(ore_xml)):
-        from ingot.ore_swap_pricing import price_configured_eur_swaps
+        from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps
         result = price_configured_eur_swaps(Path(ore_xml))
         write_reports(result, result.request.output_dir, result.request.reports)
         return result

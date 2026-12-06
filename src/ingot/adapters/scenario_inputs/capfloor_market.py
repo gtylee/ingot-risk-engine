@@ -51,7 +51,7 @@ def exposure_capfloor_scenario_curves(assembly, dates) -> tuple[Curve,Curve]:
     Exposure assembly. Their date nodes and interpolation are inherited from
     those selected QL curves, then clock-mapped to ACT/365F for LGM paths.
     """
-    from ingot.market_builders.exposure_assembly import ExposureMarketAssembly
+    from ingot.adapters.ore_exposure_market import ExposureMarketAssembly
     if not isinstance(assembly, ExposureMarketAssembly) or "CapFloor" not in assembly.product_types:
         raise TypeError("source-bound Exposure cap/floor market assembly required")
     case = read_raw_usd_capfloor_case(assembly.entrypoint)

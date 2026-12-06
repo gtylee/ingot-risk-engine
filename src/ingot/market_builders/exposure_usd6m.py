@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from .exposure_usd import (ExposureUsdSources,
+from ingot.market_builders.exposure_usd import (ExposureUsdSources,
     build_exposure_usd_closure, _PINNED_SHA256, _period, _date)
 
 

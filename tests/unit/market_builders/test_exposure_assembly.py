@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.market_builders.exposure_assembly import (
+from ingot.adapters.ore_exposure_market import (
     ExposureMarketAssemblyError, assemble_exposure_market)
 
 

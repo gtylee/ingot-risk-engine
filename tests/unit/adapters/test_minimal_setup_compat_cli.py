@@ -7,7 +7,7 @@ import shutil
 import numpy as np
 
 from ingot.cli import main
-from ingot.adapters import minimal_setup_compat_cli as compat_cli
+from ingot.adapters import minimal_setup_original_cli as original_cli
 from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 
@@ -46,8 +46,8 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
 
 def test_one_argument_original_cli_routes_to_scoped_diagnostic_then_fails_full_gate(monkeypatch):
     calls=[]
-    monkeypatch.setattr(compat_cli,"is_original_minimal_setup_ore",lambda path: True)
-    monkeypatch.setattr(compat_cli,"run_original_minimal_setup_cli",
+    monkeypatch.setattr(original_cli,"is_original_minimal_setup_ore",lambda path: True)
+    monkeypatch.setattr(original_cli,"run_original_minimal_setup_cli",
                         lambda path: calls.append(path) or {
                             "blocked_analytics":(("simulation","scope"),("xva","scope")),
                             "unavailable_report_details":(("curves:today_market_calibration","scope"),)})
@@ -62,11 +62,11 @@ def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
 
 
 def test_packaged_selector_view_uses_only_source_files_and_exact_selector_transform():
-    with compat_cli._packaged_default_selector_view(NATIVE) as companion:
+    with original_cli._packaged_default_selector_view(NATIVE) as companion:
         assert (companion/'ore.xml').read_bytes()==(
             NATIVE/'ore.xml').read_bytes().replace(b'>libor</Parameter>',b'>default</Parameter>')
         assert all((companion/name).read_bytes()==(NATIVE/name).read_bytes()
-                   for name in compat_cli._SOURCE_FILES if name!='ore.xml')
+                   for name in original_cli._SOURCE_FILES if name!='ore.xml')
 
 
 def test_packaged_selector_view_rejects_changed_raw_ore(tmp_path):
@@ -74,7 +74,7 @@ def test_packaged_selector_view_rejects_changed_raw_ore(tmp_path):
     changed.mkdir()
     (changed/'ore.xml').write_bytes((NATIVE/'ore.xml').read_bytes().replace(b'libor',b'other'))
     try:
-        with compat_cli._packaged_default_selector_view(changed):
+        with original_cli._packaged_default_selector_view(changed):
             raise AssertionError("changed source unexpectedly accepted")
     except ValueError as exc:
         assert "unchanged packaged MinimalSetup ore.xml" in str(exc)
@@ -84,7 +84,7 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     tmp_path,capsys):
     input_dir=tmp_path/'Input'
     input_dir.mkdir()
-    for name in compat_cli._SOURCE_FILES:
+    for name in original_cli._SOURCE_FILES:
         shutil.copyfile(NATIVE/name,input_dir/name)
     assert main([str(input_dir/'ore.xml')])==2
     output=tmp_path/'Output'

@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.pinned_input is not None or args.diagnostic_output is not None:
             raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
-        from ingot.adapters.minimal_setup_compat_cli import (
+        from ingot.adapters.minimal_setup_original_cli import (
             is_original_minimal_setup_ore, run_original_minimal_setup_cli)
         if is_original_minimal_setup_ore(args.ore_xml):
             manifest=run_original_minimal_setup_cli(args.ore_xml)

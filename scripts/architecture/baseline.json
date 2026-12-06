@@ -9,12 +9,6 @@
     },
     {
       "rule": "core-boundary-direct",
-      "module": "ingot.calibration.minimal_setup.gbp",
-      "subject": "XML parser: ingot.calibration.minimal_setup.gbp -> xml.etree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
       "module": "ingot.calibration.minimal_setup.lgm_fit",
       "subject": "XML parser: ingot.calibration.minimal_setup.lgm_fit -> xml.etree",
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
@@ -99,18 +93,6 @@
     },
     {
       "rule": "core-boundary-direct",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "XML parser: ingot.market_builders.exposure_assembly -> xml.etree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "adapter: ingot.market_builders.exposure_assembly -> ingot.adapters.ore_market_selection",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
       "module": "ingot.market_builders.exposure_eur",
       "subject": "XML parser: ingot.market_builders.exposure_eur -> xml.etree.ElementTree",
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
@@ -119,12 +101,6 @@
       "rule": "core-boundary-direct",
       "module": "ingot.market_builders.exposure_fx_vol",
       "subject": "XML parser: ingot.market_builders.exposure_fx_vol -> xml.etree.ElementTree",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.market_builders.exposure_simulation_market",
-      "subject": "XML parser: ingot.market_builders.exposure_simulation_market -> xml.etree",
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
     },
     {
@@ -146,24 +122,6 @@
       "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
     },
     {
-      "rule": "core-boundary-direct",
-      "module": "ingot.ore_swap_pricing",
-      "subject": "adapter: ingot.ore_swap_pricing -> ingot.adapters.ore_swap_portfolio",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.ore_swap_pricing",
-      "subject": "adapter: ingot.ore_swap_pricing -> ingot.adapters.ore_swap_request",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
-      "rule": "core-boundary-direct",
-      "module": "ingot.simulation.sobol_bridge",
-      "subject": "XML reader/definition: ingot.simulation.sobol_bridge -> ingot.ore_definitions.types",
-      "reason": "Frozen c0178d3 imports a source/orchestration boundary directly from this kernel module; migrate the exact dependency to the designated adapter or orchestration layer."
-    },
-    {
       "rule": "core-boundary-transitive",
       "module": "ingot.calibration",
       "subject": "XML parser: ingot.calibration.minimal_setup -> ingot.calibration.minimal_setup.quotes -> xml.etree",
@@ -173,12 +131,6 @@
       "rule": "core-boundary-transitive",
       "module": "ingot.market_builders",
       "subject": "XML parser: ingot.market_builders.curvebuilding_raw_cross_currency -> ingot.market_builders.exposure_eur -> xml.etree.ElementTree",
-      "reason": "Frozen c0178d3 reaches a source/orchestration boundary through this exact import path; remove the transitive route when its source binding is moved to the designated layer."
-    },
-    {
-      "rule": "core-boundary-transitive",
-      "module": "ingot.market_builders",
-      "subject": "adapter: ingot.market_builders.exposure_simulation_market -> ingot.market_builders.exposure_assembly -> ingot.adapters.ore_market_selection",
       "reason": "Frozen c0178d3 reaches a source/orchestration boundary through this exact import path; remove the transitive route when its source binding is moved to the designated layer."
     },
     {
@@ -210,18 +162,6 @@
       "module": "ingot.products.bermudan_swaption",
       "subject": "currency=EUR",
       "reason": "Frozen c0178d3 supplies an implicit currency literal at this exact default/fallback; resolve it from explicit typed input."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.calibration.minimal_setup.gbp",
-      "subject": "GBP1D",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.calibration.minimal_setup.gbp",
-      "subject": "GBP6M",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
     },
     {
       "rule": "direct-example-reference",
@@ -557,42 +497,6 @@
       "rule": "direct-example-reference",
       "module": "ingot.market_builders.curvebuilding_raw_worker",
       "subject": "JPY6M",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "EUR6M",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "Yield/EUR/EUR1D",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "Yield/EUR/EUR3M",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "Yield/EUR/EUR6M",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "Yield/USD/USD1D",
-      "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
-    },
-    {
-      "rule": "direct-example-reference",
-      "module": "ingot.market_builders.exposure_assembly",
-      "subject": "Yield/USD/USD3M",
       "reason": "Frozen c0178d3 contains this exact example-bound identifier or path outside adapters; move the binding to a bounded adapter or selected configuration."
     },
     {

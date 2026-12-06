@@ -21,11 +21,11 @@ from ingot.market_types import ResolvedMarketRole
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets
-from .exposure_fx_vol import (ExposureFxVolClosure, ExposureFxVolSources,
+from ingot.market_builders.exposure_fx_vol import (ExposureFxVolClosure, ExposureFxVolSources,
                               build_exposure_eurusd_fx_vol)
-from .exposure_eur6m import build_exposure_eur6m_closure
-from .exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from .exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
+from ingot.adapters.ore_exposure_eur6m import build_exposure_eur6m_closure
+from ingot.market_builders.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.market_builders.exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
 
 
 class ExposureMarketAssemblyError(ValueError):

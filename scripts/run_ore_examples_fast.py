@@ -654,7 +654,7 @@ def _parse_probe(entrypoint: Path) -> dict[str, Any]:
                     "route": "requires_fixing_aware_swap_contract"}
         return {"status": "ROUTED_HISTORICAL_CONTRACT",
                 "reason": "ordinary engine selects the historical swap request boundary"}
-    from ingot.adapters.minimal_setup_compat_cli import is_original_minimal_setup_ore
+    from ingot.adapters.minimal_setup_original_cli import is_original_minimal_setup_ore
     if is_original_minimal_setup_ore(entrypoint):
         return {"status": "ROUTED_MINIMAL_SETUP_DIAGNOSTIC",
                 "reason": "exact raw MinimalSetup selects the source-bound partial CLI route"}
@@ -1337,7 +1337,7 @@ def _validate_minimal_setup_partial_outputs(
     _validate_minimal_setup_partial_calibration(output_root)
     ordered_dates = _validate_minimal_setup_partial_diagnostics(
         output_root, asof, int(manifest["path_count"]), typed_metrics)
-    from ingot.adapters.minimal_setup_compat_cli import (
+    from ingot.adapters.report_inputs.minimal_setup_analytic_contract import (
         minimal_setup_analytic_report_contract,
     )
     analytic_contract = minimal_setup_analytic_report_contract(

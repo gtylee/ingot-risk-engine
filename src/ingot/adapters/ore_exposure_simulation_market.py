@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.curve_views import ContinuousCurveView
-from .exposure_assembly import ExposureMarketAssembly, ExposureRoleMarket
+from ingot.adapters.ore_exposure_market import ExposureMarketAssembly, ExposureRoleMarket
 
 
 class ExposureSimulationMarketError(ValueError):

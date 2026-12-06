@@ -39,7 +39,7 @@ def _fields(node: ET.Element, expected: set[str], label: str) -> None:
         raise ValueError(f"unsupported or duplicate {label} fields")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RawUsdCapFloorTrade(CapFloorContract):
     counterparty: str
     netting_set: str

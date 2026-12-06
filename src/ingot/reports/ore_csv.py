@@ -131,7 +131,7 @@ def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, st
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
     if unsupported:
         raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")
-    from ingot.ore_swap_pricing import ConfiguredEurSwapPricingResult
+    from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
     if isinstance(result, ConfiguredEurSwapPricingResult):
         from .ore_swap import render_ore_swap_reports
         source_swap = render_ore_swap_reports(result)

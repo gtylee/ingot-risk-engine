@@ -201,12 +201,12 @@ def test_file_parameter_classifier_does_not_treat_boolean_flags_as_paths():
 
 
 def test_exact_source_minimal_setup_routes_before_generic_parser(monkeypatch,tmp_path):
-    from ingot.adapters import minimal_setup_compat_cli
+    from ingot.adapters import minimal_setup_original_cli
 
     entrypoint=tmp_path/'Input'/'ore.xml'
     entrypoint.parent.mkdir()
     entrypoint.write_text('<ORE/>',encoding='utf-8')
-    monkeypatch.setattr(minimal_setup_compat_cli,"is_original_minimal_setup_ore",
+    monkeypatch.setattr(minimal_setup_original_cli,"is_original_minimal_setup_ore",
                         lambda path: True)
 
     result=runner._parse_probe(entrypoint)
@@ -217,17 +217,17 @@ def test_exact_source_minimal_setup_routes_before_generic_parser(monkeypatch,tmp
 
 def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
     from hashlib import sha256
-    from ingot.adapters import minimal_setup_compat_cli
+    from ingot.adapters import minimal_setup_original_cli
     from ingot.cli import main
 
     source_input = Path(runner.DEFAULT_ORE_ROOT) / "Examples/MinimalSetup/Input"
     if any(not (source_input / name).is_file()
-           for name in minimal_setup_compat_cli._SOURCE_FILES):
+           for name in minimal_setup_original_cli._SOURCE_FILES):
         pytest.skip("pinned raw MinimalSetup input is not available")
 
     entrypoint = tmp_path / "MinimalSetup" / "Input" / "ore.xml"
     entrypoint.parent.mkdir(parents=True)
-    for name in minimal_setup_compat_cli._SOURCE_FILES:
+    for name in minimal_setup_original_cli._SOURCE_FILES:
         (entrypoint.parent / name).write_bytes((source_input / name).read_bytes())
     assert main([str(entrypoint)]) == 2
 
@@ -236,7 +236,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path):
     staged_hashes = {
         f"Examples/MinimalSetup/Input/{name}": sha256(
             (entrypoint.parent / name).read_bytes()).hexdigest()
-        for name in minimal_setup_compat_cli._SOURCE_FILES
+        for name in minimal_setup_original_cli._SOURCE_FILES
     }
     shared_pricing_engine = Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml"
     staged_hashes["Examples/Input/pricingengine.xml"] = sha256(

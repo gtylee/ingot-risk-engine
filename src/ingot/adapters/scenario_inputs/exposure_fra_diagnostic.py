@@ -12,9 +12,9 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.market_builders.exposure_assembly import (
+from ingot.adapters.ore_exposure_market import (
     ExposureMarketAssembly, assemble_exposure_market)
-from ingot.market_builders.exposure_simulation_market import ExposureSimulationMarket
+from ingot.adapters.ore_exposure_simulation_market import ExposureSimulationMarket
 from ingot.products.fra import fra_settlement_amount
 from ingot.cashflows.amounts import discounted_cashflow_value, signed_coupon_amount
 from ingot.cashflows.overnight import log_discount_growth, simple_rate_from_log_growth
@@ -150,7 +150,7 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
     if Path(ore_xml).stem != "ore_fra":
         raise ExposureFraPricingError("only the unchanged Exposure FRA entrypoint is supported")
     if simulation_market_t0:
-        from ingot.market_builders.exposure_simulation_market import build_exposure_fra_simulation_market
+        from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_simulation_market
         sampled_market = build_exposure_fra_simulation_market(market)
         pricing = sampled_market.pricing
     else:

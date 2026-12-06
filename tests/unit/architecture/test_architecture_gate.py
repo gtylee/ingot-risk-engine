@@ -199,32 +199,7 @@ def test_integrated_tree_keeps_new_architecture_findings_out_of_baseline():
     data = json.loads(baseline.read_text(encoding="utf-8"))
     baseline_keys = {(item["rule"], item["module"], item["subject"])
                      for item in data["findings"]}
-    expected_new = {
-        ("core-boundary-direct", "ingot.calibration.minimal_setup.gbp",
-         "adapter: ingot.calibration.minimal_setup.gbp -> ingot.adapters.model_inputs.minimal_setup"),
-        ("core-boundary-direct", "ingot.calibration.minimal_setup.joint",
-         "adapter: ingot.calibration.minimal_setup.joint -> ingot.adapters.model_inputs.minimal_setup"),
-        ("core-boundary-direct", "ingot.market_builders.exposure_assembly",
-         "XML reader/definition: ingot.market_builders.exposure_assembly -> ingot.ore_definitions.curves"),
-        ("core-boundary-direct", "ingot.market_builders.exposure_assembly",
-         "adapter: ingot.market_builders.exposure_assembly -> ingot.adapters.product_inputs.raw_capfloor"),
-        ("core-boundary-direct", "ingot.market_builders.exposure_assembly",
-         "adapter: ingot.market_builders.exposure_assembly -> ingot.adapters.product_inputs.raw_capfloor_cubic"),
-        ("core-boundary-direct", "ingot.market_builders.exposure_eur6m",
-         "adapter: ingot.market_builders.exposure_eur6m -> ingot.adapters.ore_eur_swap_curves"),
-        ("core-boundary-direct", "ingot.ore_swap_pricing",
-         "adapter: ingot.ore_swap_pricing -> ingot.adapters.ore_eur_swap_curves"),
-        ("core-boundary-transitive", "ingot.calibration",
-         "adapter: ingot.calibration.minimal_setup.fx_fit -> ingot.calibration.minimal_setup.gbp -> ingot.adapters.model_inputs.minimal_setup"),
-        ("core-boundary-transitive", "ingot.market_builders",
-         "XML reader/definition: ingot.market_builders.exposure_simulation_market -> ingot.market_builders.exposure_assembly -> ingot.ore_definitions.curves"),
-        ("core-boundary-transitive", "ingot.simulation",
-         "XML reader/definition: ingot.simulation.cross_asset_paths -> ingot.simulation.sobol_bridge -> ingot.ore_definitions.types"),
-        ("module-over-20kb", "ingot.adapters.minimal_setup_compat_cli",
-         "26033 bytes (limit 20480)"),
-        ("module-over-20kb", "ingot.adapters.ore_eur_swap_curves",
-         "21750 bytes (limit 20480)"),
-    }
+    expected_new = set()
     assert {item.key for item in new} == expected_new
     assert {item.key for item in new}.isdisjoint(baseline_keys)
     assert len(findings) == len(data["findings"]) + len(expected_new)

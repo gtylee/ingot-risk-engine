@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from ingot.market_builders.exposure_simulation_market import build_exposure_fra_path_curves
+from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_path_curves
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_original_exposure_fra
 from ingot.adapters.scenario_inputs.exposure_fra_paths import price_exposure_fra_supplied_paths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
