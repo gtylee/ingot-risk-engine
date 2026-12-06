@@ -92,6 +92,17 @@ source-role policies or curve recipes. Market selection and MinimalSetup
 pricing-engine reads now use the same path/bytes/digest primitive; their domain
 validation and error types remain with their adapters.
 
+The model-input review found repeated parsing of calibration settings inside
+the MinimalSetup profile adapter. That field-to-value conversion now lives in
+`model_inputs/ore_lgm_configuration.py` and is selected by configured currency
+from `OreSimulationModelInput`. MinimalSetup keeps its EUR/GBP, fixed process,
+grid, and 11-point basket restrictions at its source-profile boundary. Market
+recipe math is already routed through shared `build_selected_direct_zero_curve`,
+`bootstrap_helper_curve`, `basis_cashflows`, and `root_finding` implementations;
+the EUR/USD Exposure source modules still bind different pinned source schedules
+and conventions, so deleting those adapters or making their quote sets
+interchangeable would remove source validation rather than consolidate economics.
+
 ## Lower coupling: typed serialization and calculation bridges
 
 The remaining report, risk, product, model, and scenario modules were checked

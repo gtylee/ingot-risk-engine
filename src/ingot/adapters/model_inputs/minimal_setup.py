@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date
-from math import isfinite
 from pathlib import Path
 
 from ingot.adapters.model_inputs.cross_asset import (
-    OreComponentConfiguration, OreSimulationModelInput,
+    OreSimulationModelInput,
     parse_ore_simulation_model,
 )
+from ingot.adapters.model_inputs.ore_lgm_configuration import resolve_lgm_configuration
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.ore_definitions._grid import _day_counter, _resolve_grid
 from ingot.simulation.grid import SimulationGrid
@@ -31,23 +31,6 @@ class MinimalSetupJointPathInput:
     @property
     def source_simulation_sha256(self) -> str:
         return self.model.source_sha256
-
-
-def _require(config: OreComponentConfiguration, path: str, expected: str) -> None:
-    actual = config.value(path, default="proRata" if path == "FloatSpreadMapping" else None)
-    if actual != expected:
-        raise ValueError(f"MinimalSetup LGM source requires {path}={expected}")
-
-
-def _numbers(config: OreComponentConfiguration, path: str) -> tuple[float, ...]:
-    raw = config.value(path)
-    try:
-        values = tuple(float(part.strip()) for part in raw.split(",") if part.strip())
-    except ValueError as exc:
-        raise ValueError(f"MinimalSetup LGM source has invalid {path}") from exc
-    if not values or not all(isfinite(value) for value in values):
-        raise ValueError(f"MinimalSetup LGM source has invalid {path}")
-    return values
 
 
 def load_minimal_setup_simulation(
@@ -88,43 +71,14 @@ def resolve_minimal_setup_lgm_calibration(
     code = currency.strip().upper()
     if code not in _MINIMAL_SETUP_CURRENCIES:
         raise ValueError("the pinned MinimalSetup model supports its declared EUR and GBP rates")
-    config = next(item for item in parsed.cross_asset.rate_models if item.currency == code)
-    expected = (
-        ("CalibrationType", "Bootstrap"),
-        ("Volatility/Calibrate", "Y"),
-        ("Volatility/VolatilityType", "Hagan"),
-        ("Volatility/ParamType", "Piecewise"),
-        ("Reversion/Calibrate", "N"),
-        ("Reversion/ReversionType", "HullWhite"),
-        ("Reversion/ParamType", "Constant"),
-        ("ParameterTransformation/ShiftHorizon", "0.0"),
-        ("ParameterTransformation/Scaling", "1.0"),
-    )
-    for path, value in expected:
-        _require(config, path, value)
-    _require(config, "FloatSpreadMapping", "proRata")
-    if config.value("Reversion/TimeGrid"):
-        raise ValueError("constant MinimalSetup LGM reversion needs an empty TimeGrid")
-    alpha_times = _numbers(config, "Volatility/TimeGrid")
-    initial = _numbers(config, "Volatility/InitialValue")
-    if alpha_times != _ALPHA_TIME_GRID or initial != _INITIAL_ALPHA_VALUES:
-        raise ValueError("pinned MinimalSetup LGM alpha grid or initial values differ")
-    try:
-        kappa = float(config.value("Reversion/InitialValue"))
-    except ValueError as exc:
-        raise ValueError("MinimalSetup LGM reversion must be numeric") from exc
-    expiries = tuple(part.strip() for part in config.value(
-        "CalibrationSwaptions/Expiries").split(","))
-    terms = tuple(part.strip() for part in config.value(
-        "CalibrationSwaptions/Terms").split(","))
-    strikes = tuple(part.strip() for part in config.value(
-        "CalibrationSwaptions/Strikes", default="").split(",") if part.strip())
-    if (len(expiries) != 11 or len(terms) != 11 or any(not x for x in (*expiries, *terms))
-            or strikes):
-        raise ValueError("pinned MinimalSetup eleven-point ATM calibration basket differs")
-    return LgmCalibrationConfiguration(code, model_day_counter, kappa, "proRata",
-        alpha_times, initial, expiries, terms, strikes,
-        parsed.source_sha256, config.qualifier, config.cloned_from)
+    config = resolve_lgm_configuration(parsed, code, model_day_counter)
+    if (config.configured_alpha_times != _ALPHA_TIME_GRID
+            or config.initial_alpha_values != _INITIAL_ALPHA_VALUES
+            or len(config.calibration_expiries) != 11
+            or len(config.calibration_terms) != 11
+            or config.calibration_strikes):
+        raise ValueError("pinned MinimalSetup LGM grid or eleven-point ATM basket differs")
+    return config
 
 
 def build_minimal_setup_joint_path_input(

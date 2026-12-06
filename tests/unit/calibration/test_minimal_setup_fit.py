@@ -1,4 +1,5 @@
 """The source adapter resolves MinimalSetup; the fit accepts typed inputs only."""
+from dataclasses import replace
 from datetime import date
 from math import exp
 from pathlib import Path
@@ -9,6 +10,8 @@ import pytest
 
 from ingot.adapters.model_inputs.minimal_setup_lgm import resolve_minimal_setup_eur_lgm_input
 from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.model_inputs.ore_lgm_configuration import resolve_lgm_configuration
 from ingot.calibration.minimal_setup.lgm_fit import LgmCalibrationInput, fit_lgm_basket
 from ingot.curve_views import ContinuousCurveView
 
@@ -76,5 +79,32 @@ def test_resolved_source_rejects_constant_reversion_with_nonempty_grid(tmp_path)
     assert node is not None and not (node.text or "").strip()
     node.text = "1.0"
     tree.write(simulation, encoding="unicode")
-    with pytest.raises(ValueError, match="reviewed ORE pin|TimeGrid|source hash"):
+    with pytest.raises(ValueError, match="reviewed ORE pin|TimeGrid|source hash|reversion grid"):
         resolve_minimal_setup_lgm_calibration(tmp_path, "EUR", "ACT/365F")
+
+
+def test_generic_lgm_resolver_selects_configured_currencies_and_basket_shape():
+    if not (SOURCE / "simulation.xml").is_file():
+        pytest.skip("pinned original MinimalSetup inputs unavailable")
+    model = parse_ore_simulation_model((SOURCE / "simulation.xml").read_bytes())
+    eur = resolve_lgm_configuration(model, "EUR", "ACT/365F")
+    gbp = resolve_lgm_configuration(model, "GBP", "ACT/365F")
+    assert (eur.currency, gbp.currency) == ("EUR", "GBP")
+    assert eur.source_qualifier == "EUR" and eur.cloned_from is None
+    assert gbp.source_qualifier == "DEFAULT" and gbp.cloned_from == "DEFAULT"
+    assert eur.configured_alpha_times == gbp.configured_alpha_times
+    assert eur.initial_alpha_values == gbp.initial_alpha_values
+    assert len(gbp.calibration_expiries) == len(gbp.calibration_terms) == 11
+    gbp_component = next(item for item in model.cross_asset.rate_models
+                         if item.currency == "GBP")
+    fields = dict(gbp_component.fields)
+    fields["CalibrationSwaptions/Expiries"] = "1Y,5Y"
+    fields["CalibrationSwaptions/Terms"] = "2Y,10Y"
+    changed_component = replace(gbp_component, fields=tuple(fields.items()))
+    changed_model = replace(model, cross_asset=replace(
+        model.cross_asset, rate_models=tuple(
+            changed_component if item.currency == "GBP" else item
+            for item in model.cross_asset.rate_models)))
+    generic_gbp = resolve_lgm_configuration(changed_model, "GBP", "ACT/365F")
+    assert generic_gbp.calibration_expiries == ("1Y", "5Y")
+    assert generic_gbp.calibration_terms == ("2Y", "10Y")

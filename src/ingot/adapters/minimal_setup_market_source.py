@@ -18,6 +18,7 @@ from ingot.adapters.ore_market_selection import (
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
+from ingot.conventions.indices import resolve_index
 from ingot.domain import RunRequest, ValuationContext
 from ingot.errors import UnsupportedInputError
 from ingot.market.build import build_market_from_snapshot
@@ -259,11 +260,8 @@ def _assemble_source_market(
         reference = role.objects["IndexForwardingCurves"].values.get(index)
         if reference is None:
             raise UnsupportedInputError(f"selected pricing role lacks forwarding for {index}")
-        currency = index[:3].upper()
         try:
-            from ingot.conventions.indices import resolve_index
-            if resolve_index(index).currency != currency:
-                raise UnsupportedInputError(f"selected index {index} has inconsistent currency")
+            currency = resolve_index(index).currency
         except ValueError as exc:
             raise UnsupportedInputError(f"selected index {index} is unsupported") from exc
         forwards[index] = _yield_reference(reference, currency, "index forwarding")
