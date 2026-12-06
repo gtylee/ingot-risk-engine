@@ -6,6 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_input import _use_at_par_coupons_trades
 from ingot.adapters.ore_run_validation import validate_run_configuration
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
@@ -66,7 +67,12 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     root = ET.parse(path).getroot()
     if root.tag != "ORE":
         raise ValueError("ORE root required")
-    setup = _parameters(root.find("Setup"))
+    setup_node = root.find("Setup")
+    if setup_node is None:
+        raise ValueError("ORE Setup is required")
+    setup = _parameters(setup_node)
+    if not _use_at_par_coupons_trades(setup_node):
+        raise ValueError("fixing-aware EUR swap route requires at-par trade coupons")
     case_root = path.parent.parent if path.parent.name.lower() == "input" else path.parent
     input_dir = (case_root / setup.get("inputPath", "Input")).resolve()
     output_dir = (case_root / setup.get("outputPath", "Output")).resolve()

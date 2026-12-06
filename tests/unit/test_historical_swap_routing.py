@@ -181,6 +181,17 @@ def test_unmapped_pricing_selector_uses_explicit_ore_default_and_today_policy_fa
         read_configured_eur_swap_request(copy)
 
 
+def test_fixing_aware_route_rejects_unsupported_coupon_projection_override(tmp_path):
+    copy = _copied_ore(tmp_path)
+    original = copy.read_text()
+    assert requires_fixing_aware_swap_contract(copy)
+    copy.write_text(original.replace(
+        "</Setup>",
+        "<Parameter name=\"useAtParCouponsTrades\">N</Parameter></Setup>"))
+    with pytest.raises(ValueError, match="requires at-par trade coupons"):
+        read_configured_eur_swap_request(copy)
+
+
 def test_alternate_raw_market_configuration_routes_by_selected_curve_ids(result, tmp_path):
     alternate = _alternate_config_ore(tmp_path)
     alt_result = price_configured_eur_swaps(alternate)

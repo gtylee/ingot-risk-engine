@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from ingot.adapters.ore_input import _parse_leg, read_request
+from ingot.adapters.ore_input import _parse_leg, _use_at_par_coupons_trades, read_request
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
@@ -79,18 +79,15 @@ def test_default_and_engine_route_use_ore_at_par_coupons(monkeypatch):
 
 
 def test_ore_trade_coupon_setting_selects_indexed_only_when_explicit(tmp_path):
-    from ingot.engine import _trade_coupon_projection
-
-    setup = tmp_path / "ore.xml"
-    setup.write_text("<ORE><Setup/></ORE>")
-    assert _trade_coupon_projection(setup) == CONTRACTUAL_PERIOD_FORWARD
-    setup.write_text("<ORE><Setup><Parameter name='useAtParCouponsTrades'>N</Parameter></Setup></ORE>")
-    assert _trade_coupon_projection(setup) == NAMED_INDEX_FORWARD
-    setup.write_text("<ORE><Setup><Parameter name='useAtParCouponsTrades'>Y</Parameter></Setup></ORE>")
-    assert _trade_coupon_projection(setup) == CONTRACTUAL_PERIOD_FORWARD
-    setup.write_text("<ORE><Setup><Parameter name='useAtParCouponsTrades'>maybe</Parameter></Setup></ORE>")
+    setup = ET.fromstring("<Setup/>")
+    assert _use_at_par_coupons_trades(setup) is True
+    setup = ET.fromstring("<Setup><Parameter name='useAtParCouponsTrades'>N</Parameter></Setup>")
+    assert _use_at_par_coupons_trades(setup) is False
+    setup = ET.fromstring("<Setup><Parameter name='useAtParCouponsTrades'>Y</Parameter></Setup>")
+    assert _use_at_par_coupons_trades(setup) is True
+    setup = ET.fromstring("<Setup><Parameter name='useAtParCouponsTrades'>maybe</Parameter></Setup>")
     with pytest.raises(ValueError, match="useAtParCouponsTrades"):
-        _trade_coupon_projection(setup)
+        _use_at_par_coupons_trades(setup)
 
 
 @pytest.mark.parametrize("token, expected", [
@@ -102,21 +99,34 @@ def test_ore_trade_coupon_setting_selects_indexed_only_when_explicit(tmp_path):
     ("false", NAMED_INDEX_FORWARD), ("0", NAMED_INDEX_FORWARD),
 ])
 def test_ore_boolean_tokens_match_pinned_parser(tmp_path, token, expected):
-    from ingot.engine import _trade_coupon_projection
-
-    setup = tmp_path / "ore.xml"
-    setup.write_text(f"<ORE><Setup><Parameter name='useAtParCouponsTrades'>{token}</Parameter></Setup></ORE>")
-    assert _trade_coupon_projection(setup) == expected
+    setup = ET.fromstring(
+        f"<Setup><Parameter name='useAtParCouponsTrades'>{token}</Parameter></Setup>")
+    assert _use_at_par_coupons_trades(setup) == (expected == CONTRACTUAL_PERIOD_FORWARD)
 
 
 @pytest.mark.parametrize("token", ["TrUe", "Yes", "NOPE", "y", "n", ""])
 def test_ore_boolean_tokens_reject_unrecognized_spellings(tmp_path, token):
-    from ingot.engine import _trade_coupon_projection
-
-    setup = tmp_path / "ore.xml"
-    setup.write_text(f"<ORE><Setup><Parameter name='useAtParCouponsTrades'>{token}</Parameter></Setup></ORE>")
+    setup = ET.fromstring(
+        f"<Setup><Parameter name='useAtParCouponsTrades'>{token}</Parameter></Setup>")
     with pytest.raises(ValueError, match="useAtParCouponsTrades"):
-        _trade_coupon_projection(setup)
+        _use_at_par_coupons_trades(setup)
+
+
+def test_engine_uses_coupon_mode_resolved_from_raw_request(tmp_path, monkeypatch):
+    import shutil
+    from ingot import engine
+
+    input_dir = tmp_path / "Input"
+    shutil.copytree(RAW.parent, input_dir)
+    ore = input_dir / "ore.xml"
+    ore.write_text(ore.read_text().replace(
+        "</Setup>", "<Parameter name='useAtParCouponsTrades'>N</Parameter></Setup>"))
+    request = read_request(ore)
+    assert request.use_at_par_coupons_trades is False
+
+    monkeypatch.setattr(engine, "write_reports", lambda *args: None)
+    result = engine.run(ore)
+    assert result.valuations[0].npv_local == pytest.approx(9050.127674660887, abs=1e-9)
 
 
 def test_at_par_stub_agrees_with_quantlib_coupon():

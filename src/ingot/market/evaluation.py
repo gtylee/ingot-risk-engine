@@ -31,7 +31,7 @@ def evaluate_cashflows(
     specs: tuple[CashflowSpec, ...],
     built_market: BuiltMarket,
     *,
-    projection_mode: str = CONTRACTUAL_PERIOD_FORWARD,
+    projection_mode: str | None = None,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     """Evaluate schedules using explicit selected curves, fixings and FX spots.
 
@@ -41,6 +41,10 @@ def evaluate_cashflows(
     after the index rate is determined. Payment discounting uses the currency
     discount curve and contractual pay date.
     """
+    if projection_mode is None:
+        projection_mode = (CONTRACTUAL_PERIOD_FORWARD
+                           if request.use_at_par_coupons_trades
+                           else NAMED_INDEX_FORWARD)
     if projection_mode not in {CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD}:
         raise ValueError("projection_mode must explicitly select contractual or named-index forwards")
     if not isinstance(built_market, BuiltMarket):

@@ -303,9 +303,9 @@ not a full native ORE XVA parity case.
 
 ## Deterministic named-index DCF and separate projection role
 
-The default `evaluate_cashflows(..., projection_mode="contractual-accrual-period-forward")`
-retains the earlier contractual-period convention and its recorded parity
-outputs. The explicit `"named-index-forward"` mode compiles each supported
+The `"contractual-accrual-period-forward"` mode retains the earlier
+contractual-period convention and its recorded parity outputs. The explicit
+`"named-index-forward"` mode compiles each supported
 IBOR fixing, value date, index maturity and index accrual separately from the
 coupon accrual and payment date. It uses the named index's projection curve for
 `(P_proj(value)/P_proj(index maturity)-1)/index accrual`, adds the spread once,
@@ -315,6 +315,14 @@ projection; missing past or required today fixings fail. Paid flows on or
 before as-of are excluded in this mode. Raw stubs, EOM schedules and payment
 lags remain rejected by the raw trade adapter; manually compiled dated coupons
 can be valued only when the exact dates and accruals pass named-index checks.
+
+For an ordinary raw ORE request, the input adapter resolves
+`Setup/Parameter[@name="useAtParCouponsTrades"]` into the typed
+`RunRequest.use_at_par_coupons_trades` setting. Omission uses ORE's `true`
+default; `false` selects named-index projection. The engine consumes the
+resolved request and does not reread XML. The separate fixing-aware EUR swap
+route currently supports only at-par trade coupons and rejects an explicit
+override to `false`.
 
 For the raw single-curve EUR test fixture, named-index DCF is
 `9050.127674660887` EUR and the preserved contractual-period value is

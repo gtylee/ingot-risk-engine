@@ -30,6 +30,7 @@ class RunRequest:
     reports: dict[str, str]
     imply_todays_fixings: bool = False
     fx_settlement_dates: dict[str, date] | None = None
+    use_at_par_coupons_trades: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -53,6 +54,8 @@ class RunRequest:
         object.__setattr__(self, "reports", dict(self.reports))
         if not isinstance(self.imply_todays_fixings, bool):
             raise ValueError("imply_todays_fixings must be bool")
+        if not isinstance(self.use_at_par_coupons_trades, bool):
+            raise ValueError("use_at_par_coupons_trades must be bool")
         settlements = dict(self.fx_settlement_dates or {})
         if (any(not isinstance(key, str) or not key.strip() for key in settlements)
                 or any(isinstance(day, datetime) or not isinstance(day, date)

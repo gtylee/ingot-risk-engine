@@ -67,6 +67,21 @@ def _active(node: ET.Element) -> bool:
     return value == "Y"
 
 
+def _use_at_par_coupons_trades(setup: ET.Element) -> bool:
+    """Resolve ORE's trade-coupon projection setting before engine dispatch."""
+    rows = setup.findall("./Parameter[@name='useAtParCouponsTrades']")
+    if len(rows) > 1:
+        raise ValueError("duplicate useAtParCouponsTrades setting")
+    if not rows:
+        return True
+    value = (rows[0].text or "").strip()
+    true_values = {"Y", "YES", "TRUE", "True", "true", "1"}
+    false_values = {"N", "NO", "FALSE", "False", "false", "0"}
+    if value not in true_values | false_values:
+        raise ValueError("unsupported useAtParCouponsTrades setting")
+    return value in true_values
+
+
 def _parse_leg(node: ET.Element) -> SwapLeg:
     try:
         validate_leg(node)
@@ -360,9 +375,11 @@ def read_request(ore_xml: Path) -> RunRequest:
     imply_today_text = _param(setup, "implyTodaysFixings", "N").strip().upper()
     if imply_today_text not in {"Y", "N"}:
         raise ValueError("implyTodaysFixings must be Y or N")
+    use_at_par_coupons_trades = _use_at_par_coupons_trades(setup)
     fx_settlement_dates = resolve_fx_trade_settlements(conventions, portfolio)
     return RunRequest(ValuationContext(asof, base_currency),
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
                       market_config, market_configuration, reports,
-                      imply_today_text == "Y", fx_settlement_dates)
+                      imply_today_text == "Y", fx_settlement_dates,
+                      use_at_par_coupons_trades=use_at_par_coupons_trades)
