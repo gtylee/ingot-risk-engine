@@ -17,6 +17,34 @@ FixingKey = tuple[str, int, int]
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
 
+
+@dataclass(frozen=True, slots=True)
+class ScenarioTradePathValues:
+    """One trade's marks and signed payment amounts in its stated currency."""
+    dates: tuple[date, ...]
+    marks: np.ndarray
+    paid_cashflows: np.ndarray
+    trade_id: str
+    currency: str
+    identity: ScenarioIdentity
+
+    def __post_init__(self):
+        dates = tuple(self.dates)
+        currency = self.currency.strip().upper()
+        if (not dates or dates[0] != self.identity.clock_reference_date
+                or not self.trade_id.strip() or len(currency) != 3
+                or not currency.isalpha()):
+            raise ValueError("scenario trade values need dates, trade, currency, and path identity")
+        shape = (len(dates), len(self.identity.path_ids))
+        for name in ("marks", "paid_cashflows"):
+            values = np.array(getattr(self, name), dtype=float, copy=True)
+            if values.shape != shape or not np.isfinite(values).all():
+                raise ValueError(f"{name} must be finite [date,path] values")
+            values.setflags(write=False)
+            object.__setattr__(self, name, values)
+        object.__setattr__(self, "dates", dates)
+        object.__setattr__(self, "currency", currency)
+
 @dataclass(frozen=True, slots=True)
 class SwapPathValues:
     """Ex-dividend swap marks and signed paid amounts in ``[date,path]`` order.

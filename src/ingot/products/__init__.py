@@ -4,6 +4,7 @@ from .capfloor import (CapFloorContract, CapFloorPrice, SuppliedCapFloorMarketRo
                        bachelier_optionlet_unit_value, capfloor_forward_from_bonds,
                        price_capfloor)
 from .fra import fra_settlement_amount
+from .fx_option import FxOptionContract
 
 from .european_swaption import (EuropeanSwaptionSpec, Premium, SwaptionPrice,
                                 UnderlyingSwap, price_european_swaption)
@@ -20,6 +21,7 @@ __all__ += ["CapFloorContract", "CapFloorPrice", "SuppliedCapFloorMarketRoles",
             "price_capfloor", "fra_settlement_amount"]
 __all__ += ["BermudanPrice", "BermudanSwaptionSpec", "BermudanUnderlying",
             "ExerciseFee", "price_bermudan_swaption"]
+__all__ += ["FxOptionContract"]
 __all__ += ["CoterminalResidualPrice", "CoterminalResidualSpec",
             "ResidualExerciseSlice", "price_coterminal_residual",
             "residual_exercise_slices"]

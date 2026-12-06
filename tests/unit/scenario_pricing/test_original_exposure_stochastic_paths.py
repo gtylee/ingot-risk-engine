@@ -1,0 +1,206 @@
+"""Source-bound cap/floor and FX products on supplied domestic paths."""
+from dataclasses import replace
+from datetime import date, timedelta
+from pathlib import Path
+import shutil
+
+import numpy as np
+import pytest
+import QuantLib as ql
+
+from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.adapters.product_inputs.raw_capfloor_pricing import price_original_exposure_capfloors
+from ingot.adapters.report_inputs.exposure_fx_forward import populate_exposure_fx_forward_additional_results
+from ingot.adapters.report_inputs.exposure_fx_option import populate_exposure_fx_option_additional_results
+from ingot.adapters.report_inputs.exposure_fx_source import _validate_source_portfolio
+from ingot.adapters.scenario_inputs.exposure_path_market import (
+    ExposurePathMarketError, build_exposure_path_market,
+)
+from ingot.adapters.scenario_inputs.exposure_path_pricing import price_original_exposure_paths
+from ingot.adapters.scenario_inputs.exposure_fx_paths import _source_request
+from ingot.conventions.indices import make_index
+from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
+from ingot.simulation.grid import SimulationGrid
+from ingot.simulation.lgm import LGMParams
+from ingot.simulation.multicurrency import MultiCcyLgmParams
+from ingot.simulation.random_streams import RandomStreamSpec
+
+
+SOURCE = Path(
+    "/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/"
+    "native/Examples/Exposure/Input"
+)
+
+
+def _models(asof: date, rate_vol: float = 0.0, fx_vol: float = 0.12):
+    rates = {currency: LGMParams.constant(
+        rate_vol, 0.0, model_reference_date=asof,
+        model_day_counter="ACT/365F", provenance="manual-exposure-path-test",
+    ) for currency in ("EUR", "USD")}
+    return MultiCcyLgmParams(
+        rates, {"USD/EUR": ((), (fx_vol,))},
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+    )
+
+
+def _paths(market, dates, *, count: int = 4, rate_vol: float = 0.0, fx_vol: float = 0.12):
+    asof = market.assembly.asof
+    ordered = tuple(sorted(set(dates)))
+    grid = SimulationGrid(ordered, tuple((day-asof).days/365.0 for day in ordered), "ACT/365F")
+    models = _models(asof, rate_vol, fx_vol)
+    stream = RandomStreamSpec(42, len(ordered)-1, DOMESTIC_FACTOR_ORDER, tuple(range(count)))
+    spot = market.assembly.roles["pricing"].local_to_eur("USD")
+    paths = simulate_domestic(models, market.curves, spot, grid, stream,
+                              "EUR", "USD", run_id=f"source-exposure-{market.assembly.entrypoint.stem}")
+    return models, paths
+
+
+def _capfloor_dates(market):
+    case = read_raw_usd_capfloor_case(market.assembly.entrypoint)
+    trade = case.trades[0]
+    settings = ql.Settings.instance()
+    previous_date, previous_mode = settings.evaluationDate, ql.IborCoupon.usingAtParCoupons()
+    try:
+        settings.evaluationDate = ql.Date.from_date(case.asof)
+        ql.IborCoupon.createAtParCoupons()
+        index = make_index(trade.index_name, override=trade.index_override)
+        schedule = ql.Schedule(
+            ql.Date.from_date(trade.start), ql.Date.from_date(trade.end),
+            ql.Period(trade.tenor), trade.calendar, trade.schedule_convention,
+            trade.term_convention, trade.schedule_rule, trade.end_of_month,
+        )
+        coupons = ql.IborLeg(
+            [trade.notional], schedule, index, trade.day_count,
+            trade.payment_convention, [trade.fixing_days], [trade.gearing],
+            [trade.spread], withIndexedCoupons=False,
+        )
+        dates = {case.asof}
+        for cashflow in coupons:
+            coupon = ql.as_floating_rate_coupon(cashflow)
+            if coupon.date() <= ql.Date.from_date(case.asof):
+                continue
+            for qdate in (coupon.fixingDate(), coupon.date()):
+                if qdate > ql.Date.from_date(case.asof):
+                    dates.add(date(qdate.year(), qdate.month(), qdate.dayOfMonth()))
+        return dates
+    finally:
+        settings.evaluationDate = previous_date
+        (ql.IborCoupon.createAtParCoupons if previous_mode
+         else ql.IborCoupon.createIndexedCoupons)()
+
+
+def _fx_dates(market):
+    request = _source_request(market)
+    forwards, _ = _validate_source_portfolio(request)
+    forward_source = populate_exposure_fx_forward_additional_results(
+        replace(request, portfolio=tuple(forwards.values())))
+    option_source = populate_exposure_fx_option_additional_results(request)
+    dates = {market.assembly.asof}
+    dates.update(item.maturity for item in forward_source.evaluations
+                 if item.maturity and item.maturity > market.assembly.asof)
+    dates.update(item.expiry for item in option_source.evaluations
+                 if item.expiry > market.assembly.asof)
+    return request, forward_source, option_source, dates
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_original_capfloor_collar_path_marks_and_paid_ledger():
+    market = build_exposure_path_market(SOURCE / "ore_capfloor.xml")
+    models, paths = _paths(market, _capfloor_dates(market), fx_vol=0.0)
+    result = price_original_exposure_paths(market, paths, models)
+    deterministic = price_original_exposure_capfloors(SOURCE / "ore_capfloor.xml")
+    source_npvs = {trade.trade_id: trade.eur_npv for trade in deterministic.trades}
+    assert result.trade_ids == ("cap_01", "floor_01", "collar_02")
+    for trade_id, npv in source_npvs.items():
+        assert result.marks_eur[trade_id][0] == pytest.approx(npv, abs=1e-7)
+        assert result.marks_eur[trade_id][-1] == pytest.approx(0.0, abs=1e-12)
+    # Source positions are short cap, long floor, and cap-minus-floor collar.
+    assert np.allclose(result.marks_eur["collar_02"],
+                       -result.marks_eur["cap_01"]-result.marks_eur["floor_01"],
+                       rtol=0, atol=1e-9)
+    assert result.trade_mark_cube().trade_ids == result.trade_ids
+    for trade_id in result.trade_ids:
+        gain = result.deflated_gain(trade_id, paths)
+        assert gain.shape == result.marks_eur[trade_id].shape
+        assert gain[0] == pytest.approx(source_npvs[trade_id], abs=1e-7)
+    with pytest.raises(ValueError, match="exactly match the pinned raw Exposure fixing file"):
+        price_original_exposure_paths(market, paths, models, historical_fixings={})
+    incomplete_models, incomplete_paths = _paths(
+        market, {market.assembly.asof, market.assembly.asof+timedelta(days=1)})
+    with pytest.raises(ValueError, match="scenario grid must include"):
+        price_original_exposure_paths(market, incomplete_paths, incomplete_models)
+
+    # With rate shocks, the exercised optionlets produce dated cash amounts;
+    # the equalities below check contractual cap-minus-floor cancellation.
+    shocked_models, shocked_paths = _paths(
+        market, _capfloor_dates(market), count=32, rate_vol=0.01, fx_vol=0.0)
+    shocked = price_original_exposure_paths(market, shocked_paths, shocked_models)
+    assert np.any(shocked.paid_eur["cap_01"] != 0)
+    assert np.any(shocked.paid_eur["floor_01"] != 0)
+    assert np.allclose(shocked.paid_eur["collar_02"],
+                       -shocked.paid_eur["cap_01"]-shocked.paid_eur["floor_01"],
+                       rtol=0, atol=1e-8)
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_original_fx_forward_options_and_matured_rows():
+    market = build_exposure_path_market(SOURCE / "ore_fx.xml")
+    request, forward_source, option_source, dates = _fx_dates(market)
+    models, paths = _paths(market, dates)
+    result = price_original_exposure_paths(market, paths, models)
+    assert result.trade_ids == (
+        "FXFWD_EURUSD_10Y", "FX_CALL_OPTION_EURUSD_10Y",
+        "FX_PUT_OPTION_EURUSD_10Y", "FXFWD_MATURING", "FX_CALL_MATURING",
+    )
+    npv_base = {row.trade_id: row.npv_base for row in forward_source.pricing.valuations}
+    npv_base.update({row.trade_id: row.npv_base for row in option_source.evaluations})
+    for trade_id in ("FXFWD_EURUSD_10Y", "FX_CALL_OPTION_EURUSD_10Y",
+                     "FX_PUT_OPTION_EURUSD_10Y"):
+        assert result.marks_eur[trade_id][0] == pytest.approx(npv_base[trade_id], abs=1e-7)
+    assert result.settled_trade_ids == ("FXFWD_MATURING",)
+    assert result.expired_trade_ids == ("FX_CALL_MATURING",)
+    for trade_id in ("FXFWD_MATURING", "FX_CALL_MATURING"):
+        assert np.count_nonzero(result.marks_eur[trade_id]) == 0
+        assert np.count_nonzero(result.paid_eur[trade_id]) == 0
+    forward_pay = next(item.maturity for item in forward_source.evaluations
+                       if item.trade_id == "FXFWD_EURUSD_10Y")
+    assert np.any(result.paid_eur["FXFWD_EURUSD_10Y"][result.dates.index(forward_pay)] != 0)
+    expiry = next(item.expiry for item in option_source.evaluations
+                  if item.trade_id == "FX_CALL_OPTION_EURUSD_10Y")
+    expiry_row = result.dates.index(expiry)
+    assert np.count_nonzero(result.marks_eur["FX_CALL_OPTION_EURUSD_10Y"][expiry_row]) == 0
+    assert np.any(result.paid_eur["FX_CALL_OPTION_EURUSD_10Y"][expiry_row] > 0)
+    assert np.any(result.paid_eur["FX_PUT_OPTION_EURUSD_10Y"][expiry_row] > 0)
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_path_source_and_identity_fail_closed(tmp_path):
+    market = build_exposure_path_market(SOURCE / "ore_fx.xml")
+    _, _, _, dates = _fx_dates(market)
+    models, paths = _paths(market, dates)
+    result = price_original_exposure_paths(market, paths, models)
+    changed = replace(paths, log_fx_spot=paths.log_fx_spot + 1e-4)
+    with pytest.raises(ValueError, match="raw EUR/USD quote"):
+        price_original_exposure_paths(market, changed, models)
+    with pytest.raises(ValueError, match="exact source-priced path arrays"):
+        result.deflated_gain("FX_CALL_OPTION_EURUSD_10Y", changed)
+
+    altered_simulation = tmp_path / "simulation.xml"
+    shutil.copyfile(market.simulation_file, altered_simulation)
+    altered_simulation.write_text(altered_simulation.read_text() + "\n<!-- mutation -->\n")
+    source_files = dict(market.source_files)
+    source_files["simulation.xml"] = altered_simulation
+    changed_market = replace(market, source_files=source_files)
+    with pytest.raises(ExposurePathMarketError, match="simulation.xml"):
+        price_original_exposure_paths(changed_market, paths, models)
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_fx_option_matured_contract_does_not_require_pre_asof_grid_date():
+    market = build_exposure_path_market(SOURCE / "ore_fx.xml")
+    asof = market.assembly.asof
+    _, _, _, dates = _fx_dates(market)
+    models, paths = _paths(market, dates)
+    result = price_original_exposure_paths(market, paths, models)
+    assert result.expired_trade_ids == ("FX_CALL_MATURING",)
+    assert result.marks_eur["FX_CALL_MATURING"].shape == (len(dates), len(paths.identity.path_ids))

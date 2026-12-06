@@ -64,10 +64,13 @@ class ExposureFxVolClosure:
 
 
 _PINNED = {
-    'ore': 'e906bfdb16c73b4de14d1032aa42d5a9aa4a9ccb6f7a9b97bb1bca440ccd4882',
     'curveconfig': '56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f',
     'todaysmarket': 'efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433',
     'market': '9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa',
+}
+_PINNED_ENTRYPOINTS = {
+    'capfloor': 'e906bfdb16c73b4de14d1032aa42d5a9aa4a9ccb6f7a9b97bb1bca440ccd4882',
+    'fx': '762cf6cec5b1f67135c99e606986b8073ad3454ad815d70e6fad094412088cb3',
 }
 _TENORS = ('1M', '3M', '6M', '1Y', '2Y', '3Y', '10Y')
 
@@ -81,14 +84,22 @@ def _one(node: ET.Element, path: str) -> str:
 
 def build_exposure_eurusd_fx_vol(sources: ExposureFxVolSources) -> ExposureFxVolClosure:
     """Reprice every configured ATM quote on the selected native QL curve."""
-    files = tuple((name, Path(getattr(sources, name)).resolve()) for name in _PINNED)
+    files = tuple((name, Path(getattr(sources, name)).resolve())
+                  for name in ('curveconfig', 'todaysmarket', 'market'))
+    ore_path = Path(sources.ore).resolve()
+    entrypoint_case = ore_path.stem.removeprefix('ore_')
+    if entrypoint_case not in {'capfloor', 'fx'}:
+        raise ExposureFxVolSourceError('only original Exposure capfloor and fx entrypoints are supported')
+    files = (('ore', ore_path), *files)
     hashes = []
     for name, path in files:
         try:
             digest = sha256(path.read_bytes()).hexdigest()
         except OSError as exc:
             raise ExposureFxVolSourceError(f'{name} raw source unavailable') from exc
-        if digest != _PINNED[name]:
+        expected = (_PINNED_ENTRYPOINTS[entrypoint_case] if name == 'ore'
+                    else _PINNED[name])
+        if digest != expected:
             raise ExposureFxVolSourceError(f'{name} differs from pinned Exposure source')
         hashes.append((name, digest))
     path = dict(files)

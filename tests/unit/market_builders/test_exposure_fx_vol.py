@@ -93,11 +93,11 @@ def test_mutated_selector_and_dimension_fail_closed(tmp_path, monkeypatch):
     tree = ET.parse(ore)
     tree.getroot().find("./Markets/Parameter[@name='fxcalibration']").text = 'default'
     tree.write(ore)
-    monkeypatch.setitem(fx_module._PINNED, 'ore', sha256(ore.read_bytes()).hexdigest())
+    monkeypatch.setitem(fx_module._PINNED_ENTRYPOINTS, 'capfloor', sha256(ore.read_bytes()).hexdigest())
     with pytest.raises(ExposureFxVolSourceError, match='calibration/pricing selector'):
         build_exposure_eurusd_fx_vol(local)
     ore.write_bytes(SOURCES.ore.read_bytes())
-    monkeypatch.setitem(fx_module._PINNED, 'ore', sha256(ore.read_bytes()).hexdigest())
+    monkeypatch.setitem(fx_module._PINNED_ENTRYPOINTS, 'capfloor', sha256(ore.read_bytes()).hexdigest())
     tree = ET.parse(paths['curveconfig'])
     node = next(n for n in tree.getroot().findall('./FXVolatilities/FXVolatility')
                 if n.findtext('CurveId') == 'EURUSD')
