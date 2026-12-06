@@ -7,7 +7,6 @@ path run; their presence does not establish native numerical acceptance.
 """
 from __future__ import annotations
 
-import math
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -21,6 +20,7 @@ from ingot.reports.minimal_setup_simulation import (
     AggregationScenarioReportValues, NpvCubeReportValues,
     render_aggregation_scenario_data_report, render_npv_cube_report,
 )
+from ingot.scenario_pricing.ibor_fixings import IborCurveBinding, conditional_ibor_fixings
 
 if TYPE_CHECKING:
     from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import MinimalSetupJointXvaRun
@@ -109,13 +109,7 @@ def _cube_storage_options(source_simulation: bytes) -> tuple[bool, int]:
 
 def _index_fixings(run: MinimalSetupJointXvaRun, observation_dates: tuple[date, ...]
                    ) -> dict[str, np.ndarray]:
-    """Apply ORE's LgmImpliedYtsFwdFwdCorrected fixing calculation.
-
-    The curve reference time is the EUR source ACT/360 date clock. The LGM
-    state comes from the source Actual/Actual process path. The initial curve
-    ratio and Gaussian correction are exactly the native forward-corrected
-    implied-curve identity; no expected or previously written output is read.
-    """
+    """Bind MinimalSetup indices and curves to generic LGM fixing valuation."""
     from ingot.simulation.lgm import LGM1F
 
     asof = run.contract.asof
@@ -123,43 +117,23 @@ def _index_fixings(run: MinimalSetupJointXvaRun, observation_dates: tuple[date, 
     state = np.asarray(run.paths.eur_state, dtype=float)
     if state.shape != (len(observation_dates) + 1, len(run.paths.identity.path_ids)):
         raise ValueError("MinimalSetup EUR path dimensions differ from the source grid")
-
-    curves = {
-        "EUR-EONIA": (ql.Eonia(), run.actual.discount.source),
-        "EUR-EURIBOR-6M": (ql.Euribor6M(), run.actual.projection.source),
-    }
-    result: dict[str, np.ndarray] = {}
-    for name, (index, curve) in curves.items():
+    bindings = (
+        IborCurveBinding("EUR-EONIA", ql.Eonia(), run.actual.discount.source),
+        IborCurveBinding("EUR-EURIBOR-6M", ql.Euribor6M(), run.actual.projection.source),
+    )
+    for binding in bindings:
+        curve = binding.forwarding_curve
         if curve.reference_date != asof or curve.day_counter != "ACT/360":
-            raise ValueError(f"MinimalSetup {name} requires its source ACT/360 forwarding curve")
-        values = np.empty((len(observation_dates), len(run.paths.identity.path_ids)), dtype=float)
-        for date_index, day in enumerate(observation_dates):
-            qday = ql.Date(day.day, day.month, day.year)
-            fixing_date = index.fixingCalendar().adjust(qday, ql.Following)
-            value_date = index.valueDate(fixing_date)
-            maturity_date = index.maturityDate(value_date)
-            value_day = date(value_date.year(), value_date.month(), value_date.dayOfMonth())
-            maturity_day = date(maturity_date.year(), maturity_date.month(), maturity_date.dayOfMonth())
-            tau = float(index.dayCounter().yearFraction(value_date, maturity_date))
-            if (value_day < day or maturity_day <= value_day or not math.isfinite(tau) or tau <= 0):
-                raise ValueError(f"MinimalSetup {name} fixing period is invalid at {day}")
-            curve_time = float(curve.time_from_date(day))
-            value_time = float(curve.time_from_date(value_day))
-            maturity_time = float(curve.time_from_date(maturity_day))
-            if value_time < curve_time or maturity_time <= value_time:
-                raise ValueError(f"MinimalSetup {name} fixing dates precede the scenario curve")
-            value_bond = model.conditional_bond(
-                curve_time, value_time, state[date_index + 1], curve)
-            maturity_bond = model.conditional_bond(
-                curve_time, maturity_time, state[date_index + 1], curve)
-            rates = (np.asarray(value_bond, dtype=float)
-                     / np.asarray(maturity_bond, dtype=float) - 1.0) / tau
-            if not np.isfinite(rates).all():
-                raise ArithmeticError(f"MinimalSetup {name} fixing is nonfinite at {day}")
-            values[date_index] = rates
-        values.setflags(write=False)
-        result[name] = values
-    return result
+            raise ValueError(
+                f"MinimalSetup {binding.name} requires its source ACT/360 forwarding curve"
+            )
+    return conditional_ibor_fixings(
+        model,
+        asof=asof,
+        observation_dates=observation_dates,
+        state_paths=state[1:],
+        index_curves=bindings,
+    )
 
 
 def render_minimal_setup_simulation_artifacts(
