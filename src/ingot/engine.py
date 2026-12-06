@@ -52,8 +52,9 @@ def dispatch_ore_capability(
     """
     from ingot.adapters.minimal_setup_profile import minimal_setup_profile_matches
     from ingot.adapters.minimal_setup_request import (
-        MinimalSetupRequest, UnsupportedMinimalSetupRequest, resolve_minimal_setup_request,
+        MinimalSetupRequest, resolve_minimal_setup_request,
     )
+    from ingot.adapters.minimal_setup_request_files import UnsupportedMinimalSetupRequest
 
     capability = "minimal_setup_joint_eur_gbp_diagnostic"
     if not minimal_setup_profile_matches(ore_xml, working_directory=working_directory):

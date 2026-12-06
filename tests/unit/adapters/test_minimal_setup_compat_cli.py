@@ -12,7 +12,7 @@ import pytest
 from ingot.cli import main
 from ingot import cli as cli_module
 from ingot.adapters import minimal_setup_original_cli as original_cli
-from ingot.adapters.minimal_setup_request import UnsupportedMinimalSetupRequest
+from ingot.adapters.minimal_setup_request_files import UnsupportedMinimalSetupRequest
 from ingot.engine import (
     EngineCapabilityDispatch, EngineCapabilityStatus, dispatch_ore_capability,
 )
