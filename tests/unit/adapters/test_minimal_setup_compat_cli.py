@@ -10,8 +10,12 @@ import numpy as np
 import pytest
 
 from ingot.cli import main
+from ingot import cli as cli_module
 from ingot.adapters import minimal_setup_original_cli as original_cli
 from ingot.adapters.minimal_setup_request import UnsupportedMinimalSetupRequest
+from ingot.engine import (
+    EngineCapabilityDispatch, EngineCapabilityStatus, dispatch_ore_capability,
+)
 from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 
@@ -147,15 +151,18 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
     assert profiles[0]['Date']=='2016-02-05'
 
 
-def test_one_argument_original_cli_routes_to_scoped_diagnostic_then_fails_full_gate(monkeypatch):
+def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(monkeypatch):
     calls=[]
-    monkeypatch.setattr(original_cli,"is_minimal_setup_candidate",lambda path: True)
+    request=object()
+    monkeypatch.setattr(cli_module,"dispatch_ore_capability",lambda path:
+        EngineCapabilityDispatch("minimal_setup_joint_eur_gbp_diagnostic",
+                                 EngineCapabilityStatus.RESOLVED,request=request))
     monkeypatch.setattr(original_cli,"run_original_minimal_setup_cli",
-                        lambda path: calls.append(path) or {
+                        lambda path,request=None: calls.append((path,request)) or {
                             "blocked_analytics":(("simulation","scope"),("xva","scope")),
                             "unavailable_report_details":(("curves:today_market_calibration","scope"),)})
     assert main([str(NATIVE/'ore.xml')])==2
-    assert calls==[NATIVE/'ore.xml']
+    assert calls==[(NATIVE/'ore.xml',request)]
 
 
 def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
@@ -167,8 +174,9 @@ def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
 def test_minimal_setup_dispatch_uses_resolved_paths_whitespace_and_market_roles(tmp_path,monkeypatch):
     case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default')
     monkeypatch.chdir(case)
-    request=original_cli.resolve_minimal_setup_request(input_dir/'ore.xml')
-    assert original_cli.is_minimal_setup_candidate(input_dir/'ore.xml')
+    dispatch=dispatch_ore_capability(input_dir/'ore.xml',working_directory=case)
+    assert dispatch.status is EngineCapabilityStatus.RESOLVED
+    request=dispatch.request
     assert request.simulation_samples==1000
     assert request.files['curveconfig.xml'].name=='curves-alt.xml'
     assert request.files['simulation.xml'].name=='simulation-alt.xml'
@@ -183,11 +191,14 @@ def test_market_selector_aliases_must_resolve_to_the_staged_objects(
         tmp_path,selector='alternate',alternate_market=market_variant)
     monkeypatch.chdir(case)
     if accepted:
-        request=original_cli.resolve_minimal_setup_request(input_dir/'ore.xml')
+        dispatch=dispatch_ore_capability(input_dir/'ore.xml',working_directory=case)
+        assert dispatch.status is EngineCapabilityStatus.RESOLVED
+        request=dispatch.request
         assert set(request.selected_markets.values())=={'alternate'}
         assert request.resolved_market_signature
     else:
-        assert original_cli.is_minimal_setup_candidate(input_dir/'ore.xml')
+        dispatch=dispatch_ore_capability(input_dir/'ore.xml',working_directory=case)
+        assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
         assert main([str(input_dir/'ore.xml')])==2
         assert 'cannot be normalized to the supported libor/default views' in capsys.readouterr().err
         assert not (case/'Output').exists()
@@ -196,17 +207,30 @@ def test_market_selector_aliases_must_resolve_to_the_staged_objects(
 def test_future_engine_and_unsupported_samples_fail_before_output(tmp_path,monkeypatch,capsys):
     case,input_dir=_relocated_case(tmp_path,future_engine=True)
     monkeypatch.chdir(case)
-    assert original_cli.is_minimal_setup_candidate(input_dir/'ore.xml')
+    dispatch=dispatch_ore_capability(input_dir/'ore.xml',working_directory=case)
+    assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
     assert main([str(input_dir/'ore.xml')])==2
     assert 'unsupported Swap pricing engine' in capsys.readouterr().err
     assert not (case/'Output').exists()
 
     other,other_input=_relocated_case(tmp_path/'sample-count',sample_count=50)
     monkeypatch.chdir(other)
-    assert original_cli.is_minimal_setup_candidate(other_input/'ore.xml')
+    dispatch=dispatch_ore_capability(other_input/'ore.xml',working_directory=other)
+    assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
     assert main([str(other_input/'ore.xml')])==2
     assert 'only 1000 paths are supported' in capsys.readouterr().err
     assert not (other/'Output').exists()
+
+
+def test_asof_mutation_stays_on_supported_route_and_fails_closed(tmp_path):
+    case,input_dir=_relocated_case(tmp_path)
+    ore=input_dir/'ore.xml'
+    root=ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='asofDate']").text='2017-02-06'
+    ore.write_bytes(ET.tostring(root,encoding='utf-8',xml_declaration=True))
+    dispatch=dispatch_ore_capability(ore,working_directory=case)
+    assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
+    assert 'asofDate' in dispatch.error
 
 
 def test_disabled_simulation_emits_no_simulation_outputs_and_honors_report_names(

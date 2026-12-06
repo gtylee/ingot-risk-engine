@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.minimal_setup_netting import (
     UnsupportedNettingRequest, validate_supported_inactive_csa,
 )
+from ingot.adapters.minimal_setup_profile import MINIMAL_SETUP_MARKET_ROLES
 from ingot.adapters.ore_market_selection import resolve_market_roles
 
 
@@ -28,7 +29,6 @@ _SETUP_FILES = {
     "pricingengine.xml": "pricingEnginesFile",
 }
 _DETERMINISTIC = ("npv", "cashflow", "curves")
-_EXPECTED_ROLES = ("lgmcalibration", "fxcalibration", "pricing", "simulation")
 
 
 class UnsupportedMinimalSetupRequest(ValueError):
@@ -238,7 +238,7 @@ def resolve_minimal_setup_request(
         if not name or not value or name in selected_markets:
             raise UnsupportedMinimalSetupRequest("invalid or duplicate Markets selector")
         selected_markets[name] = value
-    if set(selected_markets) != set(_EXPECTED_ROLES):
+    if set(selected_markets) != set(MINIMAL_SETUP_MARKET_ROLES):
         raise UnsupportedMinimalSetupRequest("all four MinimalSetup market roles must be selected")
     try:
         roles = resolve_market_roles(root, files["todaysmarket.xml"])

@@ -59,36 +59,18 @@ def _partial_report_status(*, calibration_reports_emitted: bool) -> str:
             "curves analytic; fresh native comparison and full ORE acceptance remain gated")
 
 
-def is_minimal_setup_candidate(ore_xml: Path) -> bool:
-    """Route the MinimalSetup analytic capability to its fail-closed adapter."""
-    try:
-        path=Path(ore_xml)
-        if path.is_symlink() or not path.is_file():
-            return False
-        root=ET.parse(path).getroot()
-        if root.tag!="ORE":
-            return False
-        setup=root.findall("./Setup/Parameter[@name='asofDate']")
-        active={
-            (node.get("type") or "").strip()
-            for node in root.findall("./Analytics/Analytic")
-            if (node.findtext("./Parameter[@name='active']") or "N").strip().upper()=="Y"
-        }
-        markets={node.get("name","").strip() for node in root.findall("./Markets/Parameter")}
-        return (len(setup)==1 and (setup[0].text or "").strip()=="2016-02-05"
-                and {"npv","cashflow","curves"}.issubset(active)
-                and {"lgmcalibration","fxcalibration","pricing","simulation"}.issubset(markets))
-    except (OSError, ValueError, TypeError):
-        return False
-
-
-def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = None) -> dict[str,object]:
+def run_original_minimal_setup_cli(
+    ore_xml: Path, *, output_dir: Path | None = None,
+    request: MinimalSetupRequest | None = None,
+) -> dict[str,object]:
     """Run the active supported analytics resolved from an ORE entrypoint.
 
     Source paths and outputs follow the parsed Setup and analytic references.
     The pathwise report remains diagnostic until native numerical acceptance.
     """
-    request=resolve_minimal_setup_request(ore_xml)
+    request = request or resolve_minimal_setup_request(ore_xml)
+    if request.ore_file != Path(ore_xml).resolve():
+        raise ValueError("dispatched MinimalSetup request belongs to a different ORE entrypoint")
     source_sha=request.source_sha256["ore.xml"]
     if output_dir is not None and Path(output_dir).is_symlink():
         raise ValueError("MinimalSetup outputPath must not be a symlink")

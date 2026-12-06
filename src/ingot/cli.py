@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ingot.engine import run
+from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability, run)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,10 +34,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.pinned_input is not None or args.diagnostic_output is not None:
             raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
-        from ingot.adapters.minimal_setup_original_cli import (
-            is_minimal_setup_candidate, run_original_minimal_setup_cli)
-        if is_minimal_setup_candidate(args.ore_xml):
-            manifest=run_original_minimal_setup_cli(args.ore_xml)
+        dispatch = dispatch_ore_capability(args.ore_xml)
+        if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
+            raise ValueError(dispatch.error or "invalid supported ORE request")
+        if dispatch.status is EngineCapabilityStatus.RESOLVED:
+            from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
+            manifest=run_original_minimal_setup_cli(
+                args.ore_xml, request=dispatch.request)
             if manifest.get("ordinary_request_complete") is True:
                 print(f"Priced requested deterministic MinimalSetup analytics; wrote outputs to {manifest.get('output_path', 'configured outputPath')}.")
                 return 0

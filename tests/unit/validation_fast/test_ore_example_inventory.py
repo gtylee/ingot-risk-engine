@@ -311,18 +311,20 @@ def test_file_parameter_classifier_does_not_treat_boolean_flags_as_paths():
 
 
 def test_exact_source_minimal_setup_routes_before_generic_parser(monkeypatch,tmp_path):
-    from ingot.adapters import minimal_setup_original_cli
+    from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
+    from ingot import engine
 
     entrypoint=tmp_path/'Input'/'ore.xml'
     entrypoint.parent.mkdir()
     entrypoint.write_text('<ORE/>',encoding='utf-8')
-    monkeypatch.setattr(minimal_setup_original_cli,"is_minimal_setup_candidate",
-                        lambda path: True)
+    monkeypatch.setattr(engine,"dispatch_ore_capability",lambda path,working_directory=None:
+        EngineCapabilityDispatch("minimal_setup_joint_eur_gbp_diagnostic",
+                                 EngineCapabilityStatus.RESOLVED,request=object()))
 
     result=runner._parse_probe(entrypoint)
 
     assert result["status"]=="ROUTED_MINIMAL_SETUP_DIAGNOSTIC"
-    assert "parsed active MinimalSetup analytics" in result["reason"]
+    assert "joint EUR/GBP diagnostic capability" in result["reason"]
 
 
 def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path,monkeypatch):

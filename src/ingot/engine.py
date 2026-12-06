@@ -4,7 +4,12 @@ The engine owns layer ordering and report publication, not numerical
 conventions. It completes validation and valuation before asking the report
 layer to expose generated files.
 """
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market
@@ -17,6 +22,50 @@ from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
+
+if TYPE_CHECKING:
+    from ingot.adapters.minimal_setup_request import MinimalSetupRequest
+
+
+class EngineCapabilityStatus(StrEnum):
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    RESOLVED = "RESOLVED"
+    INVALID_SUPPORTED = "INVALID_SUPPORTED"
+
+
+@dataclass(frozen=True, slots=True)
+class EngineCapabilityDispatch:
+    capability: str
+    status: EngineCapabilityStatus
+    request: MinimalSetupRequest | None = None
+    error: str | None = None
+
+
+def dispatch_ore_capability(
+    ore_xml: Path, *, working_directory: Path | None = None,
+) -> EngineCapabilityDispatch:
+    """Resolve source-bounded engine capabilities before generic ORE parsing.
+
+    ``NOT_APPLICABLE`` means generic routing should continue. A recognized
+    capability with invalid parameters returns ``INVALID_SUPPORTED`` and must
+    fail closed instead of falling through to another engine path.
+    """
+    from ingot.adapters.minimal_setup_profile import minimal_setup_profile_matches
+    from ingot.adapters.minimal_setup_request import (
+        MinimalSetupRequest, UnsupportedMinimalSetupRequest, resolve_minimal_setup_request,
+    )
+
+    capability = "minimal_setup_joint_eur_gbp_diagnostic"
+    if not minimal_setup_profile_matches(ore_xml, working_directory=working_directory):
+        return EngineCapabilityDispatch(capability, EngineCapabilityStatus.NOT_APPLICABLE)
+    try:
+        request: MinimalSetupRequest = resolve_minimal_setup_request(
+            ore_xml, working_directory=working_directory)
+    except (UnsupportedMinimalSetupRequest, OSError, ValueError) as exc:
+        return EngineCapabilityDispatch(
+            capability, EngineCapabilityStatus.INVALID_SUPPORTED, error=str(exc))
+    return EngineCapabilityDispatch(
+        capability, EngineCapabilityStatus.RESOLVED, request=request)
 
 
 def run(ore_xml: Path):

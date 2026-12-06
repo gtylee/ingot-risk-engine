@@ -63,8 +63,16 @@ ACT/360 source curve time, source/model/stream fingerprints, requested
 analytics, and unavailable report details. It does not run the joint
 EUR/GBP/GBPEUR calibration.
 
-The ordinary one-argument `ingot Input/ore.xml` route recognizes the bounded
-MinimalSetup capability from parsed ORE configuration. It resolves actual
+The ordinary one-argument `ingot Input/ore.xml` route uses the engine
+capability dispatcher. It reports each bounded route as `NOT_APPLICABLE`,
+`RESOLVED`, or `INVALID_SUPPORTED`; invalid requests that match a supported
+capability fail closed instead of falling through to generic parsing. The
+joint EUR/GBP profile is identified from the referenced simulation model,
+portfolio product shape, active analytics and market-role selectors. Its
+selection does not use the as-of date, entrypoint filename, source digest, or a
+fixture ID. Across the original 11-entrypoint matrix, only MinimalSetup
+resolves to this bounded diagnostic; the legacy Example51 route remains
+separate. The dispatcher resolves actual
 `Setup` and simulation/XVA file references, the selected pricing engines, base
 currencies, active analytics, simulation model and process parameters, and all
 four selected market roles. A renamed file reference, relocated input tree,

@@ -673,10 +673,15 @@ def _parse_probe(entrypoint: Path) -> dict[str, Any]:
                     "route": "requires_fixing_aware_swap_contract"}
         return {"status": "ROUTED_HISTORICAL_CONTRACT",
                 "reason": "ordinary engine selects the historical swap request boundary"}
-    from ingot.adapters.minimal_setup_original_cli import is_minimal_setup_candidate
-    if is_minimal_setup_candidate(entrypoint):
+    from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability
+    dispatch = dispatch_ore_capability(
+        entrypoint, working_directory=entrypoint.parent.parent)
+    if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
+        return {"status": "PARSE_UNSUPPORTED", "error": dispatch.error,
+                "route": dispatch.capability}
+    if dispatch.status is EngineCapabilityStatus.RESOLVED:
         return {"status": "ROUTED_MINIMAL_SETUP_DIAGNOSTIC",
-                "reason": "parsed active MinimalSetup analytics select the bounded CLI adapter"}
+                "reason": "resolved ORE request matches the joint EUR/GBP diagnostic capability"}
     try:
         request = read_request(entrypoint)
         return {"status": "PARSED", "active_reports": sorted(request.reports),
@@ -1637,13 +1642,16 @@ def _normalize_minimal_setup_pythonore_selector(
     source_commit: str, case: dict[str, Any], entrypoint: Path,
 ) -> dict[str, Any] | None:
     """Resolve equivalent selected roles to PythonORE's explicit default view."""
-    from ingot.adapters.minimal_setup_original_cli import is_minimal_setup_candidate
-    if not is_minimal_setup_candidate(entrypoint):
+    from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability
+    dispatch = dispatch_ore_capability(
+        entrypoint, working_directory=entrypoint.parent.parent)
+    if dispatch.status is EngineCapabilityStatus.NOT_APPLICABLE:
         return None
+    if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
+        raise ValueError(dispatch.error or "invalid MinimalSetup ORE request")
     if source_commit != MINIMAL_SETUP_SOURCE_COMMIT:
         raise ValueError("MinimalSetup PythonORE selector projection requires the pinned ORE source commit")
-    from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
-    request=resolve_minimal_setup_request(entrypoint,working_directory=entrypoint.parent.parent)
+    request=dispatch.request
     if not request.simulation_active:
         return None
     raw = entrypoint.read_bytes()
