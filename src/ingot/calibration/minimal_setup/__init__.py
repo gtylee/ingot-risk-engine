@@ -1,11 +1,13 @@
-"""MinimalSetup market quotes and source-bound calibration workflows."""
-from . import quotes as _quotes
+"""Resolved MinimalSetup calibration kernels."""
+from .quotes import (
+    SwaptionMarketBasket,
+    SwaptionMarketQuote,
+    SwaptionMarketTarget,
+    compile_swaption_market_basket,
+    compile_swaption_market_quote,
+)
 
-for _name, _value in vars(_quotes).items():
-    if not _name.startswith("__"):
-        globals()[_name] = _value
-
-__all__ = [name for name in globals() if not name.startswith("_")]
-for _value in (MinimalEurQuoteTarget, MinimalEurSurfaceBasket,
-               build_minimal_eur_quote_target, build_minimal_eur_surface_basket):
-    _value.__module__ = __name__
+__all__ = [
+    "SwaptionMarketBasket", "SwaptionMarketQuote", "SwaptionMarketTarget",
+    "compile_swaption_market_basket", "compile_swaption_market_quote",
+]

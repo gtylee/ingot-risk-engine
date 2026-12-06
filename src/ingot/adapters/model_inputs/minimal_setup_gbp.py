@@ -1,6 +1,7 @@
 """Resolve the pinned GBP normal-swaption source into typed model targets."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from math import exp, isfinite, log
@@ -13,9 +14,40 @@ from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_
 from ingot.calibration.lgm.swaption import bachelier_price, source_curve_digest
 from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, SwaptionConvention,
     SwaptionInstrument, SwaptionModelProfile, SwaptionQuote)
-from ingot.calibration.minimal_setup.gbp import GbpSwaptionTarget, MinimalGbpSwaptionBasket
+from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.curve_views import ContinuousCurveView
 from ingot.market.minimal_setup_gbp_fx import build_minimal_setup_gbp_fx_closure
+
+
+@dataclass(frozen=True, slots=True)
+class GbpSwaptionTarget:
+    expiry_tenor: str
+    swap_tenor: str
+    swap_index: str
+    expiry: date
+    swap_start: date
+    swap_end: date
+    fixed_payments: tuple[date, ...]
+    floating_payments: tuple[date, ...]
+    forward: float
+    annuity: float
+    normal_volatility: float
+    price: float
+    independent_price: float
+
+
+@dataclass(frozen=True, slots=True)
+class MinimalGbpSwaptionBasket:
+    targets: tuple[GbpSwaptionTarget, ...]
+    instruments: tuple[SwaptionInstrument, ...]
+    discount_curve: ContinuousCurveView
+    projection_curve: ContinuousCurveView
+    model_configuration: LgmCalibrationConfiguration
+    observation_id: str
+    observation: float
+    surface: str
+    source_hashes: tuple[tuple[str, str], ...]
+    curve_binding: str = "curves built from the selected dated source zero-curve quotes"
 
 
 def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwaptionBasket:
@@ -182,6 +214,10 @@ def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwa
         else:
             ql.IborCoupon.createIndexedCoupons()
     return MinimalGbpSwaptionBasket(tuple(targets), tuple(instruments),
-        discount_view, projection_view, observation_id, observation,
+        discount_view, projection_view, model_configuration, observation_id, observation,
         "QuantLib ConstantSwaptionVolatility normal ATM",
         closure.source_hashes + (("simulation.xml", simulation_digest),))
+
+
+__all__ = ["GbpSwaptionTarget", "MinimalGbpSwaptionBasket",
+           "build_minimal_gbp_swaption_basket"]

@@ -7,8 +7,7 @@ from dataclasses import replace
 import pytest
 
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
-from ingot.calibration.minimal_setup.gbp import (
-                                                 fit_minimal_gbp_ingot_lgm)
+from ingot.calibration.minimal_setup.lgm_fit import LgmCalibrationInput, fit_lgm_basket
 from ingot.calibration.lgm import calibrate_lgm, price_swaption
 from ingot.calibration.lgm.swaption import normal_vol_from_price, source_curve_digest
 from ingot.calibration.lgm.types import LGMCalibrationSpec
@@ -89,8 +88,11 @@ def test_gbp_three_bucket_synthetic_alpha_recovery():
 
 def test_actual_gbp_eleven_target_ingot_fit():
     basket = build_minimal_gbp_swaption_basket(PINNED)
-    fit = fit_minimal_gbp_ingot_lgm(basket, max_alpha=.2,
-                                    quadrature_order=32, bracket_steps=40)
+    inputs = LgmCalibrationInput(basket.instruments, basket.model_configuration,
+        basket.discount_curve, basket.projection_curve, basket.source_hashes,
+        basket.curve_binding)
+    fit = fit_lgm_basket(inputs, max_alpha=.2,
+                         quadrature_order=32, bracket_steps=40)
     assert fit.result.success and fit.result.status == "converged"
     assert len(fit.result.alpha_values) == 11
     assert max(abs(x) for x in fit.result.price_residuals) < 1e-8

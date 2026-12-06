@@ -1,24 +1,31 @@
+"""Generic Gaussian FX calibration tests and source-adapter boundary checks."""
 from dataclasses import replace
-from datetime import date
-from math import exp, inf, nan, sqrt
-from pathlib import Path
+from datetime import date, timedelta
+from hashlib import sha256
+from math import exp, sqrt
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.calibration.minimal_setup.fx_fit import (bootstrap_gaussian_fx_sigmas,
-    gaussian_fx_option_price)
-import ingot.calibration.minimal_setup.fx_fit as fx_fit_module
+from ingot.adapters.model_inputs.minimal_setup_fx import (
+    resolve_minimal_setup_fx_calibration_input,
+)
+from ingot.calibration.minimal_setup.fx_fit import (
+    FxCalibrationInput,
+    FxOptionMarketTarget,
+    bootstrap_gaussian_fx_sigmas,
+    fit_gaussian_fx_calibration,
+    gaussian_fx_option_price,
+)
+from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.curve_views import ContinuousCurveView
-from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.simulation.domestic_transition import DomesticGaussianSpec
 from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.lgm_coordinates import effective_alpha
 
 
-ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
-GBP_PIN = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
 ASOF = date(2016, 2, 5)
 CORRELATION = ((1., .3, 0.), (.3, 1., 0.), (0., 0., 1.))
 
@@ -35,6 +42,20 @@ def rates():
     foreign = LGMParams((.7,2.5), (.009,.007,.011), (), (.04,),
         model_reference_date=ASOF, model_day_counter="ACT/365F")
     return domestic, foreign
+
+
+def targets_for(domestic, foreign, domestic_curve, foreign_curve,
+                sigmas=(.09,.11,.13), count=3):
+    dates = tuple(ASOF + timedelta(days=365 * (i + 1)) for i in range(count))
+    times = tuple((day - ASOF).days / 365. for day in dates)
+    spot = 1.23
+    strikes = tuple(spot * foreign_curve.discount(t) / domestic_curve.discount(t)
+                    for t in times)
+    spec = DomesticGaussianSpec(domestic, foreign, domestic_curve, foreign_curve,
+        times[:-1], tuple(sigmas[:count]), CORRELATION)
+    return tuple(FxOptionMarketTarget(day, spot, strike,
+        gaussian_fx_option_price(spec, time, spot, strike)[0], f"T{i+1}", strike)
+        for i, (day, time, strike) in enumerate(zip(dates, times, strikes, strict=True)))
 
 
 def test_discounted_joint_gaussian_price_and_independent_variance():
@@ -66,67 +87,100 @@ def test_discounted_joint_gaussian_price_and_independent_variance():
 
 
 def test_synthetic_three_bucket_sigma_recovery_and_fail_closed():
-    source = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN)
-    targets = source.targets[:3]
     domestic, foreign = rates()
     d, f = curve(.02,"domestic"), curve(.025,"foreign")
-    times = tuple((t.expiry-ASOF).days/365. for t in targets)
-    expected = (.09,.11,.13)
-    spec = DomesticGaussianSpec(domestic,foreign,d,f,times[:-1],expected,CORRELATION)
-    synthetic = tuple(replace(t, target_eur_per_gbp=gaussian_fx_option_price(
-        spec,time,t.gbpeur_spot,t.strike_atmf)[0]) for t,time in zip(targets,times))
-    actual_times, recovered, repriced = bootstrap_gaussian_fx_sigmas(
-        synthetic,ASOF,domestic,foreign,d,f,CORRELATION,max_sigma=.4)
-    assert actual_times == times
-    assert max(abs(a-b) for a,b in zip(recovered,expected)) < 1e-8
-    assert max(abs(p[0]-t.target_eur_per_gbp) for p,t in zip(repriced,synthetic)) < 1e-10
+    targets = targets_for(domestic, foreign, d, f)
+    times, sigmas, repriced = bootstrap_gaussian_fx_sigmas(
+        targets, ASOF, "ACT/365F", domestic, foreign, d, f, CORRELATION,
+        max_sigma=.4,
+    )
+    assert max(abs(a-b) for a,b in zip(sigmas,(.09,.11,.13),strict=True)) < 1e-8
+    assert max(abs(p[0]-t.target_price) for p,t in zip(repriced,targets,strict=True)) < 1e-10
     with pytest.raises(ValueError, match="unbracketed"):
-        bootstrap_gaussian_fx_sigmas((replace(targets[0],target_eur_per_gbp=2.),),
-            ASOF,domestic,foreign,d,f,CORRELATION,max_sigma=.2)
+        bootstrap_gaussian_fx_sigmas((replace(targets[0],target_price=2.),),
+            ASOF, "ACT/365F", domestic, foreign, d, f, CORRELATION, max_sigma=.2)
     with pytest.raises(ValueError, match="positive semidefinite"):
         DomesticGaussianSpec(domestic,foreign,d,f,(),(.1,),
             ((1.,1.2,0.),(1.2,1.,0.),(0.,0.,1.)))
 
 
 @pytest.mark.parametrize("field,value", [
-    ("target_eur_per_gbp", nan), ("target_eur_per_gbp", inf),
-    ("target_eur_per_gbp", -inf), ("gbpeur_spot", nan),
-    ("strike_atmf", inf), ("date_forward", nan),
-    ("helper_forward", inf), ("quoted_vol", nan),
-    ("eur_time", inf), ("independent_eur_per_gbp", nan),
-    ("residual_eur_per_gbp", inf),
+    ("spot", float("nan")), ("strike", float("inf")),
+    ("target_price", float("nan")), ("target_price", -1.),
+    ("expected_forward", float("inf")),
 ])
-def test_nonfinite_fx_target_fields_are_rejected(field, value):
-    target = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets[0]
-    domestic, foreign = rates()
-    with pytest.raises(ValueError, match="nonfinite or invalid market inputs"):
-        bootstrap_gaussian_fx_sigmas((replace(target, **{field: value}),), ASOF,
-            domestic, foreign, curve(.02,"domestic"), curve(.025,"foreign"),
-            CORRELATION, max_sigma=.4)
+def test_nonfinite_or_invalid_market_target_is_rejected(field, value):
+    values = dict(expiry=ASOF + timedelta(days=365), spot=1.2, strike=1.1,
+                  target_price=.01, quote_id="test")
+    values[field] = value
+    with pytest.raises(ValueError):
+        FxOptionMarketTarget(**values)
 
 
 def test_nonfinite_model_price_is_rejected(monkeypatch):
-    target = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets[0]
+    target = FxOptionMarketTarget(ASOF + timedelta(days=365), 1.2, 1.1, .01, "1Y")
     domestic, foreign = rates()
-    monkeypatch.setattr(fx_fit_module, "gaussian_fx_option_price",
-                        lambda *args, **kwargs: (nan, nan, nan, nan))
+    monkeypatch.setattr("ingot.calibration.minimal_setup.fx_fit.gaussian_fx_option_price",
+                        lambda *args, **kwargs: (float("nan"),) * 4)
     with pytest.raises(ArithmeticError, match="nonfinite FX model price"):
-        bootstrap_gaussian_fx_sigmas((target,), ASOF, domestic, foreign,
-            curve(.02,"domestic"), curve(.025,"foreign"), CORRELATION,
-            max_sigma=.4)
+        bootstrap_gaussian_fx_sigmas((target,), ASOF, "ACT/365F", domestic, foreign,
+            curve(.02,"domestic"), curve(.025,"foreign"), CORRELATION, max_sigma=.4)
 
 
-def test_nonfinite_final_diagnostic_is_rejected(monkeypatch):
-    target = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets[0]
+def test_fit_result_has_repriced_market_and_rate_forward():
     domestic, foreign = rates()
-    calls = 0
-    def fake_price(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return ((target.target_eur_per_gbp, .01, .98, 1.2) if calls <= 50
-                else (target.target_eur_per_gbp, nan, .98, 1.2))
-    monkeypatch.setattr(fx_fit_module, "gaussian_fx_option_price", fake_price)
-    with pytest.raises(ArithmeticError, match="nonfinite calibrated FX price or diagnostic"):
-        bootstrap_gaussian_fx_sigmas((target,), ASOF, domestic, foreign,
-            curve(.02,"domestic"), curve(.025,"foreign"), CORRELATION,
-            max_sigma=.4)
+    d, f = curve(.02,"domestic"), curve(.025,"foreign")
+    targets = targets_for(domestic, foreign, d, f)
+    inputs = FxCalibrationInput(ASOF, "ACT/365F", targets, CORRELATION,
+        (("simulation.xml", "a"*64),),
+        (("domestic", source_curve_digest(d)), ("foreign", source_curve_digest(f))))
+    fit = fit_gaussian_fx_calibration(inputs, domestic, foreign, d, f, max_sigma=.4)
+    assert max(map(abs, fit.price_residuals)) < 1e-10
+    assert max(map(abs, fit.discount_errors)) < 1e-12
+    assert max(map(abs, fit.forward_errors)) < 1e-12
+    assert fit.sigma_values == pytest.approx((.09,.11,.13), abs=1e-8)
+    with pytest.raises(ValueError, match="curve provenance"):
+        fit_gaussian_fx_calibration(inputs, domestic, foreign, curve(.021,"wrong"), f,
+                                    max_sigma=.4)
+
+
+def _source_closure(path, *, omit_pair=None):
+    rows = [
+        ('IR:USD', 'IR:JPY', '.25'),
+        ('IR:USD', 'FX:JPYUSD', '.20'),
+        ('IR:JPY', 'FX:JPYUSD', '-.10'),
+    ]
+    xml_rows = "".join(
+        f'<Correlation factor1="{left}" factor2="{right}">{value}</Correlation>'
+        for left,right,value in rows if omit_pair != frozenset((left,right))
+    )
+    source = path / "simulation.xml"
+    source.write_text(f"<Simulation><CrossAssetModel><InstantaneousCorrelations>{xml_rows}</InstantaneousCorrelations></CrossAssetModel></Simulation>")
+    digest = sha256(source.read_bytes()).hexdigest()
+    targets = (SimpleNamespace(expiry=ASOF+timedelta(days=365), tenor="1Y",
+        gbpeur_spot=1.2, strike_atmf=1.18, target_eur_per_gbp=.02,
+        date_forward=1.19, helper_forward=1.19),)
+    return SimpleNamespace(asof=ASOF, targets=targets,
+                           source_hashes=(("simulation.xml", digest),))
+
+
+def test_source_adapter_maps_factor_permutation_and_rejects_missing_config(tmp_path):
+    closure = _source_closure(tmp_path)
+    resolved = resolve_minimal_setup_fx_calibration_input(
+        tmp_path, closure, domestic_rate_factor="IR:JPY",
+        foreign_rate_factor="IR:USD", fx_factor="FX:JPYUSD",
+        model_day_counter="ACT/365F", domestic_curve_digest="b"*64,
+        foreign_curve_digest="c"*64,
+    )
+    assert resolved.correlation == ((1., .25, -.10), (.25, 1., .20), (-.10, .20, 1.))
+    assert resolved.targets[0].target_price == .02
+    assert resolved.targets[0].expected_forward == 1.19
+    assert resolved.targets[0].call is False
+    closure = _source_closure(tmp_path, omit_pair=frozenset(("IR:USD", "FX:JPYUSD")))
+    with pytest.raises(ValueError, match="each pair"):
+        resolve_minimal_setup_fx_calibration_input(
+            tmp_path, closure, domestic_rate_factor="IR:JPY",
+            foreign_rate_factor="IR:USD", fx_factor="FX:JPYUSD",
+            model_day_counter="ACT/365F", domestic_curve_digest="b"*64,
+            foreign_curve_digest="c"*64,
+        )
