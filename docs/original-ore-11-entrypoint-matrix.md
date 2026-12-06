@@ -157,6 +157,43 @@ simulation/XVA request incomplete. No native output was read by INGOT runtime
 code or copied into an oracle record. The complete keyed comparison manifest
 is `/private/tmp/ingot-minimal-native-bf4232-20261206-run2/native-comparison.json`.
 
+### Precision diagnosis of the remaining report differences
+
+The maximum scenario-data difference is a real scenario-value mismatch, not a
+text or float32 serialization effect. It occurs at scenario file date 61
+(zero-based matrix row 60), sample 596, `EUR-EONIA`: native
+`0.0570732270548735` versus INGOT
+`0.055959375448084714`, an absolute difference of `0.001113851606788785`
+(about 11.14 basis points). ORE's `saveAggregationScenarioData()` writes
+`max_digits10` for doubles, and INGOT writes 17 significant digits. At the
+first observation, the cross-path mean differs by 4.41 bp for EONIA and 2.07
+bp for EUR-EURIBOR-6M; the corresponding numeraire values agree to floating
+precision. The correction belongs in the source-bound model/scenario-fixing
+comparison (`calibration/minimal_setup/joint` and
+`adapters/report_inputs/minimal_setup_simulation.py`), not in CSV tolerances.
+The present result does not isolate which native model or fixing convention
+causes the drift, so native path/XVA acceptance remains open.
+
+The largest raw/net cube difference, EUR `0.0625` near a mark of EUR 911,000,
+is one float32 spacing at that magnitude, consistent with both cubes declaring
+`usesDblPrc : false`. This explains the granularity of that maximum, but not the
+full set of cube differences: the source scenario values above already differ
+before cube serialization.
+
+The EUR 1 trade PFE difference on 2019-08-05 is fully explained by report
+rounding. In both raw cubes, ORE's source quantile rule selects sorted index
+949 (the 950th of 1,000 samples) and returns exactly EUR 890,730.5. ORE's
+trade exposure CSV uses precision zero with QuantLib `Rounding::Closest`
+(ties round up), so it prints `890731`; INGOT's Python formatting uses
+ties-to-even and prints `890730`. The underlying PFE is identical. The separate EUR 1 trade ENE
+difference on 2032-02-05 is not yet explained: the four-decimal raw-cube
+samples reconstruct means of EUR 71,034.4987069 (native) and EUR
+71,034.4986940 (INGOT), only EUR 0.0000129 apart and both below the EUR
+71,034.5 rounding boundary, while the trade reports show EUR 71,035 and EUR
+71,034. This needs a row-level reconciliation against the unrounded native
+exposure cube before it can be called a formatting-only difference. No
+tolerance was widened and no parity claim is made for this unresolved row.
+
 Reproduce the lane with:
 
 ```text
