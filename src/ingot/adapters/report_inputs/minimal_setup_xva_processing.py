@@ -171,6 +171,59 @@ def _exposure_rows(profile: DeflatedExposureProfiles, discount_values: tuple[flo
         ))
     return tuple(rows)
 
+
+def _cube_at_ore_precision(
+    cube: DiscountedMarkCube,
+    *,
+    use_double_precision_cubes: bool,
+) -> DiscountedMarkCube:
+    """Apply the source NPVCube storage type before path aggregation.
+
+    ORE keeps t0 in a separate double-precision value; future samples use the
+    configured cube element type. This source has a float-backed XVA cube.
+    """
+    if type(use_double_precision_cubes) is not bool:
+        raise TypeError("ORE cube precision must be an explicit boolean")
+    if use_double_precision_cubes:
+        return cube
+    values = tuple(
+        tuple(
+            tuple(value if date_index == 0 else float(np.float32(value))
+                  for date_index, value in enumerate(path))
+            for path in trade
+        )
+        for trade in cube.values
+    )
+    if any(not math.isfinite(value) for trade in values for path in trade for value in path):
+        raise ValueError("float-backed ORE cube conversion produced a non-finite mark")
+    return DiscountedMarkCube(
+        cube.trade_ids, cube.dates, values, cube.currency, cube.clock_id,
+        cube.path_ids, cube.identity,
+    )
+
+
+def _profile_at_ore_precision(
+    profile: DeflatedExposureProfiles,
+    *,
+    use_double_precision_cubes: bool,
+) -> DeflatedExposureProfiles:
+    """Apply ORE's exposure-cube storage boundary to non-multipath means."""
+    if type(use_double_precision_cubes) is not bool:
+        raise TypeError("ORE cube precision must be an explicit boolean")
+    if use_double_precision_cubes:
+        return profile
+
+    def store_future(values: tuple[float, ...]) -> tuple[float, ...]:
+        return (values[0], *(float(np.float32(value)) for value in values[1:]))
+
+    epe, ene = store_future(profile.epe), store_future(profile.ene)
+    if any(not math.isfinite(value) for value in (*epe, *ene)):
+        raise ValueError("float-backed ORE exposure-cube conversion produced a non-finite value")
+    return DeflatedExposureProfiles(
+        profile.dates, epe, ene, profile.pfe, profile.currency, profile.clock_id,
+        profile.path_ids, profile.identity,
+    )
+
 def _postprocess_components(
     cube: DiscountedMarkCube,
     credit: CreditInputs,
@@ -197,7 +250,12 @@ def _postprocess_components(
         raise ValueError("the MinimalSetup time-zero NPV must be identical across scenario paths")
 
     assignments = NettingAssignments((source.trade_id,), (source.netting_set,))
-    profile = aggregate_exposures(cube, assignments, quantile=source.quantile)[source.netting_set]
+    exposure_cube = _cube_at_ore_precision(
+        cube, use_double_precision_cubes=source.use_double_precision_cubes)
+    profile = aggregate_exposures(
+        exposure_cube, assignments, quantile=source.quantile)[source.netting_set]
+    profile = _profile_at_ore_precision(
+        profile, use_double_precision_cubes=source.use_double_precision_cubes)
     xva = compute_cva_dva(profile, credit)
     initial_npv = cube.values[0][0][0]
     exposure_rows = _exposure_rows(profile, discount_values, initial_npv)

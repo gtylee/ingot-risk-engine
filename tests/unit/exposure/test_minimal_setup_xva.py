@@ -7,7 +7,13 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.exposure.kernels import CreditInputs, DiscountedMarkCube, compute_cva_dva
+from ingot.exposure.kernels import (
+    CreditInputs,
+    DiscountedMarkCube,
+    NettingAssignments,
+    aggregate_exposures,
+    compute_cva_dva,
+)
 from ingot.adapters.market_inputs.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 from ingot.adapters.report_inputs.minimal_setup_xva_source import (
     MINIMAL_SETUP_SOURCE,
@@ -19,7 +25,9 @@ from ingot.adapters.report_inputs.minimal_setup_xva_source import (
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_processing import (
     OreCsvTable,
+    _cube_at_ore_precision,
     _postprocess_components,
+    _profile_at_ore_precision,
     postprocess_minimal_setup,
 )
 from ingot.scenario_identity import ScenarioIdentity
@@ -72,6 +80,51 @@ def _report(components):
         cube, credit, DATES, discounts, source=MINIMAL_SETUP_SOURCE,
         path_cube_sha256="a" * 64, credit_market_sha256="b" * 64,
         run_id="analytic-only")
+
+
+def test_source_cube_precision_reconstructs_native_ene_and_pfe_boundaries():
+    dates = (ASOF, date(2017, 2, 5), date(2018, 2, 5))
+    path_ids = tuple(range(1000))
+    identity = ScenarioIdentity("cube-precision", "EUR", "EUR",
+                                "EUR_BANK_ACCOUNT", ASOF, CLOCK, path_ids)
+    marks = []
+    for path_id in path_ids:
+        if path_id < 949:
+            pfe_mark = 890_000.0
+        elif path_id == 949:
+            pfe_mark = 890_730.4721731467
+        else:
+            pfe_mark = 900_000.0
+        marks.append((0.123456789, -71034.49852752891, pfe_mark))
+    cube = DiscountedMarkCube(
+        ("Swap_20y",), dates, (tuple(marks),), "EUR", CLOCK, path_ids, identity)
+    credit = CreditInputs(dates, (1.0, 0.99, 0.98), (1.0, 0.99, 0.98),
+                          0.4, 0.4, CLOCK, "precision-test-credit")
+
+    single = _postprocess_components(
+        cube, credit, dates, (1.0, 0.99, 0.98), source=MINIMAL_SETUP_SOURCE,
+        path_cube_sha256="c" * 64, credit_market_sha256="d" * 64,
+        run_id="single-precision")
+    assert single.profile.epe[0] == 0.123456789
+    assert single.profile.ene[1] == 71034.5
+    assert single.profile.pfe[2] == 890730.5
+
+    # This exact source omits the parameter, so callers cannot override its
+    # pinned ORE default. The reusable precision helpers retain binary64 when
+    # another resolved ORE configuration selects double storage.
+    with pytest.raises(ValueError, match="pinned MinimalSetup"):
+        replace(MINIMAL_SETUP_SOURCE, use_double_precision_cubes=True)
+    double_cube = _cube_at_ore_precision(cube, use_double_precision_cubes=True)
+    assert double_cube is cube
+    double_profile = aggregate_exposures(
+        cube, NettingAssignments(("Swap_20y",), ("CPTY_A",)), quantile=0.95
+    )["CPTY_A"]
+    assert _profile_at_ore_precision(
+        double_profile, use_double_precision_cubes=True
+    ) is double_profile
+    assert double_profile.epe[0] == 0.123456789
+    assert double_profile.ene[1] == pytest.approx(71034.49852752891)
+    assert double_profile.pfe[2] == pytest.approx(890730.4721731467)
 
 
 def test_inactive_csa_zero_mpor_xva_and_report_contract(synthetic_components):

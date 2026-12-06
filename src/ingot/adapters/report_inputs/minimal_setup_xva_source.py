@@ -108,6 +108,9 @@ class MinimalSetupSource:
     dva_name: str = "BANK"
     active_csa: bool = False
     mpor_period: str = "0W"
+    # MinimalSetup omits this XVA parameter; pinned ORE defaults it to false.
+    # The exact raw input hashes above bind this setting for this source only.
+    use_double_precision_cubes: bool = False
     base_currency: str
     discount_curve_id: str
     quantile: float = 0.95
@@ -124,7 +127,8 @@ class MinimalSetupSource:
                 or self.dva_name != "BANK" or self.active_csa is not False
                 or self.mpor_period != "0W" or self.base_currency != "EUR"
                 or self.discount_curve_id != "Yield/EUR/EUR1D"
-                or self.quantile != 0.95):
+                or self.quantile != 0.95
+                or self.use_double_precision_cubes is not False):
             raise ValueError("only the pinned MinimalSetup inactive-CSA, zero-MPOR request is supported")
         object.__setattr__(self, "input_sha256", hashes)
 

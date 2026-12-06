@@ -163,97 +163,87 @@ simulation/XVA request incomplete. No native output was read by INGOT runtime
 code or copied into an oracle record. The complete keyed comparison manifest
 is `/private/tmp/ingot-minimal-native-bf4232-20261206-run2/native-comparison.json`.
 
-### Post-fixing raw-only recheck (2026-12-06)
+### Raw-only cube-precision recheck (2026-12-06)
 
-The recheck used final source candidate `c2dcb9f7a909ae6750ea87e1d2c3c7692178efcf`
-and the unchanged raw MinimalSetup entrypoint at ORE
-`bf423b2bfe863914618ff8062a28c58038a0d0ab`. Its 11-file raw dependency closure
-hashes exactly match the saved fresh native reference. INGOT ran the original
-`Input/ore.xml` with 1,000 paths and seed 42, wrote outputs only under
-`/private/tmp/ingot-minimalsetup-raw-candidate-c2dcb9f-20261206`, and did not
-invoke the native executable or read native output into its runtime. The raw
-run exits 2 because the original simulation/XVA request remains incomplete;
-the emitted pathwise reports are diagnostic outputs, not full request
-acceptance. Run and comparison manifests are
-`/private/tmp/ingot-minimalsetup-raw-candidate-c2dcb9f-20261206.json` and
-`/private/tmp/ingot-minimalsetup-acceptance-c2dcb9f-20261206.json`.
+The source-bound adapter now applies the pinned ORE XVA cube precision before
+exposure aggregation. MinimalSetup omits `xva.useDoublePrecisionCubes`; the
+pinned input reader defaults it to `false`. ORE therefore stores future cube
+samples and non-multipath EPE/ENE profile values in float-backed cubes while
+keeping t0 values in double precision. INGOT casts future marks to float32
+before EPE/ENE/PFE aggregation, then applies the float32 profile storage
+boundary to EPE/ENE. Its explicit double-precision branch retains binary64
+marks and profiles. The change is confined to the MinimalSetup source adapter;
+the general exposure kernel and raw simulation paths are unchanged.
 
-All 243,000 scenario keys match. The sampled index fixings now match the saved native output across all 81,000
-rows per series: maximum absolute errors are `1.0871303857129533e-11` for
-`EUR-EONIA` and `1.0887207801957288e-11` for `EUR-EURIBOR-6M`. The 81,000 EUR
-numeraire rows have maximum error `3.4644056512433963e-9`. These replace the
-earlier 11.14 bp scenario mismatch. The NPV is identical at printed precision,
-cashflow present values differ by at most `1.1641532182693481e-10` EUR, and
-curve discount factors by at most `1.1102230246251565e-15`.
+Pinned source evidence is in `OREAnalytics/orea/app/oreapp.cpp:2519`,
+`OREAnalytics/orea/aggregation/exposurecalculator.cpp:52-57, 162-230`, and
+`OREAnalytics/orea/aggregation/postprocess.cpp:144-145, 162-170`. The boundary
+test verifies both modes and preserves t0. On 2032-02-05 the candidate's
+binary64 ENE mean `71034.4985275` becomes float32 `71034.5`, yielding native
+report value `71035`. On 2019-08-05 its binary64 950th order statistic
+`890730.4721731467` becomes float32 `890730.5`, yielding native report value
+`890731`. Both trade rows now match the saved native report; all EPE, ENE, and
+PFE rows also match for both trade and netting-set profiles.
 
-The saved native and candidate outputs each contain 40,001 simulation-cube
-rows and 81,001 raw/net-cube rows, with every key present on both sides. The
-simulation cube has 233 differing values and maximum absolute difference
-`0.062000000034458935`; each raw/net cube has 4,418 differing values and
-maximum difference `0.0625` in stored cube units. At the largest mark,
-`0.0625` is one float32 spacing. Casting the candidate's high-precision marks to float32 and formatting
-to the raw cube's four decimals reconstructs all 81,001 candidate rows exactly.
-The native output is also float-backed (`usesDblPrc : false`), but native
-unrounded marks are unavailable, so this evidence does not establish that all
-cross-engine cube differences are serialization-only.
+The original MinimalSetup input was rerun with 1,000 paths and seed 42. All 11
+raw dependency files match the saved native run's SHA-256 values, and the
+pre-fix and post-fix path artifact hashes are identical. The run wrote to
+`/private/tmp/ingot-minimalsetup-precision-final-2e621b5-20261206`; it did not
+invoke ORE or read native output into INGOT. It exits 2 because the original
+simulation/XVA request remains incomplete. The saved native reference is
+`/private/tmp/ingot-minimal-native-bf4232-20261206-run2/Examples/MinimalSetup/Output`.
 
-Two trade exposure rows differ by €1 when INGOT aggregates in binary64. On
-2032-02-05, its rawcube negative-part mean is `71034.4986940` and its
-high-precision mean is `71034.4985275`, both below `71034.5`; native rawcube
-reconstruction is `71034.4987069`, also below that boundary. Pinned ORE source
-shows why the report can still be `71035`: with `useDoublePrecisionCubes=false`,
-`ExposureCalculator` stores non-multipath EPE/ENE profiles in
-`InMemoryCubeOpt<float>`. Casting either candidate mean to float32 gives exactly
-`71034.5`, which rounds to the native report. The XML omits
-`useDoublePrecisionCubes` and `dynamicCredit`; both default to false in the
-pinned ORE input reader.
+All report headers and row keys match. The complete comparison is recorded in
+`/private/tmp/ingot-minimalsetup-precision-comparison-20261206.json`.
 
-On 2019-08-05, the candidate's binary64 950th order statistic is
-`890730.4721731467`, which reports as `890730`; the candidate float32 cube statistic is `890730.5`, which reports as the native `890731`. Pinned ORE's
-`ExposureCalculator` sorts values read from its float-backed source cube for
-PFE. These precision conversions reproduce both €1 rows without changing a
-tolerance. The current candidate report calculation still uses the binary64
-`DiscountedMarkCube` for aggregation, while its rawcube renderer casts to
-float32 separately. This is the minimal profile-precision gap to close; it does
-not explain the remaining 4,418 raw/net-cube value differences or establish
-full pathwise acceptance.
+| Report | Matched keys | Differing numeric cells | Maximum absolute difference |
+| --- | ---: | ---: | ---: |
+| `npv.csv` | 1 | 0 | 0 |
+| `flows.csv` | 60 | 12 | `1.1641532182693481e-10` EUR |
+| `curves.csv` | 240 | 179 | `1.1102230246251565e-15` discount factor |
+| `cube.csv.gz` | 40,001 | 233 | `0.062000000034458935` EUR |
+| `scenariodata.csv.gz` | 243,000 | 210,034 | `3.4644056512433963e-9` in stored scenario values |
+| `rawcube.csv` | 81,001 | 4,418 | `0.0625` EUR |
+| `netcube.csv` | 81,001 | 4,418 | `0.0625` EUR |
+| netting exposure | 82 | 103 | `0.02` EUR |
+| trade exposure | 82 | 18 | `1` EUR |
+| `xva.csv` | 2 | 0 | 0 at printed precision |
 
-The printed NPV and XVA reports match, and the XVA aggregates are identical at
-two decimals. Those aggregate matches do not establish pathwise or exposure
-parity. The recheck's acceptance remains `NOT_ACHIEVED`. Calibration quote
-residuals (EUR `9.33e-16`, GBP `1.02e-16`, GBPEUR `1.39e-16`) and the separate
-fixed-alpha GSR unit diagnostic are recorded independently; neither is used
-as evidence for MinimalSetup XVA acceptance.
+The remaining exposure differences are in Basel measures: netting-set
+`BaselEE` differs on 15 cells by at most €0.02, `BaselEEE` on 72 cells by at
+most €0.02, and `TimeWeightedBaselEEPE` on 16 cells by at most €0.01. Trade
+`BaselEE` differs on two cells by at most €1, and trade
+`TimeWeightedBaselEEPE` on 16 cells by at most €0.01. The printed NPV and XVA
+rows match; this does not establish pathwise XVA parity.
 
-The full integrated non-native suite on this source state collected 1,285
-tests: 1,274 passed and 11 native-oracle tests skipped, using 24 workers in
-224.893 seconds. The architecture gate reported 0 current, 0 new, and 0 stale
-findings. This does not change the numerical acceptance result.
+For an economic scale, the maximum raw/net-cube difference is `0.0000625` bp
+of the €10m trade notional; the maximum `cube.csv.gz` difference is
+`0.000062` bp. The largest raw/net-cube difference is one float32 spacing at
+€911,051.75. Across all differing rows, report-decimal-to-float32-spacing
+ratios have median / 95th / 99th / maximum values of `1.004 / 3.998 / 13.698 /
+42.022` for `cube.csv.gz`, and `0.0032 / 0.0512 / 1.024 / 26.214` for each
+raw/net cube. These are ratios computed from the serialized decimals, not exact
+ULP distances between native in-memory operands: the cube report prints three
+decimals and the raw/net reports print four. Casting INGOT's high-precision
+marks to float32 and formatting them reproduces all 81,001 candidate raw-cube
+rows exactly. Native unrounded cube values are unavailable, so the remaining
+cross-engine cube differences are not classified as serialization-only.
 
-### Next owner contract: MinimalSetup path aggregation
+Sampled fixings remain within `1.09e-11` for EUR-EONIA and EUR-EURIBOR-6M;
+the EUR numeraire maximum error is `3.4644056512433963e-9`. Calibration quote
+residuals are unchanged at EUR `9.332812300755222e-16`, GBP
+`1.0234868508263162e-16`, and GBPEUR `1.3877787807814457e-16`. The candidate's
+1,000-path simulation artifact hashes, high-precision mark-cube hash,
+float-backed deflated-cube hash, and calibration residuals match the pre-fix
+run exactly.
 
-The minimal fix is to carry the selected cube precision into the source-bound
-profile aggregator. For `useDoublePrecisionCubes=false`, round path marks to
-float32 before PFE sorting and apply the same float-backed storage boundary to
-aggregated EPE/ENE values before report rounding. Keep the binary64 diagnostic
-cube separate and retain a double-precision branch when ORE configuration
-selects it. The pinned references are
-`OREAnalytics/orea/aggregation/exposurecalculator.cpp` (source-cube reads and
-profile-cube selection) and
-`OREAnalytics/orea/aggregation/postprocess.cpp` (passing `dynamicCredit` as
-`multiPath`). In INGOT, the profile goes through
-`adapters/report_inputs/minimal_setup_xva_processing.py::_postprocess_components`
-and `aggregate_exposures`; the rawcube writer's float32 conversion is separate.
-Add boundary tests at the two dates before accepting that fix. This targeted
-change would explain the two €1 report rows, but it would not resolve the 4,418
-raw/net-cube differences. Keep overall native numerical acceptance open until
-that pathwise cube residual is independently classified or resolved. Preserve
-the sampled-fixing match, selected source inputs, and path identities; do not
-widen report tolerances or alter XVA metrics.
-
-The saved native comparison was produced earlier by the shared runner; this
-post-fixing raw-only recheck reused that reference and did not run the command
-again.
+Focused exposure and nonlinear model regressions passed: 17 tests. The
+architecture gate reports 0 current, 0 new, and 0 stale findings. The full
+suite was not rerun for this focused change. Native numerical acceptance
+remains `NOT_ACHIEVED`: pathwise cube and scenario differences and the Basel
+profile residuals remain open, and the original simulation/XVA request is
+still incomplete. The saved comparison reference was reused; no new native
+ORE run was made.
 
 The runner's frozen lane interface is:
 
