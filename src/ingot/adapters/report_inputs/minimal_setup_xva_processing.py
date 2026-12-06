@@ -56,11 +56,24 @@ class OreCsvTable:
                 elif isinstance(value, date):
                     rendered.append(value.isoformat())
                 elif isinstance(value, float) and precision is not None:
-                    rendered.append(f"{value:.{precision}f}")
+                    rendered.append(_format_ore_real(value, precision))
                 else:
                     rendered.append(str(value))
             writer.writerow(rendered)
         return stream.getvalue()
+
+
+def _format_ore_real(value: float, precision: int) -> str:
+    """Format a finite Real with ORE's QuantLib Rounding::Closest rule."""
+    scale = 10 ** precision
+    magnitude = abs(value) * float(scale)
+    integral = math.floor(magnitude)
+    if magnitude - integral >= 0.5:
+        integral += 1
+    whole, fractional = divmod(integral, scale)
+    rendered = (str(whole) if precision == 0 else
+                f"{whole}.{fractional:0{precision}d}")
+    return f"-{rendered}" if value < 0 and integral else rendered
 
 @dataclass(frozen=True, slots=True)
 class MinimalSetupXvaOutput:

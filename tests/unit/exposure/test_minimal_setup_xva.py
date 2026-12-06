@@ -18,6 +18,7 @@ from ingot.adapters.report_inputs.minimal_setup_xva_source import (
     MinimalSetupSource,
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_processing import (
+    OreCsvTable,
     _postprocess_components,
     postprocess_minimal_setup,
 )
@@ -93,6 +94,14 @@ def test_inactive_csa_zero_mpor_xva_and_report_contract(synthetic_components):
         "#NettingSet", "Date", "Time", "EPE", "ENE", "PFE", "ExpectedCollateral",
         "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",
     )
+
+
+def test_ore_report_precision_uses_quantlib_closest_ties_away_from_zero():
+    whole = OreCsvTable(("#Amount",), ((890730.5,), (-890730.5,)), (0,))
+    cents = OreCsvTable(("#Amount",), ((1.125,), (-1.125,), (1.124,), (-1.124,)), (2,))
+
+    assert whole.to_csv() == "#Amount\n890731\n-890731\n"
+    assert cents.to_csv() == "#Amount\n1.13\n-1.13\n1.12\n-1.12\n"
     assert result.trade_exposure_report.columns == (
         "#TradeId", "Date", "Time", "EPE", "ENE", "AllocatedEPE", "AllocatedENE",
         "PFE", "BaselEE", "BaselEEE", "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE",

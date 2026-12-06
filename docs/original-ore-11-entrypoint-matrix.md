@@ -184,9 +184,12 @@ The EUR 1 trade PFE difference on 2019-08-05 is fully explained by report
 rounding. In both raw cubes, ORE's source quantile rule selects sorted index
 949 (the 950th of 1,000 samples) and returns exactly EUR 890,730.5. ORE's
 trade exposure CSV uses precision zero with QuantLib `Rounding::Closest`
-(ties round up), so it prints `890731`; INGOT's Python formatting uses
-ties-to-even and prints `890730`. The underlying PFE is identical. The separate EUR 1 trade ENE
-difference on 2032-02-05 is not yet explained: the four-decimal raw-cube
+(ties round up), so it prints `890731`. The historical INGOT report used
+Python ties-to-even and printed `890730`; the current report serializer now
+uses ORE's half-away-from-zero rounding, with positive and negative tie tests.
+The saved comparison remains the pre-fix diagnostic, while the underlying PFE
+is identical. The separate EUR 1 trade ENE difference on 2032-02-05 is not
+yet explained: the four-decimal raw-cube
 samples reconstruct means of EUR 71,034.4987069 (native) and EUR
 71,034.4986940 (INGOT), only EUR 0.0000129 apart and both below the EUR
 71,034.5 rounding boundary, while the trade reports show EUR 71,035 and EUR
