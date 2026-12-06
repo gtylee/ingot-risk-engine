@@ -22,7 +22,7 @@ def test_tenor_samples_and_log_linear_interior_preserve_distinct_source_curves()
     assert simulated.source_sha256 == "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
     assert len(simulated.tenors) == 12
     original = market.roles["pricing"].discount_curves["EUR"]
-    sampled = simulated.pricing.discount_curves["EUR"]
+    sampled = simulated.selected_role.discount_curves["EUR"]
     asof = ql.Date.from_date(market.asof)
     dates = [asof] + [asof + ql.Period(tenor) for tenor in simulated.tenors]
     assert tuple(original.discount(d) for d in dates) == pytest.approx(
@@ -35,7 +35,7 @@ def test_tenor_samples_and_log_linear_interior_preserve_distinct_source_curves()
     assert sampled.discount(middle) == pytest.approx(expected, abs=1e-14)
     assert abs(sampled.discount(middle) - original.discount(middle)) > 1e-8
     assert market.roles["pricing"].discount_curves["EUR"] is original
-    assert simulated.pricing.index_curves["USD-FedFunds"] is simulated.pricing.discount_curves["USD"]
+    assert simulated.selected_role.index_curves["USD-FedFunds"] is simulated.selected_role.discount_curves["USD"]
 
 
 @pytest.mark.skipif(not SOURCE.is_file() or not RECORDED.is_dir(), reason="pinned ORE evidence unavailable")
@@ -48,7 +48,9 @@ def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
     assert ordinary.valuation_role is ordinary.market.roles["pricing"]
     assert t0.curve_kind == "source_resampled_simulation_t0"
     assert t0.simulation_market is not None
-    assert t0.valuation_role is t0.simulation_market.pricing
+    assert t0.valuation_role is t0.simulation_market.selected_role
+    assert t0.simulation_market.selected_role.selector.role == "simulation"
+    assert t0.simulation_market.selected_role.selector.selected_configuration == t0.market.roles["simulation"].selector.selected_configuration
     assert t0.simulation_market.source_sha256 == "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
     assert len(t0.valuation_digest) == 64 and t0.valuation_digest != ordinary.valuation_digest
     assert any(abs(t0.npv_eur[k] - ordinary.npv_eur[k]) > 100 for k in t0.npv_eur)
@@ -75,7 +77,7 @@ def test_simulation_adapter_rejects_other_source_and_unchanged_pricing_is_defaul
         return data.replace(b"<Interpolation>LogLinear</Interpolation>",
                             b"<Interpolation>LinearZero</Interpolation>") if path == simulation else data
     monkeypatch.setattr(Path, "read_bytes", changed_simulation)
-    with pytest.raises(ExposureSimulationMarketError, match="modified or unsupported"):
+    with pytest.raises(ExposureSimulationMarketError, match="changed after resolution"):
         build_exposure_fra_simulation_market(market)
     direct = price_original_exposure_fra(SOURCE)
     assert direct.npv_eur["fra1"] == pytest.approx(-1375389.0754839038, abs=1e-7)

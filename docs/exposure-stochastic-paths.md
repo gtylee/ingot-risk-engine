@@ -66,7 +66,7 @@ The original portfolio's expired option and matured forward are explicit zero
 rows.
 
 The source simulation config is pinned to SHA-256
-`216e0fa7cb3b8a9a2abc8407763af1829d243040c443d78aacef030ca3d3c69b` and its
+`bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22` and its
 cap/floor and FX volatility decay selectors are checked. The source file is
 not used to generate the paths. Random stream, path count, LGM parameters,
 correlations, and their calibration remain explicit caller inputs. The test

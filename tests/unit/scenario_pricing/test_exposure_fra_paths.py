@@ -170,7 +170,7 @@ def test_detached_gain_rejects_tampered_sampled_pricing_curve():
 
     source, curves, models, paths = _case(0)
     result = price_exposure_fra_supplied_paths(source, paths, curves, models)
-    role = source.simulation_market.pricing
+    role = source.simulation_market.selected_role
     original = role.discount_curves["EUR"]
     dates = list(original.dates())
     values = [original.discount(day) for day in dates]
@@ -180,13 +180,13 @@ def test_detached_gain_rejects_tampered_sampled_pricing_curve():
     tampered.enableExtrapolation()
     changed_role = replace(role, discount_curves={**role.discount_curves, "EUR": tampered})
     changed_source = replace(source, simulation_market=replace(
-        source.simulation_market, pricing=changed_role))
+        source.simulation_market, selected_role=changed_role))
     assert changed_source.valuation_digest != source.valuation_digest
     with pytest.raises(ValueError, match="matching source valuation"):
         result.deflated_gain("fra1", changed_source, paths)
     changed_fx = replace(source, simulation_market=replace(
         source.simulation_market,
-        pricing=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
+        selected_role=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
     assert changed_fx.valuation_digest != source.valuation_digest
     with pytest.raises(ValueError, match="matching source valuation"):
         result.deflated_gain("fra1", changed_fx, paths)
@@ -198,7 +198,7 @@ def test_same_node_quantlib_jump_at_payment_rejected_on_detached_join():
 
     source, curves, models, paths = _case(0)
     result = price_exposure_fra_supplied_paths(source, paths, curves, models)
-    role = source.simulation_market.pricing
+    role = source.simulation_market.selected_role
     original = role.discount_curves["EUR"]
     dates = list(original.dates())
     payment = ql.Date(9, ql.May, 2016)
@@ -215,7 +215,7 @@ def test_same_node_quantlib_jump_at_payment_rejected_on_detached_join():
     assert abs(jumped.discount(payment) - original.discount(payment)) > .01
     changed = replace(source, simulation_market=replace(
         source.simulation_market,
-        pricing=replace(role, discount_curves={**role.discount_curves, "EUR": jumped})))
+        selected_role=replace(role, discount_curves={**role.discount_curves, "EUR": jumped})))
     with pytest.raises(ValueError, match="departs from no-jump log-linear"):
         result.deflated_gain("fra1", changed, paths)
 
@@ -225,7 +225,7 @@ def test_changed_no_jump_sampled_node_rejected_before_path_valuation():
     import QuantLib as ql
 
     source, curves, models, paths = _case(0)
-    role = source.simulation_market.pricing
+    role = source.simulation_market.selected_role
     original = role.discount_curves["EUR"]
     dates = list(original.dates())
     values = [original.discount(day) for day in dates]
@@ -235,12 +235,12 @@ def test_changed_no_jump_sampled_node_rejected_before_path_valuation():
     changed_curve.enableExtrapolation()
     changed = replace(source, simulation_market=replace(
         source.simulation_market,
-        pricing=replace(role, discount_curves={**role.discount_curves,
-                                               "EUR": changed_curve})))
+        selected_role=replace(role, discount_curves={**role.discount_curves,
+                                                     "EUR": changed_curve})))
     with pytest.raises(ValueError, match="canonical source resampling"):
         price_exposure_fra_supplied_paths(changed, paths, curves, models)
     changed_fx = replace(source, simulation_market=replace(
         source.simulation_market,
-        pricing=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
+        selected_role=replace(role, fx_spots={**role.fx_spots, "EURUSD": 1.2})))
     with pytest.raises(ValueError, match="canonical source resampling"):
         price_exposure_fra_supplied_paths(changed_fx, paths, curves, models)

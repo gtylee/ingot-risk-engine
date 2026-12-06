@@ -19,6 +19,12 @@ def test_fx_pricing_and_calibration_use_distinct_usd_curves():
     result = assemble_exposure_market(INPUT / "ore_fx.xml")
     pricing = result.roles["pricing"]
     calibration = result.roles["lgmcalibration"]
+    assert (calibration.selector.requested_configuration,
+            calibration.selector.selected_configuration) == ("collateral_inccy", "collateral_inccy")
+    for role_name in ("fxcalibration", "pricing", "simulation"):
+        selector = result.roles[role_name].selector
+        assert (selector.requested_configuration,
+                selector.selected_configuration) == ("xois_eur", "xois_eur")
     assert pricing.selector.objects["DiscountingCurves"].values["USD"] == "Yield/USD/USD-IN-EUR"
     assert calibration.selector.objects["DiscountingCurves"].values["USD"] == "Yield/USD/USD1D"
     assert pricing.discount_curves["USD"] is not calibration.discount_curves["USD"]
@@ -36,6 +42,19 @@ def test_fx_pricing_and_calibration_use_distinct_usd_curves():
 @pytest.mark.skipif(not (INPUT / "ore_fra.xml").is_file(), reason="pinned ORE source unavailable")
 def test_fra_binds_source_built_eur6m_projection():
     result = assemble_exposure_market(INPUT / "ore_fra.xml")
+    assert result.source_files["simulationFile"] == result.simulation_source.path
+    assert result.simulation_source.path == (INPUT / "simulation.xml").resolve()
+    assert result.simulation_source.factor_order == (
+        "IR:EUR", "IR:USD", "IR:GBP", "IR:CHF", "IR:JPY",
+        "FX:USDEUR", "FX:GBPEUR", "FX:CHFEUR", "FX:JPYEUR",
+    )
+    assert any(item.startswith("EQ:") for item in result.simulation_source.unsupported_factor_families)
+    assert any(item.startswith("COM:") for item in result.simulation_source.unsupported_factor_families)
+    assert any(item.startswith("IR:") for item in result.simulation_source.active_calibrations)
+    assert any(item.startswith("FX:") for item in result.simulation_source.active_calibrations)
+    assert any("CPTY_A" in item for item in result.simulation_source.unresolved_correlations)
+    with pytest.raises(ValueError, match="unsupported factors|active calibration|unresolved correlations"):
+        result.simulation_source.require_supported_rates_fx_path_model()
     for role in ("pricing", "lgmcalibration", "simulation"):
         bound = result.roles[role]
         assert set(bound.discount_curves) == {"EUR", "USD"}
@@ -74,6 +93,8 @@ def test_changed_pricing_selector_is_outside_pinned_diagnostic_scope(tmp_path):
     source = INPUT / "ore_fx.xml"
     root = ET.parse(source).getroot()
     for node in root.findall("./Setup/Parameter"):
+        if node.get("name") == "inputPath":
+            node.text = str(source.parent.resolve())
         if node.get("name") in {"curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile", "portfolioFile"}:
             node.text = str((source.parent / node.text).resolve())
     root.find("./Markets/Parameter[@name='pricing']").text = "collateral_inccy"
@@ -94,6 +115,7 @@ def test_changed_engine_source_is_outside_pinned_diagnostic_scope(tmp_path):
     for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt",
                  "todaysmarket.xml", "fixings_20160205.txt", "pricingengine.xml"):
         copy2((INPUT / "../../Input" / name).resolve(), shared_input / name)
+    copy2(INPUT / "simulation.xml", exposure_input / "simulation.xml")
     engine = shared_input / "pricingengine.xml"
     engine.write_bytes(engine.read_bytes() + b"\n<!-- changed -->\n")
     with pytest.raises(ExposureMarketAssemblyError, match="modified or unsupported Exposure entrypoint or input source"):

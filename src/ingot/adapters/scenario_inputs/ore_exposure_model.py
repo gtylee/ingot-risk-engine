@@ -17,6 +17,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.model_inputs.cross_asset import (
     OreSimulationModelInput, parse_ore_simulation_model,
 )
+from ingot.adapters.ore_exposure_source import classify_unsupported_factor_families
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
@@ -124,46 +125,6 @@ def _active_simulation_file(root: ET.Element, input_dir: Path) -> Path:
     return _configured_path(input_dir, active[0]["simulationConfigFile"])
 
 
-def _unsupported_factor_declarations(simulation_xml: bytes) -> tuple[str, ...]:
-    root = ET.fromstring(simulation_xml)
-    model = root.find("./CrossAssetModel")
-    if model is None:
-        raise UnsupportedInputError("Simulation/CrossAssetModel is required")
-    supported = {
-        "DomesticCcy", "Currencies", "BootstrapTolerance", "Measure",
-        "InterestRateModels", "ForeignExchangeModels", "InstantaneousCorrelations",
-    }
-    unsupported: list[str] = []
-    unsupported.extend(f"CrossAssetModel:{child.tag}" for child in model if child.tag not in supported)
-    declarations = (
-        ("Equities", "EQ"), ("InflationIndices", "INF"),
-        ("CreditNames", "CR"), ("Commodities", "COM"),
-    )
-    for section, factor_type in declarations:
-        node = model.find(f"./{section}")
-        if node is not None:
-            names = tuple((child.text or "").strip() for child in node if (child.text or "").strip())
-            if names:
-                unsupported.append(f"{factor_type}:{','.join(names)}")
-    for section, factor_type in (
-        ("EquityModels", "EQ"), ("InflationIndexModels", "INF"),
-        ("CreditModels", "CR"), ("CommodityModels", "COM"),
-        ("CreditStates", "CrState"),
-    ):
-        node = model.find(f"./{section}")
-        if node is not None and len(node):
-            unsupported.append(f"{factor_type}:{section}")
-    ir = model.find("./InterestRateModels")
-    if ir is not None and any(child.tag != "LGM" for child in ir):
-        unsupported.extend(f"IR:{child.tag}" for child in ir if child.tag != "LGM")
-    fx = model.find("./ForeignExchangeModels")
-    if fx is not None and any(child.tag != "CrossCcyLGM" for child in fx):
-        unsupported.extend(f"FX:{child.tag}" for child in fx if child.tag != "CrossCcyLGM")
-    if unsupported:
-        return tuple(dict.fromkeys(unsupported))
-    return ()
-
-
 def _yield_reference(value: str, label: str, currency: str | None = None) -> str:
     pieces = value.split("/") if isinstance(value, str) else ()
     if (len(pieces) != 3 or pieces[0] != "Yield" or not pieces[1]
@@ -219,7 +180,7 @@ def load_ore_exposure_model(ore_xml: str | Path) -> OreExposureModelSource:
     calendar_path = _configured_path(input_dir, calendar_value) if calendar_value else None
     asof = parse_source_date(_parameter(setup, "asofDate"), "asof")
     raw_simulation = simulation_path.read_bytes()
-    unsupported = _unsupported_factor_declarations(raw_simulation)
+    unsupported = classify_unsupported_factor_families(raw_simulation)
     if unsupported:
         raise UnsupportedInputError(
             "ORE cross-asset input declares unsupported factor families: " + ", ".join(unsupported))

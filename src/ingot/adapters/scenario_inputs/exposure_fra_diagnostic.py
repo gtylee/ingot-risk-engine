@@ -66,7 +66,7 @@ class ExposureFraPricingDiagnostic:
 
     @property
     def valuation_role(self):
-        return self.simulation_market.pricing if self.simulation_market else self.market.roles["pricing"]
+        return self.simulation_market.selected_role if self.simulation_market else self.market.roles["pricing"]
 
     @property
     def valuation_digest(self) -> str:
@@ -74,7 +74,7 @@ class ExposureFraPricingDiagnostic:
         basis = self.simulation_market
         sampled_inputs = None
         if basis is not None:
-            role = basis.pricing
+            role = basis.selected_role
             curves = []
             for label, mapping in (("discount", role.discount_curves),
                                    ("index", role.index_curves)):
@@ -152,7 +152,7 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
     if simulation_market_t0:
         from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_simulation_market
         sampled_market = build_exposure_fra_simulation_market(market)
-        pricing = sampled_market.pricing
+        pricing = sampled_market.selected_role
     else:
         sampled_market = None
         pricing = market.roles["pricing"]

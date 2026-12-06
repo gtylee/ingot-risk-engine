@@ -6,7 +6,6 @@ from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
-import xml.etree.ElementTree as ET
 
 from ingot.adapters.market_inputs.exposure_fx_vol import (
     ExposureFxVolClosure, ExposureFxVolSources, build_exposure_eurusd_fx_vol,
@@ -25,7 +24,7 @@ class ExposurePathMarketError(ValueError):
     """The selected raw Exposure market is outside this stochastic slice."""
 
 
-_SIMULATION_SHA256 = "216e0fa7cb3b8a9a2abc8407763af1829d243040c443d78aacef030ca3d3c69b"
+_SIMULATION_SHA256 = "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,53 +63,6 @@ class ExposurePathMarket:
                 raise ExposurePathMarketError(f"raw source changed after market build: {name}")
 
 
-def _setup_files(entrypoint: Path) -> tuple[dict[str, str], dict[str, Path]]:
-    root = ET.parse(entrypoint).getroot()
-    setup, markets = root.find("./Setup"), root.find("./Markets")
-    if setup is None or markets is None:
-        raise ExposurePathMarketError("original Exposure Setup and Markets blocks are required")
-    def values(node: ET.Element) -> dict[str, str]:
-        result = {}
-        for item in node.findall("./Parameter"):
-            name = item.get("name")
-            if not name or name in result:
-                raise ExposurePathMarketError("duplicate or empty source configuration parameter")
-            result[name] = (item.text or "").strip()
-        return result
-    p, m = values(setup), values(markets)
-    if m.get("pricing") != "xois_eur" or m.get("simulation") != "xois_eur":
-        raise ExposurePathMarketError("original Exposure pricing and simulation selectors must be xois_eur")
-    if entrypoint.parent.name == "Input":
-        case_root = entrypoint.parent.parent
-    else:
-        case_root = entrypoint.parent
-    input_dir = (case_root / p.get("inputPath", "Input")).resolve()
-    def resolve(name: str) -> Path:
-        raw = p.get(name, "")
-        if not raw:
-            raise ExposurePathMarketError(f"original Exposure Setup requires {name}")
-        path = Path(raw)
-        return (path if path.is_absolute() else input_dir / path).resolve()
-    paths = {name: resolve(name) for name in (
-        "curveConfigFile", "marketConfigFile", "marketDataFile", "conventionsFile",
-        "portfolioFile", "fixingDataFile", "pricingEnginesFile")}
-    sim_nodes = root.findall("./Analytics/Analytic[@type='simulation']")
-    if len(sim_nodes) != 1:
-        raise ExposurePathMarketError("one original active simulation analytic is required")
-    active = sim_nodes[0].findall("./Parameter[@name='active']")
-    selected = sim_nodes[0].findall("./Parameter[@name='simulationConfigFile']")
-    if (len(active) != 1 or (active[0].text or "").strip().upper() != "Y"
-            or len(selected) != 1 or not (selected[0].text or "").strip()):
-        raise ExposurePathMarketError("original simulation analytic must select one active config")
-    sim_name = (selected[0].text or "").strip()
-    if Path(sim_name).name != sim_name or sim_name in {".", ".."}:
-        raise ExposurePathMarketError("simulation config must be one file in the raw Exposure input directory")
-    simulation_file = (input_dir / sim_name).resolve()
-    if simulation_file.parent != input_dir or not simulation_file.is_file():
-        raise ExposurePathMarketError("selected simulation config is missing or escapes raw input")
-    return p, {**paths, "simulationFile": simulation_file}
-
-
 def build_exposure_path_market(ore_xml: str | Path) -> ExposurePathMarket:
     """Bind exact original Exposure curves, USD optionlets and EUR/USD FX vol."""
     entrypoint = Path(ore_xml).resolve()
@@ -121,7 +73,12 @@ def build_exposure_path_market(ore_xml: str | Path) -> ExposurePathMarket:
     expected_products = {"CapFloor"} if case == "capfloor" else {"FxForward", "FxOption"}
     if set(assembly.product_types) != expected_products:
         raise ExposurePathMarketError("original Exposure portfolio membership differs")
-    _params, files = _setup_files(entrypoint)
+    files = assembly.source_files
+    for role_name in ("pricing", "simulation"):
+        role = assembly.roles.get(role_name)
+        if (role is None or role.selector.requested_configuration != "xois_eur"
+                or role.selector.selected_configuration != "xois_eur"):
+            raise ExposurePathMarketError(f"original {role_name} role must resolve to xois_eur")
     pricing = assembly.roles.get("pricing")
     if pricing is None:
         raise ExposurePathMarketError("selected pricing market is unavailable")
@@ -160,16 +117,12 @@ def build_exposure_path_market(ore_xml: str | Path) -> ExposurePathMarket:
 
     fxvol = build_exposure_eurusd_fx_vol(ExposureFxVolSources(
         entrypoint, files["curveConfigFile"], files["marketConfigFile"], files["marketDataFile"]))
-    simulation_root = ET.parse(files["simulationFile"]).getroot()
-    groups = simulation_root.findall(".//FxVolatilities")
-    if len(groups) != 1:
-        raise ExposurePathMarketError("one FX volatility simulation group is required")
-    decay_nodes = groups[0].findall("./ReactionToTimeDecay")
-    if len(decay_nodes) != 1 or (decay_nodes[0].text or "").strip() != "ConstantVariance":
+    simulation_source = assembly.simulation_source
+    if simulation_source.fx_volatility_decay != "ConstantVariance":
         raise ExposurePathMarketError("source FX volatility supports ConstantVariance decay only")
     hashes = dict(assembly.source_sha256)
     hashes.update({f"fxvol:{name}": value for name, value in fxvol.source_sha256})
-    simulation_digest = sha256(files["simulationFile"].read_bytes()).hexdigest()
+    simulation_digest = simulation_source.source_sha256
     if simulation_digest != _SIMULATION_SHA256:
         raise ExposurePathMarketError("simulation config differs from pinned original Exposure source")
     hashes["simulation.xml"] = simulation_digest

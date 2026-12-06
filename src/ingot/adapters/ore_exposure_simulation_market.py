@@ -3,11 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from hashlib import sha256
-from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
-from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
@@ -28,7 +25,7 @@ class ExposureSimulationMarket:
     source_sha256: str
     asof: object
     tenors: tuple[str, ...]
-    pricing: ExposureRoleMarket
+    selected_role: ExposureRoleMarket
     source_curve_fingerprints: Mapping[str, tuple[float, ...]]
 
     def __post_init__(self) -> None:
@@ -44,25 +41,22 @@ def build_exposure_fra_simulation_market(market: ExposureMarketAssembly) -> Expo
     """
     if market.entrypoint.stem != "ore_fra":
         raise ExposureSimulationMarketError("only the unchanged Exposure FRA run is supported")
-    run_root = ET.fromstring(market.entrypoint.read_bytes())
-    config_file = run_root.findall("./Analytics/Analytic[@type='simulation']/Parameter[@name='simulationConfigFile']")
-    if len(config_file) != 1 or (config_file[0].text or "").strip() != "simulation.xml":
+    simulation = market.simulation_source
+    if simulation.path.name != "simulation.xml":
         raise ExposureSimulationMarketError("unsupported Exposure simulation source selector")
-    simulation = (market.entrypoint.parent / "simulation.xml").resolve()
-    raw = simulation.read_bytes()
-    digest = sha256(raw).hexdigest()
-    if digest != _SIMULATION_SHA256:
+    try:
+        simulation.assert_unchanged()
+    except ValueError as exc:
+        raise ExposureSimulationMarketError(str(exc)) from exc
+    if simulation.source_sha256 != _SIMULATION_SHA256:
         raise ExposureSimulationMarketError("modified or unsupported Exposure simulation.xml")
-    root = ET.fromstring(raw)
-    config = root.find("./Market/YieldCurves/Configuration")
-    if (config is None or len(root.findall("./Market/YieldCurves/Configuration")) != 1
-            or (config.findtext("Tenors") or "").strip() != ",".join(_TENORS)
-            or (config.findtext("Interpolation") or "").strip() != "LogLinear"
-            or (config.findtext("Extrapolation") or "").strip() != "Y"):
+    if (simulation.curve_tenors != _TENORS
+            or simulation.curve_interpolation != "LogLinear"
+            or simulation.curve_extrapolation != "Y"):
         raise ExposureSimulationMarketError("unsupported Exposure simulation curve recipe")
-    pricing = market.roles["pricing"]
-    if pricing.missing:
-        raise ExposureSimulationMarketError(f"pricing market dependencies missing: {pricing.missing}")
+    selected = market.roles["simulation"]
+    if selected.missing:
+        raise ExposureSimulationMarketError(f"simulation market dependencies missing: {selected.missing}")
     asof = ql.Date.from_date(market.asof)
     dates = (asof,) + tuple(asof + ql.Period(tenor) for tenor in _TENORS)
     cache: dict[int, ql.YieldTermStructure] = {}
@@ -83,12 +77,13 @@ def build_exposure_fra_simulation_market(market: ExposureMarketAssembly) -> Expo
         return cache[id(curve)]
 
     discounts = {key: sample(f"discount:{key}", curve)
-                 for key, curve in pricing.discount_curves.items()}
+                 for key, curve in selected.discount_curves.items()}
     indexes = {key: sample(f"index:{key}", curve)
-               for key, curve in pricing.index_curves.items()}
-    view = ExposureRoleMarket(pricing.selector, discounts, indexes, pricing.fx_spots,
-                              pricing.fx_volatilities, pricing.missing)
-    return ExposureSimulationMarket(digest, market.asof, _TENORS, view, fingerprints)
+               for key, curve in selected.index_curves.items()}
+    view = ExposureRoleMarket(selected.selector, discounts, indexes, selected.fx_spots,
+                              selected.fx_volatilities, selected.missing)
+    return ExposureSimulationMarket(simulation.source_sha256, market.asof,
+                                    simulation.curve_tenors, view, fingerprints)
 
 
 def build_exposure_fra_path_curves(market: ExposureMarketAssembly) -> dict[str, ContinuousCurveView]:
@@ -97,7 +92,7 @@ def build_exposure_fra_path_curves(market: ExposureMarketAssembly) -> dict[str, 
     asof = market.asof
     result = {}
     for currency in ("EUR", "USD"):
-        curve = sampled.pricing.discount_curves[currency]
+        curve = sampled.selected_role.discount_curves[currency]
         if curve.dayCounter().name() != "Actual/365 (Fixed)":
             raise ExposureSimulationMarketError("FRA path clock requires source ACT/365F curves")
         nodes = tuple((float(t), float(df)) for t, (_, df) in zip(curve.times(), curve.nodes()))

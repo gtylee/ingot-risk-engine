@@ -86,11 +86,11 @@ def _require_canonical_sampled_pricing(source: ExposureFraPricingDiagnostic) -> 
     if (sampled.source_sha256 != canonical.source_sha256
             or sampled.asof != canonical.asof or sampled.tenors != canonical.tenors
             or dict(sampled.source_curve_fingerprints) != dict(canonical.source_curve_fingerprints)
-            or dict(sampled.pricing.fx_spots) != dict(canonical.pricing.fx_spots)):
+            or dict(sampled.selected_role.fx_spots) != dict(canonical.selected_role.fx_spots)):
         raise ValueError("sampled FRA pricing role differs from canonical source resampling")
     for role in ("discount_curves", "index_curves"):
-        supplied = getattr(sampled.pricing, role)
-        expected = getattr(canonical.pricing, role)
+        supplied = getattr(sampled.selected_role, role)
+        expected = getattr(canonical.selected_role, role)
         if set(supplied) != set(expected):
             raise ValueError("sampled FRA pricing role differs from canonical source resampling")
         for name, curve in supplied.items():

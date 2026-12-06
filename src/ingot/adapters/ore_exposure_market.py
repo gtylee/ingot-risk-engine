@@ -17,6 +17,9 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.ore_exposure_source import (
+    ExposureSimulationSource, ExposureSourceError, resolve_exposure_source_files,
+)
 from ingot.market_types import ResolvedMarketRole
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
@@ -82,6 +85,8 @@ class ExposureRoleMarket:
 class ExposureMarketAssembly:
     entrypoint: Path
     asof: date
+    source_files: Mapping[str, Path]
+    simulation_source: ExposureSimulationSource
     roles: Mapping[str, ExposureRoleMarket]
     source_sha256: Mapping[str, str]
     curve_quote_key_sha256: Mapping[str, str]
@@ -90,15 +95,16 @@ class ExposureMarketAssembly:
     cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
 
     def __post_init__(self) -> None:
-        for name in ("roles", "source_sha256", "curve_quote_key_sha256"):
+        required_files = {
+            "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
+            "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
+        }
+        if (set(self.source_files) != required_files
+                or self.source_files["simulationFile"] != self.simulation_source.path
+                or not self.roles):
+            raise ValueError("Exposure market assembly source and role identities are incomplete")
+        for name in ("source_files", "roles", "source_sha256", "curve_quote_key_sha256"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
-
-
-def _parameter(parent: ET.Element, name: str) -> str:
-    found = parent.findall(f"./Parameter[@name='{name}']")
-    if len(found) != 1 or not (found[0].text or "").strip():
-        raise ExposureMarketAssemblyError(f"Setup {name} is missing or ambiguous")
-    return found[0].text.strip()
 
 
 def _requirements(portfolio: Path) -> tuple[set[str], set[str], set[str], set[str]]:
@@ -177,14 +183,11 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
     root = ET.fromstring(entrypoint.read_bytes())
     if root.tag != "ORE":
         raise ExposureMarketAssemblyError("ORE root is required")
-    setup = root.find("Setup")
-    if setup is None:
-        raise ExposureMarketAssemblyError("Setup is required")
-    asof = date.fromisoformat(_parameter(setup, "asofDate"))
-    input_dir = entrypoint.parent
-    paths = {name: (input_dir / _parameter(setup, name)).resolve() for name in
-             ("curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
-              "portfolioFile", "fixingDataFile", "pricingEnginesFile")}
+    try:
+        asof, source_files, simulation_source = resolve_exposure_source_files(entrypoint, root)
+    except ExposureSourceError as exc:
+        raise ExposureMarketAssemblyError(str(exc)) from exc
+    paths = {name: path for name, path in source_files.items() if name != "simulationFile"}
     case = entrypoint.stem.removeprefix("ore_")
     pinned = _PINNED_ENTRYPOINTS.get(case)
     if (pinned is None or sha256(entrypoint.read_bytes()).hexdigest() != pinned[0]
@@ -283,7 +286,8 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
     digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
     digests["oreXml"] = sha256(entrypoint.read_bytes()).hexdigest()
     blockers = _curves_report_blockers(root, paths["marketConfigFile"], available)
-    return ExposureMarketAssembly(entrypoint, asof, role_markets, digests,
+    return ExposureMarketAssembly(entrypoint, asof, source_files, simulation_source,
+                                  role_markets, digests,
                                   quote_key_digests, tuple(sorted(kinds)), blockers,
                                   cubic_optionlets)
 
