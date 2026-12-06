@@ -1271,14 +1271,10 @@ def _validate_minimal_setup_partial_outputs(
     state_hashes = manifest.get("joint_path_state_sha256")
     calibration_residuals = manifest.get("calibration_max_abs_price_residuals")
     selector_resolution = manifest.get("selector_resolution")
-    resolved_view = ({key.removeprefix("resolved-view-"): value
+    resolved_source = ({key.removeprefix("resolved-source-"): value
                       for key, value in source_hashes.items()
-                      if key.startswith("resolved-view-")}
+                      if key.startswith("resolved-source-")}
                      if isinstance(source_hashes, dict) else {})
-    pythonore_view = ({key.removeprefix("pythonore-view-"): value
-                       for key, value in source_hashes.items()
-                       if key.startswith("pythonore-view-")}
-                      if isinstance(source_hashes, dict) else {})
     raw_references = manifest.get("resolved_input_references")
     raw_inputs_ok = (
         isinstance(raw_hashes, dict) and isinstance(raw_references, dict)
@@ -1302,21 +1298,14 @@ def _validate_minimal_setup_partial_outputs(
     calibration_source_ok = (
         isinstance(calibration_source_hashes, dict)
         and isinstance(selector_resolution, dict)
-        and set(resolved_view) == MINIMAL_SETUP_PARTIAL_RAW_INPUTS
-        and set(pythonore_view) == MINIMAL_SETUP_PARTIAL_RAW_INPUTS
-        and selector_resolution.get("resolved_view_ore_xml_sha256")
-            == resolved_view.get("ore.xml")
-        and selector_resolution.get("pythonore_view_ore_xml_sha256")
-            == pythonore_view.get("ore.xml")
-        and all(resolved_view.get(name) == raw_hashes.get(name)
-                and pythonore_view.get(name) == raw_hashes.get(name)
-                for name in calibration_source_names if name != "ore.xml")
+        and set(resolved_source) == MINIMAL_SETUP_PARTIAL_RAW_INPUTS
+        and all(resolved_source.get(name) == raw_hashes.get(name)
+                for name in MINIMAL_SETUP_PARTIAL_RAW_INPUTS)
         and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-                for value in (*resolved_view.values(), *pythonore_view.values(),
-                              *calibration_source_hashes.values()))
-        and all(calibration_source_hashes.get(f"engine/{name}") == resolved_view.get(name)
-                and calibration_source_hashes.get(f"pythonore-pin/{name}")
-                    == pythonore_view.get(name)
+                for value in (*resolved_source.values(), *calibration_source_hashes.values()))
+        and all(calibration_source_hashes.get(f"eur-calibration/{name}") == raw_hashes.get(name)
+                and calibration_source_hashes.get(f"gbp-calibration/{name}")
+                    == raw_hashes.get(name)
                 for name in calibration_source_names)
     )
     residuals_ok = (

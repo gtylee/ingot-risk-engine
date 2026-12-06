@@ -7,7 +7,6 @@ from io import StringIO
 from itertools import chain
 import json
 from pathlib import Path
-from xml.etree import ElementTree as ET
 
 import numpy as np
 
@@ -32,13 +31,6 @@ from ingot.adapters.minimal_setup_request import (
 from ingot.adapters.minimal_setup_outputs import (
     rename_minimal_setup_outputs, write_minimal_setup_outputs,
 )
-from ingot.adapters.ore_market_selection import resolve_market_roles
-from ingot.adapters.minimal_setup_source_views import resolved_minimal_setup_source_views
-
-
-_SOURCE_FILES=("ore.xml","simulation.xml","curveconfig.xml","conventions.xml",
-               "todaysmarket.xml","market_20160205_flat.txt","fixings_20160205.txt",
-               "netting.xml","portfolio_swap.xml","pricingengine.xml")
 
 
 def _csv(columns: tuple[str,...], rows) -> str:
@@ -76,11 +68,8 @@ def run_original_minimal_setup_cli(
         raise ValueError("MinimalSetup outputPath must not be a symlink")
     output_dir=Path(output_dir).resolve() if output_dir is not None else request.output_root
     run_id=f"minimal-setup-ordinary:{source_sha}:{request.simulation_samples or 0}:{request.simulation_seed or 0}"
-    source_views=native=companion=None
-    if request.simulation_active or request.output_todays_market_calibration:
-        source_views,native,companion=resolved_minimal_setup_source_views(request)
     reports=render_original_minimal_setup_reports(request)
-    calibration_reports=(build_minimal_setup_default_calibration_reports(native,companion)
+    calibration_reports=(build_minimal_setup_default_calibration_reports(request)
                          if request.output_todays_market_calibration else None)
     if not request.simulation_active:
         unavailable_report_details=tuple(
@@ -97,9 +86,7 @@ def run_original_minimal_setup_cli(
                 "resolved_market_roles":{
                     role:{section:dict(mapping.values)
                           for section,mapping in resolved.objects.items()}
-                    for role,resolved in resolve_market_roles(
-                        ET.parse(request.ore_file).getroot(),request.files["todaysmarket.xml"]
-                    ).items()},
+                    for role,resolved in request.resolved_market_roles.items()},
                 "ordinary_request_complete":True,
                 "requested_analytics":reports.requested_analytics,
                 "computed_deterministic_reports":reports.report_analytics,
@@ -126,15 +113,13 @@ def run_original_minimal_setup_cli(
         content["ingot_minimal_setup_manifest.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
         rename_minimal_setup_outputs(content,request)
         write_minimal_setup_outputs(content,output_dir)
-        if source_views is not None:
-            source_views.cleanup()
         return result
     from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
         postprocess_minimal_setup_joint, render_minimal_setup_joint_cubes)
     from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import (
         run_minimal_setup_joint_xva)
     joint_run=run_minimal_setup_joint_xva(
-        native,companion,path_count=request.simulation_samples,run_id=run_id)
+        request,path_count=request.simulation_samples,run_id=run_id)
     xva_reports=postprocess_minimal_setup_joint(joint_run)
     simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
         joint_run,request.files["simulation.xml"])
@@ -184,11 +169,7 @@ def run_original_minimal_setup_cli(
             "resolved_object_mappings":{
                 role:{section:dict(mapping.values)
                       for section,mapping in resolved.objects.items()}
-                for role,resolved in resolve_market_roles(
-                    ET.parse(request.ore_file).getroot(),request.files["todaysmarket.xml"]
-                ).items()},
-            "resolved_view_ore_xml_sha256":sha256((native/"ore.xml").read_bytes()).hexdigest(),
-            "pythonore_view_ore_xml_sha256":sha256((companion/"ore.xml").read_bytes()).hexdigest(),
+                for role,resolved in request.resolved_market_roles.items()},
         },
         "ordinary_request_complete":False,
         "requested_analytics":reports.requested_analytics,
@@ -218,17 +199,14 @@ def run_original_minimal_setup_cli(
                 sha256(scenario_data_gzip).hexdigest(),
         },
         "analytic_report_contract":minimal_setup_analytic_report_contract(
-            request.ore_file.parent,diagnostic_dva_eur=xva_reports.dva),
+            request,diagnostic_dva_eur=xva_reports.dva),
         "blocked_analytics":reports.blocked_analytics,
         "unavailable_report_details":unavailable_report_details,
         "path_count":request.simulation_samples,
         "seed":request.simulation_seed,
         "run_id":joint_run.paths.identity.run_id,
-        "source_hashes":{**{f"resolved-view-{name}":digest for name,digest in
-                             {name:sha256((native/name).read_bytes()).hexdigest()
-                      for name in _SOURCE_FILES if (native/name).is_file()}.items()},
-                         **{f"pythonore-view-{name}":digest for name,digest
-                            in joint_run.companion_input_sha256},
+        "source_hashes":{**{f"resolved-source-{name}":digest for name,digest
+                            in joint_run.source_input_sha256},
                          "source_simulation":joint_run.paths.source_simulation_sha256,
                          "source_curve_eur":joint_run.paths.eur_curve_fingerprint,
                          "source_curve_gbp":joint_run.paths.gbp_curve_fingerprint,
@@ -307,6 +285,4 @@ def run_original_minimal_setup_cli(
     rename_minimal_setup_outputs(content,request)
     content["ingot_compatibility_xva.json"]=json.dumps(result,sort_keys=True,indent=2)+"\n"
     write_minimal_setup_outputs(content,output_dir)
-    if source_views is not None:
-        source_views.cleanup()
     return result

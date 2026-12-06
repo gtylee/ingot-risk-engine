@@ -12,6 +12,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup_fx_vol import MinimalFxTarget, MinimalFxVolClosure
 from ingot.products.fx_black import FxBlackExpiry, FxBlackTargetSpec, build_fx_black_targets
@@ -117,22 +118,43 @@ def _tenor(text: str) -> ql.Period:
                                     "M": ql.Months, "Y": ql.Years}[match[2]])
 
 
-def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
-                                      gbp_pin_input: Path) -> MinimalFxVolClosure:
+def build_minimal_setup_eurgbp_fx_vol(
+    source_input: Path | MinimalSetupRequest,
+    gbp_pin_input: Path | None = None,
+) -> MinimalFxVolClosure:
     """Resolve raw EURGBP ATM inputs and price source targets with generic Black."""
-    source, gbp_source = Path(source_input), Path(gbp_pin_input)
-    source_files = {name: _read(source / name, name) for name in (
-        "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
-        "market_20160205_flat.txt", "simulation.xml", "pricingengine.xml")}
-    gbp_files = {name: _read(gbp_source / name, f"GBP {name}") for name in (
-        "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
-        "market_20160205_flat.txt")}
-    for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml"):
-        if _semantic_xml(source_files[name]) != _semantic_xml(gbp_files[name]):
-            raise UnsupportedInputError("EUR and GBP market XML semantics differ")
-    if _semantic_market(source_files["market_20160205_flat.txt"]
-                        ) != _semantic_market(gbp_files["market_20160205_flat.txt"]):
-        raise UnsupportedInputError("EUR and GBP market quote values differ")
+    request = source_input if isinstance(source_input, MinimalSetupRequest) else None
+    if request is not None:
+        if gbp_pin_input is not None:
+            raise ValueError("a resolved MinimalSetup request is one FX market source")
+        request.validate_source_files()
+        source = gbp_source = request.input_root
+        source_names = (
+            "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+            "market_20160205_flat.txt", "simulation.xml", "pricingengine.xml")
+        source_files = {name: (request.ore_file if name == "ore.xml"
+                               else request.files[name]).read_bytes()
+                        for name in source_names}
+        gbp_files = {name: source_files[name] for name in (
+            "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+            "market_20160205_flat.txt")}
+    else:
+        if gbp_pin_input is None:
+            raise ValueError("both raw source roots are required for the two-source FX route")
+        source, gbp_source = Path(source_input), Path(gbp_pin_input)
+        source_files = {name: _read(source / name, name) for name in (
+            "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+            "market_20160205_flat.txt", "simulation.xml", "pricingengine.xml")}
+        gbp_files = {name: _read(gbp_source / name, f"GBP {name}") for name in (
+            "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
+            "market_20160205_flat.txt")}
+    if request is None:
+        for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml"):
+            if _semantic_xml(source_files[name]) != _semantic_xml(gbp_files[name]):
+                raise UnsupportedInputError("EUR and GBP market XML semantics differ")
+        if _semantic_market(source_files["market_20160205_flat.txt"]
+                            ) != _semantic_market(gbp_files["market_20160205_flat.txt"]):
+            raise UnsupportedInputError("EUR and GBP market quote values differ")
 
     ore = ET.fromstring(source_files["ore.xml"])
     pythonore_ore = ET.fromstring(gbp_files["ore.xml"])
@@ -141,8 +163,12 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
         raise UnsupportedInputError("MinimalSetup asof differs from pinned source")
     asof = date.fromisoformat(asof_text)
     market_path = source / "todaysmarket.xml"
-    role = _market_role(source_files["ore.xml"], market_path)
-    gbp_role = _market_role(gbp_files["ore.xml"], gbp_source / "todaysmarket.xml")
+    if request is None:
+        role = _market_role(source_files["ore.xml"], market_path)
+        gbp_role = _market_role(gbp_files["ore.xml"], gbp_source / "todaysmarket.xml")
+    else:
+        role = request.resolved_market_roles["fxcalibration"]
+        gbp_role = request.resolved_market_roles["fxcalibration"]
     vol_reference = role.objects["FxVolatilities"].values.get("EURGBP")
     if vol_reference != "FXVolatility/EUR/GBP/EURGBP":
         raise UnsupportedInputError("EURGBP volatility role differs from source")
@@ -156,21 +182,27 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
 
     eur_curve = build_selected_direct_zero_curve(asof=asof, market_role=role,
         object_section="DiscountingCurves", market_key="EUR",
-        curve_config_file=source / "curveconfig.xml", conventions_file=source / "conventions.xml",
-        market_file=source / "market_20160205_flat.txt")
+        curve_config_file=(request.files["curveconfig.xml"] if request else source / "curveconfig.xml"),
+        conventions_file=(request.files["conventions.xml"] if request else source / "conventions.xml"),
+        market_file=(request.files["market_20160205_flat.txt"] if request else source / "market_20160205_flat.txt"))
     gbp1d = build_selected_direct_zero_curve(asof=asof, market_role=gbp_role,
         object_section="DiscountingCurves", market_key="GBP",
-        curve_config_file=gbp_source / "curveconfig.xml", conventions_file=gbp_source / "conventions.xml",
-        market_file=gbp_source / "market_20160205_flat.txt")
+        curve_config_file=(request.files["curveconfig.xml"] if request else gbp_source / "curveconfig.xml"),
+        conventions_file=(request.files["conventions.xml"] if request else gbp_source / "conventions.xml"),
+        market_file=(request.files["market_20160205_flat.txt"] if request else gbp_source / "market_20160205_flat.txt"))
     gbp6m = build_selected_direct_zero_curve(asof=asof, market_role=gbp_role,
         object_section="IndexForwardingCurves", market_key="GBP-LIBOR-6M",
-        curve_config_file=gbp_source / "curveconfig.xml", conventions_file=gbp_source / "conventions.xml",
-        market_file=gbp_source / "market_20160205_flat.txt")
+        curve_config_file=(request.files["curveconfig.xml"] if request else gbp_source / "curveconfig.xml"),
+        conventions_file=(request.files["conventions.xml"] if request else gbp_source / "conventions.xml"),
+        market_file=(request.files["market_20160205_flat.txt"] if request else gbp_source / "market_20160205_flat.txt"))
+    market_data_source_name = (request.files["market_20160205_flat.txt"].name
+                               if request is not None else "market_20160205_flat.txt")
     for selected, raw_files in ((eur_curve, source_files), (gbp1d, gbp_files), (gbp6m, gbp_files)):
         expected_sources = {
             "curveconfig.xml": sha256(raw_files["curveconfig.xml"]).hexdigest(),
             "conventions.xml": sha256(raw_files["conventions.xml"]).hexdigest(),
-            "market_20160205_flat.txt": sha256(raw_files["market_20160205_flat.txt"]).hexdigest(),
+            market_data_source_name:
+                sha256(raw_files["market_20160205_flat.txt"]).hexdigest(),
         }
         if dict(selected.source_sha256) != expected_sources:
             raise UnsupportedInputError("direct-zero input changed after FX source validation")
@@ -232,9 +264,10 @@ def build_minimal_setup_eurgbp_fx_vol(source_input: Path,
         item.domestic_time, item.target_price, item.independent_price, item.price_residual)
         for item in target_set.targets)
     hashes = tuple(sorted((name, sha256(data).hexdigest())
-                          for name, data in source_files.items())) + tuple(
-        sorted((f"gbp_pin_{name}", sha256(data).hexdigest())
-               for name, data in gbp_files.items()))
+                          for name, data in source_files.items()))
+    if request is None:
+        hashes += tuple(sorted((f"gbp_pin_{name}", sha256(data).hexdigest())
+                               for name, data in gbp_files.items()))
     return MinimalFxVolClosure(
         asof, f"{source_domestic}{source_foreign}", f"{foreign}{domestic}", quote_id,
         quote_vol, quote_expiry, target_set.quote_residual, targets, hashes,

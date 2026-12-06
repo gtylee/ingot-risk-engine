@@ -8,11 +8,13 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.reports.market_calibration_vols import VolatilityCalibrationObject
 
 
-def _curve_config(root: Path) -> tuple[ET.Element, bytes]:
-    path = root / "curveconfig.xml"
+def _curve_config(root: Path | MinimalSetupRequest) -> tuple[ET.Element, bytes]:
+    path = (root.files["curveconfig.xml"] if isinstance(root, MinimalSetupRequest)
+            else root / "curveconfig.xml")
     if path.is_symlink() or not path.is_file():
         raise ValueError("raw MinimalSetup curveconfig.xml is required")
     data = path.read_bytes()
@@ -25,12 +27,24 @@ def _curve_config(root: Path) -> tuple[ET.Element, bytes]:
 
 
 def build_minimal_setup_volatility_calibration_objects(
-    engine_input: str | Path, gbp_input: str | Path,
+    engine_input: str | Path | MinimalSetupRequest,
+    gbp_input: str | Path | None = None,
 ) -> tuple[VolatilityCalibrationObject, ...]:
     """Build ORE's static vol report rows from raw inputs and computed targets."""
-    engine, gbp = Path(engine_input), Path(gbp_input)
+    request = engine_input if isinstance(engine_input, MinimalSetupRequest) else None
+    if request is not None:
+        if gbp_input is not None:
+            raise ValueError("a resolved request is the complete calibration source contract")
+        request.validate_source_files()
+        engine = gbp = request
+    else:
+        if gbp_input is None:
+            raise ValueError("EUR and GBP raw source roots are required")
+        engine, gbp = Path(engine_input), Path(gbp_input)
     config, config_bytes = _curve_config(engine)
-    if config_bytes != (gbp / "curveconfig.xml").read_bytes():
+    gbp_config_bytes = (_curve_config(gbp)[1] if isinstance(gbp, MinimalSetupRequest)
+                        else (gbp / "curveconfig.xml").read_bytes())
+    if config_bytes != gbp_config_bytes:
         raise ValueError("EUR and GBP raw volatility configurations differ")
 
     fx_node = config.find("./FXVolatilities/FXVolatility[CurveId='EURGBP']")
@@ -41,7 +55,7 @@ def build_minimal_setup_volatility_calibration_objects(
     if fx_node.findtext("./ConventionsID") or fx_node.findtext("./Conventions"):
         raise ValueError("MinimalSetup FX report default conventions require a separate serializer")
 
-    fx = build_minimal_setup_eurgbp_fx_vol(engine, gbp)
+    fx = build_minimal_setup_eurgbp_fx_vol(engine, None if request else gbp)
     eur = build_minimal_setup_actual_eur_basket(engine, through_date=date(2040, 2, 5))
     gbp_basket = build_minimal_gbp_swaption_basket(gbp)
     if len(fx.targets) != 6 or len(eur.basket.instruments) != 11 or len(gbp_basket.targets) != 11:

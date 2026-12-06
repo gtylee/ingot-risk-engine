@@ -47,7 +47,7 @@ def postprocess_minimal_setup_joint(
             or run.contract.asof != ASOF or run.contract.currency != "EUR"
             or run.contract.coupon_projection != "at_par"
             or run.paths.source_simulation_sha256
-               != dict(run.calibration.source_hashes).get("engine/simulation.xml")):
+               != run.calibration.eur_fit.source_simulation_sha256):
         raise ValueError("joint XVA run differs from the pinned MinimalSetup source contract")
 
     from ingot.simulation.lgm import parameter_fingerprint
@@ -68,32 +68,36 @@ def postprocess_minimal_setup_joint(
                != parameter_fingerprint(run.calibration.eur_params)
             or run.paths.calibration_fingerprint != run.calibration.fit_fingerprint
             or run.paths.source_simulation_sha256
-               != dict(run.calibration.source_hashes).get("engine/simulation.xml")):
+               != run.calibration.eur_fit.source_simulation_sha256):
         raise ValueError("joint MinimalSetup path identity, factors, clock, or calibration differ")
 
     if "ore.xml" not in raw_hashes:
         raise ValueError("joint MinimalSetup path provenance must include the resolved ORE entrypoint")
-    companion_hashes = dict(run.companion_input_sha256)
-    if (set(companion_hashes) != set(raw_hashes)
-            or any(companion_hashes[name] != digest
+    comparison_hashes = (dict(run.comparison_input_sha256)
+                         if run.comparison_input_sha256 is not None else None)
+    if comparison_hashes is not None and (
+            set(comparison_hashes) != set(raw_hashes)
+            or any(comparison_hashes[name] != digest
                    for name, digest in raw_hashes.items() if name != "ore.xml")):
-        raise ValueError("normalized MinimalSetup source view changed files beyond the market selector")
+        raise ValueError("independent MinimalSetup source comparison differs beyond the ORE selector")
     calibration_sources = dict(run.calibration.source_hashes)
-    for namespace, expected in (("engine", raw_hashes),
-                                ("pythonore-pin", companion_hashes)):
+    for namespace, expected in (("eur-calibration", raw_hashes),
+                                ("gbp-calibration", comparison_hashes or raw_hashes)):
         for name in ("simulation.xml", "curveconfig.xml", "conventions.xml",
                      "todaysmarket.xml", "market_20160205_flat.txt"):
             if calibration_sources.get(f"{namespace}/{name}") != expected[name]:
                 raise ValueError(f"joint calibration {namespace} source digest differs for {name}")
-    if (calibration_sources.get("engine/ore.xml") != raw_hashes["ore.xml"]
-            or calibration_sources.get("pythonore-pin/ore.xml") != companion_hashes["ore.xml"]):
-        raise ValueError("joint calibration ORE XML provenance differs from the resolved source views")
+    if (calibration_sources.get("eur-calibration/ore.xml") != raw_hashes["ore.xml"]
+            or calibration_sources.get("gbp-calibration/ore.xml")
+               != (comparison_hashes or raw_hashes)["ore.xml"]):
+        raise ValueError("joint calibration ORE XML provenance differs from the selected source inputs")
     eur_sources = dict(run.actual.closure.source_hashes)
     contract_eur_sources = dict(run.contract.eur_source_hashes)
     contract_gbp_sources = dict(run.contract.gbp_fx_source_hashes)
+    gbp_input_hashes = comparison_hashes or raw_hashes
     if (any(eur_sources.get(name) != raw_hashes[name]
             or contract_eur_sources.get(name) != raw_hashes[name]
-            or contract_gbp_sources.get(name) != companion_hashes[name]
+            or contract_gbp_sources.get(name) != gbp_input_hashes[name]
             for name in ("curveconfig.xml", "conventions.xml", "todaysmarket.xml",
                          "market_20160205_flat.txt"))):
         raise ValueError("MinimalSetup trade and EUR/GBP market source digests differ")

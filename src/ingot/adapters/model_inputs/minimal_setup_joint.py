@@ -21,18 +21,30 @@ from ingot.calibration.minimal_setup.joint.types import (
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
-def calibrate_minimal_setup_joint(eur_source_input: str | Path,
-                                 gbp_source_input: str | Path, *,
+def calibrate_minimal_setup_joint(
+                                 eur_source_input: str | Path | MinimalSetupRequest,
+                                 gbp_source_input: str | Path | None = None, *,
                                  through_date: date = date(2060, 1, 1),
                                  max_alpha: float = 0.2,
                                  max_sigma: float = 0.5) -> MinimalSetupJointCalibration:
     """Resolve and independently fit the source EUR/GBP LGM and GBPEUR FX model."""
-    eur_root, gbp_root = Path(eur_source_input), Path(gbp_source_input)
+    request = eur_source_input if isinstance(eur_source_input, MinimalSetupRequest) else None
+    if request is not None:
+        if gbp_source_input is not None:
+            raise ValueError("a resolved request is the complete joint calibration source contract")
+        request.validate_source_files()
+        eur_root = gbp_root = request
+    else:
+        if gbp_source_input is None:
+            raise ValueError("both raw source roots are required for joint calibration")
+        eur_root, gbp_root = Path(eur_source_input), Path(gbp_source_input)
     eur_actual = build_minimal_setup_actual_eur_basket(eur_root, through_date=through_date)
     gbp_basket = build_minimal_gbp_swaption_basket(gbp_root)
-    fx_targets = build_minimal_setup_eurgbp_fx_vol(eur_root, gbp_root)
+    fx_targets = build_minimal_setup_eurgbp_fx_vol(
+        eur_root, None if request is not None else gbp_root)
     eur_model = resolve_minimal_setup_lgm_calibration(
         eur_root, "EUR", eur_actual.discount.source.day_counter)
     gbp_model = resolve_minimal_setup_lgm_calibration(
@@ -73,19 +85,18 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
     # slope. Keep GBP's original calibration view for instrument checks, while
     # extending its immutable path view to the 81 x 6M process horizon.
     gbp_path_curve = replace(gbp_basket.discount_curve, horizon=50.0)
-    # EUR inputs come from the Engine tree; GBP inputs come from the pinned
-    # PythonORE tree. The FX closure repeats EUR inputs and carries the PythonORE
-    # ore.xml under a descriptive alias, so map those references back to their
-    # actual roots before merging. Same-identity duplicates must hash equally.
+    # EUR and GBP inputs are independently resolved from selected market roles.
+    # FX provenance is partitioned by the raw snapshots used by its two curves;
+    # duplicate identities must hash equally.
     fx_engine_refs = tuple((name, digest) for name, digest in fx_targets.source_hashes
                            if name != "gbp_pin_ore.xml")
     fx_pythonore_refs = tuple(("ore.xml", digest) for name, digest in fx_targets.source_hashes
                               if name == "gbp_pin_ore.xml")
     hashes = _merge_namespaced_source_hashes((
-        ("engine", eur_actual.closure.source_hashes),
-        ("pythonore-pin", gbp_basket.source_hashes),
-        ("engine", fx_engine_refs),
-        ("pythonore-pin", fx_pythonore_refs),
+        ("eur-calibration", eur_actual.closure.source_hashes),
+        ("gbp-calibration", gbp_basket.source_hashes),
+        ("eur-calibration", fx_engine_refs),
+        ("gbp-calibration", fx_pythonore_refs),
     ))
     fx_fit = MinimalSetupSourceFxFit(fx_fit.sigma_times, fx_fit.sigma_values,
         fx_fit.expiries, fx_fit.model_variances, fx_fit.market_prices,
@@ -97,7 +108,8 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
     fingerprint = sha256(repr((eur_fit, gbp_raw, fx_fit, hashes)).encode()).hexdigest()
     return MinimalSetupJointCalibration(eur_fit, gbp_raw, fx_fit,
         eur_params, gbp_params, eur_actual.discount.source,
-        gbp_path_curve, build_minimal_setup_joint_spot(gbp_source_input),
+        gbp_path_curve, build_minimal_setup_joint_spot(
+            request if request is not None else gbp_root),
         corr, hashes, fingerprint,
         ((eur_fit.currency, eur_fit.model_clock),
          (gbp_raw.currency, gbp_raw.model_clock),
@@ -106,9 +118,14 @@ def calibrate_minimal_setup_joint(eur_source_input: str | Path,
         measure=cross_asset.measure)
 
 
-def build_minimal_setup_joint_spot(gbp_source_input: str | Path) -> float:
+def build_minimal_setup_joint_spot(
+    gbp_source_input: str | Path | MinimalSetupRequest,
+) -> float:
     """Return the source EUR-per-GBP spot used by the ORE GBPEUR model."""
-    closure = build_minimal_setup_gbp_fx_closure(Path(gbp_source_input))
+    closure = build_minimal_setup_gbp_fx_closure(
+        gbp_source_input, market_role_name=(
+            "fxcalibration" if isinstance(gbp_source_input, MinimalSetupRequest)
+            else "pricing"))
     if not isfinite(closure.gbp_per_eur) or closure.gbp_per_eur <= 0:
         raise ValueError("source GBP-per-EUR spot must be positive")
     return 1.0 / closure.gbp_per_eur

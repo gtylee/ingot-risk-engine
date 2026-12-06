@@ -13,6 +13,7 @@ from ingot.adapters.report_inputs.minimal_setup_calibration import (
     build_minimal_setup_default_calibration_reports,
     build_minimal_setup_default_yield_calibrations,
 )
+from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 from ingot.adapters.report_inputs.minimal_setup_calibration_manifest import MinimalCalibrationManifest
 
 
@@ -55,7 +56,12 @@ def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
     gbp = "/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input"
     evaluation_date = ql.Settings.instance().evaluationDate
     report = build_minimal_setup_default_calibration_reports(engine, gbp)
+    request = resolve_minimal_setup_request(
+        Path(engine) / "ore.xml", working_directory=Path(engine).parent)
+    resolved_report = build_minimal_setup_default_calibration_reports(request)
     assert ql.Settings.instance().evaluationDate == evaluation_date
+    assert resolved_report.market_calibration_csv == report.market_calibration_csv
+    assert resolved_report.helper_cashflows_csv == report.helper_cashflows_csv
     assert report.manifest == manifest
     assert tuple(item.curve.curve_id for item in report.yield_curves) == manifest.yield_curve_ids
     assert tuple(item.curve.curve_id for item in report.yield_curves) == (

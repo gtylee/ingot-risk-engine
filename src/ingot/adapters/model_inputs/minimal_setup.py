@@ -14,6 +14,7 @@ from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.ore_definitions._grid import _day_counter, _resolve_grid
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.sobol_bridge import SobolBridgeStream
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
 _MINIMAL_SETUP_CURRENCIES = ("EUR", "GBP")
@@ -49,9 +50,15 @@ def _numbers(config: OreComponentConfiguration, path: str) -> tuple[float, ...]:
     return values
 
 
-def load_minimal_setup_simulation(source_input: str | Path) -> OreSimulationModelInput:
+def load_minimal_setup_simulation(
+    source_input: str | Path | MinimalSetupRequest,
+) -> OreSimulationModelInput:
     """Load and validate the supported two-currency MinimalSetup model input."""
-    path = Path(source_input) / "simulation.xml"
+    request = source_input if isinstance(source_input, MinimalSetupRequest) else None
+    if request is not None:
+        request.validate_source_files()
+    path = (request.files["simulation.xml"] if request is not None
+            else Path(source_input) / "simulation.xml")
     if path.is_symlink() or not path.is_file():
         raise ValueError("regular MinimalSetup simulation.xml is required")
     parsed = parse_ore_simulation_model(path.read_bytes())
@@ -73,7 +80,8 @@ def load_minimal_setup_simulation(source_input: str | Path) -> OreSimulationMode
     return replace(parsed, cross_asset=model, process=process)
 
 
-def resolve_minimal_setup_lgm_calibration(source_input: str | Path, currency: str,
+def resolve_minimal_setup_lgm_calibration(
+                                          source_input: str | Path | MinimalSetupRequest, currency: str,
                                           model_day_counter: str) -> LgmCalibrationConfiguration:
     """Resolve the complete currency-specific or ORE-cloned default LGM data."""
     parsed = load_minimal_setup_simulation(source_input)
@@ -120,7 +128,7 @@ def resolve_minimal_setup_lgm_calibration(source_input: str | Path, currency: st
 
 
 def build_minimal_setup_joint_path_input(
-    source_input: str | Path, *, asof: date, path_count: int,
+    source_input: str | Path | MinimalSetupRequest, *, asof: date, path_count: int,
     expected_simulation_sha256: str,
 ) -> MinimalSetupJointPathInput:
     """Resolve the pinned MinimalSetup dates and Sobol factors before simulation."""

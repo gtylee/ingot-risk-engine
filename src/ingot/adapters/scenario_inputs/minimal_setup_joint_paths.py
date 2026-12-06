@@ -155,7 +155,7 @@ def _check_source(calibration: _JointCalibration,
     if not isinstance(source.grid, SimulationGrid) or not isinstance(source.stream, SobolBridgeStream):
         raise TypeError("resolved typed MinimalSetup grid and random stream are required")
     model = source.model.cross_asset
-    if (source.source_simulation_sha256 != dict(calibration.source_hashes).get("engine/simulation.xml")
+    if (source.source_simulation_sha256 != calibration.eur_fit.source_simulation_sha256
             or model.currencies != (calibration.eur_fit.currency, calibration.gbp_fit.currency)
             or model.domestic_currency != calibration.eur_fit.currency
             or model.factor_order != _FACTOR_ORDER

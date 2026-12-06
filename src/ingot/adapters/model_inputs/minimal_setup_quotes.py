@@ -21,6 +21,7 @@ from ingot.calibration.minimal_setup.quotes import (
     SwaptionMarketQuote,
     compile_swaption_market_basket,
 )
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,15 @@ def _read(root: Path, name: str) -> bytes:
     return path.read_bytes()
 
 
+def _read_source(source: Path | MinimalSetupRequest, name: str) -> bytes:
+    if isinstance(source, MinimalSetupRequest):
+        path = source.ore_file if name == "ore.xml" else source.files[name]
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"source input must contain a regular {name}")
+        return path.read_bytes()
+    return _read(source, name)
+
+
 def _required(node: ET.Element, path: str, expected: str | None = None) -> str:
     value = node.findtext(path)
     if value is None or not value.strip():
@@ -63,23 +73,29 @@ def _required(node: ET.Element, path: str, expected: str | None = None) -> str:
 
 
 def resolve_minimal_setup_eur_swaption_basket(
-    source_input: str | Path,
+    source_input: str | Path | MinimalSetupRequest,
     discount_curve: DateDiscountCurve,
     projection_curve: DateDiscountCurve,
 ) -> MinimalSetupResolvedSwaptionBasket:
     """Resolve the configured constant-vol basket without embedding it in core."""
-    root = Path(source_input)
+    request = source_input if isinstance(source_input, MinimalSetupRequest) else None
+    root = request.input_root if request is not None else Path(source_input)
+    if request is not None:
+        request.validate_source_files()
     names = (
         "ore.xml", "simulation.xml", "todaysmarket.xml", "curveconfig.xml",
         "conventions.xml", "market_20160205_flat.txt",
     )
-    contents = {name: _read(root, name) for name in names}
+    contents = {name: _read_source(request or root, name) for name in names}
     hashes = tuple((name, sha256(contents[name]).hexdigest()) for name in names)
     xml = {name: ET.fromstring(contents[name]) for name in names if name.endswith(".xml")}
 
     asof_text = _required(xml["ore.xml"], "./Setup/Parameter[@name='asofDate']")
     asof = date.fromisoformat(asof_text)
-    _required(xml["ore.xml"], "./Markets/Parameter[@name='lgmcalibration']", "libor")
+    if request is None:
+        _required(xml["ore.xml"], "./Markets/Parameter[@name='lgmcalibration']", "libor")
+    elif request.resolved_market_roles["lgmcalibration"].selected_configuration != "default":
+        raise ValueError("selected EUR calibration market role differs from the resolved source")
 
     simulation = xml["simulation.xml"]
     _required(simulation, "./CrossAssetModel/DomesticCcy", "EUR")
@@ -115,6 +131,12 @@ def resolve_minimal_setup_eur_swaption_basket(
     projection_id = _required(market,
         "./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']",
         "Yield/EUR/EUR6M")
+    if request is not None:
+        role = request.resolved_market_roles["lgmcalibration"]
+        if (role.objects["DiscountingCurves"].values.get("EUR") != discount_id
+                or role.objects["IndexForwardingCurves"].values.get("EUR-EURIBOR-6M")
+                   != projection_id):
+            raise ValueError("EUR swaption source references differ from the resolved calibration role")
     _required(market,
         "./SwaptionVolatilities[@id='default']/SwaptionVolatility[@currency='EUR']",
         "SwaptionVolatility/EUR/EUR_SWPTN")

@@ -21,6 +21,9 @@ from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
 PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+_SOURCE_FILES=("ore.xml","simulation.xml","curveconfig.xml","conventions.xml",
+               "todaysmarket.xml","market_20160205_flat.txt","fixings_20160205.txt",
+               "netting.xml","portfolio_swap.xml","pricingengine.xml")
 
 
 def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False,
@@ -33,7 +36,7 @@ def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False
     shared=examples/'Input'
     input_dir.mkdir(parents=True)
     shared.mkdir(parents=True)
-    for name in original_cli._SOURCE_FILES:
+    for name in _SOURCE_FILES:
         shutil.copyfile(NATIVE/name,input_dir/name)
     shared_engine=Path('/Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml')
     shutil.copyfile(shared_engine,shared/'pricingengine.xml')
@@ -185,7 +188,7 @@ def test_minimal_setup_dispatch_uses_resolved_paths_whitespace_and_market_roles(
 
 
 @pytest.mark.parametrize('market_variant,accepted', [('same',True),('different',False)])
-def test_market_selector_aliases_must_resolve_to_the_staged_objects(
+def test_market_selector_aliases_must_resolve_to_the_selected_objects(
     tmp_path,monkeypatch,capsys,market_variant,accepted):
     case,input_dir=_relocated_case(
         tmp_path,selector='alternate',alternate_market=market_variant)
@@ -255,8 +258,7 @@ def test_disabled_simulation_emits_no_simulation_outputs_and_honors_report_names
 
     no_cal_case,no_cal_input=_relocated_case(
         tmp_path/'no-calibration',disabled=True,disable_market_calibration=True)
-    monkeypatch.setattr(original_cli,"resolved_minimal_setup_source_views",
-                        lambda *_: pytest.fail("staged views are unnecessary without simulation or calibration"))
+    assert "resolved_minimal_setup_source_views" not in original_cli.__dict__
     monkeypatch.chdir(no_cal_case)
     assert main([str(no_cal_input/'ore.xml')])==0
     no_cal_names={path.name for path in (no_cal_case/'Output').iterdir()}

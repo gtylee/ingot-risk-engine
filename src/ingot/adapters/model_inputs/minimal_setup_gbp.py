@@ -17,6 +17,7 @@ from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, Swaption
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.curve_views import ContinuousCurveView
 from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,15 +51,21 @@ class MinimalGbpSwaptionBasket:
     curve_binding: str = "curves built from the selected dated source zero-curve quotes"
 
 
-def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwaptionBasket:
+def build_minimal_gbp_swaption_basket(
+    source_input: str | Path | MinimalSetupRequest,
+) -> MinimalGbpSwaptionBasket:
     """Resolve GBP's constant ATM normal surface and all configured basket points.
 
     The existing pinned GBP zero-curve closure validates its five raw source
     files. This function additionally validates simulation and GBP swaption
     selectors before evaluating the surface on dated QL swaption helpers.
     """
-    root = Path(source_input)
-    closure = build_minimal_setup_gbp_fx_closure(root)
+    request = source_input if isinstance(source_input, MinimalSetupRequest) else None
+    root = request.input_root if request is not None else Path(source_input)
+    if request is not None:
+        request.validate_source_files()
+    closure = build_minimal_setup_gbp_fx_closure(
+        source_input, market_role_name="lgmcalibration")
     asof_date = closure.asof
     def dated_view(label: str, qcurve) -> ContinuousCurveView:
         nodes = tuple((date(d.year(), d.month(), d.dayOfMonth()), float(df))
@@ -80,16 +87,28 @@ def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwa
         if len(found) != 1 or (found[0].text or "").strip() != expected:
             raise ValueError(f"GBP calibration requires {path}={expected}")
     model_configuration = resolve_minimal_setup_lgm_calibration(
-        root, "GBP", discount_view.day_counter)
+        source_input, "GBP", discount_view.day_counter)
     expiries = model_configuration.calibration_expiries
     terms = model_configuration.calibration_terms
     simulation_digest = model_configuration.source_simulation_sha256
 
-    files = {name: ET.fromstring((root / name).read_bytes())
+    read_source = ((lambda name: request.files[name].read_bytes()) if request is not None
+                   else (lambda name: (root / name).read_bytes()))
+    files = {name: ET.fromstring(read_source(name))
              for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml")}
     market, config, conventions = (files[n] for n in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml"))
     require(market, "./SwaptionVolatilities[@id='default']/SwaptionVolatility[@currency='GBP']",
             "SwaptionVolatility/GBP/GBP_SWPTN")
+    if request is not None:
+        role = request.resolved_market_roles["lgmcalibration"]
+        if (role.selected_configuration != "default"
+                or role.objects["SwaptionVolatilities"].values.get("GBP")
+                   != "SwaptionVolatility/GBP/GBP_SWPTN"
+                or role.objects["DiscountingCurves"].values.get("GBP")
+                   != "Yield/GBP/GBP1D"
+                or role.objects["IndexForwardingCurves"].values.get("GBP-LIBOR-6M")
+                   != "Yield/GBP/GBP6M"):
+            raise ValueError("GBP swaption source differs from the resolved calibration role")
     for index, convention in (("GBP-CMS-1Y", "GBP-3M-SWAP-CONVENTIONS"),
                               ("GBP-CMS-30Y", "GBP-6M-SWAP-CONVENTIONS")):
         require(market, f"./SwapIndexCurves[@id='default']/SwapIndex[@name='{index}']/Discounting", "GBP-SONIA")
@@ -113,7 +132,9 @@ def build_minimal_gbp_swaption_basket(source_input: str | Path) -> MinimalGbpSwa
         require(node, f"./{path}", expected)
 
     observation_id = "SWAPTION/RATE_NVOL/GBP/1Y/1Y/ATM"
-    lines = (root / "market_20160205_flat.txt").read_text().splitlines()
+    market_data = (request.files["market_20160205_flat.txt"].read_bytes()
+                   if request is not None else (root / "market_20160205_flat.txt").read_bytes())
+    lines = market_data.decode("utf-8").splitlines()
     values = [line.split() for line in lines if line.split()[:2] == ["20160205", observation_id]]
     if len(values) != 1:
         raise ValueError("missing or duplicate GBP normal-vol observation")

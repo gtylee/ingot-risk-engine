@@ -47,6 +47,7 @@ from ingot.adapters.minimal_setup_netting import validate_supported_inactive_csa
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.simulation.lgm import LGMParams
 from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.simulation.random_streams import RandomStreamSpec
@@ -83,8 +84,14 @@ class MinimalSetupSwapXvaDiagnostic:
                 "fva_diagnostic_not_requested": self.funding.fva}
 
 
-def _observations(native_input: Path, asof: date) -> tuple[date, ...]:
-    source = native_input / "simulation.xml"
+def _observations(
+    native_input: Path | MinimalSetupRequest, asof: date,
+) -> tuple[date, ...]:
+    if isinstance(native_input, MinimalSetupRequest):
+        native_input.validate_source_files()
+        source = native_input.files["simulation.xml"]
+    else:
+        source = Path(native_input) / "simulation.xml"
     if source.is_symlink() or not source.is_file():
         raise ValueError("regular MinimalSetup simulation.xml required")
     raw = source.read_bytes()

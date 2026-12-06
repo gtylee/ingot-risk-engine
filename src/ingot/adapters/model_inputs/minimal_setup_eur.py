@@ -16,6 +16,7 @@ from ingot.adapters.model_inputs.minimal_setup_quotes import (
     MinimalSetupResolvedSwaptionBasket,
     resolve_minimal_setup_eur_swaption_basket,
 )
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -52,10 +53,11 @@ class MinimalSetupActualCurveBasket:
 
 
 def build_minimal_setup_actual_eur_basket(
-    source_input: str | Path, *, through_date: date,
+    source_input: str | Path | MinimalSetupRequest, *, through_date: date,
 ) -> MinimalSetupActualCurveBasket:
     """Build the source-bounded EUR curves and all eleven quote targets."""
-    closure = build_minimal_setup_eur_closure(source_input)
+    role_name = "lgmcalibration" if isinstance(source_input, MinimalSetupRequest) else "pricing"
+    closure = build_minimal_setup_eur_closure(source_input, market_role_name=role_name)
     discount, projection = minimal_setup_model_views(closure, through_date=through_date)
     basket = resolve_minimal_setup_eur_swaption_basket(source_input, discount, projection)
     return MinimalSetupActualCurveBasket(closure, discount, projection, basket)

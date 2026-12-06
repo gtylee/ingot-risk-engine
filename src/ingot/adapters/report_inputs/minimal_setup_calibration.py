@@ -29,6 +29,7 @@ from ingot.adapters.report_inputs.minimal_setup_calibration_manifest import Mini
 from ingot.adapters.report_inputs.minimal_setup_volatility import (
     build_minimal_setup_volatility_calibration_objects,
 )
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
 _REPORT_PERIODS = (
@@ -260,15 +261,27 @@ def _index_forward_rates(source: object, curve_id: str, curve, pillars):
 
 
 def build_minimal_setup_default_yield_calibrations(
-    engine_input: str | Path, gbp_input: str | Path,
+    engine_input: str | Path | MinimalSetupRequest,
+    gbp_input: str | Path | None = None,
 ) -> tuple[SourceBoundYieldCalibration, ...]:
     """Build four selected direct-zero curves from their actual raw snapshots."""
-    engine, gbp = Path(engine_input), Path(gbp_input)
-    eur = build_minimal_setup_eur_closure(engine)
-    gbp_closure = build_minimal_setup_gbp_fx_closure(gbp)
+    request = engine_input if isinstance(engine_input, MinimalSetupRequest) else None
+    if request is not None:
+        if gbp_input is not None:
+            raise ValueError("a resolved request is the complete yield calibration source contract")
+        request.validate_source_files()
+        engine = gbp = request
+    else:
+        if gbp_input is None:
+            raise ValueError("EUR and GBP raw source roots are required")
+        engine, gbp = Path(engine_input), Path(gbp_input)
+    eur = build_minimal_setup_eur_closure(
+        engine, market_role_name="lgmcalibration" if request is not None else "pricing")
+    gbp_closure = build_minimal_setup_gbp_fx_closure(
+        gbp, market_role_name="lgmcalibration" if request is not None else "pricing")
     if eur.snapshot.asof != gbp_closure.asof:
         raise ValueError("MinimalSetup EUR and GBP source snapshots have different dates")
-    if any((engine / filename).read_bytes() != (gbp / filename).read_bytes()
+    if request is None and any((engine / filename).read_bytes() != (gbp / filename).read_bytes()
            for filename in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml",
                             "market_20160205_flat.txt")):
         raise ValueError("MinimalSetup EUR and GBP market inputs are not the same raw source")
@@ -282,14 +295,25 @@ def build_minimal_setup_default_yield_calibrations(
 
 
 def build_minimal_setup_default_calibration_reports(
-    engine_input: str | Path, gbp_input: str | Path,
+    engine_input: str | Path | MinimalSetupRequest,
+    gbp_input: str | Path | None = None,
 ) -> MinimalSetupDefaultCalibrationReports:
     """Render both native market-calibration files from pinned raw source data."""
-    engine = Path(engine_input)
-    manifest = MinimalCalibrationManifest.from_raw_todaysmarket(
-        (engine / "todaysmarket.xml").read_bytes())
+    request = engine_input if isinstance(engine_input, MinimalSetupRequest) else None
+    if request is not None:
+        if gbp_input is not None:
+            raise ValueError("a resolved request is the complete calibration source contract")
+        request.validate_source_files()
+        market_config = request.files["todaysmarket.xml"].read_bytes()
+    else:
+        if gbp_input is None:
+            raise ValueError("EUR and GBP raw source roots are required")
+        engine = Path(engine_input)
+        market_config = (engine / "todaysmarket.xml").read_bytes()
+    manifest = MinimalCalibrationManifest.from_raw_todaysmarket(market_config)
     yields = build_minimal_setup_default_yield_calibrations(engine_input, gbp_input)
-    vols = build_minimal_setup_volatility_calibration_objects(engine_input, gbp_input)
+    vols = build_minimal_setup_volatility_calibration_objects(
+        engine_input, None if request else gbp_input)
     yield_map = {item.curve.curve_id: item for item in yields}
     vol_map_fx = {item.market_object_id: item for item in vols if item.market_object_type == "fxVol"}
     vol_map_ir = {item.market_object_id: item for item in vols if item.market_object_type == "irVol"}

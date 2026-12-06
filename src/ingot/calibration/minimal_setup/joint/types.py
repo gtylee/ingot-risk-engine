@@ -190,8 +190,10 @@ class MinimalSetupJointCalibration:
                 or self.eur_curve.reference_date != self.gbp_curve.reference_date
                 or self.eur_fit.currency == self.gbp_fit.currency
                 or self.eur_fit.source_simulation_sha256 != self.gbp_fit.source_simulation_sha256
-                or dict(self.source_hashes).get("engine/simulation.xml") != self.eur_fit.source_simulation_sha256
-                or dict(self.source_hashes).get("pythonore-pin/simulation.xml") != self.gbp_fit.source_simulation_sha256
+                or dict(self.source_hashes).get("eur-calibration/simulation.xml")
+                   != self.eur_fit.source_simulation_sha256
+                or dict(self.source_hashes).get("gbp-calibration/simulation.xml")
+                   != self.gbp_fit.source_simulation_sha256
                 or self.calibration_source_clock != expected_clock
                 or matrix.shape != (3, 3)
                 or not np.isfinite(matrix).all()

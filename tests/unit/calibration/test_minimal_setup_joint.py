@@ -28,6 +28,7 @@ from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
     render_minimal_setup_joint_cubes,
 )
 from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import run_minimal_setup_joint_xva
+from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 
 
 ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
@@ -76,8 +77,8 @@ def test_joint_fit_source_hashes_namespace_and_reject_duplicate_identities(joint
     hashes = dict(joint.source_hashes)
     assert len(hashes) == len(joint.source_hashes)
     assert joint.fx_fit.source_hashes == joint.source_hashes
-    assert hashes["engine/ore.xml"] != hashes["pythonore-pin/ore.xml"]
-    assert hashes["engine/simulation.xml"] == hashes["pythonore-pin/simulation.xml"]
+    assert hashes["eur-calibration/ore.xml"] != hashes["gbp-calibration/ore.xml"]
+    assert hashes["eur-calibration/simulation.xml"] == hashes["gbp-calibration/simulation.xml"]
     assert all("/" in name for name in hashes)
 
     duplicate_joint_hashes = joint.source_hashes + (joint.source_hashes[0],)
@@ -87,6 +88,24 @@ def test_joint_fit_source_hashes_namespace_and_reject_duplicate_identities(joint
     duplicate_fx_hashes = joint.fx_fit.source_hashes + (joint.fx_fit.source_hashes[0],)
     with pytest.raises(ValueError, match="source identities"):
         replace(joint.fx_fit, source_hashes=duplicate_fx_hashes)
+
+
+def test_resolved_request_joint_calibration_preserves_market_numerics(joint):
+    request = resolve_minimal_setup_request(
+        ENGINE / "ore.xml", working_directory=ENGINE.parent)
+    resolved = calibrate_minimal_setup_joint(
+        request, through_date=date(2080, 12, 31), max_alpha=0.2, max_sigma=0.5)
+    for left, right in (
+        (resolved.eur_fit.alpha_values, joint.eur_fit.alpha_values),
+        (resolved.gbp_fit.alpha_values, joint.gbp_fit.alpha_values),
+        (resolved.fx_fit.sigma_values, joint.fx_fit.sigma_values),
+        (resolved.eur_fit.model_prices, joint.eur_fit.model_prices),
+        (resolved.gbp_fit.model_prices, joint.gbp_fit.model_prices),
+        (resolved.fx_fit.model_prices, joint.fx_fit.model_prices),
+    ):
+        assert left == pytest.approx(right, rel=1e-12, abs=1e-14)
+    hashes = dict(resolved.source_hashes)
+    assert hashes["eur-calibration/ore.xml"] == hashes["gbp-calibration/ore.xml"]
 
 
 def test_pinned_crosscclgm_target_prices_independent_black_reprice(joint):
@@ -210,7 +229,7 @@ def test_exact_transition_matches_independent_native_formula_and_fx_carry(joint)
 def test_joint_paths_use_exact_source_actual_actual_sobol_eur_prefix(joint):
     path_input = build_minimal_setup_joint_path_input(ENGINE,
         asof=joint.eur_fit.model_reference_date, path_count=1000,
-        expected_simulation_sha256=dict(joint.source_hashes)["engine/simulation.xml"])
+        expected_simulation_sha256=dict(joint.source_hashes)["eur-calibration/simulation.xml"])
     paths = simulate_minimal_setup_joint(joint, path_input, path_count=50)
     assert len(paths.grid.calendar_dates) == 82
     assert paths.grid.calendar_dates[-1] == date(2056, 8, 7)
@@ -245,7 +264,7 @@ def test_joint_paths_reject_different_source_process_xml(joint, tmp_path):
     with pytest.raises(ValueError, match="process/model configuration differs"):
         bad_input = build_minimal_setup_joint_path_input(modified,
             asof=joint.eur_fit.model_reference_date, path_count=8,
-            expected_simulation_sha256=dict(joint.source_hashes)["engine/simulation.xml"])
+            expected_simulation_sha256=dict(joint.source_hashes)["eur-calibration/simulation.xml"])
         simulate_minimal_setup_joint(joint, bad_input, path_count=8)
 
 
@@ -277,4 +296,18 @@ def test_joint_pathwise_swap_xva_binds_source_and_emits_ore_cube_schema(joint):
     assert len(net_csv.splitlines()) == len(raw_csv.splitlines())
     assert raw_csv.splitlines()[1].startswith("Swap_20y,CPTY_A,0,2016-02-05,0,0,")
     assert raw_csv.splitlines()[-1].startswith("Swap_20y,CPTY_A,81,2056-08-07,4,0,")
+
+    request = resolve_minimal_setup_request(
+        ENGINE / "ore.xml", working_directory=ENGINE.parent)
+    resolved_run = run_minimal_setup_joint_xva(
+        request, path_count=4, run_id="joint-xva-test")
+    resolved_reports = postprocess_minimal_setup_joint(resolved_run)
+    assert np.allclose(resolved_run.paths.eur_state, run.paths.eur_state,
+                       rtol=1e-12, atol=1e-14)
+    assert np.allclose(resolved_run.paths.gbp_state, run.paths.gbp_state,
+                       rtol=1e-12, atol=1e-14)
+    assert np.allclose(resolved_run.raw_marks_eur, run.raw_marks_eur,
+                       rtol=1e-12, atol=1e-10)
+    assert resolved_reports.netting_exposure_report.to_csv() == reports.netting_exposure_report.to_csv()
+    assert resolved_reports.xva_report.to_csv() == reports.xva_report.to_csv()
 

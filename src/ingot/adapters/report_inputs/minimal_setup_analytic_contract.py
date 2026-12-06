@@ -3,13 +3,18 @@ from __future__ import annotations
 
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
 def minimal_setup_analytic_report_contract(
-    native_input: Path, *, diagnostic_dva_eur: float,
+    native_input: Path | MinimalSetupRequest, *, diagnostic_dva_eur: float,
 ) -> dict[str, object]:
     """Describe exact requested simulation/XVA artifacts without claiming acceptance."""
-    root=ET.parse(Path(native_input)/"ore.xml").getroot()
+    if isinstance(native_input, MinimalSetupRequest):
+        native_input.validate_source_files()
+        root = ET.fromstring(native_input.ore_file.read_bytes())
+    else:
+        root=ET.parse(Path(native_input)/"ore.xml").getroot()
     active={}
     for analytic in root.findall("./Analytics/Analytic"):
         params={node.get("name", ""): (node.text or "").strip()

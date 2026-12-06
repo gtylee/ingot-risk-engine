@@ -66,7 +66,8 @@ def _validate_eur_zero_recipe(assembly: _SourceMarketAssembly) -> None:
 
 
 def build_minimal_setup_eur_closure(source_input: Path | MinimalSetupRequest, *,
-                                    required_currencies: tuple[str, ...] = ("EUR",)
+                                    required_currencies: tuple[str, ...] = ("EUR",),
+                                    market_role_name: str = "pricing",
                                     ) -> MinimalSetupEurClosure:
     """Resolve the original EUR source roles through the ORE pricing selector."""
     if required_currencies != ("EUR",):
@@ -77,7 +78,7 @@ def build_minimal_setup_eur_closure(source_input: Path | MinimalSetupRequest, *,
         required_indices=("EUR-EONIA", "EUR-EURIBOR-6M"),
         expected_selector=None if direct_request else _EUR_SOURCE_SELECTOR,
         expected_resolved_configuration="default",
-        market_role_name="pricing")
+        market_role_name=market_role_name)
     if (assembly.pricing_role.selected_configuration != "default"
             or assembly.snapshot.index_forward_curves["EUR-EONIA"]
             != assembly.snapshot.currency_discount_curves["EUR"]
@@ -94,6 +95,7 @@ def build_minimal_setup_eur_closure(source_input: Path | MinimalSetupRequest, *,
 
 def build_minimal_setup_gbp_fx_closure(
     source_input: Path | MinimalSetupRequest,
+    *, market_role_name: str = "pricing",
 ) -> MinimalSetupGbpFxClosure:
     """Resolve the pinned GBP curves and EUR/GBP spot through ORE role mappings."""
     direct_request = isinstance(source_input, MinimalSetupRequest)
@@ -102,7 +104,7 @@ def build_minimal_setup_gbp_fx_closure(
         required_indices=("GBP-SONIA", "GBP-LIBOR-6M", "GBP-LIBOR-3M"),
         required_fx_pairs=(("EUR", "GBP"),),
         expected_selector=None if direct_request else _GBP_SOURCE_SELECTOR,
-        expected_resolved_configuration="default", market_role_name="pricing")
+        expected_resolved_configuration="default", market_role_name=market_role_name)
     snapshot = assembly.snapshot
     gbp_discount = snapshot.currency_discount_curves["GBP"]
     gbp_projection = snapshot.index_forward_curves["GBP-LIBOR-6M"]

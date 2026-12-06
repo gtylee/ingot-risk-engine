@@ -39,6 +39,7 @@ from ingot.adapters.scenario_inputs.minimal_setup_joint_paths import (
 )
 from .minimal_setup_sobol_observation import _observation_marks
 from .minimal_setup_xva import _observations
+from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
 _SOURCE_FILES = (
@@ -51,7 +52,10 @@ _CURVE_FILES = ("curveconfig.xml", "conventions.xml", "todaysmarket.xml",
 _THROUGH_DATE = date(2080, 12, 31)
 
 
-def _source_hashes(root: Path) -> tuple[tuple[str, str], ...]:
+def _source_hashes(root: Path | MinimalSetupRequest) -> tuple[tuple[str, str], ...]:
+    if isinstance(root, MinimalSetupRequest):
+        root.validate_source_files()
+        return tuple(sorted((name, root.source_sha256[name]) for name in _SOURCE_FILES))
     values = []
     for name in _SOURCE_FILES:
         path = root / name
@@ -110,7 +114,7 @@ class MinimalSetupJointXvaRun:
     portfolio_cube: PortfolioValuationCube
     credit_market: MinimalSetupCreditFundingClosure
     source_input_sha256: tuple[tuple[str, str], ...]
-    companion_input_sha256: tuple[tuple[str, str], ...]
+    comparison_input_sha256: tuple[tuple[str, str], ...] | None
     backfilled_coupon_count: int
     scope: str = (
         "source-bound joint EUR/GBP/GBPEUR LGM paths; one EUR swap mark; "
@@ -122,6 +126,12 @@ class MinimalSetupJointXvaRun:
         paid = np.array(self.paid_eur, dtype=float, copy=True)
         numeraires = np.array(self.numeraires_eur, dtype=float, copy=True)
         shape = (len(self.paths.grid.calendar_dates), len(self.paths.identity.path_ids))
+        source_names = tuple(name for name, _ in self.source_input_sha256)
+        source_digests = tuple(digest for _, digest in self.source_input_sha256)
+        comparison_names = (tuple(name for name, _ in self.comparison_input_sha256)
+                            if self.comparison_input_sha256 is not None else ())
+        comparison_digests = (tuple(digest for _, digest in self.comparison_input_sha256)
+                              if self.comparison_input_sha256 is not None else ())
         if (marks.shape != shape or paid.shape != shape or numeraires.shape != shape
                 or not np.isfinite(marks).all() or not np.isfinite(paid).all()
                 or not np.isfinite(numeraires).all() or np.any(numeraires <= 0)
@@ -132,7 +142,16 @@ class MinimalSetupJointXvaRun:
                 or self.portfolio_cube.ordinary_t0 != (self.contract.npv,)
                 or self.portfolio_cube.marks.trade_ids != (self.contract.trade_id,)
                 or self.credit_market.asof != self.contract.asof
-                or self.backfilled_coupon_count < 0):
+                or self.backfilled_coupon_count < 0
+                or len(source_names) != len(set(source_names))
+                or set(source_names) != set(_SOURCE_FILES)
+                or any(len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                       for digest in source_digests)
+                or (self.comparison_input_sha256 is not None
+                    and (len(comparison_names) != len(set(comparison_names))
+                         or set(comparison_names) != set(_SOURCE_FILES)
+                         or any(len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                                for digest in comparison_digests)))):
             raise ValueError("joint MinimalSetup result arrays or source bindings differ")
         for name, value in (("raw_marks_eur", marks), ("paid_eur", paid),
                             ("numeraires_eur", numeraires)):
@@ -181,8 +200,8 @@ def _observation_view(paths: MinimalSetupJointPaths,
 
 
 def run_minimal_setup_joint_xva(
-    native_input: Path,
-    normalized_input: Path,
+    source_input: Path | MinimalSetupRequest,
+    comparison_input: Path | None = None,
     *,
     path_count: int = 1000,
     run_id: str,
@@ -190,59 +209,78 @@ def run_minimal_setup_joint_xva(
 ) -> MinimalSetupJointXvaRun:
     """Fit source EUR/GBP/FX markets, simulate the original grid, and value one swap.
 
-    The companion directory must have selectors resolving to the same object
-    mappings. Input XML bytes and path spelling are recorded as provenance;
-    they do not decide whether this adapter is selected.
+    A resolved request is authoritative for active source paths and roles. The
+    two-root diagnostic form is for independently supplied raw source snapshots.
     """
-    native, companion = Path(native_input), Path(normalized_input)
+    resolved_request = (source_input if isinstance(source_input, MinimalSetupRequest)
+                        else None)
+    if resolved_request is not None:
+        if comparison_input is not None:
+            raise ValueError("a resolved request is the complete joint XVA source contract")
+        resolved_request.validate_source_files()
+        if not resolved_request.simulation_active:
+            raise ValueError("joint XVA requires active simulation and XVA analytics")
+        native = companion = resolved_request.input_root
+    else:
+        if comparison_input is None:
+            raise ValueError("both raw source roots are required for two-source joint XVA")
+        native, companion = Path(source_input), Path(comparison_input)
     if (native.is_symlink() or companion.is_symlink()
             or not run_id or not run_id.strip()
             or isinstance(path_count, bool) or not isinstance(path_count, int)
             or not 1 <= path_count <= 1000):
         raise ValueError("regular source roots, explicit run ID, and 1–1000 paths are required")
-    from ingot.adapters.minimal_setup_request import (
-        resolve_minimal_setup_request_from_input_root,
-    )
-    native_request=resolve_minimal_setup_request_from_input_root(native)
-    companion_request=resolve_minimal_setup_request_from_input_root(companion)
-    if (not native_request.simulation_active or not companion_request.simulation_active
-            or native_request.resolved_market_signature != companion_request.resolved_market_signature):
-        raise ValueError("raw and companion MinimalSetup requests resolve to different market roles")
-    native_hashes, companion_hashes = _source_hashes(native), _source_hashes(companion)
+    if resolved_request is None:
+        from ingot.adapters.minimal_setup_request import (
+            resolve_minimal_setup_request_from_input_root,
+        )
+        native_request = resolve_minimal_setup_request_from_input_root(native)
+        companion_request = resolve_minimal_setup_request_from_input_root(companion)
+        if (not native_request.simulation_active or not companion_request.simulation_active
+                or native_request.resolved_market_signature != companion_request.resolved_market_signature):
+            raise ValueError("source and comparison requests resolve to different market roles")
+    else:
+        native_request = companion_request = resolved_request
+    native_hashes, companion_hashes = _source_hashes(native_request), _source_hashes(companion_request)
     native_map, companion_map = dict(native_hashes), dict(companion_hashes)
     if (any(native_map[name] != companion_map[name]
                    for name in set(_SOURCE_FILES) - {"ore.xml"})):
-        raise ValueError("resolved raw and companion MinimalSetup source files differ")
+            raise ValueError("source and comparison MinimalSetup files differ outside the entrypoint")
 
-    contract = value_original_minimal_setup_portfolio(native, companion)
-    actual = build_minimal_setup_actual_eur_basket(native, through_date=_THROUGH_DATE)
+    contract = (value_original_minimal_setup_portfolio(resolved_request)
+                if resolved_request is not None
+                else value_original_minimal_setup_portfolio(native, companion))
+    actual = build_minimal_setup_actual_eur_basket(
+        resolved_request or native, through_date=_THROUGH_DATE)
     if calibration is None:
         calibration = calibrate_minimal_setup_joint(
-            native, companion, through_date=_THROUGH_DATE,
+            resolved_request or native,
+            None if resolved_request is not None else companion,
+            through_date=_THROUGH_DATE,
             max_alpha=0.2, max_sigma=0.5)
     if not isinstance(calibration, MinimalSetupJointCalibration):
         raise TypeError("source-bound MinimalSetup joint calibration required")
     calibration_sources = dict(calibration.source_hashes)
-    if (calibration_sources.get("engine/ore.xml") != native_map["ore.xml"]
-            or calibration_sources.get("pythonore-pin/ore.xml") != companion_map["ore.xml"]
-            or calibration_sources.get("engine/simulation.xml") != native_map["simulation.xml"]
-            or calibration_sources.get("pythonore-pin/simulation.xml") != companion_map["simulation.xml"]
-            or any(calibration_sources.get(f"engine/{name}") != native_map[name]
+    if (calibration_sources.get("eur-calibration/ore.xml") != native_map["ore.xml"]
+            or calibration_sources.get("gbp-calibration/ore.xml") != companion_map["ore.xml"]
+            or calibration_sources.get("eur-calibration/simulation.xml") != native_map["simulation.xml"]
+            or calibration_sources.get("gbp-calibration/simulation.xml") != companion_map["simulation.xml"]
+            or any(calibration_sources.get(f"eur-calibration/{name}") != native_map[name]
                    for name in _CURVE_FILES)
-            or any(calibration_sources.get(f"pythonore-pin/{name}") != companion_map[name]
+            or any(calibration_sources.get(f"gbp-calibration/{name}") != companion_map[name]
                    for name in _CURVE_FILES)):
-        raise ValueError("joint calibration provenance does not match the two raw source views")
+        raise ValueError("joint calibration provenance does not match the resolved source inputs")
     if (dict(contract.eur_source_hashes) != dict(actual.closure.source_hashes)
             or any(dict(contract.gbp_fx_source_hashes).get(name) != companion_map[name]
                    for name in _CURVE_FILES)):
         raise ValueError("MinimalSetup trade and calibrated EUR/GBP market sources differ")
 
-    path_input = build_minimal_setup_joint_path_input(native,
+    path_input = build_minimal_setup_joint_path_input(resolved_request or native,
         asof=contract.asof, path_count=path_count,
-        expected_simulation_sha256=calibration_sources["engine/simulation.xml"])
+        expected_simulation_sha256=calibration_sources["eur-calibration/simulation.xml"])
     paths = simulate_minimal_setup_joint(
         calibration, path_input, path_count=path_count, run_id=run_id)
-    expected_grid = (contract.asof, *_observations(native, contract.asof))
+    expected_grid = (contract.asof, *_observations(resolved_request or native, contract.asof))
     if paths.grid.calendar_dates != expected_grid:
         raise ValueError("joint scenario grid differs from the original 81-step observation grid")
     view = _observation_view(paths, actual, calibration)
@@ -269,7 +307,8 @@ def run_minimal_setup_joint_xva(
     cube = PortfolioValuationCube(
         mark_cube, NettingAssignments((contract.trade_id,), ("CPTY_A",)),
         (contract.npv,))
-    credit_market = build_minimal_setup_credit_funding_closure(companion)
+    credit_market = build_minimal_setup_credit_funding_closure(
+        resolved_request or companion_request)
     credit_sources = dict(credit_market.source_hashes)
     if (any(credit_sources.get(name) != native_map[name] for name in _CURVE_FILES)
             or any(credit_sources.get(name) != companion_map[name]
@@ -277,7 +316,8 @@ def run_minimal_setup_joint_xva(
         raise ValueError("source credit and trade scenarios do not share the exact market files")
     return MinimalSetupJointXvaRun(
         contract, actual, calibration, paths, marks, paid, numeraires, cube,
-        credit_market, native_hashes, companion_hashes, backfilled)
+        credit_market, native_hashes,
+        None if resolved_request is not None else companion_hashes, backfilled)
 
 
 __all__ = ["JointEurObservationView", "MinimalSetupJointXvaRun",
