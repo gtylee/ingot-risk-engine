@@ -110,6 +110,17 @@ def _cube_storage_options(source_simulation: bytes) -> tuple[bool, int]:
     return flow_value == "Y", int(credit_value)
 
 
+def _source_simulation_bytes(source_file: Path, expected_sha256: str) -> bytes:
+    """Read the exact resolved Setup file without requiring a staged input root."""
+    path = Path(source_file)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("regular resolved MinimalSetup simulation XML file is required")
+    source_bytes = path.read_bytes()
+    if sha256(source_bytes).hexdigest() != expected_sha256:
+        raise ValueError("MinimalSetup calibrated paths and simulation XML differ")
+    return source_bytes
+
+
 def _scenario_index_curve_spec(source_simulation: bytes) -> tuple[ql.Period, ...]:
     """Resolve the pinned ScenarioSimMarket index-curve interpolation recipe."""
     root = ET.fromstring(source_simulation)
@@ -181,7 +192,7 @@ def _index_fixings(
 
 
 def render_minimal_setup_simulation_artifacts(
-    run: MinimalSetupJointXvaRun, source_input: Path,
+    run: MinimalSetupJointXvaRun, source_simulation_file: Path,
 ) -> tuple[bytes, bytes]:
     """Return ORE-format cube and aggregation-data gzip payloads.
 
@@ -190,13 +201,8 @@ def render_minimal_setup_simulation_artifacts(
     Aggregation data is double-backed and dense, contains only future
     valuation dates, and stores zero-based samples.
     """
-    root = Path(source_input)
-    simulation = root / "simulation.xml"
-    if simulation.is_symlink() or not simulation.is_file():
-        raise ValueError("regular MinimalSetup simulation.xml source is required")
-    source_bytes = simulation.read_bytes()
-    if run.paths.source_simulation_sha256 != sha256(source_bytes).hexdigest():
-        raise ValueError("MinimalSetup calibrated paths and simulation XML differ")
+    source_bytes = _source_simulation_bytes(
+        source_simulation_file, run.paths.source_simulation_sha256)
     root_element = ET.fromstring(source_bytes)
     market = root_element.find("./Market")
     if market is None:

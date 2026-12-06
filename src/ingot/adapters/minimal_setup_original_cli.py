@@ -134,7 +134,7 @@ def run_original_minimal_setup_cli(
         native,companion,path_count=request.simulation_samples,run_id=run_id)
     xva_reports=postprocess_minimal_setup_joint(joint_run)
     simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
-        joint_run,native)
+        joint_run,request.files["simulation.xml"])
     numeraires=numeraire_paths_from_date_path(
         joint_run.paths.grid.calendar_dates,joint_run.numeraires_eur,
         clock_id=joint_run.paths.grid.model_clock,identity=joint_run.paths.identity)
