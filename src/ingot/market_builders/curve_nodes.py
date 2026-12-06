@@ -47,4 +47,30 @@ class DiscountCurveNodes:
         return curve
 
 
-__all__ = ["DiscountCurveNodes"]
+def build_discount_ratio_curve(
+    asof: ql.Date,
+    discount_curve: ql.YieldTermStructure,
+    numerator_curve: ql.YieldTermStructure,
+    denominator_curve: ql.YieldTermStructure,
+    day_counter: ql.DayCounter,
+    *,
+    extrapolate: bool,
+) -> ql.YieldTermStructure:
+    """Build D(t) * N(t) / Q(t) on the union of the source node dates."""
+    dates = {asof}
+    for curve in (discount_curve, denominator_curve, numerator_curve):
+        dates.update(curve.dates())
+    ordered_dates = sorted(dates)
+    values = [
+        discount_curve.discount(day, extrapolate)
+        * numerator_curve.discount(day, extrapolate)
+        / denominator_curve.discount(day, extrapolate)
+        for day in ordered_dates
+    ]
+    result = ql.DiscountCurve(ordered_dates, values, day_counter)
+    if extrapolate:
+        result.enableExtrapolation()
+    return result
+
+
+__all__ = ["DiscountCurveNodes", "build_discount_ratio_curve"]

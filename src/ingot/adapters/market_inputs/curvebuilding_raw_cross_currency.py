@@ -7,6 +7,8 @@ from typing import Mapping
 
 import QuantLib as ql
 
+from ingot.market_builders.curve_nodes import build_discount_ratio_curve
+
 from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
@@ -96,18 +98,10 @@ def _cross_currency_curves(
         "GBP-IN-USD", gbp_helpers, asof=resolved_asof,
         day_counter=ql.Actual365Fixed(), extrapolate=True)
 
-    dates = {ql.Date(asof.day, asof.month, asof.year)}
-    for curve in (eur.eur1d, eur_in_usd, gbp_in_usd):
-        dates.update(curve.dates())
-    ordered_dates = sorted(dates)
-    ratio_values = [
-        eur.eur1d.discount(day, True)
-        * gbp_in_usd.discount(day, True)
-        / eur_in_usd.discount(day, True)
-        for day in ordered_dates
-    ]
-    ratio_curve = ql.DiscountCurve(ordered_dates, ratio_values, ql.Actual365Fixed())
-    ratio_curve.enableExtrapolation()
+    ratio_curve = build_discount_ratio_curve(
+        resolved_asof, eur.eur1d, gbp_in_usd, eur_in_usd,
+        ql.Actual365Fixed(), extrapolate=True,
+    )
     return {
         "EUR-IN-USD": eur_in_usd,
         "GBP-IN-USD": gbp_in_usd,
