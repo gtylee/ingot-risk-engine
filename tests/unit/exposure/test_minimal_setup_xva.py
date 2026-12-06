@@ -283,7 +283,8 @@ def test_wrong_source_settings_or_discount_role_fail_closed(synthetic_components
     with pytest.raises(ValueError, match="pinned MinimalSetup"):
         replace(MINIMAL_SETUP_SOURCE, active_csa=True)
     with pytest.raises(ValueError, match="pinned MinimalSetup"):
-        MinimalSetupSource(input_sha256=(("ore.xml", "0" * 64),))
+        MinimalSetupSource(input_sha256=(("ore.xml", "0" * 64),),
+                           base_currency="EUR", discount_curve_id="Yield/EUR/EUR1D")
     market = source_market
     changed_market = replace(market, funding_lend=market.cds_discount,
                              funding_borrow=market.cds_discount)
@@ -292,3 +293,12 @@ def test_wrong_source_settings_or_discount_role_fail_closed(synthetic_components
     with pytest.raises(ValueError, match="valuation-first date grid"):
         MinimalSetupDiscountFactors(source_market,
                                     (ASOF, date(2017, 3, 20), date(2017, 2, 6)))
+
+
+def test_source_currency_and_discount_role_are_explicit_not_constructor_defaults():
+    with pytest.raises(TypeError, match="base_currency"):
+        MinimalSetupSource()
+    with pytest.raises(ValueError, match="pinned MinimalSetup"):
+        replace(MINIMAL_SETUP_SOURCE, base_currency="GBP")
+    with pytest.raises(ValueError, match="pinned MinimalSetup"):
+        replace(MINIMAL_SETUP_SOURCE, discount_curve_id="Yield/GBP/GBP-OIS")

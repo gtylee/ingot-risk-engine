@@ -21,6 +21,22 @@ def _mutated(tmp_path, fixture, edit):
     return input_dir / "ore.xml"
 
 
+def _mutated_case(tmp_path, fixture, portfolio_edit=None, ore_edit=None):
+    input_dir = tmp_path / "Input"
+    shutil.copytree(ROOT / fixture / "Input", input_dir)
+    if portfolio_edit is not None:
+        portfolio = input_dir / "portfolio_swap.xml"
+        tree = ET.parse(portfolio)
+        portfolio_edit(tree.getroot())
+        tree.write(portfolio)
+    ore_xml = input_dir / "ore.xml"
+    if ore_edit is not None:
+        tree = ET.parse(ore_xml)
+        ore_edit(tree.getroot())
+        tree.write(ore_xml)
+    return ore_xml
+
+
 @pytest.mark.parametrize("fixture", ["minimal_eur_swap", "eur_cap_floor", "fx_gbp_usd"])
 def test_supported_raw_fixtures_still_parse(fixture):
     read_request(ROOT / fixture / "Input" / "ore.xml")
@@ -123,3 +139,75 @@ def test_explicit_false_floating_defaults_are_accepted(tmp_path):
         for tag in ("HasSubPeriods", "IsAveraged", "IncludeSpread"):
             ET.SubElement(floating, tag).text = "false"
     read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
+
+
+def test_single_currency_rates_trade_supplies_missing_npv_base_currency(tmp_path):
+    def portfolio_edit(root):
+        trade = root.find("./Trade")
+        assert trade is not None
+        for leg in trade.findall("./SwapData/LegData"):
+            leg.find("./Currency").text = "USD"
+        floating = trade.find("./SwapData/LegData[2]/FloatingLegData/Index")
+        assert floating is not None
+        floating.text = "USD-LIBOR-6M"
+
+    def ore_edit(root):
+        analytic = root.find("./Analytics/Analytic[@type='npv']")
+        assert analytic is not None
+        base = analytic.find("./Parameter[@name='baseCurrency']")
+        assert base is not None
+        analytic.remove(base)
+
+    request = read_request(_mutated_case(tmp_path, "minimal_eur_swap", portfolio_edit, ore_edit))
+    assert request.context.base_currency == "USD"
+    assert {leg.currency for leg in request.portfolio[0].legs} == {"USD"}
+
+
+def test_ambiguous_portfolio_requires_explicit_npv_base_currency(tmp_path):
+    def edit(root):
+        analytic = root.find("./Analytics/Analytic[@type='npv']")
+        assert analytic is not None
+        base = analytic.find("./Parameter[@name='baseCurrency']")
+        assert base is not None
+        analytic.remove(base)
+
+    with pytest.raises(UnsupportedInputError, match="baseCurrency is required"):
+        read_request(_mutated_case(tmp_path, "fx_gbp_usd", ore_edit=edit))
+
+
+def test_parser_keeps_explicit_base_and_trade_currency_consistent(tmp_path):
+    def portfolio_edit(root):
+        trade = root.find("./Trade")
+        assert trade is not None
+        for leg in trade.findall("./SwapData/LegData"):
+            leg.find("./Currency").text = "USD"
+
+    def ore_edit(root):
+        analytic = root.find("./Analytics/Analytic[@type='npv']")
+        assert analytic is not None
+        base = analytic.find("./Parameter[@name='baseCurrency']")
+        assert base is not None
+        base.text = "USD"
+
+    request = read_request(_mutated_case(tmp_path, "minimal_eur_swap", portfolio_edit, ore_edit))
+    assert request.context.base_currency == "USD"
+
+
+def test_capfloor_currency_is_taken_from_trade_and_analytic_context(tmp_path):
+    def portfolio_edit(root):
+        for trade in root.findall("./Trade"):
+            leg = trade.find("./CapFloorData/LegData")
+            assert leg is not None
+            leg.find("./Currency").text = "USD"
+            leg.find("./FloatingLegData/Index").text = "USD-LIBOR-6M"
+
+    def ore_edit(root):
+        analytic = root.find("./Analytics/Analytic[@type='npv']")
+        assert analytic is not None
+        base = analytic.find("./Parameter[@name='baseCurrency']")
+        assert base is not None
+        base.text = "USD"
+
+    request = read_request(_mutated_case(tmp_path, "eur_cap_floor", portfolio_edit, ore_edit))
+    assert request.context.base_currency == "USD"
+    assert {trade.currency for trade in request.portfolio} == {"USD"}

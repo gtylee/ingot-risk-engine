@@ -13,11 +13,13 @@ ASOF = date(2025, 1, 2)
 EX1, EX2 = date(2026, 1, 2), date(2026, 1, 6)
 
 
-def underlying(*, amortizing=False):
+def underlying(*, amortizing=False, index=None, schedule_calendar=None):
     fixed = (1e6, 8e5, 6e5, 4e5, 2e5) if amortizing else (1e6,) * 5
     floating = tuple(x for x in fixed for _ in (0, 1))
+    index = ql.Euribor6M() if index is None else index
+    schedule_calendar = index.fixingCalendar() if schedule_calendar is None else schedule_calendar
     return BermudanUnderlying(date(2026, 1, 9), date(2031, 1, 9), True,
-                              .02, fixed, floating)
+                              .02, fixed, floating, index, schedule_calendar)
 
 
 def contract(*, fees=(), amortizing=False, **changes):
@@ -37,12 +39,15 @@ def price(spec, *, asof=ASOF):
 
 def test_no_fee_and_fee_monotonicity_with_quantlib_rebated_exercise():
     zero = price(contract())
-    fee = price(contract(fees=(ExerciseFee(500), ExerciseFee(500))))
-    high = price(contract(fees=(ExerciseFee(50_000), ExerciseFee(50_000))))
+    fee = price(contract(fees=(ExerciseFee(500, currency="EUR"),
+                               ExerciseFee(500, currency="EUR"))))
+    high = price(contract(fees=(ExerciseFee(50_000, currency="EUR"),
+                                ExerciseFee(50_000, currency="EUR"))))
     assert zero.option_pv > fee.option_pv > high.option_pv >= 0
     assert fee.rebates == (-500, -500)
     assert high.rebates == (-50_000, -50_000)
-    short = price(contract(fees=(ExerciseFee(500), ExerciseFee(500)), long=False))
+    short = price(contract(fees=(ExerciseFee(500, currency="EUR"),
+                                 ExerciseFee(500, currency="EUR")), long=False))
     assert short.option_pv == pytest.approx(fee.option_pv, abs=1e-10)
     assert short.signed_pv == pytest.approx(-fee.signed_pv, abs=1e-10)
 
@@ -101,7 +106,7 @@ def test_small_vol_matches_direct_indexed_remaining_swap_and_fee(
         q = ql.Settings.instance().evaluationDate
         curve = ql.YieldTermStructureHandle(ql.FlatForward(q, .025, ql.Actual365Fixed()))
         u = replace(underlying(amortizing=amortizing), payer=payer, fixed_rate=strike)
-        fees = (ExerciseFee(fee),) if fee else ()
+        fees = (ExerciseFee(fee, currency="EUR"),) if fee else ()
         product = contract(underlying=u, exercise_dates=(EX1,), exercise_fees=fees)
         observed = price_bermudan_swaption(product, asof=ASOF,
                                            discount_curve=curve, forwarding_curve=curve,
@@ -134,17 +139,18 @@ def test_small_vol_matches_direct_indexed_remaining_swap_and_fee(
 
 def test_amortizing_underlying_and_percentage_fee_use_eligible_nominal():
     result = price(contract(amortizing=True,
-                            fees=(ExerciseFee(.001, "Percentage"),
-                                  ExerciseFee(.001, "Percentage"))))
+                            fees=(ExerciseFee(.001, "Percentage", currency="EUR"),
+                                  ExerciseFee(.001, "Percentage", currency="EUR"))))
     assert result.next_eligible_notionals == (1_000_000, 1_000_000)
     assert result.rebates == (-1000, -1000)
     absolute = price(contract(amortizing=True,
-                              fees=(ExerciseFee(1000), ExerciseFee(1000))))
+                              fees=(ExerciseFee(1000, currency="EUR"),
+                                    ExerciseFee(1000, currency="EUR"))))
     assert result.option_pv == pytest.approx(absolute.option_pv, abs=1e-10)
     # ORE's next-eligible lookup still resolves the later amortized nominal;
     # its exercise date is outside this pricing kernel's safe reset scope.
     later = contract(amortizing=True, exercise_dates=(EX1, date(2027, 1, 4)),
-                     exercise_fees=(ExerciseFee(.001, "Percentage"),) * 2)
+                     exercise_fees=(ExerciseFee(.001, "Percentage", currency="EUR"),) * 2)
     fixed, floating = _schedules(later.underlying)
     assert _rebates(later, fixed, floating) == ((-1000, -800), (1e6, 8e5))
     with pytest.raises(ValueError, match="accrued or prior-fixing"):
@@ -161,7 +167,8 @@ def test_reset_and_mid_accrual_dates_fail_before_valuation(exercise_date):
 def test_zero_volatility_rejected_and_small_positive_limit_finite_with_fee():
     q = ql.Date(2, 1, 2025)
     curve = ql.YieldTermStructureHandle(ql.FlatForward(q, .025, ql.Actual365Fixed()))
-    fee = contract(fees=(ExerciseFee(500), ExerciseFee(500)))
+    fee = contract(fees=(ExerciseFee(500, currency="EUR"),
+                         ExerciseFee(500, currency="EUR")))
     with pytest.raises(ValueError, match="strictly positive volatility"):
         price_bermudan_swaption(fee, asof=ASOF, discount_curve=curve,
                                forwarding_curve=curve, volatility=0, reversion=.03)
@@ -197,7 +204,7 @@ def test_exact_first_exercise_day_fails_closed_and_restores_settings(include_eve
     ({"settlement_method":"PhysicalCleared"}, "physical OTC"),
     ({"exercise_dates":(EX2, EX1)}, "strictly increasing"),
     ({"exercise_dates":(date(2031, 1, 9),)}, "maturity"),
-    ({"exercise_fees":(ExerciseFee(100),)}, "per exercise"),
+    ({"exercise_fees":(ExerciseFee(100, currency="EUR"),)}, "per exercise"),
 ])
 def test_unrepresented_exercise_terms_rejected(changes, match):
     with pytest.raises(ValueError, match=match):
@@ -206,10 +213,32 @@ def test_unrepresented_exercise_terms_rejected(changes, match):
 
 def test_ambiguous_currency_and_schedule_rejected():
     with pytest.raises(ValueError, match="currency"):
-        ExerciseFee(100, currency="USD")
+        contract(fees=(ExerciseFee(100, currency="USD"),) * 2)
     broken = contract(underlying=replace(underlying(), fixed_notionals=(1e6,)))
     with pytest.raises(ValueError, match="notional vectors"):
         price(broken)
+
+
+def test_non_eur_index_and_matching_explicit_fee_currency_are_supported():
+    index = ql.GBPLibor(ql.Period("6M"))
+    gbp_underlying = underlying(index=index, schedule_calendar=index.fixingCalendar())
+    fees = (ExerciseFee(500, currency="GBP"),)
+    spec = contract(underlying=gbp_underlying, exercise_dates=(EX1,), exercise_fees=fees)
+    result = price(spec)
+    assert result.option_pv > 0
+    assert result.rebates == (-500,)
+
+
+def test_missing_index_calendar_and_fee_currency_are_not_inferred():
+    fixed, floating = (1e6,) * 5, (1e6,) * 10
+    with pytest.raises(TypeError, match="index"):
+        BermudanUnderlying(date(2026, 1, 9), date(2031, 1, 9), True,
+                           .02, fixed, floating)
+    with pytest.raises(TypeError, match="schedule_calendar"):
+        BermudanUnderlying(date(2026, 1, 9), date(2031, 1, 9), True,
+                           .02, fixed, floating, ql.Euribor6M())
+    with pytest.raises(TypeError, match="currency"):
+        ExerciseFee(100)
 
 
 def test_reference_curve_date_and_model_inputs_rejected():

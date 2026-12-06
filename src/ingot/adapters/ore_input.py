@@ -78,8 +78,6 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
         raise ValueError("Payer must be true or false")
     payer = _single_text(node, "./Payer", "payer flag").lower() == "true"
     currency = _single_text(node, "./Currency", "currency").upper()
-    if currency != "EUR":
-        raise UnsupportedInputError(f"initial acceptance slice only supports EUR, got {currency}")
 
     notionals = node.findall("./Notionals/Notional")
     if len(notionals) != 1 or not notionals[0].text:
@@ -155,8 +153,6 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
     except UnsupportedTradeTerm as exc:
         raise UnsupportedInputError(str(exc)) from exc
     currency = _single_text(leg, "./Currency", "currency").upper()
-    if currency != "EUR":
-        raise UnsupportedInputError(f"cap/floor support is currently validated only for EUR, got {currency}")
     if (leg.findtext("./FloatingLegData/IsInArrears") or "false").strip().lower() not in {"false", "n", "0"}:
         raise UnsupportedInputError("in-arrears cap/floor coupons are not supported")
     caps = data.findall("./Caps/Cap")
@@ -290,7 +286,7 @@ def read_request(ore_xml: Path) -> RunRequest:
     if analytics is None:
         raise ValueError("ORE input is missing Analytics")
     reports: dict[str, str] = {}
-    base_currency = None
+    configured_base_currency: str | None = None
     supported = {"npv", "cashflow"}
     for analytic in analytics.findall("./Analytic"):
         if not _active(analytic):
@@ -305,7 +301,7 @@ def read_request(ore_xml: Path) -> RunRequest:
             raise ValueError(f"duplicate active analytic {kind!r}")
         reports[kind] = filename
         if kind == "npv":
-            base_currency = _param(analytic, "baseCurrency", "EUR").upper()
+            configured_base_currency = _param(analytic, "baseCurrency", "").upper() or None
     if not reports:
         raise ValueError("at least one supported active analytic is required")
     portfolio = _parse_portfolio(portfolio_file)
@@ -318,10 +314,35 @@ def read_request(ore_xml: Path) -> RunRequest:
         raise UnsupportedInputError(str(exc)) from exc
     if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
         raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
-    if base_currency is None:
-        base_currency = "EUR"
-    if base_currency != "EUR":
-        raise UnsupportedInputError(f"initial acceptance slice only supports EUR base currency, got {base_currency}")
+    rates_currencies = {
+        leg.currency
+        for trade in portfolio if isinstance(trade, Swap)
+        for leg in trade.legs
+    } | {
+        trade.currency for trade in portfolio if isinstance(trade, CapFloorTrade)
+    }
+    portfolio_currencies = set(rates_currencies)
+    for trade in portfolio:
+        if isinstance(trade, FXForward):
+            portfolio_currencies.update((trade.bought_currency, trade.sold_currency))
+    if configured_base_currency is None:
+        if len(portfolio_currencies) != 1:
+            raise UnsupportedInputError(
+                "NPV baseCurrency is required when portfolio currencies do not identify one base"
+            )
+        base_currency = next(iter(portfolio_currencies))
+    else:
+        base_currency = configured_base_currency
+        if (len(base_currency) != 3 or not base_currency.isascii()
+                or not base_currency.isalpha()):
+            raise ValueError(f"invalid NPV baseCurrency {base_currency!r}")
+    mismatched_rates = sorted(currency for currency in rates_currencies
+                              if currency != base_currency)
+    if mismatched_rates:
+        raise UnsupportedInputError(
+            f"rates trade currency {mismatched_rates[0]} differs from configured base "
+            f"{base_currency}; cross-currency rates cashflows are not supported"
+        )
 
     markets = root.find("./Markets")
     if markets is None:

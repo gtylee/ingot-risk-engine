@@ -93,9 +93,9 @@ XVA_COLUMNS = (
     "AllocatedDVA", "AllocationMethod", "BaselEPE", "BaselEEPE",
 )
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class MinimalSetupSource:
-    """Pinned inputs and the requested original MinimalSetup settings."""
+    """Pinned inputs and explicit settings for original MinimalSetup."""
 
     source_commit: str = ORE_MINIMAL_SETUP_COMMIT
     input_sha256: tuple[tuple[str, str], ...] = MINIMAL_SETUP_INPUT_SHA256
@@ -108,8 +108,8 @@ class MinimalSetupSource:
     dva_name: str = "BANK"
     active_csa: bool = False
     mpor_period: str = "0W"
-    base_currency: str = "EUR"
-    discount_curve_id: str = "Yield/EUR/EUR1D"
+    base_currency: str
+    discount_curve_id: str
     quantile: float = 0.95
 
     def __post_init__(self) -> None:
@@ -128,7 +128,11 @@ class MinimalSetupSource:
             raise ValueError("only the pinned MinimalSetup inactive-CSA, zero-MPOR request is supported")
         object.__setattr__(self, "input_sha256", hashes)
 
-MINIMAL_SETUP_SOURCE = MinimalSetupSource()
+# Bind the original XML's reporting base and discount selector explicitly;
+# the reusable source type has no currency or curve-role fallback.
+MINIMAL_SETUP_SOURCE = MinimalSetupSource(
+    base_currency="EUR", discount_curve_id="Yield/EUR/EUR1D",
+)
 
 def _qldate(day: date) -> ql.Date:
     return ql.Date(day.day, day.month, day.year)

@@ -25,7 +25,8 @@ def _spec(*, exercises=(FIRST, APRIL, LATER), fees=(), payer=True,
     fixed = (1e6, 8e5, 6e5, 4e5, 2e5) if amortizing else (1e6,) * 5
     floating = tuple(n for n in fixed for _ in range(2))
     underlying = BermudanUnderlying(date(2026, 1, 9), date(2031, 1, 9), payer,
-                                    fixed_rate, fixed, floating)
+                                    fixed_rate, fixed, floating,
+                                    ql.Euribor6M(), ql.TARGET())
     option = BermudanSwaptionSpec(underlying, exercises, fees)
     return CoterminalResidualSpec(option, **changes)
 
@@ -95,7 +96,7 @@ def test_each_exercise_payoff_matches_independent_remaining_cashflows(exercise, 
 
 @pytest.mark.parametrize("exercise", (FIRST, APRIL, LATER))
 def test_each_exercise_fee_payoff_matches_independent_discounted_rebate(exercise):
-    spec = _spec(exercises=(exercise,), fees=(ExerciseFee(.001, "Percentage"),),
+    spec = _spec(exercises=(exercise,), fees=(ExerciseFee(.001, "Percentage", currency="EUR"),),
                  amortizing=True)
     actual = _price(spec, vol=1e-7)
     nominal = actual.exercise_slices[0].next_fee_nominal
@@ -106,7 +107,7 @@ def test_each_exercise_fee_payoff_matches_independent_discounted_rebate(exercise
 
 
 def test_backward_induction_dominates_each_single_exercise_and_fee_nominal():
-    fees = (ExerciseFee(.001, "Percentage"),) * 3
+    fees = (ExerciseFee(.001, "Percentage", currency="EUR"),) * 3
     spec = _spec(fees=fees, amortizing=True)
     full = _price(spec)
     singles = [_price(_spec(exercises=(day,), fees=(fee,), amortizing=True))

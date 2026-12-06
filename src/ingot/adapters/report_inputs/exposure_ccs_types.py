@@ -58,13 +58,17 @@ class ExposureCCSCashflowRow:
     present_value: float
     fx_local_to_eur: float
     present_value_eur: float
-    base_currency: str = "EUR"
+    base_currency: str
 
     def __post_init__(self) -> None:
         if not self.trade_id or self.cashflow_no < 1 or self.leg_no not in {0, 1, 2, 3}:
             raise ExposureCCSReportError("invalid original CCS cashflow identity")
         if self.flow_type not in {"Interest", "InterestProjected", "Notional"}:
             raise ExposureCCSReportError(f"unsupported original CCS flow type {self.flow_type!r}")
+        if self.base_currency != "EUR":
+            raise ExposureCCSReportError(
+                "original Exposure CCS EUR-valued flow fields require an explicit EUR base currency"
+            )
         numeric = (self.amount, self.discount_factor, self.present_value,
                    self.fx_local_to_eur, self.present_value_eur)
         if any(not isfinite(value) for value in numeric):

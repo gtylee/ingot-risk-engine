@@ -13,6 +13,7 @@ from ingot.adapters.report_inputs.exposure_ccs_report import (
     build_original_exposure_ccs_reports, render_original_exposure_ccs_reports,
 )
 from ingot.adapters.report_inputs.exposure_ccs_types import (
+    ExposureCCSCashflowRow,
     ExposureCCSReportError,
 )
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS
@@ -36,6 +37,40 @@ def _rows(population):
     cashflow = list(csv.DictReader(StringIO(rendered["flows.csv"])))
     additional = list(csv.DictReader(StringIO(rendered["additional_results.csv"])))
     return rendered, cashflow, additional
+
+
+def _cashflow_row(**values):
+    row = {
+        "trade_id": "cross-currency",
+        "cashflow_no": 1,
+        "leg_no": 0,
+        "payment_date": date(2026, 1, 2),
+        "flow_type": "Interest",
+        "amount": 100.0,
+        "currency": "USD",
+        "coupon": 0.02,
+        "accrual": 0.5,
+        "accrual_start": date(2025, 7, 2),
+        "accrual_end": date(2026, 1, 2),
+        "accrued_amount": None,
+        "fixing_date": None,
+        "fixing_value": None,
+        "notional": 10000.0,
+        "discount_factor": 0.99,
+        "present_value": 99.0,
+        "fx_local_to_eur": 1.1,
+        "present_value_eur": 108.9,
+    }
+    row.update(values)
+    return ExposureCCSCashflowRow(**row)
+
+
+def test_ccs_cashflow_base_currency_is_required_and_bound_to_eur_fields():
+    with pytest.raises(TypeError, match="base_currency"):
+        _cashflow_row()
+    with pytest.raises(ExposureCCSReportError, match="explicit EUR base currency"):
+        _cashflow_row(base_currency="USD")
+    assert _cashflow_row(base_currency="EUR").base_currency == "EUR"
 
 
 def test_source_bound_reports_cover_every_unpaid_original_flow(population):
