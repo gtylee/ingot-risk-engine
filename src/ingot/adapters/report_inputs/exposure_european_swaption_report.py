@@ -59,22 +59,19 @@ def _render_flows(prices: tuple[EuropeanSwaptionPrice, ...]) -> str:
     )
 
 def _analytic_scope(root: ET.Element) -> tuple[tuple[str, str], ...]:
-    active: dict[str, dict[str, str]] = {}
     try:
         request = read_ore_report_request(root)
+        active = request.active_by_name
     except OreReportRequestError as exc:
         raise ExposureEuropeanSwaptionError(str(exc)) from exc
-    for analytic in request.analytics:
-        if (analytic.active_flag or "N").upper() == "Y":
-            active[analytic.name] = dict(analytic.parameters)
     expected = {"npv", "cashflow", "curves", "calibration", "simulation", "xva"}
     if set(active) != expected:
         raise ExposureEuropeanSwaptionError("pinned active analytic set differs")
-    npv = active["npv"]
+    npv = active["npv"].parameters
     if (request.base_currency != "EUR" or npv.get("additionalResults") != "Y"
             or npv.get("additionalResultsReportPrecision") != "12"
             or npv.get("outputFileName") != "npv.csv"
-            or active["cashflow"].get("outputFileName") != "flows.csv"):
+            or active["cashflow"].parameter("outputFileName") != "flows.csv"):
         raise ExposureEuropeanSwaptionError("pinned NPV/cashflow report request differs")
     return (
         ("curves", "The selected curves report also requests calibration-helper rows; only EUR pricing curves are built here."),

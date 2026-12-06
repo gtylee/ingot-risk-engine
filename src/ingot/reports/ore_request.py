@@ -59,6 +59,11 @@ class OreReportRequest:
         return MappingProxyType({item.name: item for item in self.analytics})
 
     @property
+    def active_by_name(self) -> Mapping[str, OreAnalyticRequest]:
+        """Return configured active analytics, validating every active flag."""
+        return MappingProxyType({item.name: item for item in self.analytics if item.active})
+
+    @property
     def base_currency(self) -> str | None:
         npv = self.by_name.get("npv")
         value = npv.parameter("baseCurrency") if npv is not None else None

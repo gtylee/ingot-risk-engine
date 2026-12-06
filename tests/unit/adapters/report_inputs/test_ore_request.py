@@ -28,9 +28,22 @@ def test_ore_report_request_retains_configured_currency_analytics_and_files():
     assert request.base_currency == "USD"
     assert npv.active
     assert not request.by_name["cashflow"].active
+    assert request.active_by_name == {"npv": npv}
     assert npv.output_file("default.csv") == "prices/npv.csv"
     with pytest.raises(TypeError):
         npv.parameters["baseCurrency"] = "EUR"
+    with pytest.raises(TypeError):
+        request.active_by_name["cashflow"] = npv
+
+
+def test_active_analytics_require_a_configured_active_flag():
+    request = read_ore_report_request(ET.fromstring("""
+        <ORE><Analytics><Analytic type="npv">
+          <Parameter name="baseCurrency">EUR</Parameter>
+        </Analytic></Analytics></ORE>
+    """))
+    with pytest.raises(OreReportRequestError, match="no active flag"):
+        _ = request.active_by_name
 
 
 @pytest.mark.parametrize("xml", [

@@ -37,9 +37,10 @@ def _ql_date(value: date) -> ql.Date:
 def _source_analytics(root: ET.Element):
     try:
         request = read_ore_report_request(root)
-        npv = request.by_name.get("npv")
-        cashflow = request.by_name.get("cashflow")
-        if npv is None or cashflow is None or not npv.active or not cashflow.active:
+        active = request.active_by_name
+        npv = active.get("npv")
+        cashflow = active.get("cashflow")
+        if npv is None or cashflow is None:
             raise ExposureCCSReportError(
                 "raw CCS request must enable NPV additionalResults and cashflow reports")
         if (npv.parameter("additionalResults") != "Y"
