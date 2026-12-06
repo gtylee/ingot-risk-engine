@@ -24,11 +24,13 @@ from ingot.adapters.report_inputs.minimal_setup_xva_source import (
     MinimalSetupSource,
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_processing import (
+    postprocess_minimal_setup,
+)
+from ingot.adapters.report_inputs.minimal_setup_xva_reporting import (
     OreCsvTable,
     _cube_at_ore_precision,
     _postprocess_components,
     _profile_at_ore_precision,
-    postprocess_minimal_setup,
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.adapters.scenario_inputs.minimal_setup_xva import run_minimal_setup_swap_xva

@@ -23,7 +23,9 @@ from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
                                     aggregate_exposures,
                                     compute_cva_dva, numeraire_paths_from_date_path)
 from ingot.adapters.market_inputs.minimal_setup_credit import MinimalSetupCreditFundingClosure
-from ingot.adapters.report_inputs.minimal_setup_xva_processing import MinimalSetupXvaOutput, _path_cube_sha256, _postprocess_components
+from ingot.adapters.report_inputs.minimal_setup_xva_cube import _path_cube_sha256
+from ingot.adapters.report_inputs.minimal_setup_xva_reporting import (
+    MinimalSetupXvaOutput, _postprocess_components)
 from ingot.adapters.report_inputs.minimal_setup_xva_source import ASOF, MINIMAL_SETUP_SOURCE, MinimalSetupCreditCurves, MinimalSetupDiscountFactors
 
 def postprocess_minimal_setup_joint(
