@@ -27,6 +27,7 @@ class SourceShift:
     expiries: tuple[str, ...]
     terms: tuple[str, ...]
     strikes: tuple[float, ...]
+    index: str | None
     is_relative: bool | None
     par_conversion_xml: str | None
     source_xml: str
@@ -204,8 +205,7 @@ def parse_sensitivity_xml(xml: str | bytes | Path) -> SensitivityDefinitions:
             scheme, keyed_schemes = _keyed(node, "ShiftScheme", kind="scheme")
             if "CurveType" in allowed:
                 _value(node, "CurveType", required=False)
-            if "Index" in allowed:
-                _value(node, "Index", required=True)
+            index = _value(node, "Index", required=True) if "Index" in allowed else None
             tenors = _list(node, "ShiftTenors", periods=True, required="ShiftTenors" in allowed)
             expiries = _list(node, "ShiftExpiries", periods=True, required="ShiftExpiries" in allowed)
             terms = _list(node, "ShiftTerms", periods=True, required="ShiftTerms" in allowed)
@@ -227,7 +227,8 @@ def parse_sensitivity_xml(xml: str | bytes | Path) -> SensitivityDefinitions:
                 raise RiskDefinitionError(f"missing buckets in {node.tag}")
             shifts.append(SourceShift(section.tag, qualifier, attribute, shift_type, size, scheme,
                                       keyed_types, keyed_sizes, keyed_schemes, tenors, expiries,
-                                      terms, strikes, _bool(relative_raw) if relative_raw is not None else None,
+                                      terms, strikes, index,
+                                      _bool(relative_raw) if relative_raw is not None else None,
                                       ET.tostring(par, encoding="unicode") if par is not None else None,
                                       ET.tostring(node, encoding="unicode")))
     gamma_raw = _value(root, "ComputeGamma", required=False)

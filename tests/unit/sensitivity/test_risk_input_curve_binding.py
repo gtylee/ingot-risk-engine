@@ -130,3 +130,20 @@ def test_market_rate_source_rejects_index_curve_currency_mismatch(tmp_path):
     with pytest.raises(UnsupportedSensitivityError, match="source currency differs"):
         reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
                             compute_gamma=False)
+
+
+def test_market_rate_source_cannot_bind_a_different_tenor_bucket(tmp_path):
+    ore, _snapshot, quote_id, _key, _definitions = _market_rate_case(tmp_path)
+    key = RiskFactorKey("INDEX_CURVE", "GBP-SONIA", {"tenor": "2Y"})
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "market_rate", "decimal", "GBP", "interest_rate", QuoteKey(quote_id)),),
+        (ORELayout("raw-v1", (ORELayoutEntry(
+            OREFactorLabel("IndexCurve", "GBP-SONIA", 0), key),)),))
+    xml = '''<SensitivityAnalysis><IndexCurves><IndexCurve index="GBP-SONIA">
+      <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+      <ShiftScheme>Forward</ShiftScheme><ShiftTenors>2Y</ShiftTenors>
+    </IndexCurve></IndexCurves></SensitivityAnalysis>'''
+    shifts = resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    with pytest.raises(UnsupportedSensitivityError, match="quote differs from the selected index bucket"):
+        reprice_raw_request(ore, shifts=shifts, registry=registry,
+                            layout_version="raw-v1", compute_gamma=False)

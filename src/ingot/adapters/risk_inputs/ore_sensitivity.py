@@ -49,6 +49,9 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
     seen: set[RiskFactorKey] = set()
     for shift in definitions.shifts:
         profile = _PROFILES.get(shift.family)
+        if shift.family == "CapFloorVolatilities":
+            raise UnsupportedSensitivityError(
+                "cap/floor sensitivity needs index, expiry, strike, selected quote-grid, and surface-rebuild binding")
         if profile is None or shift.par_conversion_xml is not None:
             raise UnsupportedSensitivityError(f"unsupported sensitivity family or par conversion: {shift.family}")
         if shift.keyed_shift_types or shift.keyed_shift_sizes or shift.keyed_shift_schemes or shift.strikes or shift.expiries or shift.terms:
