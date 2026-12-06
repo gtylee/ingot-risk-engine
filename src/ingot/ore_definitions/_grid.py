@@ -61,6 +61,8 @@ def _calendar(name: str) -> ql.Calendar:
             return ql.UnitedStates(market)
         if key in {"GERMANY", "GERMANSETTLEMENT"}:
             return ql.Germany(ql.Germany.Settlement)
+        if key in {"SWITZERLAND", "CHE", "CHF"}:
+            return ql.Switzerland()
         if key == "FRANCE":
             return ql.France()
         if key == "JAPAN":
@@ -190,10 +192,10 @@ def _close_out_grid(future_dates: tuple[date, ...], lag: PeriodSpec,
 
 def _resolve_grid(grid: GridInput, asof: date, calendar_name: str,
                   day_counter: ql.DayCounter, close_out_lag: PeriodSpec | None,
-                  mpor_mode: str) -> ResolvedDateGrid:
+                  mpor_mode: str, *, calendar: ql.Calendar | None = None) -> ResolvedDateGrid:
     if isinstance(asof, datetime) or not isinstance(asof, date):
         raise SimulationXmlError("valuation_date must be a datetime.date")
-    calendar = _calendar(calendar_name)
+    calendar = calendar if calendar is not None else _calendar(calendar_name)
     if grid.kind == "uniform" and grid.spacing is not None and grid.spacing.unit == "D":
         periods = _working_day_periods(grid, asof, calendar)
     elif grid.kind == "uniform":

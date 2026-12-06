@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+from hashlib import sha256
+from datetime import date
+from pathlib import Path
+import shutil
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+import QuantLib as ql
+
+from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_calendar import resolve_process_calendar
+from ingot.adapters.scenario_inputs.ore_exposure_paths import (
+    OreExposureScenarioMarket, generate_ore_exposure_paths,
+)
+from ingot.errors import UnsupportedInputError
+from ingot.simulation.lgm import LGM1F
+
+
+_ROOT = Path(__file__).resolve().parents[3]
+_SOURCE = _ROOT / "tests/fixtures/ore_exposure_model/Exposure/Input/ore_measure_lgm_fixed.xml"
+_FACTOR_ORDER = (
+    "IR:EUR", "IR:USD", "IR:GBP", "IR:CHF", "IR:JPY",
+    "FX:USDEUR", "FX:GBPEUR", "FX:CHFEUR", "FX:JPYEUR",
+)
+
+
+def _market(source):
+    asof = ql.Date(source.asof.day, source.asof.month, source.asof.year)
+    day_counter = ql.ActualActual(ql.ActualActual.ISDA)
+    discount_refs = {ref for _, ref in (*source.model_discount_references,
+                                         *source.scenario_discount_references)}
+    forward_refs = {ref for _, ref in source.forward_references}
+    all_refs = discount_refs | forward_refs
+    curves = {
+        ref: ql.FlatForward(asof, 0.02 + i * 0.001, day_counter, ql.Continuous)
+        for i, ref in enumerate(sorted(all_refs))
+    }
+    fx_spots = {
+        binding.source_reference: value
+        for binding, value in zip(source.fx_spot_bindings, (1.12, 0.82, 1.10, 130.0))
+    }
+    references = all_refs | set(fx_spots)
+    return OreExposureScenarioMarket(
+        source.asof,
+        {ref: curves[ref] for ref in discount_refs},
+        {ref: curves[ref] for ref in forward_refs},
+        fx_spots,
+        {name: role.selected_configuration for name, role in source.market_roles.items()},
+        {ref: f"test-source:{ref}" for ref in references},
+        {"test_market": sha256(b"explicit synthetic market used only by this test").hexdigest()},
+    ), curves
+
+
+def test_original_fixed_exposure_input_resolves_full_model_and_clocks():
+    source = load_ore_exposure_model(_SOURCE)
+
+    assert source.asof.isoformat() == "2016-02-05"
+    assert source.model.cross_asset.currencies == ("EUR", "USD", "GBP", "CHF", "JPY")
+    assert source.model.cross_asset.factor_order == _FACTOR_ORDER
+    assert source.model.process.seed == 42
+    assert source.model.process.samples == 1000
+    assert source.model.process.ordering == "Steps"
+    assert source.model.process.direction_integers == "JoeKuoD7"
+    assert source.model.process.day_counter == "Actual/Actual (ISDA)"
+    assert source.grid.model_clock == "Actual/Actual (ISDA)"
+    assert len(source.grid.calendar_dates) == 243
+    assert source.stream.factor_order == _FACTOR_ORDER
+    assert len(source.model_discount_references) == 5
+    assert len(source.scenario_discount_references) == 5
+    assert len(source.forward_references) == 8
+    assert source.model_discount_references == (
+        ("EUR", "Yield/EUR/EUR6M"), ("USD", "Yield/USD/USD3M"),
+        ("GBP", "Yield/GBP/GBP6M"), ("CHF", "Yield/CHF/CHF6M"),
+        ("JPY", "Yield/JPY/JPY6M"),
+    )
+    assert source.scenario_discount_references == source.model_discount_references
+    assert source.forward_references == (
+        ("EUR-EURIBOR-6M", "Yield/EUR/EUR6M"),
+        ("EUR-EURIBOR-3M", "Yield/EUR/EUR3M"),
+        ("EUR-EONIA", "Yield/EUR/EUR1D"),
+        ("USD-LIBOR-3M", "Yield/USD/USD3M"),
+        ("GBP-LIBOR-6M", "Yield/GBP/GBP6M"),
+        ("GBP-LIBOR-3M", "Yield/GBP/GBP3M"),
+        ("CHF-LIBOR-6M", "Yield/CHF/CHF6M"),
+        ("JPY-LIBOR-6M", "Yield/JPY/JPY6M"),
+    )
+    assert tuple(item.source_reference for item in source.fx_spot_bindings) == (
+        "FX/EUR/USD", "FX/EUR/GBP", "FX/EUR/CHF", "FX/EUR/JPY",
+    )
+    assert all(item.invert_source_quote for item in source.fx_spot_bindings)
+    assert all(not item.active for item in source.calibration_inputs)
+    assert len(source.calibration_inputs) == 9
+    assert all(len(item.expiries) == 11 for item in source.calibration_inputs[:5])
+    assert all(len(item.expiries) == 6 for item in source.calibration_inputs[5:])
+    chf_holidays = dict((name, holidays) for name, holidays, _ in source.calendar_adjustments)["CHF"]
+    assert chf_holidays == tuple(
+        date.fromisoformat(value) for value in ("2019-12-24", "2019-12-31", "2020-12-24", "2020-12-31")
+    )
+    calendar = resolve_process_calendar(
+        source.model.process.calendar, source.asof, source.model.process.grid_input,
+        source.calendar_adjustments,
+    )
+    assert calendar.isHoliday(ql.Date(24, 12, 2019))
+    assert {name for name, _ in source.source_sha256} == {
+        "ore_xml", "simulation_xml", "market_config_xml", "calendar_adjustments_xml",
+    }
+
+
+def test_original_input_paths_preserve_full_factor_axis_and_reproduce():
+    source = load_ore_exposure_model(_SOURCE)
+    market, curves = _market(source)
+
+    generated = generate_ore_exposure_paths(source, market)
+    repeated = generate_ore_exposure_paths(source, market)
+    with pytest.raises(ValueError, match="run_id must be nonempty"):
+        generate_ore_exposure_paths(source, market, path_count=4, run_id=" ")
+    paths = generated.scenarios
+
+    assert generated.factor_order == _FACTOR_ORDER
+    assert generated.stream_seed == 42
+    assert generated.stream_algorithm == source.stream.algorithm
+    assert generated.market_references == tuple(sorted(set(market.object_provenance)))
+    assert generated.model_discount_references == source.model_discount_references
+    assert generated.scenario_discount_references == source.scenario_discount_references
+    assert generated.forward_references == source.forward_references
+    assert generated.fx_spot_bindings == source.fx_spot_bindings
+    assert dict(generated.market_role_configurations) == {
+        key: value.selected_configuration for key, value in source.market_roles.items()
+    }
+    assert len(generated.source_sha256) == len(source.source_sha256) + 1
+    assert paths.path_ids == tuple(range(1000))
+    assert tuple(paths.rate_states) == ("EUR", "USD", "GBP", "CHF", "JPY")
+    assert tuple(paths.fx_spots) == ("USDEUR", "GBPEUR", "CHFEUR", "JPYEUR")
+    assert tuple(paths.numeraires) == ("EUR", "USD", "GBP", "CHF", "JPY")
+    assert all(np.allclose(value[0], 0.0, atol=0.0, rtol=0.0)
+               for value in paths.rate_states.values())
+    assert all(np.allclose(value[0], value[0, 0], atol=1e-14, rtol=0.0)
+               for value in paths.fx_spots.values())
+    assert all(np.allclose(value[0], 1.0, atol=1e-12, rtol=0.0)
+               for value in paths.numeraires.values())
+    for field in ("rate_states", "fx_spots", "numeraires"):
+        first, second = getattr(paths, field), getattr(repeated.scenarios, field)
+        for key in first:
+            assert np.array_equal(first[key], second[key])
+
+    # Under the EUR LGM numeraire, a one-year zero-coupon bond is a martingale.
+    eur_params = dict(source.rate_params)["EUR"]
+    eur_curve = curves[dict(source.model_discount_references)["EUR"]]
+    model = LGM1F(eur_params)
+    t_index, maturity_index = 1, 12
+    t, maturity = paths.grid.model_times[t_index], paths.grid.model_times[maturity_index]
+    conditional = model.conditional_bond(
+        t, maturity, paths.rate_states["EUR"][t_index], eur_curve)
+    discounted = conditional / paths.numeraires["EUR"][t_index]
+    standard_error = discounted.std(ddof=1) / np.sqrt(len(paths.path_ids))
+    assert abs(discounted.mean() - eur_curve.discount(maturity)) <= 5 * standard_error
+
+    # EUR/USD is quoted USD per EUR in the source file, while ORE's model
+    # factor is USD/EUR (EUR per USD); its one-month forward mean is analytic.
+    binding = source.fx_spot_bindings[0]
+    pair = binding.model_pair
+    initial = 1.0 / market.fx_spots[binding.source_reference]
+    model_refs = dict(source.model_discount_references)
+    event_date = paths.grid.calendar_dates[1]
+    qevent = ql.Date(event_date.day, event_date.month, event_date.year)
+    expected = initial * curves[model_refs["USD"]].discount(qevent) / curves[model_refs["EUR"]].discount(qevent)
+    sample = paths.fx_spots[pair][1]
+    standard_error = sample.std(ddof=1) / np.sqrt(len(paths.path_ids))
+    assert abs(sample.mean() - expected) <= 5 * standard_error
+
+
+def test_extra_active_factor_family_is_reported_and_rejected(tmp_path):
+    fixture = tmp_path / "ore"
+    shutil.copytree(_ROOT / "tests/fixtures/ore_exposure_model", fixture)
+    simulation = fixture / "Exposure/Input/simulation_lgm_fixed.xml"
+    raw = simulation.read_text(encoding="utf-8")
+    raw = raw.replace(
+        "</Currencies>",
+        "</Currencies>\n    <Equities><Equity>SP5</Equity></Equities>",
+        1,
+    )
+    assert "<Equities><Equity>SP5</Equity></Equities>" in raw
+    simulation.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(UnsupportedInputError, match="EQ:SP5"):
+        load_ore_exposure_model(fixture / "Exposure/Input/ore_measure_lgm_fixed.xml")
+
+
+def test_active_lgm_calibration_does_not_reuse_fixed_initial_values(tmp_path):
+    fixture = tmp_path / "ore"
+    shutil.copytree(_ROOT / "tests/fixtures/ore_exposure_model", fixture)
+    simulation = fixture / "Exposure/Input/simulation_lgm_fixed.xml"
+    tree = ET.parse(simulation)
+    node = tree.find("./CrossAssetModel/InterestRateModels/LGM[@ccy='EUR']/Volatility/Calibrate")
+    assert node is not None
+    node.text = "Y"
+    tree.write(simulation, encoding="utf-8", xml_declaration=True)
+
+    with pytest.raises(UnsupportedInputError, match="active LGM calibration"):
+        load_ore_exposure_model(fixture / "Exposure/Input/ore_measure_lgm_fixed.xml")
+
+
+def test_missing_selected_curve_or_role_fails_before_sobol_generation():
+    source = load_ore_exposure_model(_SOURCE)
+    market, _ = _market(source)
+    missing = dict(market.discount_curves)
+    missing.pop(dict(source.model_discount_references)["EUR"])
+    broken = OreExposureScenarioMarket(
+        market.asof, missing, market.forward_curves, market.fx_spots,
+        market.role_configurations, market.object_provenance, market.source_sha256,
+    )
+    with pytest.raises(UnsupportedInputError, match="missing selected discount curve"):
+        generate_ore_exposure_paths(source, broken, path_count=4)
+
+
+def test_market_configuration_must_match_original_ore_role():
+    source = load_ore_exposure_model(_SOURCE)
+    market, _ = _market(source)
+    roles = dict(market.role_configurations)
+    roles["simulation"] = "default"
+    wrong = OreExposureScenarioMarket(
+        market.asof, market.discount_curves, market.forward_curves,
+        market.fx_spots, roles, market.object_provenance, market.source_sha256,
+    )
+    with pytest.raises(UnsupportedInputError, match="simulation role differs"):
+        generate_ore_exposure_paths(source, wrong, path_count=4)
