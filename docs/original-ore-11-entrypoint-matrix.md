@@ -59,11 +59,12 @@ incomplete: the current joint EUR/GBP/FX model and cube are not native-equivalen
 and the source pathwise closeout/CVA acceptance gate remains open.
 
 The post-pricing comparison against pinned `ExpectedOutput/xva.csv` found
-matching schema and keys but numerical differences. The candidate CVA is
-€19,958.5839 versus recorded €19,538.43, a €420.15 difference. Diagnostic DVA
-(not requested by the original XML) is €24,672.5481 versus €24,467.79, a
-€204.76 difference. Basel EPE and EEPE each differ by €24,491.80. These are
-diagnostics only; none are used to accept MinimalSetup or claim native parity.
+matching schema and keys but numerical differences at 1,000 paths. The
+candidate CVA is €19,958.58 versus recorded €19,538.43, a €420.15 difference.
+Diagnostic DVA (not requested by the original XML) is €24,672.55 versus
+€24,467.79, a €204.76 difference. Basel EPE and EEPE each differ by
+€24,491.80. The fast path diagnosis below identifies a sample-count mismatch
+behind these fixture differences; it does not close native acceptance.
 
 For the independent PythonORE pricing-only comparison, the reference process
 used the pinned PythonORE commit
@@ -87,3 +88,40 @@ pricing-only NPV and cashflows, not simulation or XVA.
 The recorded Example 51 comparison passes. The overall recorded-output
 diagnostic status is therefore `PASS`, while MinimalSetup's separate XVA
 comparison is `DIFFERS_FROM_RECORDED`. No fresh native ORE process was run.
+
+### MinimalSetup sample-count diagnosis
+
+The pinned raw `simulation.xml` requests `Samples=1000`. The recorded
+`ExpectedOutput/rawcube.csv`, however, contains 4,051 rows: one t0 value and
+50 sample values at each of 81 future dates. Its 82-row exposure profile is
+consistent with those same 50 paths. A source-bound INGOT run using 50 paths,
+seed 42, and the unchanged pinned inputs computes CVA €19,538.4287457, DVA
+€24,467.7884689, and Basel EPE/EEPE €123,383.1683332. Each rounds to the
+recorded XVA value at cents. Recomputing profile EPE and ENE from the first 50
+paths in the 1,000-path run matches all recorded dates within €0.0049, also
+within the report's cent rounding. The 4,051 recorded raw-cube marks align by
+date and sample with the corresponding first 50 candidate marks; their maximum
+absolute difference is €0.0312. This small path-mark difference remains
+numerical evidence against claiming exact native parity.
+
+The 1,000-path run computes CVA €19,958.58, DVA €24,672.55, and Basel
+EPE/EEPE €147,874.97. This explains the observed recorded-output differences
+as an effective 50-path reference fixture compared with the 1,000-path raw
+request. It is a fast diagnostic using the INGOT path engine; it is not a
+fresh native ORE comparison or proof that the native simulation implementation
+matches. No market or model inputs were fitted to the recorded values. The
+full path-count comparison is saved at
+`/private/tmp/ingot-numerical-acceptance-wave-minimalsetup-xva-pathcount.json`.
+
+## Scoped lane integrations after the matrix run
+
+The isolated acceptance branch also includes two completed source-bound lanes:
+
+| Commit | Scope | Numerical evidence | Boundary |
+| --- | --- | --- | --- |
+| `c39db74` | Bind source-priced CCS/FRA marks and paid ledgers to the existing CSA closeout kernel. | 17 focused tests pass, including zero-volatility CCS marks against an independent deterministic price (`2e-6` absolute bound), zero-volatility FRA t0/payment/maturity checks, and explicit gap-ledger closeout conservation. | The original CCS netting source has `ActiveCSAFlag=false`; the closeout adapter requires caller-resolved active CSA terms. The original CCS/FRA report requests remain unsupported by the generic matrix parser, so no full XVA acceptance is claimed. |
+| `a786bac` | Build configured zero-spread and USD SIFMA BMA ratio curves from pinned ORE raw configuration, quotes, and fixings. | 7 focused tests pass. On the exact pinned raw files, 10 zero-spread quotes reprice with maximum error `4.683753385137379e-17`; all 16 BMA ratio pillars reprice with maximum absolute quote residual `1.391533555050728e-10`. | The original `ore_discountratio_eur.xml` uses a `DiscountRatio` segment, outside this builder's ZeroSpread/BMA support. It remains unsupported in the generic matrix. |
+
+The architecture gate remains at 0 current, 0 new, and 0 stale findings after
+these integrations. Neither lane changes the original-entrypoint acceptance
+status, and neither involved a fresh native ORE run.
