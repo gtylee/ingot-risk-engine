@@ -9,7 +9,9 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
-from ingot.adapters.product_inputs.raw_capfloor_pricing import price_original_exposure_capfloors
+from ingot.adapters.product_inputs.raw_capfloor_pricing import (
+    _source_fixings, price_original_exposure_capfloors,
+)
 from ingot.adapters.report_inputs.exposure_fx_forward import populate_exposure_fx_forward_additional_results
 from ingot.adapters.report_inputs.exposure_fx_option import populate_exposure_fx_option_additional_results
 from ingot.adapters.report_inputs.exposure_fx_source import _validate_source_portfolio
@@ -19,6 +21,7 @@ from ingot.adapters.scenario_inputs.exposure_path_market import (
 from ingot.adapters.scenario_inputs.exposure_path_pricing import price_original_exposure_paths
 from ingot.adapters.scenario_inputs.exposure_fx_paths import _source_request
 from ingot.conventions.indices import make_index
+from ingot.scenario_pricing.domestic_capfloor import price_domestic_capfloor_paths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGMParams
@@ -140,6 +143,102 @@ def test_original_capfloor_collar_path_marks_and_paid_ledger():
     assert np.allclose(shocked.paid_eur["collar_02"],
                        -shocked.paid_eur["cap_01"]-shocked.paid_eur["floor_01"],
                        rtol=0, atol=1e-8)
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_domestic_capfloor_applies_signed_gearing_spread_and_transformed_strike():
+    market = build_exposure_path_market(SOURCE / "ore_capfloor.xml")
+    case = read_raw_usd_capfloor_case(SOURCE / "ore_capfloor.xml")
+    fixings, _ = _source_fixings(case)
+    models, paths = _paths(market, _capfloor_dates(market), rate_vol=0.0, fx_vol=0.0)
+    base = case.trades[0]
+    variants = (
+        replace(base, option_type="cap", cap_strike=0.02, floor_strike=None,
+                gearing=1.0, spread=0.0),
+        replace(base, option_type="cap", cap_strike=0.02, floor_strike=None,
+                gearing=2.0, spread=0.01),
+        replace(base, option_type="cap", cap_strike=0.02, floor_strike=None,
+                gearing=-1.0, spread=0.01),
+        replace(base, option_type="floor", cap_strike=None, floor_strike=0.02,
+                gearing=-1.0, spread=0.01),
+    )
+    normal_vol = 0.015
+    output = []
+
+    def ql_expected(contract):
+        settings = ql.Settings.instance()
+        old_date, old_at_par = settings.evaluationDate, ql.IborCoupon.usingAtParCoupons()
+        try:
+            settings.evaluationDate = ql.Date.from_date(case.asof)
+            ql.IborCoupon.createAtParCoupons()
+            source_projection = market.assembly.roles["pricing"].index_curves[
+                "USD-LIBOR-3M"]
+            index = make_index(contract.index_name,
+                forwarding_curve=ql.YieldTermStructureHandle(source_projection),
+                override=contract.index_override)
+            schedule = ql.Schedule(
+                ql.Date.from_date(contract.start), ql.Date.from_date(contract.end),
+                ql.Period(contract.tenor), contract.calendar,
+                contract.schedule_convention, contract.term_convention,
+                contract.schedule_rule, contract.end_of_month)
+            leg = ql.IborLeg(
+                [contract.notional], schedule, index, contract.day_count,
+                contract.payment_convention, [contract.fixing_days],
+                [contract.gearing], [contract.spread], withIndexedCoupons=False)
+            total = 0.0
+            for cashflow in leg:
+                coupon = ql.as_floating_rate_coupon(cashflow)
+                if coupon.date() <= ql.Date.from_date(case.asof):
+                    continue
+                fixing = date(coupon.fixingDate().year(), coupon.fixingDate().month(),
+                              coupon.fixingDate().dayOfMonth())
+                payment = date(coupon.date().year(), coupon.date().month(),
+                               coupon.date().dayOfMonth())
+                if fixing <= case.asof:
+                    forward = float(fixings[fixing])
+                    stddev = 0.0
+                else:
+                    value_date = index.valueDate(coupon.fixingDate())
+                    forecast_end = index.valueDate(index.fixingDate(coupon.accrualEndDate()))
+                    index_accrual = index.dayCounter().yearFraction(value_date, forecast_end)
+                    value_py = date(value_date.year(), value_date.month(), value_date.dayOfMonth())
+                    end_py = date(forecast_end.year(), forecast_end.month(), forecast_end.dayOfMonth())
+                    forward = (market.usd_projection.discount_date(value_py)
+                               / market.usd_projection.discount_date(end_py) - 1.0) / index_accrual
+                    stddev = abs(contract.gearing) * normal_vol * np.sqrt(
+                        market.curves["USD"].time_from_date(fixing))
+                adjusted_forward = contract.gearing * forward + contract.spread
+                strike = (contract.cap_strike if contract.option_type == "cap"
+                          else contract.floor_strike)
+                option = ql.Option.Call if contract.option_type == "cap" else ql.Option.Put
+                unit = ql.bachelierBlackFormula(option, strike, adjusted_forward, stddev)
+                total += (contract.position * contract.notional * coupon.accrualPeriod()
+                          * market.curves["USD"].discount_date(payment) * unit)
+            return total
+        finally:
+            settings.evaluationDate = old_date
+            (ql.IborCoupon.createAtParCoupons if old_at_par
+             else ql.IborCoupon.createIndexedCoupons)()
+
+    for contract in variants:
+        requested_strikes = []
+        values = price_domestic_capfloor_paths(
+            contract, paths, models, market.curves, market.curves["USD"],
+            market.usd_projection,
+            lambda _observation, _fixing, strike: requested_strikes.append(strike) or normal_vol,
+            fixings,
+        )
+        assert values.marks[0, 0] == pytest.approx(ql_expected(contract), abs=1e-7)
+        output.append(float(values.marks[0, 0]))
+        transformed_strike = ((contract.cap_strike if contract.cap_strike is not None
+                               else contract.floor_strike) - contract.spread) / contract.gearing
+        assert requested_strikes
+        assert requested_strikes == pytest.approx(
+            [transformed_strike] * len(requested_strikes), abs=1e-15)
+
+    assert len({round(value, 6) for value in output}) > 2
+    with pytest.raises(ValueError, match="gearing must be finite and nonzero"):
+        replace(base, gearing=0.0)
 
 
 @pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")

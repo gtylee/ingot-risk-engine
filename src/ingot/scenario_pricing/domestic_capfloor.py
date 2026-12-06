@@ -143,7 +143,9 @@ def price_domestic_capfloor_paths(
                     pay_bond = (None if day == payment else model.conditional_bond(
                         time, pay_time, rate_paths[row], discount_curve))
                     for is_cap, strike, leg_sign in specs:
-                        payoff = np.maximum(forward-strike, 0.0) if is_cap else np.maximum(strike-forward, 0.0)
+                        coupon_rate = contract.gearing * forward + contract.spread
+                        payoff = (np.maximum(coupon_rate-strike, 0.0) if is_cap else
+                                  np.maximum(strike-coupon_rate, 0.0))
                         amount = contract.position*leg_sign*contract.notional*accrual*payoff
                         if day == payment:
                             paid[row] += amount
@@ -162,11 +164,18 @@ def price_domestic_capfloor_paths(
                 forward = capfloor_forward_from_bonds(basis, p_v, p_e, adjustment, index_accrual)
                 pay_bond = model.conditional_bond(time, pay_time, rate_paths[row], discount_curve)
                 for is_cap, strike, leg_sign in specs:
-                    volatility = float(volatility_for_remaining(day, fixing, strike))
+                    # The optionlet surface is quoted on the underlying index
+                    # rate. Convert the coupon strike back through the signed
+                    # gearing and spread before querying its strike dimension.
+                    index_strike = (strike-contract.spread)/contract.gearing
+                    volatility = float(volatility_for_remaining(day, fixing, index_strike))
                     if not isfinite(volatility) or volatility < 0:
                         raise ValueError("optionlet normal volatility must be finite and nonnegative")
                     unit = bachelier_optionlet_unit_value(
-                        forward, strike, volatility*sqrt(max(ftime-time, 0.0)), is_cap)
+                        contract.gearing * forward + contract.spread,
+                        strike,
+                        abs(contract.gearing) * volatility * sqrt(max(ftime-time, 0.0)),
+                        is_cap)
                     values[row] += contract.position*leg_sign*contract.notional*accrual*pay_bond*unit
         return ScenarioTradePathValues(dates, values, paid, contract.trade_id,
                                        currency, paths.identity)

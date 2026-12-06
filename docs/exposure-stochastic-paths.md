@@ -46,11 +46,14 @@ and path-array identities.
 For each USD cap/floor coupon, the source adapter rebuilds the ORE at-par
 schedule, uses the raw source fixing when the fixing is historical, and uses
 the distinct USD3M projection and USD-IN-EUR discount roles. Before fixing,
-the kernel computes a source-volatility Bachelier option value with
-standard deviation `sigma * sqrt(T_fix - t)`, then discounts it to payment
-with the conditional LGM bond. At fixing, it records the realized signed
-optionlet amount; after payment, the mark is zero. Each USD mark and payment
-is translated to EUR with the path's EUR-per-USD spot at that date.
+the coupon rate is `gearing * index_rate + spread`. The optionlet-volatility
+query uses the corresponding index-rate strike `(coupon_strike - spread) / gearing`,
+and the Bachelier standard deviation is `abs(gearing) * sigma * sqrt(T_fix - t)`.
+Negative gearing is supported; zero gearing remains rejected by the resolved contract.
+The kernel then discounts the option value
+to payment with the conditional LGM bond. At fixing, it records the realized
+signed coupon optionlet amount; after payment, the mark is zero. Each USD mark
+and payment is translated to EUR with the path's EUR-per-USD spot at that date.
 
 For a deliverable FX forward, the kernel marks the two signed currency legs
 using their conditional discount bonds and the path FX rate. It records the

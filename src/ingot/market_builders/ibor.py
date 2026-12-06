@@ -28,8 +28,10 @@ class IborConvention:
 SUPPORTED = {
     "EUR-EURIBOR-6M": IborConvention("EUR", "EUR-EURIBOR-6M", 6, 2, "TARGET", "Annual", "30/360"),
     "EUR-EURIBOR-3M": IborConvention("EUR", "EUR-EURIBOR-3M", 3, 2, "TARGET", "Annual", "30/360"),
-    "GBP-LIBOR-3M": IborConvention("GBP", "GBP-LIBOR-3M", 3, 0, "UnitedKingdom", "Annual", "A365"),
-    "USD-LIBOR-3M": IborConvention("USD", "USD-LIBOR-3M", 3, 2, "UnitedStates", "Semiannual", "30/360"),
+    "GBP-LIBOR-3M": IborConvention("GBP", "GBP-LIBOR-3M", 3, 0, "UK", "Annual", "A365"),
+    # Closed profiles copied from pinned ORE Swap conventions. USD-3M uses
+    # the joint US/UK calendar, not the US calendar alone.
+    "USD-LIBOR-3M": IborConvention("USD", "USD-LIBOR-3M", 3, 2, "US,UK", "Semiannual", "30/360"),
 }
 
 
@@ -73,11 +75,23 @@ def _discount(snapshot: Mapping[str, Any], asof: date, convention: IborConventio
 
 
 def _calendar(convention: IborConvention, ql: Any) -> Any:
-    if convention.calendar == "TARGET":
-        return ql.TARGET()
-    if convention.calendar == "UnitedKingdom":
-        return ql.UnitedKingdom(ql.UnitedKingdom.Exchange)
-    return ql.UnitedStates(ql.UnitedStates.Settlement)
+    factories = {
+        "TARGET": ql.TARGET,
+        "UK": ql.UnitedKingdom,
+        "UNITEDKINGDOM": ql.UnitedKingdom,
+        "US": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
+    }
+    parts = tuple(value.strip().upper() for value in convention.calendar.split(","))
+    if not parts or any(not part for part in parts):
+        raise CacheInputError("IBOR fixed calendar must be explicit")
+    try:
+        calendars = tuple(factories[part]() for part in parts)
+    except KeyError as exc:
+        raise CacheInputError(f"unsupported IBOR fixed calendar {exc.args[0]}") from exc
+    result = calendars[0]
+    for calendar in calendars[1:]:
+        result = ql.JointCalendar(result, calendar, ql.JoinHolidays)
+    return result
 
 
 def _named_index(convention: IborConvention, forward: Any, ql: Any) -> Any:

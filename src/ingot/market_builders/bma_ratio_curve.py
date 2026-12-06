@@ -121,9 +121,10 @@ def bootstrap_bma_ratio_curve(
     )
 
     discount_handle = ql.YieldTermStructureHandle(discount_curve)
-    # The source adapter constructs this configured index with the selected
-    # projection curve already linked; keep that resolved market convention.
-    forecast_index = index
+    # The separately resolved projection curve is authoritative. Clone the
+    # supplied convention index onto that curve so an unrelated forwarding
+    # handle carried by the caller cannot alter the BMA helper economics.
+    forecast_index = index.clone(ql.YieldTermStructureHandle(projection_curve))
     bma_curve_handle = ql.RelinkableYieldTermStructureHandle()
     bma_index = ql.BMAIndex(bma_curve_handle)
 

@@ -8,7 +8,7 @@ from typing import Mapping, Any
 
 import QuantLib as ql
 
-from ingot.market_builders.ibor import SUPPORTED, _discount, _named_index
+from ingot.market_builders.ibor import SUPPORTED, _calendar, _discount, _named_index
 from ingot.market_builders.futures import _qdate, _pdate
 from ingot.market_graph import CacheInputError
 
@@ -65,8 +65,7 @@ def build_ibor_basis_snapshot(asof: date, quotes: tuple[BasisQuote, ...], *,
         known_handle = ql.YieldTermStructureHandle(known)
         base = _named_index(SUPPORTED[base_index_name], target if bootstrap_base_curve else known_handle, ql)
         other = _named_index(SUPPORTED[other_index_name], known_handle if bootstrap_base_curve else target, ql)
-        cal = {"TARGET": ql.TARGET(), "UnitedKingdom": ql.UnitedKingdom(ql.UnitedKingdom.Exchange),
-               "UnitedStates": ql.UnitedStates(ql.UnitedStates.Settlement)}[calendar]
+        cal = _calendar(SUPPORTED[base_index_name], ql)
         helpers, seen_ids, seen_pillars = [], set(), set()
         for quote in quotes:
             if (not isinstance(quote, BasisQuote) or not quote.quote_id or quote.quote_id in seen_ids

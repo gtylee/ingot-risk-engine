@@ -1,5 +1,7 @@
 from datetime import date
 from math import exp
+from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -9,6 +11,9 @@ from ingot.market_graph import BuildContext, CacheInputError, DependencyNode, Ma
 from ingot.risk_factors import QuoteKey, RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index_dates
+
+
+PINNED_ORE_INPUT = Path("/private/tmp/engine-ore-diag-bf4232/Examples/Input")
 
 
 ASOF = date(2016, 2, 5)
@@ -55,6 +60,37 @@ def test_dual_curve_helpers_reprice_and_discount_is_distinct(index: str) -> None
     assert curve.discount(curve.maxDate()) > 0
     assert runtime_ibor_curve(snapshot) is not curve
     assert snapshot["discount_key"]
+
+
+def test_closed_ibor_profiles_match_pinned_ore_swap_conventions_and_us_uk_holidays():
+    if not (PINNED_ORE_INPUT / "conventions.xml").is_file():
+        pytest.skip("pinned ORE conventions are unavailable")
+    root = ET.parse(PINNED_ORE_INPUT / "conventions.xml").getroot()
+    source_profiles = {
+        "EUR-EURIBOR-6M": ("EUR-6M-SWAP-CONVENTIONS", "TARGET", "Annual", "30/360"),
+        "EUR-EURIBOR-3M": ("EUR-3M-SWAP-CONVENTIONS", "TARGET", "Annual", "30/360"),
+        "GBP-LIBOR-3M": ("GBP-3M-SWAP-CONVENTIONS", "UK", "Annual", "A365"),
+        "USD-LIBOR-3M": ("USD-3M-SWAP-CONVENTIONS", "US,UK", "Semiannual", "30/360"),
+    }
+    for index_name, (convention_id, calendar, frequency, day_count) in source_profiles.items():
+        source = root.find(f"./Swap[Id='{convention_id}']")
+        assert source is not None
+        assert SUPPORTED[index_name].calendar == calendar
+        assert SUPPORTED[index_name].fixed_frequency == frequency
+        assert SUPPORTED[index_name].fixed_day_count == day_count
+        assert source.findtext("FixedCalendar") == calendar
+        assert source.findtext("FixedFrequency") == frequency
+        assert source.findtext("FixedDayCounter") == day_count
+        assert source.findtext("Index") == index_name
+
+    import QuantLib as ql
+    from ingot.market_builders.ibor import _calendar
+
+    us_only = ql.UnitedStates(ql.UnitedStates.Settlement)
+    us_uk = _calendar(SUPPORTED["USD-LIBOR-3M"], ql)
+    uk_summer_bank_holiday = ql.Date(29, ql.August, 2016)
+    assert not us_only.isHoliday(uk_summer_bank_holiday)
+    assert us_uk.isHoliday(uk_summer_bank_holiday)
 
 
 def test_independent_discount_projection_and_fixing_shocks() -> None:
