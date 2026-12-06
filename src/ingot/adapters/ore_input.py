@@ -10,6 +10,7 @@ it does not construct curves or write outputs.
 from __future__ import annotations
 
 from datetime import date, datetime
+import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -275,7 +276,12 @@ def read_request(ore_xml: Path) -> RunRequest:
         raise UnsupportedInputError(str(exc)) from exc
     market_data = _resolve(input_dir, _param(setup, "marketDataFile"))
     fixing_name = _param(setup, "fixingDataFile", "")
-    fixing_data = _resolve(input_dir, fixing_name) if fixing_name else None
+    fixing_path = Path(fixing_name) if fixing_name else None
+    if fixing_path is not None and not fixing_path.is_absolute():
+        fixing_path = input_dir / fixing_path
+    # Keep the final path component lexical so a configured symlink remains
+    # visible to the strict raw fixing reader instead of resolving its target.
+    fixing_data = Path(os.path.abspath(fixing_path)) if fixing_path is not None else None
     curve_config = _resolve(input_dir, _param(setup, "curveConfigFile"))
     conventions = _resolve(input_dir, _param(setup, "conventionsFile"))
     market_config = _resolve(input_dir, _param(setup, "marketConfigFile"))

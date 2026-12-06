@@ -1,6 +1,7 @@
 """Only curves in the selected TodayMarket dependency graph require quotes."""
 from pathlib import Path
 from shutil import copytree
+from hashlib import sha256
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -10,6 +11,7 @@ from ingot.adapters.ore_input import read_request
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.cli import main as cli_main
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/minimal_eur_swap/Input"
@@ -167,6 +169,87 @@ def test_snapshot_rejects_raw_quote_mutation_before_curve_build(tmp_path):
         "ZERO/RATE/EUR/EUR1D/A360/1Y 0.025"), encoding="utf-8")
     with pytest.raises(UnsupportedInputError, match="market snapshot differs from the currently selected"):
         build_source_bound_market(request, snapshot)
+
+
+def test_configured_fixing_source_is_resolved_hashed_and_mutation_bound(tmp_path):
+    ore = _copy(tmp_path)
+    request = read_request(ore)
+    fixing_file = ore.parent / "fixings_20160205.txt"
+    assert request.fixing_data_file == fixing_file.resolve()
+
+    initial_bytes = fixing_file.read_bytes()
+    initial_snapshot = load_market_snapshot(request)
+    initial_digest = sha256(initial_bytes).hexdigest()
+    assert initial_snapshot.source_sha256["fixing_data_file"] == initial_digest
+    built_market = build_source_bound_market(request, initial_snapshot)
+    assert built_market.provenance["discount:EUR"]["source_sha256"]["fixing_data_file"] == initial_digest
+
+    fixing_file.write_bytes(initial_bytes + b"20160129 EUR-EURIBOR-6M 0.020866\n")
+    changed_snapshot = load_market_snapshot(request)
+    assert changed_snapshot.source_sha256["fixing_data_file"] == sha256(fixing_file.read_bytes()).hexdigest()
+    assert changed_snapshot.source_sha256["fixing_data_file"] != initial_snapshot.source_sha256["fixing_data_file"]
+    with pytest.raises(UnsupportedInputError, match="market snapshot differs from the currently selected"):
+        build_source_bound_market(request, initial_snapshot)
+
+
+def test_omitted_fixing_file_runs_without_a_source_or_fallback(tmp_path, capsys):
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    baseline_ore = _copy(baseline_dir)
+    assert cli_main([str(baseline_ore)]) == 0
+    baseline_output = baseline_ore.parents[1] / "Output"
+    expected_reports = {name: (baseline_output / name).read_bytes()
+                        for name in ("npv.csv", "flows.csv")}
+
+    case_dir = tmp_path / "omitted"
+    case_dir.mkdir()
+    ore = _copy(case_dir)
+    tree = ET.parse(ore)
+    setup = tree.getroot().find("Setup")
+    setup.remove(next(node for node in setup.findall("Parameter")
+                     if node.get("name") == "fixingDataFile"))
+    tree.write(ore)
+
+    request = read_request(ore)
+    snapshot = load_market_snapshot(request)
+    assert request.fixing_data_file is None
+    assert dict(snapshot.fixings) == {}
+    assert "fixing_data_file" not in snapshot.source_sha256
+    assert cli_main([str(ore)]) == 0
+    assert "Priced 1 trade(s)" in capsys.readouterr().out
+    output = ore.parents[1] / "Output"
+    assert {name: (output / name).read_bytes() for name in expected_reports} == expected_reports
+
+
+def test_configured_missing_fixing_rejects_without_fallback_or_reports(tmp_path, capsys):
+    ore = _copy(tmp_path)
+    tree = ET.parse(ore)
+    setup = tree.getroot().find("Setup")
+    next(node for node in setup.findall("Parameter")
+         if node.get("name") == "fixingDataFile").text = "absent/fixings.txt"
+    tree.write(ore)
+
+    request = read_request(ore)
+    assert request.fixing_data_file == (ore.parent / "absent/fixings.txt").absolute()
+    with pytest.raises(UnsupportedInputError, match="configured fixing input does not exist"):
+        load_market_snapshot(request)
+    assert cli_main([str(ore)]) == 2
+    assert "configured fixing input does not exist" in capsys.readouterr().err
+    assert not (ore.parents[1] / "Output").exists()
+
+
+def test_configured_fixing_symlink_survives_path_resolution_and_is_rejected(tmp_path):
+    ore = _copy(tmp_path)
+    fixing_file = ore.parent / "fixings_20160205.txt"
+    target = ore.parent / "fixings_target.txt"
+    fixing_file.rename(target)
+    fixing_file.symlink_to(target.name)
+
+    request = read_request(ore)
+    assert request.fixing_data_file == fixing_file.absolute()
+    assert request.fixing_data_file.is_symlink()
+    with pytest.raises(UnsupportedInputError, match="regular raw file"):
+        load_market_snapshot(request)
 
 
 def test_alternate_valid_discount_curve_reference_is_accepted(tmp_path):

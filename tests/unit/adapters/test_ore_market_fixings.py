@@ -1,4 +1,5 @@
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,15 +21,39 @@ def test_reads_raw_fixings_into_date_keyed_values(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    assert read_selected_fixings(_request(source)) == {
+    parsed = read_selected_fixings(_request(source))
+    assert dict(parsed.fixings) == {
         ("EUR-EURIBOR-6M", date(2016, 2, 4)): 0.0123,
         ("USD-LIBOR-3M", date(2016, 2, 5)): -0.004,
     }
+    assert parsed.source_sha256 == sha256(source.read_bytes()).hexdigest()
 
 
-def test_missing_fixing_file_resolves_to_empty_mapping(tmp_path: Path) -> None:
-    assert read_selected_fixings(_request(tmp_path / "missing.txt")) == {}
-    assert read_selected_fixings(_request(None)) == {}
+def test_omitted_fixing_file_has_no_values_or_source_hash() -> None:
+    parsed = read_selected_fixings(_request(None))
+    assert dict(parsed.fixings) == {}
+    assert parsed.source_sha256 is None
+
+
+def test_configured_missing_fixing_file_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(UnsupportedInputError, match="configured fixing input does not exist"):
+        read_selected_fixings(_request(tmp_path / "missing.txt"))
+
+
+def test_fixing_hash_tracks_changed_raw_bytes(tmp_path: Path) -> None:
+    source = tmp_path / "fixings.txt"
+    first = b"20160204 EUR-EURIBOR-6M 0.0123\n"
+    second = b"20160204 EUR-EURIBOR-6M 0.0124\n"
+    source.write_bytes(first)
+    parsed_first = read_selected_fixings(_request(source))
+    source.write_bytes(second)
+    parsed_second = read_selected_fixings(_request(source))
+
+    assert parsed_first.source_sha256 == sha256(first).hexdigest()
+    assert parsed_second.source_sha256 == sha256(second).hexdigest()
+    assert parsed_first.source_sha256 != parsed_second.source_sha256
+    assert parsed_first.fixings[("EUR-EURIBOR-6M", date(2016, 2, 4))] == 0.0123
+    assert parsed_second.fixings[("EUR-EURIBOR-6M", date(2016, 2, 4))] == 0.0124
 
 
 @pytest.mark.parametrize(

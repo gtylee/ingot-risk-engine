@@ -156,12 +156,15 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
         if value <= 0:
             raise ValueError(f"FX spot {raw_id!r} must be positive")
         spots[pair] = value
+    fixing_source = read_selected_fixings(request)
     source_sha256 = {
         "curve_config_file": sha256(request.curve_config_file.read_bytes()).hexdigest(),
         "conventions_file": sha256(request.conventions_file.read_bytes()).hexdigest(),
         "market_config_file": sha256(request.market_config_file.read_bytes()).hexdigest(),
         "market_data_file": sha256(request.market_data_file.read_bytes()).hexdigest(),
     }
+    if fixing_source.source_sha256 is not None:
+        source_sha256["fixing_data_file"] = fixing_source.source_sha256
     fx_spot_conventions = {
         pair: resolve_fx_spot_convention(request.conventions_file, pair)
         for pair in spots
@@ -169,4 +172,4 @@ def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
     return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
                           parsed_curves, discounts, forwards, spots, pricing,
                           curve_specs, spot_refs, source_sha256, index_overrides,
-                          fx_spot_conventions, read_selected_fixings(request))
+                          fx_spot_conventions, fixing_source.fixings)
