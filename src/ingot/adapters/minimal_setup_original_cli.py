@@ -49,6 +49,16 @@ def _csv(columns: tuple[str,...], rows) -> str:
     return stream.getvalue()
 
 
+def _partial_report_status(*, calibration_reports_emitted: bool) -> str:
+    if calibration_reports_emitted:
+        return ("partial; deterministic, calibration, joint path, cube, exposure and XVA "
+                "diagnostic files are emitted; fresh native comparison and full ORE "
+                "acceptance remain gated")
+    return ("partial; deterministic, joint path, cube, exposure and XVA diagnostic "
+            "files are emitted; market calibration report files are disabled by the "
+            "curves analytic; fresh native comparison and full ORE acceptance remain gated")
+
+
 def is_minimal_setup_candidate(ore_xml: Path) -> bool:
     """Route the MinimalSetup analytic capability to its fail-closed adapter."""
     try:
@@ -271,7 +281,8 @@ def run_original_minimal_setup_cli(ore_xml: Path, *, output_dir: Path | None = N
         "diagnostic_cube_value_unit":"EUR/numeraire; separate high-precision binary64 path marks",
         "raw_net_cube_value_unit":"EUR/numeraire; four-decimal ORE XVA report",
         "sample_count_status":xva_reports.sample_count_status,
-        "report_status":"partial; deterministic, calibration, joint path, cube, exposure and XVA diagnostic files are emitted; fresh native comparison and full ORE acceptance remain gated",
+        "report_status":_partial_report_status(
+            calibration_reports_emitted=calibration_reports is not None),
         "native_ore_executable_run":False,
         "reference_outputs_read":False,
     }

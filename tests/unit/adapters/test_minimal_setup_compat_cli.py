@@ -255,6 +255,13 @@ def test_market_calibration_flag_is_only_read_from_curves_analytic(tmp_path,monk
     assert not (case/'Output').exists()
 
 
+def test_partial_manifest_status_reflects_curves_calibration_output_flag():
+    enabled=original_cli._partial_report_status(calibration_reports_emitted=True)
+    disabled=original_cli._partial_report_status(calibration_reports_emitted=False)
+    assert 'calibration, joint path' in enabled
+    assert 'market calibration report files are disabled by the curves analytic' in disabled
+
+
 def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     tmp_path,capsys,monkeypatch):
     case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default',custom_outputs=True,
