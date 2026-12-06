@@ -39,6 +39,14 @@ Frozen baseline counts:
 
 These are recorded violations, not accepted architecture. In particular, the direct-reference count is per exact module and literal; it does not permit additional identifiers in those modules.
 
+## Integrated candidate status
+
+The integrated candidate has removed 107 stale entries whose exact findings are
+resolved, reducing the inherited baseline from 224 to 117. Its current scan
+also reports 15 new findings that remain outside the baseline. The command-line
+gate intentionally exits nonzero for those findings; the architecture unit
+test checks that the exact set stays visible and is not added to the baseline.
+
 ## Focused tests
 
 ```sh

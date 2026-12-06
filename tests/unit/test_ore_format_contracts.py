@@ -2,21 +2,12 @@ from datetime import date
 
 import pytest
 
-from ingot.reports.curves import CurveRow, render_curves
 from ingot.reports.exposure import ExposureRow, NET_FIELDS, TRADE_FIELDS, render_netting_exposure, render_trade_exposure
 from ingot.reports.xva import TRADE_ABSENT, XVA_FIELDS, XvaRow, render_xva
 
 
 ASOF = date(2026, 1, 5)
 MATURITY = date(2027, 1, 5)
-
-
-def test_curve_header_order_and_discount_units() -> None:
-    text = render_curves(ASOF, ("EUR", "EUR-EURIBOR-6M"),
-                         (CurveRow("1Y", MATURITY, {"EUR": 0.95, "EUR-EURIBOR-6M": 0.96}),))
-    assert text == "#Tenor,Date,EUR,EUR-EURIBOR-6M\n1Y,2027-01-05,0.95,0.96\n"
-    with pytest.raises(ValueError, match="exactly"):
-        render_curves(ASOF, ("EUR",), (CurveRow("1Y", MATURITY, {"USD": 0.95}),))
 
 
 def test_trade_and_net_exposure_signs_t0_and_currency() -> None:

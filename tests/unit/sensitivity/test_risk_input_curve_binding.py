@@ -6,8 +6,9 @@ import pytest
 
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
-from ingot.market import (build_market, compile_cashflow_specs, evaluate_cashflows,
-                          load_market_snapshot)
+from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.market import compile_cashflow_specs, evaluate_cashflows
+from ingot.market.build import build_market_from_snapshot
 from ingot.pricing import price
 from ingot.ore_definitions import parse_sensitivity_xml
 from ingot.risk_factors import (OREFactorLabel, ORELayout, ORELayoutEntry, QuoteKey,
@@ -30,8 +31,8 @@ def _independent_price(ore_xml, quote_id, value, trade_ids):
     curves = {name: tuple((qid, values[qid]) for qid, _ in entries)
               for name, entries in snapshot.curve_quotes.items()}
     spots = {pair: values[f"FX/RATE/{pair[0]}/{pair[1]}"] for pair in snapshot.fx_spots}
-    market = build_market(request, replace(snapshot, quote_values=values,
-                                           curve_quotes=curves, fx_spots=spots))
+    market = build_market_from_snapshot(request, replace(snapshot, quote_values=values,
+                                                         curve_quotes=curves, fx_spots=spots))
     flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
     result = price(request.context, request.portfolio, flows, market)
     return sum(result.npvs[trade_id] for trade_id in trade_ids)
