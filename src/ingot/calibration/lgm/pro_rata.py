@@ -1,6 +1,7 @@
 """Reusable LGM swaption reduction for ORE's ``FloatSpreadMapping=proRata``."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
 from math import erf, exp, isfinite, sqrt
@@ -28,6 +29,105 @@ class ProRataFitResult:
     price_residuals: tuple[float, ...]
     model_clock: str
     kappa: float
+
+
+@dataclass(frozen=True, slots=True)
+class _ProRataPricingTerms:
+    expiry: float
+    loadings: tuple[float, ...]
+    coefficients: tuple[float, ...]
+    constant: float
+    payer: bool
+
+
+def _compile_pricing_terms(inst: SwaptionInstrument, cashflows: ProRataCashflows,
+                           *, model_clock: str, kappa: float) -> _ProRataPricingTerms:
+    if model_clock not in {"ACT/360", "ACT/365F"}:
+        raise ValueError("unsupported explicit proRata LGM model clock")
+    if not isfinite(kappa) or kappa < 0:
+        raise ValueError("invalid explicit proRata LGM reversion or alpha grid")
+    if (len(cashflows.fixed_discounts) != len(inst.schedule.payment_dates)
+            or len(cashflows.fixed_amount_corrections) != len(inst.schedule.payment_dates)):
+        raise ValueError("proRata cashflows differ from the resolved fixed schedule")
+    denominator = 360.0 if model_clock == "ACT/360" else 365.0
+
+    def time(day: date) -> float:
+        return (day - inst.asof).days / denominator
+
+    # H depends on kappa and the payment dates, but not on the trial alpha
+    # bucket. Compile this schedule once instead of rebuilding LGM for every
+    # alpha-bisection evaluation.
+    model = LGM1F(LGMParams((), (0.0,), (), (kappa,),
+        model_reference_date=inst.asof, model_day_counter=model_clock,
+        provenance="ore-prorata-swaption"))
+    expiry = time(inst.quote.expiry)
+    h0 = model.H(time(inst.floating_schedule[0].accrual_start))
+    loadings = tuple(model.H(time(day)) - h0 for day in inst.schedule.payment_dates)
+    coefficients = tuple((inst.quote.strike * accrual - correction) * discount
+        for accrual, correction, discount in zip(inst.schedule.accrual_fractions,
+            cashflows.fixed_amount_corrections, cashflows.fixed_discounts))
+    coefficients = coefficients[:-1] + (coefficients[-1] + cashflows.fixed_discounts[-1],)
+    constant = (1.0 + cashflows.settlement_correction) * cashflows.settlement_discount
+    if (not isfinite(constant) or constant <= 0
+            or any(not isfinite(value) or value <= 0 for value in coefficients)
+            or any(not isfinite(value) for value in loadings)):
+        raise ValueError("proRata exercise payoff requires positive finite bond coefficients")
+    return _ProRataPricingTerms(expiry, loadings, coefficients, constant,
+                                inst.quote.payer)
+
+
+def _alpha_zeta(expiry: float, alpha_times: tuple[float, ...],
+                alpha_values: tuple[float, ...]) -> float:
+    """Use the same ordered piecewise integral as ``LGM1F.zeta``."""
+    edges = sorted({0.0, expiry,
+        *(knot for knot in alpha_times if 0 < knot < expiry)})
+    total = 0.0
+    for left, right in zip(edges, edges[1:]):
+        if right <= left:
+            continue
+        bucket = bisect_right(alpha_times, left)
+        total += alpha_values[bucket] ** 2 * (right - left)
+    return total
+
+
+def _price_from_terms(terms: _ProRataPricingTerms, zeta: float) -> float:
+    coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
+    if zeta <= 1e-24:
+        sign = -1.0 if terms.payer else 1.0
+        return max(sign * (sum(coefficients) - constant), 0.0)
+
+    def signed_swap(state: float) -> float:
+        return sum(c * exp(-h * state - 0.5 * h * h * zeta)
+                   for c, h in zip(coefficients, loadings)) - constant
+
+    width = max(0.1, 10.0 * sqrt(zeta))
+    left, right = -width, width
+    for _ in range(24):
+        if signed_swap(left) > 0 > signed_swap(right):
+            break
+        left *= 2.0
+        right *= 2.0
+    else:
+        raise ArithmeticError("proRata exercise boundary is unbracketed")
+    for _ in range(96):
+        middle = 0.5 * (left + right)
+        if signed_swap(middle) > 0:
+            left = middle
+        else:
+            right = middle
+    root = 0.5 * (left + right)
+    scale = sqrt(zeta)
+    if terms.payer:
+        price = (constant * _normal_cdf(-root / scale)
+                 - sum(c * _normal_cdf(-(root + h * zeta) / scale)
+                       for c, h in zip(coefficients, loadings)))
+    else:
+        price = (sum(c * _normal_cdf((root + h * zeta) / scale)
+                     for c, h in zip(coefficients, loadings))
+                 - constant * _normal_cdf(root / scale))
+    if not isfinite(price) or price < -1e-12:
+        raise ArithmeticError("invalid proRata swaption price")
+    return max(price, 0.0)
 
 
 def _discount(curve, day: date) -> float:
@@ -100,7 +200,6 @@ def price_pro_rata_swaption(inst: SwaptionInstrument, cashflows: ProRataCashflow
                             alpha_times: tuple[float, ...], alpha_values: tuple[float, ...],
                             *, model_clock: str, kappa: float) -> float:
     """Price the compiled one-factor Gaussian bond payoff at physical exercise."""
-    asof = inst.asof
     if model_clock not in {"ACT/360", "ACT/365F"}:
         raise ValueError("unsupported explicit proRata LGM model clock")
     if (not isfinite(kappa) or kappa < 0 or len(alpha_values) != len(alpha_times) + 1
@@ -111,60 +210,10 @@ def price_pro_rata_swaption(inst: SwaptionInstrument, cashflows: ProRataCashflow
     if (len(cashflows.fixed_discounts) != len(inst.schedule.payment_dates)
             or len(cashflows.fixed_amount_corrections) != len(inst.schedule.payment_dates)):
         raise ValueError("proRata cashflows differ from the resolved fixed schedule")
-    denominator = 360.0 if model_clock == "ACT/360" else 365.0
-    def time(day: date) -> float:
-        return (day - asof).days / denominator
-
-    model = LGM1F(LGMParams(tuple(alpha_times), tuple(alpha_values), (), (kappa,),
-        model_reference_date=asof, model_day_counter=model_clock,
-        provenance="ore-prorata-swaption"))
-    expiry = time(inst.quote.expiry)
-    zeta = model.zeta(expiry)
-    h0 = model.H(time(inst.floating_schedule[0].accrual_start))
-    loadings = tuple(model.H(time(day)) - h0 for day in inst.schedule.payment_dates)
-    coefficients = tuple((inst.quote.strike * accrual - correction) * discount
-        for accrual, correction, discount in zip(inst.schedule.accrual_fractions,
-            cashflows.fixed_amount_corrections, cashflows.fixed_discounts))
-    coefficients = coefficients[:-1] + (coefficients[-1] + cashflows.fixed_discounts[-1],)
-    constant = (1.0 + cashflows.settlement_correction) * cashflows.settlement_discount
-    if not isfinite(constant) or constant <= 0 or any(not isfinite(x) or x <= 0 for x in coefficients):
-        raise ValueError("proRata exercise payoff requires positive finite bond coefficients")
-    sign = -1.0 if inst.quote.payer else 1.0
-    if zeta <= 1e-24:
-        return max(sign * (sum(coefficients) - constant), 0.0)
-
-    def signed_swap(state: float) -> float:
-        return sum(c * exp(-h * state - 0.5 * h * h * zeta)
-                   for c, h in zip(coefficients, loadings)) - constant
-
-    width = max(0.1, 10.0 * sqrt(zeta))
-    left, right = -width, width
-    for _ in range(24):
-        if signed_swap(left) > 0 > signed_swap(right):
-            break
-        left *= 2.0
-        right *= 2.0
-    else:
-        raise ArithmeticError("proRata exercise boundary is unbracketed")
-    for _ in range(96):
-        middle = 0.5 * (left + right)
-        if signed_swap(middle) > 0:
-            left = middle
-        else:
-            right = middle
-    root = 0.5 * (left + right)
-    scale = sqrt(zeta)
-    if inst.quote.payer:
-        price = (constant * _normal_cdf(-root / scale)
-                 - sum(c * _normal_cdf(-(root + h * zeta) / scale)
-                       for c, h in zip(coefficients, loadings)))
-    else:
-        price = (sum(c * _normal_cdf((root + h * zeta) / scale)
-                     for c, h in zip(coefficients, loadings))
-                 - constant * _normal_cdf(root / scale))
-    if not isfinite(price) or price < -1e-12:
-        raise ArithmeticError("invalid proRata swaption price")
-    return max(price, 0.0)
+    terms = _compile_pricing_terms(inst, cashflows,
+        model_clock=model_clock, kappa=kappa)
+    return _price_from_terms(terms,
+        _alpha_zeta(terms.expiry, tuple(alpha_times), tuple(alpha_values)))
 
 
 def fit_pro_rata_lgm(instruments: tuple[SwaptionInstrument, ...], discount_curve,
@@ -190,11 +239,14 @@ def fit_pro_rata_lgm(instruments: tuple[SwaptionInstrument, ...], discount_curve
     times = tuple((inst.quote.expiry - inst.asof).days / clock_days for inst in instruments)
     if any(time <= 0 for time in times) or any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("proRata expiry times must be positive and unique")
+    terms = tuple(_compile_pricing_terms(inst, flow, model_clock=model_clock, kappa=kappa)
+                  for inst, flow in zip(instruments, cashflows))
     values: list[float] = []
-    for index, (inst, flow) in enumerate(zip(instruments, cashflows)):
+    for index, (inst, compiled) in enumerate(zip(instruments, terms)):
         def price(alpha: float) -> float:
-            return price_pro_rata_swaption(inst, flow, times[:index],
-                tuple(values + [alpha]), model_clock=model_clock, kappa=kappa)
+            alpha_values = tuple(values + [alpha])
+            return _price_from_terms(compiled,
+                _alpha_zeta(compiled.expiry, times[:index], alpha_values))
         low, high = price(0.0), price(max_alpha)
         if low > inst.target_price + 1e-10 or high < inst.target_price - 1e-10:
             raise ValueError(f"proRata alpha root is unbracketed at {inst.quote.quote_id}")
@@ -207,8 +259,9 @@ def fit_pro_rata_lgm(instruments: tuple[SwaptionInstrument, ...], discount_curve
                 right = middle
         values.append(0.5 * (left + right))
     alpha_times = times[:-1]
-    prices = tuple(price_pro_rata_swaption(inst, flow, alpha_times, tuple(values),
-        model_clock=model_clock, kappa=kappa) for inst, flow in zip(instruments, cashflows))
+    prices = tuple(_price_from_terms(compiled,
+        _alpha_zeta(compiled.expiry, alpha_times, tuple(values)))
+        for compiled in terms)
     targets = tuple(inst.target_price for inst in instruments)
     residuals = tuple(price - target for price, target in zip(prices, targets))
     if not all(isfinite(x) for x in (*values, *prices, *residuals)) or max(map(abs, residuals)) > 1e-8:

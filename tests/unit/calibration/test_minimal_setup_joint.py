@@ -55,6 +55,19 @@ def test_pinned_minimalsetup_eur_gbp_and_cross_currency_baskets(joint):
     assert joint.gbp_fit.alpha_values[-1] == pytest.approx(.0032972321233461317, abs=1e-10)
     assert joint.fx_fit.sigma_values[0] == pytest.approx(.12930888291915732, abs=1e-10)
     assert joint.fx_fit.sigma_values[-1] == pytest.approx(.12613327580079953, abs=1e-10)
+    assert joint.eur_fit.alpha_values == pytest.approx((
+        .002723325977822455, .002821865102614752, .0029708163857055324,
+        .0031716879503729703, .00337020868594884, .003576500593891652,
+        .0037759228564876674, .003978462290238479, .004191002063438632,
+        .004387353639610937, .004543448635407187), abs=2e-14)
+    assert joint.gbp_fit.alpha_values == pytest.approx((
+        .0019592890950791897, .002032363436916846, .0021428141504455916,
+        .0022912808494749814, .0024392328486366865, .0025889914722894763,
+        .002740225611080363, .002889051780343114, .003040341914021925,
+        .00319217111711996, .0032972321233504425), abs=2e-14)
+    assert joint.fx_fit.sigma_values == pytest.approx((
+        .12930888291915732, .128843192871324, .12844566254958795,
+        .1280391541339369, .1276101279153094, .12613327580079975), abs=2e-14)
     assert joint.eur_fit.model_clock == "ACT/360"
     assert joint.gbp_fit.model_clock == "ACT/365F"
     assert joint.fx_fit.eur_model_clock == "ACT/360"

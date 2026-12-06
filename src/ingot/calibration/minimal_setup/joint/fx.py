@@ -10,7 +10,8 @@ from ingot.calibration.minimal_setup.joint.types import MinimalSetupSourceFxFit
 from ingot.curve_views import ContinuousCurveView
 from ingot.market.minimal_setup_fx_vol import MinimalFxTarget
 from ingot.simulation.cross_asset_lgm import (
-    CrossAssetLgmSpec, FxLgmFactor, cross_asset_fx_variance,
+    CrossAssetLgmSpec, FxLgmFactor, FxVarianceCoefficients,
+    cross_asset_fx_variance, cross_asset_fx_variance_coefficients,
 )
 from ingot.simulation.lgm import LGMParams
 
@@ -27,6 +28,22 @@ def cross_cclgm_fx_variance(end: float, eur: LGMParams, gbp: LGMParams,
         (FxLgmFactor("GBP", "EUR", sigma_times, sigma_values),),
         correlation, "LGM", "Actual/Actual (ISDA)")
     return cross_asset_fx_variance(model, end)
+
+
+def cross_cclgm_fx_variance_coefficients(
+    end: float,
+    eur: LGMParams,
+    gbp: LGMParams,
+    sigma_times: tuple[float, ...],
+    correlation: tuple[tuple[float, ...], ...],
+) -> FxVarianceCoefficients:
+    """Bind the EUR/GBP convention to the sigma-independent variance terms."""
+    model = CrossAssetLgmSpec("EUR", ("EUR", "GBP"),
+        (("EUR", eur), ("GBP", gbp)), (),
+        (FxLgmFactor("GBP", "EUR", sigma_times,
+            tuple(0.0 for _ in range(len(sigma_times) + 1))),),
+        correlation, "LGM", "Actual/Actual (ISDA)")
+    return cross_asset_fx_variance_coefficients(model, end)
 
 
 def _black_price(call: bool, strike: float, forward: float, variance: float,
@@ -91,28 +108,36 @@ def _fit_source_fx(targets: tuple[MinimalFxTarget, ...], eur: LGMParams, gbp: LG
     for i, target in enumerate(targets):
         # Sigma bucket i covers [expiry(i-1), expiry(i)]. Earlier buckets are
         # held fixed, which is the source Bootstrap + Piecewise construction.
-        def price(value: float) -> tuple[float, float, float]:
-            return _source_fx_price(target, eur, gbp, eur_curve, gbp_curve,
-                times[:i], tuple(sigmas + [value]), correlation)
-        low, high = price(0.0)[0], price(max_sigma)[0]
+        variance_terms = cross_cclgm_fx_variance_coefficients(
+            target.eur_time, eur, gbp, times[:i], correlation)
+        domestic_discount = _date_df(eur_curve, target.expiry)
+        forward = target.gbpeur_spot * _date_df(gbp_curve, target.expiry) / domestic_discount
+        call = target.strike_atmf >= target.helper_forward
+
+        def price(value: float) -> float:
+            variance = variance_terms.evaluate(tuple(sigmas + [value]))
+            return _black_price(call, target.strike_atmf, forward,
+                variance, domestic_discount)
+
+        low, high = price(0.0), price(max_sigma)
         if low > target.target_eur_per_gbp + 1e-10 or high < target.target_eur_per_gbp - 1e-10:
             raise ValueError(f"source CrossCcyLGM sigma root is unbracketed at {target.tenor}")
         left, right = 0.0, max_sigma
         for _ in range(bracket_steps):
             middle = 0.5 * (left + right)
-            if price(middle)[0] < target.target_eur_per_gbp:
+            if price(middle) < target.target_eur_per_gbp:
                 left = middle
             else:
                 right = middle
         sigmas.append(0.5 * (left + right))
-        fitted = _source_fx_price(target, eur, gbp, eur_curve, gbp_curve,
-            times[:i], tuple(sigmas), correlation)
-        prices.append(fitted[0])
-        variances.append(fitted[1])
-        forwards.append(fitted[2])
+        fitted_variance = variance_terms.evaluate(tuple(sigmas))
+        prices.append(_black_price(call, target.strike_atmf, forward,
+            fitted_variance, domestic_discount))
+        variances.append(fitted_variance)
+        forwards.append(forward)
         strikes.append(target.strike_atmf)
         option_types.append("Call" if target.strike_atmf >= target.helper_forward else "Put")
-        discounts.append(_date_df(eur_curve, target.expiry))
+        discounts.append(domestic_discount)
     residuals = tuple(price - target.target_eur_per_gbp
                       for price, target in zip(prices, targets))
     if (not all(isfinite(x) for x in (*sigmas, *variances, *prices, *residuals, *forwards))

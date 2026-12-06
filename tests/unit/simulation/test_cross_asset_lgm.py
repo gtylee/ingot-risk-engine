@@ -11,7 +11,7 @@ from ingot.curve_views import ContinuousCurveView
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
 from ingot.simulation.cross_asset_lgm import (
     CrossAssetLgmSpec, FxLgmFactor, cross_asset_fx_variance,
-    cross_asset_transition,
+    cross_asset_fx_variance_coefficients, cross_asset_transition,
 )
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGMParams
@@ -101,6 +101,31 @@ def test_fx_mean_requires_dated_curves_while_variance_does_not():
     with pytest.raises(ValueError, match="explicit dated curves"):
         cross_asset_transition(variance_only, 0.0, 1.3)
     assert cross_asset_fx_variance(variance_only, 1.3) > 0
+
+
+def test_precomputed_fx_variance_quadratic_matches_full_kernel_with_irregular_knots():
+    spec = _spec(("USD", "CAD"))
+    changed_rates = (
+        ("USD", replace(spec.rate_params[0][1], alpha_times=(0.27, 0.79),
+            alpha_values=(0.011, 0.024, 0.016), kappa_times=(0.19, 0.83),
+            kappa_values=(0.3, 0.7, 1.1))),
+        ("CAD", replace(spec.rate_params[1][1], alpha_times=(0.41,),
+            alpha_values=(0.018, 0.009), kappa_times=(0.31, 0.72),
+            kappa_values=(0.2, 0.9, 0.4))),
+    )
+    for times, values in (
+        ((0.23, 0.91), (0.0, 1e-12, 0.27)),
+        ((0.23, 0.91), (0.08, 0.31, 0.19)),
+    ):
+        factor = FxLgmFactor("CAD", "USD", times, values)
+        changed = replace(spec, rate_params=changed_rates, fx_factors=(factor,))
+        assert changed.correlation[0][2] < 0
+        for expiry in (0.05, 0.7, 1.3):
+            terms = cross_asset_fx_variance_coefficients(changed, expiry)
+            assert any(value < 0 for value in terms.linear)
+            exact = cross_asset_fx_variance(changed, expiry)
+            assert terms.evaluate(values) == pytest.approx(exact, rel=2e-14, abs=2e-17)
+            assert terms.evaluate((0.0, 0.0, 0.0)) >= 0
 
 
 def test_domestic_fx_drift_uses_h_weighted_ir_correlation():
