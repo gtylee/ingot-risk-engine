@@ -232,13 +232,21 @@ def _as_date(value: ql.Date) -> date:
 
 
 
-def _bootstrap(curve_id: str, entries: list[tuple[str, float, ql.RateHelper]]) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...]]:
+def _bootstrap(
+    curve_id: str,
+    entries: list[tuple[str, float, ql.RateHelper]],
+    *,
+    asof: ql.Date,
+    day_counter: ql.DayCounter,
+    extrapolate: bool,
+) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...]]:
     rows = tuple((key, quote, helper,
                   10000.0 if key.startswith("FXFWD/") else 1.0)
                  for key, quote, helper in entries)
     try:
         curve, repriced = bootstrap_helper_curve(
-            curve_id, rows, residual_limit=_RESIDUAL_LIMIT)
+            curve_id, rows, asof=asof, day_counter=day_counter,
+            extrapolate=extrapolate, residual_limit=_RESIDUAL_LIMIT)
     except ValueError as exc:
         raise CurveBuildingRawError(str(exc)) from exc
     pillars = tuple(CurveBuildingRawPillar(

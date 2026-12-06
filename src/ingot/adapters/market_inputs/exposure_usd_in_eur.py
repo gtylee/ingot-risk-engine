@@ -14,7 +14,12 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure, _date, _PINNED_SHA256
+from ingot.market_builders.basis_cashflows import (
+    ResettableBasisCoupon, fair_resettable_basis_spread,
+)
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.market_builders.helper_curve import bootstrap_helper_curve
+from ingot.market_builders.root_finding import solve_bisection
 
 
 class ExposureUsdInEurSourceError(ValueError):
@@ -130,9 +135,7 @@ def _native_style_spread(eur_discount: ql.YieldTermStructure,
         raise ExposureUsdInEurSourceError('basis legs have incompatible coupons')
     E, D = eur_discount.discount, usd_discount.discount
     initial, final = eur_coupons[0].accrualStartDate(), eur_coupons[-1].accrualEndDate()
-    pv_eur = -E(initial)+E(final)
-    eur_spread_annuity = 0.0
-    pv_usd = 0.0
+    resolved = []
     for ec, uc in zip(eur_coupons,usd_coupons):
         start, end = ec.accrualStartDate(), ec.accrualEndDate()
         if (start, end) != (uc.accrualStartDate(), uc.accrualEndDate()):
@@ -140,11 +143,15 @@ def _native_style_spread(eur_discount: ql.YieldTermStructure,
         fixing = calendar.advance(start,-2,ql.Days)
         if calendar.advance(fixing,2,ql.Days) != start:
             raise ExposureUsdInEurSourceError('FX reset value date differs from accrual start')
-        reset_notional = spot_eur_usd*E(start)/D(start)*D(reset_reference)/E(reset_reference)
-        pv_eur += ec.amount()*E(ec.date())
-        eur_spread_annuity += ec.accrualPeriod()*E(ec.date())
-        pv_usd += reset_notional*(uc.amount()*D(uc.date())-D(start)+D(end))
-    return (pv_usd/spot_eur_usd-pv_eur)/eur_spread_annuity
+        resolved.append(ResettableBasisCoupon(
+            float(ec.amount()), float(E(ec.date())), float(ec.accrualPeriod()),
+            float(uc.amount()), float(D(uc.date())), float(D(start)), float(D(end)),
+            float(E(start)), float(E(reset_reference)), float(D(reset_reference))))
+    try:
+        return fair_resettable_basis_spread(
+            spot_eur_usd, float(E(initial)), float(E(final)), resolved)
+    except ValueError as exc:
+        raise ExposureUsdInEurSourceError(str(exc)) from exc
 
 
 def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
@@ -154,7 +161,8 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
     usd = build_exposure_usd_closure(ExposureUsdSources(*source_args))
     if eur.source_sha256 != usd.source_sha256:
         raise ExposureUsdInEurSourceError('prerequisite source snapshots differ')
-    ql.Settings.instance().evaluationDate = ql.Date(5, ql.February, 2016)
+    asof = ql.Date.from_date(s.asof)
+    ql.Settings.instance().evaluationDate = asof
     ql.IborCoupon.createAtParCoupons()
     cal = _calendar()
     collateral = ql.YieldTermStructureHandle(eur.eur1d)
@@ -164,16 +172,19 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
         h = ql.FxSwapRateHelper(ql.QuoteHandle(ql.SimpleQuote(quotes[key]/10000)), spot,
             ql.Period(key.rsplit('/',1)[1]), 0, cal, ql.Following, False, True, collateral)
         fx_helpers.append((key, h))
-    raw_fx = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,
-                                           [h for _,h in fx_helpers], ql.Actual365Fixed())
-    raw_fx.discount(fx_helpers[-1][1].latestDate())
-    pillars = [ExposureUsdInEurPillar('FX Forward',key,quotes[key],_date(h.latestDate()),
-        h.impliedQuote()-quotes[key]/10000) for key,h in fx_helpers]
-    dates = [ql.Settings.instance().evaluationDate]+[h.latestDate() for _,h in fx_helpers]
-    dfs = [1.0]+[raw_fx.discount(h.latestDate()) for _,h in fx_helpers]
+    raw_fx, fx_repriced = bootstrap_helper_curve(
+        'USD-IN-EUR-FX', tuple((key, quotes[key]/10000, helper, 1.0)
+                               for key,helper in fx_helpers),
+        asof=asof, day_counter=ql.Actual365Fixed(), extrapolate=True,
+        residual_limit=1e-8)
+    pillars = [ExposureUsdInEurPillar('FX Forward',key,quotes[key],item.maturity,
+        item.implied_quote-quotes[key]/10000)
+        for (key,_),item in zip(fx_helpers,fx_repriced)]
+    dates = list(raw_fx.dates())
+    dfs = [float(raw_fx.discount(day)) for day in dates]
     eur_index = ql.Euribor(ql.Period(3,ql.Months),ql.YieldTermStructureHandle(eur.eur3m))
     usd_index = ql.USDLibor(ql.Period(3,ql.Months),ql.YieldTermStructureHandle(usd.usd3m))
-    reset_reference = cal.advance(ql.Settings.instance().evaluationDate, 2, ql.Days)
+    reset_reference = cal.advance(asof, 2, ql.Days)
     for key in _BASIS:
         tenor = ql.Period(key.rsplit('/',1)[1])
         schedule = ql.Schedule(reset_reference, reset_reference+tenor, ql.Period(3,ql.Months),
@@ -187,17 +198,11 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
             return _native_style_spread(eur.eur1d,trial,eur_coupons,usd_coupons,
                                         reset_reference,cal,quotes[_SPOT])-quotes[key]
         lo, hi = 1e-6, 3.0
-        flo, fhi = residual(lo), residual(hi)
-        if flo*fhi > 0:
-            raise ExposureUsdInEurSourceError(f'cannot bracket native-style basis pillar {key}')
-        for _ in range(75):
-            mid = (lo+hi)/2
-            fmid = residual(mid)
-            if flo*fmid <= 0:
-                hi = mid
-            else:
-                lo, flo = mid, fmid
-        solved = (lo+hi)/2
+        try:
+            solved, _ = solve_bisection(residual, lo, hi, iterations=75)
+        except ValueError as exc:
+            raise ExposureUsdInEurSourceError(
+                f'cannot bracket native-style basis pillar {key}') from exc
         gap = residual(solved)
         if abs(gap) > 1e-12:
             raise ExposureUsdInEurSourceError(f'basis pillar residual too large {key}: {gap}')

@@ -18,7 +18,12 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdSources,
     build_exposure_usd_closure, _PINNED_SHA256, _period, _date)
+from ingot.market_builders.basis_cashflows import (
+    CompoundedBasisCoupon, DiscountedCashflow, fair_compounded_basis_spread,
+)
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.market_builders.helper_curve import bootstrap_helper_curve
+from ingot.market_builders.root_finding import solve_bisection
 
 
 class ExposureUsd6mSourceError(ValueError):
@@ -124,25 +129,28 @@ def _basis_fair(tenor: ql.Period, projection6: ql.YieldTermStructure,
         ql.ModifiedFollowing,ql.ModifiedFollowing,ql.DateGeneration.Backward,False)
     pay_leg = ql.IborLeg([1.0],pay_schedule,pay_index,ql.Actual360(),
                          ql.ModifiedFollowing,[2],[1.],[0.],withIndexedCoupons=False)
-    pay_pv = sum(float(ql.as_floating_rate_coupon(cf).amount()) * discount.discount(cf.date())
-                 for cf in pay_leg)
-    rec_pv = spread_annuity = 0.0
+    pay_cashflows = tuple(DiscountedCashflow(
+        float(ql.as_floating_rate_coupon(cf).amount()), float(discount.discount(cf.date())))
+        for cf in pay_leg)
+    receive_coupons = []
     for i in range(len(rec_schedule)-1):
         start,end = rec_schedule[i],rec_schedule[i+1]
         sub = ql.Schedule(start,end,rec_index.tenor(),rec_index.fixingCalendar(),
             rec_index.businessDayConvention(),rec_index.businessDayConvention(),
             ql.DateGeneration.Backward,False)
-        product = 1.0
+        rates, accruals = [], []
         for j in range(len(sub)-1):
             fixing = rec_index.fixingDate(sub[j])
-            rate = rec_index.fixing(fixing)
-            product *= 1+rate*rec_index.dayCounter().yearFraction(sub[j],sub[j+1])
-        df = discount.discount(end)
-        rec_pv += (product-1)*df
-        spread_annuity += rec_index.dayCounter().yearFraction(start,end)*df
-    if spread_annuity <= 0:
-        raise ExposureUsd6mSourceError('basis spread annuity is nonpositive')
-    return pay_schedule[-1],float((pay_pv-rec_pv)/spread_annuity)
+            rates.append(float(rec_index.fixing(fixing)))
+            accruals.append(float(rec_index.dayCounter().yearFraction(sub[j],sub[j+1])))
+        receive_coupons.append(CompoundedBasisCoupon(
+            tuple(rates), tuple(accruals), float(discount.discount(end)),
+            float(rec_index.dayCounter().yearFraction(start,end))))
+    try:
+        spread = fair_compounded_basis_spread(pay_cashflows, receive_coupons)
+    except ValueError as exc:
+        raise ExposureUsd6mSourceError(str(exc)) from exc
+    return pay_schedule[-1], spread
 
 
 def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mClosure:
@@ -170,16 +178,18 @@ def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mCl
             fra_helpers.append(ql.FraRateHelper(quotes[key],start.length() *
                 (12 if start.units() == ql.Years else 1),libor6))
         helpers = deposit_helpers+fra_helpers
-        short = ql.PiecewiseLogLinearDiscount(asof,helpers,ql.Actual365Fixed())
-        short.enableExtrapolation()
-        short.discount(helpers[-1].latestDate())
-        dates = [asof]+[h.latestDate() for h in helpers]
-        dfs = [1.0]+[float(short.discount(day)) for day in dates[1:]]
-        pillars = [ExposureUsd6mPillar(kind,key,quotes[key],_date(h.latestDate()),
-                   float(h.impliedQuote()),float(h.impliedQuote())-quotes[key])
-                   for kind, keys, group in (('Deposit',_DEPOSITS,deposit_helpers),
-                                            ('FRA',_FRAS,fra_helpers))
-                   for key,h in zip(keys,group)]
+        short_rows = tuple((key, quotes[key], helper, 1.0) for key,helper in
+                           zip(_DEPOSITS+_FRAS, helpers))
+        short, short_repriced = bootstrap_helper_curve(
+            'USD6M-SHORT', short_rows, asof=asof,
+            day_counter=ql.Actual365Fixed(), extrapolate=True, residual_limit=1e-8)
+        dates = list(short.dates())
+        dfs = [float(short.discount(day)) for day in dates]
+        short_labels = tuple((kind,key) for kind,keys in
+                             (('Deposit',_DEPOSITS),('FRA',_FRAS)) for key in keys)
+        pillars = [ExposureUsd6mPillar(kind,item.quote_key,item.quote,item.maturity,
+                   item.implied_quote,item.implied_quote-item.quote)
+                   for (kind,_),item in zip(short_labels,short_repriced)]
         for key in _BASIS:
             tenor = _period(key.rsplit('/',1)[1])
             # Each new log-DF node is placed at the adjusted swap maturity.
@@ -193,17 +203,12 @@ def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mCl
             def fair(log_df: float) -> float:
                 return _basis_fair(tenor,_curve(dates+[maturity],dfs+[exp(log_df)]),
                                    base.usd3m,base.usd1d,asof)[1]
-            left,right = fair(lower)-quotes[key],fair(upper)-quotes[key]
-            if left*right > 0:
-                raise ExposureUsd6mSourceError(f'basis quote {key} has no bracketed DF root')
-            for _ in range(72):
-                middle = (lower+upper)/2
-                value = fair(middle)-quotes[key]
-                if value*left <= 0:
-                    upper,right = middle,value
-                else:
-                    lower,left = middle,value
-            solved = (lower+upper)/2
+            try:
+                solved, _ = solve_bisection(
+                    lambda log_df: fair(log_df)-quotes[key], lower, upper, iterations=72)
+            except ValueError as exc:
+                raise ExposureUsd6mSourceError(
+                    f'basis quote {key} has no bracketed DF root') from exc
             implied = fair(solved)
             dates.append(maturity);dfs.append(exp(solved))
             pillars.append(ExposureUsd6mPillar('Tenor Basis Swap',key,quotes[key],

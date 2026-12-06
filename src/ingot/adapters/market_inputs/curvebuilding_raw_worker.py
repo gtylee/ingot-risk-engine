@@ -79,7 +79,9 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
         discount = curves_built.get(discount_id) if discount_id else None
         projection = curves_built.get("GBP6M") if curve_id == "GBP3M" else None
         entries = _domestic_helpers(curve_id, quote_values, discount, projection)
-        curve, curve_pillars = _bootstrap(curve_id, entries)
+        curve, curve_pillars = _bootstrap(
+            curve_id, entries, asof=ql.Date.from_date(sources.asof),
+            day_counter=ql.Actual365Fixed(), extrapolate=True)
         curves_built[curve_id] = curve
         pillars.extend(curve_pillars)
     if recipe == "discount-ratio":

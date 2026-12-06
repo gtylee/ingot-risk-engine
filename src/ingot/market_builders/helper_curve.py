@@ -27,6 +27,9 @@ def bootstrap_helper_curve(
     curve_id: str,
     entries: Sequence[tuple[str, float, ql.RateHelper, float]],
     *,
+    asof: ql.Date,
+    day_counter: ql.DayCounter,
+    extrapolate: bool,
     residual_limit: float = 1e-8,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Bootstrap a discount curve from resolved helpers and verify quote repricing.
@@ -36,21 +39,26 @@ def bootstrap_helper_curve(
     numerical bootstrap and freezes its resulting nodes.
     """
     rows = tuple(entries)
-    if not curve_id or not rows or not math.isfinite(residual_limit) or residual_limit <= 0:
+    if (not curve_id or not rows or asof.serialNumber() <= 0 or day_counter is None
+            or type(extrapolate) is not bool
+            or not math.isfinite(residual_limit) or residual_limit <= 0):
         raise ValueError("curve identity, helpers, and a positive residual limit are required")
-    dates = [ql.Settings.instance().evaluationDate]
+    dates = [asof]
     pillars = []
     for identity, quote, helper, scale in rows:
         if (not identity or not math.isfinite(quote) or not math.isfinite(scale)
                 or scale <= 0 or not isinstance(helper, ql.RateHelper)):
             raise ValueError("helper curve input is invalid")
+        if helper.latestDate() <= asof:
+            raise ValueError("helper pillar must be after the explicit as-of date")
         dates.append(helper.latestDate())
     curve = ql.PiecewiseLogLinearDiscount(
-        ql.Settings.instance().evaluationDate,
+        asof,
         [helper for _, _, helper, _ in rows],
-        ql.Actual365Fixed(),
+        day_counter,
     )
-    curve.enableExtrapolation()
+    if extrapolate:
+        curve.enableExtrapolation()
     curve.discount(max(helper.latestDate() for _, _, helper, _ in rows))
     for identity, quote, helper, scale in rows:
         implied = float(helper.impliedQuote()) * scale
@@ -64,8 +72,8 @@ def bootstrap_helper_curve(
             implied, residual))
     node_dates = sorted(set(dates))
     frozen = DiscountCurveNodes.from_quantlib(
-        node_dates, [curve.discount(day, True) for day in node_dates]
-    ).to_quantlib(ql.Actual365Fixed())
+        node_dates, [curve.discount(day) for day in node_dates]
+    ).to_quantlib(day_counter, extrapolate=extrapolate)
     return frozen, tuple(pillars)
 
 

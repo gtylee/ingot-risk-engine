@@ -41,7 +41,7 @@ These are recorded violations, not accepted architecture. In particular, the dir
 
 ## Integrated candidate status
 
-At baseline `460f5ac`, this pass resolved 55 exact market-builder findings by moving Exposure and CurveBuilding source selection, XML validation, and pinned recipe details into `adapters/market_inputs`. Reusable dated-node construction and helper-curve repricing remain in `market_builders`. The current gate has 42 inherited findings, with no new or stale entries.
+At baseline `460f5ac`, the market-builder pass resolved 55 exact findings by moving Exposure and CurveBuilding source selection, XML validation, and pinned recipe details into `adapters/market_inputs`. A follow-up ownership correction keeps the resolved helper construction and coupon cashflows in adapters, while reusable dated-node construction, explicit-as-of helper bootstrapping, compounded and resettable basis valuation, and bracketed root solving live in `market_builders`. The helper bootstrap receives its as-of date, day counter, and extrapolation policy explicitly. The current gate has 42 inherited findings, with no new or stale entries.
 
 ## Focused tests
 

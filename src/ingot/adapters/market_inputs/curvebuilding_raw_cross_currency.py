@@ -75,7 +75,10 @@ def _cross_currency_curves(
             False, True, False,
         )
         eur_helpers.append((key, quote, helper))
-    eur_in_usd, eur_pillars = _bootstrap("EUR-IN-USD", eur_helpers)
+    resolved_asof = ql.Date(asof.day, asof.month, asof.year)
+    eur_in_usd, eur_pillars = _bootstrap(
+        "EUR-IN-USD", eur_helpers, asof=resolved_asof,
+        day_counter=ql.Actual365Fixed(), extrapolate=True)
 
     gbp_helpers: list[tuple[str, float, ql.RateHelper]] = []
     gbp_calendar = _calendar(("UK", "US"))
@@ -89,7 +92,9 @@ def _cross_currency_curves(
             False, True,
         )
         gbp_helpers.append((key, quote, helper))
-    gbp_in_usd, gbp_pillars = _bootstrap("GBP-IN-USD", gbp_helpers)
+    gbp_in_usd, gbp_pillars = _bootstrap(
+        "GBP-IN-USD", gbp_helpers, asof=resolved_asof,
+        day_counter=ql.Actual365Fixed(), extrapolate=True)
 
     dates = {ql.Date(asof.day, asof.month, asof.year)}
     for curve in (eur.eur1d, eur_in_usd, gbp_in_usd):

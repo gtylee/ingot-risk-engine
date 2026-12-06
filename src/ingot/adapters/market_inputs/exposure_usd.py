@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.market_builders.helper_curve import bootstrap_helper_curve
 
 
 class ExposureUsdSourceError(ValueError):
@@ -156,7 +157,8 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
     previous = ql.Settings.instance().evaluationDate
     previous_at_par = ql.IborCoupon.usingAtParCoupons()
     ql.IborCoupon.createAtParCoupons()
-    ql.Settings.instance().evaluationDate = ql.Date(5, ql.February, 2016)
+    asof = ql.Date.from_date(sources.asof)
+    ql.Settings.instance().evaluationDate = asof
     try:
         us = ql.UnitedStates(ql.UnitedStates.Settlement)
         us_uk = ql.JointCalendar(us, ql.UnitedKingdom(ql.UnitedKingdom.Exchange))
@@ -174,15 +176,14 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
                 else:
                     helper = ql.OISRateHelper(2, _period(key.rsplit('/',1)[1]), quotes[key], overnight, paymentLag=2, paymentConvention=ql.Following, paymentFrequency=ql.Annual, paymentCalendar=overnight.fixingCalendar(), lockoutDays=0, rule=ql.DateGeneration.Backward, convention=ql.Following, fixedDayCount=ql.Actual360())
                 first.append((segment,key,helper))
-        usd1d = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate, [x[2] for x in first], ql.Actual365Fixed())
-        usd1d.enableExtrapolation()
-        # Force the first calibration before constructing dependent helpers.
-        usd1d.discount(first[-1][2].latestDate())
-        first_pillars = tuple(ExposureUsdPillar('USD1D', segment, key, quotes[key], _date(helper.latestDate()), helper.impliedQuote(), helper.impliedQuote()-quotes[key]) for segment,key,helper in first)
-        usd1d = DiscountCurveNodes.from_quantlib(
-            [ql.Settings.instance().evaluationDate] + [h.latestDate() for _,_,h in first],
-            [1.0] + [usd1d.discount(h.latestDate()) for _,_,h in first],
-        ).to_quantlib(ql.Actual365Fixed())
+        usd1d, first_repriced = bootstrap_helper_curve(
+            'USD1D', tuple((key, quotes[key], helper, 1.0) for _,key,helper in first),
+            asof=asof, day_counter=ql.Actual365Fixed(), extrapolate=True,
+            residual_limit=1e-8)
+        first_pillars = tuple(ExposureUsdPillar(
+            'USD1D', segment, item.quote_key, item.quote, item.maturity,
+            item.implied_quote, item.implied_quote-item.quote)
+            for (segment,_,_), item in zip(first, first_repriced))
         discount = ql.YieldTermStructureHandle(usd1d)
         second = []
         for segment, convention, keys in _EXPECTED['USD3M']:
@@ -199,15 +200,15 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
                 second.append((segment,key,helper))
         # ORE's USD3M segment leaves the interpolation fields unspecified. This
         # bounded closure uses the ORE default discount/log-linear/ACT365 policy.
-        usd3m = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate, [x[2] for x in second], ql.Actual365Fixed())
-        usd3m.enableExtrapolation()
-        usd3m.discount(second[-1][2].latestDate())
-        second_pillars = tuple(ExposureUsdPillar('USD3M', segment, key, quotes[key], _date(helper.latestDate()), helper.impliedQuote(), helper.impliedQuote()-quotes[key]) for segment,key,helper in second)
+        usd3m, second_repriced = bootstrap_helper_curve(
+            'USD3M', tuple((key, quotes[key], helper, 1.0) for _,key,helper in second),
+            asof=asof, day_counter=ql.Actual365Fixed(), extrapolate=True,
+            residual_limit=1e-8)
+        second_pillars = tuple(ExposureUsdPillar(
+            'USD3M', segment, item.quote_key, item.quote, item.maturity,
+            item.implied_quote, item.implied_quote-item.quote)
+            for (segment,_,_), item in zip(second, second_repriced))
         pillars = first_pillars + second_pillars
-        usd3m = DiscountCurveNodes.from_quantlib(
-            [ql.Settings.instance().evaluationDate] + [h.latestDate() for _,_,h in second],
-            [1.0] + [usd3m.discount(h.latestDate()) for _,_,h in second],
-        ).to_quantlib(ql.Actual365Fixed())
         hashes = tuple((name, sha256(getattr(sources,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market'))
         key_hash = sha256('\n'.join(p.key for p in pillars).encode()).hexdigest()
         return ExposureUsdClosure(sources.asof, usd1d, usd3m, pillars, hashes, key_hash)

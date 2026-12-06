@@ -18,6 +18,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_usd import _date, _period, _PINNED_SHA256
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.market_builders.helper_curve import bootstrap_helper_curve
 
 
 class ExposureEurSourceError(ValueError):
@@ -120,7 +121,8 @@ def _validate(s: ExposureEurSources) -> dict[str,float]:
 
 def _build(s: ExposureEurSources) -> ExposureEurClosure:
     quotes = _validate(s)
-    ql.Settings.instance().evaluationDate = ql.Date(5,ql.February,2016)
+    asof = ql.Date.from_date(s.asof)
+    ql.Settings.instance().evaluationDate = asof
     ql.IborCoupon.createAtParCoupons()
     target = ql.TARGET()
     nonce = uuid4().hex
@@ -139,13 +141,14 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
                     paymentCalendar=target,lockoutDays=0,rule=ql.DateGeneration.Backward,
                     convention=ql.Following,fixedDayCount=ql.Actual360())
             first.append((segment,key,helper))
-    raw1d = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,[h for _,_,h in first],ql.Actual365Fixed())
-    raw1d.discount(first[-1][2].latestDate())
-    first_pillars = tuple(ExposureEurPillar('EUR1D',seg,key,quotes[key],_date(h.latestDate()),h.impliedQuote()-quotes[key]) for seg,key,h in first)
-    eur1d = DiscountCurveNodes.from_quantlib(
-        [ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in first],
-        [1.0]+[raw1d.discount(h.latestDate()) for _,_,h in first],
-    ).to_quantlib(ql.Actual365Fixed())
+    eur1d, first_repriced = bootstrap_helper_curve(
+        'EUR1D', tuple((key, quotes[key], helper, 1.0) for _, key, helper in first),
+        asof=asof,
+        day_counter=ql.Actual365Fixed(), extrapolate=True, residual_limit=1e-8)
+    first_pillars = tuple(ExposureEurPillar(
+        'EUR1D', segment, item.quote_key, item.quote, item.maturity,
+        item.implied_quote-item.quote)
+        for (segment, _, _), item in zip(first, first_repriced))
     second = []
     for segment, _, keys in _EXPECTED['EUR3M']:
         for key in keys:
@@ -161,13 +164,14 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
                 helper = ql.SwapRateHelper(quotes[key],_period(tenor),target,ql.Annual,ql.ModifiedFollowing,
                     ql.Thirty360(ql.Thirty360.BondBasis),euribor,ql.QuoteHandle(),ql.Period(0,ql.Days),ql.YieldTermStructureHandle(eur1d))
             second.append((segment,key,helper))
-    raw3m = ql.PiecewiseLogLinearDiscount(ql.Settings.instance().evaluationDate,[h for _,_,h in second],ql.Actual365Fixed())
-    raw3m.discount(second[-1][2].latestDate())
-    second_pillars = tuple(ExposureEurPillar('EUR3M',seg,key,quotes[key],_date(h.latestDate()),h.impliedQuote()-quotes[key]) for seg,key,h in second)
-    eur3m = DiscountCurveNodes.from_quantlib(
-        [ql.Settings.instance().evaluationDate]+[h.latestDate() for _,_,h in second],
-        [1.0]+[raw3m.discount(h.latestDate()) for _,_,h in second],
-    ).to_quantlib(ql.Actual365Fixed())
+    eur3m, second_repriced = bootstrap_helper_curve(
+        'EUR3M', tuple((key, quotes[key], helper, 1.0) for _, key, helper in second),
+        asof=asof,
+        day_counter=ql.Actual365Fixed(), extrapolate=True, residual_limit=1e-8)
+    second_pillars = tuple(ExposureEurPillar(
+        'EUR3M', segment, item.quote_key, item.quote, item.maturity,
+        item.implied_quote-item.quote)
+        for (segment, _, _), item in zip(second, second_repriced))
     pillars = first_pillars+second_pillars
     return ExposureEurClosure(s.asof,eur1d,eur3m,pillars,
         tuple((name,sha256(getattr(s,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market')),
