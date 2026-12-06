@@ -11,7 +11,7 @@ from ingot.adapters.lgm_calibration_input import to_lgm_params
 from ingot.curve_views import ModelClockCurveView
 from dataclasses import replace
 from ingot.funding.kernel import calculate_funding
-from ingot.market.raw_funding import build_raw_funding_views
+from ingot.adapters.market_inputs.raw_funding import FundingCurveRole, build_raw_funding_views
 from ingot.adapters.scenario_inputs.raw_xva import price_raw_named_index_xva
 
 
@@ -20,6 +20,10 @@ QUOTES = (("MM/RATE/EUR/2D/6M", "deposit", "6M"),
           ("FRA/RATE/EUR/6M/12M", "fra", "6x12"),
           ("IR_SWAP/RATE/EUR/2D/6M/2Y", "swap", "2Y"),
           ("IR_SWAP/RATE/EUR/2D/6M/7Y", "swap", "7Y"))
+FUNDING_ROLES = tuple(FundingCurveRole(
+    name=name, currency="EUR", quote_family=name,
+    convention_id="EUR-ZERO-CONVENTIONS-TENOR-BASED", curve_day_counter="A360")
+    for name in ("OIS", "BORROW", "LEND"))
 
 
 def _run(**overrides):
@@ -90,7 +94,7 @@ def test_fva_uses_selected_pricing_discount_source_and_independent_increments():
     ois = scenario.curves["EUR"]
     views, digests = build_raw_funding_views(
         asof=date(2026, 1, 5), quote_file=INPUT / "funding_zero_20260105.txt",
-        conventions_file=INPUT / "conventions.xml", dates=dates)
+        conventions_file=INPUT / "conventions.xml", dates=dates, roles=FUNDING_ROLES)
     assert run.funding.curve_roles[0].source_identity == ois.source_identity
     assert run.funding.curve_roles[0].source_identity != views["OIS"].source_identity
     assert run.funding_source_digests["OIS"] == source_curve_digest(ois)
@@ -151,7 +155,7 @@ def test_payment_gap_and_zero_funding_spread(run):
     own = run.own_credit.survival(dates, obligor="BANK")
     views, _ = build_raw_funding_views(
         asof=date(2026, 1, 5), quote_file=INPUT / "funding_zero_20260105.txt",
-        conventions_file=INPUT / "conventions.xml", dates=dates)
+        conventions_file=INPUT / "conventions.xml", dates=dates, roles=FUNDING_ROLES)
     zero = calculate_funding(identity=run.funding.identity,
         marks_identity=run.xva.marks.identity, numeraire_identity=run.xva.numeraires.identity,
         dates=dates, path_ids=run.funding.identity.path_ids,

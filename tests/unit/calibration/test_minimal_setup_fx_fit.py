@@ -11,7 +11,7 @@ from ingot.calibration.minimal_setup.fx_fit import (bootstrap_gaussian_fx_sigmas
     gaussian_fx_option_price)
 import ingot.calibration.minimal_setup.fx_fit as fx_fit_module
 from ingot.curve_views import ContinuousCurveView
-from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.simulation.domestic_transition import DomesticGaussianSpec
 from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.lgm_coordinates import effective_alpha

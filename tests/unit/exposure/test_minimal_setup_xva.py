@@ -8,7 +8,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.exposure.kernels import CreditInputs, DiscountedMarkCube, compute_cva_dva
-from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
+from ingot.adapters.market_inputs.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 from ingot.adapters.report_inputs.minimal_setup_xva_source import (
     MINIMAL_SETUP_SOURCE,
     ORE_MINIMAL_SETUP_COMMIT,

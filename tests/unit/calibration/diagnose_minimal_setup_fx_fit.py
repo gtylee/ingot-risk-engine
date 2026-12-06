@@ -15,7 +15,7 @@ from ingot.calibration.minimal_setup.gbp import (
                                                  fit_minimal_gbp_ingot_lgm)
 from ingot.calibration.minimal_setup.fx_fit import fit_minimal_eurgbp_fx_sigma
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
-from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 
 
 def main() -> None:

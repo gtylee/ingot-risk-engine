@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import QuantLib as ql
 
-from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
+from ingot.adapters.market_inputs.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration

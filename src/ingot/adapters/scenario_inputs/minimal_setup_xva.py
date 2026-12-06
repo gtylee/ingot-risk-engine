@@ -29,10 +29,10 @@ from ingot.exposure.lifecycle_credit import BoundNettingCredit, integrate_bound_
 from ingot.funding.kernel import FundingResult, calculate_funding
 from ingot.market.minimal_setup import (MinimalSetupActualCurveBasket,
     build_minimal_setup_actual_eur_basket)
-from ingot.market.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
+from ingot.adapters.market_inputs.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
     build_minimal_setup_credit_funding_closure)
-from ingot.market.minimal_setup_fx_vol import (MinimalFxVolClosure,
-    build_minimal_setup_eurgbp_fx_vol)
+from ingot.market.minimal_setup_fx_vol import MinimalFxVolClosure
+from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.portfolio_cube import PortfolioValuationCube
 from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,
     value_original_minimal_setup_portfolio)

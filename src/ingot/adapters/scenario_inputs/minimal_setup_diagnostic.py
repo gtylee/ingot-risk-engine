@@ -16,10 +16,10 @@ from ingot.market.minimal_setup import (MinimalSetupActualCurveBasket,
                                         build_minimal_setup_actual_eur_basket)
 from ingot.market.minimal_setup_gbp_fx import (MinimalSetupGbpFxClosure,
                                                build_minimal_setup_gbp_fx_closure)
-from ingot.market.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
+from ingot.adapters.market_inputs.minimal_setup_credit import (MinimalSetupCreditFundingClosure,
                                                build_minimal_setup_credit_funding_closure)
-from ingot.market.minimal_setup_fx_vol import (MinimalFxVolClosure,
-                                               build_minimal_setup_eurgbp_fx_vol)
+from ingot.market.minimal_setup_fx_vol import MinimalFxVolClosure
+from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 from ingot.adapters.model_inputs.minimal_setup_gbp import (MinimalGbpSwaptionBasket,
                                                  build_minimal_gbp_swaption_basket)
 from ingot.adapters.product_inputs.minimal_setup_portfolio import (MinimalSetupPortfolioDiagnostic,

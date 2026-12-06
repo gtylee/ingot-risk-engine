@@ -7,7 +7,7 @@ import QuantLib as ql
 import pytest
 
 from ingot.errors import UnsupportedInputError
-from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 
 
 ENGINE = Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')

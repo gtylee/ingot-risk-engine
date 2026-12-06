@@ -7,7 +7,7 @@ import QuantLib as ql
 import pytest
 
 from ingot.errors import UnsupportedInputError
-from ingot.market.minimal_setup_credit import build_minimal_setup_credit_funding_closure
+from ingot.adapters.market_inputs.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 
 SOURCE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
 
@@ -20,7 +20,7 @@ def test_pinned_roles_quotes_proxy_and_survival_nodes():
     assert c.bank_recovery==c.cpty_recovery==0.4
     assert c.cpty_b is c.cpty_a
     assert c.funding_lend is c.funding_borrow
-    assert dict(c.named_roles)=={
+    assert {role.semantic_role: role.market_reference for role in c.market_object_roles}=={
         'credit:BANK':'Default/EUR/BANK_SR_EUR',
         'credit:CPTY_A':'Default/EUR/CPTY_A_SR_EUR',
         'credit:CPTY_B':'Default/EUR/CPTY_A_SR_EUR',
@@ -61,8 +61,10 @@ def test_independent_bank_cds_and_discount_curve_repricing():
     accrual=ql.Actual360().yearFraction(anchor,discount_maturity)
     assert abs(c.cds_discount.discount(discount_maturity)-1/(1+0.021*accrual))<1e-15
     assert abs(c.funding_lend.discount(discount_maturity)-1/(1+0.02*accrual))<1e-15
-    previous=ql.Settings.instance().evaluationDate
-    ql.Settings.instance().evaluationDate=anchor
+    settings=ql.Settings.instance()
+    current=settings.evaluationDate
+    previous=ql.Date(current.dayOfMonth(),current.month(),current.year())
+    settings.evaluationDate=anchor
     try:
         schedule=ql.Schedule(anchor,maturity,ql.Period(ql.Quarterly),ql.WeekendsOnly(),
             ql.ModifiedFollowing,ql.Unadjusted,ql.DateGeneration.TwentiethIMM,False)
@@ -82,7 +84,7 @@ def test_independent_bank_cds_and_discount_curve_repricing():
         assert abs(trade.NPV())<1e-12
         assert abs(trade.couponLegNPV()+trade.defaultLegNPV()+trade.accrualRebateNPV())<1e-12
     finally:
-        ql.Settings.instance().evaluationDate=previous
+        settings.evaluationDate=previous
 
 
 def test_rejects_changed_credit_quote_and_proxy(tmp_path):
@@ -101,15 +103,17 @@ def test_rejects_changed_credit_quote_and_proxy(tmp_path):
 
 
 def test_ambient_date_does_not_move_credit_or_funding():
-    old=ql.Settings.instance().evaluationDate
+    settings=ql.Settings.instance()
+    current=settings.evaluationDate
+    old=ql.Date(current.dayOfMonth(),current.month(),current.year())
     try:
-        ql.Settings.instance().evaluationDate=ql.Date(1,1,2025)
+        settings.evaluationDate=ql.Date(1,1,2025)
         a=build_minimal_setup_credit_funding_closure(SOURCE)
-        ql.Settings.instance().evaluationDate=ql.Date(1,1,2030)
+        settings.evaluationDate=ql.Date(1,1,2030)
         b=build_minimal_setup_credit_funding_closure(SOURCE)
         assert a.bank.referenceDate()==b.bank.referenceDate()==ql.Date(5,2,2016)
         assert a.bank.survivalProbability(ql.Date(20,3,2017))==b.bank.survivalProbability(ql.Date(20,3,2017))
         assert a.funding_lend.discount(ql.Date(9,2,2026))==b.funding_lend.discount(ql.Date(9,2,2026))
-        assert ql.Settings.instance().evaluationDate==ql.Date(1,1,2030)
+        assert settings.evaluationDate==ql.Date(1,1,2030)
     finally:
-        ql.Settings.instance().evaluationDate=old
+        settings.evaluationDate=old

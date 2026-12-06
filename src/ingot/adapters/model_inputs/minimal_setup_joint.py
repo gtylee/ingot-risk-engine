@@ -19,7 +19,7 @@ from ingot.calibration.minimal_setup.joint.types import (
 )
 from ingot.calibration.minimal_setup.ore_prorata import fit_minimal_eur_ore_convention
 from ingot.market.minimal_setup import build_minimal_setup_actual_eur_basket
-from ingot.market.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
+from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 
 
 def calibrate_minimal_setup_joint(eur_source_input: str | Path,

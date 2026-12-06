@@ -22,7 +22,7 @@ from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
                                     DiscountedMarkCube, NettingAssignments,
                                     aggregate_exposures,
                                     compute_cva_dva, numeraire_paths_from_date_path)
-from ingot.market.minimal_setup_credit import MinimalSetupCreditFundingClosure
+from ingot.adapters.market_inputs.minimal_setup_credit import MinimalSetupCreditFundingClosure
 
 ORE_MINIMAL_SETUP_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 

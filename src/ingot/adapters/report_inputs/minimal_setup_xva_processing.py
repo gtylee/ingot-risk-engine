@@ -22,7 +22,7 @@ from ingot.exposure.kernels import (CreditInputs, DeflatedExposureProfiles,
                                     DiscountedMarkCube, NettingAssignments,
                                     aggregate_exposures,
                                     compute_cva_dva, numeraire_paths_from_date_path)
-from ingot.market.minimal_setup_credit import MinimalSetupCreditFundingClosure
+from ingot.adapters.market_inputs.minimal_setup_credit import MinimalSetupCreditFundingClosure
 from ingot.adapters.report_inputs.minimal_setup_xva_source import ASOF, MINIMAL_SETUP_SOURCE, MinimalSetupCreditCurves, MinimalSetupDiscountFactors, MinimalSetupSource, NETTING_EXPOSURE_COLUMNS, PYTHONORE_CREDIT_INPUT_SHA256, PYTHONORE_MINIMAL_SETUP_COMMIT, TRADE_EXPOSURE_COLUMNS, TRADE_MATURITY, XVA_COLUMNS, _validate_source_market
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<Conventions>
+  <Zero>
+    <Id>USD-ZERO-CONTINUOUS</Id>
+    <TenorBased>true</TenorBased>
+    <DayCounter>A365</DayCounter>
+    <Compounding>Continuous</Compounding>
+    <TenorCalendar>WeekendsOnly</TenorCalendar>
+    <SpotLag>0</SpotLag>
+    <SpotCalendar>WeekendsOnly</SpotCalendar>
+    <RollConvention>Following</RollConvention>
+    <EOM>false</EOM>
+  </Zero>
+</Conventions>

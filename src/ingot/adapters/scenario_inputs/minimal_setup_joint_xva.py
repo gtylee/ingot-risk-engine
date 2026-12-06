@@ -22,7 +22,7 @@ from ingot.market.minimal_setup import (
     MinimalSetupActualCurveBasket,
     build_minimal_setup_actual_eur_basket,
 )
-from ingot.market.minimal_setup_credit import (
+from ingot.adapters.market_inputs.minimal_setup_credit import (
     MinimalSetupCreditFundingClosure,
     build_minimal_setup_credit_funding_closure,
 )

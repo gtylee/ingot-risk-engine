@@ -23,7 +23,7 @@ from ingot.funding.kernel import FundingResult, calculate_funding
 from ingot.market import (build_model_clock_discount_views,
                           build_model_clock_projection_view, build_raw_named_index_market,
                           compile_cashflow_specs)
-from ingot.market.raw_funding import build_raw_funding_views
+from ingot.adapters.market_inputs.raw_funding import FundingCurveRole, build_raw_funding_views
 from ingot.scenario_pricing import price_named_index_swap_paths
 from ingot.simulation import MultiCcyLgmParams, SimulationConfig, SimulationGrid, simulate
 
@@ -177,9 +177,13 @@ def price_raw_named_index_xva(
         clock_id=cp_curve.day_count)
     xva = _assemble_uncollateralized_xva(scenario, request, credit, defaults, closes,
                                          path_count, run_id, trade.counterparty, own_obligor)
+    funding_roles = tuple(FundingCurveRole(
+        name=name, currency="EUR", quote_family=name,
+        convention_id="EUR-ZERO-CONVENTIONS-TENOR-BASED",
+        curve_day_counter="A360") for name in ("OIS", "BORROW", "LEND"))
     funding_views, funding_digests = build_raw_funding_views(
         asof=asof, quote_file=funding_file, conventions_file=request.conventions_file,
-        dates=dates)
+        dates=dates, roles=funding_roles)
     # ORE's FVA base curve is the selected pricing discount curve. The raw
     # funding file's OIS quote is validated by the adapter but is not a second
     # discount source for this run.
