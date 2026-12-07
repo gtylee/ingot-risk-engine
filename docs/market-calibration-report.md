@@ -74,42 +74,47 @@ swaps project on EUR3M and discount on EUR1D; USD3M swaps project on USD3M and
 discount on USD1D. The report adapter maps those typed snapshots to
 `CalibrationCashflow`; it does not reconstruct the helper schedules.
 
-The current result has 186 helper ledgers and 8,919 rows: 11 resettable
-cross-currency ledgers (2,998 rows) and 175 ordinary single-currency ledgers
-(5,921 rows). This includes the prior 6,161 rows plus 101 EUR/USD helper
-ledgers and 2,758 rows: 30 deposit, 72 FRA, 640 OIS, and 2,016 swap rows.
+The completed result has 202 helper ledgers and 10,471 rows: 11 resettable
+cross-currency ledgers (2,998 rows) and 191 ordinary ledgers (7,473 rows).
+The 191 ordinary ledgers include 175 single-currency ledgers (5,921 rows),
+12 GBP/USD basis-swap ledgers (1,544 rows), and four EUR/USD forward ledgers
+(eight rows).
 
 A separate post-build comparison against the saved pinned ORE report found
-exact row keys, multiplicity, and text fields for all 8,919 computed rows.
+exact row keys, multiplicity, and text fields for all 10,471 computed rows.
 Numeric values passed the existing per-field gates without widening them:
 amount and present value use `atol=1e-8, rtol=1e-12`; coupon, accrual, fixing
 value, and discount factor use `atol=5.1e-11`; notional uses `atol=5.1e-5`;
 local-to-base FX conversion is exact. Maximum absolute differences were
-`4.27e-7` for amount, `1.60e-7` for present value, `1.65e-7` for base present
-value, `5.00e-11` for discount factor, `4.99e-11` for coupon and fixing value,
-and `4.95e-5` for notional. The saved report was read only after the independent
+`4.26546e-7` for amount, `1.59489e-7` for present value, and `1.64378e-7` for
+base present value. Accrual, accrued amount, coupon, fixing value, notional,
+discount factor, and local-to-base FX conversion matched exactly at the
+rendered precision. The saved report was read only after the independent
 raw-input calculation; no reference rows are used by INGOT at runtime. The
 compared artifact is
 `Examples/CurveBuilding/Output/discountratio/eur_base/todaysmarketcalibration_cashflows.csv`
 from pinned ORE source `bf423b2bfe863914618ff8062a28c58038a0d0ab`, SHA-256
 `1ac79da1c324a40a88170e792d56a74fa1f74e1c07c130ebae343809a68c86c7`.
 
-The requested report remains incomplete for 16 helper ledgers and 1,552 rows:
+The final ledgers follow the pinned ORE report contract. For the GBP/USD basis
+helpers, the adapter maps the configured FX source and target to actual helper
+legs, applies ORE's receive-source/pay-target signs, adds the market spread to
+the configured spread-index coupon, and scales the flat notional by the source
+FX spot when the flat leg is domestic. It computes the local-to-base FX factor
+from the selected source and target discount curves at the configured FX
+settlement date. EUR/USD forward rows use the live `FxSwapRateHelper` implied
+points and earliest-date FX conversion, with the configured discount roles.
+The immutable typed groups are captured while the QuantLib bootstrap object is
+live; the report adapter only maps these values to the 24-column CSV schema.
 
 | Curve object | Helper type | Ledgers | Rows |
 | --- | --- | ---: | ---: |
 | GBP-IN-USD | XCCY Swap | 12 | 1,544 |
 | EUR-IN-USD | FX Forward | 4 | 8 |
 
-The GBP-IN-USD helpers require the pinned ORE `CrossCcyBasisSwapHelper`
-cashflow contract, including configured FX spot, currency-specific discount
-roles, spread leg, and FX-adjusted notional. The local raw curve builder's
-`ConstNotionalCrossCurrencyBasisSwapRateHelper` legs do not by themselves
-establish that contract. The EUR-IN-USD forward helpers also need source-bound
-cashflow groups from the selected curve builder. These rows remain unsupported
-until their typed role and leg economics are available. The selected ten curve
-columns, two FX-forward trades, all curve results, and existing 6,161 report
-rows remain unchanged. Quote mutation still stops at the existing USD/EUR
-prerequisite source binding (`market differs from pinned Exposure source`);
-this work does not change that market builder. Therefore
-`market_calibration_cashflows_report=None` and `complete=False` remain correct.
+All ten selected curve columns, both FX-forward trade reports, existing helper
+rows, and helper quote repricing remain unchanged. The exact source report now
+has complete computed coverage (`market_calibration_cashflows_report` is
+present and the raw request is complete). Quote mutation still stops at the
+existing USD/EUR prerequisite source binding (`market differs from pinned
+Exposure source`); this work does not change that market builder.

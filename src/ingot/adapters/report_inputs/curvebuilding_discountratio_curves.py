@@ -206,11 +206,41 @@ def build_discount_ratio_curve_inputs(
         columns.append(CurveBuildingColumn(
             role, name, reference, _sample_curve(curve, asof, grid), hashes
         ))
+    computed_cashflow_ids: dict[str, set[str]] = {curve_id: set() for curve_id in selected_ids}
+    cashflow_groups = (raw.helper_cashflows + raw.rate_helper_cashflows
+                       + eur.rate_helper_cashflows + usd.rate_helper_cashflows)
+    for group in cashflow_groups:
+        if group.curve_id not in selected_ids:
+            continue
+        quote_id = getattr(group, "quote_key", None)
+        if quote_id is None:
+            quote_id = group.helper.quote_key
+        if not quote_id or quote_id in computed_cashflow_ids[group.curve_id]:
+            raise UnsupportedDiscountRatioExample(
+                "raw helper cashflow identities are empty or duplicated"
+            )
+        computed_cashflow_ids[group.curve_id].add(quote_id)
+    expected_cashflow_ids = {
+        curve_id: {
+            node.text.strip() for node in config_nodes[curve_id].findall("./Segments/*/Quotes/Quote")
+            if node.text and node.text.strip()
+        }
+        for curve_id in selected_ids
+    }
+    cashflow_blocker = ""
+    if request.output_todays_market_calibration:
+        incomplete = tuple(sorted(
+            curve_id for curve_id in selected_ids
+            if computed_cashflow_ids[curve_id] != expected_cashflow_ids[curve_id]
+        ))
+        if incomplete:
+            cashflow_blocker = (
+                "requested calibration helper cashflows are incomplete for "
+                + ", ".join(incomplete)
+            )
     coverage = CurveBuildingCurvesCoverage(
         entrypoint_name, asof, request, selected_market_configuration, grid,
-        tuple(columns), hashes,
-        "requested calibration helper cashflows are not computed by this adapter"
-        if request.output_todays_market_calibration else "",
+        tuple(columns), hashes, cashflow_blocker,
     )
     for _, _, curve_id in selected:
         curve = curves[curve_id]

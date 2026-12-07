@@ -14,7 +14,10 @@ from ingot.adapters.report_inputs.curvebuilding_contracts import CurveBuildingCu
 from ingot.adapters.report_inputs.curvebuilding_discountratio_contracts import UnsupportedDiscountRatioExample
 from ingot.conventions.indices import make_index
 from ingot.reports.market_calibration import CalibrationHelper, YieldCalibration
-from ingot.reports.market_calibration_full import CalibrationCashflow
+from ingot.reports.market_calibration_full import (
+    CalibrationCashflow,
+    render_calibration_cashflows,
+)
 
 
 _DEFAULT_PERIODS = (
@@ -134,6 +137,41 @@ def _rate_helper_cashflows(
     return tuple(rows)
 
 
+def _calibration_cashflow_report(
+    resettable_groups: tuple[CurveBuildingRawCashflowGroup, ...],
+    rate_groups: tuple[RateHelperCashflowGroup, ...],
+    *,
+    asof: date,
+    helper_counts: tuple[tuple[str, int], ...],
+    requested: bool,
+) -> tuple[tuple[CalibrationCashflow, ...], str | None, tuple[str, ...]]:
+    """Render the helper CSV only when every selected source helper is captured."""
+    rows = _resettable_helper_cashflows(resettable_groups, asof=asof) + _rate_helper_cashflows(rate_groups)
+    expected = dict(helper_counts)
+    computed = {curve_id: 0 for curve_id, _ in helper_counts}
+    for group in resettable_groups + rate_groups:
+        computed[group.curve_id] = computed.get(group.curve_id, 0) + 1
+    if not requested:
+        return rows, None, ()
+    if computed == expected:
+        report = render_calibration_cashflows(
+            rows,
+            required_curve_ids=tuple(curve_id for curve_id, _ in helper_counts),
+            empty_curve_ids=tuple(curve_id for curve_id, count in helper_counts if count == 0),
+        )
+        return rows, report, ()
+    missing = sum(max(0, expected.get(curve_id, 0) - count)
+                  for curve_id, count in computed.items())
+    extra = sum(max(0, count - expected.get(curve_id, 0))
+                for curve_id, count in computed.items())
+    reason = (
+        "todaysmarketcalibration_cashflows.csv is incomplete: "
+        f"computed {sum(computed.values())} RateHelper ledgers ({len(rows)} rows); "
+        f"{missing} missing and {extra} unexpected helper ledgers"
+    )
+    return rows, None, (reason,)
+
+
 def _calibrations(
     selected: tuple[tuple[str, str, str], ...],
     curves: Mapping[str, object],
@@ -221,4 +259,5 @@ def _calibrations(
 __all__ = [
     "_ql_date", "_selected_curve_ids", "_ratio_dependencies", "_calibrations",
     "_resettable_helper_cashflows", "_rate_helper_cashflows",
+    "_calibration_cashflow_report",
 ]

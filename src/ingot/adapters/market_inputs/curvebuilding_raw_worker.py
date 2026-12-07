@@ -31,6 +31,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw_validation import (
     _validate_discount_ratio,
 )
 from ingot.adapters.market_inputs.curvebuilding_raw_cross_currency import _cross_currency_curves
+from ingot.adapters.market_inputs.curvebuilding_raw_cross_currency_roles import cross_currency_segments
 from ingot.adapters.market_inputs.curvebuilding_raw_domestic import _domestic_helpers
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflow,
@@ -73,10 +74,9 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
         _validate_discount_ratio(curves)
     required = _required_domestic_quotes(domestic_ids)
     if recipe == "discount-ratio":
-        required.update({"FX/RATE/EUR/USD"})
-        required.update(_series("FXFWD/RATE/EUR/USD/", ("3M", "6M", "9M", "12M")))
-        required.update(_series("CC_BASIS_SWAP/BASIS_SPREAD/USD/3M/EUR/3M/", ("2Y", "3Y", "4Y", "5Y", "7Y", "10Y", "15Y", "20Y", "30Y", "40Y", "50Y")))
-        required.update(_series("CC_BASIS_SWAP/BASIS_SPREAD/USD/3M/GBP/3M/", ("1Y", "2Y", "3Y", "4Y", "5Y", "7Y", "10Y", "15Y", "20Y", "30Y", "40Y", "50Y")))
+        for segment in cross_currency_segments(curve_config_raw):
+            required.update(segment.quote_keys)
+            required.add(segment.spot_rate_id)
     quote_values = _quotes(market_raw, required)
 
     ql.Settings.instance().evaluationDate = ql.Date(5, ql.February, 2016)
@@ -99,12 +99,13 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
         rate_helper_cashflows.extend(curve_cashflows)
     helper_cashflows = ()
     if recipe == "discount-ratio":
-        cross_curves, cross_pillars, helper_cashflows = _cross_currency_curves(
-            quote_values, sources.shared_curve_config, sources.conventions,
+        cross_curves, cross_pillars, helper_cashflows, cross_rate_cashflows = _cross_currency_curves(
+            quote_values, curve_config_raw, sources.shared_curve_config, sources.conventions,
             sources.market_data, sources.asof, curves_built, fixing_raw, conventions_raw,
         )
         curves_built.update(cross_curves)
         pillars.extend(cross_pillars)
+        rate_helper_cashflows.extend(cross_rate_cashflows)
 
     node_data = []
     for curve_id, curve in curves_built.items():

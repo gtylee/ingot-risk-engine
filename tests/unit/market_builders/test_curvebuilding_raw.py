@@ -76,21 +76,36 @@ def test_discount_ratio_curves_reprice_raw_quotes_and_combine_exactly():
                for group in closure.helper_cashflows)
     assert all(dict(group.fx_rates_to_base) == {"EUR": 1.132337, "USD": 1.0}
                for group in closure.helper_cashflows)
-    assert len(closure.rate_helper_cashflows) == 74
+    assert len(closure.rate_helper_cashflows) == 90
     assert Counter(group.helper_type for group in closure.rate_helper_cashflows) == {
         "OIS": 29,
         "Deposit": 9,
         "FRA": 7,
         "Swap": 14,
         "Tenor Basis Swap": 15,
+        "FX Forward": 4,
+        "XCCY Swap": 12,
     }
-    assert sum(len(group.cashflows) for group in closure.rate_helper_cashflows) == 3_163
+    assert sum(len(group.cashflows) for group in closure.rate_helper_cashflows) == 4_715
     assert {group.curve_id for group in closure.rate_helper_cashflows} == {
-        "GBP1D", "GBP3M", "GBP6M",
+        "GBP1D", "GBP3M", "GBP6M", "EUR-IN-USD", "GBP-IN-USD",
     }
+    domestic_groups = tuple(group for group in closure.rate_helper_cashflows
+                            if group.helper_type not in {"FX Forward", "XCCY Swap"})
     assert all(group.base_currency == "GBP"
                and dict(group.fx_rates_to_base) == {"GBP": 1.0}
-               for group in closure.rate_helper_cashflows)
+               for group in domestic_groups)
+    xccy_groups = tuple(group for group in closure.rate_helper_cashflows
+                        if group.helper_type == "XCCY Swap")
+    assert all(group.curve_id == "GBP-IN-USD" and group.base_currency == "USD"
+               and dict(group.fx_rates_to_base)["USD"] == 1.0
+               and dict(group.fx_rates_to_base)["GBP"] > 1.0
+               for group in xccy_groups)
+    fx_groups = tuple(group for group in closure.rate_helper_cashflows
+                      if group.helper_type == "FX Forward")
+    assert all(group.curve_id == "EUR-IN-USD" and group.base_currency == "USD"
+               and dict(group.fx_rates_to_base)["USD"] == 1.0
+               for group in fx_groups)
     eur = build_exposure_eur_closure(
         ExposureEurSources(
             SHARED / "curveconfig.xml",

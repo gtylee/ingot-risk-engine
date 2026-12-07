@@ -120,8 +120,6 @@ class CurveBuildingCurvesCoverage:
             )
         ):
             raise ValueError("CurveBuilding curves coverage manifest is incomplete")
-        if self.request.output_todays_market_calibration and not self.market_calibration_blocker:
-            raise ValueError("requested market calibration companion needs a capability result")
         if not self.request.output_todays_market_calibration and self.market_calibration_blocker:
             raise ValueError("unrequested market calibration companion cannot have a blocker")
         object.__setattr__(self, "grid", grid)

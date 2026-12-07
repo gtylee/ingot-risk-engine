@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import re
 from types import MappingProxyType
-from typing import Mapping
+from typing import Callable, Mapping
 
 import QuantLib as ql
 
@@ -280,6 +280,8 @@ def _bootstrap(
     extrapolate: bool,
     cashflow_base_currency: str | None = None,
     cashflow_discount_curve: ql.YieldTermStructure | None = None,
+    cashflow_factory: Callable[[str, float, ql.RateHelper,
+                                ql.YieldTermStructure], RateHelperCashflowGroup | None] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...],
            tuple[RateHelperCashflowGroup, ...]]:
     rows = tuple((key, quote, helper,
@@ -325,6 +327,13 @@ def _bootstrap(
                     curve=bootstrap_curve,
                     discount_curve=cashflow_curve,
                     base_currency=cashflow_base_currency,
+                )) is not None
+            )
+        if cashflow_factory is not None:
+            ordinary_groups += tuple(
+                group for key, quote, helper, _ in rows
+                if (group := cashflow_factory(
+                    key, quote, helper, bootstrap_curve
                 )) is not None
             )
         node_dates = sorted(set(dates))

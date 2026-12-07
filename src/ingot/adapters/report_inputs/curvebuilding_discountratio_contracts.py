@@ -114,7 +114,10 @@ class CurveBuildingDiscountRatioExample:
                 or (self.market_calibration_cashflows_report is not None
                     and not self.market_calibration_cashflows_report.startswith(
                         "#MarketObjectType,MarketObjectId,PillarDate,RateHelperType,MdLabel,"))
-                or (self.coverage.request.output_todays_market_calibration and not unsupported)
+                or (self.market_calibration_cashflows_report is not None
+                    and not self.coverage.request.output_todays_market_calibration)
+                or (self.market_calibration_cashflows_report is not None and unsupported)
+                or (not self.coverage.request.output_todays_market_calibration and unsupported)
                 or any(not isinstance(row, CalibrationCashflow)
                        for row in computed_helper_cashflows)
                 or len({(row.market_object_id, row.md_label, row.leg_no, row.cashflow_no)
