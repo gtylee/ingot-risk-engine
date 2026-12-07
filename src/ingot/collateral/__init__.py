@@ -1,14 +1,20 @@
 """Pure discrete bilateral cash variation margin mechanics."""
 from .types import (CsaTerms, MarginEventSchedule, CollateralStatePaths, CloseoutSchedule,
                     PaidCashflowLedger, GapCashflowAccumulationFactors, GapCashflowPaths,
-                    CollateralizedCloseoutPaths)
+                    CollateralizedCloseoutPaths, RawSymmetricMporPaths,
+                    DeflatedSymmetricMporPaths)
 from .margin import target_collateral, collateral_paths
 from .closeout import collateralized_closeout_paths
 from .adapter import collateral_paths_from_raw_marks, collateralized_closeout_from_raw_marks
 from .gap import accumulate_gap_cashflows
+from .symmetric import (symmetric_mpor_from_raw_marks, deflate_symmetric_mpor_paths,
+                        deflated_symmetric_mpor_from_raw_marks)
 
 __all__ = ["CsaTerms", "MarginEventSchedule", "CollateralStatePaths", "CloseoutSchedule",
            "PaidCashflowLedger", "GapCashflowAccumulationFactors", "GapCashflowPaths",
            "CollateralizedCloseoutPaths", "target_collateral", "collateral_paths",
            "collateralized_closeout_paths", "collateral_paths_from_raw_marks",
-           "collateralized_closeout_from_raw_marks", "accumulate_gap_cashflows"]
+           "collateralized_closeout_from_raw_marks", "accumulate_gap_cashflows",
+           "RawSymmetricMporPaths", "DeflatedSymmetricMporPaths",
+           "symmetric_mpor_from_raw_marks", "deflate_symmetric_mpor_paths",
+           "deflated_symmetric_mpor_from_raw_marks"]

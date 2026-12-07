@@ -34,9 +34,56 @@ collateral shortfall and exposure in numeraire-deflated units (the t0
 numeraire is one). This kernel accepts raw `TradeMarkCube` marks, subtracts
 collateral in raw currency, and leaves closeout deflation to a separate typed
 handoff. It is not a drop-in reproduction of the native cube calculation.
-The original gate needs an explicit coordinate decision and bridge, with t0
-and numeraire identity preserved, before a like-for-like comparison can be
-claimed.
+The symmetric-MPOR bridge below now provides an explicit raw-to-deflated
+default-date handoff for synthetic, same-currency marks. A source adapter still
+has to bind native cube coordinates, the t0 balance and exact event grid before
+a like-for-like comparison can be claimed.
+
+## Typed symmetric-MPOR default-date bridge
+
+`symmetric_mpor_from_raw_marks()` accepts only raw `TradeMarkCube` inputs. It
+checks scenario, currency, measure, clock and ordered paths; sums trades within
+the requested netting set; runs the raw-unit VM ledger; and returns
+`RawSymmetricMporPaths`. Each event uses the mark on its **default date**:
+`raw_exposure(t) = netting_set_mark(t) - settled_collateral(t)`. It does not
+substitute the later closeout mark. The supplied closeout date must be exactly
+the configured calendar-day settlement lag after default and exist on the
+same exact mark grid.
+
+The raw result keeps settled collateral and outstanding pending VM in separate
+currency-unit fields. A call made on default date remains pending until its
+contractual settlement date and is not treated as received collateral at
+default. The output fixes `cashflow_mode="BothPay"`; typed gap-cashflow inputs,
+when supplied, retain their amounts and payment provenance as **excluded**.
+They do not change the symmetric default-date exposure. Passing another
+cashflow mode fails closed.
+
+`deflate_symmetric_mpor_paths()` consumes only `RawSymmetricMporPaths` and
+`NumerairePaths`; it divides the default-date exposure, frozen settled balance
+and pending balance by the exact `N(default_date)` once. The resulting
+`DeflatedSymmetricMporPaths` records those divisors and retains the source raw
+paths. `NumerairePaths` requires `N(0)=1`, and the bridge rejects a missing
+default date rather than interpolating. It rejects an already-deflated mark
+cube at the collateralization boundary and rejects a second deflation. The
+general `CollateralizedCloseoutPaths` contract remains separate: it uses
+closeout-date marks, can add accumulated gap cashflows and deflates at closeout.
+
+This matches the selected coordinate formula for ORE-style symmetric default
+NPV, `(V(t) - C_settled(t)) / N(t)`, while keeping raw CSA state distinct from
+the deflated exposure. The pinned PythonORE source at commit
+`e2dff507ce68d30a8f23aa067f4a7112270bf635` documents `NPV/N` in
+`src/pythonore/compute/irs_xva_utils.py::deflate_lgm_npv_paths()` and applies no
+extra discount weight for `exposure_discounting="numeraire_deflated"` in
+`compute_xva_from_exposure_profile()`. Its
+`src/pythonore/runtime/exposure_profiles.py::build_ore_exposure_profile_from_paths()`
+also anchors t0 exposure to valuation paths rather than a later closeout mark.
+These are source conventions and math checks only, not evidence that the native
+cube/collateral adapter is at parity.
+
+The callable bridge currently requires raw marks for collateral calls. It does
+not recover raw marks from `DiscountedMarkCube`, infer an account opening
+balance, create daily calls, interpolate the source 2W cube, produce pathwise
+EONIA accrual, or integrate the returned event paths into CVA/DVA reports.
 
 Pinned `CollatExposureHelper::collateralBalancePaths()` initializes each
 scenario account at the t0 margin requirement. It does not start from an
@@ -79,10 +126,11 @@ adapter must bind that setting and avoid adding those flows a second time.
 There is a second convention boundary: pinned `CollatExposureHelper` delays
 margin settlement by the MPR for `Symmetric`, while
 `NettedExposureCalculator` uses the default-date NPV for that calculation.
-This kernel instead forms raw closeout-date value plus supplied gap cashflows
-less frozen collateral. That closeout result is a distinct mathematical
-contract; do not label it as the source `exposure_nettingset_*` result without
-implementing and checking the source calculation path.
+The generic closeout kernel instead forms raw closeout-date value plus supplied
+gap cashflows less frozen collateral. That closeout result is a distinct
+mathematical contract; do not label it as the source
+`exposure_nettingset_*` result without implementing and checking the source
+calculation path.
 
 The account is closed after `min(netting-set maturity, last cube date) + MPR`;
 the source helper then closes it one calendar day later. Carrying collateral
@@ -90,11 +138,12 @@ past that cutoff changes the requested exposure profile.
 
 ## Deferred report and allocation work
 
-This kernel returns raw closeout exposure per netting set. The integration
-layer must use the same source event date for default probability, the exact
-closeout date's numeraire for one-time deflation, and the source `BothPay`
-cashflow mode. It then computes EPE/ENE/PFE and CVA in the requested report
-layer. Pinned ORE selects PFE index `floor(q * (samples - 1) + 0.5)` after
+The generic closeout kernel returns raw closeout exposure per netting set. Its
+integration layer uses the closeout date's numeraire once. The symmetric-MPOR
+bridge instead carries its own default-date deflated type and `BothPay` mode.
+Report integration must keep these contracts distinct before computing
+EPE/ENE/PFE and CVA. Pinned ORE selects PFE index
+`floor(q * (samples - 1) + 0.5)` after
 sorting path exposures and clips negative PFE to zero.
 
 `allocationMethod=Marginal` is not implemented by this collateral kernel.
@@ -112,9 +161,9 @@ the native report precision.
 
 The current scalar `CsaTerms` represents equal pay/receive MTA and one
 same-currency rate with zero spread. The original example happens to have
-equal MTAs in both directions and zero spreads, but daily pathwise EONIA,
-direction-specific spreads, daily source call-date generation, MPR payment
-dates, source cube interpolation, account closure, consumer cashflow mode,
-XVA/report generation and marginal allocation remain integration work.
-Initial margin, independent amounts, haircuts and cross-currency collateral
-also remain outside this kernel.
+equal MTAs in both directions and zero spreads. The symmetric kernel supports
+the `BothPay` branch, but binding the consumer's resolved mode, daily pathwise
+EONIA, direction-specific spreads, daily source call-date generation, source
+cube interpolation, account closure, XVA/report generation and marginal
+allocation remain integration work. Initial margin, independent amounts,
+haircuts and cross-currency collateral also remain outside this kernel.

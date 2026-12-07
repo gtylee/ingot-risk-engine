@@ -7,9 +7,11 @@ from ._validation import _ordered_dates, _matrix, _validate_identity_currency
 from .margin_types import CsaTerms, MarginEventSchedule, CollateralStatePaths
 from .closeout_types import CloseoutSchedule, CollateralizedCloseoutPaths
 from .gap_types import PaidCashflowLedger, GapCashflowAccumulationFactors, GapCashflowPaths
+from .symmetric_types import RawSymmetricMporPaths, DeflatedSymmetricMporPaths
 
 __all__ = [
     "CsaTerms", "MarginEventSchedule", "CollateralStatePaths",
     "CloseoutSchedule", "CollateralizedCloseoutPaths",
     "PaidCashflowLedger", "GapCashflowAccumulationFactors", "GapCashflowPaths",
+    "RawSymmetricMporPaths", "DeflatedSymmetricMporPaths",
 ]
