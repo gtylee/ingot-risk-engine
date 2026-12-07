@@ -18,6 +18,7 @@ from typing import Mapping
 import numpy as np
 
 from ingot.curve_views import curve_fingerprint
+from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F, DiscountCurve, parameter_fingerprint
@@ -60,7 +61,7 @@ class LgmScenarioMarket:
     projection_curves: Mapping[str, LgmCurveBinding]
     conditional_discount_curves: Mapping[str, DiscountCurve] | None = None
     conditional_projection_curves: Mapping[str, DiscountCurve] | None = None
-    conditional_curve_grid_sha256: str = ""
+    conditional_curve_grid: ScenarioCurveGrid | None = None
 
     def __post_init__(self) -> None:
         paths, spec = self.paths, self.spec
@@ -71,7 +72,7 @@ class LgmScenarioMarket:
         conditional_projections = dict(self.conditional_projection_curves or {})
         validate_conditional_curve_views(
             paths, discounts, projections, conditional_discounts,
-            conditional_projections, self.conditional_curve_grid_sha256,
+            conditional_projections, self.conditional_curve_grid,
         )
         currencies = spec.currencies
         if (paths.measure != "LGM" or paths.identity.measure != "LGM"

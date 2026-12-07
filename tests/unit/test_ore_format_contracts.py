@@ -45,3 +45,14 @@ def test_xva_net_and_trade_absence_signed_funding_and_exact_columns() -> None:
     assert lines[2].count("#N/A") == len(TRADE_ABSENT)
     with pytest.raises(ValueError, match="absence"):
         render_xva("EUR", (rows[0], XvaRow("T1", "N1", "EUR", "None", dict(trade, CVA=None))))
+
+
+def test_xva_netting_row_marks_uncomputed_adjustments_unavailable():
+    values = {field: None for field in XVA_FIELDS}
+    values.update({"CVA": 2.5, "AllocatedCVA": 2.5,
+                   "BaselEPE": 3.0, "BaselEEPE": 3.5})
+    text = render_xva("EUR", (XvaRow(None, "N1", "EUR", "None", values),))
+    row = text.splitlines()[1].split(",")
+    assert row[2] == "2.50"
+    assert row[5] == "#N/A"
+    assert row.count("#N/A") == len(XVA_FIELDS) - 4

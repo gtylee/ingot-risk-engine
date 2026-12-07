@@ -195,6 +195,11 @@ class _GridCurveView:
             raise ValueError(f"curve {self._reference} does not allow source extrapolation to {value_date}")
         return self._source_discount(value_date)
 
+    @property
+    def term_structure(self):
+        """Expose the selected QuantLib curve for sampling-recipe validation."""
+        return self._curve
+
     def instantaneous_forward(self, time: float) -> float:
         index = self._index(time)
         if index == 0:

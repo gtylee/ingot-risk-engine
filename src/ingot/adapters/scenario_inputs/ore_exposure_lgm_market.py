@@ -98,7 +98,6 @@ def build_ore_lgm_scenario_market(
     if selected_market.scenario_curve_grid is None:
         conditional_discounts = {}
         conditional_projections = {}
-        grid_digest = ""
     else:
         conditional_discounts = {
             currency: conditional_view(reference, forwarding=False, currency=currency)
@@ -109,10 +108,9 @@ def build_ore_lgm_scenario_market(
                                    currency=index.split("-", 1)[0])
             for index, reference in source.forward_references
         }
-        grid_digest = selected_market.scenario_curve_grid.digest
     return LgmScenarioMarket(
         generated.scenarios, spec, discounts, projections,
-        conditional_discounts, conditional_projections, grid_digest,
+        conditional_discounts, conditional_projections, selected_market.scenario_curve_grid,
     )
 
 

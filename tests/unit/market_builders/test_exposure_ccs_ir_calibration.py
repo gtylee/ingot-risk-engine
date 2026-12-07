@@ -32,7 +32,9 @@ from ingot.adapters.product_inputs.ore_ccs import _index, compile_exposure_ccs
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.report_inputs.exposure_ccs_xva_source import source_netting_contract
 from ingot.adapters.scenario_inputs.ore_exposure_paths import generate_ore_exposure_paths
+from ingot.adapters.scenario_inputs.ore_exposure_paths import _GridCurveView
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
@@ -205,6 +207,42 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         "3M", "6M", "1Y", "2Y", "3Y", "4Y", "5Y", "7Y",
         "10Y", "12Y", "15Y", "20Y",
     )
+    # Copied source/grid labels cannot make a changed sampled curve valid, and
+    # every configured discount/projection role must have a sampled view.
+    valid_market = run.pricing_market
+    valid_usd = valid_market.conditional_discount_curves["USD"]
+    raw_sampled = valid_usd.term_structure
+    ql_asof_for_grid = raw_sampled.referenceDate()
+    node_dates = [ql_asof_for_grid]
+    node_dates.extend(ql_asof_for_grid + ql.Period(token)
+                      for token in selected_market.scenario_curve_grid.tenors)
+    node_discounts = [float(raw_sampled.discount(day)) for day in node_dates]
+    node_discounts[3] *= 0.96
+    changed_term = ql.DiscountCurve(node_dates, node_discounts,
+                                    raw_sampled.dayCounter())
+    if raw_sampled.allowsExtrapolation():
+        changed_term.enableExtrapolation()
+    usd_reference = dict(source.scenario_discount_references)["USD"]
+    changed_usd = _GridCurveView(
+        usd_reference, changed_term, source,
+        selected_market.object_provenance[usd_reference],
+        model_day_counter=dict(source.rate_params)["USD"].model_day_counter,
+    )
+    changed_usd.source_curve_fingerprint = valid_usd.source_curve_fingerprint
+    changed_usd.scenario_curve_grid_sha256 = selected_market.scenario_curve_grid.digest
+    changed_discount_views = dict(valid_market.conditional_discount_curves)
+    changed_discount_views["USD"] = changed_usd
+    with pytest.raises(ValueError, match="sampled values differ"):
+        replace(valid_market, conditional_discount_curves=changed_discount_views)
+
+    partial_discounts = dict(valid_market.conditional_discount_curves)
+    partial_discounts.pop("USD")
+    with pytest.raises(ValueError, match="complete configured role set"):
+        replace(valid_market, conditional_discount_curves=partial_discounts)
+    partial_projections = dict(valid_market.conditional_projection_curves)
+    partial_projections.pop(next(iter(partial_projections)))
+    with pytest.raises(ValueError, match="complete configured role set"):
+        replace(valid_market, conditional_projection_curves=partial_projections)
     calibration_references = tuple(
         (currency, ir_inputs.baskets[f"IR:{currency}"].discount_curve_reference)
         for currency, _reference in source.model_discount_references
@@ -300,7 +338,7 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         for trade, expected in checkpoint.asof_npv_eur.items()
     }
     assert min(map(abs, t0_differences.values())) > 100.0, t0_differences
-    assert run.pricing_market.conditional_curve_grid_sha256 == selected_market.scenario_curve_grid.digest
+    assert run.pricing_market.conditional_curve_grid == selected_market.scenario_curve_grid
     for trade in checkpoint.asof_npv_eur:
         np.testing.assert_allclose(
             marks.marks[trade][0], marks.marks[trade][0, 0], rtol=0, atol=0.0)
@@ -366,3 +404,44 @@ def _assembly_source_files(ccs_ir_inputs):
     assembly, _role, market, _bound = ccs_ir_inputs
     assert set(market.source_sha256) <= set(assembly.source_files)
     return dict(assembly.source_files)
+
+
+def test_original_ccs_netting_contract_rejects_duplicate_policy_fields(
+    ccs_ir_inputs, tmp_path,
+):
+    assembly, _role, _market, _bound = ccs_ir_inputs
+    ore_bytes = assembly.entrypoint.read_bytes()
+    ore_root = ET.fromstring(ore_bytes)
+    xva = ore_root.find("./Analytics/Analytic[@type='xva']")
+    assert xva is not None
+    params = {node.attrib.get("name"): (node.text or "").strip()
+              for node in xva.findall("./Parameter")}
+    csa_filename = params["csaFile"]
+    original_csa = (assembly.entrypoint.parent / csa_filename).read_bytes()
+    local_entrypoint = tmp_path / "ore_ccs.xml"
+    local_csa = tmp_path / csa_filename
+    local_entrypoint.write_bytes(ore_bytes)
+    local_assembly = replace(assembly, entrypoint=local_entrypoint)
+
+    local_csa.write_bytes(original_csa)
+    _path, _params, _book, _counterparty, netting_id, _digest = source_netting_contract(
+        local_assembly)
+
+    cases = (
+        (None, "./ActiveCSAFlag", "ActiveCSAFlag", "true"),
+        ("./CSADetails", "./CSACurrency", "CSACurrency", "USD"),
+        ("./CSADetails", "./MarginPeriodOfRisk", "MarginPeriodOfRisk", "1D"),
+    )
+    for parent_path, selector, tag, conflicting_value in cases:
+        csa_root = ET.fromstring(original_csa)
+        definition = next(
+            node for node in csa_root.findall("./NettingSet")
+            if (node.findtext("./NettingSetId") or "").strip() == netting_id)
+        parent = definition if parent_path is None else definition.find(parent_path)
+        assert parent is not None and parent.find(selector) is not None
+        duplicate = ET.Element(tag)
+        duplicate.text = conflicting_value
+        parent.append(duplicate)
+        local_csa.write_bytes(ET.tostring(csa_root, encoding="utf-8"))
+        with pytest.raises(UnsupportedInputError, match="exactly one"):
+            source_netting_contract(local_assembly)

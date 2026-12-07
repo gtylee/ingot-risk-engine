@@ -77,9 +77,10 @@ def source_netting_contract(assembly):
         if definition is None:
             raise UnsupportedInputError("CCS portfolio netting set is not defined by source CSA file")
         details = _one(definition, "./CSADetails", "CCS CSA details")
-        if ((definition.findtext("./ActiveCSAFlag") or "").strip().casefold() != "false"
-                or (details.findtext("./CSACurrency") or "").strip().upper() != "EUR"
-                or (details.findtext("./MarginPeriodOfRisk") or "").strip() != "0W"):
+        active_csa = (_one(definition, "./ActiveCSAFlag", "CCS CSA active flag").text or "").strip()
+        csa_currency = (_one(details, "./CSACurrency", "CCS CSA currency").text or "").strip()
+        mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
+        if (active_csa.casefold() != "false" or csa_currency.upper() != "EUR" or mpor != "0W"):
             raise UnsupportedInputError("CCS XVA route supports only inactive EUR CSA with zero MPOR")
         return path, params, book, counterparty, netting_set, sha256(path.read_bytes()).hexdigest()
     except (OSError, ET.ParseError) as exc:

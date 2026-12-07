@@ -29,7 +29,7 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
             contract_maturity=run.portfolio_maturity, key=trade_id, netting=False,
         )
         trade_rows[trade_id] = rows
-    values = {field: 0.0 for field in XVA_FIELDS}
+    values = {field: None for field in XVA_FIELDS}
     values.update({
         "CVA": run.closeout.cva, "DVA": run.closeout.dva,
         "AllocatedCVA": run.closeout.cva, "AllocatedDVA": run.closeout.dva,

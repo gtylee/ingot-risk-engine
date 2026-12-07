@@ -17,6 +17,8 @@ TRADE_ABSENT = frozenset(("COLVA", "MVA", "OurKVACCR", "TheirKVACCR", "OurKVACVA
 
 @dataclass(frozen=True, slots=True)
 class XvaRow:
+    """One report row; ``None`` is serialized as ORE's explicit ``#N/A``."""
+
     trade_id: str | None
     netting_set_id: str
     currency: str
@@ -51,7 +53,7 @@ def render_xva(reporting_currency: str, rows: Sequence[XvaRow]) -> str:
         values = []
         for field in XVA_FIELDS:
             value = row.values[field]
-            if value is None and (trade is None or field not in TRADE_ABSENT):
+            if value is None and trade is not None and field not in TRADE_ABSENT:
                 raise ValueError(f"{field} absence is unsupported for this XVA row")
             if trade is not None and field in TRADE_ABSENT and value is not None:
                 raise ValueError(f"{field} is unavailable on trade XVA rows")
