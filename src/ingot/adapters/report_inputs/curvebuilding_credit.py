@@ -118,6 +118,9 @@ def _spread_series(
         discount_source_digests={configured: source_digest},
         validate_instruments=False,
     )
+    # ORE copies SpreadCDS pillar survivals into a LogLinear survival curve.
+    # The typed bootstrap sampler applies the same interpolation; HazardRate
+    # definitions use the separate backward-flat hazard builder below.
     survival = result.survival(tuple(day for _, day in grid), obligor=parsed.obligor)
     return survival, (len(result.quote_residuals), max(abs(value) for value in result.quote_residuals))
 

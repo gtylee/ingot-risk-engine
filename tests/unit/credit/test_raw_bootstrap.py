@@ -1,5 +1,6 @@
-from datetime import date
 import json
+from datetime import date
+from math import exp, log
 import subprocess
 import sys
 
@@ -75,6 +76,23 @@ def test_source_helper_bootstrap_can_skip_only_independent_trade_reconstruction(
     )
     assert result.quote_residuals == pytest.approx((0.0, 0.0, 0.0), abs=1e-12)
     assert result.instrument_residuals == ()
+
+
+def test_spread_cds_sampling_interpolates_survival_probabilities_loglinearly():
+    raw = parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                  conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+    curve = bootstrap_spread_cds(
+        raw, discount_curves={"Yield/USD/OIS": discount()},
+        discount_source_digests={"Yield/USD/OIS": DIGEST}, validate_instruments=False,
+    )
+    query = date(2026, 7, 5)
+    first_pillar = curve.pillar_dates[0]
+    assert ASOF < query < first_pillar
+    counter = ql.Actual365Fixed()
+    elapsed = counter.yearFraction(ql.Date.from_date(ASOF), ql.Date.from_date(query))
+    width = counter.yearFraction(ql.Date.from_date(ASOF), ql.Date.from_date(first_pillar))
+    expected = exp(log(curve.pillar_survival[0]) * elapsed / width)
+    assert curve.survival((query,), obligor="BANK") == pytest.approx((expected,), abs=1e-15)
 
 
 def test_missing_quote_recovery_and_discount_mapping_fail_closed():
