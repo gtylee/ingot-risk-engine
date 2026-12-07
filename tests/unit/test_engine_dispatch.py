@@ -23,6 +23,12 @@ ORIGINAL_ENTRYPOINTS = (
     "Examples/CurveBuilding/Input/ore_consistency_ois.xml",
     "Examples/MarketRisk/Input/ore_sensi.xml",
 )
+ORIGINAL_REPORT_CAPABILITIES = {
+    "Examples/Exposure/Input/ore_fx.xml": "exposure_fx_deterministic",
+    "Examples/Exposure/Input/ore_fra.xml": "exposure_fra_deterministic",
+    "Examples/Exposure/Input/ore_capfloor.xml": "exposure_capfloor_deterministic",
+    "Examples/MarketRisk/Input/ore_sensi.xml": "market_risk_sensitivity",
+}
 
 
 def test_original_eleven_entrypoints_dispatch_source_bounded_capabilities():
@@ -38,6 +44,10 @@ def test_original_eleven_entrypoints_dispatch_source_bounded_capabilities():
             assert decision.status is EngineCapabilityStatus.RESOLVED
             assert decision.capability == "curvebuilding_discount_ratio"
             assert decision.prepared_result is not None
+        elif relative in ORIGINAL_REPORT_CAPABILITIES:
+            assert decision.status is EngineCapabilityStatus.RESOLVED, relative
+            assert decision.capability == "original_cli_reports"
+            assert decision.prepared_result.capability == ORIGINAL_REPORT_CAPABILITIES[relative]
         else:
             assert decision.status is EngineCapabilityStatus.NOT_APPLICABLE, relative
             assert decision.request is None

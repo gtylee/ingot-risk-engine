@@ -172,7 +172,9 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
     if request is not None and output_dir != request.output_root:
         raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
 
-    if dispatch.capability == "curvebuilding_discount_ratio":
+    if dispatch.capability == "original_cli_reports":
+        report_names = tuple(dispatch.prepared_result.publication_contents)
+    elif dispatch.capability == "curvebuilding_discount_ratio":
         from ingot.adapters.curvebuilding_discountratio_cli import available_report_contents
 
         if dispatch.prepared_result is None:
@@ -258,6 +260,23 @@ def _ordinary_run(ore_xml: Path) -> int:
             raise ValueError(dispatch.error or "invalid supported ORE request")
         configuration = _plan_ordinary_publication(ore_xml, dispatch)
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
+            if dispatch.capability == "original_cli_reports":
+                from ingot.adapters.original_cli_reports import publish_original_cli_reports
+
+                manifest = publish_original_cli_reports(
+                    dispatch.prepared_result, configuration.output_dir)
+                if manifest.get("ordinary_request_complete") is True:
+                    message = "Computed all requested deterministic analytics."
+                    _write_cli_log(ore_xml, status="complete", message=message,
+                                   configuration=configuration)
+                    print(f"INGOT priced requested deterministic analytics; wrote outputs to "
+                          f"{manifest.get('output_path', 'configured outputPath')}.")
+                    return 0
+                message = f"Original request remains incomplete ({manifest.get('diagnostic', '')})."
+                _write_cli_log(ore_xml, status="incomplete", message=message,
+                               configuration=configuration)
+                return _error(f"INGOT published supported raw reports; {message}")
+
             if dispatch.capability == "curvebuilding_discount_ratio":
                 from ingot.adapters.curvebuilding_discountratio_cli import (
                     run_discountratio_reports,
