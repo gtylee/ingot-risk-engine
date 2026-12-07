@@ -11,32 +11,14 @@ import csv
 import io
 import math
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date
-from hashlib import sha256
-from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
-import QuantLib as ql
-from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
-from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 class ExposureEuropeanSwaptionError(ValueError):
     """The pinned Exposure European swaption slice cannot be represented."""
-
-_PINNED_SHA256 = {
-    "oreXml": "32b42ea8f6b9ac8cdb3be6aa83132f55912f9d975dd91c89561b178227787ad4",
-    "portfolioFile": "fe96de15ecbec7428da5b3e12006cd03da28897f4ee4fb274b829098a5ca9d66",
-    "marketConfigFile": "efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433",
-    "fixingDataFile": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7",
-    "pricingEnginesFile": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
-    "curveConfigFile": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f",
-    "conventionsFile": "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef",
-    "marketDataFile": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
-}
 
 _SUPPORTED_EUROPEAN_IDS = (
     "EuropeanSwaptionCash",

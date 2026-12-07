@@ -19,45 +19,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 import QuantLib as ql
-from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _maturity_time
-from ingot.adapters.report_inputs.exposure_european_swaption_types import EuropeanSwaptionContract, ExposureEuropeanSwaptionError, _PINNED_SHA256, _SUPPORTED_EUROPEAN_IDS
-
-def _read_setup_paths(ore_xml: Path) -> tuple[ET.Element, dict[str, Path]]:
-    try:
-        raw = ore_xml.read_bytes()
-        root = ET.fromstring(raw)
-    except (OSError, ET.ParseError) as exc:
-        raise ExposureEuropeanSwaptionError("cannot read source ORE entrypoint") from exc
-    if root.tag != "ORE":
-        raise ExposureEuropeanSwaptionError("pinned ORE root is required")
-    setup = root.find("Setup")
-    if setup is None:
-        raise ExposureEuropeanSwaptionError("ORE Setup is missing")
-    paths: dict[str, Path] = {}
-    for name in _PINNED_SHA256:
-        if name == "oreXml":
-            paths[name] = ore_xml.resolve()
-            continue
-        matches = setup.findall(f"./Parameter[@name='{name}']")
-        if len(matches) != 1 or not (matches[0].text or "").strip():
-            raise ExposureEuropeanSwaptionError(f"ORE Setup {name} is missing")
-        paths[name] = (ore_xml.parent / matches[0].text.strip()).resolve()
-    return root, paths
-
-def _check_source_identities(paths: Mapping[str, Path]) -> dict[str, str]:
-    digests: dict[str, str] = {}
-    for key, expected in _PINNED_SHA256.items():
-        try:
-            digest = sha256(paths[key].read_bytes()).hexdigest()
-        except OSError as exc:
-            raise ExposureEuropeanSwaptionError(f"pinned source {key} is unavailable") from exc
-        if digest != expected:
-            raise ExposureEuropeanSwaptionError(f"source {key} differs from the pinned Exposure fixture")
-        digests[key] = digest
-    return digests
+from ingot.adapters.report_inputs.exposure_european_swaption_types import (
+    EuropeanSwaptionContract, ExposureEuropeanSwaptionError, _SUPPORTED_EUROPEAN_IDS,
+)
 
 def _text(node: ET.Element, path: str, label: str) -> str:
     value = node.findtext(path)

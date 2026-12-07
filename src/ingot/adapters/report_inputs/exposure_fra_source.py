@@ -20,7 +20,6 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraPricingDiagnostic,
     price_original_exposure_fra,
 )
-from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 from ingot.adapters.report_inputs.exposure_fra_types import ExposureFraReportError
 
 def _date(value: str) -> date:

@@ -198,7 +198,7 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
 
     curves = analytics.get("curves")
     if curves is not None and curves.active:
-        coverage = inspect_original_curves_report(entrypoint)
+        coverage = inspect_original_curves_report(source.market)
         missing = tuple(column.name for column in coverage.columns if not column.computed)
         blockers = tuple(f"curve object {name} is not built from the pinned Exposure market" for name in missing)
         if coverage.market_calibration_blocker:

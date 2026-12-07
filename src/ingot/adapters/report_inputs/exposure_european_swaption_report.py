@@ -18,16 +18,17 @@ from types import MappingProxyType
 from typing import Mapping
 import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
 from ingot.reports.ore_csv_schema import _maturity_time
-from ingot.reports.ore_request import OreReportRequestError
+from ingot.reports.ore_request import OreReportRequest, OreReportRequestError
+from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.report_inputs.exposure_european_swaption_results import _result_sets
 from ingot.adapters.report_inputs.exposure_european_swaption_schedule import _ql_date
-from ingot.adapters.report_inputs.exposure_european_swaption_source import _check_source_identities, _contracts, _read_setup_paths, _surface
+from ingot.adapters.report_inputs.exposure_european_swaption_source import _contracts, _surface
 from ingot.adapters.report_inputs.exposure_european_swaption_types import EuropeanSwaptionContract, EuropeanSwaptionPrice, ExposureEuropeanSwaptionError, ExposureEuropeanSwaptionReport
 from ingot.adapters.report_inputs.exposure_european_swaption_valuation import _price_contract
 
@@ -58,12 +59,8 @@ def _render_flows(prices: tuple[EuropeanSwaptionPrice, ...]) -> str:
         rows, number_format=OreCashflowNumberFormat.SOURCE_SIGNIFICANT,
     )
 
-def _analytic_scope(root: ET.Element) -> tuple[tuple[str, str], ...]:
-    try:
-        request = read_ore_report_request(root)
-        active = request.active_by_name
-    except OreReportRequestError as exc:
-        raise ExposureEuropeanSwaptionError(str(exc)) from exc
+def _analytic_scope(request: OreReportRequest) -> tuple[tuple[str, str], ...]:
+    active = request.active_by_name
     expected = {"npv", "cashflow", "curves", "calibration", "simulation", "xva"}
     if set(active) != expected:
         raise ExposureEuropeanSwaptionError("pinned active analytic set differs")
@@ -92,12 +89,21 @@ def _build_exposure_european_swaption_report(ore_xml: Path) -> ExposureEuropeanS
     for the active whole-portfolio ``npv.csv`` and ``flows.csv`` files.
     """
     ore_xml = Path(ore_xml).resolve()
-    root, paths = _read_setup_paths(ore_xml)
-    blocked_analytics = _analytic_scope(root)
-    source_sha256 = _check_source_identities(paths)
-    # Reuse the independently checked source market builders and resolved
-    # pricing role; no curve name is treated as evidence without this closure.
-    market = assemble_exposure_market(ore_xml)
+    try:
+        root = ET.fromstring(ore_xml.read_bytes())
+        request = read_ore_report_request(root)
+    except (OSError, ET.ParseError, OreReportRequestError) as exc:
+        raise ExposureEuropeanSwaptionError(f"cannot read source ORE report request: {exc}") from exc
+    blocked_analytics = _analytic_scope(request)
+    try:
+        market = assemble_exposure_market(ore_xml)
+    except ExposureMarketAssemblyError as exc:
+        raise ExposureEuropeanSwaptionError(str(exc)) from exc
+    market.assert_sources_unchanged()
+    if market.report_request != request:
+        raise ExposureEuropeanSwaptionError("source ORE report request changed during market assembly")
+    paths = market.source_files
+    source_sha256 = dict(market.source_sha256)
     if market.asof != date(2016, 2, 5):
         raise ExposureEuropeanSwaptionError("only the pinned 2016-02-05 Exposure valuation date is supported")
     role = market.roles.get("pricing")

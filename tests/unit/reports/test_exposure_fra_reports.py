@@ -35,8 +35,21 @@ def test_alternate_source_report_base_fails_before_pinned_market_valuation(tmp_p
 
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")
-def test_original_fra_reports_are_source_bound_and_preserve_incomplete_analytics():
+def test_original_fra_reports_are_source_bound_and_reuse_the_priced_market(monkeypatch):
+    from ingot.adapters.scenario_inputs import exposure_fra_diagnostic as fra_pricing
+    from ingot.adapters.report_inputs import original_curves as curves_report
+
+    original_assemble = fra_pricing.assemble_exposure_market
+    assembly_calls = []
+
+    def counted_assemble(*args, **kwargs):
+        assembly_calls.append(args[0])
+        return original_assemble(*args, **kwargs)
+
+    monkeypatch.setattr(fra_pricing, "assemble_exposure_market", counted_assemble)
+    monkeypatch.setattr(curves_report, "assemble_exposure_market", counted_assemble)
     bundle = render_original_exposure_fra_reports(ORIGINAL)
+    assert assembly_calls == [ORIGINAL.resolve()]
     assert bundle.source_entrypoint_sha256 == sha256(ORIGINAL.read_bytes()).hexdigest()
     assert bundle.valuation_digest
     assert len(bundle.market_source_sha256) >= 8

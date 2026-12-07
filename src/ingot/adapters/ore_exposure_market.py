@@ -124,17 +124,22 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         raise ExposureMarketAssemblyError("ORE root is required")
     try:
         report_request = read_ore_report_request(root)
+        case = entrypoint.stem.removeprefix("ore_")
+        pinned = _PINNED_ENTRYPOINTS.get(case)
+        if pinned is None or ore_digest != pinned[0]:
+            raise ExposureMarketAssemblyError(
+                "source oreXml differs from the pinned Exposure fixture; "
+                "modified or unsupported Exposure entrypoint or input source")
         asof, source_files, simulation_source = resolve_exposure_source_files(
             entrypoint, root, report_request)
+    except ExposureMarketAssemblyError:
+        raise
     except (ExposureSourceError, OreReportRequestError) as exc:
         raise ExposureMarketAssemblyError(str(exc)) from exc
     paths = {name: path for name, path in source_files.items() if name != "simulationFile"}
     digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
     digests["oreXml"] = ore_digest
-    case = entrypoint.stem.removeprefix("ore_")
-    pinned = _PINNED_ENTRYPOINTS.get(case)
-    if (pinned is None or digests["oreXml"] != pinned[0]
-            or digests["portfolioFile"] != pinned[1]
+    if (digests["portfolioFile"] != pinned[1]
             or digests["marketConfigFile"] != _PINNED_MARKET_CONFIG_SHA256
             or digests["fixingDataFile"] != _PINNED_FIXINGS_SHA256
             or digests["pricingEnginesFile"] != _PINNED_ENGINES_SHA256):

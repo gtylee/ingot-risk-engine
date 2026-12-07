@@ -18,7 +18,6 @@ from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 import QuantLib as ql
-from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_cashflow import OreCashflowReportRow
