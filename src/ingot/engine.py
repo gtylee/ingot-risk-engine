@@ -41,6 +41,23 @@ class EngineCapabilityDispatch:
     error: str | None = None
 
 
+def _entrypoint_working_directory(
+    ore_xml: Path, working_directory: Path | None,
+) -> Path:
+    """Resolve relative ORE paths consistently for direct and CLI calls.
+
+    The ordinary CLI treats an entrypoint under an ``Input`` directory as a
+    request rooted at that directory's parent. Keep the engine dispatcher on
+    the same source-relative contract when callers omit an explicit base.
+    """
+    if working_directory is not None:
+        return Path(working_directory).resolve()
+    entrypoint = Path(ore_xml).resolve()
+    if entrypoint.parent.name.casefold() == "input":
+        return entrypoint.parent.parent
+    return entrypoint.parent
+
+
 def dispatch_ore_capability(
     ore_xml: Path, *, working_directory: Path | None = None,
 ) -> EngineCapabilityDispatch:
@@ -57,11 +74,12 @@ def dispatch_ore_capability(
     from ingot.adapters.minimal_setup_request_files import UnsupportedMinimalSetupRequest
 
     capability = "minimal_setup_joint_eur_gbp_diagnostic"
-    if not minimal_setup_profile_matches(ore_xml, working_directory=working_directory):
+    base = _entrypoint_working_directory(ore_xml, working_directory)
+    if not minimal_setup_profile_matches(ore_xml, working_directory=base):
         return EngineCapabilityDispatch(capability, EngineCapabilityStatus.NOT_APPLICABLE)
     try:
         request: MinimalSetupRequest = resolve_minimal_setup_request(
-            ore_xml, working_directory=working_directory)
+            ore_xml, working_directory=base)
     except (UnsupportedMinimalSetupRequest, OSError, ValueError) as exc:
         return EngineCapabilityDispatch(
             capability, EngineCapabilityStatus.INVALID_SUPPORTED, error=str(exc))
@@ -72,11 +90,20 @@ def dispatch_ore_capability(
 def run(ore_xml: Path):
     """Parse, compile, price and report one request.
 
+    Source-bounded ordinary routes are dispatched before generic ORE parsing.
     Parsing/compilation/pricing complete before any report is written, so an
     unsupported or invalid request cannot leave misleading partial outputs.
     Linear cashflows and cap/floor optionlets share the built market but use
     separate typed valuation paths before they are combined into one result.
     """
+    dispatch = dispatch_ore_capability(Path(ore_xml))
+    if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
+        raise ValueError(dispatch.error or "invalid supported ORE request")
+    if dispatch.status is EngineCapabilityStatus.RESOLVED:
+        from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
+
+        return run_original_minimal_setup_cli(Path(ore_xml), request=dispatch.request)
+
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
     if requires_fixing_aware_swap_contract(Path(ore_xml)):
         from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps

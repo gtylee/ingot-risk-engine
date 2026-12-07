@@ -158,8 +158,9 @@ def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(tmp
     case, input_dir = _relocated_case(tmp_path)
     monkeypatch.chdir(case)
     calls=[]
-    request=object()
-    monkeypatch.setattr(cli_module,"dispatch_ore_capability",lambda path:
+    request=original_cli.resolve_minimal_setup_request(
+        input_dir/'ore.xml', working_directory=case)
+    monkeypatch.setattr(cli_module,"dispatch_ore_capability",lambda path, **kwargs:
         EngineCapabilityDispatch("minimal_setup_joint_eur_gbp_diagnostic",
                                  EngineCapabilityStatus.RESOLVED,request=request))
     monkeypatch.setattr(original_cli,"run_original_minimal_setup_cli",

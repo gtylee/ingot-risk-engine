@@ -1,5 +1,11 @@
+import shutil
+from hashlib import sha256
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
+import pytest
+
+from ingot import engine
 from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability
 
 
@@ -31,3 +37,77 @@ def test_original_eleven_entrypoints_dispatch_only_minimal_setup_to_bounded_capa
         else:
             assert decision.status is EngineCapabilityStatus.NOT_APPLICABLE, relative
             assert decision.request is None
+
+
+def _stage_minimal_setup(tmp_path: Path, entrypoint_name: str = "ore.xml") -> tuple[Path, Path]:
+    native_input = ORE_ROOT / "Examples/MinimalSetup/Input"
+    native_shared = ORE_ROOT / "Examples/Input"
+    if not native_input.is_dir() or not native_shared.is_dir():
+        pytest.skip("pinned raw MinimalSetup inputs are unavailable")
+    case = tmp_path / "Examples/MinimalSetup"
+    input_dir = case / "Input"
+    input_dir.mkdir(parents=True)
+    for source in native_input.iterdir():
+        if source.is_file():
+            shutil.copyfile(source, input_dir / source.name)
+    if entrypoint_name != "ore.xml":
+        (input_dir / entrypoint_name).write_bytes((input_dir / "ore.xml").read_bytes())
+    shared = tmp_path / "Examples/Input"
+    shared.mkdir(parents=True)
+    shutil.copyfile(native_shared / "pricingengine.xml", shared / "pricingengine.xml")
+    return case, input_dir / entrypoint_name
+
+
+@pytest.mark.parametrize("entrypoint_name", ("ore.xml", "renamed-request.xml"))
+def test_engine_runner_dispatches_source_request_from_an_unrelated_cwd(
+    tmp_path, monkeypatch, entrypoint_name,
+):
+    case, entrypoint = _stage_minimal_setup(tmp_path, entrypoint_name)
+    outside = tmp_path / "caller"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    calls = []
+
+    def source_runner(path, *, request=None):
+        calls.append((path, request))
+        return {"ordinary_request_complete": False, "blocked_analytics": (("simulation", "diagnostic"),)}
+
+    monkeypatch.setattr(
+        "ingot.adapters.minimal_setup_original_cli.run_original_minimal_setup_cli",
+        source_runner,
+    )
+    decision = dispatch_ore_capability(entrypoint)
+    assert decision.status is EngineCapabilityStatus.RESOLVED
+    assert decision.request is not None
+    assert decision.request.input_root == (case / "Input").resolve()
+    assert decision.request.source_sha256["ore.xml"] == sha256(entrypoint.read_bytes()).hexdigest()
+
+    result = engine.run(entrypoint)
+    assert result["ordinary_request_complete"] is False
+    assert len(calls) == 1
+    assert calls[0][0] == entrypoint
+    assert calls[0][1].ore_file == entrypoint.resolve()
+
+
+def test_engine_runner_fails_closed_for_unsupported_analytics_before_generic_parser(
+    tmp_path, monkeypatch,
+):
+    _, entrypoint = _stage_minimal_setup(tmp_path)
+    root = ET.parse(entrypoint).getroot()
+    analytic = ET.SubElement(root.find("./Analytics"), "Analytic", {"type": "unsupported"})
+    ET.SubElement(analytic, "Parameter", {"name": "active"}).text = "Y"
+    ET.ElementTree(root).write(entrypoint, encoding="utf-8", xml_declaration=True)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unsupported source request must not reach generic parsing or valuation")
+
+    monkeypatch.setattr(engine, "read_request", unexpected)
+    monkeypatch.setattr(
+        "ingot.adapters.minimal_setup_original_cli.run_original_minimal_setup_cli",
+        unexpected,
+    )
+    decision = dispatch_ore_capability(entrypoint)
+    assert decision.status is EngineCapabilityStatus.INVALID_SUPPORTED
+    assert "unsupported active analytics" in decision.error
+    with pytest.raises(ValueError, match="unsupported active analytics"):
+        engine.run(entrypoint)
