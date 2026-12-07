@@ -1,5 +1,6 @@
 from datetime import date
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -8,6 +9,8 @@ from ingot.adapters.report_inputs.curvebuilding import (
     ORE_SOURCE_COMMIT,
     inspect_curvebuilding_curves_report,
 )
+from ingot.adapters.report_inputs.curvebuilding_source_candidates import build_direct_zero_candidate
+from ingot.adapters.report_inputs.curvebuilding_source_contracts import _curve_nodes
 from ingot.reports.curves import render_curves_csv
 from ingot.ore_definitions.curves import UnsupportedCurvesReport
 
@@ -33,16 +36,21 @@ EXPECTED = {
     ),
     "ore_consistency_ois.xml": (
         (
+            "CHF",
             "EUR",
+            "GBP",
             "JPY",
             "USD",
             "BANK_EUR_BORROW",
             "BANK_EUR_LEND",
             "BENCHMARK_EUR",
+            "BOND_YIELD_EUR",
             "CHF-LIBOR-3M",
             "CHF-LIBOR-6M",
             "CHF-TOIS",
             "EUR-EONIA",
+            "EUR-EURIBOR-12M",
+            "EUR-EURIBOR-1M",
             "EUR-EURIBOR-3M",
             "EUR-EURIBOR-6M",
             "GBP-LIBOR-3M",
@@ -53,9 +61,10 @@ EXPECTED = {
             "USD-FedFunds",
             "USD-LIBOR-3M",
             "USD-LIBOR-6M",
+            "USD-SIFMA",
         ),
         37,
-        17,
+        11,
     ),
 }
 
@@ -142,7 +151,7 @@ def test_discount_ratio_uses_the_configured_base_numerator_and_denominator():
         assert columns["GBP"].values[index] == pytest.approx(expected, abs=2e-14)
 
 
-def test_consistency_ois_builds_zero_spread_curves_and_keeps_unmatched_bma_gated():
+def test_consistency_ois_builds_secondary_and_source_selected_yield_curves():
     if not _entrypoint("ore_consistency_ois.xml").is_file():
         pytest.skip("pinned raw ORE source checkout is unavailable")
     report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
@@ -151,6 +160,10 @@ def test_consistency_ois_builds_zero_spread_curves_and_keeps_unmatched_bma_gated
         "BANK_EUR_BORROW",
         "BANK_EUR_LEND",
         "BENCHMARK_EUR",
+        "BOND_YIELD_EUR",
+        "EUR-EURIBOR-1M",
+        "EUR-EURIBOR-12M",
+        "USD-SIFMA",
         "GBP-SONIA",
         "GBP-LIBOR-3M",
         "GBP-LIBOR-6M",
@@ -162,9 +175,41 @@ def test_consistency_ois_builds_zero_spread_curves_and_keeps_unmatched_bma_gated
     ):
         assert columns[name].computed
         assert len(columns[name].values) == len(report.grid)
-    assert not columns["USD-SIFMA"].computed
-    assert "parity" in columns["USD-SIFMA"].blocker
-    assert len(report.blocked_columns) == 17
+    residuals = {reference: (count, maximum)
+                 for reference, count, maximum in report.helper_quote_residuals}
+    for reference in (
+        "Yield/CHF/CHF-IN-EUR",
+        "Yield/GBP/GBP-IN-EUR",
+        "Yield/EUR/EUR12M",
+        "Yield/EUR/EUR1M",
+        "Yield/EUR/BOND_YIELD_EUR",
+        "Yield/USD/USDBMA",
+    ):
+        count, maximum = residuals[reference]
+        assert count > 0
+        assert maximum < 1e-8
+    assert len(report.blocked_columns) == 11
+    assert {column.name for column in report.blocked_columns} == {
+        "EUHICP", "EUHICPXT", "FRHICP", "UKRPI", "USCPI", "ZACPI",
+        "BANK", "BOND_YIELD_EUR_OVER_OIS", "CPTY_A", "CPTY_B", "CPTY_C",
+    }
+
+
+def test_direct_zero_builder_fails_closed_for_unsupported_interpolation():
+    if not ENGINE_EXAMPLES.is_dir():
+        pytest.skip("pinned raw ORE source checkout is unavailable")
+    input_dir = ENGINE_EXAMPLES / "Input"
+    curve_nodes = _curve_nodes((input_dir / "curveconfig.xml").read_bytes())
+    node = ET.fromstring(ET.tostring(curve_nodes["BOND_YIELD_EUR"]))
+    ET.SubElement(node, "InterpolationMethod").text = "Linear"
+    with pytest.raises(UnsupportedCurvesReport, match="Discount/LogLinear"):
+        build_direct_zero_candidate(
+            "BOND_YIELD_EUR",
+            node,
+            conventions_path=input_dir / "conventions.xml",
+            market_data_path=input_dir / "market_20160205.txt",
+            asof=date(2016, 2, 5),
+        )
 
 
 def test_curvebuilding_entrypoint_and_source_identity_fail_closed(tmp_path):

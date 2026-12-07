@@ -92,7 +92,7 @@ def inspect_curvebuilding_curves_report(
     builder_curve_config = _curve_nodes(builder_curve_config_bytes)
     grid = _grid(asof, request)
     fixings_path, _ = _raw_file(input_dir, root, "fixingDataFile")
-    candidates, candidate_blockers, extra_source_hashes = _verified_candidates(
+    candidates, candidate_blockers, extra_source_hashes, helper_quote_residuals = _verified_candidates(
         selected,
         actual_curve_config,
         builder_curve_config,
@@ -141,6 +141,7 @@ def inspect_curvebuilding_curves_report(
         tuple(columns),
         hashes,
         calibration_blocker,
+        helper_quote_residuals,
     )
 
 __all__ = [

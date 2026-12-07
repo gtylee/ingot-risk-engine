@@ -89,11 +89,14 @@ class CurveBuildingCurvesCoverage:
     columns: tuple[CurveBuildingColumn, ...]
     source_hashes: tuple[tuple[str, str], ...]
     market_calibration_blocker: str = ""
+    helper_quote_residuals: tuple[tuple[str, int, float], ...] = ()
 
     def __post_init__(self) -> None:
         grid = tuple(self.grid)
         columns = tuple(self.columns)
         hashes = tuple(self.source_hashes)
+        residuals = tuple((reference, int(count), float(maximum))
+                          for reference, count, maximum in self.helper_quote_residuals)
         if (
             not isinstance(self.case_id, str) or not self.case_id.strip()
             or not isinstance(self.request, CurvesRequest)
@@ -118,6 +121,12 @@ class CurveBuildingCurvesCoverage:
                 column.computed and column.source_hashes != hashes
                 for column in columns
             )
+            or len({reference for reference, _, _ in residuals}) != len(residuals)
+            or any(
+                not reference or count < 1 or not isfinite(maximum) or maximum < 0
+                or not any(column.reference == reference and column.computed for column in columns)
+                for reference, count, maximum in residuals
+            )
         ):
             raise ValueError("CurveBuilding curves coverage manifest is incomplete")
         if not self.request.output_todays_market_calibration and self.market_calibration_blocker:
@@ -125,6 +134,7 @@ class CurveBuildingCurvesCoverage:
         object.__setattr__(self, "grid", grid)
         object.__setattr__(self, "columns", columns)
         object.__setattr__(self, "source_hashes", hashes)
+        object.__setattr__(self, "helper_quote_residuals", residuals)
 
     @property
     def computed_column_names(self) -> tuple[str, ...]:

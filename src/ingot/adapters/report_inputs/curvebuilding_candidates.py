@@ -28,6 +28,14 @@ from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _normal_form,
     _reference,
 )
+from ingot.adapters.report_inputs.curvebuilding_source_candidates import (
+    build_missing_candidates,
+    discount_ratio_references as _discount_ratio_references,
+    is_bma_curve as _is_bma_curve,
+    ratio_cross_currency_ids as _ratio_cross_currency_ids,
+    secondary_dependency_ids as _secondary_dependency_ids,
+    supports_ccs_source_recipe,
+)
 from ingot.market_builders.curve_nodes import build_discount_ratio_curve
 from ingot.ore_definitions.curves import UnsupportedCurvesReport
 from ingot.market_types import ResolvedMarketRole
@@ -42,75 +50,6 @@ def _curve_from_snapshot(snapshot) -> ql.YieldTermStructure:
     )
     curve.enableExtrapolation()
     return curve
-
-
-def _discount_ratio_references(
-    node: ET.Element,
-) -> tuple[str, str, str] | None:
-    """Resolve the three configured Yield dependencies of a DiscountRatio."""
-    segments = node.findall("./Segments/*")
-    if len(segments) != 1 or segments[0].tag != "DiscountRatio":
-        return None
-    segment = segments[0]
-    if (segment.findtext("Type") or "").strip() != "Discount Ratio":
-        return None
-    references: list[str] = []
-    for tag in ("BaseCurve", "NumeratorCurve", "DenominatorCurve"):
-        source = segment.find(tag)
-        if source is None:
-            raise UnsupportedCurvesReport(f"DiscountRatio is missing {tag}")
-        currency = (source.get("currency") or "").strip()
-        curve_id = (source.text or "").strip()
-        if not currency or not curve_id:
-            raise UnsupportedCurvesReport(f"DiscountRatio {tag} needs currency and curve ID")
-        references.append(f"Yield/{currency}/{curve_id}")
-    if len(set(references)) != len(references):
-        raise UnsupportedCurvesReport("DiscountRatio dependencies must be distinct")
-    return tuple(references)
-
-
-def _secondary_dependency_ids(node: ET.Element) -> tuple[str, ...] | None:
-    segments = node.findall("./Segments/*")
-    if len(segments) != 1:
-        return None
-    segment = segments[0]
-    if segment.tag == "ZeroSpread" and (segment.findtext("Type") or "").strip() == "Zero Spread":
-        curve_id = (segment.findtext("ReferenceCurve") or "").strip()
-        return (curve_id,) if curve_id else None
-    if segment.tag == "Simple" and (segment.findtext("Type") or "").strip() == "BMA Basis Swap":
-        discount = (node.findtext("DiscountCurve") or "").strip()
-        projection = (segment.findtext("ProjectionCurve") or "").strip()
-        return (discount, projection) if discount and projection else None
-    return None
-
-
-def _is_bma_curve(node: ET.Element) -> bool:
-    segment = node.find("./Segments/Simple")
-    return segment is not None and (segment.findtext("Type") or "").strip() == "BMA Basis Swap"
-
-
-def _cross_currency_curve_ids(
-    curves: Mapping[str, ET.Element],
-) -> set[str]:
-    return {
-        curve_id
-        for curve_id, node in curves.items()
-        if node.findall("./Segments/CrossCurrency")
-    }
-
-
-def _ratio_cross_currency_ids(curves: Mapping[str, ET.Element]) -> set[str]:
-    cross_ids = _cross_currency_curve_ids(curves)
-    result = set()
-    for node in curves.values():
-        references = _discount_ratio_references(node)
-        if references is None:
-            continue
-        for reference in references:
-            parsed = _reference(reference)
-            if parsed is not None and parsed[1] in cross_ids:
-                result.add(parsed[1])
-    return result
 
 
 def _resolved_curve_ids(role: ResolvedMarketRole) -> set[str]:
@@ -134,7 +73,10 @@ def _verified_candidates(
     asof: date,
     actual_curve_config_path: Path,
     fixings_path: Path | None = None,
-) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str], tuple[tuple[str, str], ...]]:
+) -> tuple[
+    dict[str, ql.YieldTermStructure], dict[str, str], tuple[tuple[str, str], ...],
+    tuple[tuple[str, int, float], ...],
+]:
     supported_ids = {
         "EUR1D", "EUR3M", "USD1D", "USD3M", "USD6M", "USD-IN-EUR",
         "GBP1D", "GBP3M", "GBP6M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M",
@@ -145,6 +87,9 @@ def _verified_candidates(
     blockers: dict[str, str] = {}
     ratio_dependencies: dict[str, tuple[str, str, str]] = {}
     secondary_ids: dict[str, str] = {}
+    source_curve_ids: dict[str, str] = {}
+    direct_zero_ids: dict[str, str] = {}
+    quote_residuals: dict[str, tuple[int, float]] = {}
     euribor_reference = pricing_role.objects["IndexForwardingCurves"].values.get(
         "EUR-EURIBOR-6M")
     euribor_curve_id = None
@@ -172,7 +117,7 @@ def _verified_candidates(
             ratio_dependencies[reference] = ratio_refs
             wanted[reference] = curve_id
             continue
-        if curve_id in cross_ids:
+        if actual.findall("./Segments/CrossCurrency") and curve_id in cross_ids:
             required_roles = {
                 (segment.findtext(field) or "").strip()
                 for segment in actual.findall("./Segments/CrossCurrency")
@@ -190,25 +135,51 @@ def _verified_candidates(
                 # convention checks before it uses these source quotes.
                 wanted[reference] = curve_id
             continue
-        if baseline is None:
-            blockers[reference] = "raw and verified builder curve definitions must both exist"
+        if actual.findall("./Segments/CrossCurrency"):
+            required_roles = {
+                (segment.findtext(field) or "").strip()
+                for segment in actual.findall("./Segments/CrossCurrency")
+                for field in ("DiscountCurve", "ProjectionCurveDomestic", "ProjectionCurveForeign")
+                if (segment.findtext(field) or "").strip()
+            }
+            unresolved = sorted(required_roles - role_curve_ids)
+            if unresolved:
+                blockers[reference] = (
+                    "cross-currency segment requires unresolved discount/index curve roles: "
+                    + ", ".join(unresolved)
+                )
+            else:
+                source_curve_ids[reference] = curve_id
+                wanted[reference] = curve_id
             continue
-        if _normal_form(actual) != _normal_form(baseline):
-            blockers[reference] = "raw curve definition differs from verified builder recipe"
+        direct = actual.findall("./Segments/Direct")
+        if (len(direct) == 1 and len(actual.findall("./Segments/*")) == 1
+                and (direct[0].findtext("Type") or "").strip() == "Zero"):
+            direct_zero_ids[reference] = curve_id
+            wanted[reference] = curve_id
+            continue
+        if baseline is None or _normal_form(actual) != _normal_form(baseline):
+            if supports_ccs_source_recipe(actual):
+                source_curve_ids[reference] = curve_id
+                wanted[reference] = curve_id
+            else:
+                blockers[reference] = (
+                    "raw and verified builder curve definitions differ"
+                    if baseline is not None
+                    else "raw and verified builder curve definitions must both exist"
+                )
             continue
         secondary_dependencies = _secondary_dependency_ids(actual)
         if secondary_dependencies is not None:
-            if _is_bma_curve(actual):
-                blockers[reference] = (
-                    "configured BMA helper has not established full curves.csv parity "
-                    "with the pinned ORE source"
-                )
-                continue
             secondary_ids[reference] = curve_id
             wanted[reference] = curve_id
             continue
         if curve_id not in supported_ids:
-            blockers[reference] = "no verified Python builder exists for this curve recipe"
+            if supports_ccs_source_recipe(actual):
+                source_curve_ids[reference] = curve_id
+                wanted[reference] = curve_id
+            else:
+                blockers[reference] = "no verified Python builder exists for this curve recipe"
             continue
         wanted[reference] = curve_id
 
@@ -360,6 +331,12 @@ def _verified_candidates(
                 for reference, curve_id in secondary_ids.items():
                     if curve_id in secondary.curves:
                         candidates[reference] = secondary.curves[curve_id]
+                for reference, curve_id in secondary_ids.items():
+                    matching = tuple(row for row in secondary.bma_pillars if row.curve_id == curve_id)
+                    if matching:
+                        quote_residuals[reference] = (
+                            len(matching), max(abs(row.residual) for row in matching)
+                        )
                 extra_source_hashes = tuple(
                     (name, digest)
                     for name, digest in secondary.source_sha256
@@ -371,10 +348,31 @@ def _verified_candidates(
                     if curve_id in requested_secondary:
                         blockers[reference] = reason
 
+    new_candidates, new_blockers, new_residuals = build_missing_candidates(
+        direct_zero_ids=direct_zero_ids,
+        source_curve_ids=source_curve_ids,
+        curve_config=curve_config,
+        selected=selected,
+        pricing_role=pricing_role,
+        actual_curve_config_path=actual_curve_config_path,
+        conventions_path=conventions_path,
+        market_data_path=market_data_path,
+        fixings_path=fixings_path,
+        asof=asof,
+        existing=candidates,
+    )
+    candidates.update(new_candidates)
+    blockers.update(new_blockers)
+    quote_residuals.update(new_residuals)
+
     for reference in wanted:
         if reference not in candidates:
             blockers.setdefault(reference, "verified curve builder did not produce the selected source")
-    return candidates, blockers, extra_source_hashes
+    residual_rows = tuple(
+        (reference, count, maximum)
+        for reference, (count, maximum) in sorted(quote_residuals.items())
+    )
+    return candidates, blockers, extra_source_hashes, residual_rows
 
 def _sample_curve(
     curve: ql.YieldTermStructure, asof: date, grid: tuple[tuple[str, date], ...]
