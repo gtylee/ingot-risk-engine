@@ -19,6 +19,9 @@ from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
 )
+from ingot.adapters.scenario_inputs.ore_exposure_sim_market_grid import (
+    resolve_ore_exposure_sim_market_grid,
+)
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.calibration.lgm.types import CalibrationResult
 from ingot.calibration.minimal_setup.fx_fit import GaussianFxCalibrationFit
@@ -48,6 +51,7 @@ def _selected_role_market(
     assembly: ExposureMarketAssembly, ir_inputs: CcsIrCalibrationInputs, source,
 ) -> OreExposureScenarioMarket:
     source_hashes = dict(assembly.source_sha256)
+    source_hashes["simulationFile"] = assembly.simulation_source.source_sha256
     simulation = assembly.roles.get("simulation")
     if simulation is None:
         raise UnsupportedInputError("CCS calibrated paths require the selected simulation market role")
@@ -87,12 +91,17 @@ def _selected_role_market(
         name: item.selector.selected_configuration
         for name, item in assembly.roles.items()
     }
+    simulation_bytes = assembly.source_files["simulationFile"].read_bytes()
+    simulation_digest = dict(source.source_sha256)["simulation_xml"]
+    grid = resolve_ore_exposure_sim_market_grid(
+        simulation_bytes, expected_sha256=simulation_digest,
+    )
     return OreExposureScenarioMarket(
         assembly.asof,
         {reference: source_curves[reference] for reference in discount_refs},
         {reference: source_curves[reference] for reference in forward_refs},
         {reference: source_spots[reference] for reference in spot_refs},
-        role_configs, provenance, source_hashes,
+        role_configs, provenance, source_hashes, grid,
     )
 
 
@@ -235,16 +244,14 @@ def _resolve_exposure_ccs_model_market(
             calibrated_fx_factors=fx_factors,
             calibration_source_sha256=market.source_sha256,
         )
-        basket_by_currency = {
-            basket.request.currency: basket
-            for basket in ir_inputs.baskets.values()
-        }
-        model_references = tuple(
-            (currency, basket_by_currency[currency].discount_curve_reference)
-            if currency in basket_by_currency else (currency, reference)
-            for currency, reference in source.model_discount_references
+        # ORE calibrates the LGM parameters on lgmcalibration curves, then
+        # CrossAssetModelBuilder relinks the finished model to the simulation
+        # configuration. Keep the basket curves bound above for fit validation;
+        # the generated dynamics and numeraires use the final simulation role.
+        source = replace(
+            source,
+            model_discount_references=source.scenario_discount_references,
         )
-        source = replace(source, model_discount_references=model_references)
         if (source.model.cross_asset.factor_order != market.requests.factor_order
                 or source.model.process.day_counter != source.grid.model_clock):
             raise UnsupportedInputError("resolved CCS model order or process clock changed before simulation")

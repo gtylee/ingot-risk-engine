@@ -19,7 +19,7 @@ from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
     build_exposure_ccs_fx_calibration_inputs, fit_exposure_ccs_fx_basket,
 )
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
-    generate_exposure_ccs_calibrated_run,
+    _resolve_exposure_ccs_model_market, generate_exposure_ccs_calibrated_run,
 )
 from ingot.adapters.scenario_inputs.exposure_ccs_lgm_checkpoint import (
     build_original_exposure_ccs_lgm_marks_checkpoint,
@@ -32,6 +32,7 @@ from ingot.adapters.product_inputs.ore_ccs import _index, compile_exposure_ccs
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.scenario_inputs.ore_exposure_paths import generate_ore_exposure_paths
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
@@ -187,8 +188,67 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         expected_spot = 1. / source_spot if binding.invert_source_quote else source_spot
         assert scenarios.fx_spots[binding.model_pair][0] == pytest.approx(
             [expected_spot] * len(scenarios.path_ids), abs=1e-12)
-    assert dict(paths.model_discount_references)["JPY"] == (
-        ir_inputs.baskets["IR:JPY"].discount_curve_reference)
+    assert paths.model_discount_references == paths.scenario_discount_references
+    assert dict(paths.model_discount_references)["USD"] == (
+        assembly.roles["simulation"].selector.objects[
+            "DiscountingCurves"].values["USD"])
+
+    # ORE calibrates IR parameters on lgmcalibration curves, but relinks the
+    # final model to simulation curves. With identical fit parameters and
+    # Sobol draws, IR states/covariance are unchanged; only FX carry changes,
+    # by the dated simulation-vs-calibration discount ratio.
+    source, selected_market = _resolve_exposure_ccs_model_market(
+        assembly, ir_inputs, ir_results, fitted_fx,
+    )
+    assert selected_market.scenario_curve_grid is not None
+    assert selected_market.scenario_curve_grid.tenors == (
+        "3M", "6M", "1Y", "2Y", "3Y", "4Y", "5Y", "7Y",
+        "10Y", "12Y", "15Y", "20Y",
+    )
+    calibration_references = tuple(
+        (currency, ir_inputs.baskets[f"IR:{currency}"].discount_curve_reference)
+        for currency, _reference in source.model_discount_references
+    )
+    calibration_source = replace(
+        source, model_discount_references=calibration_references,
+    )
+    calibration_paths = generate_ore_exposure_paths(
+        calibration_source, selected_market, path_count=8,
+        run_id="same-fits-calibration-curve-diagnostic",
+    ).scenarios
+    simulation_paths = generate_ore_exposure_paths(
+        source, selected_market, path_count=8,
+        run_id="same-fits-simulation-curve-diagnostic",
+    ).scenarios
+    for currency in source.model.cross_asset.currencies:
+        assert np.array_equal(
+            calibration_paths.rate_states[currency], simulation_paths.rate_states[currency])
+    simulation_refs = dict(source.scenario_discount_references)
+    calibration_refs = dict(calibration_source.model_discount_references)
+    ql_asof = ql.Date(assembly.asof.day, assembly.asof.month, assembly.asof.year)
+    for factor in source.fx_factors:
+        base, quote = factor.base_currency, factor.quote_currency
+        sim_base = selected_market.discount_curves[simulation_refs[base]]
+        sim_quote = selected_market.discount_curves[simulation_refs[quote]]
+        cal_base = selected_market.discount_curves[calibration_refs[base]]
+        cal_quote = selected_market.discount_curves[calibration_refs[quote]]
+        initial = np.log(simulation_paths.fx_spots[factor.pair][0, 0]
+                         / calibration_paths.fx_spots[factor.pair][0, 0])
+        for index, value_date in enumerate(scenarios.grid.calendar_dates):
+            qdate = ql.Date(value_date.day, value_date.month, value_date.year)
+            simulation_carry = np.log(
+                sim_base.discount(qdate) / sim_base.discount(ql_asof)
+                * sim_quote.discount(ql_asof) / sim_quote.discount(qdate))
+            calibration_carry = np.log(
+                cal_base.discount(qdate) / cal_base.discount(ql_asof)
+                * cal_quote.discount(ql_asof) / cal_quote.discount(qdate))
+            observed = np.log(
+                simulation_paths.fx_spots[factor.pair][index]
+                / calibration_paths.fx_spots[factor.pair][index])
+            assert np.allclose(
+                observed, initial + simulation_carry - calibration_carry,
+                atol=1e-12, rtol=1e-12,
+            )
     checkpoint = build_original_exposure_ccs_lgm_marks_checkpoint(assembly, paths)
     assert checkpoint.identity == scenarios.identity
     assert checkpoint.factor_order == market.requests.factor_order
@@ -239,9 +299,11 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         trade: float(marks.marks[trade][0, 0] - expected)
         for trade, expected in checkpoint.asof_npv_eur.items()
     }
-    assert max(map(abs, t0_differences.values())) < 0.01, t0_differences
-    for trade, expected in checkpoint.asof_npv_eur.items():
-        np.testing.assert_allclose(marks.marks[trade][0], expected, rtol=0, atol=0.01)
+    assert min(map(abs, t0_differences.values())) > 100.0, t0_differences
+    assert run.pricing_market.conditional_curve_grid_sha256 == selected_market.scenario_curve_grid.digest
+    for trade in checkpoint.asof_npv_eur:
+        np.testing.assert_allclose(
+            marks.marks[trade][0], marks.marks[trade][0, 0], rtol=0, atol=0.0)
     assert paths.factor_order == market.requests.factor_order
     assert scenarios.path_ids == tuple(range(8))
     bad_identity = replace(scenarios.identity, measure="DOMESTIC_BANK_ACCOUNT")

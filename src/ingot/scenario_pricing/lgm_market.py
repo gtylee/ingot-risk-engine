@@ -18,6 +18,7 @@ from typing import Mapping
 import numpy as np
 
 from ingot.curve_views import curve_fingerprint
+from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F, DiscountCurve, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths
@@ -57,12 +58,21 @@ class LgmScenarioMarket:
     spec: CrossAssetLgmSpec
     discount_curves: Mapping[str, LgmCurveBinding]
     projection_curves: Mapping[str, LgmCurveBinding]
+    conditional_discount_curves: Mapping[str, DiscountCurve] | None = None
+    conditional_projection_curves: Mapping[str, DiscountCurve] | None = None
+    conditional_curve_grid_sha256: str = ""
 
     def __post_init__(self) -> None:
         paths, spec = self.paths, self.spec
         discounts = {str(currency).upper(): curve
                      for currency, curve in self.discount_curves.items()}
         projections = {str(index): curve for index, curve in self.projection_curves.items()}
+        conditional_discounts = dict(self.conditional_discount_curves or {})
+        conditional_projections = dict(self.conditional_projection_curves or {})
+        validate_conditional_curve_views(
+            paths, discounts, projections, conditional_discounts,
+            conditional_projections, self.conditional_curve_grid_sha256,
+        )
         currencies = spec.currencies
         if (paths.measure != "LGM" or paths.identity.measure != "LGM"
                 or paths.base_currency != spec.domestic_currency
@@ -123,6 +133,10 @@ class LgmScenarioMarket:
                 raise ValueError(f"selected scenario discount curve differs from generated paths: {currency}")
         object.__setattr__(self, "discount_curves", MappingProxyType(discounts))
         object.__setattr__(self, "projection_curves", MappingProxyType(projections))
+        object.__setattr__(self, "conditional_discount_curves",
+                           MappingProxyType(conditional_discounts))
+        object.__setattr__(self, "conditional_projection_curves",
+                           MappingProxyType(conditional_projections))
 
     @property
     def measure_currency(self) -> str:
@@ -202,7 +216,8 @@ class LgmScenarioMarket:
         if maturity == t:
             result = np.ones(len(self.paths.path_ids), dtype=float)
         else:
-            selected = self.discount_curves[code].curve if curve is None else curve
+            selected = ((self.conditional_discount_curves or {}).get(
+                code, self.discount_curves[code].curve) if curve is None else curve)
             state = self.paths.rate_states[code][row]
             model = LGM1F(dict(self.spec.rate_params)[code])
             p0_t = self._discount_at(selected, valuation_date, t)
@@ -227,10 +242,9 @@ class LgmScenarioMarket:
             raise ValueError(f"no selected LGM projection curve for index {index}")
         if not isfinite(accrual) or accrual <= 0 or value_date < valuation_date:
             raise ValueError("future index period requires positive accrual and value date")
-        start = self.conditional_bond(binding.currency, valuation_date, value_date,
-                                      curve=binding.curve)
-        end = self.conditional_bond(binding.currency, valuation_date, maturity_date,
-                                    curve=binding.curve)
+        curve = (self.conditional_projection_curves or {}).get(index, binding.curve)
+        start = self.conditional_bond(binding.currency, valuation_date, value_date, curve=curve)
+        end = self.conditional_bond(binding.currency, valuation_date, maturity_date, curve=curve)
         result = (start / end - 1.0) / accrual
         result = np.array(result, dtype=float, copy=True)
         if not np.isfinite(result).all():

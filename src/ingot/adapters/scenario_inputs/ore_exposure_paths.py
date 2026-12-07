@@ -11,6 +11,7 @@ from typing import Mapping
 import QuantLib as ql
 import numpy as np
 
+from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.curve_views import curve_fingerprint
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions._grid import _day_counter
@@ -39,6 +40,7 @@ class OreExposureScenarioMarket:
     role_configurations: Mapping[str, str]
     object_provenance: Mapping[str, str]
     source_sha256: Mapping[str, str]
+    scenario_curve_grid: ScenarioCurveGrid | None = None
 
     def __post_init__(self) -> None:
         for name in ("discount_curves", "forward_curves", "fx_spots",
@@ -51,6 +53,10 @@ class OreExposureScenarioMarket:
                 or any(len(value) != 64 or any(c not in "0123456789abcdef" for c in value)
                        for value in self.source_sha256.values())):
             raise ValueError("scenario market requires object provenance and source SHA-256 identities")
+        if (self.scenario_curve_grid is not None
+                and self.source_sha256.get("simulationFile")
+                != self.scenario_curve_grid.source_sha256):
+            raise ValueError("scenario curve grid differs from the selected simulation source")
 
 
 @dataclass(frozen=True, slots=True)

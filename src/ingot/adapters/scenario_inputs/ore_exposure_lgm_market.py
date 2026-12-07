@@ -6,6 +6,7 @@ from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, _GridCurveView, _curve_map,
 )
 from ingot.errors import UnsupportedInputError
+from ingot.curve_views import curve_fingerprint
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 
@@ -41,6 +42,7 @@ def build_ore_lgm_scenario_market(
         source.fx_factors, cross.correlation, cross.measure, source.grid.model_clock,
     )
     curve_views = dict(model_views)
+    conditional_cache = {}
 
     def view(reference: str, *, forwarding: bool = False):
         if reference not in curve_views:
@@ -56,6 +58,34 @@ def build_ore_lgm_scenario_market(
                 reference, curve, source, provenance)
         return curve_views[reference]
 
+    def conditional_view(reference: str, *, forwarding: bool, currency: str):
+        key = (reference, forwarding, currency.upper())
+        if key in conditional_cache:
+            return conditional_cache[key]
+        raw = view(reference, forwarding=forwarding)
+        recipe = selected_market.scenario_curve_grid
+        if recipe is None:
+            conditional_cache[key] = raw
+            return raw
+        curves = selected_market.forward_curves if forwarding else selected_market.discount_curves
+        raw_curve = curves[reference]
+        sampled = recipe.sample(raw_curve, source.asof)
+        sampled_view = _GridCurveView(
+            reference, sampled, source, selected_market.object_provenance[reference],
+            model_day_counter=rate_params[currency].model_day_counter,
+        )
+        source_fingerprint = curve_fingerprint(
+            raw, generated.scenarios.grid.calendar_dates,
+            generated.scenarios.grid.model_times,
+        )
+        if source_fingerprint != generated.scenarios.curve_fingerprints.get(reference):
+            raise UnsupportedInputError(
+                f"scenario grid source curve differs from generated paths: {reference}")
+        sampled_view.source_curve_fingerprint = source_fingerprint
+        sampled_view.scenario_curve_grid_sha256 = recipe.digest
+        conditional_cache[key] = sampled_view
+        return sampled_view
+
     discounts = {
         currency: LgmCurveBinding(currency, reference, view(reference))
         for currency, reference in source.scenario_discount_references
@@ -65,7 +95,25 @@ def build_ore_lgm_scenario_market(
                                view(reference, forwarding=True))
         for index, reference in source.forward_references
     }
-    return LgmScenarioMarket(generated.scenarios, spec, discounts, projections)
+    if selected_market.scenario_curve_grid is None:
+        conditional_discounts = {}
+        conditional_projections = {}
+        grid_digest = ""
+    else:
+        conditional_discounts = {
+            currency: conditional_view(reference, forwarding=False, currency=currency)
+            for currency, reference in source.scenario_discount_references
+        }
+        conditional_projections = {
+            index: conditional_view(reference, forwarding=True,
+                                   currency=index.split("-", 1)[0])
+            for index, reference in source.forward_references
+        }
+        grid_digest = selected_market.scenario_curve_grid.digest
+    return LgmScenarioMarket(
+        generated.scenarios, spec, discounts, projections,
+        conditional_discounts, conditional_projections, grid_digest,
+    )
 
 
 __all__ = ["build_ore_lgm_scenario_market"]

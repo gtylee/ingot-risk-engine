@@ -51,9 +51,11 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
         ("GapCashflows", "none; zero-MPOR same-date closeout"),
         ("RequestedAdjustments", "|".join(run.requested_adjustments)),
         ("DVA", "diagnostic only; not requested by source XML"),
-        ("T0MaxAbsolutePricingDifferenceEUR", f"{run.max_t0_npv_error_eur:.12g}"),
+        ("T0Valuation", "ordinary pricing NPVs and ScenarioSimMarket cube NPVs are separate"),
+        ("T0OrdinaryVsCubeMaxAbsoluteDifferenceEUR",
+         f"{run.max_t0_ordinary_vs_cube_eur:.12g}"),
         ("CreditProvenance", run.credit_provenance),
-        ("NativeComparison", "not full; expected trade profiles only, no cube/netting/XVA baseline"),
+        ("NativeComparison", "saved scenario, raw-cube and trade-profile diagnostics; full XVA parity not established"),
     )
     return render_exposure_xva_bundle(
         asof=asof, maturity=profile.dates[-1], reporting_currency=profile.currency,
