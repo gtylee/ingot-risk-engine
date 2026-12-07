@@ -10,8 +10,9 @@ from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_index_inputs import resolve_index_overrides
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
-from ingot.domain import FXForward, RunRequest
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
+from ingot.risk_factors import RiskFactorKey
 
 
 def _yield_reference(reference: str, label: str) -> tuple[str, str]:
@@ -22,47 +23,102 @@ def _yield_reference(reference: str, label: str) -> tuple[str, str]:
     return parts[1].upper(), parts[2]
 
 
-def _selected_mappings(request: RunRequest) -> tuple[
+def _selected_mappings(request: RunRequest, *,
+                       risk_factor_keys: tuple[RiskFactorKey, ...] | None = None) -> tuple[
         ResolvedMarketRole, dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
     pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+    if risk_factor_keys is not None and any(not isinstance(key, RiskFactorKey) for key in risk_factor_keys):
+        raise UnsupportedInputError("risk factor keys must be typed RiskFactorKey values")
+    scoped = risk_factor_keys is not None
+    trade_discounts: set[str] = set()
+    trade_indices: set[str] = set()
+    required_fx_pairs: set[frozenset[str]] = set()
+    for trade in request.portfolio:
+        if isinstance(trade, Swap):
+            for leg in trade.legs:
+                trade_discounts.add(leg.currency.upper())
+                if leg.leg_type == "float" and leg.index:
+                    trade_indices.add(leg.index)
+        elif isinstance(trade, CapFloorTrade):
+            trade_discounts.add(trade.currency.upper())
+            trade_indices.add(trade.index)
+        elif isinstance(trade, FXForward):
+            currencies = (trade.bought_currency.upper(), trade.sold_currency.upper())
+            trade_discounts.update(currencies)
+            trade_discounts.add(request.context.base_currency)
+            for currency in currencies:
+                if currency != request.context.base_currency:
+                    required_fx_pairs.add(frozenset((request.context.base_currency, currency)))
+    required_discounts = set(trade_discounts)
+    required_indices = set(trade_indices)
+    for key in risk_factor_keys or ():
+        if key.kind == "DISCOUNT_CURVE":
+            required_discounts.add(key.qualifier)
+        elif key.kind == "INDEX_CURVE":
+            required_indices.add(key.qualifier)
+        elif key.kind == "FX_SPOT":
+            currencies = key.qualifier.split("/")
+            if len(currencies) != 2:
+                raise UnsupportedInputError("FX risk factor must identify an oriented currency pair")
+            required_discounts.update(currencies)
+            required_fx_pairs.add(frozenset(currencies))
     discounts: dict[str, str] = {}
     forwards: dict[str, str] = {}
     spots: dict[tuple[str, str], str] = {}
     for currency, reference in pricing.objects["DiscountingCurves"].values.items():
+        if scoped and currency.upper() not in required_discounts:
+            continue
         ref_currency, curve_id = _yield_reference(reference, "discount")
         if currency.upper() != ref_currency:
             raise UnsupportedInputError(
                 f"discount mapping currency {currency!r} differs from selected reference {reference!r}")
         discounts[currency.upper()] = curve_id
     for index_name, reference in pricing.objects["IndexForwardingCurves"].values.items():
+        if scoped and index_name not in required_indices:
+            continue
         ref_currency, curve_id = _yield_reference(reference, "index-forwarding")
         try:
             index_currency = resolve_index(index_name).currency
         except ValueError as exc:
-            raise UnsupportedInputError(f"unsupported selected index {index_name!r}") from exc
+            if index_name in required_indices:
+                raise UnsupportedInputError(f"unsupported selected index {index_name!r}") from exc
+            continue
         if index_currency != ref_currency:
             raise UnsupportedInputError(
                 f"index currency {index_currency!r} differs from selected reference {reference!r}")
         forwards[index_name] = curve_id
     for raw_pair, ref in pricing.objects["FxSpots"].values.items():
         pair = raw_pair.upper()
+        currencies = frozenset((pair[:3], pair[3:])) if len(pair) == 6 else frozenset()
+        if scoped and currencies not in required_fx_pairs:
+            continue
         parts = ref.split("/") if isinstance(ref, str) else ()
         if (len(pair) != 6 or not pair.isalpha() or len(parts) != 3 or parts[0] != "FX"
                 or parts[1] != pair[:3] or parts[2] != pair[3:]
                 or any(part != part.strip() for part in parts)):
             raise UnsupportedInputError(f"invalid FX spot mapping {raw_pair!r}")
         spots[pair[:3], pair[3:]] = ref
+    missing_discounts = trade_discounts.difference(discounts)
+    missing_indices = trade_indices.difference(forwards)
+    if missing_discounts:
+        raise UnsupportedInputError(
+            f"selected market has no discount curve for required currency {sorted(missing_discounts)[0]}")
+    if missing_indices:
+        raise UnsupportedInputError(
+            f"selected market has no forwarding curve for required index {sorted(missing_indices)[0]}")
     return pricing, discounts, forwards, spots
 
 
-def load_market_snapshot(request: RunRequest) -> MarketSnapshot:
+def load_market_snapshot(request: RunRequest, *,
+                         risk_factor_keys: tuple[RiskFactorKey, ...] | None = None) -> MarketSnapshot:
     """Read only the selected configuration's raw quotes, mappings and fixings.
 
     The snapshot is the immutable boundary between source files and curve
     construction. Quotes for unrelated configurations are not silently mixed
     into the selected market.
     """
-    pricing, discounts, forwards, spot_refs = _selected_mappings(request)
+    pricing, discounts, forwards, spot_refs = _selected_mappings(
+        request, risk_factor_keys=risk_factor_keys)
     selected_curves = set(discounts.values()) | set(forwards.values())
     curve_specs = resolve_curve_specs(request, selected_curves)
     for currency, curve_id in discounts.items():

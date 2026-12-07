@@ -23,7 +23,8 @@ def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
     return result
 
 
-def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Path) -> None:
+def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Path,
+                               *, analytic_scope: frozenset[str] | None = None) -> None:
     setup = root.find("Setup")
     markets = root.find("Markets")
     analytics = root.find("Analytics")
@@ -53,11 +54,13 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
             raise UnsupportedRunConfiguration(f"analytic {kind!r} active flag must be Y or N")
         if active != "Y":
             continue
-        if kind not in {"npv", "cashflow"}:
-            raise UnsupportedRunConfiguration(f"active analytic {kind!r} is outside the initial pricing slice")
         if kind in seen_kinds:
             raise UnsupportedRunConfiguration(f"duplicate active analytic {kind!r}")
         seen_kinds.add(kind)
+        if analytic_scope is not None and kind not in analytic_scope:
+            continue
+        if kind not in (analytic_scope if analytic_scope is not None else {"npv", "cashflow"}):
+            raise UnsupportedRunConfiguration(f"active analytic {kind!r} is outside the initial pricing slice")
         allowed = {"active", "outputFileName"} | ({"baseCurrency"} if kind == "npv" else set())
         extras = set(values) - allowed
         if extras:
@@ -71,7 +74,8 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         seen_destinations.add(folded)
     # Neither supported analytic consumes the sensitivity market selector or
     # ORE's observation notifications. Active unsupported analytics fail above.
-    if observation_model == "none" and not seen_kinds:
+    selected_active = seen_kinds.intersection(analytic_scope) if analytic_scope is not None else seen_kinds
+    if observation_model == "none" and not selected_active:
         raise UnsupportedRunConfiguration("observationModel None requires a supported active pricing analytic")
 
 
@@ -94,7 +98,11 @@ def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: se
     products: dict[str, ET.Element] = {}
     for product in root.findall("Product"):
         kind = product.get("type", "")
-        if not kind or kind in products:
+        if not kind:
+            raise UnsupportedRunConfiguration("pricing engine Product has an empty type")
+        if kind not in trade_types:
+            continue
+        if kind in products:
             raise UnsupportedRunConfiguration(f"duplicate pricing engine Product {kind!r}")
         products[kind] = product
     expected = {"Swap": ("DiscountedCashflows", "DiscountingSwapEngine"),
@@ -110,7 +118,17 @@ def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: se
         model, engine = expected[kind]
         if ((product.findtext("Model") or "").strip(), (product.findtext("Engine") or "").strip()) != (model, engine):
             raise UnsupportedRunConfiguration(f"unsupported pricing engine for {kind}")
-        if any((product.find(section) is not None and
-                (list(product.find(section)) or (product.find(section).text or "").strip()))
-               for section in ("ModelParameters", "EngineParameters")):
+        if product.find("ModelParameters") is not None and (
+                list(product.find("ModelParameters")) or
+                (product.find("ModelParameters").text or "").strip()):
             raise UnsupportedRunConfiguration(f"unrepresented {kind} engine parameters")
+        engine_parameters = product.find("EngineParameters")
+        if engine_parameters is not None and (
+                list(engine_parameters) or (engine_parameters.text or "").strip()):
+            if kind != "FxForward" or len(engine_parameters) != 1:
+                raise UnsupportedRunConfiguration(f"unrepresented {kind} engine parameters")
+            parameter = engine_parameters[0]
+            if (parameter.tag != "Parameter" or set(parameter.attrib) != {"name"}
+                    or parameter.get("name") != "SensitivityTemplate"
+                    or not (parameter.text or "").strip() or list(parameter)):
+                raise UnsupportedRunConfiguration(f"unrepresented {kind} engine parameters")

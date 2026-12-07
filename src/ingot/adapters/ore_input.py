@@ -15,12 +15,14 @@ from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades
 from .ore_xml import _active, _date_ore, _param, _resolve, _xml
 
 
-def read_request(ore_xml: Path) -> RunRequest:
+def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
+                 trade_ids: tuple[str, ...] | None = None) -> RunRequest:
     """Parse raw ORE inputs and reject unsupported active features early.
 
     The input layout is resolved relative to a case root (normally with
-    ``Input/ore.xml``). Inactive analytics are ignored; every active analytic
-    must be supported and its output name must stay inside the output folder.
+    ``Input/ore.xml``). Without an explicit scope, every active analytic must
+    be supported. A source adapter may pass an explicit active analytic scope
+    and selected trade IDs after it has retained the omitted source coverage.
     """
     ore_xml = Path(ore_xml).resolve()
     root = _xml(ore_xml)
@@ -35,8 +37,12 @@ def read_request(ore_xml: Path) -> RunRequest:
     case_root = ore_xml.parent.parent if ore_xml.parent.name.lower() == "input" else ore_xml.parent
     input_dir = _resolve(case_root, _param(setup, "inputPath", "Input"))
     output_dir = _resolve(case_root, _param(setup, "outputPath", "Output"))
+    if analytic_scope is not None and (
+            not isinstance(analytic_scope, frozenset) or not analytic_scope
+            or any(not isinstance(name, str) or not name.strip() for name in analytic_scope)):
+        raise UnsupportedInputError("an explicit non-empty analytic scope is required")
     try:
-        validate_run_configuration(root, input_dir, output_dir)
+        validate_run_configuration(root, input_dir, output_dir, analytic_scope=analytic_scope)
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
     market_data = _resolve(input_dir, _param(setup, "marketDataFile"))
@@ -58,12 +64,14 @@ def read_request(ore_xml: Path) -> RunRequest:
         raise ValueError("ORE input is missing Analytics")
     reports: dict[str, str] = {}
     configured_base_currency: str | None = None
-    supported = {"npv", "cashflow"}
+    supported = analytic_scope if analytic_scope is not None else {"npv", "cashflow"}
     for analytic in analytics.findall("./Analytic"):
         if not _active(analytic):
             continue
         kind = analytic.attrib.get("type", "").strip()
         if kind not in supported:
+            if analytic_scope is not None:
+                continue
             raise UnsupportedInputError(f"active analytic {kind!r} is outside the initial pricing slice")
         filename = _param(analytic, "outputFileName")
         if Path(filename).is_absolute() or ".." in Path(filename).parts:
@@ -75,7 +83,7 @@ def read_request(ore_xml: Path) -> RunRequest:
             configured_base_currency = _param(analytic, "baseCurrency", "").upper() or None
     if not reports:
         raise ValueError("at least one supported active analytic is required")
-    portfolio = _parse_portfolio(portfolio_file)
+    portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids)
     try:
         validate_pricing_engines(setup, input_dir,
                                  {"CapFloor" if isinstance(t, CapFloorTrade) else

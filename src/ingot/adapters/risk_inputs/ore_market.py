@@ -26,6 +26,7 @@ from ingot.sensitivity.repricing import (RepricingResult, ScenarioValuation,
                                          reprice_quote_sensitivities)
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_stress import ResolvedStressShift
+from ingot.domain import RunRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +190,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
                         registry: RiskFactorRegistry, layout_version: str,
                         compute_gamma: bool,
                         trade_ids: Sequence[str] | None = None,
+                        request: RunRequest | None = None,
                         cache: MarketBuildCache | None = None,
                         cross_pairs: Sequence[tuple[RiskFactorKey, RiskFactorKey]] = ()
                         ) -> RawPricingSensitivity:
@@ -202,13 +204,16 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     if (not isinstance(compute_gamma, bool) or not isinstance(registry, RiskFactorRegistry)
             or not isinstance(layout_version, str) or not layout_version.strip()):
         raise UnsupportedSensitivityError("explicit gamma flag, registry and layout version required")
-    request = read_request(Path(ore_xml))
+    if request is None:
+        request = read_request(Path(ore_xml))
+    elif not isinstance(request, RunRequest):
+        raise UnsupportedSensitivityError("an explicit typed RunRequest is required")
     use_at_par = _coupon_policy(Path(ore_xml), "useAtParCouponsTrades")
     curves_at_par = _coupon_policy(Path(ore_xml), "useAtParCouponsCurves")
-    snapshot = load_market_snapshot(request)
     specs = tuple(shifts)
     if not specs or len({s.key for s in specs}) != len(specs):
         raise UnsupportedSensitivityError("unique resolved raw shifts required")
+    snapshot = load_market_snapshot(request, risk_factor_keys=tuple(shift.key for shift in specs))
     fx_specs = tuple(shift for shift in specs if shift.key.kind == "FX_SPOT")
     selected_fx_bindings = {}
     if fx_specs:
@@ -301,7 +306,7 @@ def reprice_raw_stress_request(ore_xml: Path, *, case_name: str,
     request = read_request(path)
     use_at_par = _coupon_policy(path, "useAtParCouponsTrades")
     curves_at_par = _coupon_policy(path, "useAtParCouponsCurves")
-    snapshot = load_market_snapshot(request)
+    snapshot = load_market_snapshot(request, risk_factor_keys=tuple(shift.key for shift in specs))
     selected_trades = tuple(trade_ids) if trade_ids is not None else tuple(
         trade.trade_id for trade in request.portfolio)
     portfolio_ids = {trade.trade_id for trade in request.portfolio}

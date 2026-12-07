@@ -53,8 +53,9 @@ reuse, coupon policy, target-shift output, and ORE-configured joint-UP cross
 gamma against independent rebuilds. The capability audit for original ORE
 MarketRisk inputs lives in
 `adapters.risk_inputs.market_risk`; it reports unsupported selectors and does
-not claim to produce prices. The native MarketRisk configuration's keyed
-shifts and par conversion remain outside this slice.
+not claim to produce prices. The separate typed scope adapter is described
+below. The native MarketRisk configuration's keyed shifts and par conversion
+remain outside this slice.
 
 ## Original MarketRisk coverage inventory
 
@@ -79,9 +80,19 @@ raw adapter cannot treat a tenor label as a quote ID. The FX subset has
 explicit inverse raw sources `FX/RATE/EUR/USD` and `FX/RATE/EUR/GBP`; inverse
 orientation is now validated against the original `xois_eur` pricing and
 sensitivity roles through `resolve_selected_fx_risk_bindings`. That check
-returns typed node/source bindings and verifies source quote values; it is not
-a MarketRisk valuation or report because the original request is rejected at
-the active curves analytic before a typed pricing request can be assembled.
+returns typed node/source bindings and verifies source quote values.
+
+`adapters.risk_inputs.market_risk_scope.build_market_risk_fx_scope` now builds
+an explicit typed slice from the unchanged source. It retains the four active
+analytics, all 24 source trade identifiers, all configured sensitivity
+families and factors, the `curves` analytic configuration, all active output
+filenames, and sensitivity controls. Its selected set contains the one source
+FX forward and its `USDEUR` spot dependency; the GBP spot, rate nodes, other
+factor families, other trades and all ORE report outputs remain explicitly
+deferred. The parser selects only those source trades and the NPV input through
+the common typed request path. `FXFWD`'s `SensitivityTemplate` engine parameter
+is accepted as metadata; duplicate unrelated pricing-engine product entries
+do not block the selected trade.
 
 The original sensitivity-stress entrypoint is also mixed: its config contains
 rate and FX factors alongside volatility, credit, equity and inflation
@@ -91,16 +102,20 @@ remain outside the raw quote-risk slice. The report renderer emits ORE's
 10-column aggregate sensitivity record; it does not fabricate trade rows,
 par, recalibrated-model or stress results.
 
-The original MarketRisk source still cannot be repriced end to end by this
-slice. The raw request reader rejects its active curves/sensitivity analytics
-and mixed portfolio before the selected trades reach the common pricer. FX
-spot role/orientation is validated, but the original FX-forward trade
-settlement conventions and selected portfolio scope are not assembled; the
-selected market also contains an index name and curve-helper segment that the
-current market-input adapter cannot resolve. Resolving those requires shared
-market/trade/calibration work. The MarketRisk audit remains a coverage
-inventory and supported raw-fixture reprice results are not native MarketRisk
-parity evidence.
+The typed source scope currently reaches the generic market snapshot but does
+not produce an original MarketRisk NPV or sensitivity result. The selected USD
+discount curve `USD-IN-EUR` contains an `FX Forward` helper segment and a
+`Cross Currency Basis Swap` segment. It uses EUR/USD FX-forward quotes from 3M
+through 12M, then USD 3M versus EUR 3M basis quotes from 2Y through 50Y with
+the configured resettable EUR-USD basis convention. The generic market-input
+adapter rejects the FX Forward segment at quote resolution. Supporting this
+curve requires a source-configured cross-currency recipe that resolves those
+FX-forward helpers, the EUR discount curve and spot, USD and EUR projection
+curves, basis conventions, and resettable basis cashflows through reusable
+market-builder kernels. Until that recipe is available, no prices, Greeks or
+source report files are emitted by this slice. This is a market-construction
+dependency, not a reason to substitute an example-specific curve or a second
+pricing implementation.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

@@ -15,17 +15,36 @@ from ingot.market_types import FXSpotConventionSpec
 def resolve_fx_spot_convention(path: Path, pair: tuple[str, str]) -> FXSpotConventionSpec:
     root = ET.parse(path).getroot()
     requested = tuple(ccy.upper() for ccy in pair)
-    matches = []
+    matches: list[tuple[ET.Element, str, str, str]] = []
     for node in root.findall("./FX"):
         source = (node.findtext("./SourceCurrency") or "").strip().upper()
         target = (node.findtext("./TargetCurrency") or "").strip().upper()
         if {source, target} == set(requested):
-            matches.append((node, source, target))
-    if len(matches) != 1:
-        raise UnsupportedInputError(
-            f"FX convention for {requested[0]}/{requested[1]} is missing or ambiguous")
-    node, source, target = matches[0]
-    identifier = (node.findtext("./Id") or "").strip() or f"{source}-{target}"
+            identifier = (node.findtext("./Id") or "").strip()
+            if not identifier:
+                raise UnsupportedInputError("FX convention requires an explicit Id")
+            matches.append((node, source, target, identifier))
+    if not matches:
+        raise UnsupportedInputError(f"FX convention for {requested[0]}/{requested[1]} is missing")
+
+    # ORE getFxIndexConventions first tries the direction-specific generic
+    # convention ID, then its inverse. Its pair fallback walks the ordered
+    # convention map, so duplicate pair conventions resolve by Id ordering.
+    selected = None
+    for source, target in (requested, requested[::-1]):
+        identifier = f"FX-GENERIC-{source}-{target}"
+        named = [entry for entry in matches if entry[3] == identifier]
+        if len(named) > 1:
+            raise UnsupportedInputError(f"duplicate FX convention Id {identifier!r}")
+        if named:
+            selected = named[0]
+            break
+    if selected is None:
+        identifiers = [identifier for _node, _source, _target, identifier in matches]
+        if len(set(identifiers)) != len(identifiers):
+            raise UnsupportedInputError("duplicate FX convention identifiers are ambiguous")
+        selected = min(matches, key=lambda entry: entry[3])
+    node, source, target, identifier = selected
     spot_days_text = (node.findtext("./SpotDays") or "").strip()
     try:
         spot_days = int(spot_days_text)
@@ -54,6 +73,8 @@ def _calendar(name: str) -> ql.Calendar:
             calendars.append(ql.UnitedKingdom())
         elif key in {"WEEKENDSONLY", "NULL"}:
             calendars.append(ql.NullCalendar())
+        elif key in {"US", "US-SET"}:
+            calendars.append(ql.UnitedStates(ql.UnitedStates.Settlement))
         else:
             raise UnsupportedInputError(f"unsupported FX advance calendar {raw.strip()!r}")
     result = calendars[0]

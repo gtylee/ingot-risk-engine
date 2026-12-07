@@ -170,16 +170,30 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
         fixing_days_explicit,
     )
 
-def _parse_portfolio(path: Path) -> tuple[Trade, ...]:
+def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None) -> tuple[Trade, ...]:
     root = _xml(path)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
+    selected_ids = None if trade_ids is None else tuple(trade_ids)
+    if selected_ids is not None:
+        if (not selected_ids or any(not isinstance(item, str) or not item.strip()
+                                    for item in selected_ids)
+                or len(set(selected_ids)) != len(selected_ids)):
+            raise UnsupportedInputError("trade_ids must be unique non-empty portfolio identifiers")
+        source_ids = tuple(trade.get("id", "") for trade in root.findall("./Trade"))
+        if len(set(source_ids)) != len(source_ids):
+            raise UnsupportedInputError("portfolio contains duplicate trade identifiers")
+        missing = set(selected_ids).difference(source_ids)
+        if missing:
+            raise UnsupportedInputError(f"selected portfolio trade is missing: {sorted(missing)[0]!r}")
     trades: list[Trade] = []
     for trade in root.findall("./Trade"):
+        trade_id = trade.attrib.get("id", "")
+        if selected_ids is not None and trade_id not in selected_ids:
+            continue
         envelope = trade.find("./Envelope")
         cp = _single_text(envelope, "./CounterParty", "counterparty") if envelope is not None else "UNKNOWN"
         ns = (envelope.findtext("./NettingSetId") or cp).strip() if envelope is not None else "UNKNOWN"
-        trade_id = trade.attrib.get("id", "")
         kind = _single_text(trade, "./TradeType", "trade type").lower()
         if kind == "swap":
             data = trade.find("./SwapData")
@@ -211,4 +225,6 @@ def _parse_portfolio(path: Path) -> tuple[Trade, ...]:
             trades.append(_parse_capfloor(trade, trade_id, cp, ns))
         else:
             raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward and CapFloor")
+    if selected_ids is not None and {trade.trade_id for trade in trades} != set(selected_ids):
+        raise UnsupportedInputError("selected portfolio trades could not be parsed")
     return tuple(trades)

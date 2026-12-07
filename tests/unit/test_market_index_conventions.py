@@ -465,3 +465,39 @@ def test_fx_convention_uses_ore_null_calendar_default_and_requires_spot_days(tmp
     )
     with pytest.raises(UnsupportedInputError, match="invalid SpotDays or PointsFactor"):
         resolve_fx_spot_convention(missing_spot_days.conventions_file, ("GBP", "USD"))
+
+
+def test_fx_convention_duplicate_pair_resolution_matches_ore_generic_precedence(tmp_path: Path) -> None:
+    path = tmp_path / "conventions.xml"
+    path.write_text("""<Conventions>
+      <FX><Id>Z-EUR-USD</Id><SpotDays>3</SpotDays>
+        <SourceCurrency>EUR</SourceCurrency><TargetCurrency>USD</TargetCurrency>
+        <PointsFactor>10000</PointsFactor><AdvanceCalendar>TARGET</AdvanceCalendar></FX>
+      <FX><Id>FX-GENERIC-USD-EUR</Id><SpotDays>2</SpotDays>
+        <SourceCurrency>USD</SourceCurrency><TargetCurrency>EUR</TargetCurrency>
+        <PointsFactor>10000</PointsFactor><AdvanceCalendar>US</AdvanceCalendar></FX>
+      <FX><Id>FX-GENERIC-EUR-USD</Id><SpotDays>1</SpotDays>
+        <SourceCurrency>EUR</SourceCurrency><TargetCurrency>USD</TargetCurrency>
+        <PointsFactor>10000</PointsFactor><AdvanceCalendar>UK</AdvanceCalendar></FX>
+    </Conventions>""", encoding="utf-8")
+
+    direct = resolve_fx_spot_convention(path, ("EUR", "USD"))
+    inverse = resolve_fx_spot_convention(path, ("USD", "EUR"))
+    assert (direct.identifier, direct.spot_days, direct.advance_calendar) == (
+        "FX-GENERIC-EUR-USD", 1, "UK")
+    assert (inverse.identifier, inverse.spot_days, inverse.advance_calendar) == (
+        "FX-GENERIC-USD-EUR", 2, "US")
+    assert resolve_fx_value_date(date(2025, 2, 3), inverse) >= date(2025, 2, 5)
+
+
+def test_fx_convention_pair_fallback_uses_ore_ordered_identifier(tmp_path: Path) -> None:
+    path = tmp_path / "conventions.xml"
+    path.write_text("""<Conventions>
+      <FX><Id>Z-PAIR</Id><SpotDays>3</SpotDays><SourceCurrency>EUR</SourceCurrency>
+        <TargetCurrency>USD</TargetCurrency><PointsFactor>10000</PointsFactor></FX>
+      <FX><Id>A-PAIR</Id><SpotDays>1</SpotDays><SourceCurrency>USD</SourceCurrency>
+        <TargetCurrency>EUR</TargetCurrency><PointsFactor>10000</PointsFactor></FX>
+    </Conventions>""", encoding="utf-8")
+    selected = resolve_fx_spot_convention(path, ("EUR", "USD"))
+    assert selected.identifier == "A-PAIR"
+    assert selected.spot_days == 1
