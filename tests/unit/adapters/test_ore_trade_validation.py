@@ -45,7 +45,6 @@ def test_supported_raw_fixtures_still_parse(fixture):
 @pytest.mark.parametrize("path,value,match", [
     ("./SwapData/LegData[2]/FloatingLegData/Gearings/Gearing", "2", "floating gearing"),
     ("./SwapData/LegData[2]/PaymentLag", "5", "PaymentLag"),
-    ("./SwapData/LegData[1]/Notionals/Exchanges/NotionalInitialExchange", "true", "notional exchanges"),
     ("./SwapData/LegData[2]/FloatingLegData/Caps/Cap", "0.05", "floating leg caps"),
     ("./SwapData/LegData[2]/FloatingLegData/Floors/Floor", "0.01", "floating leg floors"),
     ("./SwapData/LegData[1]/PaymentCalendar", "TARGET", "PaymentCalendar"),
@@ -79,6 +78,19 @@ def test_economic_swap_terms_fail_closed(tmp_path, path, value, match):
                 parent = child
         ET.SubElement(parent, tag).text = value
     with pytest.raises(UnsupportedInputError, match=match):
+        read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
+
+
+def test_run_request_rejects_notional_exchange_not_represented_by_swap_domain(tmp_path):
+    def edit(root):
+        trade = root.find("./Trade")
+        assert trade is not None
+        leg = trade.find("./SwapData/LegData[1]")
+        assert leg is not None
+        exchanges = ET.SubElement(leg.find("./Notionals"), "Exchanges")
+        ET.SubElement(exchanges, "NotionalInitialExchange").text = "true"
+
+    with pytest.raises(UnsupportedInputError, match="NotionalInitialExchange"):
         read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
 
 

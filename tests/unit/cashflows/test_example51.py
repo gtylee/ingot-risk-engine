@@ -56,6 +56,7 @@ def test_actual_example51_dates_and_leg_specific_ibor_amount():
     assert (value.accrual_start, value.accrual_end, value.payment_date) == (
         date(2015, 9, 1), date(2016, 3, 1), date(2016, 3, 1))
     assert value.fixing_source == "override"
+    assert value.fixing_date == date(2015, 8, 28)
     assert global_fixings[("EUR-EURIBOR-6M", date(2015, 8, 28))] == .00161
     assert value.signed_amount == pytest.approx(-10_000_000 * 182 / 360 * .05, abs=1e-9)
     assert value.signed_accrued_amount < 0
@@ -134,7 +135,6 @@ def test_all_320_example51_coupons_and_payment_boundary():
 
 @pytest.mark.parametrize("fragment,error", [
     ("<IsInArrears>false</IsInArrears>", "in-arrears"),
-    ("<FixingDays>2</FixingDays>", "fixing lag"),
 ])
 def test_unsupported_ibor_economics_rejected(fragment, error):
     xml = PORTFOLIO.read_text()
@@ -143,6 +143,32 @@ def test_unsupported_ibor_economics_rejected(fragment, error):
     else:
         xml = xml.replace(fragment, "<FixingDays>0</FixingDays>")
     with pytest.raises(ValueError, match=error):
+        parse_ore_swap_portfolio(xml)
+
+
+def test_explicit_fixing_days_override_changes_coupon_fixing_date_and_amount():
+    xml = PORTFOLIO.read_text().replace(
+        "<FixingDays>2</FixingDays>", "<FixingDays>0</FixingDays>", 1)
+    legs = parse_ore_swap_portfolio(xml)
+    floating = legs[1]
+    assert floating.terms.fixing_days == 0
+
+    global_fixings = parse_global_fixings(GLOBAL.read_text())
+    value = evaluate(floating, global_fixings, 2)
+    index = ql.Euribor6M()
+    expected_fixing = index.fixingCalendar().advance(
+        ql.Date(1, 9, 2015), 0, ql.Days, ql.Following)
+    assert value.fixing_date == date(expected_fixing.year(), expected_fixing.month(),
+                                     expected_fixing.dayOfMonth()) == date(2015, 9, 1)
+    assert value.fixing_source == "global"
+    assert value.fixing_value == pytest.approx(global_fixings[("EUR-EURIBOR-6M", date(2015, 9, 1))])
+    assert value.signed_amount == pytest.approx(-10_000_000 * 182 / 360 * 0.00161, abs=1e-9)
+
+
+def test_negative_fixing_days_override_fails_closed():
+    xml = PORTFOLIO.read_text().replace(
+        "<FixingDays>2</FixingDays>", "<FixingDays>-1</FixingDays>", 1)
+    with pytest.raises(ValueError, match="non-negative integer"):
         parse_ore_swap_portfolio(xml)
 
 

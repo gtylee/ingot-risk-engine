@@ -47,8 +47,14 @@ def _false_default(node: ET.Element, tag: str) -> None:
 
 def validate_leg(
     node: ET.Element, *, capfloor: bool = False, allow_payment_delay: bool = False,
+    allow_notional_exchanges: bool = False,
 ) -> None:
-    """Check fields whose omission would change coupon dates or amounts."""
+    """Check terms that the calling product adapter can represent exactly.
+
+    The general Swap domain has no principal-flow fields, so initial/final
+    exchanges remain rejected there. The bounded coupon-report adapter opts in
+    because it retains and values those flows explicitly.
+    """
     _fields(node, {"LegType", "Payer", "Currency", "Notionals", "DayCounter",
                    "PaymentConvention", "PaymentLag", "NotionalPaymentLag",
                    "PaymentCalendar", "PaymentDates", "PaymentSchedule",
@@ -86,6 +92,14 @@ def validate_leg(
                         "true", "false", "y", "n", "yes", "no", "1", "0"}:
                     _unsupported(f"invalid {tag}")
             _false_default(exchanges, "NotionalAmortizingExchange")
+            if not allow_notional_exchanges:
+                for tag in ("NotionalInitialExchange", "NotionalFinalExchange"):
+                    child = exchanges.find(tag)
+                    if (child is not None and
+                            (child.text or "").strip().lower() not in {
+                                "false", "n", "no", "0",
+                            }):
+                        _unsupported(tag)
         _plain_single(notionals, "Notional", "dated or varying notionals",
                       allowed_siblings=frozenset({"Exchanges"}))
     kind = (node.findtext("LegType") or "").strip().lower()

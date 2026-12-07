@@ -48,6 +48,22 @@ def test_schedule_matches_independent_quantlib_calendar_and_rule(calendar, rule)
         py(cal.advance(end, 1, ql.Days, ql.Following)) for end in list(reference)[1:]]
 
 
+def test_swiss_calendar_matches_independent_quantlib_holiday_adjustment():
+    spec = terms(start=date(2025, 2, 1), end=date(2025, 8, 1), tenor="6M",
+                 calendar="CHF", convention="F", term_convention="F",
+                 payment_lag=0, payment_calendar="CHF", payment_convention="F")
+    rows = compile_schedule(spec)
+    swiss = ql.Switzerland()
+    start, end = ql.Date(1, 2, 2025), ql.Date(1, 8, 2025)
+    reference = ql.Schedule(start, end, ql.Period("6M"), swiss, ql.Following,
+                            ql.Following, ql.DateGeneration.Forward, False)
+    py = lambda d: date(d.year(), d.month(), d.dayOfMonth())
+    assert swiss.isHoliday(end)
+    assert py(end) == date(2025, 8, 1)
+    assert py(swiss.adjust(end, ql.Following)) == date(2025, 8, 4)
+    assert [row.accrual_end for row in rows] == [py(day) for day in list(reference)[1:]]
+
+
 @pytest.mark.parametrize("first,last", [(date(2025, 3, 10), None),
                                          (None, date(2025, 10, 10))])
 def test_explicit_short_or_long_stub_keeps_unadjusted_dates(first, last):
@@ -117,4 +133,4 @@ def test_daycount_aliases_and_unsupported_material_inputs():
     with pytest.raises(ValueError, match="unsupported"):
         compile_schedule(terms(), dated_notionals={date(2025, 3, 1): 2_000_000})
     with pytest.raises(ValueError, match="unsupported calendar"):
-        terms(calendar="CHF")
+        terms(calendar="NO_SUCH_CALENDAR")

@@ -99,7 +99,7 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 override_copy = floating_copy.find("./HistoricalFixings")
                 if override_copy is not None:
                     floating_copy.remove(override_copy)
-            validate_leg(copy, allow_payment_delay=True)
+            validate_leg(copy, allow_payment_delay=True, allow_notional_exchanges=True)
             floating = node.find("./FloatingLegData")
             overrides = {}
             if floating is not None:
