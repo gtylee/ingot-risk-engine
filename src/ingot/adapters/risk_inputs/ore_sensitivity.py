@@ -6,6 +6,7 @@ import re
 
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions
 from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
+from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
 
@@ -23,7 +24,7 @@ class _SourceProfile:
 
 # Keep the supported source profiles aligned with the ORE sensitivity sections
 # and pricing-market roles. The bounded profiles are discount zero-rate quotes,
-# index zero-rate or market-rate quotes, and oriented FX spot quotes.
+# index zero-rate or market-rate quotes, and direct or inverse oriented FX spots.
 _PROFILES = {
     "DiscountCurves": _SourceProfile("DISCOUNT_CURVE", "DiscountCurve", "DiscountingCurves",
                                      "ccy", "pillar", ("zero_rate",), "decimal", "interest_rate"),
@@ -70,6 +71,7 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
             if label.ore_type.casefold() != profile.ore_type.casefold() or definition.key in seen:
                 raise UnsupportedSensitivityError("ORE label mismatch or duplicate sensitivity bucket")
             seen.add(definition.key)
+            fx_spot_binding = None
             if kind == "DISCOUNT_CURVE":
                 currency = shift.qualifier.upper()
                 if (not _CURRENCY.fullmatch(currency) or shift.qualifier != currency
@@ -86,9 +88,12 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                         or definition.key.qualifier != f"{raw_pair[:3]}/{raw_pair[3:]}"
                         or definition.currency is None or not _CURRENCY.fullmatch(definition.currency)):
                     raise UnsupportedSensitivityError("FX pair or reporting currency differs from source profile")
-                if definition.source_key != QuoteKey(f"FX/RATE/{raw_pair[:3]}/{raw_pair[3:]}"):
+                try:
+                    fx_spot_binding = FxSpotNodeBinding.from_source_quote(
+                        (raw_pair[:3], raw_pair[3:]), definition.source_key)
+                except ValueError as exc:
                     raise UnsupportedSensitivityError(
-                        "FX raw quote orientation differs from the registered ORE risk pair")
+                        "FX source quote must explicitly map directly or inversely to the ORE risk pair") from exc
             if (definition.representation not in profile.representations or definition.unit != profile.unit
                     or definition.domain != profile.domain or not isinstance(definition.source_key, QuoteKey)):
                 raise UnsupportedSensitivityError("unsupported representation, unit, domain, or raw quote source")
@@ -96,7 +101,7 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                                           profile.source_role,
                                           definition.representation, definition.unit, definition.currency,
                                           definition.domain, shift.shift_size, shift.shift_type.lower(),
-                                          shift.shift_scheme.lower()))
+                                          shift.shift_scheme.lower(), fx_spot_binding=fx_spot_binding))
     if not resolved:
         raise UnsupportedSensitivityError("no supported sensitivity shifts")
     return tuple(resolved)

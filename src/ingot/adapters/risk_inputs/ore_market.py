@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.adapters.risk_inputs.fx_spot_source import selected_fx_spot_binding
 from ingot.market import (compile_cashflow_specs, evaluate_cashflows,
                           CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.market.build import build_market_from_snapshot
@@ -19,6 +20,7 @@ from ingot.market_graph.cache import stable_digest
 from ingot.pricing import price
 from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.coupon_mode import coupon_mode
+from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.repricing import (RepricingResult, ScenarioValuation,
                                          reprice_quote_sensitivities)
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
@@ -176,15 +178,7 @@ def _source_quote_id(shift: ResolvedShift | ResolvedStressShift,
         else:
             raise UnsupportedSensitivityError("unsupported raw curve quote representation")
     elif shift.key.kind == "FX_SPOT":
-        pair = tuple(shift.key.qualifier.split("/"))
-        if (shift.source_role != "FxSpots" or shift.currency != base_currency
-                or snapshot.base_currency != base_currency
-                or shift.representation != "spot" or shift.unit != "quote_per_base"
-                or shift.domain != "fx" or qid != f"FX/RATE/{pair[0]}/{pair[1]}"
-                or snapshot.fx_spots.get(pair) != snapshot.quote_values[qid]
-                or snapshot.quote_values[qid] <= 0):
-            raise UnsupportedSensitivityError(
-                "raw FX shift must bind an oriented selected spot quote and request currency")
+        selected_fx_spot_binding(shift, snapshot, base_currency)
     else:
         raise UnsupportedSensitivityError("unsupported raw source factor")
     return qid
@@ -199,7 +193,8 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
 
     Cache entries contain quote data only; every scenario constructs a fresh
     BuiltMarket and evaluated cashflows. No live QuantLib curve is cached.
-    P&L is in the request's base currency per actual source-quote shift.
+    FX shifts are applied in oriented ORE node units, then mapped back to their
+    explicitly selected raw quotes before each independent market rebuild.
     """
     if (not isinstance(compute_gamma, bool) or not isinstance(registry, RiskFactorRegistry)
             or not isinstance(layout_version, str) or not layout_version.strip()):
@@ -217,6 +212,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
             trade_id not in portfolio_ids for trade_id in selected_trades):
         raise UnsupportedSensitivityError("trade_ids must identify unique existing trades")
     source_ids: dict[RiskFactorKey, str] = {}
+    fx_bindings: dict[RiskFactorKey, FxSpotNodeBinding] = {}
     for shift in specs:
         _verify_layout(shift, registry, layout_version)
         qid = _source_quote_id(shift, registry, snapshot, request.context.base_currency,
@@ -224,6 +220,10 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         if qid in source_ids.values():
             raise UnsupportedSensitivityError("one raw quote cannot have multiple sensitivity keys")
         source_ids[shift.key] = qid
+        if shift.key.kind == "FX_SPOT":
+            if shift.fx_spot_binding is None:
+                raise UnsupportedSensitivityError("FX sensitivity lacks its explicit node/source binding")
+            fx_bindings[shift.key] = shift.fx_spot_binding
     file_hashes = tuple((str(path), sha256(path.read_bytes()).hexdigest()) for path in
                         (request.market_data_file, request.curve_config_file,
                          request.conventions_file, request.market_config_file,
@@ -239,7 +239,14 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     def evaluate(factor_values: Mapping[RiskFactorKey, float]) -> ScenarioValuation:
         quote_values = dict(snapshot.quote_values)
         for key, qid in source_ids.items():
-            quote_values[qid] = factor_values[key]
+            source_value = factor_values[key]
+            binding = fx_bindings.get(key)
+            if binding is not None:
+                try:
+                    source_value = binding.source_value_from_node(source_value)
+                except ValueError as exc:
+                    raise UnsupportedSensitivityError("bumped ORE FX node maps to an invalid raw quote") from exc
+            quote_values[qid] = source_value
         fx_spots = {pair: quote_values[f"FX/RATE/{pair[0]}/{pair[1]}"]
                     for pair in snapshot.fx_spots}
         cached = market_cache.build(plan, {"quotes": quote_values, "fx": fx_spots,
@@ -254,7 +261,11 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         return ScenarioValuation(npv, valuation_fingerprint,
                                  cached.rebuilt_count, cached.reused_count)
 
-    base_quotes = {key: snapshot.quote_values[qid] for key, qid in source_ids.items()}
+    base_quotes = {
+        key: (fx_bindings[key].node_value_from_source(snapshot.quote_values[qid])
+              if key in fx_bindings else snapshot.quote_values[qid])
+        for key, qid in source_ids.items()
+    }
     result = reprice_quote_sensitivities(shifts=specs, base_quotes=base_quotes,
                                          compute_gamma=compute_gamma, evaluate=evaluate)
     return RawPricingSensitivity(request.context.asof, request.context.base_currency,

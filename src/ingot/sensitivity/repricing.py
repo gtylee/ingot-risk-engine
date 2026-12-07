@@ -60,11 +60,12 @@ def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
                                 compute_gamma: bool,
                                 evaluate: Callable[[Mapping[RiskFactorKey, float]], ScenarioValuation]
                                 ) -> RepricingResult:
-    """Bump semantic raw-quote values and delegate each state to the bound market.
+    """Bump semantic factor values and delegate each state to the bound market.
 
-    The source adapter resolves every factor to the quote selected by its
-    configured market role. This routine owns only scheme, shift, and P&L
-    arithmetic; it has no currency, market graph, XML, or product assumptions.
+    The source adapter resolves every factor to its configured ORE role and
+    maps it to raw quotes before valuation. This routine owns only scheme,
+    shift, and P&L arithmetic; it has no currency, market graph, XML, or
+    product assumptions.
     """
     specs = tuple(shifts)
     base = dict(base_quotes)
