@@ -101,6 +101,10 @@ def build_minimal_gbp_swaption_basket(
     model_configuration = resolve_minimal_setup_lgm_calibration(
         source_input, "GBP", discount_view.day_counter,
         model_context=model_context)
+    if (len(model_configuration.calibration_expiries) != 11
+            or len(model_configuration.calibration_terms) != 11
+            or model_configuration.calibration_strikes):
+        raise ValueError("eleven-point ATM calibration basket differs")
     expiries = model_configuration.calibration_expiries
     terms = model_configuration.calibration_terms
     simulation_digest = model_configuration.source_simulation_sha256

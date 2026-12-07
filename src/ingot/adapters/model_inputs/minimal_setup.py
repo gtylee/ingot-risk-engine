@@ -20,9 +20,6 @@ from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
-_MINIMAL_SETUP_CURRENCIES = ("EUR", "GBP")
-_ALPHA_TIME_GRID = (1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0)
-_INITIAL_ALPHA_VALUES = (0.01,) * 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,30 +113,32 @@ def _simulation_path(source_input: str | Path | MinimalSetupRequest) -> Path:
 
 def _validate_minimal_setup_profile(model: OreSimulationModelInput) -> None:
     cross_asset, process = model.cross_asset, model.process
-    if (cross_asset.domestic_currency != "EUR"
-            or cross_asset.currencies != _MINIMAL_SETUP_CURRENCIES
+    if (len(cross_asset.currencies) != 2
+            or not process.resolved_calendar_name
             or cross_asset.measure != "LGM" or cross_asset.discretization != "Exact"
             or cross_asset.salvaging_algorithm != "None"
-            or process.scenario != "Simple" or process.calendar != ("EUR", "GBP")
+            or process.scenario != "Simple"
             or process.grid != "81,6M" or process.sequence != "SobolBrownianBridge"
             or process.seed != 42 or process.samples != 1000
             or process.discretization != "Exact" or process.ordering != "Steps"
             or process.direction_integers != "JoeKuoD7"
             or process.day_counter != "Actual/Actual (ISDA)"):
-        raise ValueError("pinned MinimalSetup process/model configuration differs")
+        raise ValueError(
+            "MinimalSetup process/model configuration differs from the supported "
+            "two-currency LGM process profile")
 
 
 def load_minimal_setup_simulation(
     source_input: str | Path | MinimalSetupRequest,
 ) -> OreSimulationModelInput:
-    """Load and validate the supported two-currency MinimalSetup model input."""
+    """Load the supported two-currency MinimalSetup LGM process for any configured currencies."""
     return resolve_minimal_setup_run_model_context(source_input).model
 
 
 def resolve_minimal_setup_run_model_context(
     source_input: str | Path | MinimalSetupRequest | MinimalSetupRunModelContext,
 ) -> MinimalSetupRunModelContext:
-    """Bind the supported MinimalSetup run model to one exact source parse."""
+    """Bind a supported two-currency MinimalSetup model to one exact source parse."""
     if isinstance(source_input, MinimalSetupRunModelContext):
         source_input.assert_current()
         _validate_minimal_setup_profile(source_input.model)
@@ -155,23 +154,16 @@ def resolve_minimal_setup_lgm_calibration(
                                           model_day_counter: str, *,
                                           model_context: MinimalSetupRunModelContext | None = None
                                           ) -> LgmCalibrationConfiguration:
-    """Resolve the complete currency-specific or ORE-cloned default LGM data."""
+    """Resolve currency-specific or ORE-cloned LGM data from the bound model."""
     context = (resolve_minimal_setup_run_model_context(source_input)
                if model_context is None else model_context)
     context.validate_source_input(source_input)
     _validate_minimal_setup_profile(context.model)
     parsed = context.model
     code = currency.strip().upper()
-    if code not in _MINIMAL_SETUP_CURRENCIES:
-        raise ValueError("the pinned MinimalSetup model supports its declared EUR and GBP rates")
+    if code not in context.model.cross_asset.currencies:
+        raise ValueError(f"currency {code!r} is not selected by the resolved ORE model")
     config = resolve_lgm_configuration(parsed, code, model_day_counter)
-    if (config.configured_alpha_times != _ALPHA_TIME_GRID
-            or config.initial_alpha_values != _INITIAL_ALPHA_VALUES
-            or len(config.calibration_expiries) != 11
-            or len(config.calibration_terms) != 11
-            or config.calibration_strikes):
-        raise ValueError(
-            "pinned MinimalSetup LGM grid or eleven-point ATM calibration basket differs")
     return config
 
 

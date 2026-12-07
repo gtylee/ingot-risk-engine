@@ -63,14 +63,6 @@ def _one(root: ET.Element, path: str, label: str) -> ET.Element:
     return found[0]
 
 
-def _selected_selector(root: ET.Element) -> str:
-    markets = _parameters(root.find("Markets"), "Markets")
-    selector = markets.get("pricing", "")
-    if not selector:
-        raise UnsupportedInputError("MinimalSetup pricing selector is missing")
-    return selector
-
-
 def _source_files(source: Path | MinimalSetupRequest, required_pin: Mapping[str, str] | None
                   ) -> tuple[dict[str, bytes], dict[str, Path]]:
     names = ("ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
@@ -234,20 +226,28 @@ def _assemble_source_market(
     files, paths = _source_files(source_input, pinned_source)
     root = ET.fromstring(files["ore.xml"])
     asof = _asof(root)
-    selector = (resolved_request.selected_markets[market_role_name]
-                if resolved_request is not None else _selected_selector(root))
+    if resolved_request is not None:
+        selector = resolved_request.selected_markets[market_role_name]
+    else:
+        markets = _parameters(root.find("Markets"), "Markets")
+        selector = markets.get(market_role_name, "")
+        if not selector:
+            raise UnsupportedInputError(
+                f"MinimalSetup {market_role_name} market selector is missing")
     if expected_selector is not None and selector != expected_selector:
-        raise UnsupportedInputError("MinimalSetup ORE pricing selector differs from the bounded source")
+        raise UnsupportedInputError(
+            f"MinimalSetup ORE {market_role_name} selector differs from the bounded source")
     base_currency = _base_currency(root)
     try:
         role = (resolved_request.resolved_market_roles[market_role_name]
                 if resolved_request is not None
-                else resolve_market_roles(root, paths["todaysmarket.xml"])["pricing"])
+                else resolve_market_roles(root, paths["todaysmarket.xml"])[market_role_name])
     except (KeyError, MarketSelectionError) as exc:
         raise UnsupportedInputError(
             f"MinimalSetup selected {market_role_name} role is invalid: {exc}") from exc
     if role.selected_configuration != expected_resolved_configuration:
-        raise UnsupportedInputError("MinimalSetup pricing selector resolved to an unsupported configuration")
+        raise UnsupportedInputError(
+            f"MinimalSetup {market_role_name} selector resolved to an unsupported configuration")
 
     discounts: dict[str, str] = {}
     for currency in required_currencies:
