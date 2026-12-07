@@ -25,7 +25,9 @@ from ingot.adapters.model_inputs.minimal_setup import (
     MinimalSetupRunModelContext,
 )
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
+from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.source_binding import bind_source_file
+from ingot.market_types import ResolvedMarketRole
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,21 @@ def _required(node: ET.Element, path: str, expected: str | None = None) -> str:
     return value
 
 
+def _role_reference(role: ResolvedMarketRole, section: str, key: str, object_type: str,
+                    currency: str) -> str:
+    mapping = role.objects.get(section)
+    reference = None if mapping is None else mapping.values.get(key)
+    if not isinstance(reference, str):
+        raise ValueError(
+            f"selected {role.role} market role requires {object_type}/{currency}/<id> for {key}")
+    parts = tuple(reference.split("/"))
+    if (len(parts) != 3 or parts[0] != object_type or parts[1] != currency
+            or not parts[2]):
+        raise ValueError(
+            f"selected {role.role} market role requires {object_type}/{currency}/<id> for {key}")
+    return reference
+
+
 def resolve_minimal_setup_eur_swaption_basket(
     source_input: str | Path | MinimalSetupRequest,
     discount_curve: DateDiscountCurve,
@@ -110,8 +127,12 @@ def resolve_minimal_setup_eur_swaption_basket(
     asof_text = _required(xml["ore.xml"], "./Setup/Parameter[@name='asofDate']")
     asof = date.fromisoformat(asof_text)
     if request is None:
-        _required(xml["ore.xml"], "./Markets/Parameter[@name='lgmcalibration']", "libor")
-    elif request.resolved_market_roles["lgmcalibration"].selected_configuration != "default":
+        market_path = root / "todaysmarket.xml"
+        role = resolve_market_roles(xml["ore.xml"], market_path).get("lgmcalibration")
+    else:
+        role = request.resolved_market_roles.get("lgmcalibration")
+    if (role is None or role.selected_configuration != "default"
+            or (request is None and role.requested_configuration != "libor")):
         raise ValueError("selected EUR calibration market role differs from the resolved source")
 
     cross_asset = model_context.model.cross_asset
@@ -136,33 +157,34 @@ def resolve_minimal_setup_eur_swaption_basket(
         raise ValueError("only configured ATM calibration points are supported")
 
     market = xml["todaysmarket.xml"]
-    if market.find("./Configuration[@id='libor']") is not None:
-        raise ValueError("the explicit libor market configuration is unsupported")
-    configuration = market.find("./Configuration[@id='default']")
-    if configuration is None or {child.tag for child in configuration} != {
-        "DiscountingCurvesId", "YieldCurvesId",
-    }:
+    configurations = [node for node in market.findall("./Configuration")
+                      if node.get("id", "default") == role.selected_configuration]
+    configuration = configurations[0] if len(configurations) == 1 else None
+    configuration_values = ({child.tag: (child.text or "").strip()
+                             for child in configuration}
+                            if configuration is not None else {})
+    discounting_role = role.objects["DiscountingCurves"]
+    yield_role = role.objects["YieldCurves"]
+    if (configuration is None
+            or set(configuration_values) != {"DiscountingCurvesId", "YieldCurvesId"}
+            or configuration_values["DiscountingCurvesId"] != discounting_role.selected_id
+            or configuration_values["YieldCurvesId"] != yield_role.selected_id):
         raise ValueError("source default market configuration is missing or unsupported")
-    _required(configuration, "./DiscountingCurvesId", "default")
-    _required(configuration, "./YieldCurvesId", "default")
-    discount_id = _required(market,
-        "./DiscountingCurves[@id='default']/DiscountingCurve[@currency='EUR']",
-        "Yield/EUR/EUR1D")
-    projection_id = _required(market,
-        "./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']",
-        "Yield/EUR/EUR6M")
-    if request is not None:
-        role = request.resolved_market_roles["lgmcalibration"]
-        if (role.objects["DiscountingCurves"].values.get("EUR") != discount_id
-                or role.objects["IndexForwardingCurves"].values.get("EUR-EURIBOR-6M")
-                   != projection_id):
-            raise ValueError("EUR swaption source references differ from the resolved calibration role")
-    _required(market,
-        "./SwaptionVolatilities[@id='default']/SwaptionVolatility[@currency='EUR']",
-        "SwaptionVolatility/EUR/EUR_SWPTN")
+    discount_id = _role_reference(role, "DiscountingCurves", "EUR", "Yield", "EUR")
+    projection_id = _role_reference(
+        role, "IndexForwardingCurves", "EUR-EURIBOR-6M", "Yield", "EUR")
+    eonia_id = _role_reference(
+        role, "IndexForwardingCurves", "EUR-EONIA", "Yield", "EUR")
+    volatility_reference = _role_reference(
+        role, "SwaptionVolatilities", "EUR", "SwaptionVolatility", "EUR")
+    volatility_curve_id = volatility_reference.split("/")[2]
 
-    vol_node = xml["curveconfig.xml"].find(
-        "./SwaptionVolatilities/SwaptionVolatility[CurveId='EUR_SWPTN']")
+    volatility_nodes = xml["curveconfig.xml"].findall(
+        "./SwaptionVolatilities/SwaptionVolatility")
+    matching_volatility_nodes = [node for node in volatility_nodes
+                                 if (node.findtext("./CurveId") or "").strip()
+                                 == volatility_curve_id]
+    vol_node = matching_volatility_nodes[0] if len(matching_volatility_nodes) == 1 else None
     if vol_node is None:
         raise ValueError("selected swaption volatility configuration is missing")
     for path, expected in (("./VolatilityType", "Lognormal"), ("./Dimension", "ATM"),
@@ -185,9 +207,8 @@ def resolve_minimal_setup_eur_swaption_basket(
         if market_index is None:
             raise ValueError(f"selected market swap index {index_name} is missing")
         _required(market_index, "./Discounting", "EUR-EONIA")
-    _required(market,
-        "./IndexForwardingCurves[@id='default']/Index[@name='EUR-EONIA']",
-        "Yield/EUR/EUR1D")
+    if not eonia_id:
+        raise ValueError("selected EUR calibration market role omits the EUR overnight curve")
     swap = xml["conventions.xml"].find("./Swap[Id='EUR-6M-SWAP-CONVENTIONS']")
     if swap is None:
         raise ValueError("selected six-month swap convention is missing")

@@ -22,9 +22,9 @@ The adapter also does not replace the existing NumPy PCG64 stream.
 Only the source's `Steps`/`JoeKuoD7` Sobol Brownian bridge, Exact grid, and
 unlagged process dates are accepted. Other sequence families, alternate
 direction integers, extra process steps, and MPOR event grids fail closed.
-The maintained XML reader currently rejects two legacy MinimalSetup details:
-the `Scenario` field and `EUR,GBP` calendar aliases. The focused test extracts
-the pinned Parameters fragment, omits `Scenario`, and maps the calendar aliases
-to ORE's `TARGET,UK` equivalents before resolving the grid. No native ORE
+The source-bound MinimalSetup model context retains the configured process
+currencies and derives their supported ORE currency-calendar aliases from the
+same parsed source: `EUR,GBP` resolves to `TARGET,UK`. Callers cannot replace
+the resolved calendars independently of `simulation.xml`. No native ORE
 executable or reference output was used; tests compare against an independent
 QuantLib generator with the same parameters.

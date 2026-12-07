@@ -21,7 +21,9 @@ from ingot.adapters.ore_exposure_source import classify_unsupported_factor_famil
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
-from ingot.ore_definitions._grid import _day_counter, _resolve_grid
+from ingot.ore_definitions._grid import (
+    _calendar_name_from_ore_tokens, _day_counter, _resolve_grid,
+)
 from ingot.simulation.cross_asset_lgm import FxLgmFactor
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGMParams
@@ -249,10 +251,11 @@ def load_ore_exposure_model(ore_xml: str | Path) -> OreExposureModelSource:
         calibration_inputs.append(descriptor)
 
     adjustments, raw_adjustments = read_calendar_adjustments(calendar_path, process.calendar)
-    calendar_alias = {"EUR": "TARGET", "USD": "US", "GBP": "UK", "CHF": "Switzerland"}
-    calendar_names = tuple(calendar_alias.get(code.upper(), code) for code in process.calendar)
+    calendar_name = _calendar_name_from_ore_tokens(process.calendar)
+    if calendar_name is None:
+        raise UnsupportedInputError("ORE process calendar tokens have no supported calendar mapping")
     calendar = resolve_process_calendar(process.calendar, asof, process.grid_input, adjustments)
-    process = replace(process, resolved_calendar_name=",".join(calendar_names))
+    process = replace(process, resolved_calendar_name=calendar_name)
     cross = replace(cross, process=process)
     parsed = replace(parsed, cross_asset=cross, process=process)
     resolved_grid = _resolve_grid(process.grid_input, asof,

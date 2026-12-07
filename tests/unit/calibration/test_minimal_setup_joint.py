@@ -11,7 +11,8 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.minimal_setup_joint import calibrate_minimal_setup_joint
 from ingot.adapters.model_inputs.minimal_setup import (
-    build_minimal_setup_joint_path_input, resolve_minimal_setup_lgm_calibration,
+    MinimalSetupRunModelContext, build_minimal_setup_joint_path_input,
+    resolve_minimal_setup_lgm_calibration,
     resolve_minimal_setup_run_model_context,
 )
 from ingot.adapters.model_inputs.minimal_setup_fx import (
@@ -149,6 +150,9 @@ def test_run_model_context_is_shared_by_ir_fx_and_path_inputs(monkeypatch):
 
     monkeypatch.setattr(model_module, "parse_ore_simulation_model", unexpected_parse)
     monkeypatch.setattr(fx_module, "parse_ore_simulation_model", unexpected_parse)
+    assert context.model.process.resolved_calendar_name == "TARGET,UK"
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        MinimalSetupRunModelContext(context.source, resolved_calendar_name="NullCalendar")
     eur = resolve_minimal_setup_lgm_calibration(
         ENGINE, "EUR", "ACT/360", model_context=context)
     gbp = resolve_minimal_setup_lgm_calibration(
@@ -172,6 +176,15 @@ def test_run_model_context_is_shared_by_ir_fx_and_path_inputs(monkeypatch):
     assert path_input.model_context is context
     assert path_input.model is context.model
     assert path_input.stream.factor_order == context.factor_order
+    ql_asof = ql.Date(5, 2, 2016)
+    source_calendar = ql.JointCalendar(
+        ql.TARGET(), ql.UnitedKingdom(ql.UnitedKingdom.Settlement), ql.JoinHolidays)
+    to_date = lambda value: date(value.year(), value.month(), value.dayOfMonth())
+    expected_dates = (date(2016, 2, 5),) + tuple(
+        to_date(source_calendar.advance(
+            ql_asof, ql.Period(6 * index, ql.Months), ql.Following, False))
+        for index in range(1, 82))
+    assert path_input.grid.calendar_dates == expected_dates
     assert len(calls) == 1
 
 

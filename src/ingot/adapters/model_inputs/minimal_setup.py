@@ -12,7 +12,9 @@ from ingot.adapters.model_inputs.cross_asset import (
 from ingot.adapters.model_inputs.ore_lgm_configuration import resolve_lgm_configuration
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
-from ingot.ore_definitions._grid import _day_counter, _resolve_grid
+from ingot.ore_definitions._grid import (
+    _calendar_name_from_ore_tokens, _day_counter, _resolve_grid,
+)
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
@@ -46,14 +48,14 @@ class MinimalSetupRunModelContext:
     source: BoundSourceFile
     model: OreSimulationModelInput = dataclass_field(init=False)
 
-    def __init__(self, source: BoundSourceFile, *,
-                 resolved_calendar_name: str | None = None) -> None:
+    def __init__(self, source: BoundSourceFile) -> None:
         """Parse the model only from the exact bytes carried by its source binding."""
         if not isinstance(source, BoundSourceFile):
             raise TypeError("MinimalSetup model context requires bound simulation.xml bytes")
         model = parse_ore_simulation_model(source.contents)
         if model.source_sha256 != source.sha256:
             raise ValueError("MinimalSetup model parse does not match bound source bytes")
+        resolved_calendar_name = _calendar_name_from_ore_tokens(model.process.calendar)
         if resolved_calendar_name is not None:
             process = replace(model.process, resolved_calendar_name=resolved_calendar_name)
             cross_asset = replace(model.cross_asset, process=process)
@@ -143,7 +145,7 @@ def resolve_minimal_setup_run_model_context(
         _validate_minimal_setup_profile(source_input.model)
         return source_input
     source = bind_source_file(_simulation_path(source_input), "MinimalSetup simulation.xml")
-    context = MinimalSetupRunModelContext(source, resolved_calendar_name="TARGET,UK")
+    context = MinimalSetupRunModelContext(source)
     _validate_minimal_setup_profile(context.model)
     return context
 

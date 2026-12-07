@@ -75,6 +75,29 @@ def _calendar(name: str) -> ql.Calendar:
     )
 
 
+def _calendar_name_from_ore_tokens(tokens: tuple[str, ...]) -> str | None:
+    """Resolve supported ORE currency calendar aliases from source tokens.
+
+    Currency codes use the aliases registered by ORE's CalendarParser. Direct
+    calendar names stay explicit; unresolved names return ``None`` so callers
+    cannot silently replace an unknown source token with a guessed calendar.
+    """
+    currency_aliases = {
+        "EUR": "TARGET", "USD": "US", "GBP": "UK", "CHF": "Switzerland",
+    }
+    names = []
+    for token in tokens:
+        selected = currency_aliases.get(token.strip().upper())
+        if selected is None:
+            try:
+                _calendar(token)
+            except SimulationXmlError:
+                return None
+            selected = token.strip()
+        names.append(selected)
+    return ",".join(names) if names else None
+
+
 def _day_counter(name: str) -> ql.DayCounter:
     key = re.sub(r"[^A-Z0-9]", "", name.upper())
     if key in {"ACTUALACTUAL", "ACTUALACTUALISDA", "AA", "AAISDA", "AASDA"}:

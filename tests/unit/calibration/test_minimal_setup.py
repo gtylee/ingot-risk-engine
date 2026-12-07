@@ -24,7 +24,7 @@ def curve(rate, name):
 
 def inputs(tmp_path):
     data={
-        "ore.xml":"<ORE><Setup><Parameter name='asofDate'>2016-02-05</Parameter></Setup><Markets><Parameter name='lgmcalibration'>libor</Parameter></Markets></ORE>",
+        "ore.xml":"<ORE><Setup><Parameter name='asofDate'>2016-02-05</Parameter></Setup><Markets><Parameter name='pricing'>libor</Parameter><Parameter name='lgmcalibration'>libor</Parameter></Markets></ORE>",
         "simulation.xml":"<Simulation><Parameters><Scenario>Simple</Scenario><Calendar>EUR</Calendar><Grid>1,6M</Grid><Sequence>SobolBrownianBridge</Sequence><Seed>42</Seed><Samples>1000</Samples></Parameters><CrossAssetModel><DomesticCcy>EUR</DomesticCcy><Currencies><Currency>EUR</Currency></Currencies><BootstrapTolerance>0.0001</BootstrapTolerance><InterestRateModels><LGM ccy='EUR'><CalibrationType>Bootstrap</CalibrationType><Volatility><VolatilityType>Hagan</VolatilityType></Volatility><Reversion><ReversionType>HullWhite</ReversionType></Reversion><CalibrationSwaptions><Expiries>1Y,2Y,4Y,6Y,8Y,10Y,12Y,14Y,16Y,18Y,19Y</Expiries><Terms>19Y,18Y,16Y,14Y,12Y,10Y,8Y,6Y,4Y,2Y,1Y</Terms></CalibrationSwaptions></LGM></InterestRateModels></CrossAssetModel></Simulation>",
         "todaysmarket.xml":"<TodaysMarket><Configuration id='default'><DiscountingCurvesId>default</DiscountingCurvesId><YieldCurvesId>default</YieldCurvesId></Configuration><DiscountingCurves id='default'><DiscountingCurve currency='EUR'>Yield/EUR/EUR1D</DiscountingCurve></DiscountingCurves><IndexForwardingCurves id='default'><Index name='EUR-EURIBOR-6M'>Yield/EUR/EUR6M</Index><Index name='EUR-EONIA'>Yield/EUR/EUR1D</Index></IndexForwardingCurves><SwapIndexCurves id='default'><SwapIndex name='EUR-CMS-1Y'><Discounting>EUR-EONIA</Discounting></SwapIndex><SwapIndex name='EUR-CMS-30Y'><Discounting>EUR-EONIA</Discounting></SwapIndex></SwapIndexCurves><SwaptionVolatilities id='default'><SwaptionVolatility currency='EUR'>SwaptionVolatility/EUR/EUR_SWPTN</SwaptionVolatility></SwaptionVolatilities></TodaysMarket>",
         "curveconfig.xml":"<CurveConfiguration><SwaptionVolatilities><SwaptionVolatility><CurveId>EUR_SWPTN</CurveId><Dimension>ATM</Dimension><VolatilityType>Lognormal</VolatilityType><Extrapolation>Flat</Extrapolation><DayCounter>Actual/365 (Fixed)</DayCounter><Calendar>TARGET</Calendar><BusinessDayConvention>Following</BusinessDayConvention><OptionTenors>1Y</OptionTenors><SwapTenors>1Y</SwapTenors><ShortSwapIndexBase>EUR-CMS-1Y</ShortSwapIndexBase><SwapIndexBase>EUR-CMS-30Y</SwapIndexBase></SwaptionVolatility></SwaptionVolatilities></CurveConfiguration>",
@@ -96,6 +96,26 @@ def test_swaption_basket_reuses_the_source_bound_model_context(tmp_path, monkeyp
     assert basket.requested_tenors[-1] == ("19Y", "1Y")
 
 
+def test_selected_market_role_supplies_curve_and_volatility_ids(tmp_path):
+    root = inputs(tmp_path)
+    market = root / "todaysmarket.xml"
+    market.write_text(
+        market.read_text()
+        .replace("Yield/EUR/EUR1D", "Yield/EUR/ALT1D")
+        .replace("Yield/EUR/EUR6M", "Yield/EUR/ALT6M")
+        .replace("SwaptionVolatility/EUR/EUR_SWPTN",
+                 "SwaptionVolatility/EUR/ALT_SWPTN"))
+    curve_config = root / "curveconfig.xml"
+    curve_config.write_text(curve_config.read_text().replace(
+        "<CurveId>EUR_SWPTN</CurveId>", "<CurveId>ALT_SWPTN</CurveId>"))
+
+    basket = resolve_minimal_setup_eur_swaption_basket(
+        root, curve(.02, "discount"), curve(.021, "projection"))
+
+    assert basket.discount_curve_id == "Yield/EUR/ALT1D"
+    assert basket.projection_curve_id == "Yield/EUR/ALT6M"
+
+
 def test_missing_quote_or_wrong_curve_binding_fails_closed(tmp_path):
     root=inputs(tmp_path)
     (root/"market_20160205_flat.txt").write_text("20160205 SWAPTION/RATE_NVOL/GBP/1Y/1Y/ATM 0.0015\n")
@@ -150,8 +170,9 @@ def test_all_eleven_at_par_targets_match_independent_ql_swaption_helpers(tmp_pat
     ("curveconfig.xml","<SwapIndexBase>EUR-CMS-30Y</SwapIndexBase>","<SwapIndexBase>EUR-CMS-1Y</SwapIndexBase>","SwapIndexBase=EUR-CMS-30Y"),
     ("todaysmarket.xml","<Discounting>EUR-EONIA</Discounting>","<Discounting>EUR-EURIBOR-6M</Discounting>","Discounting=EUR-EONIA"),
     ("conventions.xml","<Conventions>EUR-6M-SWAP-CONVENTIONS</Conventions>","<Conventions>EUR-3M-SWAP-CONVENTIONS</Conventions>","Conventions=EUR-6M-SWAP-CONVENTIONS"),
-    ("todaysmarket.xml","SwaptionVolatility/EUR/EUR_SWPTN","SwaptionVolatility/EUR/OTHER","SwaptionVolatility/EUR/EUR_SWPTN"),
-    ("todaysmarket.xml","<DiscountingCurvesId>default</DiscountingCurvesId>","<DiscountingCurvesId>other</DiscountingCurvesId>","DiscountingCurvesId=default"),
+    ("todaysmarket.xml","SwaptionVolatility/EUR/EUR_SWPTN","SwaptionVolatility/EUR/OTHER","selected swaption volatility configuration is missing"),
+    ("todaysmarket.xml","<DiscountingCurvesId>default</DiscountingCurvesId>","<DiscountingCurvesId>other</DiscountingCurvesId>","selected lgmcalibration market role requires Yield/EUR"),
+    ("ore.xml","<Parameter name='lgmcalibration'>libor</Parameter>","<Parameter name='lgmcalibration'>other</Parameter>","selected EUR calibration market role differs"),
 ])
 def test_material_selection_mutations_are_rejected(tmp_path,filename,old,new,expected):
     root=inputs(tmp_path)
