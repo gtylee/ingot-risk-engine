@@ -48,7 +48,7 @@ def registry_for(ore_xml):
         <ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme>
         <ShiftTenors>1Y</ShiftTenors></IndexCurve></IndexCurves>
         <ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
-        return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+        return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
     spot = RiskFactorKey("FX_SPOT", "EUR/GBP")
     registry = RiskFactorRegistry((RiskFactorDefinition(spot, "spot", "quote_per_base", "EUR", "fx",
                                                       QuoteKey("FX/RATE/EUR/GBP")),),
@@ -57,14 +57,16 @@ def registry_for(ore_xml):
     <ShiftType>Relative</ShiftType><ShiftSize>0.01</ShiftSize>
     <ShiftScheme>Central</ShiftScheme></FxSpot></FxSpots>
     <ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
-    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
 
 
-def independent_price(ore_xml, qid, bumped, trade_ids):
+def independent_price(ore_xml, qid=None, bumped=None, trade_ids=(), quote_updates=None):
     request = read_request(ore_xml)
     snapshot = load_market_snapshot(request)
     values = dict(snapshot.quote_values)
-    values[qid] = bumped
+    if qid is not None:
+        values[qid] = bumped
+    values.update(quote_updates or {})
     curve_quotes = {name: tuple((quote_id, values[quote_id]) for quote_id, _ in entries)
                     for name, entries in snapshot.curve_quotes.items()}
     fx = {pair: values[f"FX/RATE/{pair[0]}/{pair[1]}"] for pair in snapshot.fx_spots}
@@ -104,6 +106,55 @@ def test_unchanged_raw_swap_source_quote_up_down_and_cache():
         assert factor.delta_pnl == pytest.approx((up - down) / 2, abs=1e-8)
         assert factor.shift.unit == "decimal" and factor.gamma_pnl is None
     assert original.quote_values == load_market_snapshot(request).quote_values
+
+
+def test_configured_cross_gamma_rebuilds_joint_quotes_and_renders_target_shifts():
+    registry, _ = registry_for(SWAP)
+    definitions = parse_sensitivity_xml('''<SensitivityAnalysis>
+      <DiscountCurves><DiscountCurve ccy="EUR">
+        <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+        <ShiftScheme>Forward</ShiftScheme><ShiftTenors>1Y</ShiftTenors>
+      </DiscountCurve></DiscountCurves>
+      <IndexCurves><IndexCurve index="EUR-EURIBOR-6M">
+        <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+        <ShiftScheme>Forward</ShiftScheme><ShiftTenors>1Y</ShiftTenors>
+      </IndexCurve></IndexCurves>
+      <CrossGammaFilter><Pair>DiscountCurve/EUR,IndexCurve/EUR</Pair></CrossGammaFilter>
+      <ComputeGamma>true</ComputeGamma>
+    </SensitivityAnalysis>''')
+    resolved = resolve_sensitivity(definitions, registry, "raw-v1")
+    assert resolved.compute_gamma
+    assert len(resolved.shifts) == 2
+    assert resolved.cross_pairs == ((resolved.shifts[0].key, resolved.shifts[1].key),)
+    selected = (read_request(SWAP).portfolio[0].trade_id,)
+    priced = reprice_raw_request(
+        SWAP, shifts=resolved.shifts, registry=registry, layout_version="raw-v1",
+        compute_gamma=resolved.compute_gamma, trade_ids=selected,
+        cross_pairs=resolved.cross_pairs)
+
+    first, second = resolved.shifts
+    q1, q2 = first.source_key.value, second.source_key.value
+    snapshot = load_market_snapshot(read_request(SWAP))
+    h1, h2 = (priced.result.factors[0].actual_shift,
+              priced.result.factors[1].actual_shift)
+    base = independent_price(SWAP, trade_ids=selected)
+    up1 = independent_price(SWAP, q1, snapshot.quote_values[q1] + h1, selected)
+    up2 = independent_price(SWAP, q2, snapshot.quote_values[q2] + h2, selected)
+    joint = independent_price(SWAP, trade_ids=selected,
+                              quote_updates={q1: snapshot.quote_values[q1] + h1,
+                                             q2: snapshot.quote_values[q2] + h2})
+    cross, = priced.result.crosses
+    assert cross.cross_gamma_pnl == pytest.approx(joint - up1 - up2 + base, abs=1e-10)
+
+    rows = list(csv.reader(render_ore_sensitivity_report(priced.result, "EUR").splitlines()))
+    assert len(rows) == 4
+    cross_row = rows[-1]
+    assert cross_row[2] == "DiscountCurve/EUR/0/1Y"
+    assert cross_row[4] == "IndexCurve/EUR-EURIBOR-6M/0/1Y"
+    assert float(cross_row[3]) == pytest.approx(first.size)
+    assert float(cross_row[5]) == pytest.approx(second.size)
+    assert cross_row[8] == "#N/A"
+    assert float(cross_row[9]) == pytest.approx(cross.cross_gamma_pnl)
 
 
 def test_unchanged_raw_fx_source_quote_report_units_and_reprice():
@@ -158,7 +209,7 @@ def _discount_sensitivity(ore_xml, currency, quote_id):
     <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme>
     <ShiftTenors>1Y</ShiftTenors></DiscountCurve></DiscountCurves>
     <ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
-    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
 
 
 def test_alternate_currency_discount_quote_uses_selected_ore_role():

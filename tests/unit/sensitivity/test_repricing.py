@@ -1,4 +1,5 @@
 import ast
+import csv
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout,
 from ingot.sensitivity.repricing import ScenarioValuation, reprice_quote_sensitivities
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_sensitivity import resolve_sensitivity
+from ingot.reports.ore_sensitivity import render_ore_sensitivity_report
 
 
 def shift(*, key=None, source=None, scheme="central", kind="absolute", size=0.001,
@@ -113,6 +115,12 @@ def test_cross_gamma_uses_up_up_inclusion_exclusion_and_ore_target_scaling():
                        {first: base[first] + h1, second: base[second] + h2}]
     assert [scenario.npv for scenario in result.scenarios] == pytest.approx(
         [npv(point) for point in expected_points])
+    rows = list(csv.reader(render_ore_sensitivity_report(result, "CAD").splitlines()))
+    assert [float(rows[1][3]), float(rows[2][3])] == pytest.approx([t1, t2])
+    assert rows[3][2:6] == ["DiscountCurve/CAD/0/2Y", format(t1, ".15g"),
+                            "DiscountCurve/CAD/0/5Y", format(t2, ".15g")]
+    assert rows[3][8] == "#N/A"
+    assert float(rows[3][9]) == pytest.approx(cross.cross_gamma_pnl)
 
 
 def test_invalid_cross_pair_is_rejected_before_valuation():
@@ -190,5 +198,42 @@ def test_index_currency_comes_from_typed_definition_not_index_name():
       <ShiftSize>0.0001</ShiftSize><ShiftScheme>Forward</ShiftScheme>
       <ShiftTenors>1Y</ShiftTenors></IndexCurve></IndexCurves></SensitivityAnalysis>''')
     resolved = resolve_sensitivity(definitions, registry, "layout-v1")
-    assert resolved[0].currency == "CAD"
-    assert resolved[0].source_role == "IndexForwardingCurves"
+    assert resolved.shifts[0].currency == "CAD"
+    assert resolved.shifts[0].source_role == "IndexForwardingCurves"
+
+
+def test_ore_cross_gamma_prefix_selects_distinct_buckets_of_the_same_curve():
+    keys = (RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": tenor})
+            for tenor in ("1Y", "5Y"))
+    first, second = keys
+    registry = RiskFactorRegistry(
+        tuple(RiskFactorDefinition(key, "zero_rate", "decimal", "CAD", "interest_rate",
+                                   QuoteKey(f"ZERO/RATE/CAD/CAD_DISC/ACT/{tenor}"))
+              for key, tenor in zip((first, second), ("1Y", "5Y"))),
+        (ORELayout("layout-v1", (
+            ORELayoutEntry(OREFactorLabel("DiscountCurve", "CAD", 0), first),
+            ORELayoutEntry(OREFactorLabel("DiscountCurve", "CAD", 1), second))),))
+    definitions = parse_sensitivity_xml('''<SensitivityAnalysis><DiscountCurves>
+      <DiscountCurve ccy="CAD"><ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+      <ShiftScheme>Forward</ShiftScheme><ShiftTenors>1Y,5Y</ShiftTenors></DiscountCurve>
+      </DiscountCurves><CrossGammaFilter>
+      <Pair>DiscountCurve/CAD,DiscountCurve/CAD</Pair>
+      </CrossGammaFilter></SensitivityAnalysis>''')
+    resolved = resolve_sensitivity(definitions, registry, "layout-v1")
+    assert resolved.cross_pairs == ((first, second),)
+
+
+def test_ore_cross_gamma_prefix_with_no_resolved_factor_fails_closed():
+    key = RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "1Y"})
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "zero_rate", "decimal", "CAD", "interest_rate",
+        QuoteKey("ZERO/RATE/CAD/CAD_DISC/ACT/1Y")),),
+        (ORELayout("layout-v1", (ORELayoutEntry(
+            OREFactorLabel("DiscountCurve", "CAD", 0), key),)),))
+    definitions = parse_sensitivity_xml('''<SensitivityAnalysis><DiscountCurves>
+      <DiscountCurve ccy="CAD"><ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+      <ShiftScheme>Forward</ShiftScheme><ShiftTenors>1Y</ShiftTenors></DiscountCurve>
+      </DiscountCurves><CrossGammaFilter><Pair>DiscountCurve/USD,DiscountCurve/USD</Pair>
+      </CrossGammaFilter></SensitivityAnalysis>''')
+    with pytest.raises(UnsupportedSensitivityError, match="matched no resolved factors"):
+        resolve_sensitivity(definitions, registry, "layout-v1")

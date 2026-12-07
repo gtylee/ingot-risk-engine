@@ -5,8 +5,10 @@ definitions through the semantic `RiskFactorRegistry` and one explicit ORE
 layout version. Each resolved shift retains its ORE label, semantic key, source
 quote, selected market role, representation, unit and explicit currency.
 Unknown buckets, mismatched labels or roles, built-node shifts, keyed shifts,
-par conversion, spreaded structures, cross gamma and model recalibration fail
-closed. Only `pricing_only_no_model` is supported.
+par conversion, spreaded structures and model recalibration fail closed. ORE
+cross-gamma prefixes resolve to registered factor-key pairs; unmatched prefixes
+and duplicate selected pairs fail closed. Only `pricing_only_no_model` is
+supported.
 
 `sensitivity.repricing.reprice_quote_sensitivities` owns only finite-difference
 arithmetic over resolved semantic quote values. It has no ORE, XML, currency,
@@ -19,15 +21,14 @@ calculation and both target-to-actual ratios. Scenario NPVs remain the raw
 values at the actual bumped quotes. FX spot bumps must preserve positive
 oriented quote values.
 
-This arithmetic contract does not yet make original MarketRisk's configured
-cross-gamma filter executable: the XML resolver rejects that filter and the
-raw-market adapter does not yet bind its selected pair list to this kernel.
-The adapter must resolve the configured filter to registered factor-key pairs
-and pass those pairs as `cross_pairs`. The report serializer must emit
-`RepricedFactor.target_shift` and normalized P&L fields; cross rows must use
-`RepricedCrossFactor.factors`, `target_shifts` and `cross_gamma_pnl`. Those are
-integration contracts, not proof that the original mixed portfolio or its
-configured par risks can be priced.
+The resolver returns the resolved shifts, `ComputeGamma` setting and selected
+cross pairs together. `reprice_raw_request` accepts that pair list and rebuilds
+each joint-UP state through the same valuation callback. The ORE report writer
+uses target shift sizes for both single-factor and cross rows; cross rows leave
+Delta as `#N/A` and place the normalized joint-UP result in Gamma. This wires
+the configuration-to-kernel-to-report contract for the supported raw quote
+slice; it does not resolve built-node par risks or make the original mixed
+portfolio executable.
 
 `adapters.risk_inputs.ore_market.reprice_raw_request` binds each registry
 `QuoteKey` against the selected `MarketSnapshot` role and the configured curve
@@ -48,8 +49,9 @@ existing swap and FX fixtures, including selected direct and inverse FX source
 roles. They also cover USD discounting, an alternate
 configured curve ID, a GBP market-rate index quote, distinct discount and
 projection roles, currency and source mismatches, ORE layout rejection, cache
-reuse, coupon policy and unchanged finite-difference results. The capability
-audit for original ORE MarketRisk inputs lives in
+reuse, coupon policy, target-shift output, and ORE-configured joint-UP cross
+gamma against independent rebuilds. The capability audit for original ORE
+MarketRisk inputs lives in
 `adapters.risk_inputs.market_risk`; it reports unsupported selectors and does
 not claim to produce prices. The native MarketRisk configuration's keyed
 shifts and par conversion remain outside this slice.
@@ -80,10 +82,10 @@ orientation itself is supported by the selected FX node binding.
 The original sensitivity-stress entrypoint is also mixed: its config contains
 rate and FX factors alongside volatility, credit, equity and inflation
 families, plus cross-gamma filters. The stress file defines two multi-factor
-stress cases. Those analytics are inventoried but are outside the raw
-single-factor report slice. The report renderer emits ORE's accepted
-10-column aggregate sensitivity record; it does not fabricate trade rows or
-par, cross-gamma, recalibrated-model or stress results.
+stress cases. Those source-specific mixed stress analytics are inventoried but
+remain outside the raw quote-risk slice. The report renderer emits ORE's
+10-column aggregate sensitivity record; it does not fabricate trade rows,
+par, recalibrated-model or stress results.
 
 The original MarketRisk source still cannot be repriced end to end by this
 slice. The raw request reader rejects its active curves/sensitivity analytics

@@ -22,6 +22,13 @@ class _SourceProfile:
     domain: str
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedSensitivity:
+    shifts: tuple[ResolvedShift, ...]
+    cross_pairs: tuple[tuple[RiskFactorKey, RiskFactorKey], ...]
+    compute_gamma: bool
+
+
 # Keep the supported source profiles aligned with the ORE sensitivity sections
 # and pricing-market roles. The bounded profiles are discount zero-rate quotes,
 # index zero-rate or market-rate quotes, and direct or inverse oriented FX spots.
@@ -37,15 +44,14 @@ _CURRENCY = re.compile(r"[A-Z]{3}\Z")
 
 
 def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFactorRegistry,
-                        layout_version: str, *, model_policy: str = "pricing_only_no_model") -> tuple[ResolvedShift, ...]:
-    """Require an exact registered bucket, ORE label and supported model policy."""
+                        layout_version: str, *, model_policy: str = "pricing_only_no_model") -> ResolvedSensitivity:
+    """Resolve source shifts and ORE prefix-selected cross-gamma pairs."""
     if model_policy != "pricing_only_no_model":
         raise UnsupportedSensitivityError("frozen and recalibrated model policies require a bound model snapshot")
     if (definitions.use_spreaded_term_structures or definitions.par_conversion_excludes
             or definitions.par_sensi_remove_fixing is not None
-            or definitions.par_conversion_matrix_regularisation != "Silent"
-            or definitions.cross_gamma_filter):
-        raise UnsupportedSensitivityError("spreaded, par-conversion and cross-gamma controls are unsupported")
+            or definitions.par_conversion_matrix_regularisation != "Silent"):
+        raise UnsupportedSensitivityError("spreaded and par-conversion controls are unsupported")
     resolved = []
     seen: set[RiskFactorKey] = set()
     for shift in definitions.shifts:
@@ -104,4 +110,36 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                                           shift.shift_scheme.lower(), fx_spot_binding=fx_spot_binding))
     if not resolved:
         raise UnsupportedSensitivityError("no supported sensitivity shifts")
-    return tuple(resolved)
+    pairs = _resolve_cross_gamma_pairs(definitions.cross_gamma_filter, tuple(resolved))
+    return ResolvedSensitivity(tuple(resolved), pairs, definitions.compute_gamma)
+
+
+def _resolve_cross_gamma_pairs(
+        filters: tuple[tuple[str, str], ...], shifts: tuple[ResolvedShift, ...]
+        ) -> tuple[tuple[RiskFactorKey, RiskFactorKey], ...]:
+    if not filters:
+        return ()
+    order = {shift.key: index for index, shift in enumerate(shifts)}
+    full_keys = {
+        shift.key: f"{shift.label.ore_type}/{shift.label.name}/{shift.label.index}"
+        for shift in shifts
+    }
+    pairs: list[tuple[RiskFactorKey, RiskFactorKey]] = []
+    seen: set[tuple[RiskFactorKey, RiskFactorKey]] = set()
+    for left_prefix, right_prefix in filters:
+        left = tuple(shift.key for shift in shifts if full_keys[shift.key].startswith(left_prefix))
+        right = tuple(shift.key for shift in shifts if full_keys[shift.key].startswith(right_prefix))
+        if not left or not right:
+            raise UnsupportedSensitivityError(
+                f"cross-gamma filter matched no resolved factors: {left_prefix},{right_prefix}")
+        if left_prefix == right_prefix:
+            candidates = ((left[i], left[j]) for i in range(len(left)) for j in range(i + 1, len(left)))
+        else:
+            candidates = ((first, second) for first in left for second in right if first != second)
+        for first, second in candidates:
+            pair = tuple(sorted((first, second), key=order.__getitem__))
+            if pair in seen:
+                raise UnsupportedSensitivityError("cross-gamma filters select a duplicate factor pair")
+            seen.add(pair)
+            pairs.append(pair)
+    return tuple(pairs)

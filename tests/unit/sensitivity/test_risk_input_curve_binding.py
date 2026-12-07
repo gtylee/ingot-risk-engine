@@ -48,7 +48,7 @@ def _discount_sensitivity(ore_xml, currency, quote_id):
     xml = f'''<SensitivityAnalysis><DiscountCurves><DiscountCurve ccy="{currency}">
       <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Central</ShiftScheme>
       <ShiftTenors>1Y</ShiftTenors></DiscountCurve></DiscountCurves></SensitivityAnalysis>'''
-    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
 
 
 def _fx_sensitivity(node_pair, quote_id, shift_type, shift_size, scheme="Central"):
@@ -60,7 +60,7 @@ def _fx_sensitivity(node_pair, quote_id, shift_type, shift_size, scheme="Central
     xml = f'''<SensitivityAnalysis><FxSpots><FxSpot ccypair="{"".join(node_pair)}">
       <ShiftType>{shift_type}</ShiftType><ShiftSize>{shift_size}</ShiftSize>
       <ShiftScheme>{scheme}</ShiftScheme></FxSpot></FxSpots></SensitivityAnalysis>'''
-    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
 
 
 def _synthetic_fx_case(tmp_path):
@@ -165,7 +165,7 @@ def test_named_index_market_rate_rebuild_uses_selected_configured_curve(tmp_path
     registry = RiskFactorRegistry((RiskFactorDefinition(
         key, "market_rate", "decimal", "GBP", "interest_rate", QuoteKey(quote_id)),),
         (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("IndexCurve", "GBP-SONIA", 0), key),)),))
-    shifts = resolve_sensitivity(definitions, registry, "raw-v1")
+    shifts = resolve_sensitivity(definitions, registry, "raw-v1").shifts
     selected = ("FX_GBP_USD_1Y",)
     result = reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
                                  compute_gamma=False, trade_ids=selected)
@@ -182,7 +182,7 @@ def test_market_rate_source_rejects_index_curve_currency_mismatch(tmp_path):
     registry = RiskFactorRegistry((RiskFactorDefinition(
         key, "market_rate", "decimal", "CAD", "interest_rate", QuoteKey(quote_id)),),
         (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("IndexCurve", "GBP-SONIA", 0), key),)),))
-    shifts = resolve_sensitivity(definitions, registry, "raw-v1")
+    shifts = resolve_sensitivity(definitions, registry, "raw-v1").shifts
     with pytest.raises(UnsupportedSensitivityError, match="source currency differs"):
         reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
                             compute_gamma=False)
@@ -199,7 +199,7 @@ def test_market_rate_source_cannot_bind_a_different_tenor_bucket(tmp_path):
       <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
       <ShiftScheme>Forward</ShiftScheme><ShiftTenors>2Y</ShiftTenors>
     </IndexCurve></IndexCurves></SensitivityAnalysis>'''
-    shifts = resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
+    shifts = resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
     with pytest.raises(UnsupportedSensitivityError, match="quote differs from the selected index bucket"):
         reprice_raw_request(ore, shifts=shifts, registry=registry,
                             layout_version="raw-v1", compute_gamma=False)

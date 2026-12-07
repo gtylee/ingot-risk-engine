@@ -189,7 +189,9 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
                         registry: RiskFactorRegistry, layout_version: str,
                         compute_gamma: bool,
                         trade_ids: Sequence[str] | None = None,
-                        cache: MarketBuildCache | None = None) -> RawPricingSensitivity:
+                        cache: MarketBuildCache | None = None,
+                        cross_pairs: Sequence[tuple[RiskFactorKey, RiskFactorKey]] = ()
+                        ) -> RawPricingSensitivity:
     """Bump selected raw quote IDs and independently rebuild and price each state.
 
     Cache entries contain quote data only; every scenario constructs a fresh
@@ -273,7 +275,8 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         for key, qid in source_ids.items()
     }
     result = reprice_quote_sensitivities(shifts=specs, base_quotes=base_quotes,
-                                         compute_gamma=compute_gamma, evaluate=evaluate)
+                                         compute_gamma=compute_gamma, evaluate=evaluate,
+                                         cross_pairs=cross_pairs)
     return RawPricingSensitivity(request.context.asof, request.context.base_currency,
                                  selected_trades, result)
 
