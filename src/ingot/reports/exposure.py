@@ -9,7 +9,7 @@ from typing import Mapping, Sequence
 import QuantLib as ql
 
 from ingot.conventions.daycounts import year_fraction
-from ingot.exposure.kernels import DeflatedExposureProfiles
+from ingot.exposure.kernels import DeflatedExposureProfiles, ExposureProfiles
 from ingot.errors import UnsupportedInputError
 from ingot.reports.schema import csv_report, currency, day, format_number, name, number
 
@@ -71,8 +71,8 @@ def render_netting_exposure(asof: date, maturity: date, currency_code: str,
     return _render(asof, maturity, currency_code, rows, NET_FIELDS, "NettingSet")
 
 
-def rows_from_deflated_profile(
-    profile: DeflatedExposureProfiles,
+def _rows_from_profile(
+    profile: ExposureProfiles | DeflatedExposureProfiles,
     *,
     discount_factors: Sequence[float],
     discount_reference: str,
@@ -142,3 +142,41 @@ def rows_from_deflated_profile(
         raise UnsupportedInputError("exposure grid has no one-year Basel horizon observation")
     horizon = rows[eligible[-1]].values
     return tuple(rows), (horizon["TimeWeightedBaselEPE"], horizon["TimeWeightedBaselEEPE"])
+
+
+def rows_from_raw_profile(
+    profile: ExposureProfiles,
+    *,
+    discount_factors: Sequence[float],
+    discount_reference: str,
+    contract_maturity: date,
+    key: str,
+    netting: bool,
+    expected_collateral: Sequence[float] | None = None,
+) -> tuple[tuple[ExposureRow, ...], tuple[float, float]]:
+    """Build ORE exposure rows from raw, pre-numeraire marks."""
+    if not isinstance(profile, ExposureProfiles):
+        raise TypeError("raw ORE exposure report inputs require ExposureProfiles")
+    return _rows_from_profile(
+        profile, discount_factors=discount_factors,
+        discount_reference=discount_reference, contract_maturity=contract_maturity,
+        key=key, netting=netting, expected_collateral=expected_collateral)
+
+
+def rows_from_deflated_profile(
+    profile: DeflatedExposureProfiles,
+    *,
+    discount_factors: Sequence[float],
+    discount_reference: str,
+    contract_maturity: date,
+    key: str,
+    netting: bool,
+    expected_collateral: Sequence[float] | None = None,
+) -> tuple[tuple[ExposureRow, ...], tuple[float, float]]:
+    """Build report rows from explicitly numeraire-deflated profiles."""
+    if not isinstance(profile, DeflatedExposureProfiles):
+        raise TypeError("deflated exposure report inputs require DeflatedExposureProfiles")
+    return _rows_from_profile(
+        profile, discount_factors=discount_factors,
+        discount_reference=discount_reference, contract_maturity=contract_maturity,
+        key=key, netting=netting, expected_collateral=expected_collateral)

@@ -290,32 +290,55 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
         cube.currency, cube.clock_id, cube.path_ids, cube.identity)
 
 
-def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
-                        *, quantile: float = 0.95) -> dict[str, DeflatedExposureProfiles]:
-    """Net values within each set/path before calculating EPE, ENE and PFE.
-
-    EPE is ``mean(max(V,0))``, ENE is ``mean(max(-V,0))`` and PFE uses the
-    non-negative order statistic at ``floor(q*(n-1)+0.5)``. The first date uses
-    the supplied marks; no closeout value is substituted.
-    """
+def _aggregate_profile_values(
+    cube: TradeMarkCube | DiscountedMarkCube,
+    assignments: NettingAssignments,
+    *,
+    quantile: float,
+    profile_type: type[ExposureProfiles] | type[DeflatedExposureProfiles],
+) -> dict[str, ExposureProfiles | DeflatedExposureProfiles]:
     if cube.trade_ids != assignments.trade_ids:
         raise ValueError("assignment trade_ids must exactly match cube trade_ids and order")
     if not math.isfinite(quantile) or not 0 <= quantile <= 1:
         raise ValueError("quantile must lie in [0, 1]")
-    npaths, ndates = len(cube.values[0]), len(cube.dates)
+    values = cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks
+    npaths, ndates = len(values[0]), len(cube.dates)
     result = {}
     for ns in dict.fromkeys(assignments.netting_sets):
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
         epe, ene, pfe = [], [], []
         for d in range(ndates):
-            marks = [sum(cube.values[i][p][d] for i in inds) for p in range(npaths)]
+            marks = [sum(values[i][p][d] for i in inds) for p in range(npaths)]
             epe.append(sum(max(v, 0.0) for v in marks) / npaths)
             ene.append(sum(max(-v, 0.0) for v in marks) / npaths)
             idx = int(math.floor(quantile * (npaths - 1) + 0.5))
             pfe.append(max(sorted(marks)[idx], 0.0))
-        result[ns] = DeflatedExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
-                                                cube.currency, cube.clock_id, cube.path_ids, cube.identity)
+        result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
+                                  cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return result
+
+
+def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
+                        *, quantile: float = 0.95) -> dict[str, DeflatedExposureProfiles]:
+    """Aggregate explicitly deflated marks for direct CVA/DVA kernels."""
+    if not isinstance(cube, DiscountedMarkCube):
+        raise TypeError("deflated exposure aggregation requires DiscountedMarkCube")
+    return _aggregate_profile_values(
+        cube, assignments, quantile=quantile, profile_type=DeflatedExposureProfiles)
+
+
+def aggregate_raw_exposures(cube: TradeMarkCube, assignments: NettingAssignments,
+                            *, quantile: float = 0.95) -> dict[str, ExposureProfiles]:
+    """Aggregate raw marks for ORE-style reported EPE, ENE and PFE.
+
+    Values are netted within each path before positive/negative parts and the
+    non-negative order statistic at ``floor(q*(n-1)+0.5)`` are calculated.
+    No numeraire is applied by this operation.
+    """
+    if not isinstance(cube, TradeMarkCube):
+        raise TypeError("raw exposure aggregation requires TradeMarkCube")
+    return _aggregate_profile_values(
+        cube, assignments, quantile=quantile, profile_type=ExposureProfiles)
 
 
 def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) -> XvaResult:

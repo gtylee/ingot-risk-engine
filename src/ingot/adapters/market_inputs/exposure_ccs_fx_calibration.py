@@ -212,8 +212,11 @@ def build_exposure_ccs_fx_calibration_inputs(
             model_spot = 1. / spot.value if orientation.invert_spot_to_model else spot.value
             for target, requested_volatility in zip(
                     request.targets, requested_volatilities, strict=True):
-                expiry_ql = surface.calendar.advance(
-                    _asof_ql(asof), ql.Period(target.expiry.source))
+                # FxBsBuilder::optionExpiry in the pinned ORE source resolves
+                # a configured period as `today + period`; it does not apply
+                # the FX surface calendar's business-day adjustment. Preserve
+                # that exact date for the helper expiry and sigma bucket.
+                expiry_ql = _asof_ql(asof) + ql.Period(target.expiry.source)
                 expiry = _date(expiry_ql)
                 black_variance = float(surface.surface.blackVariance(expiry_ql, 0., True))
                 source_volatility = float(surface.surface.blackVol(expiry_ql, 0., True))

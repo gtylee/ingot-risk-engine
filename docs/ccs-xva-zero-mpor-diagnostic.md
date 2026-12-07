@@ -2,59 +2,83 @@
 
 `ingot.adapters.report_inputs.exposure_ccs_xva.build_original_exposure_ccs_xva`
 resolves the unchanged `ore_ccs.xml`, fits its configured IR and FX baskets,
-uses the configured simulation sample count, seed, factor order and date grid,
-and returns an identity-bound raw and numeraire-deflated trade cube. The
-current source config generates 1,000 paths on the monthly grid. Future cube
-marks follow the pinned ORE float-backed cube storage; time zero remains
-binary64. The original source pricing NPV is checked per trade at time zero
-with the existing one-cent regression bound. The path IDs, count and model
-inputs match the configured run contract; the generated path stream is
-`ql-sobol-bridge-steps-joekuo-d7-v1`, so this does not claim native Sobol draw
-sequence identity.
+uses the configured sample count, seed, factor order and monthly date grid, and
+returns identity-bound raw marks plus a separate numeraire-deflated closeout
+diagnostic. The source config generates 1,000 paths on 242 future dates plus
+time zero. The run status remains `DIAGNOSTIC_NOT_NATIVE_PARITY`.
 
-Exposure profiles are aggregated through the shared `TradeMarkCube`, netting,
-credit, and closeout APIs. Credit survival and recovery values come from the
-source-selected default curves and quote rows. The closeout is deflated by the
-same LGM numeraire exactly once, with default probability increments indexed
-on the default-date axis. The resulting exposure and netting-level XVA reports
-use the shared report renderers.
+## Mechanics aligned to pinned ORE
 
-The supported source route has one netting set, an inactive EUR CSA and zero
-MPOR. Therefore each default and closeout date is the same exact monthly grid
-date; no settlement cashflow lies in a closeout gap, so the signed paid-flow
-ledger is empty. Off-grid payment dates remain handled in the conditional
-marks: a flow contributes while its payment date is after the valuation date
-and is excluded at the first later grid date. Active collateral, non-zero
-MPOR, multiple netting sets, unsupported analytics, and other source roles
-fail closed.
+Pinned `FxBsBuilder::optionExpiry` resolves an option period as `today + period`
+without an FX calendar adjustment. The adapter previously advanced the option
+date through the FX calendar. For this input's 2016-02-05 as-of and 1Y option,
+that moved the date from 2017-02-05 (Sunday) to 2017-02-06. The adapter now uses
+the exact source period date for the helper and sigma bucket, while querying the
+calendar-adjusted volatility surface at that exact date. The source-basket test
+checks all selected FX expiries against `as-of + configured period`.
 
-The run status is `DIAGNOSTIC_NOT_NATIVE_PARITY`. The pinned input checkout
-contains committed per-trade expected exposure profiles at
-`Examples/Exposure/ExpectedOutput/ccs` (reference checkout
-`fa5b54bbf37bbab70911747bf73e556dae65d530`). The runner was compared against
-those three files on all 243 dates. They do not include a raw cube, netting
-profile, or XVA report, and are not treated as a complete fresh native run.
+Pinned ORE's exposure calculator aggregates raw cube NPVs. The report adapter
+now computes raw-currency EPE, ENE and PFE after the same future-date float32
+cube storage and before any numeraire division; t0 remains binary64. Basel
+metrics then apply the selected deterministic discount factors to raw EPE.
+Numeraire-deflated marks remain a distinct closeout diagnostic and are not used
+for the reported exposure profiles.
 
-The observed profile differences are material, so the result remains
-diagnostic and no tolerance is inferred from this comparison. Maximum absolute
-differences, in EUR, were:
+The supported raw route has one netting set, an inactive EUR CSA and zero MPOR.
+Default and closeout dates therefore coincide on the exact monthly grid, with
+an empty paid-flow ledger. Off-grid payment dates remain handled in the
+conditional marks: a payment contributes while its date is after valuation
+and is excluded at the first later grid date. Active collateral, non-zero MPOR,
+multiple netting sets, unsupported analytics and other source roles fail
+closed.
 
-| Trade | EPE | ENE | PFE |
+## Fresh native comparison
+
+One fresh pinned ORE run was performed for this diagnosis using Engine commit
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`, the unchanged 1,000-path input and
+separate output directories. Its files are comparison evidence only and are
+not read by INGOT at runtime. The saved artifacts are under
+`/private/tmp/ingot-ccs-native-diagnosis-20261207-a`, including the native
+`rawcube.csv`, scenario data and INGOT's post-expiry-fix path arrays.
+
+Native raw-cube sample numbers 1 through 1000 align with INGOT's 0-based path
+IDs 0 through 999. Over the future grid, pathwise raw-mark residuals remain
+material and increase with horizon:
+
+| Trade | Pathwise RMSE (EUR) | Maximum absolute path error (EUR) |
+| --- | ---: | ---: |
+| `CCSwap` | 2,892,443 | 54,766,474 |
+| `XCCY_Swap_EUR_USD` | 4,857,919 | 76,632,974 |
+| `XCCY_Swap_EUR_USD_RESET` | 768,307 | 21,789,659 |
+
+The `CCSwap` path correlation declines from 0.9999997 at the first future date,
+to 0.999396 at date index 24, 0.992589 at 60, 0.945866 at 120 and 0.851242 at
+180. This rules out report rounding or aggregation as the sole cause. The
+exact-expiry correction changed local marks by at most EUR 2,369 (`CCSwap`),
+EUR 10,345 (standard XCCY) and EUR 5,255 (reset XCCY); it fixes a real source
+convention mismatch but does not explain the remaining path divergence.
+
+Raw profile reports are now comparable on the same metric basis. Maximum
+absolute differences from the fresh native published trade profiles across
+the 243 dates are:
+
+| Trade | EPE (EUR) | ENE (EUR) | PFE (EUR) |
 | --- | ---: | ---: | ---: |
-| `CCSwap` | 954,573.68 | 580,670.96 | 8,142,218 |
-| `XCCY_Swap_EUR_USD` | 3,563,525.57 | 1,898,002.82 | 23,983,124 |
-| `XCCY_Swap_EUR_USD_RESET` | 816,116.90 | 736,824.99 | 2,647,645 |
+| `CCSwap` | 1,837,582 | 499,149 | 10,258,254 |
+| `XCCY_Swap_EUR_USD` | 4,218,655 | 3,525,650 | 17,979,244 |
+| `XCCY_Swap_EUR_USD_RESET` | 417,620 | 366,533 | 1,782,358 |
 
-The first-date ENE differences are also nonzero: +EUR 790.14, +EUR
-19,732.29, and +EUR 17,150.61 in the trade order shown above. These cannot be
-explained by report rounding. The generated LGM path marks do agree with the
-same run's deterministic source pricing at time zero within EUR
-`3.73e-9`; that internal check does not establish agreement with the committed
-expected profiles. The pathwise profile and XVA discrepancies remain open and
-are not attributed to a specific cause here. No saved raw cube or XVA baseline
-is available for a closer decomposition, and this runner does not invoke the
-ORE executable.
+The netting-set profile maximum absolute differences are EUR 4,676,813 EPE,
+EUR 3,901,633 ENE and EUR 23,023,853 PFE. Time-zero raw-cube ENE also differs
+from native by EUR 790.14, EUR 19,732.29 and EUR 17,150.61 in trade order;
+these are larger than storage or report rounding. INGOT's generated time-zero
+marks still agree with its own deterministic source pricing within EUR
+`3.73e-9`, which does not explain the native cube difference.
 
-DVA is calculated as a credit diagnostic from the selected BANK curve, but
-the original CCS XML requests CVA only. Neither DVA nor the generated CVA has
-a saved CCS XVA reference for comparison.
+The comparison narrows the remaining issue to stochastic path/valuation
+mechanics rather than report profile semantics or the FX expiry date. The
+factor order and path count match the configured source; the remaining
+covariance/measure, curve and product-path discrepancy is unresolved. No
+tolerance was widened, no source output was fitted, and no native output was
+used as a runtime input. CVA/DVA remain zero-MPOR diagnostics; full native XVA
+parity is not established.

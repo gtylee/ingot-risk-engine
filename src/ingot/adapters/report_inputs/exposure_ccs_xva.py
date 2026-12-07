@@ -32,8 +32,8 @@ from ingot.exposure.closeout import (
     CloseoutCreditAdjustment, DeflatedCloseoutPaths, integrate_closeout_credit,
 )
 from ingot.exposure.kernels import (
-    DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments,
-    TradeMarkCube, aggregate_exposures, deflate_marks,
+    DiscountedMarkCube, ExposureProfiles, NettingAssignments,
+    TradeMarkCube, aggregate_raw_exposures, deflate_marks,
     numeraire_paths_from_scenario,
 )
 from ingot.products.ccs import CCSContractBook
@@ -60,8 +60,8 @@ class ExposureCCSXvaRun:
     raw_marks: LgmCCSPathMarks
     raw_cube: TradeMarkCube
     discounted_cube: DiscountedMarkCube
-    profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
-    profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
+    profiles_by_netting_set: Mapping[str, ExposureProfiles]
+    profiles_by_trade: Mapping[str, ExposureProfiles]
     closeout: CloseoutCreditAdjustment
     base_currency_discount_factors: tuple[float, ...]
     base_currency_discount_reference: str
@@ -104,8 +104,11 @@ class ExposureCCSXvaRun:
                 or not self.base_currency_discount_reference):
             raise ValueError("CCS XVA result must retain one complete source/path/netting identity")
         for value in (*profiles.values(), *trade_profiles.values()):
-            if value.identity != identity or value.dates != self.raw_cube.dates:
-                raise ValueError("CCS profiles must use the exact generated path and date axes")
+            if (not isinstance(value, ExposureProfiles)
+                    or value.identity != identity or value.dates != self.raw_cube.dates
+                    or value.currency != self.raw_cube.currency
+                    or value.path_ids != self.raw_cube.path_ids):
+                raise ValueError("CCS report profiles must retain the raw generated path and date axes")
         discounts = tuple(float(value) for value in self.base_currency_discount_factors)
         if (len(discounts) != len(self.raw_cube.dates)
                 or any(not np.isfinite(value) or value <= 0 for value in discounts)):
@@ -254,8 +257,8 @@ def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
         cube_values = np.asarray(discounted_cube.values[raw_cube.trade_ids.index(trade)], dtype=float).T
         if not np.array_equal(observed, cube_values):
             raise UnsupportedInputError("generic exposure deflation differs from the bound native LGM numeraire")
-    # Pinned ORE's default NPVCube stores future values as float unless the
-    # source explicitly requests double precision; time zero stays binary64.
+    # Keep the closeout diagnostic's stored, deflated snapshot separate from
+    # the raw exposure profiles used by the ORE report contract below.
     stored = DiscountedMarkCube(
         discounted_cube.trade_ids, discounted_cube.dates,
         tuple(tuple(tuple(value if d == 0 else float(np.float32(value))
@@ -265,16 +268,27 @@ def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
         discounted_cube.currency, discounted_cube.clock_id,
         discounted_cube.path_ids, discounted_cube.identity,
     )
+    # Native exposure statistics read FloatNPVCube raw NPVs. Preserve its
+    # future-date storage precision before aggregating EPE/ENE/PFE; t0 remains
+    # binary64, and this raw snapshot is distinct from the closeout cube.
+    stored_raw = TradeMarkCube(
+        raw_cube.trade_ids, raw_cube.dates,
+        tuple(tuple(tuple(value if d == 0 else float(np.float32(value))
+                        for d, value in enumerate(path))
+                    for path in trade)
+              for trade in raw_cube.marks),
+        raw_cube.currency, raw_cube.clock_id, raw_cube.path_ids, raw_cube.identity,
+    )
     assignments = NettingAssignments(
         tuple(contract.trade_id for contract in book.contracts),
         tuple(netting_set for _contract in book.contracts),
     )
-    net_profiles = aggregate_exposures(stored, assignments, quantile=0.95)
+    net_profiles = aggregate_raw_exposures(stored_raw, assignments, quantile=0.95)
     trade_assignments = NettingAssignments(
         tuple(contract.trade_id for contract in book.contracts),
         tuple(f"Trade:{contract.trade_id}" for contract in book.contracts),
     )
-    trade_groups = aggregate_exposures(stored, trade_assignments, quantile=0.95)
+    trade_groups = aggregate_raw_exposures(stored_raw, trade_assignments, quantile=0.95)
     trade_profiles = {
         contract.trade_id: trade_groups[f"Trade:{contract.trade_id}"]
         for contract in book.contracts

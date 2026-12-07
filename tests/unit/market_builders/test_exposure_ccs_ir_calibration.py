@@ -134,6 +134,15 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         next(request for request in market.requests.requests
              if request.factor == factor).targets) == 6
                for factor, basket in fx_inputs.baskets.items())
+    asof_ql = ql.Date(assembly.asof.day, assembly.asof.month, assembly.asof.year)
+    for factor, basket in fx_inputs.baskets.items():
+        request = next(request for request in market.requests.requests
+                       if request.factor == factor)
+        assert tuple(
+            ql.Date(target.expiry.day, target.expiry.month, target.expiry.year)
+            for target in basket.inputs.targets
+        ) == tuple(asof_ql + ql.Period(target.expiry.source)
+                   for target in request.targets)
 
     # The raw ORE model supplies sigma starting values but no maximum. This is
     # an explicit numerical root-bracket choice, not a fitted market parameter.

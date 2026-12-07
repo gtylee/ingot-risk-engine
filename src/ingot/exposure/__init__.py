@@ -10,6 +10,7 @@ from .kernels import (
     TradeMarkCube,
     XvaResult,
     aggregate_exposures,
+    aggregate_raw_exposures,
     compute_cva_dva,
     deflate_marks,
     numeraire_paths_from_date_path,
@@ -19,5 +20,6 @@ from .kernels import (
 __all__ = [
     "CreditInputs", "DeflatedExposureProfiles", "DiscountedMarkCube", "ExposureProfiles", "NettingAssignments",
     "NumerairePaths", "TradeMarkCube", "XvaResult", "aggregate_exposures",
+    "aggregate_raw_exposures",
     "compute_cva_dva", "deflate_marks", "numeraire_paths_from_date_path", "numeraire_paths_from_scenario",
 ]

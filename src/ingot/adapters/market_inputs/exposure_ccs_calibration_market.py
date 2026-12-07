@@ -310,8 +310,12 @@ def _target_volatility(
             selected = fxvols[reference]
             if target.term is not None or target.strike_kind != "ATMF":
                 raise ExposureCcsMarketError(f"unsupported FX calibration target {request.factor}")
+            # FxBsBuilder::optionExpiry resolves the configured period without
+            # applying the volatility surface calendar. The surface itself
+            # has calendar-adjusted quote pillars, so query that interpolated
+            # surface at the exact option expiry used by the calibration helper.
             value = float(selected.surface.blackVol(
-                selected.calendar.advance(ql.Date.from_date(asof), expiry), 0.0, True))
+                ql.Date.from_date(asof) + expiry, 0.0, True))
         if not isfinite(value) or value <= 0:
             raise ExposureCcsMarketError(f"invalid surface value for {request.factor} target {target.ordinal}")
         result.append(value)

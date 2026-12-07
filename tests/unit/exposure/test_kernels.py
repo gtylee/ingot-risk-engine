@@ -5,7 +5,8 @@ import pytest
 from ingot.exposure import (
     CreditInputs, DeflatedExposureProfiles, ExposureProfiles, NettingAssignments,
     NumerairePaths, TradeMarkCube, aggregate_exposures, compute_cva_dva,
-    deflate_marks, numeraire_paths_from_date_path, numeraire_paths_from_scenario,
+    aggregate_raw_exposures, deflate_marks, numeraire_paths_from_date_path,
+    numeraire_paths_from_scenario,
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.curve_views import ContinuousCurveView
@@ -43,6 +44,21 @@ def test_exposure_sign_reversal_swaps_epe_and_ene():
                                   NettingAssignments(("a",), ("n",)))["n"]
     assert profile.epe == (4, 0)
     assert profile.ene == (0, 3)
+
+
+def test_raw_exposure_aggregation_keeps_currency_marks_undeflated():
+    raw = mark_cube(("a",), (((2, -4), (6, -2)),))
+    profile = aggregate_raw_exposures(
+        raw, NettingAssignments(("a",), ("n",)))['n']
+    assert isinstance(profile, ExposureProfiles)
+    assert profile.epe == (4, 0)
+    assert profile.ene == (0, 3)
+    assert profile.pfe == (6, 0)
+    with pytest.raises(TypeError, match="TradeMarkCube"):
+        aggregate_raw_exposures(
+            deflate_marks(raw, nums(((1, 2), (1, 2)))),
+            NettingAssignments(("a",), ("n",)),
+        )
 
 
 def test_numeraire_division_once_and_pfe_quantile_convention():
