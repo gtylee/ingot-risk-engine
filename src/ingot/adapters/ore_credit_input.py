@@ -124,11 +124,11 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
         raw_date, key, raw_value = parts
         if raw_date != asof.strftime("%Y%m%d") or key not in set(quote_keys + [recovery_key]):
             continue
-        if key in rows:
-            raise ValueError(f"duplicate market quote {key}")
         value = float(raw_value)
         if not isfinite(value):
             raise ValueError("market quotes must be finite")
+        if key in rows and rows[key] != value:
+            raise ValueError(f"conflicting duplicate market quote {key}")
         rows[key] = value
     for key in (*quote_keys, recovery_key):
         if key not in rows:
@@ -144,7 +144,8 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
         quotes.append(CreditSpreadQuote(int(tenor[:-1]), rows[key]))
     sources = (("curveconfig", curveconfig_xml), ("conventions", conventions_xml),
                ("market", market_text))
-    extrapolation_text = (curve.findtext("Extrapolation") or "false").lower()
+    # DefaultCurveConfig::Config defaults extrapolation to true in pinned ORE.
+    extrapolation_text = (curve.findtext("Extrapolation") or "true").lower()
     if extrapolation_text not in ("true", "false"):
         raise ValueError("invalid extrapolation flag")
     return RawCreditInputs(

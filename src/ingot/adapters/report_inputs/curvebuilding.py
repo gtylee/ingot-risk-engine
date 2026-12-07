@@ -22,6 +22,7 @@ from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _selected_columns,
 )
 from ingot.adapters.report_inputs.curvebuilding_candidates import _sample_curve, _verified_candidates
+from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _grid
 
 def inspect_curvebuilding_curves_report(
@@ -105,14 +106,35 @@ def inspect_curvebuilding_curves_report(
         curve_config_path,
         fixings_path,
     )
+    credit_values, credit_blockers, credit_residuals = build_credit_series(
+        selected,
+        curve_config=curve_config_bytes,
+        conventions=conventions_bytes,
+        market_data=market_data_bytes,
+        pricing_role=selected_market,
+        yields=candidates,
+        asof=asof,
+        grid=grid,
+    )
     for label, digest in extra_source_hashes:
         previous = source_hashes.get(label)
         if previous is not None and previous != digest:
             raise UnsupportedCurvesReport(f"selected curve builders disagree on raw source {label}")
         source_hashes[label] = digest
     hashes = tuple(sorted(source_hashes.items()))
+    helper_quote_residuals = tuple(sorted((*helper_quote_residuals, *credit_residuals)))
     columns: list[CurveBuildingColumn] = []
     for role, name, reference in selected:
+        if role == "credit":
+            values = credit_values.get(reference)
+            if values is None:
+                columns.append(CurveBuildingColumn(
+                    role, name, reference, None, (),
+                    credit_blockers.get(reference, "no verified source credit builder produced the selected object"),
+                ))
+            else:
+                columns.append(CurveBuildingColumn(role, name, reference, values, hashes))
+            continue
         curve = candidates.get(reference)
         if role not in {"discount", "yield", "index"}:
             blocker = f"no verified {role} report-series builder is available"

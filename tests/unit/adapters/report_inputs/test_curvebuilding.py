@@ -1,4 +1,6 @@
 from datetime import date
+from hashlib import sha256
+import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -62,9 +64,14 @@ EXPECTED = {
             "USD-LIBOR-3M",
             "USD-LIBOR-6M",
             "USD-SIFMA",
+            "BANK",
+            "BOND_YIELD_EUR_OVER_OIS",
+            "CPTY_A",
+            "CPTY_B",
+            "CPTY_C",
         ),
         37,
-        11,
+        6,
     ),
 }
 
@@ -172,6 +179,11 @@ def test_consistency_ois_builds_secondary_and_source_selected_yield_curves():
         "CHF-LIBOR-6M",
         "JPY-TONAR",
         "JPY-LIBOR-6M",
+        "BANK",
+        "BOND_YIELD_EUR_OVER_OIS",
+        "CPTY_A",
+        "CPTY_B",
+        "CPTY_C",
     ):
         assert columns[name].computed
         assert len(columns[name].values) == len(report.grid)
@@ -188,11 +200,34 @@ def test_consistency_ois_builds_secondary_and_source_selected_yield_curves():
         count, maximum = residuals[reference]
         assert count > 0
         assert maximum < 1e-8
-    assert len(report.blocked_columns) == 11
+    for reference, expected_count in (
+        ("Default/USD/BANK_SR_USD", 7),
+        ("Default/USD/CPTY_A_SR_USD", 11),
+        ("Default/EUR/CPTY_C_SR_EUR", 1),
+    ):
+        count, maximum = residuals[reference]
+        assert count == expected_count
+        assert maximum < 1e-8
+    assert columns["CPTY_A"].values == columns["CPTY_B"].values
+    assert all(value == 1.0 for value in columns["CPTY_C"].values)
+    benchmark = columns["BOND_YIELD_EUR_OVER_OIS"].values
+    assert all(0 < value <= 1 for value in benchmark)
+    assert all(left >= right for left, right in zip(benchmark, benchmark[1:]))
+    assert len(report.blocked_columns) == 6
     assert {column.name for column in report.blocked_columns} == {
         "EUHICP", "EUHICPXT", "FRHICP", "UKRPI", "USCPI", "ZACPI",
-        "BANK", "BOND_YIELD_EUR_OVER_OIS", "CPTY_A", "CPTY_B", "CPTY_C",
     }
+
+
+def test_consistency_ois_keeps_previous_26_curve_columns_identical():
+    if not _entrypoint("ore_consistency_ois.xml").is_file():
+        pytest.skip("pinned raw ORE source checkout is unavailable")
+    report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
+    previous = [column for column in report.columns if column.computed and column.role != "credit"]
+    payload = [(column.name, column.reference, column.values) for column in previous]
+    digest = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    assert len(previous) == 26
+    assert digest == "195c42a837db645cee9baa7674029c1f06ee53a088449abd106747b40d8e9035"
 
 
 def test_direct_zero_builder_fails_closed_for_unsupported_interpolation():

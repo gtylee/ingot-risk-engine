@@ -158,13 +158,16 @@ class BootstrappedCreditCurve:
 def bootstrap_spread_cds(spec: SpreadCdsBootstrapSpec, *,
                          discount_curves: Mapping[str, ql.YieldTermStructureHandle],
                          discount_source_digests: Mapping[str, str],
-                         quote_tolerance: float = 1e-10) -> BootstrappedCreditCurve:
+                         quote_tolerance: float = 1e-10,
+                         validate_instruments: bool = True) -> BootstrappedCreditCurve:
     """Bootstrap configured credit spreads using resolved curve and QL conventions."""
     if not isinstance(spec, SpreadCdsBootstrapSpec):
         raise TypeError("resolved SpreadCDS bootstrap specification required")
     if isinstance(quote_tolerance, bool) or not isfinite(float(quote_tolerance)) or \
        not 0 < quote_tolerance <= 1e-8:
         raise ValueError("quote tolerance must be finite and in (0, 1e-8]")
+    if not isinstance(validate_instruments, bool):
+        raise ValueError("instrument validation flag must be boolean")
     if spec.discount_curve_id not in discount_curves:
         raise ValueError(f"missing configured discount curve {spec.discount_curve_id}")
     digest = discount_source_digests.get(spec.discount_curve_id)
@@ -212,31 +215,32 @@ def bootstrap_spread_cds(spec: SpreadCdsBootstrapSpec, *,
         if any(abs(value) > quote_tolerance for value in residuals):
             raise ValueError("CDS helper repricing exceeds quote tolerance")
 
-        # Independently reprice premium, protection and accrual rebate legs.
-        probability = ql.DefaultProbabilityTermStructureHandle(curve)
         independent = []
-        for quote in spec.quotes:
-            tenor = ql.Period(quote.tenor_years, ql.Years)
-            maturity = ql.cdsMaturity(_qdate(spec.asof), tenor,
-                                      convention.date_generation_rule)
-            schedule = ql.Schedule(
-                _qdate(spec.asof), maturity, ql.Period(convention.frequency),
-                convention.calendar, convention.payment_convention, ql.Unadjusted,
-                convention.date_generation_rule, False)
-            protection_start = convention.calendar.advance(
-                _qdate(spec.asof), convention.settlement_days, ql.Days)
-            instrument = ql.CreditDefaultSwap(
-                ql.Protection.Buyer, 1.0, quote.spread, schedule,
-                convention.payment_convention, coupon_day_counter,
-                convention.settles_accrual, convention.pays_at_default_time,
-                protection_start)
-            instrument.setPricingEngine(
-                ql.MidPointCdsEngine(probability, spec.recovery, discount))
-            leg_balance = (instrument.couponLegNPV() + instrument.defaultLegNPV()
-                           + instrument.accrualRebateNPV())
-            if not isfinite(leg_balance) or abs(leg_balance) > quote_tolerance:
-                raise ValueError("independent CDS premium/protection legs do not balance")
-            independent.append(float(instrument.fairSpread()) - quote.spread)
+        if validate_instruments:
+            # Independently reprice premium, protection and accrual rebate legs.
+            probability = ql.DefaultProbabilityTermStructureHandle(curve)
+            for quote in spec.quotes:
+                tenor = ql.Period(quote.tenor_years, ql.Years)
+                maturity = ql.cdsMaturity(_qdate(spec.asof), tenor,
+                                          convention.date_generation_rule)
+                schedule = ql.Schedule(
+                    _qdate(spec.asof), maturity, ql.Period(convention.frequency),
+                    convention.calendar, convention.payment_convention, ql.Unadjusted,
+                    convention.date_generation_rule, False)
+                protection_start = convention.calendar.advance(
+                    _qdate(spec.asof), convention.settlement_days, ql.Days)
+                instrument = ql.CreditDefaultSwap(
+                    ql.Protection.Buyer, 1.0, quote.spread, schedule,
+                    convention.payment_convention, coupon_day_counter,
+                    convention.settles_accrual, convention.pays_at_default_time,
+                    protection_start)
+                instrument.setPricingEngine(
+                    ql.MidPointCdsEngine(probability, spec.recovery, discount))
+                leg_balance = (instrument.couponLegNPV() + instrument.defaultLegNPV()
+                               + instrument.accrualRebateNPV())
+                if not isfinite(leg_balance) or abs(leg_balance) > quote_tolerance:
+                    raise ValueError("independent CDS premium/protection legs do not balance")
+                independent.append(float(instrument.fairSpread()) - quote.spread)
         if any(abs(value) > quote_tolerance for value in independent):
             raise ValueError("independent premium/protection repricing exceeds quote tolerance")
         if any(not 0 < probability_value <= 1 for probability_value in probabilities) or \

@@ -66,6 +66,17 @@ def test_raw_multi_maturity_bootstrap_reprices_and_samples(obligor):
         curve.survival(curve.pillar_dates, obligor="OTHER")
 
 
+def test_source_helper_bootstrap_can_skip_only_independent_trade_reconstruction():
+    raw = parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                  conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+    result = bootstrap_spread_cds(
+        raw, discount_curves={"Yield/USD/OIS": discount()},
+        discount_source_digests={"Yield/USD/OIS": DIGEST}, validate_instruments=False,
+    )
+    assert result.quote_residuals == pytest.approx((0.0, 0.0, 0.0), abs=1e-12)
+    assert result.instrument_residuals == ()
+
+
 def test_missing_quote_recovery_and_discount_mapping_fail_closed():
     without_discount = config().replace("<DiscountCurve>Yield/USD/OIS</DiscountCurve>", "")
     with pytest.raises(ValueError, match="missing DiscountCurve"):
@@ -87,6 +98,21 @@ def test_missing_quote_recovery_and_discount_mapping_fail_closed():
     with pytest.raises(ValueError, match="source digest"):
         bootstrap_spread_cds(raw, discount_curves={"Yield/USD/OIS": discount()},
                              discount_source_digests={})
+
+
+def test_identical_repeated_raw_quotes_are_accepted_but_conflicting_rows_fail():
+    repeated = market() + "\n" + market().splitlines()[0]
+    raw = parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+                                  conventions_xml=CONVENTIONS, market_text=repeated, obligor="BANK")
+    assert raw.extrapolation
+    with pytest.raises(ValueError, match="conflicting duplicate"):
+        parse_spread_cds_inputs(
+            asof=ASOF, curve_id="BANK", curveconfig_xml=config(), conventions_xml=CONVENTIONS,
+            market_text=repeated + "\n20260105 RECOVERY_RATE/RATE/BANK/SR/USD 0.45", obligor="BANK")
+    explicit = config().replace("</DefaultCurve>", "<Extrapolation>false</Extrapolation></DefaultCurve>")
+    no_extrap = parse_spread_cds_inputs(asof=ASOF, curve_id="BANK", curveconfig_xml=explicit,
+                                        conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK")
+    assert not no_extrap.extrapolation
 
 
 def test_wrong_obligor_and_unsupported_type_rejected():
