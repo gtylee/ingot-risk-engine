@@ -89,10 +89,12 @@ families and factors, the `curves` analytic configuration, all active output
 filenames, and sensitivity controls. Its selected set contains the one source
 FX forward and its `USDEUR` spot dependency; the GBP spot, rate nodes, other
 factor families, other trades and all ORE report outputs remain explicitly
-deferred. The parser selects only those source trades and the NPV input through
-the common typed request path. `FXFWD`'s `SensitivityTemplate` engine parameter
-is accepted as metadata; duplicate unrelated pricing-engine product entries
-do not block the selected trade.
+outside the scoped repricing output. The EUR/USD 10Y and USD 10Y rate rows are
+used below for a bounded numerical diagnostic only. The parser selects only
+the source trade and NPV input through the common typed request path.
+`FXFWD`'s `SensitivityTemplate` engine parameter is accepted as metadata;
+duplicate unrelated pricing-engine product entries do not block the selected
+trade.
 
 The original sensitivity-stress entrypoint is also mixed: its config contains
 rate and FX factors alongside volatility, credit, equity and inflation
@@ -109,27 +111,47 @@ forward quote conventions, and resettable USD/EUR basis conventions. It uses
 the shared helper bootstrap and resettable-basis kernels, then evaluates the
 selected FX forward through the common cashflow and pricing interfaces. The
 configured `USDEUR` node retains its inverse mapping to `FX/RATE/EUR/USD`; a
-node bump converts back to that raw quote and independently rebuilds the full
-selected curve before repricing. Quote-to-pillar residuals and the selected
-source binding are returned as typed evidence. The test compares the original
-trade's base NPV with the pinned MarketRisk SMRC expected output, without
-running native ORE. It also converts the configured inverse-node bump to the
-raw EUR/USD quote, rebuilds the configured market independently, and checks the
-repriced NPV against that separate bumped build.
+raw-quote bump converts back through that mapping and independently rebuilds
+the full selected curve before repricing. Quote-to-pillar residuals and the
+selected source binding are returned as typed evidence. That raw-quote bump is
+not the same operation as an ORE `FXSpot` scenario: ORE bumps the spot node
+while leaving the already-built discount curves fixed.
 
-The pinned files contain two different historical base NPVs for this trade:
-`SMRC/smrcdetail.csv` records 179397.79 EUR, while
-`Sensi/sensitivity.csv` records 179362.44 EUR. The candidate matches the SMRC
-valuation; the sensitivity file's base and delta are therefore not used as a
-numerical parity claim for this raw repricing slice. The discrepancy remains
-open with the deferred sensitivity/report contract.
+The pinned `ore_smrc.xml` and `ore_sensi.xml` use the same date, market inputs,
+pricing configuration, and FX-forward terms. The difference comes from the
+analytics' market state. ORE C++ `SMRC::tradeDetails` reads the instrument NPV
+on the original pricing market. `SensitivityAnalysis::generateSensitivities`
+instead builds a `ScenarioSimMarket`; `ScenarioSimMarket::addYieldCurve`
+samples the original curves at the `simulation.xml` tenor grid and rebuilds
+log-linear discount curves for the sensitivity cube. The original curve
+valuation is therefore not the sensitivity cube's base valuation. This slice
+replayed that grid with the shared QuantLib curve and pricing interfaces:
+
+| Measure | Pinned sensitivity output | Shared-kernel grid replay | Replay minus pinned |
+|---|---:|---:|---:|
+| Base NPV (EUR) | 179362.44 | 179361.41 | -1.03 |
+| `USDEUR` +1% relative spot delta (actual node shift 0.008831293) | -7805.51 | -7805.44 | +0.07 |
+| EUR discount 10Y +0.0001 zero-rate delta | -950.23 | -947.07 | +3.16 |
+| USD discount 10Y +0.0001 zero-rate delta | +772.68 | +770.11 | -2.57 |
+
+The source-built original market prices at 179397.79 EUR, matching the pinned
+SMRC detail output. Regridding moves the replay base to 179361.41 EUR, close
+to the sensitivity base but still 1.03 EUR away. The FX risk comparison also
+shows why rebuilding the full curve on a raw spot quote bump is not an ORE
+spot-node sensitivity: that path gives -7804.31 EUR, because the selected
+FX-forward and resettable basis curve is rebuilt as well. The residuals in
+the grid replay remain unresolved; without a native run this work cannot
+separate exact ORE curve-construction details from drift in the historical
+outputs. These values are diagnostic evidence, not a fresh native parity
+claim.
 
 This remains a bounded raw repricing slice. The original active cashflow,
-curves and sensitivity report artifacts, configured rate nodes and their par
-conversion, other risk families, other trades, model recalibration, stress
-analytics and Jacobian outputs remain deferred. No partial report is emitted
-as if it fulfilled those analytics. The curve recipe resolves configured
-curve IDs and currencies; it has no MarketRisk-specific currency defaults.
+curve and sensitivity report artifacts, rate-node repricing as a supported
+scope, par conversion, other risk families, other trades, model recalibration,
+stress analytics and Jacobian outputs remain deferred. No partial report is
+emitted as if it fulfilled those analytics. The curve recipe resolves
+configured curve IDs and currencies; it has no MarketRisk-specific currency
+defaults.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

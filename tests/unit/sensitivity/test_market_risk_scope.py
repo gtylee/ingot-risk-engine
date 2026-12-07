@@ -151,6 +151,111 @@ def test_original_fx_forward_npv_and_configured_spot_bump_rebuild_match_native_e
     assert tuple(sha256(path.read_bytes()).hexdigest() for path in source_paths) == before
 
 
+@pytest.mark.skipif(not PINNED.exists() or not NATIVE_FX_NPV.exists(),
+                    reason="pinned PythonORE MarketRisk input or NPV evidence unavailable")
+def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_gap():
+    """Recreate ORE's sim-market grid and retain the measured reference residuals."""
+    from dataclasses import replace
+    from math import exp, log
+    import csv
+    import QuantLib as ql
+
+    from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+    from ingot.market import compile_cashflow_specs, evaluate_cashflows
+    from ingot.pricing import price
+    from ingot.sensitivity.coupon_mode import coupon_mode
+
+    scope = build_market_risk_fx_scope(PINNED)
+    source_market = build_market_risk_cross_currency_market(
+        PINNED, scope.request, scope.sensitivity.shifts)
+    simulation = ET.parse(PINNED.parent / "simulation.xml").getroot()
+    tenors = tuple((simulation.findtext(
+        "./Market/YieldCurves/Configuration/Tenors") or "").split(","))
+    assert tenors and simulation.findtext(
+        "./Market/YieldCurves/Configuration/Interpolation") == "LogLinear"
+    asof = source_market.market.asof
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    dates = [ql_asof] + [ql_asof + ql.Period(tenor.strip()) for tenor in tenors]
+
+    def simmarket_curve(currency, *, zero_rate_bump=None):
+        source = source_market.market.discount_curves[currency]
+        discounts = [1.0] + [source.discount(d) for d in dates[1:]]
+        if zero_rate_bump is not None:
+            tenor, amount = zero_rate_bump
+            index = tenors.index(tenor) + 1
+            time = source.dayCounter().yearFraction(ql_asof, dates[index])
+            zero = -log(discounts[index]) / time
+            discounts[index] = exp(-(zero + amount) * time)
+        curve = ql.DiscountCurve(dates, discounts, source.dayCounter(), ql.TARGET())
+        curve.enableExtrapolation()
+        return curve
+
+    grid_curves = {currency: simmarket_curve(currency)
+                   for currency in source_market.market.discount_curves}
+    grid_market = replace(source_market.market, discount_curves=grid_curves)
+    cashflow_specs = compile_cashflow_specs(
+        scope.request, index_overrides=grid_market.index_overrides)
+
+    def trade_npv(market):
+        with coupon_mode(_coupon_policy(PINNED, "useAtParCouponsTrades")):
+            flows = evaluate_cashflows(scope.request, cashflow_specs, market)
+            return price(scope.request.context, scope.request.portfolio,
+                         flows, market).npvs["FXFWD_EURUSD_10Y"]
+
+    grid_base = trade_npv(grid_market)
+    sensitivity = ET.parse(PINNED.parent / "sensitivity.xml").getroot()
+    fx_config = sensitivity.find("./FxSpots/FxSpot[@ccypair='USDEUR']")
+    assert fx_config is not None
+    assert fx_config.findtext("ShiftType") == "Relative"
+    fx_target = float(fx_config.findtext("ShiftSize"))
+    fx_shift = next(item for item in scope.sensitivity.shifts
+                    if item.key.kind == "FX_SPOT")
+    source_quote = source_market.risk_snapshot.quote_values[fx_shift.source_key.value]
+    node_base = fx_shift.fx_spot_binding.node_value_from_source(source_quote)
+    actual_spot_shift = fx_target * node_base
+    spot_values = dict(grid_market.fx_spots_asof)
+    spot_values[fx_shift.fx_spot_binding.source_pair] = (
+        fx_shift.fx_spot_binding.source_value_from_node(node_base + actual_spot_shift))
+    spot_npv = trade_npv(replace(grid_market, fx_spots_asof=spot_values))
+
+    curve_npvs = {}
+    for currency in ("EUR", "USD"):
+        curve_config = sensitivity.find(
+            f"./DiscountCurves/DiscountCurve[@ccy='{currency}']")
+        assert curve_config is not None
+        assert curve_config.findtext("ShiftType") == "Absolute"
+        curve_target = float(curve_config.findtext("ShiftSize"))
+        assert "10Y" in (curve_config.findtext("ShiftTenors") or "").split(",")
+        curves = dict(grid_curves)
+        curves[currency] = simmarket_curve(currency, zero_rate_bump=("10Y", curve_target))
+        curve_npvs[currency] = trade_npv(replace(grid_market, discount_curves=curves))
+
+    sensitivity_path = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+    with sensitivity_path.open(newline="", encoding="utf-8-sig") as stream:
+        rows = csv.DictReader(stream)
+        references = {row["Factor_1"]: row for row in rows
+                      if row["#TradeId"] == "FXFWD_EURUSD_10Y"
+                      and not row["Factor_2"]}
+    spot_ref = references["FXSpot/USDEUR/0/spot"]
+    eur_ref = references["DiscountCurve/EUR/11/10Y"]
+    usd_ref = references["DiscountCurve/USD/11/10Y"]
+
+    # These are diagnostic values at the precision of the pinned output. The
+    # remaining residual is deliberately visible; it is not a parity assertion.
+    assert grid_base == pytest.approx(179361.4055739356, abs=1e-8)
+    assert spot_npv - grid_base == pytest.approx(-7805.442707151989, abs=1e-8)
+    assert curve_npvs["EUR"] - grid_base == pytest.approx(-947.0741318403743, abs=1e-8)
+    assert curve_npvs["USD"] - grid_base == pytest.approx(770.1103408497293, abs=1e-8)
+    assert float(spot_ref["Base NPV"]) == pytest.approx(179362.44)
+    assert float(spot_ref["Delta"]) == pytest.approx(-7805.51)
+    assert float(eur_ref["Delta"]) == pytest.approx(-950.23)
+    assert float(usd_ref["Delta"]) == pytest.approx(772.68)
+    assert grid_base - float(spot_ref["Base NPV"]) == pytest.approx(-1.0344260644, abs=0.01)
+    assert (spot_npv - grid_base) - float(spot_ref["Delta"]) == pytest.approx(0.067292848, abs=0.01)
+    assert (curve_npvs["EUR"] - grid_base) - float(eur_ref["Delta"]) == pytest.approx(3.15586816, abs=0.01)
+    assert (curve_npvs["USD"] - grid_base) - float(usd_ref["Delta"]) == pytest.approx(-2.56965915, abs=0.01)
+
+
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
 def test_market_risk_cross_currency_recipe_uses_selected_alternate_curve_id(tmp_path):
     scope = build_market_risk_fx_scope(PINNED)
