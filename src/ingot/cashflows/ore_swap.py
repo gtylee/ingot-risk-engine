@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index
-from .schedules import ScheduleTerms, compile_schedule
+from .schedules import ScheduleTerms, compile_schedule, notional_exchange_payment_dates
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
                             DatedDiscountCurveInput, HistoricalIborEvaluationRequest,
                             HistoricalOvernightEvaluationRequest, QuantLibCouponContext,
@@ -116,6 +116,8 @@ def _calendar_identity(terms: ScheduleTerms) -> tuple[str, ...]:
         terms.calendar, terms.convention, terms.term_convention, terms.rule,
         str(terms.end_of_month), str(terms.payment_lag), terms.payment_calendar,
         terms.payment_convention, str(terms.fixing_days),
+        str(terms.notional_initial_exchange), str(terms.notional_final_exchange),
+        str(terms.notional_payment_lag),
         terms.first_date.isoformat() if terms.first_date else "",
         terms.next_to_last_date.isoformat() if terms.next_to_last_date else "",
     )
@@ -249,4 +251,30 @@ def evaluate_ore_swap_leg(
             overnight_fixing_dates=overnight_dates,
             overnight_fixing_values=overnight_values, flow_type=flow_type,
             native_overnight_accrued_amount=native_accrued))
+    if terms.notional_initial_exchange or terms.notional_final_exchange:
+        initial_day, final_day = notional_exchange_payment_dates(terms, coupons)
+        forward_identity = (projection_curve.source_identity
+                            if projection_curve is not None else discount_curve.source_identity)
+        principal_flows = []
+        if initial_day is not None and 1 in selected:
+            principal_flows.append((initial_day, -terms.notional, 0))
+        if final_day is not None and len(coupons) in selected:
+            principal_flows.append((final_day, terms.notional, len(coupons) + 1))
+        for payment, raw_amount, number in principal_flows:
+            settled = payment < asof or (payment == asof and not include_settled_payment)
+            amount = sign * raw_amount
+            df = None if settled else _discount(discount_curve, payment)
+            result.append(DatedSwapCouponValue(
+                trade_id=leg.trade_id, leg_number=leg.leg_number,
+                coupon_number=number, accrual_start=payment, accrual_end=payment,
+                payment_date=payment, signed_amount=amount, signed_accrued_amount=0.0,
+                signed_npv=0.0 if settled else amount * df,
+                settled=settled, fixing_source="notional-exchange",
+                discount_source_identity=discount_curve.source_identity,
+                forward_source_identity=forward_identity, coupon_rate=0.0,
+                accrual_fraction=0.0, notional=terms.notional,
+                fixing_date=None, fixing_value=None, discount_factor=df,
+                currency=leg.currency, flow_type="Notional",
+            ))
+        result.sort(key=lambda row: (row.payment_date, row.coupon_number, row.flow_type))
     return tuple(result)

@@ -39,12 +39,12 @@ def _text(node: ET.Element, path: str) -> str:
     return value.strip()
 
 
-def _payment_lag_days(node: ET.Element) -> int:
-    lag = node.find("./PaymentLag")
+def _payment_lag_days(node: ET.Element, tag: str = "PaymentLag") -> int:
+    lag = node.find(f"./{tag}")
     if lag is None:
         return 0
     if list(lag) or lag.attrib:
-        raise ValueError("unsupported ORE PaymentLag structure")
+        raise ValueError(f"unsupported ORE {tag} structure")
     raw = (lag.text or "").strip().upper()
     if not raw:
         return 0
@@ -54,10 +54,24 @@ def _payment_lag_days(node: ET.Element) -> int:
     match = re.fullmatch(r"(\d+)([DW]?)", raw)
     if match is None:
         raise ValueError(
-            f"unsupported ORE PaymentLag {raw!r}; only non-negative day/week lags are supported"
+            f"unsupported ORE {tag} {raw!r}; only non-negative day/week lags are supported"
         )
     length = int(match.group(1))
     return length * 7 if match.group(2) == "W" else length
+
+
+def _notional_exchange_flag(node: ET.Element, tag: str) -> bool:
+    value = node.find(f"./Notionals/Exchanges/{tag}")
+    if value is None:
+        return False
+    if value.attrib or list(value):
+        raise ValueError(f"invalid ORE {tag} structure")
+    token = (value.text or "").strip().lower()
+    if token in {"true", "y", "yes", "1"}:
+        return True
+    if token in {"false", "n", "no", "0"}:
+        return False
+    raise ValueError(f"invalid ORE {tag} value {token!r}")
 
 
 def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
@@ -124,6 +138,10 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 if raw_fixing_days and not re.fullmatch(r"\d+", raw_fixing_days):
                     raise ValueError("ORE FixingDays must be a non-negative integer")
                 fixing_days = int(raw_fixing_days) if raw_fixing_days else None
+            initial_exchange = _notional_exchange_flag(node, "NotionalInitialExchange")
+            final_exchange = _notional_exchange_flag(node, "NotionalFinalExchange")
+            if _notional_exchange_flag(node, "NotionalAmortizingExchange"):
+                raise ValueError("ORE notional amortizing exchanges are unsupported")
             spread = float(node.findtext("./FloatingLegData/Spreads/Spread") or 0)
             schedule_calendar = _text(schedule, "./Calendar")
             raw_payment_calendar = (node.findtext("./PaymentCalendar") or "").strip()
@@ -137,7 +155,10 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 _text(node, "./PaymentConvention"), _text(node, "./DayCounter"),
                 float(_text(node, "./Notionals/Notional")),
                 _text(node, "./Payer").lower() == "true", fixed_rate=fixed_rate,
-                index_name=index, spread=spread, fixing_days=fixing_days)
+                index_name=index, spread=spread, fixing_days=fixing_days,
+                notional_initial_exchange=initial_exchange,
+                notional_final_exchange=final_exchange,
+                notional_payment_lag=_payment_lag_days(node, "NotionalPaymentLag"))
             result.append(OreSwapLegSpec(trade_id, number, currency, terms,
                                          tuple(sorted(overrides.items()))))
     if not result:

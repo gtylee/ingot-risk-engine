@@ -47,3 +47,73 @@ def fx_spot_conversion_factor(
         return direct_factor
     assert inverse_factor is not None
     return inverse_factor
+
+
+def fx_spot_conversion_path_factor(
+    fx_spots_asof: Mapping[tuple[str, str], float],
+    local_currency: str,
+    base_currency: str,
+) -> float:
+    """Convert along the shortest path through explicitly selected spot pairs.
+
+    Each pair is quoted as units of CCY2 per unit of CCY1. Longer paths are
+    ignored when a shorter configured route exists; inconsistent equally
+    short routes fail closed instead of selecting an arbitrary triangulation.
+    """
+    local = local_currency.upper() if isinstance(local_currency, str) else ""
+    base = base_currency.upper() if isinstance(base_currency, str) else ""
+    if (len(local) != 3 or not local.isascii() or not local.isalpha()
+            or len(base) != 3 or not base.isascii() or not base.isalpha()):
+        raise ValueError("FX conversion requires three-letter currency codes")
+    if local == base:
+        return 1.0
+
+    graph: dict[str, list[tuple[str, float]]] = {}
+    for pair, raw_value in fx_spots_asof.items():
+        if (not isinstance(pair, tuple) or len(pair) != 2
+                or any(not isinstance(ccy, str) or len(ccy) != 3
+                       or not ccy.isascii() or not ccy.isalpha() for ccy in pair)):
+            raise ValueError(f"invalid selected FX pair {pair!r}")
+        left, right = (ccy.upper() for ccy in pair)
+        value = raw_value
+        if (isinstance(value, bool) or not isinstance(value, Real)
+                or not isfinite(float(value)) or float(value) <= 0):
+            raise ValueError(f"FX spot {left}/{right} must be positive and finite")
+        spot = float(value)
+        graph.setdefault(left, []).append((right, spot))
+        graph.setdefault(right, []).append((left, 1.0 / spot))
+
+    # Carry the conversion factor and visited nodes so every shortest simple
+    # route can be compared without allowing cycles to inflate alternatives.
+    queue = [(local, 1.0, frozenset((local,)))]
+    best_depth = {local: 0}
+    shortest: int | None = None
+    factors: list[float] = []
+    while queue:
+        node, factor, visited = queue.pop(0)
+        depth = len(visited) - 1
+        if shortest is not None and depth >= shortest:
+            continue
+        for neighbor, edge_factor in sorted(graph.get(node, ())):
+            if neighbor in visited:
+                continue
+            next_depth = depth + 1
+            next_factor = factor * edge_factor
+            if neighbor == base:
+                if shortest is None:
+                    shortest = next_depth
+                if next_depth == shortest:
+                    factors.append(next_factor)
+                continue
+            prior_depth = best_depth.get(neighbor)
+            if prior_depth is None or next_depth <= prior_depth:
+                best_depth[neighbor] = next_depth
+                queue.append((neighbor, next_factor, visited | {neighbor}))
+
+    if not factors:
+        raise ValueError(f"no configured FX conversion path from {local} to {base}")
+    reference = factors[0]
+    if any(not isclose(value, reference, rel_tol=1e-12, abs_tol=1e-14)
+           for value in factors[1:]):
+        raise ValueError(f"equally short configured FX paths disagree for {local}/{base}")
+    return reference

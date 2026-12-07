@@ -17,6 +17,7 @@ from ingot.adapters.report_inputs.curvebuilding_portfolio import (
 )
 from ingot.adapters.report_inputs.curvebuilding_fra_pricing import fra_fields
 from ingot.adapters.ore_swap_portfolio import parse_ore_swap_portfolio
+from ingot.cashflows.schedules import compile_schedule, notional_exchange_payment_dates
 
 
 ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
@@ -83,6 +84,37 @@ def test_generic_swap_parser_preserves_leg_fixing_days_override():
     assert floating.terms.fixing_days == 0
 
 
+def test_generic_swap_parser_resolves_simple_initial_final_notional_exchanges():
+    root = ET.fromstring(_minimal_swap_portfolio("0"))
+    for leg in root.findall("./Trade/SwapData/LegData"):
+        exchanges = ET.SubElement(leg.find("./Notionals"), "Exchanges")
+        ET.SubElement(exchanges, "NotionalInitialExchange").text = "true"
+        ET.SubElement(exchanges, "NotionalFinalExchange").text = "true"
+        ET.SubElement(exchanges, "NotionalAmortizingExchange").text = "false"
+        ET.SubElement(leg, "NotionalPaymentLag").text = "2"
+    fixed, floating = parse_ore_swap_portfolio(ET.tostring(root, encoding="unicode"))
+    assert fixed.terms.notional_initial_exchange
+    assert fixed.terms.notional_final_exchange
+    assert floating.terms.notional_initial_exchange
+    assert floating.terms.notional_final_exchange
+    assert {leg.terms.notional_payment_lag for leg in (fixed, floating)} == {2}
+
+
+def test_amortizing_notional_exchange_remains_fail_closed():
+    root = ET.fromstring(_minimal_swap_portfolio("0"))
+    exchanges = ET.SubElement(root.find("./Trade/SwapData/LegData/Notionals"), "Exchanges")
+    ET.SubElement(exchanges, "NotionalAmortizingExchange").text = "true"
+    with pytest.raises(ValueError, match="NotionalAmortizingExchange"):
+        parse_ore_swap_portfolio(ET.tostring(root, encoding="unicode"))
+
+
+def test_fx_reset_notionals_remain_fail_closed():
+    root = ET.fromstring(_minimal_swap_portfolio("0"))
+    ET.SubElement(root.find("./Trade/SwapData/LegData/Notionals"), "FXReset")
+    with pytest.raises(ValueError, match="FX reset or unsupported notional fields"):
+        parse_ore_swap_portfolio(ET.tostring(root, encoding="unicode"))
+
+
 def test_ore_period_payment_lags_convert_only_days_and_weeks():
     week_lag = parse_ore_swap_portfolio(_minimal_swap_portfolio("1W"))
     assert {leg.terms.payment_lag for leg in week_lag} == {7}
@@ -104,16 +136,16 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     assert result.asof.isoformat() == "2016-02-05"
     assert result.base_currency == "EUR"
     assert result.source_trade_count == 314
-    assert result.priced_trade_count == 263
+    assert result.priced_trade_count == 278
     assert len(result.fra_valuations) == 27
-    assert len(result.swap_valuations) == 236
+    assert len(result.swap_valuations) == 251
     assert len(result.duplicate_trade_ids) == 11
     assert result.active_analytics == ("cashflow", "curves", "npv")
     assert result.active_output_files == {
         "cashflow": "flows.csv", "curves": "curves.csv", "npv": "npv.csv",
     }
     assert not result.complete_npv_report_available
-    assert any("40 unique Swap rows are deferred" in blocker for blocker in result.report_blockers)
+    assert any("25 unique Swap rows are deferred" in blocker for blocker in result.report_blockers)
     assert any("cashflow analytic is not emitted" in blocker for blocker in result.report_blockers)
 
     duplicates = [row for row in result.trade_statuses if row.status == DUPLICATE_ID]
@@ -123,12 +155,11 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     swaps = [row for row in result.trade_statuses
              if row.trade_type == "Swap" and row.status != DUPLICATE_ID]
     assert len(swaps) == 276
-    assert sum(row.status == PRICED for row in swaps) == 236
-    assert sum(row.status == DEFERRED_SWAP for row in swaps) == 40
+    assert sum(row.status == PRICED for row in swaps) == 251
+    assert sum(row.status == DEFERRED_SWAP for row in swaps) == 25
     assert Counter(row.reason for row in swaps if row.status == DEFERRED_SWAP) == {
-        "generic source Swap pricing deferred: unsupported ORE trade term: notional exchanges or FX reset": 15,
-        "generic source Swap pricing deferred: selected pricing market has no FX spot to EUR for SEK": 14,
-        "generic source Swap pricing deferred: unsupported index 'RUB-MOSPRIME-3M'": 11,
+        "generic source Swap pricing deferred: selected pricing market has no unambiguous FX conversion path from SEK to EUR: no configured FX conversion path from SEK to EUR": 14,
+        "generic source Swap pricing deferred: ORE swap leg currency does not match its configured index": 11,
     }
     assert all(row.status == PRICED
                for row in result.trade_statuses if row.trade_type == "ForwardRateAgreement")
@@ -142,11 +173,49 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     excerpt_rows = {
         row["#TradeId"]: row for row in csv.DictReader(result.npv_excerpt.splitlines())
     }
-    assert len(native_rows) == 263
-    assert excerpt_rows == native_rows
+    assert len(native_rows) == 278
+    assert len(native_all) == 278
+    assert excerpt_rows == native_rows == native_all
     assert not result.complete_npv_report_available
     assert all(row.report_row.trade_id == row.trade_id for row in result.swap_valuations)
     source_portfolio = ET.parse(ENTRYPOINT.parent / "portfolio_consistency_ois.xml").getroot()
+
+    exchange_trades = [
+        trade for trade in source_portfolio.findall("./Trade")
+        if any(
+            (flag.text or "").strip().lower() == "true"
+            for flag in trade.findall("./SwapData/LegData/Notionals/Exchanges/*")
+            if flag.tag in {"NotionalInitialExchange", "NotionalFinalExchange"}
+        )
+    ]
+    assert len(exchange_trades) == 15
+    exchange_xml = "<Portfolio>" + "".join(
+        ET.tostring(trade, encoding="unicode") for trade in exchange_trades
+    ) + "</Portfolio>"
+    exchange_legs = parse_ore_swap_portfolio(exchange_xml)
+    valuation_by_id = {row.trade_id: row for row in result.swap_valuations}
+    for trade in exchange_trades:
+        trade_id = trade.get("id")
+        assert trade_id in valuation_by_id
+        legs = [leg for leg in exchange_legs if leg.trade_id == trade_id]
+        actual = [row for row in valuation_by_id[trade_id].coupons
+                  if row.flow_type == "Notional"]
+        expected = []
+        for leg in legs:
+            terms = leg.terms
+            initial_day, final_day = notional_exchange_payment_dates(
+                terms, compile_schedule(terms),
+            )
+            leg_sign = -1 if terms.payer else 1
+            if initial_day is not None:
+                expected.append((leg.leg_number, initial_day, -terms.notional * leg_sign))
+            if final_day is not None:
+                expected.append((leg.leg_number, final_day, terms.notional * leg_sign))
+        actual_flows = sorted(
+            (row.leg_number, row.payment_date, row.signed_amount) for row in actual
+        )
+        assert actual_flows == sorted(expected)
+
     strikes = {
         trade.get("id"): float(trade.findtext("./ForwardRateAgreementData/Strike"))
         for trade in source_portfolio.findall("./Trade")

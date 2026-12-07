@@ -120,7 +120,12 @@ def _value_swap(
             use_at_par_coupons_trades=use_at_par_trades,
         )
     )
-    expected = sum(len(compile_schedule(leg.terms)) for leg in legs)
+    expected = sum(
+        len(compile_schedule(leg.terms))
+        + int(leg.terms.notional_initial_exchange)
+        + int(leg.terms.notional_final_exchange)
+        for leg in legs
+    )
     if len(coupons) != expected or any(row.settled != (row.payment_date <= asof)
                                        for row in coupons):
         raise CurveBuildingPortfolioError(

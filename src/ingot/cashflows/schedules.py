@@ -83,6 +83,9 @@ class ScheduleTerms:
     first_date: date | None = None
     next_to_last_date: date | None = None
     fixing_days: int | None = None
+    notional_initial_exchange: bool = False
+    notional_final_exchange: bool = False
+    notional_payment_lag: int = 0
 
     def __post_init__(self) -> None:
         _ql_date(self.start)
@@ -97,6 +100,12 @@ class ScheduleTerms:
                 isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int)
                 or self.fixing_days < 0):
             raise ValueError("fixing_days must be a non-negative integer or None")
+        if (not isinstance(self.notional_initial_exchange, bool)
+                or not isinstance(self.notional_final_exchange, bool)
+                or isinstance(self.notional_payment_lag, bool)
+                or not isinstance(self.notional_payment_lag, int)
+                or self.notional_payment_lag < 0):
+            raise ValueError("invalid notional exchange flags or payment lag")
         if not isinstance(self.payer, bool) or not isfinite(self.notional) or self.notional <= 0:
             raise ValueError("invalid payer or notional")
         if not isfinite(self.spread) or (self.fixed_rate is not None and not isfinite(self.fixed_rate)):
@@ -191,4 +200,24 @@ def compile_schedule(terms: ScheduleTerms, *, dated_notionals: object = None,
     return tuple(result)
 
 
-__all__ = ["ScheduleTerms", "ScheduleCoupon", "compile_schedule"]
+def notional_exchange_payment_dates(
+    terms: ScheduleTerms, coupons: tuple[ScheduleCoupon, ...],
+) -> tuple[date | None, date | None]:
+    """Resolve ORE's initial/final notional payment dates from the coupon leg."""
+    if not coupons:
+        raise ValueError("notional exchanges require a compiled coupon schedule")
+    calendar = _calendar(terms.payment_calendar)
+    convention = _convention(terms.payment_convention)
+
+    def advance(day: date) -> date:
+        return _pydate(calendar.advance(
+            _ql_date(day), terms.notional_payment_lag, ql.Days, convention,
+        ))
+
+    initial = advance(coupons[0].accrual_start) if terms.notional_initial_exchange else None
+    final = advance(coupons[-1].accrual_end) if terms.notional_final_exchange else None
+    return initial, final
+
+
+__all__ = ["ScheduleTerms", "ScheduleCoupon", "compile_schedule",
+           "notional_exchange_payment_dates"]

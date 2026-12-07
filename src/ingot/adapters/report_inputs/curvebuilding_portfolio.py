@@ -5,7 +5,6 @@ from collections import Counter
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
-from math import isfinite
 from pathlib import Path
 from typing import Mapping
 from xml.etree import ElementTree as ET
@@ -38,6 +37,7 @@ from ingot.adapters.report_inputs.curvebuilding_portfolio_types import (
 from ingot.reports.ore_npv import (
     OreNpvNumberFormat, render_ore_npv_report,
 )
+from ingot.market.fx import fx_spot_conversion_path_factor
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
     if any(child.tag != "Parameter" for child in node):
@@ -83,32 +83,24 @@ def _fx_rates_to_base(
                 or parts[0] != "FX" or pair != parts[1] + parts[2]):
             raise CurveBuildingPortfolioError(f"invalid selected FX spot reference {reference!r}")
         references[(parts[1], parts[2])] = reference
-    needed_pairs: set[tuple[str, str]] = set()
-    for currency in currencies - {base}:
-        pairs = {(base, currency), (currency, base)} & set(references)
-        if not pairs:
-            raise CurveBuildingPortfolioError(
-                f"selected pricing market has no FX spot to {base} for {currency}"
-            )
-        if len(pairs) != 1:
-            raise CurveBuildingPortfolioError(
-                f"selected pricing market has ambiguous direct and inverse FX spots for {currency}/{base}"
-            )
-        needed_pairs.update(pairs)
-    quote_ids = {f"FX/RATE/{left}/{right}" for left, right in needed_pairs}
+    quote_ids = {f"FX/RATE/{left}/{right}" for left, right in references}
     try:
         quotes = read_quotes(market_data, quote_ids, asof) if quote_ids else {}
     except (ValueError, KeyError) as exc:
         raise CurveBuildingPortfolioError(f"selected raw FX quote is unavailable: {exc}") from exc
     result = {base: 1.0}
+    spots = {
+        pair: float(quotes[f"FX/RATE/{pair[0]}/{pair[1]}"])
+        for pair in references
+    }
     for currency in currencies - {base}:
-        pair = (base, currency) if (base, currency) in needed_pairs else (currency, base)
-        value = float(quotes[f"FX/RATE/{pair[0]}/{pair[1]}"])
-        if not isfinite(value) or value <= 0:
+        try:
+            result[currency] = fx_spot_conversion_path_factor(spots, currency, base)
+        except ValueError as exc:
             raise CurveBuildingPortfolioError(
-                f"selected FX quote FX/RATE/{pair[0]}/{pair[1]} must be positive"
-            )
-        result[currency] = 1.0 / value if pair[0] == base else value
+                f"selected pricing market has no unambiguous FX conversion path "
+                f"from {currency} to {base}: {exc}"
+            ) from exc
     return result
 
 

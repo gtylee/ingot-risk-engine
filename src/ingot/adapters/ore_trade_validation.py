@@ -1,8 +1,9 @@
 """Fail closed on ORE trade terms outside the priced domain contract.
 
 ORE legdata.cpp reads dated notionals/rates, gearing, payment lag and notional
-exchange fields. ORE fxforward.cpp reads settlement and settlement data. The
-current INGOT domain has no fields for those economic terms.
+exchange fields. This bounded report adapter accepts only constant notionals
+with initial/final exchanges and explicit source dates; amortizing and FX reset
+terms remain unsupported. ORE fxforward.cpp reads settlement data separately.
 """
 from __future__ import annotations
 
@@ -17,10 +18,13 @@ def _unsupported(label: str) -> None:
     raise UnsupportedTradeTerm(f"unsupported ORE trade term: {label}")
 
 
-def _plain_single(container: ET.Element | None, tag: str, label: str) -> None:
+def _plain_single(
+    container: ET.Element | None, tag: str, label: str,
+    *, allowed_siblings: frozenset[str] = frozenset(),
+) -> None:
     if container is None:
         return
-    children = list(container)
+    children = [child for child in container if child.tag not in allowed_siblings]
     if len(children) != 1 or children[0].tag != tag or children[0].attrib:
         _unsupported(label)
 
@@ -52,7 +56,7 @@ def validate_leg(
                    "FixedLegData", "FloatingLegData"}, "LegData")
     for tag in ("PaymentLag", "NotionalPaymentLag"):
         value = node.findtext(tag)
-        if tag == "PaymentLag" and allow_payment_delay:
+        if allow_payment_delay:
             continue
         if value is not None and value.strip() not in {"", "0", "0D"}:
             _unsupported(tag)
@@ -65,9 +69,25 @@ def validate_leg(
         if node.find(tag) is not None:
             _unsupported(tag)
     notionals = node.find("Notionals")
-    if notionals is not None and any(child.tag != "Notional" for child in notionals):
-        _unsupported("notional exchanges or FX reset")
-    _plain_single(notionals, "Notional", "dated or varying notionals")
+    if notionals is not None:
+        if any(child.tag not in {"Notional", "Exchanges"} for child in notionals):
+            _unsupported("FX reset or unsupported notional fields")
+        exchange_nodes = notionals.findall("./Exchanges")
+        if len(exchange_nodes) > 1:
+            _unsupported("duplicate notional Exchanges blocks")
+        if exchange_nodes:
+            exchanges = exchange_nodes[0]
+            _fields(exchanges, {"NotionalInitialExchange", "NotionalFinalExchange",
+                                "NotionalAmortizingExchange"}, "Notionals Exchanges")
+            for tag in ("NotionalInitialExchange", "NotionalFinalExchange",
+                        "NotionalAmortizingExchange"):
+                child = exchanges.find(tag)
+                if child is not None and (child.text or "").strip().lower() not in {
+                        "true", "false", "y", "n", "yes", "no", "1", "0"}:
+                    _unsupported(f"invalid {tag}")
+            _false_default(exchanges, "NotionalAmortizingExchange")
+        _plain_single(notionals, "Notional", "dated or varying notionals",
+                      allowed_siblings=frozenset({"Exchanges"}))
     kind = (node.findtext("LegType") or "").strip().lower()
     if kind == "fixed" and node.find("FloatingLegData") is not None:
         _unsupported("FloatingLegData on fixed leg")

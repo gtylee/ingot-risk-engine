@@ -51,6 +51,7 @@ def test_named_index_historical_amount_and_independent_discount(name, basis, fix
     ("CHF-LIBOR-6M", "CHF", "London stock exchange"),
     ("JPY-LIBOR-6M", "JPY", "London stock exchange"),
     ("SEK-STIBOR-6M", "SEK", "Sweden"),
+    ("RUB-MOSPRIME-3M", "RUB", "Russian settlement"),
 ])
 def test_source_registered_non_eur_term_indices_and_fixing_override(
         index_name, currency, calendar):
