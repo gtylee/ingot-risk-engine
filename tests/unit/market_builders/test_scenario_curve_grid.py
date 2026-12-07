@@ -2,6 +2,7 @@ from datetime import date
 from hashlib import sha256
 
 import QuantLib as ql
+import numpy as np
 import pytest
 
 from ingot.adapters.scenario_inputs.ore_exposure_sim_market_grid import (
@@ -57,3 +58,43 @@ def test_ore_legacy_boolean_extrapolation_uses_pinned_flat_forward_default():
     grid = resolve_ore_exposure_sim_market_grid(
         source, expected_sha256=sha256(source).hexdigest())
     assert grid.extrapolation == "FlatFwd"
+
+
+def test_moving_curve_interpolation_uses_curve_clock_and_flat_forward_tail():
+    source = _xml(tenors="3M,6M,1Y")
+    grid = resolve_ore_exposure_sim_market_grid(
+        source, expected_sha256=sha256(source).hexdigest())
+    valuation = date(2016, 2, 5)
+    nodes = grid.node_dates(valuation)
+    assert nodes == (valuation, date(2016, 5, 5), date(2016, 8, 5), date(2017, 2, 5))
+    matrix = np.array([[1.0, 0.99, 0.975, 0.94],
+                       [1.0, 0.98, 0.96, 0.91]])
+    dc = ql.Actual365Fixed()
+    qnodes = tuple(ql.Date(day.day, day.month, day.year) for day in nodes)
+    target = ql.Date(5, ql.November, 2016)
+    actual = grid.interpolate_moving_discounts(
+        valuation, date(target.year(), target.month(), target.dayOfMonth()),
+        matrix, dc, allow_extrapolation=True)
+    left = dc.yearFraction(qnodes[2], target) / dc.yearFraction(qnodes[2], qnodes[3])
+    expected = np.exp(np.log(matrix[:, 2])
+                      + left * (np.log(matrix[:, 3]) - np.log(matrix[:, 2])))
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-14)
+
+    beyond = qnodes[-1] + ql.Period("6M")
+    with pytest.raises(ValueError, match="beyond its configured tenor horizon"):
+        grid.interpolate_moving_discounts(
+            valuation, date(beyond.year(), beyond.month(), beyond.dayOfMonth()),
+            matrix, dc, allow_extrapolation=False)
+
+
+def test_moving_nodes_apply_the_pinned_ore_discount_floor_before_reconstruction():
+    source = _xml()
+    grid = resolve_ore_exposure_sim_market_grid(
+        source, expected_sha256=sha256(source).hexdigest())
+    floored = grid.apply_moving_discount_floor(
+        np.array([[1.0, 1e-8, 0.4], [1.0, 0.0, 0.2]]))
+    np.testing.assert_array_equal(floored, np.array([[1.0, 1e-5, 0.4],
+                                                     [1.0, 1e-5, 0.2]]))
+    assert not floored.flags.writeable
+    with pytest.raises(ValueError, match="finite non-negative"):
+        grid.apply_moving_discount_floor(np.array([[1.0, -1e-8]]))

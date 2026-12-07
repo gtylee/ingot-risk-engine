@@ -70,6 +70,9 @@ def build_ore_lgm_scenario_market(
         curves = selected_market.forward_curves if forwarding else selected_market.discount_curves
         raw_curve = curves[reference]
         sampled = recipe.sample(raw_curve, source.asof)
+        # Retain this as-of sample as a source/grid integrity witness. Runtime
+        # path pricing uses the raw selected binding above and rebuilds the
+        # tenor curve after each scenario-date move, as ORE does.
         sampled_view = _GridCurveView(
             reference, sampled, source, selected_market.object_provenance[reference],
             model_day_counter=rate_params[currency].model_day_counter,

@@ -9,7 +9,7 @@ adjustment that the ordinary discounting engine does not apply.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from math import isfinite
 from types import MappingProxyType
@@ -20,6 +20,8 @@ import numpy as np
 from ingot.curve_views import curve_fingerprint
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
+from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
+from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F, DiscountCurve, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths
@@ -62,6 +64,8 @@ class LgmScenarioMarket:
     conditional_discount_curves: Mapping[str, DiscountCurve] | None = None
     conditional_projection_curves: Mapping[str, DiscountCurve] | None = None
     conditional_curve_grid: ScenarioCurveGrid | None = None
+    _clock: LgmMarketClock = field(init=False, repr=False, compare=False)
+    _moving_curve: MovingLgmCurveGrid = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         paths, spec = self.paths, self.spec
@@ -138,6 +142,12 @@ class LgmScenarioMarket:
                            MappingProxyType(conditional_discounts))
         object.__setattr__(self, "conditional_projection_curves",
                            MappingProxyType(conditional_projections))
+        object.__setattr__(self, "_clock", LgmMarketClock(paths, spec))
+        object.__setattr__(self, "_moving_curve", MovingLgmCurveGrid(
+            paths, spec, self.discount_curves, self.projection_curves,
+            self.conditional_discount_curves, self.conditional_projection_curves,
+            self.conditional_curve_grid,
+        ))
 
     @property
     def measure_currency(self) -> str:
@@ -145,54 +155,23 @@ class LgmScenarioMarket:
 
     @property
     def process_clock(self) -> str:
-        return self.paths.grid.model_clock
+        return self._clock.process_clock
 
     def process_time(self, value_date: date) -> float:
         """Return the exact native process coordinate for a grid date."""
-        try:
-            return self.paths.grid.model_times[self.paths.grid.calendar_dates.index(value_date)]
-        except ValueError as exc:
-            raise ValueError(f"valuation date is not on the exact LGM scenario grid: {value_date}") from exc
+        return self._clock.process_time(value_date)
 
     def model_time(self, currency: str, value_date: date) -> float:
-        """Return a separate parameter/model-clock year fraction for diagnostics."""
-        code = currency.upper()
-        try:
-            params = dict(self.spec.rate_params)[code]
-        except KeyError as exc:
-            raise ValueError(f"no configured LGM model for {code}") from exc
-        if value_date < params.model_reference_date:
-            raise ValueError("model-clock date precedes the selected model reference date")
-        from ingot.conventions.daycounts import year_fraction
-        return year_fraction(params.model_day_counter, params.model_reference_date, value_date)
+        """Return the currency model's separate year-fraction coordinate."""
+        return self._clock.model_time(currency, value_date)
 
     def process_time_at(self, value_date: date) -> float:
-        """Resolve a date coordinate analytically on the source process clock."""
-        if value_date < self.paths.identity.clock_reference_date:
-            raise ValueError("process-clock date precedes the selected scenario reference date")
-        from ingot.conventions.daycounts import year_fraction
-        return year_fraction(self.process_clock,
-                             self.paths.identity.clock_reference_date, value_date)
+        """Resolve a date analytically on the source process clock."""
+        return self._clock.process_time_at(value_date)
 
     def _coordinates(self, currency: str, valuation_date: date,
                      maturity_date: date) -> tuple[int, float, float]:
-        code = currency.upper()
-        if code not in self.spec.currencies:
-            raise ValueError(f"no LGM rate factor for {code}")
-        dates = self.paths.grid.calendar_dates
-        try:
-            row = dates.index(valuation_date)
-        except ValueError as exc:
-            raise ValueError("conditional valuation date must be on the exact scenario grid") from exc
-        if maturity_date < valuation_date:
-            raise ValueError("conditional maturity must not precede valuation date")
-        t = self.paths.grid.model_times[row]
-        if maturity_date in dates:
-            maturity = self.paths.grid.model_times[dates.index(maturity_date)]
-        else:
-            from ingot.conventions.daycounts import year_fraction
-            maturity = t + year_fraction(self.process_clock, valuation_date, maturity_date)
-        return row, t, maturity
+        return self._clock.coordinates(currency, valuation_date, maturity_date)
 
     @staticmethod
     def _discount_at(curve: DiscountCurve, value_date: date, time: float) -> float:
@@ -208,14 +187,20 @@ class LgmScenarioMarket:
         """Return ORE's state-conditional ``P(t,T)`` for every path.
 
         ``curve`` may be a selected index curve; omitting it selects the
-        currency's configured scenario discount curve. The valuation state
-        remains on the native process grid. An off-grid maturity is evaluated
-        at its exact process-clock coordinate, without interpolating states.
+        currency's configured scenario discount curve. With a configured
+        ScenarioSimMarket grid, selected curves are moved to the scenario date,
+        sampled at their configured tenors, floored as ORE does, and rebuilt
+        using that source curve's day counter. Off-grid maturities interpolate
+        on this rebuilt path curve; the valuation state is never interpolated.
+        Without a grid recipe, the original exact source-curve bond view applies.
         """
         code = currency.upper()
         row, t, maturity = self._coordinates(code, valuation_date, maturity_date)
         if maturity == t:
             result = np.ones(len(self.paths.path_ids), dtype=float)
+        elif self.conditional_curve_grid is not None:
+            result = self._moving_curve.discount(
+                code, row, t, valuation_date, maturity_date, curve=curve)
         else:
             selected = ((self.conditional_discount_curves or {}).get(
                 code, self.discount_curves[code].curve) if curve is None else curve)
@@ -234,6 +219,16 @@ class LgmScenarioMarket:
             raise ValueError("conditional bond must be a finite positive path vector")
         result.setflags(write=False)
         return result
+
+    def moving_curve_discount_nodes(self, currency: str, valuation_date: date,
+                                    *, curve: DiscountCurve | None = None) -> np.ndarray:
+        """Return ORE's scenario-date-tenor discount nodes for every path."""
+        if self.conditional_curve_grid is None:
+            raise ValueError("scenario-date curve nodes require a configured ScenarioSimMarket grid")
+        code = currency.upper()
+        row, time, _ = self._coordinates(code, valuation_date, valuation_date)
+        return self._moving_curve.nodes(
+            code, row, valuation_date, time, curve=curve)
 
     def forward_rate(self, index: str, valuation_date: date, value_date: date,
                      maturity_date: date, accrual: float) -> np.ndarray:
