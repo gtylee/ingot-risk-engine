@@ -15,7 +15,8 @@ from .closeout_types import CloseoutSchedule
 from .gap_types import GapCashflowPaths
 from .margin import collateral_paths
 from .margin_types import CsaTerms, MarginEventSchedule
-from .symmetric_types import DeflatedSymmetricMporPaths, RawSymmetricMporPaths
+from .symmetric_types import (DeflatedSymmetricMporPaths, MporCloseoutHorizon,
+                              RawSymmetricMporPaths)
 
 
 def symmetric_mpor_from_raw_marks(
@@ -24,6 +25,7 @@ def symmetric_mpor_from_raw_marks(
     netting_set: str,
     margin_schedule: MarginEventSchedule,
     closeout_schedule: CloseoutSchedule,
+    closeout_horizon: MporCloseoutHorizon,
     terms: CsaTerms,
     *,
     expected_identity: ScenarioIdentity,
@@ -50,6 +52,8 @@ def symmetric_mpor_from_raw_marks(
                                  terms, expected_identity)
     if not isinstance(closeout_schedule, CloseoutSchedule):
         raise TypeError("typed CloseoutSchedule is required")
+    if not isinstance(closeout_horizon, MporCloseoutHorizon):
+        raise TypeError("typed MporCloseoutHorizon is required separately from transfer settlement")
     if not isinstance(initial_vm, (int, float)):
         raise TypeError("initial_vm must be an explicit finite currency amount")
     if marks.identity != expected_identity:
@@ -62,11 +66,9 @@ def symmetric_mpor_from_raw_marks(
     if any(day not in index for day in (*closeout_schedule.default_dates,
                                         *closeout_schedule.closeout_dates)):
         raise ValueError("default and closeout dates must exist on the exact raw mark grid")
-    if terms.settlement_lag_days <= 0:
-        raise ValueError("symmetric MPOR requires a positive exact settlement lag")
     for default, closeout in zip(closeout_schedule.default_dates, closeout_schedule.closeout_dates):
-        if closeout - default != timedelta(days=terms.settlement_lag_days):
-            raise ValueError("symmetric-MPOR closeout date must equal default date plus the exact settlement lag")
+        if closeout - default != timedelta(days=closeout_horizon.calendar_days):
+            raise ValueError("symmetric-MPOR closeout date must match the typed default-to-closeout horizon")
 
     if gap_cashflows is not None:
         if not isinstance(gap_cashflows, GapCashflowPaths):
@@ -106,6 +108,7 @@ def symmetric_mpor_from_raw_marks(
     return RawSymmetricMporPaths(
         default_dates=closeout_schedule.default_dates,
         closeout_dates=closeout_schedule.closeout_dates,
+        closeout_horizon=closeout_horizon,
         raw_exposure=raw_exposure,
         frozen_settled_collateral=settled,
         pending_vm=pending,
@@ -171,6 +174,7 @@ def deflated_symmetric_mpor_from_raw_marks(
     netting_set: str,
     margin_schedule: MarginEventSchedule,
     closeout_schedule: CloseoutSchedule,
+    closeout_horizon: MporCloseoutHorizon,
     terms: CsaTerms,
     numeraires: NumerairePaths,
     *,
@@ -182,7 +186,7 @@ def deflated_symmetric_mpor_from_raw_marks(
     """Compose raw symmetric-MPOR collateralization with one default-date deflation."""
     raw = symmetric_mpor_from_raw_marks(
         marks, assignments, netting_set, margin_schedule, closeout_schedule,
-        terms, expected_identity=expected_identity, initial_vm=initial_vm,
+        closeout_horizon, terms, expected_identity=expected_identity, initial_vm=initial_vm,
         cashflow_mode=cashflow_mode, gap_cashflows=gap_cashflows,
     )
     return deflate_symmetric_mpor_paths(raw, numeraires)

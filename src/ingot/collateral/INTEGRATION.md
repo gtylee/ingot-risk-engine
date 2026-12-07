@@ -23,6 +23,55 @@ collateral spreads, and zero independent amount. CPTY_A has zero pay/receive
 MTA; CPTY_B has €5 million in each direction. No collateral-balance file is
 enabled by this request.
 
+## Source-bound XML request adapter
+
+`ingot.adapters.ore_collateral_request.resolve_ore_symmetric_mpor_request(
+consumer_ore_xml, producer_ore_xml)` parses the consumer `ore_mpor.xml`, producer `ore.xml`, its
+`netting_mpor.xml`, `simulation.xml`, and `portfolio.xml`. Exact copies of the
+input XML at PythonORE commit `e2dff507ce68d30a8f23aa067f4a7112270bf635` are
+kept under `tests/unit/collateral/fixtures/exposure_with_collateral/`; the
+fixture provenance file lists their pinned ORE paths. The adapter stores SHA256
+hashes for those configuration files.
+
+The parsed request resolves both active bilateral EUR CSAs without merging
+their terms. It preserves pay/receive thresholds, directional MTAs, EUR-EONIA
+index, call/post frequencies, 2W MPOR, independent amount, collateral spreads,
+and eligible currencies. Call and post dates are generated as unadjusted
+calendar-day periods after t0 through a caller-supplied horizon; they do not
+apply business-day adjustment or materialize daily marks. For the original
+request this produces daily event dates. `NettingSetTerms.closeout_horizon`
+returns a separate typed `MporCloseoutHorizon` of 14 calendar days, so closeout
+is anchored at `default + MPOR`; pending VM settlement is anchored at
+`call + CsaTerms.settlement_lag_days`. The XML does not specify a transfer
+settlement lag, so `to_kernel_terms()` requires that convention explicitly and
+never maps `MarginPeriodOfRisk` to it. A synthetic regression uses a 7-day
+transfer lag and a 14-day closeout horizon.
+`to_kernel_terms()` only collapses terms supported by the current scalar
+ledger and requires the caller to provide an explicit flat remuneration rate.
+
+The request resolves `calculationType=Symmetric`; absent `MporMode` is recorded
+as the source default `ActualDate`, and absent `MporCashFlowMode` resolves to
+the source `BothPay` default. Explicit `BothPay` is accepted; another mode
+fails closed. Requested marginal allocation and its 1.0 threshold are retained.
+The original XML has no active `collateralBalancesFile`, so
+`initial_collateral()` uses a supplied raw t0 netting mark, signed threshold,
+and the direction-specific MTA to compute the settled t0 transfer. The parser
+does not have that t0 mark and never invents an amount.
+
+Source lineage binds the consumer's `../nocollateral/cube.csv.gz` and
+`scenariodata.csv.gz` references to the producer's `Output/nocollateral`
+artifacts, and records source asof, currency, portfolio/configuration hashes,
+grid (`290,2W`), sequence, seed and sample count. Its named readiness checks
+remain unavailable until upstream evidence verifies cube and scenario bytes,
+run identity/path order, daily expanded marks, pathwise EONIA, t0 netting marks,
+the netting-set horizon, and per-trade default NPVs required by marginal
+allocation. `require_source_prerequisites()` reports these exact missing
+items. This parser reads input XML only; it does not read generated or
+historical cubes and does not launch ORE.
+
+INGOT's existing MinimalSetup netting reader is limited to one inactive CSA
+with zero MPOR, so it does not cover this active two-netting-set contract.
+
 ## Source mechanics the adapter must provide
 
 The value coordinates also differ. Pinned
@@ -47,8 +96,9 @@ the requested netting set; runs the raw-unit VM ledger; and returns
 `RawSymmetricMporPaths`. Each event uses the mark on its **default date**:
 `raw_exposure(t) = netting_set_mark(t) - settled_collateral(t)`. It does not
 substitute the later closeout mark. The supplied closeout date must be exactly
-the configured calendar-day settlement lag after default and exist on the
-same exact mark grid.
+the separate typed `MporCloseoutHorizon` after default and exist on the exact
+mark grid. Pending transfers use the call-date settlement lag in `CsaTerms`;
+that clock does not define the default-to-closeout horizon.
 
 The raw result keeps settled collateral and outstanding pending VM in separate
 currency-unit fields. A call made on default date remains pending until its

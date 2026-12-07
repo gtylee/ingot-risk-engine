@@ -1,0 +1,11 @@
+These are exact input XML copies from PythonORE commit
+e2dff507ce68d30a8f23aa067f4a7112270bf635:
+
+Examples/ExposureWithCollateral/Input/ore_mpor.xml
+Examples/ExposureWithCollateral/Input/netting_mpor.xml
+Examples/ExposureWithCollateral/Input/ore.xml
+Examples/ExposureWithCollateral/Input/simulation.xml
+Examples/ExposureWithCollateral/Input/portfolio.xml
+
+They are source configuration fixtures only. No generated cube, scenario,
+historical output, or engine runtime is included.

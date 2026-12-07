@@ -2,7 +2,7 @@
 from .types import (CsaTerms, MarginEventSchedule, CollateralStatePaths, CloseoutSchedule,
                     PaidCashflowLedger, GapCashflowAccumulationFactors, GapCashflowPaths,
                     CollateralizedCloseoutPaths, RawSymmetricMporPaths,
-                    DeflatedSymmetricMporPaths)
+                    DeflatedSymmetricMporPaths, MporCloseoutHorizon)
 from .margin import target_collateral, collateral_paths
 from .closeout import collateralized_closeout_paths
 from .adapter import collateral_paths_from_raw_marks, collateralized_closeout_from_raw_marks
@@ -16,5 +16,6 @@ __all__ = ["CsaTerms", "MarginEventSchedule", "CollateralStatePaths", "CloseoutS
            "collateralized_closeout_paths", "collateral_paths_from_raw_marks",
            "collateralized_closeout_from_raw_marks", "accumulate_gap_cashflows",
            "RawSymmetricMporPaths", "DeflatedSymmetricMporPaths",
+           "MporCloseoutHorizon",
            "symmetric_mpor_from_raw_marks", "deflate_symmetric_mpor_paths",
            "deflated_symmetric_mpor_from_raw_marks"]

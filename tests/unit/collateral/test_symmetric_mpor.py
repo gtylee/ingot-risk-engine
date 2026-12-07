@@ -9,6 +9,7 @@ from ingot.collateral import (
     DeflatedSymmetricMporPaths,
     GapCashflowPaths,
     MarginEventSchedule,
+    MporCloseoutHorizon,
     RawSymmetricMporPaths,
     deflate_symmetric_mpor_paths,
     deflated_symmetric_mpor_from_raw_marks,
@@ -25,6 +26,7 @@ ASSIGNMENTS = NettingAssignments(("receive", "pay"), ("ns-1", "ns-1"))
 TERMS = CsaTerms(settlement_lag_days=14, remuneration_rate=0.0, currency="EUR")
 MARGIN = MarginEventSchedule(DATES, (DEFAULT,))
 CLOSEOUT = CloseoutSchedule((DEFAULT,), (CLOSE,))
+HORIZON = MporCloseoutHorizon("2W", 14)
 
 
 def marks(sign=1.0, closeout_value=300.0):
@@ -43,14 +45,16 @@ def numeraires(default_value=1.25):
                           IDENTITY.path_ids, IDENTITY)
 
 
-def bridge(raw_marks=None, *, initial_vm=80.0, cashflow_mode="BothPay", gap_cashflows=None):
+def bridge(raw_marks=None, *, initial_vm=80.0, cashflow_mode="BothPay", gap_cashflows=None,
+           terms=TERMS, closeout_horizon=HORIZON):
     return symmetric_mpor_from_raw_marks(
         marks() if raw_marks is None else raw_marks,
         ASSIGNMENTS,
         "ns-1",
         MARGIN,
         CLOSEOUT,
-        TERMS,
+        closeout_horizon,
+        terms,
         expected_identity=IDENTITY,
         initial_vm=initial_vm,
         cashflow_mode=cashflow_mode,
@@ -76,7 +80,7 @@ def test_symmetric_bridge_nets_then_uses_default_mark_and_retains_pending_vm():
 
 def test_deflated_symmetric_bridge_divides_default_exposure_once_by_default_numeraire():
     result = deflated_symmetric_mpor_from_raw_marks(
-        marks(), ASSIGNMENTS, "ns-1", MARGIN, CLOSEOUT, TERMS, numeraires(),
+        marks(), ASSIGNMENTS, "ns-1", MARGIN, CLOSEOUT, HORIZON, TERMS, numeraires(),
         expected_identity=IDENTITY, initial_vm=80.0, cashflow_mode="BothPay",
     )
 
@@ -96,6 +100,29 @@ def test_symmetric_default_exposure_preserves_sign(sign, initial, expected):
     raw = bridge(marks(sign), initial_vm=initial)
     assert raw.raw_exposure == ((expected,),)
     assert raw.pending_vm == ((expected,),)
+
+
+def test_closeout_horizon_is_independent_of_collateral_transfer_settlement_lag():
+    settlement_date = date(2025, 1, 9)
+    dates = (D0, DEFAULT, settlement_date, CLOSE)
+    source = TradeMarkCube(
+        ("receive", "pay"), dates,
+        (((80.0, 140.0, 140.0, 9000.0),),
+         ((0.0, -40.0, -40.0, 0.0),)),
+        "EUR", "ACT/365", IDENTITY.path_ids, IDENTITY,
+    )
+    schedule = MarginEventSchedule(dates, (DEFAULT,))
+    terms = replace(TERMS, settlement_lag_days=7)
+    raw = symmetric_mpor_from_raw_marks(
+        source, ASSIGNMENTS, "ns-1", schedule, CLOSEOUT,
+        MporCloseoutHorizon("2W", 14), terms,
+        expected_identity=IDENTITY, initial_vm=80.0, cashflow_mode="BothPay",
+    )
+
+    assert raw.closeout_horizon == MporCloseoutHorizon("2W", 14)
+    assert terms.settlement_lag_days == 7
+    assert raw.raw_exposure == ((20.0,),)
+    assert raw.pending_vm == ((20.0,),)  # call-date settlement clock is independent
 
 
 def test_both_pay_records_but_does_not_add_gap_cashflows():
@@ -129,9 +156,10 @@ def test_symmetric_bridge_rejects_unrepresented_units_dates_and_cashflow_modes()
     with pytest.raises(ValueError, match="BothPay"):
         bridge(cashflow_mode="Gap")
     wrong_mpr = CloseoutSchedule((D0,), (CLOSE,))
-    with pytest.raises(ValueError, match="exact settlement lag"):
+    with pytest.raises(ValueError, match="typed default-to-closeout horizon"):
         symmetric_mpor_from_raw_marks(
-            source, ASSIGNMENTS, "ns-1", MARGIN, wrong_mpr, TERMS,
+            source, ASSIGNMENTS, "ns-1", MARGIN, wrong_mpr,
+            MporCloseoutHorizon("13D", 13), TERMS,
             expected_identity=IDENTITY, initial_vm=80.0, cashflow_mode="BothPay",
         )
 
@@ -171,7 +199,7 @@ def test_symmetric_bridge_requires_same_scenario_and_gap_event_axes():
                             other.path_ids, other)
     with pytest.raises(ValueError, match="scenario run, measure, clock and path identity"):
         symmetric_mpor_from_raw_marks(
-            foreign, ASSIGNMENTS, "ns-1", MARGIN, CLOSEOUT, TERMS,
+            foreign, ASSIGNMENTS, "ns-1", MARGIN, CLOSEOUT, HORIZON, TERMS,
             expected_identity=IDENTITY, initial_vm=80.0, cashflow_mode="BothPay",
         )
 
@@ -189,6 +217,6 @@ def test_symmetric_bridge_rejects_missing_contractual_settlement_date():
 
     with pytest.raises(ValueError, match="settlement date 2025-01-17 is missing"):
         symmetric_mpor_from_raw_marks(
-            sparse_marks, ASSIGNMENTS, "ns-1", sparse_schedule, CLOSEOUT, TERMS,
+            sparse_marks, ASSIGNMENTS, "ns-1", sparse_schedule, CLOSEOUT, HORIZON, TERMS,
             expected_identity=IDENTITY, initial_vm=80.0, cashflow_mode="BothPay",
         )

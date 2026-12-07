@@ -2,12 +2,44 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 import math
+import re
 from typing import Literal
 
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 from ._validation import _ordered_dates, _matrix, _validate_identity_currency
+
+
+@dataclass(frozen=True)
+class MporCloseoutHorizon:
+    """Calendar horizon from default date to contractual closeout date.
+
+    This type is separate from ``CsaTerms.settlement_lag_days``, which dates
+    pending collateral transfers from each margin call.
+    """
+
+    source_period: str
+    calendar_days: int
+
+    def __post_init__(self):
+        if not isinstance(self.source_period, str) or not self.source_period.strip():
+            raise ValueError("MPOR closeout source period is required")
+        if type(self.calendar_days) is not int or self.calendar_days <= 0:
+            raise ValueError("MPOR closeout horizon must be a positive calendar-day count")
+        period = self.source_period.strip().upper()
+        match = re.fullmatch(r"([1-9][0-9]*)([DW])", period)
+        if match is None:
+            raise ValueError("MPOR closeout period must be an explicit day or week period")
+        expected = int(match.group(1)) * (7 if match.group(2) == "W" else 1)
+        if self.calendar_days != expected:
+            raise ValueError("MPOR closeout period and calendar_days disagree")
+        object.__setattr__(self, "source_period", period)
+
+    def closeout_date(self, default_date: date) -> date:
+        if type(default_date) is not date:
+            raise ValueError("default_date must be an exact date")
+        return default_date + timedelta(days=self.calendar_days)
 
 
 @dataclass(frozen=True)
@@ -22,6 +54,7 @@ class RawSymmetricMporPaths:
 
     default_dates: tuple[date, ...]
     closeout_dates: tuple[date, ...]
+    closeout_horizon: MporCloseoutHorizon
     raw_exposure: tuple[tuple[float, ...], ...]
     frozen_settled_collateral: tuple[tuple[float, ...], ...]
     pending_vm: tuple[tuple[float, ...], ...]
@@ -41,8 +74,13 @@ class RawSymmetricMporPaths:
             raise ValueError("symmetric MPOR paths require ScenarioIdentity")
         defaults = _ordered_dates(self.default_dates, "default_dates")
         closes = _ordered_dates(self.closeout_dates, "closeout_dates")
+        if not isinstance(self.closeout_horizon, MporCloseoutHorizon):
+            raise TypeError("typed MporCloseoutHorizon is required")
         if len(defaults) != len(closes) or any(d >= c for d, c in zip(defaults, closes)):
             raise ValueError("each symmetric-MPOR closeout date must follow its default date")
+        if any((close - default).days != self.closeout_horizon.calendar_days
+               for default, close in zip(defaults, closes)):
+            raise ValueError("closeout dates must match the independent default-to-closeout horizon")
         paths = tuple(self.path_ids)
         if paths != self.identity.path_ids:
             raise ValueError("symmetric-MPOR path ordering must match scenario identity")
