@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -62,6 +63,7 @@ class ExposureMarketAssembly:
     simulation_source: ExposureSimulationSource
     roles: Mapping[str, ExposureRoleMarket]
     available_curves: Mapping[str, ql.YieldTermStructure]
+    available_fx_spots: Mapping[str, float]
     available_fx_volatilities: Mapping[str, ExposureFxVolClosure]
     source_sha256: Mapping[str, str]
     curve_quote_key_sha256: Mapping[str, str]
@@ -80,6 +82,12 @@ class ExposureMarketAssembly:
                 or (self.curves_request is None and self.curve_columns)):
             raise ValueError("Exposure market assembly source and role identities are incomplete")
         available = dict(self.available_curves)
+        spots = dict(self.available_fx_spots)
+        if any(not isinstance(reference, str) or not reference
+               or isinstance(value, bool) or not isinstance(value, (int, float))
+               or not isfinite(value) or value <= 0
+               for reference, value in spots.items()):
+            raise ValueError("Exposure FX spot references and values must be valid")
         fx_volatilities = dict(self.available_fx_volatilities)
         for role in self.roles.values():
             for section, bound in (("DiscountingCurves", role.discount_curves),
@@ -93,10 +101,14 @@ class ExposureMarketAssembly:
                 reference = role.selector.objects["FxVolatilities"].values.get(pair)
                 if not reference or fx_volatilities.get(reference) is not volatility:
                     raise ValueError("Exposure role volatility is not its selected shared source object")
+            for pair, spot in role.fx_spots.items():
+                reference = role.selector.objects["FxSpots"].values.get(pair)
+                if not reference or spots.get(reference) != spot:
+                    raise ValueError("Exposure role spot is not its selected shared source object")
         object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
         object.__setattr__(self, "curve_columns", tuple(self.curve_columns))
         for name, value in (("source_files", self.source_files), ("roles", self.roles),
-                            ("available_curves", available),
+                            ("available_curves", available), ("available_fx_spots", spots),
                             ("available_fx_volatilities", fx_volatilities),
                             ("source_sha256", self.source_sha256),
                             ("curve_quote_key_sha256", self.curve_quote_key_sha256)):

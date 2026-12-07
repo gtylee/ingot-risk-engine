@@ -7,17 +7,28 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
-from ingot.adapters.product_inputs.raw_capfloor_pricing import _source_fixings, price_original_exposure_capfloors
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.product_inputs.raw_capfloor_pricing import (
+    _source_fixings, price_original_exposure_capfloors,
+)
 
 
 ORE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_capfloor.xml')
 
 
 @pytest.fixture(scope='module')
-def result():
+def source_context():
     if not ORE.exists():
         pytest.skip('pinned original Exposure snapshot unavailable')
-    return price_original_exposure_capfloors(ORE)
+    case = read_raw_usd_capfloor_case(ORE)
+    assembly = assemble_exposure_market(ORE, capfloor_case=case)
+    return case, assembly
+
+
+@pytest.fixture(scope='module')
+def result(source_context):
+    case, assembly = source_context
+    return price_original_exposure_capfloors(ORE, case=case, assembly=assembly)
 
 
 def test_three_original_trades_and_ledger(result):
@@ -37,7 +48,8 @@ def test_three_original_trades_and_ledger(result):
     assert next(t for t in result.trades if t.trade_id == 'floor_01').usd_npv > 0
 
 
-def test_at_par_roll_convention_and_settings_restoration(result):
+def test_at_par_roll_convention_and_settings_restoration(result, source_context):
+    case, assembly = source_context
     cap = next(t for t in result.trades if t.trade_id == 'cap_01')
     rolled = next(r for r in cap.rows if r.accrual_end == date(2018, 3, 23))
     assert rolled.fixing_date == date(2017, 12, 21)
@@ -50,7 +62,7 @@ def test_at_par_roll_convention_and_settings_restoration(result):
     try:
         ql.Settings.instance().evaluationDate = ql.Date(7, 6, 2020)
         ql.IborCoupon.createIndexedCoupons()
-        again = price_original_exposure_capfloors(ORE)
+        again = price_original_exposure_capfloors(ORE, case=case, assembly=assembly)
         assert [t.usd_npv for t in again.trades] == pytest.approx(
             [t.usd_npv for t in result.trades], abs=1e-10)
         assert ql.Settings.instance().evaluationDate == ql.Date(7, 6, 2020)
@@ -84,3 +96,21 @@ def test_source_fixing_pin_fails_closed(tmp_path):
     paths[2] = fake_config
     with pytest.raises(ValueError, match='differs from pinned Exposure input'):
         _source_fixings(replace(case, source_paths=tuple(paths)))
+
+
+def test_capfloor_pricing_reuses_the_resolved_role_objects(monkeypatch):
+    if not ORE.exists():
+        pytest.skip('pinned original Exposure snapshot unavailable')
+    case = read_raw_usd_capfloor_case(ORE)
+    import ingot.adapters.ore_exposure_market as market_module
+
+    def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError('pricing rebuilt a market already present in the assembly')
+
+    monkeypatch.setattr(market_module, 'read_raw_usd_capfloor_case', unexpected_rebuild)
+    assembly = assemble_exposure_market(ORE, capfloor_case=case)
+    result = price_original_exposure_capfloors(ORE, case=case, assembly=assembly)
+    assert result.spot_usd_per_eur == pytest.approx(
+        assembly.available_fx_spots['FX/EUR/USD'], abs=0)
+    assert tuple(trade.usd_npv for trade in result.trades) == pytest.approx(
+        (-33040.494948997621, 17982.499505528165, 15057.995443469454), abs=1e-10)

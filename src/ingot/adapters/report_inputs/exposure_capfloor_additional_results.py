@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.exposure import TradeMarkCube
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade, read_raw_usd_capfloor_case
@@ -297,11 +298,13 @@ def _result_set(case: RawUsdCapFloorCase, trade: RawUsdCapFloorTrade,
 
 def build_exposure_capfloor_additional_results(
     ore_xml: str | Path,
+    *, assembly: ExposureMarketAssembly | None = None,
 ) -> ExposureCapFloorAdditionalReport:
-    """Price the pinned raw portfolio, then adapt its source-defined fields."""
+    """Price the raw portfolio on its resolved Exposure market, then adapt fields."""
     source = Path(ore_xml).resolve()
     case = read_raw_usd_capfloor_case(source)
-    pricing = price_original_exposure_capfloors(source)
+    market = assembly or assemble_exposure_market(source, capfloor_case=case)
+    pricing = price_original_exposure_capfloors(source, case=case, assembly=market)
     if pricing.asof != case.asof:
         raise ValueError("raw cap/floor pricing date differs from the selected portfolio")
     source_hashes = dict(pricing.source_sha256)
@@ -317,11 +320,13 @@ def build_exposure_capfloor_additional_results(
     return ExposureCapFloorAdditionalReport(pricing, results)
 
 
-def render_exposure_capfloor_additional_results(ore_xml: str | Path) -> str:
+def render_exposure_capfloor_additional_results(
+    ore_xml: str | Path, *, assembly: ExposureMarketAssembly | None = None,
+) -> str:
     """Render only when the selected NPV analytic requests the extra report."""
     source = Path(ore_xml).resolve()
     config = parse_npv_report_config(source)
-    report = build_exposure_capfloor_additional_results(source)
+    report = build_exposure_capfloor_additional_results(source, assembly=assembly)
     return render_configured_additional_results(config, report.result_sets)
 
 

@@ -19,8 +19,7 @@ from pathlib import Path
 import QuantLib as ql
 
 from ingot.capfloor.stripping import _native_helper
-from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdClosure,
-    ExposureUsdSources, build_exposure_usd_closure)
+from ingot.adapters.market_inputs.exposure_usd import ExposureUsdClosure
 from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase
 from .raw_capfloor_vol import build_raw_usd_normal_optionlets
 
@@ -81,9 +80,10 @@ def build_raw_usd_cubic_optionlets(case: RawUsdCapFloorCase,
     checked = build_raw_usd_normal_optionlets(case, curves, conventions_path)
     if len(checked.residuals) != 228 or checked.max_abs_unit_pv_residual > 1e-12:
         raise ValueError("source-bound normal term grid is incomplete")
-    source_curves = build_exposure_usd_closure(ExposureUsdSources(
-        case.source_paths[2], Path(conventions_path).resolve(), case.source_paths[4],
-        asof=case.asof))
+    # build_raw_usd_normal_optionlets independently verifies both supplied
+    # curve roles and their dated nodes against this same raw source closure.
+    # Reuse that checked closure for the stripped surface's projection index.
+    source_curves = curves
     settings = ql.Settings.instance()
     old_date = settings.evaluationDate
     old_at_par = ql.IborCoupon.usingAtParCoupons()

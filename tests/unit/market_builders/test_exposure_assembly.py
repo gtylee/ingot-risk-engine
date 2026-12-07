@@ -92,6 +92,12 @@ def test_capfloor_binds_usd_index_and_reports_vol_dependency():
     assert diagnostic.source == "pinned_raw_QuantExt_Cubic_Cubic_mathematical_diagnostic"
     assert len(diagnostic.fixing_dates) == 79
     assert diagnostic.max_abs_unit_pv_residual < 1e-12
+    assert result.available_fx_spots["FX/EUR/USD"] == pytest.approx(
+        pricing.fx_spots["EURUSD"])
+    changed_spots = dict(result.available_fx_spots)
+    changed_spots["FX/EUR/USD"] *= 2
+    with pytest.raises(ValueError, match="not its selected shared source object"):
+        replace(result, available_fx_spots=changed_spots)
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")

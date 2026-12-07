@@ -21,7 +21,10 @@ from ingot.adapters.ore_exposure_source import (
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.reports.ore_request import OreReportRequestError
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
+from ingot.adapters.product_inputs.raw_capfloor import (
+    RawUsdCapFloorCase, assert_raw_capfloor_sources_unchanged,
+    read_raw_usd_capfloor_case,
+)
 from ingot.adapters.product_inputs.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
 from ingot.adapters.market_inputs.exposure_fx_vol import (ExposureFxVolSources,
                               build_exposure_eurusd_fx_vol)
@@ -110,7 +113,9 @@ def _curves_report_blockers(
     return tuple(missing)
 
 
-def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
+def assemble_exposure_market(
+    ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
+) -> ExposureMarketAssembly:
     """Build supported source curves, then bind required objects per ORE role.
 
     Missing objects are returned as diagnostics. This function does not price,
@@ -144,6 +149,8 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
             or digests["fixingDataFile"] != _PINNED_FIXINGS_SHA256
             or digests["pricingEnginesFile"] != _PINNED_ENGINES_SHA256):
         raise ExposureMarketAssemblyError("modified or unsupported Exposure entrypoint or input source")
+    if case != "capfloor" and capfloor_case is not None:
+        raise ExposureMarketAssemblyError("a CapFloor contract was supplied for another portfolio")
     curves_request = None
     curve_columns = ()
     curve_request_error = ""
@@ -195,7 +202,25 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         volatilities["FXVolatility/EUR/USD/EURUSD"] = fx_vol
     cubic_optionlets = None
     if case == "capfloor":
-        capfloor_case = read_raw_usd_capfloor_case(entrypoint)
+        capfloor_case = capfloor_case or read_raw_usd_capfloor_case(entrypoint)
+        expected_case_paths = (
+            entrypoint, paths["portfolioFile"], paths["curveConfigFile"],
+            paths["marketConfigFile"], paths["marketDataFile"],
+            paths["pricingEnginesFile"],
+        )
+        if tuple(capfloor_case.source_paths) != expected_case_paths:
+            raise ExposureMarketAssemblyError("CapFloor contract files differ from resolved source files")
+        try:
+            assert_raw_capfloor_sources_unchanged(capfloor_case)
+        except ValueError as exc:
+            raise ExposureMarketAssemblyError(str(exc)) from exc
+        expected_case_hashes = (
+            digests["oreXml"], digests["portfolioFile"], digests["curveConfigFile"],
+            digests["marketConfigFile"], digests["marketDataFile"],
+            digests["pricingEnginesFile"],
+        )
+        if capfloor_case.source_sha256 != expected_case_hashes:
+            raise ExposureMarketAssemblyError("CapFloor contract digests differ from resolved source files")
         cubic_optionlets = build_raw_usd_cubic_optionlets(
             capfloor_case, usd, paths["conventionsFile"])
     role_markets = {}
@@ -250,7 +275,8 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         report_request=report_request, curves_request=curves_request,
         curve_columns=curve_columns, curve_request_error=curve_request_error,
         simulation_source=simulation_source, roles=role_markets,
-        available_curves=available, available_fx_volatilities=volatilities,
+        available_curves=available, available_fx_spots=spots,
+        available_fx_volatilities=volatilities,
         source_sha256=digests, curve_quote_key_sha256=quote_key_digests,
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
         cubic_optionlet_diagnostic=cubic_optionlets)

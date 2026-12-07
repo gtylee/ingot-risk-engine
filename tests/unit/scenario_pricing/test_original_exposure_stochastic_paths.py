@@ -125,7 +125,8 @@ def test_original_capfloor_collar_path_marks_and_paid_ledger():
     with pytest.raises(TypeError):
         fixing_context.historical_fixings[fixing_date] = 0.02
     result = price_original_exposure_paths(context)
-    deterministic = price_original_exposure_capfloors(SOURCE / "ore_capfloor.xml")
+    deterministic = price_original_exposure_capfloors(
+        SOURCE / "ore_capfloor.xml", assembly=market.assembly)
     source_npvs = {trade.trade_id: trade.eur_npv for trade in deterministic.trades}
     assert result.trade_ids == ("cap_01", "floor_01", "collar_02")
     for trade_id, npv in source_npvs.items():

@@ -15,11 +15,12 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurSources, build_exposure_usd_in_eur_closure)
-from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade, read_raw_usd_capfloor_case
-from .raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.product_inputs.raw_capfloor import (
+    RawUsdCapFloorCase, RawUsdCapFloorTrade, assert_raw_capfloor_sources_unchanged,
+    read_raw_usd_capfloor_case,
+)
+from .raw_capfloor_cubic import RawUsdCubicOptionlets
 
 
 _FIXINGS_SHA = '3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7'
@@ -164,42 +165,89 @@ def _rows(trade: RawUsdCapFloorTrade, case: RawUsdCapFloorCase,
     return tuple(result)
 
 
-def price_original_exposure_capfloors(ore_xml: Path) -> RawCapFloorPricingDiagnostic:
-    """Value original raw contracts without reference outputs or global QL fixings."""
-    case = read_raw_usd_capfloor_case(ore_xml)
-    config, conventions, market = case.source_paths[2],case.source_paths[2].parent/'conventions.xml',case.source_paths[4]
-    usd = build_exposure_usd_closure(ExposureUsdSources(config,conventions,market))
-    discount = build_exposure_usd_in_eur_closure(ExposureUsdInEurSources(config,conventions,market))
-    if (usd.asof != case.asof or discount.asof != case.asof or
-            usd.source_sha256 != discount.source_sha256 or
-            usd.source_sha256 != tuple((key,digest) for key,digest in
-                (('curveconfig',case.source_sha256[2]),
-                 ('conventions',sha256(conventions.read_bytes()).hexdigest()),
-                 ('market',case.source_sha256[4])))):
-        raise ValueError('cap/floor curve sources or dates differ')
-    if (type(usd.usd3m) is not type(discount.usd3m) or
-            tuple(usd.usd3m.nodes()) != tuple(discount.usd3m.nodes())):
-        raise ValueError('USD3M projection differs across source closures')
-    cubic = build_raw_usd_cubic_optionlets(case,usd,conventions)
+def _resolved_pricing_inputs(
+    ore_xml: Path, case: RawUsdCapFloorCase,
+    assembly: ExposureMarketAssembly,
+) -> tuple[ExposureMarketAssembly, RawUsdCubicOptionlets,
+           ql.YieldTermStructure, ql.YieldTermStructure, float, Path]:
+    source = Path(ore_xml).resolve()
+    market = assembly
+    if not isinstance(market, ExposureMarketAssembly):
+        raise TypeError("source-bound Exposure market assembly required")
+    if market.entrypoint != source:
+        raise ValueError("resolved Exposure market entrypoint differs from CapFloor source")
+    market.assert_sources_unchanged()
+    expected_paths = (
+        market.entrypoint, market.source_files["portfolioFile"],
+        market.source_files["curveConfigFile"], market.source_files["marketConfigFile"],
+        market.source_files["marketDataFile"], market.source_files["pricingEnginesFile"],
+    )
+    expected_hashes = (
+        market.source_sha256["oreXml"], market.source_sha256["portfolioFile"],
+        market.source_sha256["curveConfigFile"], market.source_sha256["marketConfigFile"],
+        market.source_sha256["marketDataFile"], market.source_sha256["pricingEnginesFile"],
+    )
+    assert_raw_capfloor_sources_unchanged(case)
+    if (market.asof != case.asof or "CapFloor" not in market.product_types
+            or case.source_paths != expected_paths or case.source_sha256 != expected_hashes):
+        raise ValueError("CapFloor contract identity differs from the resolved Exposure market")
+    if (market.cubic_optionlet_diagnostic is None
+            or market.cubic_optionlet_diagnostic.asof != case.asof):
+        raise ValueError("resolved Exposure market lacks the source CapFloor optionlet surface")
+    pricing = market.roles.get("pricing")
+    if pricing is None:
+        raise ValueError("selected Exposure pricing role is unavailable")
+    selector = pricing.selector
+    discount_mapping = selector.objects.get("DiscountingCurves")
+    index_mapping = selector.objects.get("IndexForwardingCurves")
+    spot_mapping = selector.objects.get("FxSpots")
+    if (selector.requested_configuration != case.pricing_market
+            or selector.selected_configuration != case.pricing_market
+            or discount_mapping is None or index_mapping is None or spot_mapping is None
+            or discount_mapping.values.get("USD") != case.pricing_discount_curve_id
+            or index_mapping.values.get(case.index) != case.projection_curve_id
+            or spot_mapping.values.get("EURUSD") != "FX/EUR/USD"):
+        raise ValueError("resolved pricing role differs from CapFloor source market selectors")
+    discount = pricing.discount_curves.get("USD")
+    projection = pricing.index_curves.get(case.index)
+    spot = market.available_fx_spots.get("FX/EUR/USD")
+    if (discount is None or projection is None or spot is None
+            or market.available_curves.get(case.pricing_discount_curve_id) is not discount
+            or market.available_curves.get(case.projection_curve_id) is not projection
+            or not isfinite(spot) or spot <= 0):
+        raise ValueError("resolved CapFloor pricing role is missing a selected source object")
+    conventions = market.source_files["conventionsFile"]
+    return (market, market.cubic_optionlet_diagnostic, projection, discount,
+            float(spot), conventions)
+
+
+def price_original_exposure_capfloors(
+    ore_xml: Path, *, assembly: ExposureMarketAssembly,
+    case: RawUsdCapFloorCase | None = None,
+) -> RawCapFloorPricingDiagnostic:
+    """Value raw contracts from a pre-resolved market, without global QL fixings."""
+    source = Path(ore_xml).resolve()
+    case = case or read_raw_usd_capfloor_case(source)
+    (market, cubic, usd3m, pricing_discount, spot_usd_per_eur,
+     conventions) = _resolved_pricing_inputs(source, case, assembly)
     fixings,fixing_hash = _source_fixings(case)
-    if not isfinite(discount.spot_eur_usd) or discount.spot_eur_usd <= 0:
-        raise ValueError('invalid source EURUSD spot conversion')
     prices = []
     settings = ql.Settings.instance()
     prior_date = settings.evaluationDate
     try:
         settings.evaluationDate = ql.Date.from_date(case.asof)
         for trade in case.trades:
-            rows = _rows(trade,case,cubic,discount.usd3m,discount.usd_in_eur,fixings)
+            rows = _rows(trade,case,cubic,usd3m,pricing_discount,fixings)
             usd_pv = sum(row.signed_usd_pv for row in rows)
             prices.append(RawCapFloorTradePrice(trade.trade_id,trade.option_type,
-                trade.position,usd_pv,usd_pv/discount.spot_eur_usd,rows))
+                trade.position,usd_pv,usd_pv/spot_usd_per_eur,rows))
     finally:
         settings.evaluationDate = prior_date
     maximum = max(abs(row.unit_option_value-row.independent_unit_option_value)
                   for price in prices for row in price.rows)
     sources = tuple((str(path),digest) for path,digest in zip(case.source_paths,case.source_sha256))
-    return RawCapFloorPricingDiagnostic(case.asof,discount.spot_eur_usd,
+    market.assert_sources_unchanged()
+    return RawCapFloorPricingDiagnostic(case.asof,spot_usd_per_eur,
         tuple(prices),sources+((str(conventions),sha256(conventions.read_bytes()).hexdigest()),
                               (str(case.source_paths[2].parent/'fixings_20160205.txt'),fixing_hash)),
         maximum)

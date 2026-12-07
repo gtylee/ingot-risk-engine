@@ -1,10 +1,13 @@
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ingot.reports.additional_result_schema import NativeAdditionalResult, NativeAdditionalResultSet
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
     ExposureCapFloorAdditionalReport,
     build_exposure_capfloor_additional_results,
@@ -85,6 +88,26 @@ def test_rendered_rows_use_only_source_fields_and_selected_npv_precision():
     assert "collar_02,effectiveFloorletVols[0],double," in lines
     assert len(lines) == 1625  # header plus all 1,624 source-defined result rows
     assert not any("optionletPV" in line for line in lines)
+
+
+def test_report_can_reuse_the_callers_resolved_capfloor_market(monkeypatch):
+    if not ORE.exists():
+        pytest.skip("pinned original Exposure source unavailable")
+    market = assemble_exposure_market(ORE)
+    assert isinstance(market, ExposureMarketAssembly)
+    import ingot.adapters.report_inputs.exposure_capfloor_additional_results as report_module
+
+    def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError("CapFloor report rebuilt an already resolved market")
+
+    monkeypatch.setattr(report_module, "assemble_exposure_market", unexpected_rebuild)
+    report = build_exposure_capfloor_additional_results(ORE, assembly=market)
+    csv = render_exposure_capfloor_additional_results(ORE, assembly=market)
+    assert tuple(trade.usd_npv for trade in report.pricing.trades) == pytest.approx(
+        (-33040.494948997621, 17982.499505528165, 15057.995443469454), abs=1e-10)
+    assert sha256(csv.encode()).hexdigest() == (
+        "0e4b5bec51cf61db2801d9faf4fc7ce2c85fdb1c9aae3c0e77594adfe58361a7"
+    )
 
 
 def test_empty_vector_serialization_is_explicit_and_double_only():
