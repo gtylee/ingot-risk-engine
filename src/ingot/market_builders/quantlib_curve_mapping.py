@@ -309,6 +309,7 @@ def _make_mapping(
     source = ContinuousCurveView(
         snapshot.reference_date, snapshot.source_day_counter, snapshot.interpolation,
         horizon, snapshot.provenance, time_from_date, discount_time, knots, policy,
+        tuple(day for day, _ in snapshot.jump_factors if day <= through_date),
     )
     view = ModelClockCurveView(source, tuple((day, df) for day, (_, df) in zip(dates, knots)),
                                model_day_counter)

@@ -5,6 +5,7 @@ import random
 import QuantLib as ql
 import pytest
 
+from ingot.curve_views import curve_fingerprint
 from ingot.market_builders.curve_views import (
     build_quantlib_curve_mapping,
     build_two_node_quantlib_model_view,
@@ -216,7 +217,13 @@ def test_discount_jump_metadata_preserves_effective_boundary_and_is_frozen():
         ratios.append(source.discount(qdate, True) / base.discount(qdate, True))
         assert mapped.view.discount_date(value_date) == pytest.approx(
             source.discount(qdate, True), rel=1e-12, abs=1e-14)
+        with pytest.raises(ValueError, match="discrete jumps"):
+            mapped.view.instantaneous_forward_date(value_date)
     assert ratios == pytest.approx((1.0, 1.0, 0.999), abs=1e-14)
+    with pytest.raises(ValueError, match="discrete jumps"):
+        curve_fingerprint(
+            mapped.view, (ASOF, jump_date, date(2019, 2, 5)),
+            (0.0, (jump_date - ASOF).days / 365.0, (date(2019, 2, 5) - ASOF).days / 365.0))
 
     frozen_after_jump = mapped.view.discount_date(boundary_dates[-1])
     jump_quote.setValue(0.998)

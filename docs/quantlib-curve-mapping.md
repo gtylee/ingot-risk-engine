@@ -25,6 +25,13 @@ mapper reconstructs those jumps as detached scalar quotes and checks effective
 discounts one day before, on, and one day after each supplied jump date. If the
 source jump metadata is unavailable, mapping fails closed.
 
+Discount queries remain valid at and around a mapped jump. Continuous
+instantaneous-forward queries fail closed for a view whose horizon contains a
+jump, and curve fingerprinting (the model-clock simulation boundary) fails
+through the same guard. The finite-difference forward estimate cannot cross a
+discontinuous discount factor; simulation needs a discrete jump treatment
+before those curves can be used for paths.
+
 Zero-rate values are never interpreted as discount factors. The mapping
 preserves the source day count for date evaluation and uses ACT/365F as the
 separate simulation clock. Only ACT/360 and ACT/365F source clocks are

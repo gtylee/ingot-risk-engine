@@ -30,6 +30,7 @@ class ContinuousCurveView:
     _discount_time: Callable[[float], float]
     interpolation_knots: tuple[tuple[float, float], ...] = ()
     extrapolation_policy: str = "bounded"
+    forward_discontinuity_dates: tuple[date, ...] = ()
 
     def __post_init__(self):
         if isinstance(self.reference_date, datetime) or not isinstance(self.reference_date, date):
@@ -54,6 +55,13 @@ class ContinuousCurveView:
                       or knots[-1][0] > horizon + 1e-12):
             raise ValueError("curve interpolation knots must begin at P(0)=1 and lie within the horizon")
         object.__setattr__(self, "interpolation_knots", knots)
+        discontinuities = tuple(self.forward_discontinuity_dates)
+        if (any(isinstance(day, datetime) or not isinstance(day, date)
+                or day <= self.reference_date for day in discontinuities)
+                or any(b <= a for a, b in zip(discontinuities, discontinuities[1:]))
+                or any(self._date_time(day) > horizon for day in discontinuities)):
+            raise ValueError("forward discontinuity dates must be ordered inside the curve horizon")
+        object.__setattr__(self, "forward_discontinuity_dates", discontinuities)
         if self._date_time(self.reference_date) != 0.0:
             raise ValueError("curve date clock must map reference_date to zero")
         if not abs(self.discount_time(0.0) - 1.0) <= 1e-12:
@@ -105,6 +113,8 @@ class ContinuousCurveView:
         The return value is a decimal annual rate, not an index fixing.
         """
         t = self._time(time)
+        if self.forward_discontinuity_dates:
+            raise ValueError("continuous instantaneous forwards are unsupported for curves with discrete jumps")
         if t > self.horizon:
             raise ValueError("forward time must be inside the curve horizon")
         # Use a centered stencil away from the boundaries and a second-order
@@ -188,7 +198,7 @@ class ModelClockCurveView:
     @property
     def model_identity(self) -> str:
         payload = repr((self.source_identity, self.day_counter, self.dated_knots,
-                        self.source.extrapolation_policy))
+                        self.source.extrapolation_policy, self.forward_discontinuity_dates))
         return sha256(payload.encode("utf-8")).hexdigest()
 
     @property
@@ -202,6 +212,10 @@ class ModelClockCurveView:
     @property
     def extrapolation_policy(self) -> str:
         return self.source.extrapolation_policy
+
+    @property
+    def forward_discontinuity_dates(self) -> tuple[date, ...]:
+        return self.source.forward_discontinuity_dates
 
     @property
     def _source_per_model_year(self) -> float:
