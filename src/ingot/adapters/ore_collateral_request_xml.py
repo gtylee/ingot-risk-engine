@@ -9,9 +9,8 @@ import re
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
-from ingot.collateral.ore_request_types import (
-    NettingSetTerms, UnsupportedOreCollateralRequest, _period_days,
-)
+from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
+from ingot.collateral.ore_request_types import NettingSetTerms, _period_days
 
 
 def _load_xml(path: Path, role: str) -> tuple[Path, ET.Element, str]:

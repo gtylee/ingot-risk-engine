@@ -8,12 +8,13 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from ingot.adapters.ore_collateral_request import (
-    UnsupportedOreCollateralRequest,
     resolve_ore_symmetric_mpor_request,
 )
 from ingot.collateral import MporCloseoutHorizon
-from ingot.collateral.ore_request_types import (
+from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
+from ingot.collateral.ore_source_evidence import (
     GeneratedOutputArtifact,
+    SOURCE_MARKET_REFERENCE_KEYS,
     SourceRunBinding,
     VerifiedSourceRunEvidence,
 )
@@ -109,18 +110,49 @@ def test_source_cube_lineage_is_bound_but_runtime_artifact_availability_is_not_c
     assert dict(lineage.source_sha256)["consumer_ore_xml"] == (
         "c126695d4d6bccd15d071c04b480182fd0fda237221f4ed8e30726f525cdf305"
     )
+    assert lineage.market_source_lineage_sha256 is None
+    assert "Setup.marketDataFile" in dict(lineage.unresolved_market_files)
+    assert prereqs["market_source_lineage"].availability == "not_resolved"
     assert prereqs["source_trade_cube_content"].availability == "configured_not_loaded"
     assert prereqs["source_scenario_data_content"].availability == "configured_not_loaded"
     assert prereqs["daily_netting_marks"].availability == "not_materialized"
     assert prereqs["pathwise_collateral_index"].availability == "not_in_xml"
     assert prereqs["t0_netting_set_marks"].availability == "not_loaded"
     assert prereqs["marginal_trade_default_npvs"].availability == "not_loaded"
+    partial_lineage = replace(
+        lineage,
+        market_source_files=(("Setup.marketDataFile", "market.txt", "a" * 64),),
+        unresolved_market_files=(),
+    )
+    assert partial_lineage.market_source_lineage_sha256 is None
 
     with pytest.raises(UnsupportedOreCollateralRequest, match="source_trade_cube_content=configured_not_loaded"):
         request.require_source_prerequisites()
     arbitrary_strings = {name: f"verified:{name}" for name in prereqs}
     with pytest.raises(UnsupportedOreCollateralRequest, match="truthy strings are not evidence"):
         request.require_source_prerequisites(arbitrary_strings)
+    synthetic = synthetic_resolved_market_request(request)
+    with pytest.raises(UnsupportedOreCollateralRequest, match="market file lineage is unresolved"):
+        synthetic_source_run_evidence(synthetic).validate_against(lineage)
+
+
+def synthetic_resolved_market_request(request):
+    """Attach synthetic-only source hashes to test the complete evidence contract."""
+    fields = SOURCE_MARKET_REFERENCE_KEYS
+    market_files = tuple(
+        (name, f"synthetic/{name}", sha256(f"synthetic bytes for {name}".encode()).hexdigest())
+        for name in fields
+    )
+    lineage = replace(
+        request.source_lineage,
+        market_source_files=market_files,
+        unresolved_market_files=(),
+    )
+    prerequisites = tuple(
+        replace(item, availability="resolved") if item.name == "market_source_lineage" else item
+        for item in request.prerequisites
+    )
+    return replace(request, source_lineage=lineage, prerequisites=prerequisites)
 
 
 def synthetic_source_run_evidence(request):
@@ -169,7 +201,7 @@ def synthetic_source_run_evidence(request):
 
 
 def test_typed_source_evidence_binds_artifact_bytes_identity_axes_and_sibling_request():
-    request = resolve()
+    request = synthetic_resolved_market_request(resolve())
     evidence = synthetic_source_run_evidence(request)
 
     evidence.validate_against(request.source_lineage)
@@ -188,7 +220,7 @@ def test_typed_source_evidence_binds_artifact_bytes_identity_axes_and_sibling_re
     ],
 )
 def test_source_evidence_rejects_mismatched_request_or_market_lineage(binding_field, value, message):
-    request = resolve()
+    request = synthetic_resolved_market_request(resolve())
     evidence = synthetic_source_run_evidence(request)
     wrong_binding = replace(evidence.run_binding, **{binding_field: value})
     evidence = replace(evidence, run_binding=wrong_binding)
@@ -197,7 +229,7 @@ def test_source_evidence_rejects_mismatched_request_or_market_lineage(binding_fi
 
 
 def test_source_evidence_rejects_changed_sibling_and_market_source_inputs():
-    request = resolve()
+    request = synthetic_resolved_market_request(resolve())
     evidence = synthetic_source_run_evidence(request)
     source_hashes = dict(request.source_lineage.source_sha256)
 
@@ -219,9 +251,44 @@ def test_source_evidence_rejects_changed_sibling_and_market_source_inputs():
     with pytest.raises(UnsupportedOreCollateralRequest, match="ordered lineage binding"):
         evidence.validate_against(changed_market)
 
+    raw_market_files = list(request.source_lineage.market_source_files)
+    name, reference, _ = raw_market_files[0]
+    raw_market_files[0] = (name, reference, "c" * 64)
+    changed_raw_market = replace(request.source_lineage, market_source_files=tuple(raw_market_files))
+    with pytest.raises(UnsupportedOreCollateralRequest, match="ordered lineage binding"):
+        evidence.validate_against(changed_raw_market)
+
+
+def test_resolver_hashes_explicit_raw_market_inputs_when_present(tmp_path):
+    case_input = tmp_path / "Example" / "Input"
+    shutil.copytree(FIXTURE_ROOT, case_input)
+    shared_input = tmp_path / "Input"
+    shared_input.mkdir()
+    filenames = (
+        "market_20160205.txt", "fixings_20160205.txt", "curveconfig.xml", "conventions.xml",
+        "todaysmarket.xml", "pricingengine.xml",
+    )
+    for filename in filenames:
+        (shared_input / filename).write_bytes(f"raw source: {filename}\n".encode())
+
+    request = resolve(case_input)
+    lineage = request.source_lineage
+    market_files = {name: (reference, digest) for name, reference, digest in lineage.market_source_files}
+    assert not lineage.unresolved_market_files
+    assert lineage.market_source_lineage_sha256 is not None
+    assert market_files["Setup.marketDataFile"][0] == "../../Input/market_20160205.txt"
+    assert market_files["Setup.marketDataFile"][1] == sha256(
+        (shared_input / "market_20160205.txt").read_bytes(),
+    ).hexdigest()
+    first_lineage_digest = lineage.market_source_lineage_sha256
+
+    (shared_input / "market_20160205.txt").write_text("changed market quotes\n")
+    changed = resolve(case_input).source_lineage
+    assert changed.market_source_lineage_sha256 != first_lineage_digest
+
 
 def test_source_evidence_rejects_date_order_and_identity_axis_mismatches():
-    request = resolve()
+    request = synthetic_resolved_market_request(resolve())
     evidence = synthetic_source_run_evidence(request)
     with pytest.raises(UnsupportedOreCollateralRequest, match="start at producer as-of"):
         replace(evidence, ordered_dates=(date(2016, 2, 6), date(2016, 2, 19))).validate_against(
@@ -240,7 +307,7 @@ def test_source_evidence_rejects_date_order_and_identity_axis_mismatches():
 
 
 def test_source_evidence_rejects_reordered_paths_missing_artifacts_and_wrong_artifact_path():
-    request = resolve()
+    request = synthetic_resolved_market_request(resolve())
     evidence = synthetic_source_run_evidence(request)
     swapped = (1, 0) + evidence.ordered_path_ids[2:]
     with pytest.raises(UnsupportedOreCollateralRequest, match="path IDs do not match"):
@@ -260,7 +327,7 @@ def test_source_evidence_rejects_reordered_paths_missing_artifacts_and_wrong_art
 
 
 def test_generated_artifacts_require_nonempty_bytes_and_safe_relative_paths():
-    binding = synthetic_source_run_evidence(resolve()).run_binding
+    binding = synthetic_source_run_evidence(synthetic_resolved_market_request(resolve())).run_binding
     with pytest.raises(ValueError, match="non-empty bytes"):
         GeneratedOutputArtifact("trade_cube", "Output/cube.csv.gz", b"", binding)
     with pytest.raises(ValueError, match="normalized relative POSIX path"):

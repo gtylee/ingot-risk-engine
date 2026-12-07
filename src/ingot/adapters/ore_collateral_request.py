@@ -1,11 +1,13 @@
 """Source-bound parser for the ORE ExposureWithCollateral request."""
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
-from ingot.collateral.ore_request_types import (
-    InitialCollateralRequirement, NettingSetTerms, OreSymmetricMporRequest, SourceCubeLineage,
-    SourcePrerequisite, UnsupportedOreCollateralRequest,
+from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
+from ingot.collateral.ore_request_types import OreSymmetricMporRequest
+from ingot.collateral.ore_source_evidence import (
+    SOURCE_MARKET_REFERENCE_KEYS, SourceCubeLineage, SourcePrerequisite,
 )
 from .ore_collateral_request_xml import (
     _analytics, _finite_parameter, _load_xml, _normalize_relative,
@@ -103,6 +105,9 @@ def resolve_ore_symmetric_mpor_request(
     portfolio_path = _resolve_plain_input_reference(producer_path.parent, portfolio_ref,
                                                      "producer portfolioFile")
     portfolio_path, _, portfolio_sha = _load_xml(portfolio_path, "producer portfolio XML")
+    market_source_files, unresolved_market_files = _resolve_market_source_files(
+        producer_path, producer_setup, producer_sim,
+    )
 
     source_base = _required_text(simulation_root, "./CrossAssetModel/DomesticCcy", "simulation domestic currency")
     consumer_base = consumer_xva.get("baseCurrency", "").upper()
@@ -180,6 +185,8 @@ def resolve_ore_symmetric_mpor_request(
             ("producer_simulation_xml", simulation_sha),
             ("producer_portfolio_xml", portfolio_sha),
         ))),
+        market_source_files=market_source_files,
+        unresolved_market_files=unresolved_market_files,
     )
     prerequisites = [
         SourcePrerequisite("source_trade_cube_content", "configured_not_loaded",
@@ -191,6 +198,13 @@ def resolve_ore_symmetric_mpor_request(
         SourcePrerequisite("source_run_lineage_verification", "not_verified",
                            "producer ore.xml -> consumer ore_mpor.xml",
                            "run IDs, cube provenance and scenario identity require generated-output metadata"),
+        SourcePrerequisite(
+            "market_source_lineage",
+            "resolved" if lineage.market_source_lineage_sha256 is not None else "not_resolved",
+            ", ".join(name for name, _ in lineage.unresolved_market_files)
+            if lineage.unresolved_market_files else "producer market source files",
+            "all declared market, fixing, curve, convention and pricing-engine inputs must be present and hashed",
+        ),
         SourcePrerequisite("daily_netting_marks", "not_materialized",
                            f"simulation grid {grid[1]} / call frequency from netting XML",
                            "daily call values require the source's flat-forward expansion of its 2W cube"),
@@ -235,8 +249,38 @@ def resolve_ore_symmetric_mpor_request(
     )
 
 
+def _resolve_market_source_files(
+    producer_ore_xml: Path,
+    producer_setup: dict[str, str],
+    producer_simulation: dict[str, str],
+) -> tuple[tuple[tuple[str, str, str], ...], tuple[tuple[str, str], ...]]:
+    """Hash declared market inputs when their configured files are present."""
+    setup_sources = {f"Setup.{name}": value for name, value in producer_setup.items()}
+    simulation_sources = {
+        f"Analytics.simulation.{name}": value for name, value in producer_simulation.items()
+    }
+    configured_sources = {**setup_sources, **simulation_sources}
+    references = [(name, configured_sources.get(name, "")) for name in SOURCE_MARKET_REFERENCE_KEYS]
+    resolved: list[tuple[str, str, str]] = []
+    unresolved: list[tuple[str, str]] = []
+    for name, reference in references:
+        if not reference:
+            unresolved.append((name, reference))
+            continue
+        declared_path = Path(reference)
+        source_path = (declared_path if declared_path.is_absolute()
+                       else producer_ore_xml.parent / declared_path).resolve()
+        if not source_path.is_file():
+            unresolved.append((name, reference))
+            continue
+        digest = sha256()
+        with source_path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        resolved.append((name, reference, digest.hexdigest()))
+    return tuple(resolved), tuple(unresolved)
+
+
 __all__ = [
-    "InitialCollateralRequirement", "NettingSetTerms", "OreSymmetricMporRequest",
-    "SourceCubeLineage", "SourcePrerequisite", "UnsupportedOreCollateralRequest",
     "resolve_ore_symmetric_mpor_request",
 ]
