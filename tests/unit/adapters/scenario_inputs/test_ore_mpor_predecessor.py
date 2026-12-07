@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from dataclasses import replace
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
@@ -19,6 +20,12 @@ from ingot.adapters.scenario_inputs.ore_mpor_swaps import (
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import (
     build_ore_mpor_remuneration_fixing_ledger,
 )
+from ingot.adapters.scenario_inputs.ore_mpor_xva import (
+    build_ore_mpor_predecessor_xva,
+)
+from ingot.adapters.scenario_inputs.ore_mpor_credit import (
+    _source_hazard_curve, build_ore_mpor_source_hazard_curve,
+)
 from ingot.collateral import (
     CloseoutSchedule, MarginEventSchedule, MporCloseoutHorizon,
     symmetric_mpor_from_raw_marks,
@@ -27,6 +34,9 @@ from ingot.errors import UnsupportedInputError
 from ingot.exposure import NettingAssignments
 from ingot.adapters.scenario_inputs.ore_exposure_paths import _GridCurveView
 from ingot.scenario_pricing.lgm_swap_paths import build_lgm_swap_path_bindings
+from ingot.reports.mpor_cva_diagnostic import (
+    MporCvaDiagnosticRow, render_mpor_cva_diagnostic,
+)
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -61,7 +71,9 @@ def test_raw_source_fits_all_targets_and_preserves_full_rates_fx_factor_order(
     run.assert_sources_unchanged()
 
 
-def test_configured_equity_factor_is_rejected_before_rates_fx_projection(tmp_path):
+@pytest.mark.parametrize(("family", "tag"), (("EQ:EquityModels", "EquityModels"),
+                                                ("COM:CommodityModels", "CommodityModels")))
+def test_unsupported_factor_family_is_rejected_before_ir_fx_projection(tmp_path, family, tag):
     examples = tmp_path / "Examples"
     shutil.copytree(CASE.parents[1], examples)
     producer = examples / "ExposureWithCollateral/Input/ore.xml"
@@ -70,11 +82,11 @@ def test_configured_equity_factor_is_rejected_before_rates_fx_projection(tmp_pat
     root = ET.parse(simulation).getroot()
     model = root.find("./CrossAssetModel")
     assert model is not None
-    equity_models = ET.SubElement(model, "EquityModels")
-    ET.SubElement(equity_models, "Equity", {"name": "TEST_EQ"})
+    configured_models = ET.SubElement(model, tag)
+    ET.SubElement(configured_models, tag[:-6], {"name": "TEST_FACTOR"})
     ET.ElementTree(root).write(simulation, encoding="utf-8", xml_declaration=True)
 
-    with pytest.raises(UnsupportedInputError, match="EQ:EquityModels"):
+    with pytest.raises(UnsupportedInputError, match=family):
         build_ore_mpor_predecessor_run(
             consumer, producer, max_fx_sigma=0.5, path_count=4,
         )
@@ -267,6 +279,108 @@ def test_actual_predecessor_uses_configured_pathwise_remuneration_fixings(
     assert raw.default_dates == (default,)
     assert len(set(raw.frozen_settled_collateral[0])) > 1
     assert all(np.isfinite(value) for value in raw.frozen_settled_collateral[0])
+
+
+def test_source_hazard_curve_uses_pricing_role_quotes_and_pinned_backward_flat(
+    predecessor_run_and_cubes,
+):
+    run, _cubes = predecessor_run_and_cubes
+    curve = build_ore_mpor_source_hazard_curve(run, "CPTY_A")
+    assert curve.curve_reference == "Default/USD/CPTY_A_SR_USD"
+    assert curve.curve_id == "CPTY_A_SR_USD"
+    assert curve.currency == "USD"
+    assert curve.market_role_configuration == run.source.market_roles["pricing"].selected_configuration
+    assert curve.market_role_source_id == "default"
+    assert curve.engine_interpolation == "BackwardFlat"
+    assert curve.extrapolation_enabled is True
+    assert curve.clock_id == "ACT/365F"
+    assert len(curve.quote_keys) == 11
+    assert len(curve.hazard_dates) == 11
+    assert curve.recovery == pytest.approx(0.4)
+    assert curve.hazard_rates == (0.01,) * 11
+    assert curve.survival(ASOF) == 1.0
+    one_year = ql.Actual365Fixed().yearFraction(
+        ql.Date(5, 2, 2016), ql.Date(5, 2, 2017),
+    )
+    assert curve.survival(date(2017, 2, 5)) == pytest.approx(np.exp(-0.01 * one_year), abs=1e-12)
+
+
+def test_source_hazard_curve_rejects_in_memory_role_drift(
+    predecessor_run_and_cubes,
+):
+    run, _cubes = predecessor_run_and_cubes
+    original_role = run.source.market_roles["pricing"]
+    original_mapping = original_role.objects["DefaultCurves"]
+    changed_mapping = replace(
+        original_mapping,
+        values={**original_mapping.values, "CPTY_A": "Default/USD/BANK_SR_USD"},
+    )
+    changed_role = replace(original_role, objects={
+        **original_role.objects, "DefaultCurves": changed_mapping,
+    })
+    changed_source = replace(run.source, market_roles={
+        **run.source.market_roles, "pricing": changed_role,
+    })
+    changed_run = replace(run, source=changed_source)
+    with pytest.raises(UnsupportedInputError, match="pricing roles differ from the selected raw ORE market configuration"):
+        build_ore_mpor_source_hazard_curve(changed_run, "CPTY_A")
+
+
+def test_source_hazard_curve_rejects_non_hazard_definition(predecessor_run_and_cubes):
+    run, _cubes = predecessor_run_and_cubes
+    curve_text = run.source_files["curveConfigFile"].read_text()
+    root = ET.fromstring(curve_text)
+    selected = [node for node in root.findall("./DefaultCurves/DefaultCurve")
+                if node.findtext("CurveId") == "CPTY_A_SR_USD"]
+    assert len(selected) == 1
+    selected[0].find("Type").text = "SpreadCDS"
+    mutated = ET.tostring(root, encoding="unicode")
+    with pytest.raises(UnsupportedInputError, match="direct HazardRate"):
+        _source_hazard_curve(
+            curve_config_text=mutated,
+            conventions_text=run.source_files["conventionsFile"].read_text(),
+            market_text=run.source_files["marketDataFile"].read_text(),
+            asof=ASOF, curve_reference="Default/USD/CPTY_A_SR_USD",
+            role_configuration="xois_eur", role_source_id="default",
+        )
+
+
+def test_actual_predecessor_cva_uses_shared_mpor_ledger_and_narrow_report(
+    predecessor_run_and_cubes,
+):
+    run, cubes = predecessor_run_and_cubes
+    result = build_ore_mpor_predecessor_xva(
+        run, netting_set_id="CPTY_A", cubes=cubes,
+    )
+    assert result.path_count == len(run.generated.scenarios.path_ids) == 4
+    assert result.stream_algorithm == run.generated.stream_algorithm
+    assert result.stream_seed == run.generated.stream_seed == 42
+    assert len(result.adjustment.default_dates) == len(run.generated.scenarios.grid.calendar_dates) - 2
+    assert result.terminal_default_intervals_omitted == 1
+    assert all(close - default == timedelta(days=14) for default, close in zip(
+        result.adjustment.default_dates, result.adjustment.closeout_dates))
+    assert result.adjustment.currency == "EUR"
+    assert result.adjustment.cva >= 0.0
+    assert result.adjustment.dva == 0.0  # source request explicitly disables DVA
+    assert result.adjustment.credit_provenance.startswith("source-hazard:Default/USD/")
+    assert result.adjustment.gap_source_payment_ids == ()
+    assert result.adjustment.gap_accumulation_policy_id == "ore-actual-date-both-pay-zero-gap-v1"
+    assert result.unsupported_factor_families == ()
+    assert "CVA diagnostic" in result.scope
+    row = MporCvaDiagnosticRow(
+        result.netting_set_id, ASOF, result.currency,
+        result.closeout.identity.run_id, result.closeout.identity.measure,
+        result.closeout.identity.day_counter, result.stream_algorithm,
+        result.stream_seed, result.adjustment.cva,
+        result.path_count, len(result.adjustment.default_dates), 14,
+        result.factor_order, result.unsupported_factor_families,
+        result.source_provenance_sha256, result.scope, result.native_comparison,
+    )
+    report = render_mpor_cva_diagnostic(row)
+    assert "#NettingSetId,AsOf,Currency,RunId,Measure,ModelClock,StreamAlgorithm,StreamSeed,CVA" in report
+    assert "ql-sobol-bridge-steps-joekuo-d7-v1,42" in report
+    assert "2016-02-05,EUR," in report
+    assert result.source_provenance_sha256 in report
 
 
 def test_simulation_curve_extrapolation_policy_is_explicit_and_enforced(tmp_path):
