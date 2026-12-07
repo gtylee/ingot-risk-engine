@@ -9,7 +9,14 @@ from ingot.market_builders.bma_ratio_curve import BmaRatioQuote, bootstrap_bma_r
 def _build(*, asof, discount, projection, index):
     return bootstrap_bma_ratio_curve(
         asof,
-        (BmaRatioQuote("BMA_SWAP/RATIO/USD/3M/1Y", ql.Period(1, ql.Years), 0.8),),
+        (
+            BmaRatioQuote(
+                "BMA_SWAP/RATIO/USD/3M/1Y",
+                ql.Period(3, ql.Months),
+                ql.Period(1, ql.Years),
+                0.8,
+            ),
+        ),
         discount_curve=discount,
         projection_curve=projection,
         index=index,
@@ -18,7 +25,6 @@ def _build(*, asof, discount, projection, index):
         bma_settlement_days=4,
         index_settlement_days=2,
         index_payment_period=ql.Period(3, ql.Months),
-        bma_payment_period=ql.Period(1, ql.Weeks),
         bma_schedule_convention=ql.ModifiedFollowing,
     )
 

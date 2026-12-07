@@ -224,15 +224,15 @@ def test_consistency_ois_builds_secondary_and_source_selected_yield_curves():
     }
 
 
-def test_consistency_ois_keeps_previous_26_curve_columns_identical():
+def test_consistency_ois_noncredit_digest_tracks_bma_period_correction():
     if not _entrypoint("ore_consistency_ois.xml").is_file():
         pytest.skip("pinned raw ORE source checkout is unavailable")
     report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
-    previous = [column for column in report.columns if column.computed and column.role != "credit"]
-    payload = [(column.name, column.reference, column.values) for column in previous]
+    noncredit = [column for column in report.columns if column.computed and column.role != "credit"]
+    payload = [(column.name, column.reference, column.values) for column in noncredit]
     digest = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
-    assert len(previous) == 26
-    assert digest == "195c42a837db645cee9baa7674029c1f06ee53a088449abd106747b40d8e9035"
+    assert len(noncredit) == 26
+    assert digest == "4e5cc6485861d10927515790b0a5e70ebcc94cec3a85e2c3c94f03b9e9946c52"
 
 
 def test_direct_zero_builder_fails_closed_for_unsupported_interpolation():

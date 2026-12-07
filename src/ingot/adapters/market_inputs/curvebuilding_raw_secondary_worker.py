@@ -182,6 +182,7 @@ def _build(request: dict) -> dict:
                 ql_quotes = tuple(
                     BmaRatioQuote(
                         row["quote_key"],
+                        _period(row["bma_period"]),
                         _period(row["tenor"]),
                         float(row["ratio"]),
                     )
@@ -199,7 +200,6 @@ def _build(request: dict) -> dict:
                     bma_settlement_days=bma_index.fixingDays(),
                     index_settlement_days=bma_index.fixingDays(),
                     index_payment_period=index_period,
-                    bma_payment_period=bma_index.tenor(),
                     bma_schedule_convention=bma_schedule_convention,
                 )
                 dependencies[curve_id] = curve

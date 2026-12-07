@@ -12,6 +12,7 @@ import QuantLib as ql
 @dataclass(frozen=True, slots=True)
 class BmaRatioQuote:
     quote_key: str
+    bma_period: ql.Period
     tenor: ql.Period
     ratio: float
 
@@ -74,7 +75,6 @@ def bootstrap_bma_ratio_curve(
     bma_settlement_days: int,
     index_settlement_days: int,
     index_payment_period: ql.Period,
-    bma_payment_period: ql.Period,
     bma_schedule_convention: int,
     residual_limit: float = 1e-8,
 ) -> tuple[ql.YieldTermStructure, tuple[BmaRatioPillar, ...]]:
@@ -83,7 +83,8 @@ def bootstrap_bma_ratio_curve(
     The Python QuantLib binding exposes BMASwap with separately configured
     schedules, but its BMASwapRateHelper overload does not expose ORE's
     separate index payment period. This builder therefore bootstraps the same
-    QuantLib BMASwap cashflows directly and uses QuantLib's Brent solver.
+    QuantLib BMASwap cashflows directly and uses QuantLib's Brent solver. Each
+    quote carries its source BMA leg period from the BMA_SWAP quote term.
     """
     rows = tuple(quotes)
     if (
@@ -97,7 +98,6 @@ def bootstrap_bma_ratio_curve(
         or bma_settlement_days < 0
         or index_settlement_days < 0
         or index_payment_period.length() <= 0
-        or bma_payment_period.length() <= 0
         or bma_schedule_convention not in {
             ql.Following,
             ql.ModifiedFollowing,
@@ -109,6 +109,9 @@ def bootstrap_bma_ratio_curve(
         or residual_limit <= 0
         or any(
             not row.quote_key
+            or not isinstance(row.bma_period, ql.Period)
+            or row.bma_period.length() <= 0
+            or not isinstance(row.tenor, ql.Period)
             or row.tenor.length() <= 0
             or not math.isfinite(row.ratio)
             for row in rows
@@ -143,7 +146,7 @@ def bootstrap_bma_ratio_curve(
         bma_schedule = _schedule(
             bma_start,
             bma_end,
-            bma_payment_period,
+            row.bma_period,
             bma_calendar,
             bma_schedule_convention,
         )

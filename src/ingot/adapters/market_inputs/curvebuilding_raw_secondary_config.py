@@ -219,13 +219,17 @@ def bma_definition(
     quote_rows = []
     for key in quote_keys:
         parts, _ = _quote_period(key, tokens=5, label="BMA")
-        if (
-            parts[0:2] != ["BMA_SWAP", "RATIO"]
-            or parts[2] != currency
-            or _period(parts[3]) != index_period
-        ):
+        if parts[0:2] != ["BMA_SWAP", "RATIO"] or parts[2] != currency:
             raise CurveBuildingRawError(f"BMA quote {key!r} disagrees with its configured index/currency")
-        quote_rows.append({"quote_key": key, "tenor": parts[4], "ratio": quote_values[key]})
+        _period(parts[3])
+        quote_rows.append(
+            {
+                "quote_key": key,
+                "bma_period": parts[3],
+                "tenor": parts[4],
+                "ratio": quote_values[key],
+            }
+        )
     return (
         {
             "curve_id": curve_id,

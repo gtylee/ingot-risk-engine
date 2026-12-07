@@ -6,6 +6,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import CurveBuildingRawError
+from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import bma_definition
 from ingot.adapters.market_inputs.curvebuilding_raw_secondary import (
     CurveBuildingSecondarySources,
     build_curvebuilding_secondary_curves,
@@ -68,13 +69,22 @@ def test_raw_zero_spread_and_municipal_ratio_curves_reprice_configured_quotes():
     assert len(closure.bma_pillars) == 16
     assert max(abs(pillar.residual) for pillar in closure.bma_pillars) < 1e-8
     assert all(pillar.quote == pytest.approx(0.8) for pillar in closure.bma_pillars)
+    bma_nodes = dict(closure.bootstrapped_curve_nodes)["USDBMA"]
+    by_date = dict(bma_nodes)
+    # Rounded native ORE calibration pillars from the pinned original raw input.
+    for node_date, native_discount in (
+        (date(2016, 5, 12), 0.99866336),
+        (date(2026, 2, 12), 0.87309500),
+        (date(2036, 2, 14), 0.71306928),
+        (date(2046, 2, 15), 0.58537740),
+    ):
+        assert by_date[node_date] == pytest.approx(native_discount, abs=5e-9)
     assert dict(closure.source_sha256).keys() == {
         "curveConfigFile",
         "conventionsFile",
         "marketDataFile",
         "fixingsFile",
     }
-
     references = {"BENCHMARK_EUR": "EUR1D", "BANK_EUR_BORROW": "EUR1D", "BANK_EUR_LEND": "EUR1D"}
     for quote in closure.zero_spread_quotes:
         curve = curves[quote.curve_id]
@@ -85,6 +95,24 @@ def test_raw_zero_spread_and_municipal_ratio_curves_reprice_configured_quotes():
         ).rate() + quote.spread
         actual = curve.zeroRate(maturity, ql.Actual365Fixed(), ql.Continuous).rate()
         assert actual == pytest.approx(expected, abs=1e-11)
+
+
+def test_bma_quote_term_selects_bma_schedule_period_not_projection_index_tenor():
+    curve = ET.fromstring(
+        """<YieldCurve><Currency>USD</Currency><DiscountCurve>USD3M</DiscountCurve>
+        <Segments><Simple><Type>BMA Basis Swap</Type><Conventions>BMA</Conventions>
+        <ProjectionCurve>USD3M</ProjectionCurve><Quotes>
+        <Quote>BMA_SWAP/RATIO/USD/6M/1Y</Quote>
+        </Quotes></Simple></Segments></YieldCurve>"""
+    )
+    conventions = ET.fromstring(
+        """<Conventions><BMABasisSwap><Id>BMA</Id><Index>USD-LIBOR-3M</Index>
+        <BMAIndex>USD-SIFMA</BMAIndex></BMABasisSwap></Conventions>"""
+    )
+    key = "BMA_SWAP/RATIO/USD/6M/1Y"
+    definition, *_ = bma_definition("CUSTOM_BMA", curve, conventions, {key: 0.8})
+    assert definition["index_period"] == "3M"
+    assert definition["quotes"][0]["bma_period"] == "6M"
 
 
 def test_raw_config_selects_quote_nodes_and_resolves_dependencies(tmp_path):
