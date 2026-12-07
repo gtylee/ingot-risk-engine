@@ -105,18 +105,34 @@ def _actual_actual_isda(start: date, end: date) -> float:
     return result
 
 def _exposure_rows(profile: DeflatedExposureProfiles, discount_values: tuple[float, ...],
-                   initial_npv: float) -> tuple[tuple[object, ...], ...]:
+                   initial_npv: float, *,
+                   basel_profile: DeflatedExposureProfiles | None = None
+                   ) -> tuple[tuple[object, ...], ...]:
+    """Build stored profile rows and Basel analytics from the pre-storage means.
+
+    ORE computes Basel EE/EEE from binary64 accumulators before writing the
+    mean EPE/ENE into the configured exposure-cube element type. The displayed
+    EPE/ENE therefore follow cube storage precision while Basel fields retain
+    the analytic values that were used by the calculator.
+    """
+    basel_profile = profile if basel_profile is None else basel_profile
+    if (basel_profile.dates != profile.dates
+            or basel_profile.currency != profile.currency
+            or basel_profile.clock_id != profile.clock_id
+            or basel_profile.path_ids != profile.path_ids
+            or basel_profile.identity != profile.identity):
+        raise ValueError("Basel and stored exposure profiles must share the same scenario axes")
     dates = profile.dates
     times = tuple(_actual_actual_isda(ASOF, day) for day in dates)
-    basel_ee = tuple(profile.epe[i] / discount_values[i] for i in range(len(dates)))
+    basel_ee = tuple(basel_profile.epe[i] / discount_values[i] for i in range(len(dates)))
     basel_eee = []
     running_max = 0.0
     for value in basel_ee:
         running_max = max(running_max, value)
         basel_eee.append(running_max)
 
-    time_weighted_epe = [profile.epe[0]]
-    time_weighted_eepe = [profile.epe[0]]
+    time_weighted_epe = [basel_profile.epe[0]]
+    time_weighted_eepe = [basel_profile.epe[0]]
     weighted_epe = weighted_eepe = 0.0
     for i in range(1, len(dates)):
         if dates[i] <= TRADE_MATURITY:
@@ -219,17 +235,18 @@ def _postprocess_components(
     assignments = NettingAssignments((source.trade_id,), (source.netting_set,))
     exposure_cube = _cube_at_ore_precision(
         cube, use_double_precision_cubes=source.use_double_precision_cubes)
-    profile = aggregate_exposures(
+    analytic_profile = aggregate_exposures(
         exposure_cube, assignments, quantile=source.quantile)[source.netting_set]
-    profile = _profile_at_ore_precision(
-        profile, use_double_precision_cubes=source.use_double_precision_cubes)
-    xva = compute_cva_dva(profile, credit)
+    stored_profile = _profile_at_ore_precision(
+        analytic_profile, use_double_precision_cubes=source.use_double_precision_cubes)
+    xva = compute_cva_dva(stored_profile, credit)
     initial_npv = cube.values[0][0][0]
-    exposure_rows = _exposure_rows(profile, discount_values, initial_npv)
+    exposure_rows = _exposure_rows(
+        stored_profile, discount_values, initial_npv, basel_profile=analytic_profile)
     basel_cutoff = date(ASOF.year + 1, ASOF.month, ASOF.day) + timedelta(days=4)
     while basel_cutoff.weekday() >= 5:
         basel_cutoff += timedelta(days=1)
-    eligible = [i for i, day in enumerate(profile.dates) if day <= basel_cutoff]
+    eligible = [i for i, day in enumerate(stored_profile.dates) if day <= basel_cutoff]
     if not eligible:
         raise ValueError("MinimalSetup path grid has no Basel exposure observation")
     xva_basel_epe = float(exposure_rows[eligible[-1]][9])
@@ -263,7 +280,7 @@ def _postprocess_components(
                             (None, None, *(2 for _ in range(17)), None, 2, 2))
     actual_samples = len(cube.path_ids)
     return MinimalSetupXvaOutput(
-        profile, netting_table, trade_table, xva_table, xva.cva, xva.dva,
+        stored_profile, netting_table, trade_table, xva_table, xva.cva, xva.dva,
         source.requested_samples, actual_samples,
         "SAMPLE_COUNT_MATCH" if actual_samples == source.requested_samples
         else "DIAGNOSTIC_ONLY_SAMPLE_COUNT_MISMATCH",

@@ -28,7 +28,9 @@ from ingot.adapters.report_inputs.minimal_setup_xva_processing import (
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_reporting import (
     OreCsvTable,
+    _actual_actual_isda,
     _cube_at_ore_precision,
+    _exposure_rows,
     _postprocess_components,
     _profile_at_ore_precision,
 )
@@ -127,6 +129,78 @@ def test_source_cube_precision_reconstructs_native_ene_and_pfe_boundaries():
     assert double_profile.epe[0] == 0.123456789
     assert double_profile.ene[1] == pytest.approx(71034.49852752891)
     assert double_profile.pfe[2] == pytest.approx(890730.4721731467)
+
+
+def test_basel_analytics_keep_binary64_means_across_exposure_cube_storage():
+    dates = (ASOF, date(2016, 8, 5), date(2017, 2, 5), date(2017, 8, 5))
+    path_ids = (101, 202)
+    identity = ScenarioIdentity("basel-storage-tie", "EUR", "EUR",
+                                "EUR_BANK_ACCOUNT", ASOF, CLOCK, path_ids)
+    cube = DiscountedMarkCube(
+        ("Swap_20y",), dates,
+        (((100.0, 800_000.0, 1_000_000.0, 900_000.0),
+          (100.0, 800_000.0, 1_000_000.0625, 900_000.0)),),
+        "EUR", CLOCK, path_ids, identity)
+    credit = CreditInputs(dates, (1.0,) * len(dates), (1.0,) * len(dates),
+                          0.4, 0.4, CLOCK, "basel-storage-tie-credit")
+    assignments = NettingAssignments(("Swap_20y",), ("CPTY_A",))
+
+    outputs = {}
+    for use_double in (False, True):
+        source_cube = _cube_at_ore_precision(
+            cube, use_double_precision_cubes=use_double)
+        analytic_profile = aggregate_exposures(
+            source_cube, assignments, quantile=0.95)["CPTY_A"]
+        stored_profile = _profile_at_ore_precision(
+            analytic_profile, use_double_precision_cubes=use_double)
+        rows = _exposure_rows(
+            stored_profile, (1.0,) * len(dates), 100.0,
+            basel_profile=analytic_profile)
+        outputs[use_double] = stored_profile, rows
+
+        assert rows[0][3] == 100.0  # t0 remains the separate double value.
+        assert rows[0][7] == rows[0][8] == 100.0
+        assert rows[0][9] == rows[0][10] == 100.0
+        assert rows[2][7] == 1_000_000.03125
+        assert rows[2][8] == 1_000_000.03125
+        assert rows[3][7] == 900_000.0
+        assert rows[3][8] == 1_000_000.03125  # running max uses the analytic mean.
+
+        t1 = _actual_actual_isda(ASOF, dates[1])
+        t2 = _actual_actual_isda(ASOF, dates[2])
+        t3 = _actual_actual_isda(ASOF, dates[3])
+        expected_at_t2 = (800_000.0 * t1 + 1_000_000.03125 * (t2 - t1)) / t2
+        expected_at_t3 = (800_000.0 * t1
+                          + 1_000_000.03125 * (t2 - t1)
+                          + 900_000.0 * (t3 - t2)) / t3
+        expected_eepe_at_t3 = (800_000.0 * t1
+                               + 1_000_000.03125 * (t2 - t1)
+                               + 1_000_000.03125 * (t3 - t2)) / t3
+        assert rows[2][9] == pytest.approx(expected_at_t2, abs=1e-10)
+        assert rows[2][10] == pytest.approx(expected_at_t2, abs=1e-10)
+        assert rows[3][9] == pytest.approx(expected_at_t3, abs=1e-10)
+        assert rows[3][10] == pytest.approx(expected_eepe_at_t3, abs=1e-10)
+
+    float_profile, float_rows = outputs[False]
+    double_profile, double_rows = outputs[True]
+    assert float_profile.epe[0] == double_profile.epe[0] == 100.0
+    assert float_profile.epe[2] == 1_000_000.0
+    assert double_profile.epe[2] == 1_000_000.03125
+    assert tuple(row[7:] for row in float_rows) == tuple(
+        row[7:] for row in double_rows)
+
+    source_result = _postprocess_components(
+        cube, credit, dates, (1.0,) * len(dates), source=MINIMAL_SETUP_SOURCE,
+        path_cube_sha256="e" * 64, credit_market_sha256="f" * 64,
+        run_id="basel-storage-tie")
+    assert source_result.profile.epe[2] == 1_000_000.0
+    assert source_result.netting_exposure_report.rows[2][3] == 1_000_000.0
+    assert source_result.netting_exposure_report.rows[2][7] == 1_000_000.03125
+    assert source_result.netting_exposure_report.rows[2][8] == 1_000_000.03125
+    assert source_result.xva_report.rows[0][20] == pytest.approx(
+        source_result.netting_exposure_report.rows[2][9], abs=1e-12)
+    assert source_result.xva_report.rows[0][21] == pytest.approx(
+        source_result.netting_exposure_report.rows[2][10], abs=1e-12)
 
 
 def test_inactive_csa_zero_mpor_xva_and_report_contract(synthetic_components):
