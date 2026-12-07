@@ -102,7 +102,6 @@ def inspect_curvebuilding_curves_report(
         market_config_path,
         selected_market,
         asof,
-        case_id,
         curve_config_path,
         fixings_path,
     )

@@ -1,7 +1,6 @@
-"""Pinned raw-input validation for CurveBuilding source recipes."""
+"""Semantic raw-input validation for supported CurveBuilding recipes."""
 from __future__ import annotations
 
-from hashlib import sha256
 import math
 from pathlib import Path
 from typing import Mapping
@@ -14,13 +13,10 @@ from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     _series,
 )
 
-def _source_bytes(path: Path, label: str, expected: str) -> bytes:
+def _source_bytes(path: Path, label: str) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise CurveBuildingRawError(f"{label} must be a regular raw source file")
-    raw = path.read_bytes()
-    if sha256(raw).hexdigest() != expected:
-        raise CurveBuildingRawError(f"{label} differs from pinned ORE curve source")
-    return raw
+    return path.read_bytes()
 
 def _parse_curve_config(raw: bytes) -> dict[str, ET.Element]:
     try:
@@ -41,16 +37,55 @@ def _validate_curve_recipe(curves: Mapping[str, ET.Element], curve_id: str) -> N
     node = curves.get(curve_id)
     if node is None:
         raise CurveBuildingRawError(f"raw {curve_id} curve definition is missing")
+    allowed_curve_fields = {
+        "CurveId", "CurveDescription", "Currency", "DiscountCurve", "Segments",
+        "InterpolationVariable", "InterpolationMethod", "YieldCurveDayCounter", "Tolerance",
+    }
+    curve_field_tags = [child.tag for child in node]
+    if (
+        node.attrib or any(tag not in allowed_curve_fields for tag in curve_field_tags)
+        or len(curve_field_tags) != len(set(curve_field_tags))
+    ):
+        raise CurveBuildingRawError(f"raw {curve_id} curve has unsupported fields")
     currency = curve_id[:3]
     dependency = curve_id if curve_id.endswith("1D") else currency + "1D"
     if (node.findtext("Currency") or "").strip() != currency or (node.findtext("DiscountCurve") or "").strip() != dependency:
         raise CurveBuildingRawError(f"raw {curve_id} currency or discount dependency changed")
     segments = node.findall("./Segments/*")
+    if len(node.findall("Segments")) != 1:
+        raise CurveBuildingRawError(f"raw {curve_id} segment container is invalid")
     expected = _CURVE_RECIPES[curve_id]
+    for segment in segments:
+        if segment.attrib:
+            raise CurveBuildingRawError(f"raw {curve_id} segment has unsupported attributes")
+        expected_fields = (
+            {"Type", "Quotes", "Conventions", "ProjectionCurve"}
+            if segment.tag == "Simple" and segment.find("ProjectionCurve") is not None
+            else {"Type", "Quotes", "Conventions"}
+            if segment.tag == "Simple"
+            else {"Type", "Quotes", "Conventions", "ProjectionCurvePay", "ProjectionCurveReceive"}
+            if segment.tag == "TenorBasis"
+            else set()
+        )
+        segment_field_tags = [child.tag for child in segment]
+        if (
+            not expected_fields or set(segment_field_tags) != expected_fields
+            or len(segment_field_tags) != len(expected_fields)
+        ):
+            raise CurveBuildingRawError(f"raw {curve_id} segment has unsupported fields")
+        quotes = segment.find("Quotes")
+        if quotes is None or quotes.attrib or any(
+            quote.tag != "Quote" or quote.attrib or not (quote.text or "").strip()
+            for quote in quotes
+        ):
+            raise CurveBuildingRawError(f"raw {curve_id} quote list is unsupported")
+        projection = segment.find("ProjectionCurve")
+        if projection is not None and (projection.text or "").strip() != curve_id:
+            raise CurveBuildingRawError(f"raw {curve_id} projection curve changed")
     actual = tuple(
         (
-            segment.findtext("Type") or "",
-            segment.findtext("Conventions") or "",
+            (segment.findtext("Type") or "").strip(),
+            (segment.findtext("Conventions") or "").strip(),
             tuple((quote.text or "").strip() for quote in segment.findall("./Quotes/Quote")),
         )
         for segment in segments
@@ -109,12 +144,46 @@ def _validate_discount_ratio(curves: Mapping[str, ET.Element]) -> None:
     }
     for curve_id, (currency, expected_segments) in expected.items():
         node = curves.get(curve_id)
+        allowed_curve_fields = {
+            "CurveId", "CurveDescription", "Currency", "DiscountCurve", "Segments",
+            "InterpolationVariable", "InterpolationMethod", "YieldCurveDayCounter", "Tolerance",
+        }
+        curve_field_tags = [child.tag for child in node] if node is not None else []
+        if node is not None and (
+            node.attrib or any(tag not in allowed_curve_fields for tag in curve_field_tags)
+            or len(curve_field_tags) != len(set(curve_field_tags))
+        ):
+            raise CurveBuildingRawError(f"raw {curve_id} cross-currency curve has unsupported fields")
         if node is None or (node.findtext("Currency") or "").strip() != currency or (node.findtext("DiscountCurve") or "").strip():
             raise CurveBuildingRawError(f"raw {curve_id} cross-currency definition changed")
         actual_segments = []
         for segment in node.findall("./Segments/CrossCurrency"):
+            segment_type = (segment.findtext("Type") or "").strip()
+            expected_fields = (
+                {"Type", "Quotes", "Conventions", "DiscountCurve", "SpotRate"}
+                if segment_type == "FX Forward"
+                else {
+                    "Type", "Quotes", "Conventions", "DiscountCurve", "SpotRate",
+                    "ProjectionCurveDomestic", "ProjectionCurveForeign",
+                }
+            )
+            segment_field_tags = [child.tag for child in segment]
+            if (
+                set(segment_field_tags) != expected_fields
+                or len(segment_field_tags) != len(expected_fields)
+                or segment.attrib
+            ):
+                raise CurveBuildingRawError(
+                    f"raw {curve_id} {segment_type or 'cross-currency'} segment has unsupported fields"
+                )
+            quotes = segment.find("Quotes")
+            if quotes is None or quotes.attrib or any(
+                quote.tag != "Quote" or quote.attrib or not (quote.text or "").strip()
+                for quote in quotes
+            ):
+                raise CurveBuildingRawError(f"raw {curve_id} cross-currency quote list is unsupported")
             actual_segments.append((
-                (segment.findtext("Type") or "").strip(),
+                segment_type,
                 (segment.findtext("Conventions") or "").strip(),
                 tuple((quote.text or "").strip() for quote in segment.findall("./Quotes/Quote")),
                 (segment.findtext("DiscountCurve") or "").strip(),
@@ -122,7 +191,10 @@ def _validate_discount_ratio(curves: Mapping[str, ET.Element]) -> None:
                 (segment.findtext("ProjectionCurveDomestic") or "").strip(),
                 (segment.findtext("ProjectionCurveForeign") or "").strip(),
             ))
-        if tuple(actual_segments) != expected_segments:
+        if (
+            tuple(actual_segments) != expected_segments
+            or len(node.findall("./Segments/*")) != len(expected_segments)
+        ):
             raise CurveBuildingRawError(f"raw {curve_id} cross-currency quote recipe changed")
         if tuple((node.findtext(name) or "").strip() for name in ("InterpolationVariable", "InterpolationMethod", "YieldCurveDayCounter", "Tolerance")) != ("Discount", "LogLinear", "A365", "0.000000000001"):
             raise CurveBuildingRawError(f"raw {curve_id} discount interpolation changed")
@@ -141,6 +213,19 @@ def _validate_discount_ratio(curves: Mapping[str, ET.Element]) -> None:
     ) if ratio_node is not None and ratio_node.find("BaseCurve") is not None and ratio_node.find("NumeratorCurve") is not None and ratio_node.find("DenominatorCurve") is not None else ()
     if actual_ratio != expected_ratio or len(ratio.findall("./Segments/*")) != 1:
         raise CurveBuildingRawError("raw GBP-IN-EUR ratio inputs differ from the supported source")
+    ratio_field_tags = [child.tag for child in ratio]
+    if ratio.attrib or set(ratio_field_tags) != {
+        "CurveId", "CurveDescription", "Currency", "DiscountCurve", "Segments",
+    } or len(ratio_field_tags) != 5:
+        raise CurveBuildingRawError("raw GBP-IN-EUR ratio curve has unsupported fields")
+    ratio_segment_tags = [child.tag for child in ratio_node] if ratio_node is not None else []
+    if ratio_node is None or ratio_node.attrib or set(ratio_segment_tags) != {
+        "Type", "BaseCurve", "NumeratorCurve", "DenominatorCurve",
+    } or len(ratio_segment_tags) != 4:
+        raise CurveBuildingRawError("raw GBP-IN-EUR ratio segment has unsupported fields")
+    for child in (ratio_node.find("BaseCurve"), ratio_node.find("NumeratorCurve"), ratio_node.find("DenominatorCurve")):
+        if child is None or set(child.attrib) != {"currency"}:
+            raise CurveBuildingRawError("raw GBP-IN-EUR ratio reference has unsupported attributes")
 
 def _quotes(raw: bytes, required: set[str]) -> dict[str, float]:
     result: dict[str, float] = {}

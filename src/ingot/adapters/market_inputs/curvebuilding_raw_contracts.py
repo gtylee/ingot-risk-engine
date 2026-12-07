@@ -13,6 +13,7 @@ import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import bootstrap_helper_curve
+from ingot.market_builders.resettable_cross_currency import ResettableBasisHelperCashflows
 
 
 def _series(prefix: str, tenors: tuple[str, ...]) -> tuple[str, ...]:
@@ -29,6 +30,7 @@ class CurveBuildingRawSources:
     conventions: Path
     market_data: Path
     asof: date = date(2016, 2, 5)
+    fixing_data: Path | None = None
 
 @dataclass(frozen=True, slots=True)
 class CurveBuildingRawPillar:
@@ -39,6 +41,31 @@ class CurveBuildingRawPillar:
     implied_quote: float
     residual: float
 
+
+@dataclass(frozen=True, slots=True)
+class CurveBuildingRawCashflowGroup:
+    """One computed helper ledger, separated from its later report mapping."""
+
+    curve_id: str
+    helper_type: str
+    base_currency: str
+    fx_rates_to_base: tuple[tuple[str, float], ...]
+    helper: ResettableBasisHelperCashflows
+
+    def __post_init__(self) -> None:
+        rates = tuple((currency.upper(), float(rate))
+                      for currency, rate in self.fx_rates_to_base)
+        if (not self.curve_id or self.helper_type != "XCCY Resettable Swap"
+                or len(self.base_currency) != 3 or not self.base_currency.isalpha()
+                or len({currency for currency, _ in rates}) != len(rates)
+                or any(len(currency) != 3 or not currency.isalpha()
+                       or not math.isfinite(rate) or rate <= 0 for currency, rate in rates)
+                or self.base_currency.upper() not in {currency for currency, _ in rates}
+                or not isinstance(self.helper, ResettableBasisHelperCashflows)):
+            raise ValueError("raw CurveBuilding helper cashflow group is invalid")
+        object.__setattr__(self, "base_currency", self.base_currency.upper())
+        object.__setattr__(self, "fx_rates_to_base", rates)
+
 @dataclass(frozen=True, slots=True)
 class CurveBuildingRawClosure:
     """Frozen curve nodes and independent rate-helper repricing evidence."""
@@ -48,6 +75,7 @@ class CurveBuildingRawClosure:
     pillars: tuple[CurveBuildingRawPillar, ...]
     source_sha256: tuple[tuple[str, str], ...]
     recipe: str
+    helper_cashflows: tuple[CurveBuildingRawCashflowGroup, ...] = ()
 
     def __post_init__(self) -> None:
         nodes = tuple(
@@ -88,6 +116,13 @@ class CurveBuildingRawClosure:
         object.__setattr__(self, "curve_nodes", nodes)
         object.__setattr__(self, "pillars", tuple(self.pillars))
         object.__setattr__(self, "source_sha256", tuple(self.source_sha256))
+        helper_cashflows = tuple(self.helper_cashflows)
+        identities = [(row.curve_id, row.helper.quote_key) for row in helper_cashflows]
+        if (len(identities) != len(set(identities))
+                or any(row.curve_id not in {curve_id for curve_id, _ in nodes}
+                       for row in helper_cashflows)):
+            raise ValueError("raw CurveBuilding helper cashflow identities are invalid")
+        object.__setattr__(self, "helper_cashflows", helper_cashflows)
 
     @property
     def curves(self) -> Mapping[str, ql.YieldTermStructure]:
@@ -106,14 +141,6 @@ class CurveBuildingRawClosure:
 ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 
 _ASOF = date(2016, 2, 5)
-
-_SHARED_CURVE_CONFIG_SHA256 = "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f"
-
-_DISCOUNT_RATIO_CONFIG_SHA256 = "39d4e90393d87cebe5643dd037d9b7ac0fd5e22f80f5a706e176c5e9bdcd80eb"
-
-_CONVENTIONS_SHA256 = "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef"
-
-_MARKET_SHA256 = "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa"
 
 _RESIDUAL_LIMIT = 1e-8
 

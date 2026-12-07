@@ -11,15 +11,12 @@ import sys
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
+    CurveBuildingRawCashflowGroup,
     CurveBuildingRawClosure,
     CurveBuildingRawError,
     CurveBuildingRawPillar,
     CurveBuildingRawSources,
     _ASOF,
-    _CONVENTIONS_SHA256,
-    _DISCOUNT_RATIO_CONFIG_SHA256,
-    _MARKET_SHA256,
-    _SHARED_CURVE_CONFIG_SHA256,
     _as_date,
     _bootstrap,
     _series,
@@ -42,20 +39,28 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
     if sources.curve_config.is_symlink() or not sources.curve_config.is_file():
         raise CurveBuildingRawError("curveConfigFile must be a regular raw source file")
     curve_config_raw = sources.curve_config.read_bytes()
-    curve_config_hash = sha256(curve_config_raw).hexdigest()
-    if curve_config_hash == _DISCOUNT_RATIO_CONFIG_SHA256:
+    curves = _parse_curve_config(curve_config_raw)
+    has_discount_ratio_recipe = any(
+        segment.tag == "DiscountRatio"
+        for node in curves.values()
+        for segment in node.findall("./Segments/*")
+    )
+    if has_discount_ratio_recipe:
         recipe = "discount-ratio"
         domestic_ids = ("GBP1D", "GBP6M", "GBP3M")
-    elif curve_config_hash == _SHARED_CURVE_CONFIG_SHA256:
+    else:
         recipe = "consistency-ois"
         domestic_ids = ("GBP1D", "GBP6M", "GBP3M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M")
-    else:
-        raise CurveBuildingRawError("curveConfigFile differs from both pinned raw CurveBuilding recipes")
-    shared_curve_config_raw = _source_bytes(sources.shared_curve_config, "shared curveconfig.xml", _SHARED_CURVE_CONFIG_SHA256)
-    conventions_raw = _source_bytes(sources.conventions, "conventionsFile", _CONVENTIONS_SHA256)
-    market_raw = _source_bytes(sources.market_data, "marketDataFile", _MARKET_SHA256)
+    curve_config_hash = sha256(curve_config_raw).hexdigest()
+    shared_curve_config_raw = _source_bytes(sources.shared_curve_config, "shared curveconfig.xml")
+    conventions_raw = _source_bytes(sources.conventions, "conventionsFile")
+    market_raw = _source_bytes(sources.market_data, "marketDataFile")
+    fixing_raw = None
+    if recipe == "discount-ratio":
+        if sources.fixing_data is None:
+            raise CurveBuildingRawError("resettable cross-currency basis requires raw fixingDataFile")
+        fixing_raw = _source_bytes(sources.fixing_data, "fixingDataFile")
     _validate_conventions(conventions_raw)
-    curves = _parse_curve_config(curve_config_raw)
     shared_curves = _parse_curve_config(shared_curve_config_raw)
     for curve_id in domestic_ids:
         _validate_curve_recipe(curves, curve_id)
@@ -84,10 +89,11 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
             day_counter=ql.Actual365Fixed(), extrapolate=True)
         curves_built[curve_id] = curve
         pillars.extend(curve_pillars)
+    helper_cashflows = ()
     if recipe == "discount-ratio":
-        cross_curves, cross_pillars = _cross_currency_curves(
+        cross_curves, cross_pillars, helper_cashflows = _cross_currency_curves(
             quote_values, sources.shared_curve_config, sources.conventions,
-            sources.market_data, sources.asof, curves_built,
+            sources.market_data, sources.asof, curves_built, fixing_raw, conventions_raw,
         )
         curves_built.update(cross_curves)
         pillars.extend(cross_pillars)
@@ -102,21 +108,29 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
         ("conventionsFile", sha256(conventions_raw).hexdigest()),
         ("marketDataFile", sha256(market_raw).hexdigest()),
     ]
-    return CurveBuildingRawClosure(sources.asof, tuple(node_data), tuple(pillars), tuple(hashes), recipe)
+    if fixing_raw is not None:
+        hashes.append(("fixingDataFile", sha256(fixing_raw).hexdigest()))
+    return CurveBuildingRawClosure(
+        sources.asof, tuple(node_data), tuple(pillars), tuple(hashes), recipe,
+        helper_cashflows,
+    )
 
 def build_curvebuilding_raw_curves(sources: CurveBuildingRawSources) -> CurveBuildingRawClosure:
-    """Build pinned GBP/CHF/JPY recipes or the EUR/GBP discount-ratio branch.
+    """Build supported GBP/CHF/JPY recipes or the EUR/GBP discount-ratio branch.
 
     The worker isolates QuantLib global settings and returns only frozen curve
     nodes plus the helper quote repricing evidence.
     """
-    request = json.dumps({
-        "curve_config": str(sources.curve_config.resolve()),
-        "shared_curve_config": str(sources.shared_curve_config.resolve()),
-        "conventions": str(sources.conventions.resolve()),
-        "market_data": str(sources.market_data.resolve()),
+    request_data = {
+        "curve_config": str(sources.curve_config),
+        "shared_curve_config": str(sources.shared_curve_config),
+        "conventions": str(sources.conventions),
+        "market_data": str(sources.market_data),
         "asof": sources.asof.isoformat(),
-    })
+    }
+    if sources.fixing_data is not None:
+        request_data["fixing_data"] = str(sources.fixing_data)
+    request = json.dumps(request_data)
     completed = subprocess.run(
         [sys.executable, "-m", "ingot.adapters.market_inputs.curvebuilding_raw", "--worker"],
         input=request, text=True, capture_output=True, timeout=90, check=False,
@@ -139,6 +153,7 @@ def build_curvebuilding_raw_curves(sources: CurveBuildingRawSources) -> CurveBui
         return CurveBuildingRawClosure(
             date.fromisoformat(data["asof"]), nodes, pillars,
             tuple(tuple(item) for item in data["source_sha256"]), data["recipe"],
+            tuple(_helper_cashflow_group(row) for row in data.get("helper_cashflows", ())),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise CurveBuildingRawError("raw CurveBuilding worker returned an invalid closure") from exc
@@ -148,6 +163,7 @@ def _worker() -> None:
     sources = CurveBuildingRawSources(
         Path(data["curve_config"]), Path(data["shared_curve_config"]),
         Path(data["conventions"]), Path(data["market_data"]), date.fromisoformat(data["asof"]),
+        Path(data["fixing_data"]) if "fixing_data" in data else None,
     )
     result = _build_in_process(sources)
     print(json.dumps({
@@ -169,4 +185,67 @@ def _worker() -> None:
             for pillar in result.pillars
         ],
         "source_sha256": result.source_sha256,
+        "helper_cashflows": [
+            {
+                "curve_id": group.curve_id,
+                "helper_type": group.helper_type,
+                "base_currency": group.base_currency,
+                "fx_rates_to_base": group.fx_rates_to_base,
+                "quote_key": group.helper.quote_key,
+                "pillar_date": group.helper.pillar_date.isoformat(),
+                "cashflows": [
+                    {
+                        "leg_no": flow.leg_no,
+                        "cashflow_no": flow.cashflow_no,
+                        "pay_date": flow.pay_date.isoformat(),
+                        "currency": flow.currency,
+                        "amount": flow.amount,
+                        "discount_factor": flow.discount_factor,
+                        "is_coupon": flow.is_coupon,
+                        "coupon": flow.coupon,
+                        "accrual": flow.accrual,
+                        "accrual_start_date": flow.accrual_start_date.isoformat()
+                            if flow.accrual_start_date else None,
+                        "accrual_end_date": flow.accrual_end_date.isoformat()
+                            if flow.accrual_end_date else None,
+                        "accrued_amount": flow.accrued_amount,
+                        "fixing_date": flow.fixing_date.isoformat()
+                            if flow.fixing_date else None,
+                        "fixing_value": flow.fixing_value,
+                        "notional": flow.notional,
+                    }
+                    for flow in group.helper.cashflows
+                ],
+            }
+            for group in result.helper_cashflows
+        ],
     }))
+
+
+def _helper_cashflow_group(row: dict) -> CurveBuildingRawCashflowGroup:
+    from datetime import date
+
+    from ingot.market_builders.resettable_cross_currency import (
+        ResettableBasisCashflow,
+        ResettableBasisHelperCashflows,
+    )
+
+    helper = ResettableBasisHelperCashflows(
+        row["quote_key"], date.fromisoformat(row["pillar_date"]),
+        tuple(ResettableBasisCashflow(
+            flow["leg_no"], flow["cashflow_no"], date.fromisoformat(flow["pay_date"]),
+            flow["currency"], flow["amount"], flow["discount_factor"],
+            flow["is_coupon"], flow["coupon"], flow["accrual"],
+            date.fromisoformat(flow["accrual_start_date"])
+                if flow["accrual_start_date"] else None,
+            date.fromisoformat(flow["accrual_end_date"])
+                if flow["accrual_end_date"] else None,
+            flow["accrued_amount"], date.fromisoformat(flow["fixing_date"])
+                if flow["fixing_date"] else None,
+            flow["fixing_value"], flow["notional"],
+        ) for flow in row["cashflows"]),
+    )
+    return CurveBuildingRawCashflowGroup(
+        row["curve_id"], row["helper_type"], row["base_currency"],
+        tuple(tuple(item) for item in row["fx_rates_to_base"]), helper,
+    )

@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
+    CurveBuildingRawCashflowGroup,
     ORE_SOURCE_COMMIT,
     CurveBuildingRawClosure,
     CurveBuildingRawError,
@@ -21,6 +22,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
 
 __all__ = [
     "CurveBuildingRawError",
+    "CurveBuildingRawCashflowGroup",
     "CurveBuildingRawSources",
     "CurveBuildingRawPillar",
     "CurveBuildingRawClosure",

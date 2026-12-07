@@ -88,6 +88,40 @@ def _is_bma_curve(node: ET.Element) -> bool:
     segment = node.find("./Segments/Simple")
     return segment is not None and (segment.findtext("Type") or "").strip() == "BMA Basis Swap"
 
+
+def _cross_currency_curve_ids(
+    curves: Mapping[str, ET.Element],
+) -> set[str]:
+    return {
+        curve_id
+        for curve_id, node in curves.items()
+        if node.findall("./Segments/CrossCurrency")
+    }
+
+
+def _ratio_cross_currency_ids(curves: Mapping[str, ET.Element]) -> set[str]:
+    cross_ids = _cross_currency_curve_ids(curves)
+    result = set()
+    for node in curves.values():
+        references = _discount_ratio_references(node)
+        if references is None:
+            continue
+        for reference in references:
+            parsed = _reference(reference)
+            if parsed is not None and parsed[1] in cross_ids:
+                result.add(parsed[1])
+    return result
+
+
+def _resolved_curve_ids(role: ResolvedMarketRole) -> set[str]:
+    result = set()
+    for section in ("DiscountingCurves", "IndexForwardingCurves"):
+        for reference in role.objects[section].values.values():
+            parsed = _reference(reference)
+            if parsed is not None:
+                result.add(parsed[1])
+    return result
+
 def _verified_candidates(
     selected: tuple[tuple[str, str, str], ...],
     curve_config: Mapping[str, ET.Element],
@@ -98,7 +132,6 @@ def _verified_candidates(
     market_config_path: Path,
     pricing_role: ResolvedMarketRole,
     asof: date,
-    case_id: str,
     actual_curve_config_path: Path,
     fixings_path: Path | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str], tuple[tuple[str, str], ...]]:
@@ -106,7 +139,8 @@ def _verified_candidates(
         "EUR1D", "EUR3M", "USD1D", "USD3M", "USD6M", "USD-IN-EUR",
         "GBP1D", "GBP3M", "GBP6M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M",
     }
-    cross_ids = {"EUR-IN-USD", "GBP-IN-USD"}
+    cross_ids = _ratio_cross_currency_ids(curve_config)
+    role_curve_ids = _resolved_curve_ids(pricing_role)
     wanted: dict[str, str] = {}
     blockers: dict[str, str] = {}
     ratio_dependencies: dict[str, tuple[str, str, str]] = {}
@@ -139,11 +173,21 @@ def _verified_candidates(
             wanted[reference] = curve_id
             continue
         if curve_id in cross_ids:
-            if case_id != "CurveBuilding/ore_discountratio_eur.xml":
-                blockers[reference] = "cross-currency source recipe is not supported for this raw case"
+            required_roles = {
+                (segment.findtext(field) or "").strip()
+                for segment in actual.findall("./Segments/CrossCurrency")
+                for field in ("DiscountCurve", "ProjectionCurveDomestic", "ProjectionCurveForeign")
+                if (segment.findtext(field) or "").strip()
+            }
+            unresolved = sorted(required_roles - role_curve_ids)
+            if unresolved:
+                blockers[reference] = (
+                    "cross-currency segment requires unresolved discount/index curve roles: "
+                    + ", ".join(unresolved)
+                )
             else:
-                # These two custom definitions are checked against their exact
-                # pinned raw config and conventions by the dedicated builder.
+                # The raw builder performs the complete supported recipe and
+                # convention checks before it uses these source quotes.
                 wanted[reference] = curve_id
             continue
         if baseline is None:
@@ -175,17 +219,17 @@ def _verified_candidates(
     wanted_ids = set(wanted.values())
     raw_curve_ids = wanted_ids & {
         "GBP1D", "GBP3M", "GBP6M", "CHF1D", "CHF3M", "CHF6M", "JPY1D", "JPY6M",
-        "EUR-IN-USD", "GBP-IN-USD",
-    }
+    } | (wanted_ids & cross_ids)
     if raw_curve_ids:
-        raw_config = (
-            actual_curve_config_path
-            if case_id == "CurveBuilding/ore_discountratio_eur.xml"
-            else builder_curve_config_path
+        has_discount_ratio = any(
+            node.find("./Segments/DiscountRatio") is not None
+            for node in curve_config.values()
         )
+        raw_config = actual_curve_config_path if has_discount_ratio else builder_curve_config_path
         closure = build_curvebuilding_raw_curves(
             CurveBuildingRawSources(
-                raw_config, builder_curve_config_path, conventions_path, market_data_path, asof
+                raw_config, builder_curve_config_path, conventions_path, market_data_path,
+                asof, fixings_path,
             )
         )
         if closure.asof != asof:

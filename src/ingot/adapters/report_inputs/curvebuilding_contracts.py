@@ -95,7 +95,7 @@ class CurveBuildingCurvesCoverage:
         columns = tuple(self.columns)
         hashes = tuple(self.source_hashes)
         if (
-            self.case_id not in CURVEBUILDING_CASES
+            not isinstance(self.case_id, str) or not self.case_id.strip()
             or not isinstance(self.request, CurvesRequest)
             or not self.selected_market_configuration
             or not grid

@@ -1,6 +1,8 @@
 from collections import Counter
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 import QuantLib as ql
@@ -24,6 +26,7 @@ def _sources(ratio: bool) -> CurveBuildingRawSources:
         SHARED / "curveconfig.xml",
         SHARED / "conventions.xml",
         SHARED / "market_20160205.txt",
+        fixing_data=SHARED / "fixings_20160205.txt" if ratio else None,
     )
 
 
@@ -56,6 +59,23 @@ def test_discount_ratio_curves_reprice_raw_quotes_and_combine_exactly():
     assert all(abs(p.implied_quote - p.quote) < 1e-8 for p in closure.pillars)
     assert closure.asof == date(2016, 2, 5)
     assert dict(closure.source_sha256)["curveConfigFile"]
+    assert dict(closure.source_sha256)["fixingDataFile"] == sha256(
+        (SHARED / "fixings_20160205.txt").read_bytes()
+    ).hexdigest()
+    resettable = tuple(
+        p for p in closure.pillars
+        if p.curve_id == "EUR-IN-USD" and p.quote_key.startswith("CC_BASIS_SWAP/")
+    )
+    assert len(resettable) == 11
+    assert max(abs(p.residual) for p in resettable) < 1e-10
+    assert len(closure.helper_cashflows) == 11
+    assert sum(len(group.helper.cashflows) for group in closure.helper_cashflows) == 2_998
+    assert all(group.curve_id == "EUR-IN-USD"
+               and group.helper_type == "XCCY Resettable Swap"
+               and group.base_currency == "USD"
+               for group in closure.helper_cashflows)
+    assert all(dict(group.fx_rates_to_base) == {"EUR": 1.132337, "USD": 1.0}
+               for group in closure.helper_cashflows)
     eur = build_exposure_eur_closure(
         ExposureEurSources(
             SHARED / "curveconfig.xml",
@@ -108,15 +128,106 @@ def test_consistency_curves_reprice_gbp_chf_and_jpy_quotes():
         assert curve.discount(ql.Date(5, ql.February, 2036), True) > 0
 
 
-def test_raw_curve_builder_rejects_modified_market_sources(tmp_path):
+def test_semantically_identical_recipe_bytes_change_only_provenance(tmp_path):
     _require_sources()
-    altered = tmp_path / "conventions.xml"
-    altered.write_bytes((SHARED / "conventions.xml").read_bytes() + b"\n")
+    original = _sources(ratio=True)
+    baseline = build_curvebuilding_raw_curves(original)
+    altered = tmp_path / "curveconfig.xml"
+    altered.write_bytes(original.curve_config.read_bytes() + b"\n")
     sources = CurveBuildingRawSources(
-        SHARED / "curveconfig.xml",
-        SHARED / "curveconfig.xml",
-        altered,
-        SHARED / "market_20160205.txt",
+        altered, original.shared_curve_config, original.conventions,
+        original.market_data, original.asof, original.fixing_data,
     )
-    with pytest.raises(CurveBuildingRawError, match="conventionsFile differs from pinned"):
-        build_curvebuilding_raw_curves(sources)
+    result = build_curvebuilding_raw_curves(sources)
+    assert result.curve_nodes == baseline.curve_nodes
+    assert result.pillars == baseline.pillars
+    assert dict(result.source_sha256)["curveConfigFile"] != dict(baseline.source_sha256)["curveConfigFile"]
+
+
+def test_changed_basis_quote_fails_closed_at_pinned_prerequisite_curve_boundary(tmp_path):
+    _require_sources()
+    source = _sources(ratio=True)
+    changed_market = tmp_path / "market.txt"
+    target = "CC_BASIS_SWAP/BASIS_SPREAD/USD/3M/EUR/3M/5Y"
+    rows = source.market_data.read_text().splitlines()
+    for index, row in enumerate(rows):
+        fields = row.split()
+        if len(fields) == 3 and fields[1] == target:
+            fields[2] = str(float(fields[2]) + 0.0001)
+            rows[index] = " ".join(fields)
+            break
+    else:
+        pytest.fail(f"raw market quote {target} not found")
+    changed_market.write_text("\n".join(rows) + "\n")
+    with pytest.raises(CurveBuildingRawError, match="market differs from pinned Exposure source"):
+        build_curvebuilding_raw_curves(CurveBuildingRawSources(
+            source.curve_config, source.shared_curve_config, source.conventions,
+            changed_market, source.asof, source.fixing_data,
+        ))
+
+
+def test_unsupported_cross_currency_convention_and_fx_forward_role_fail_closed(tmp_path):
+    _require_sources()
+    source = _sources(ratio=True)
+    conventions_root = ET.fromstring(source.conventions.read_bytes())
+    convention = next(
+        node for node in conventions_root.iter()
+        if node.findtext("Id") == "EUR-USD-XCCY-BASIS-CONVENTIONS"
+    )
+    convention.find("SettlementDays").text = "3"
+    altered_conventions = tmp_path / "conventions.xml"
+    altered_conventions.write_bytes(ET.tostring(conventions_root))
+    with pytest.raises(CurveBuildingRawError, match="EUR-USD-XCCY-BASIS-CONVENTIONS convention changed"):
+        build_curvebuilding_raw_curves(CurveBuildingRawSources(
+            source.curve_config, source.shared_curve_config, altered_conventions,
+            source.market_data, source.asof, source.fixing_data,
+        ))
+
+    curve_root = ET.fromstring(source.curve_config.read_bytes())
+    eur_curve = next(
+        node for node in curve_root.iter("YieldCurve")
+        if node.findtext("CurveId") == "EUR-IN-USD"
+    )
+    fx_forward = next(
+        node for node in eur_curve.findall("./Segments/CrossCurrency")
+        if node.findtext("Type") == "FX Forward"
+    )
+    ET.SubElement(fx_forward, "FxForwardCurveDomestic").text = "EUR-FX-FORWARD"
+    altered_curve_config = tmp_path / "curveconfig_with_fx_forward_role.xml"
+    altered_curve_config.write_bytes(ET.tostring(curve_root))
+    with pytest.raises(CurveBuildingRawError, match="FX Forward segment has unsupported fields"):
+        build_curvebuilding_raw_curves(CurveBuildingRawSources(
+            altered_curve_config, source.shared_curve_config, source.conventions,
+            source.market_data, source.asof, source.fixing_data,
+        ))
+
+
+def test_resettable_curve_requires_valid_source_fixing_history(tmp_path):
+    _require_sources()
+    source = _sources(ratio=True)
+    missing = CurveBuildingRawSources(
+        source.curve_config, source.shared_curve_config, source.conventions,
+        source.market_data, source.asof,
+    )
+    with pytest.raises(CurveBuildingRawError, match="requires raw fixingDataFile"):
+        build_curvebuilding_raw_curves(missing)
+
+    altered = tmp_path / "fixings_20160205.txt"
+    altered.write_bytes((SHARED / "fixings_20160205.txt").read_bytes() + b"\n")
+    changed = CurveBuildingRawSources(
+        source.curve_config, source.shared_curve_config, source.conventions,
+        source.market_data, source.asof, altered,
+    )
+    baseline = build_curvebuilding_raw_curves(source)
+    result = build_curvebuilding_raw_curves(changed)
+    assert result.curve_nodes == baseline.curve_nodes
+    assert dict(result.source_sha256)["fixingDataFile"] != dict(baseline.source_sha256)["fixingDataFile"]
+
+    future = tmp_path / "future_fixings.txt"
+    future.write_bytes(altered.read_bytes() + b"2016-02-08 EUR-EURIBOR-3M 0.01\n")
+    invalid = CurveBuildingRawSources(
+        source.curve_config, source.shared_curve_config, source.conventions,
+        source.market_data, source.asof, future,
+    )
+    with pytest.raises(CurveBuildingRawError, match="invalid, duplicate, or future raw fixing"):
+        build_curvebuilding_raw_curves(invalid)

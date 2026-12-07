@@ -1,0 +1,155 @@
+from datetime import date
+
+import QuantLib as ql
+import pytest
+
+from ingot.market_builders.resettable_cross_currency import (
+    ResettableBasisQuote,
+    resettable_cross_currency_basis_cashflows,
+    value_resettable_cross_currency_basis,
+)
+
+
+@pytest.fixture(autouse=True)
+def _restore_quantlib_settings():
+    settings = ql.Settings.instance()
+    old_date = settings.evaluationDate
+    old_mode = ql.IborCoupon.usingAtParCoupons()
+    yield
+    settings.evaluationDate = old_date
+    if old_mode:
+        ql.IborCoupon.createAtParCoupons()
+    else:
+        ql.IborCoupon.createIndexedCoupons()
+
+
+def _curves():
+    asof = ql.Date(5, ql.February, 2016)
+    source = ql.FlatForward(asof, 0.02, ql.Actual365Fixed(), ql.Continuous)
+    target = ql.FlatForward(asof, 0.01, ql.Actual365Fixed(), ql.Continuous)
+    source.enableExtrapolation()
+    target.enableExtrapolation()
+    return asof, source, target
+
+
+def test_reset_principal_ledger_uses_fx_fixing_value_dates_and_curve_forwards():
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.JointCalendar(
+        ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom(),
+        ql.JoinHolidays,
+    )
+    start = calendar.advance(asof, 2, ql.Days)
+    maturity = start + ql.Period(1, ql.Years)
+    reference_index = ql.Euribor(
+        ql.Period(3, ql.Months), ql.YieldTermStructureHandle(source)
+    )
+    reset_index = ql.USDLibor(
+        ql.Period(3, ql.Months), ql.YieldTermStructureHandle(target)
+    )
+
+    result = value_resettable_cross_currency_basis(
+        source_currency="EUR", target_currency="USD",
+        fx_source_currency="EUR", fx_target_currency="USD",
+        spot_conversion=1.2, reset_reference_date=start,
+        start_date=start, maturity_date=maturity, settlement_days=2,
+        calendar=calendar, fx_calendar=calendar,
+        roll=ql.ModifiedFollowing, coupon_tenor=ql.Period(3, ql.Months),
+        reference_index=reference_index, reset_index=reset_index,
+        source_discount=source, target_discount=target,
+    )
+
+    assert len(result.principal_cashflows) == 8
+    first_out, first_in = result.principal_cashflows[:2]
+    assert first_out.fixing_date == date(2016, 2, 5)
+    assert first_out.value_date == date(2016, 2, 9)
+    assert first_out.event_date == date(2016, 2, 9)
+    assert first_in.event_date == date(2016, 5, 9)
+    assert first_out.amount_per_source_unit == pytest.approx(-1.2)
+    assert first_in.amount_per_source_unit == pytest.approx(1.2)
+
+    second_reset = result.principal_cashflows[2]
+    second_start = ql.Date.from_date(second_reset.value_date)
+    expected_notional = (
+        1.2 * source.discount(second_start) / target.discount(second_start)
+        * target.discount(start) / source.discount(start)
+    )
+    assert second_reset.fixing_date == date(2016, 5, 5)
+    assert second_reset.amount_per_source_unit == pytest.approx(-expected_notional)
+
+
+def test_resettable_fx_orientation_must_match_leg_currencies():
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.TARGET()
+    start = calendar.advance(asof, 2, ql.Days)
+    reference_index = ql.Euribor(
+        ql.Period(3, ql.Months), ql.YieldTermStructureHandle(source)
+    )
+    reset_index = ql.USDLibor(
+        ql.Period(3, ql.Months), ql.YieldTermStructureHandle(target)
+    )
+    with pytest.raises(ValueError, match="FX orientation"):
+        value_resettable_cross_currency_basis(
+            source_currency="EUR", target_currency="USD",
+            fx_source_currency="USD", fx_target_currency="EUR",
+            spot_conversion=1.2, reset_reference_date=start,
+            start_date=start, maturity_date=start + ql.Period(1, ql.Years),
+            settlement_days=2, calendar=calendar, fx_calendar=calendar,
+            roll=ql.ModifiedFollowing, coupon_tenor=ql.Period(3, ql.Months),
+            reference_index=reference_index, reset_index=reset_index,
+            source_discount=source, target_discount=target,
+        )
+
+
+def test_resettable_helper_cashflow_kernel_accepts_configured_gbp_usd_roles():
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.JointCalendar(
+        ql.UnitedKingdom(), ql.UnitedStates(ql.UnitedStates.Settlement),
+        ql.JoinHolidays,
+    )
+    start = calendar.advance(asof, 2, ql.Days)
+    reference = ql.GBPLibor(
+        ql.Period(3, ql.Months), ql.YieldTermStructureHandle(source)
+    )
+    reset = ql.USDLibor(
+        ql.Period(3, ql.Months), ql.YieldTermStructureHandle(target)
+    )
+    result = resettable_cross_currency_basis_cashflows(
+        asof=asof,
+        quote=ResettableBasisQuote("configured GBP/USD basis", "1Y", 0.001),
+        source_currency="GBP", target_currency="USD", spot_conversion=1.3,
+        reset_reference_date=start, settlement_days=2, calendar=calendar,
+        fx_calendar=calendar, roll=ql.ModifiedFollowing,
+        coupon_tenor=ql.Period(3, ql.Months), reference_index=reference,
+        reset_index=reset, source_discount=source, target_discount=target,
+    )
+
+    assert [sum(flow.leg_no == leg for flow in result.cashflows)
+            for leg in (0, 1, 2)] == [6, 4, 8]
+    first_source = next(flow for flow in result.cashflows
+                        if flow.leg_no == 0 and flow.cashflow_no == 1)
+    first_reset = next(flow for flow in result.cashflows
+                        if flow.leg_no == 2 and flow.cashflow_no == 1)
+    first_target_coupon = next(flow for flow in result.cashflows
+                               if flow.leg_no == 1 and flow.cashflow_no == 1)
+    assert first_source.amount == -1_000_000.0
+    assert first_reset.currency == "USD"
+    assert first_reset.fixing_value == pytest.approx(1.3)
+    assert first_target_coupon.notional == pytest.approx(1_300_000.0)
+
+    bumped = resettable_cross_currency_basis_cashflows(
+        asof=asof,
+        quote=ResettableBasisQuote("configured GBP/USD basis", "1Y", 0.002),
+        source_currency="GBP", target_currency="USD", spot_conversion=1.3,
+        reset_reference_date=start, settlement_days=2, calendar=calendar,
+        fx_calendar=calendar, roll=ql.ModifiedFollowing,
+        coupon_tenor=ql.Period(3, ql.Months), reference_index=reference,
+        reset_index=reset, source_discount=source, target_discount=target,
+    )
+    bumped_first_coupon = next(flow for flow in bumped.cashflows
+                               if flow.leg_no == 0 and flow.cashflow_no == 2)
+    assert bumped_first_coupon.amount - next(
+        flow for flow in result.cashflows if flow.leg_no == 0 and flow.cashflow_no == 2
+    ).amount == pytest.approx(0.001 * bumped_first_coupon.accrual * 1_000_000.0)
