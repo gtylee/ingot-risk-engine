@@ -100,8 +100,9 @@ def _fx_dates(market):
     request = _source_request(market)
     forwards, _ = _validate_source_portfolio(request)
     forward_source = populate_exposure_fx_forward_additional_results(
-        replace(request, portfolio=tuple(forwards.values())))
-    option_source = populate_exposure_fx_option_additional_results(request)
+        replace(request, portfolio=tuple(forwards.values())), assembly=market.assembly)
+    option_source = populate_exposure_fx_option_additional_results(
+        request, assembly=market.assembly)
     dates = {market.assembly.asof}
     dates.update(item.maturity for item in forward_source.evaluations
                  if item.maturity and item.maturity > market.assembly.asof)

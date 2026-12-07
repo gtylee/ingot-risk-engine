@@ -1,35 +1,24 @@
 """Bounded source-backed additional results for the Exposure EUR/USD portfolio."""
 from __future__ import annotations
-from dataclasses import dataclass, replace
-from datetime import date
-from hashlib import sha256
 from math import isfinite, sqrt
-from pathlib import Path
-from typing import Mapping
-import xml.etree.ElementTree as ET
 import QuantLib as ql
-from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.domain import EvaluatedFXForward, FXForward, PricingResult, RunRequest
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurClosure,
-    ExposureUsdInEurSources,
-    build_exposure_usd_in_eur_closure,
+from ingot.domain import RunRequest
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.reports.additional_result_events import AdditionalResultsEventContext
+from ingot.reports.additional_result_schema import AdditionalTradeResults
+from ingot.reports.additional_result_values import AdditionalCashflowResult
+from ingot.adapters.report_inputs.exposure_fx_market import (
+    _resolve_selected_market, _validate_source_engine,
 )
-from ingot.market_types import BuiltMarket
-from ingot.pricing import price
-from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
-from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
-from ingot.reports.additional_result_schema import (AdditionalTradeResults)
-from ingot.reports.additional_result_values import (AdditionalCashflowResult)
-from ingot.adapters.report_inputs.exposure_fx_market import _validate_selected_market, _validate_source_engine
 from ingot.adapters.report_inputs.exposure_fx_source import (
-    _built_market, _market_fx_to_base, _require_supported_base_currency,
-    _source_fx_options, _source_fx_volatility, _validate_source_portfolio,
+    _market_fx_to_base, _require_supported_base_currency, _source_fx_options,
 )
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, ExposureFxOptionEvaluation, ExposureFxOptionPopulation
 
 def populate_exposure_fx_option_additional_results(
     request: RunRequest,
+    *,
+    assembly: ExposureMarketAssembly | None = None,
 ) -> ExposureFxOptionPopulation:
     """Price the three pinned FX options with QL and emit native result rows.
 
@@ -47,23 +36,15 @@ def populate_exposure_fx_option_additional_results(
             "FX option source adapter requires an empty typed portfolio; source option terms are read from XML"
         )
     _require_supported_base_currency(request.context.base_currency)
-    _, portfolio_digest = _validate_source_portfolio(request)
     ore_digest, engine_digest = _validate_source_engine(request)
-    option_terms, _ = _source_fx_options(request)
-    source = ExposureUsdInEurSources(
-        request.curve_config_file,
-        request.conventions_file,
-        request.market_data_file,
-        request.context.asof,
-    )
-    try:
-        closure = build_exposure_usd_in_eur_closure(source)
-    except ValueError as exc:
-        raise ExposureFxAdditionalResultsError(f"source-bound FX curves could not be built: {exc}") from exc
-    market = _built_market(closure, request.context.base_currency)
-    _validate_selected_market(request, market)
-    volatility = _source_fx_volatility(request)
-    source_sha256 = tuple(sorted((*closure.source_sha256,
+    option_terms, portfolio_digest = _source_fx_options(request)
+    assembly, market, fx_volatility = _resolve_selected_market(request, assembly)
+    if (portfolio_digest != assembly.source_sha256.get("portfolioFile")
+            or ore_digest != assembly.source_sha256.get("oreXml")
+            or engine_digest != assembly.source_sha256.get("pricingEnginesFile")):
+        raise ExposureFxAdditionalResultsError("FX option source hashes differ from the market assembly")
+    volatility = fx_volatility.surface
+    source_sha256 = tuple(sorted((*market.provenance["discount:USD"]["source_sha256"],
                                   ("portfolio", portfolio_digest),
                                   ("ore_fx", ore_digest),
                                   ("pricingengine", engine_digest))))
@@ -183,6 +164,7 @@ def populate_exposure_fx_option_additional_results(
         settings.includeReferenceDateEvents = previous_reference_date_events
         settings.includeTodaysCashFlows = previous_today_cashflows
 
+    assembly.assert_sources_unchanged()
     return ExposureFxOptionPopulation(
         source_sha256,
         market, tuple(evaluations), tuple(rows),

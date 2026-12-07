@@ -12,6 +12,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.report_inputs import exposure_fx_market
 from ingot.errors import UnsupportedInputError
 from ingot.domain import RunRequest, ValuationContext
 from ingot.ore_definitions.npv import parse_npv_report_config
@@ -133,6 +134,47 @@ def test_original_exposure_fx_forward_uses_source_curves_fx_and_reports_npv(tmp_
     assert "FXFWD_EURUSD_10Y,payDate,date,2026-03-02" in csv
     assert "FXFWD_EURUSD_10Y,fxSpot,double,1.132337000000" in csv
     assert "FXFWD_EURUSD_10Y,fairForwardRate,double,1.352818343682" in csv
+
+
+def test_forward_and_option_reports_reuse_selected_pricing_market(tmp_path, monkeypatch):
+    source = RAW_EXPOSURE / "ore_fx.xml"
+    original = exposure_fx_market.assemble_exposure_market
+    assemblies = []
+
+    def counted(entrypoint):
+        assemblies.append(Path(entrypoint).resolve())
+        return original(entrypoint)
+
+    monkeypatch.setattr(exposure_fx_market, "assemble_exposure_market", counted)
+    assembly = exposure_fx_market.assemble_exposure_market(source)
+    trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
+    request = _request(tmp_path, (trade,))
+    forward = populate_exposure_fx_forward_additional_results(request, assembly=assembly)
+    option = populate_exposure_fx_option_additional_results(
+        _empty_request(tmp_path), assembly=assembly)
+
+    pricing = assembly.roles["pricing"]
+    calibration = assembly.roles["lgmcalibration"]
+    assert assemblies == [source.resolve()]
+    assert forward.market.discount_curves["EUR"] is pricing.discount_curves["EUR"]
+    assert forward.market.discount_curves["USD"] is pricing.discount_curves["USD"]
+    assert option.market.discount_curves["USD"] is pricing.discount_curves["USD"]
+    assert forward.market.discount_curves["USD"] is not calibration.discount_curves["USD"]
+    assert forward.market.fx_spots_asof[("EUR", "USD")] == pricing.fx_spots["EURUSD"]
+    assert option.rows[0].instrument_results["volatility"] == pytest.approx(
+        pricing.fx_volatilities["EURUSD"].volatility(option.evaluations[0].expiry), abs=1e-14,
+    )
+    assert forward.source_sha256 == option.source_sha256
+
+    with pytest.raises(ExposureFxAdditionalResultsError, match="selected Exposure pricing configuration"):
+        populate_exposure_fx_forward_additional_results(
+            replace(request, market_configuration="ois"), assembly=assembly,
+        )
+    with pytest.raises(ExposureFxAdditionalResultsError, match="request marketDataFile differs"):
+        populate_exposure_fx_option_additional_results(
+            replace(_empty_request(tmp_path), market_data_file=tmp_path / "other-market.txt"),
+            assembly=assembly,
+        )
 
 
 def test_exposure_fx_forward_and_option_use_configured_usd_report_base(tmp_path):

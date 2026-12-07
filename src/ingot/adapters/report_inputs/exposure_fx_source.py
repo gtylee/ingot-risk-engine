@@ -1,27 +1,13 @@
 """Bounded source-backed additional results for the Exposure EUR/USD portfolio."""
 from __future__ import annotations
-from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
-from math import isfinite, sqrt
 from pathlib import Path
-from typing import Mapping
 import xml.etree.ElementTree as ET
 import QuantLib as ql
-from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.domain import EvaluatedFXForward, FXForward, PricingResult, RunRequest
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurClosure,
-    ExposureUsdInEurSources,
-    build_exposure_usd_in_eur_closure,
-)
-from ingot.market_types import BuiltMarket
+from ingot.domain import FXForward, RunRequest
 from ingot.market.fx import fx_spot_conversion_factor
-from ingot.pricing import price
-from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
-from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
-from ingot.reports.additional_result_schema import (AdditionalTradeResults)
-from ingot.reports.additional_result_values import (AdditionalCashflowResult)
+from ingot.market_types import BuiltMarket
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _EXPOSURE_FX_SOURCE_SHA256, _ExposureFxOptionTerms
 
 def _require_supported_base_currency(base_currency: str) -> None:
@@ -30,48 +16,6 @@ def _require_supported_base_currency(base_currency: str) -> None:
             f"the pinned EUR/USD market supports EUR or USD report bases, not {base_currency!r}"
         )
 
-
-def _built_market(
-    closure: ExposureUsdInEurClosure,
-    base_currency: str,
-) -> BuiltMarket:
-    if not isinstance(closure, ExposureUsdInEurClosure):
-        raise ExposureFxAdditionalResultsError("expected source-built USD-IN-EUR closure")
-    _require_supported_base_currency(base_currency)
-    if closure.asof != date(2016, 2, 5):
-        raise ExposureFxAdditionalResultsError("only the pinned 2016-02-05 Exposure market is supported")
-    if not isfinite(closure.spot_eur_usd) or closure.spot_eur_usd <= 0:
-        raise ExposureFxAdditionalResultsError("source EUR/USD spot must be positive and finite")
-    source_hashes = dict(closure.source_sha256)
-    if set(source_hashes) != {"curveconfig", "conventions", "market"}:
-        raise ExposureFxAdditionalResultsError("source closure is missing raw market file hashes")
-    provenance = {
-        "discount:EUR": {
-            "curve_id": "EUR1D",
-            "source_sha256": closure.source_sha256,
-            "quote_key_sha256": closure.quote_key_sha256,
-        },
-        "discount:USD": {
-            "curve_id": "USD-IN-EUR",
-            "source_sha256": closure.source_sha256,
-            "quote_key_sha256": closure.quote_key_sha256,
-        },
-        "fxspot:EUR/USD": {
-            "source_quote_id": "FX/RATE/EUR/USD",
-            "source_value": closure.spot_eur_usd,
-            "source_sha256": closure.source_sha256,
-            "quote_key_sha256": closure.quote_key_sha256,
-        },
-    }
-    return BuiltMarket(
-        closure.asof,
-        base_currency,
-        {"EUR": closure.eur1d, "USD": closure.usd_in_eur},
-        {},
-        {("EUR", "USD"): closure.spot_eur_usd},
-        {},
-        provenance,
-    )
 
 def _date(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
@@ -258,55 +202,3 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[_ExposureFxOptionTerm
     if tuple(item.trade_id for item in result) != expected_ids:
         raise ExposureFxAdditionalResultsError("pinned source FX option membership or ordering changed")
     return tuple(result), digest
-
-def _source_fx_volatility(request: RunRequest) -> ql.BlackVolTermStructure:
-    """Build the source-configured EUR/USD ATM variance curve with QuantLib."""
-    try:
-        root = ET.parse(request.curve_config_file).getroot()
-    except (OSError, ET.ParseError) as exc:
-        raise ExposureFxAdditionalResultsError("cannot read source FX volatility curve configuration") from exc
-    candidates = [node for node in root.findall("./FXVolatilities/FXVolatility")
-                  if node.findtext("./CurveId", "").strip() == "EURUSD"]
-    if len(candidates) != 1:
-        raise ExposureFxAdditionalResultsError("raw curve configuration must contain one EURUSD FX volatility curve")
-    node = candidates[0]
-    fields = {child.tag: (child.text or "").strip() for child in node}
-    expected = {
-        "CurveId": "EURUSD", "CurveDescription": "", "Dimension": "ATM",
-        "Expiries": "1M,3M,6M,1Y,2Y,3Y,10Y", "FXSpotID": "FX/EUR/USD",
-        "FXForeignCurveID": "Yield/USD/USD1D", "FXDomesticCurveID": "Yield/EUR/EUR1D",
-    }
-    if fields != expected or any(child.attrib or list(child) for child in node):
-        raise ExposureFxAdditionalResultsError("EURUSD FX volatility configuration differs from pinned ATM source conventions")
-    tenors = tuple(value.strip() for value in fields["Expiries"].split(","))
-    expected_keys = {f"FX_OPTION/RATE_LNVOL/EUR/USD/{tenor}/ATM" for tenor in tenors}
-    found: dict[str, float] = {}
-    try:
-        lines = request.market_data_file.read_text().splitlines()
-    except OSError as exc:
-        raise ExposureFxAdditionalResultsError("raw FX volatility quotes are unavailable") from exc
-    for line in lines:
-        fields = line.split()
-        if len(fields) != 3 or fields[1] not in expected_keys:
-            continue
-        if fields[0] != "20160205" or fields[1] in found:
-            raise ExposureFxAdditionalResultsError("EURUSD ATM quotes have duplicate or non-source dates")
-        try:
-            quote = float(fields[2])
-        except ValueError as exc:
-            raise ExposureFxAdditionalResultsError(f"invalid source volatility quote {fields[1]}") from exc
-        if not isfinite(quote) or quote <= 0:
-            raise ExposureFxAdditionalResultsError(f"source volatility quote {fields[1]} must be positive and finite")
-        found[fields[1]] = quote
-    if set(found) != expected_keys:
-        raise ExposureFxAdditionalResultsError("raw market is missing one or more configured EURUSD ATM quotes")
-
-    asof = ql.Date(request.context.asof.day, request.context.asof.month, request.context.asof.year)
-    calendar = ql.JointCalendar(
-        ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement), ql.JoinHolidays,
-    )
-    dates = [calendar.advance(asof, ql.Period(tenor), ql.Following) for tenor in tenors]
-    vols = [found[f"FX_OPTION/RATE_LNVOL/EUR/USD/{tenor}/ATM"] for tenor in tenors]
-    surface = ql.BlackVarianceCurve(asof, dates, vols, ql.Actual365Fixed(), False)
-    surface.enableExtrapolation()
-    return surface

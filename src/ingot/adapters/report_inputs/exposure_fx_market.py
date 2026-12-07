@@ -1,27 +1,15 @@
 """Bounded source-backed additional results for the Exposure EUR/USD portfolio."""
 from __future__ import annotations
-from dataclasses import dataclass, replace
-from datetime import date
 from hashlib import sha256
-from math import isfinite, sqrt
 from pathlib import Path
-from typing import Mapping
 import xml.etree.ElementTree as ET
 import QuantLib as ql
-from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.domain import EvaluatedFXForward, FXForward, PricingResult, RunRequest
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurClosure,
-    ExposureUsdInEurSources,
-    build_exposure_usd_in_eur_closure,
-)
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly, ExposureMarketAssemblyError
+from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
+from ingot.domain import EvaluatedFXForward, FXForward, RunRequest
 from ingot.market_types import BuiltMarket
 from ingot.market.fx import fx_spot_conversion_factor
-from ingot.pricing import price
-from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
-from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
-from ingot.reports.additional_result_schema import (AdditionalTradeResults)
-from ingot.reports.additional_result_values import (AdditionalCashflowResult)
 from ingot.adapters.report_inputs.exposure_fx_source import _market_fx_to_base, _required_text, _source_pay_date
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _EXPOSURE_FX_SOURCE_SHA256
 
@@ -109,43 +97,116 @@ def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXF
         ))
     return tuple(result)
 
-def _validate_selected_market(request: RunRequest, market: BuiltMarket) -> None:
-    if request.context.base_currency != market.base_currency:
-        raise ExposureFxAdditionalResultsError(
-            "FX report base currency differs between the typed request and bound market"
-        )
-    if market.base_currency not in {"EUR", "USD"}:
-        raise ExposureFxAdditionalResultsError(
-            f"the pinned EUR/USD market supports EUR or USD report bases, not {market.base_currency!r}"
-        )
-    if request.context.asof != market.asof:
+def _resolve_selected_market(
+    request: RunRequest,
+    assembly: ExposureMarketAssembly | None = None,
+) -> tuple[ExposureMarketAssembly, BuiltMarket, ExposureFxVolClosure]:
+    """Bind FX reporting to the selected pricing role of the source assembly."""
+    if not isinstance(request, RunRequest):
+        raise ExposureFxAdditionalResultsError("FX report request must be a typed RunRequest")
+    if assembly is None:
+        try:
+            assembly = assemble_exposure_market(request.input_dir / "ore_fx.xml")
+        except ExposureMarketAssemblyError as exc:
+            raise ExposureFxAdditionalResultsError(str(exc)) from exc
+    if not isinstance(assembly, ExposureMarketAssembly):
+        raise ExposureFxAdditionalResultsError("FX reports require a resolved Exposure market assembly")
+    try:
+        assembly.assert_sources_unchanged()
+    except ExposureMarketAssemblyError as exc:
+        raise ExposureFxAdditionalResultsError(str(exc)) from exc
+    if assembly.entrypoint != (request.input_dir / "ore_fx.xml").resolve():
+        raise ExposureFxAdditionalResultsError("FX request and market assembly use different ORE entrypoints")
+    if set(assembly.product_types) != {"FxForward", "FxOption"}:
+        raise ExposureFxAdditionalResultsError("FX market assembly must preserve the raw forward and option portfolio")
+    request_files = {
+        "curveConfigFile": request.curve_config_file,
+        "conventionsFile": request.conventions_file,
+        "marketDataFile": request.market_data_file,
+        "marketConfigFile": request.market_config_file,
+        "portfolioFile": request.input_dir / "portfolio_fx.xml",
+        "pricingEnginesFile": request.market_config_file.parent / "pricingengine.xml",
+    }
+    if request.fixing_data_file is None:
+        raise ExposureFxAdditionalResultsError("FX request requires the source fixing file")
+    request_files["fixingDataFile"] = request.fixing_data_file
+    for name, path in request_files.items():
+        if Path(path).resolve() != assembly.source_files[name]:
+            raise ExposureFxAdditionalResultsError(
+                f"request {name} differs from the selected Exposure market assembly")
+    if request.context.asof != assembly.asof:
         raise ExposureFxAdditionalResultsError("source market and request as-of dates differ")
-    role = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
-    if (role.requested_configuration != "xois_eur"
-            or role.selected_configuration != "xois_eur"):
+    if request.context.base_currency not in {"EUR", "USD"}:
         raise ExposureFxAdditionalResultsError(
-            "selected Exposure pricing configuration must be xois_eur without fallback"
+            f"the pinned EUR/USD market supports EUR or USD report bases, not {request.context.base_currency!r}"
         )
-    discounts: Mapping[str, str] = role.objects["DiscountingCurves"].values
-    expected = {"EUR": "Yield/EUR/EUR1D", "USD": "Yield/USD/USD-IN-EUR"}
-    for currency, reference in expected.items():
-        if discounts.get(currency) != reference:
-            raise ExposureFxAdditionalResultsError(
-                f"selected Exposure pricing configuration must use {currency} curve {reference}"
-            )
-        metadata = market.provenance.get(f"discount:{currency}")
-        if metadata is None or metadata.get("curve_id") != reference.rsplit("/", 1)[-1]:
-            raise ExposureFxAdditionalResultsError(
-                f"built {currency} curve does not match selected source curve {reference}"
-            )
-    if role.objects["FxSpots"].values.get("EURUSD") != "FX/EUR/USD":
+
+    role = assembly.roles.get("pricing")
+    if (role is None
+            or role.selector.requested_configuration != request.market_configuration
+            or role.selector.requested_configuration != "xois_eur"
+            or role.selector.selected_configuration != "xois_eur"):
+        raise ExposureFxAdditionalResultsError(
+            "selected Exposure pricing configuration must be xois_eur without fallback")
+    discount_mapping = role.selector.objects["DiscountingCurves"].values
+    expected_discount = {"EUR": "Yield/EUR/EUR1D", "USD": "Yield/USD/USD-IN-EUR"}
+    if any(discount_mapping.get(currency) != reference
+           for currency, reference in expected_discount.items()):
+        raise ExposureFxAdditionalResultsError(
+            "selected Exposure pricing configuration must use EUR1D and USD-IN-EUR curves")
+    if role.selector.objects["FxSpots"].values.get("EURUSD") != "FX/EUR/USD":
         raise ExposureFxAdditionalResultsError("selected pricing configuration has no FX/EUR/USD source spot")
-    spot = market.fx_spots_asof.get(("EUR", "USD"))
-    spot_metadata = market.provenance.get("fxspot:EUR/USD")
-    if (spot is None or spot_metadata is None
-            or spot_metadata.get("source_quote_id") != "FX/RATE/EUR/USD"
-            or spot_metadata.get("source_value") != spot):
-        raise ExposureFxAdditionalResultsError("built EUR/USD spot is not bound to its raw source quote")
+    if role.selector.objects["FxVolatilities"].values.get("EURUSD") != "FXVolatility/EUR/USD/EURUSD":
+        raise ExposureFxAdditionalResultsError("selected pricing configuration has no source EUR/USD FX volatility")
+    try:
+        eur_curve = role.discount_curves["EUR"]
+        usd_curve = role.discount_curves["USD"]
+        spot = role.fx_spots["EURUSD"]
+        volatility = role.fx_volatilities["EURUSD"]
+    except KeyError as exc:
+        raise ExposureFxAdditionalResultsError("selected FX pricing role is missing curves, spot, or volatility") from exc
+    expected_curve_objects = {
+        "EUR": assembly.available_curves[expected_discount["EUR"]],
+        "USD": assembly.available_curves[expected_discount["USD"]],
+    }
+    if eur_curve is not expected_curve_objects["EUR"] or usd_curve is not expected_curve_objects["USD"]:
+        raise ExposureFxAdditionalResultsError("FX report curves differ from the selected pricing role objects")
+    if (eur_curve.referenceDate() != ql.Date.from_date(assembly.asof)
+            or usd_curve.referenceDate() != ql.Date.from_date(assembly.asof)):
+        raise ExposureFxAdditionalResultsError("FX report curve reference dates must match the selected as-of date")
+    if (volatility.pair != "EURUSD" or volatility.curve_id != "EURUSD"
+            or volatility.spot_quote_id != "FX/RATE/EUR/USD" or volatility.spot != spot
+            or volatility.asof != assembly.asof):
+        raise ExposureFxAdditionalResultsError("selected EUR/USD volatility differs from the source spot or date")
+    source_hashes = (
+        ("curveconfig", assembly.source_sha256["curveConfigFile"]),
+        ("conventions", assembly.source_sha256["conventionsFile"]),
+        ("market", assembly.source_sha256["marketDataFile"]),
+    )
+    quote_key_sha256 = assembly.curve_quote_key_sha256.get("USD-IN-EUR")
+    if (any(len(digest) != 64 for _, digest in source_hashes)
+            or quote_key_sha256 is None or len(quote_key_sha256) != 64):
+        raise ExposureFxAdditionalResultsError("selected FX pricing role has incomplete source provenance")
+    provenance = {
+        "discount:EUR": {
+            "curve_id": "EUR1D", "source_sha256": source_hashes,
+            "quote_key_sha256": quote_key_sha256,
+        },
+        "discount:USD": {
+            "curve_id": "USD-IN-EUR", "source_sha256": source_hashes,
+            "quote_key_sha256": quote_key_sha256,
+        },
+        "fxspot:EUR/USD": {
+            "source_quote_id": volatility.spot_quote_id,
+            "source_value": spot, "source_sha256": source_hashes,
+            "quote_key_sha256": quote_key_sha256,
+        },
+    }
+    market = BuiltMarket(
+        assembly.asof, request.context.base_currency,
+        {"EUR": eur_curve, "USD": usd_curve}, {},
+        {("EUR", "USD"): spot}, {}, provenance,
+    )
     try:
         for currency in ("EUR", "USD"):
             fx_spot_conversion_factor(market.fx_spots_asof, currency, market.base_currency)
@@ -153,19 +214,5 @@ def _validate_selected_market(request: RunRequest, market: BuiltMarket) -> None:
         raise ExposureFxAdditionalResultsError(
             f"selected source market cannot convert EUR/USD values to base {market.base_currency}: {exc}"
         ) from exc
-    source_hashes = dict(market.provenance["discount:USD"].get("source_sha256", ()))
-    for key in ("discount:EUR", "discount:USD", "fxspot:EUR/USD"):
-        metadata_hashes = dict(market.provenance[key].get("source_sha256", ()))
-        if metadata_hashes != source_hashes:
-            raise ExposureFxAdditionalResultsError("built curves and spot do not share one raw source snapshot")
-    for field, path in (("curveconfig", request.curve_config_file),
-                        ("conventions", request.conventions_file),
-                        ("market", request.market_data_file)):
-        try:
-            actual = sha256(path.read_bytes()).hexdigest()
-        except OSError as exc:
-            raise ExposureFxAdditionalResultsError(f"raw {field} source is unavailable") from exc
-        if source_hashes.get(field) != actual:
-            raise ExposureFxAdditionalResultsError(
-                f"request {field} source differs from the source-built market"
-            )
+    assembly.assert_sources_unchanged()
+    return assembly, market, volatility

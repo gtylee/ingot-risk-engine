@@ -47,7 +47,7 @@ def _source_request(market: ExposurePathMarket) -> RunRequest:
     output = (output_path if output_path.is_absolute() else case_root / output_path).resolve()
     return RunRequest(
         ValuationContext(market.assembly.asof, "EUR"), (), input_dir,
-        output, files["marketDataFile"], None, files["curveConfigFile"],
+        output, files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
         files["conventionsFile"], files["marketConfigFile"], "xois_eur", {},
     )
 
@@ -82,7 +82,7 @@ def price_exposure_fx_domestic_paths(
     request = _source_request(market)
     forwards, _portfolio_hash = _validate_source_portfolio(request)
     forward_population = populate_exposure_fx_forward_additional_results(
-        replace(request, portfolio=tuple(forwards.values())))
+        replace(request, portfolio=tuple(forwards.values())), assembly=assembly)
     evaluated = {row.trade_id: row for row in forward_population.evaluations}
     option_terms, _option_portfolio_hash = _source_fx_options(request)
     ql_root = ET.parse(assembly.entrypoint.parent / "portfolio_fx.xml").getroot()
