@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.adapters.risk_inputs.fx_spot_source import selected_fx_spot_binding
+from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
 from ingot.market import (compile_cashflow_specs, evaluate_cashflows,
                           CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.market.build import build_market_from_snapshot
@@ -206,6 +207,11 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
     specs = tuple(shifts)
     if not specs or len({s.key for s in specs}) != len(specs):
         raise UnsupportedSensitivityError("unique resolved raw shifts required")
+    fx_specs = tuple(shift for shift in specs if shift.key.kind == "FX_SPOT")
+    selected_fx_bindings = {}
+    if fx_specs:
+        snapshot, selected_fx_bindings = load_fx_risk_market_snapshot(
+            Path(ore_xml), request, snapshot, fx_specs)
     selected_trades = tuple(trade_ids) if trade_ids is not None else tuple(t.trade_id for t in request.portfolio)
     portfolio_ids = {trade.trade_id for trade in request.portfolio}
     if not selected_trades or len(set(selected_trades)) != len(selected_trades) or any(
@@ -223,7 +229,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
         if shift.key.kind == "FX_SPOT":
             if shift.fx_spot_binding is None:
                 raise UnsupportedSensitivityError("FX sensitivity lacks its explicit node/source binding")
-            fx_bindings[shift.key] = shift.fx_spot_binding
+            fx_bindings[shift.key] = selected_fx_bindings[shift.key]
     file_hashes = tuple((str(path), sha256(path.read_bytes()).hexdigest()) for path in
                         (request.market_data_file, request.curve_config_file,
                          request.conventions_file, request.market_config_file,

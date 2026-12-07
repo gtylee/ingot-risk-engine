@@ -6,6 +6,7 @@ import pytest
 
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
+from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
@@ -24,9 +25,9 @@ FX = FIXTURES / "fx_gbp_usd/Input/ore.xml"
 OIS = FIXTURES / "gbp_usd_ois_bootstrap/Input/ore.xml"
 
 
-def _independent_price(ore_xml, quote_id, value, trade_ids):
+def _independent_price(ore_xml, quote_id, value, trade_ids, selected_snapshot=None):
     request = read_request(ore_xml)
-    snapshot = load_market_snapshot(request)
+    snapshot = selected_snapshot or load_market_snapshot(request)
     values = dict(snapshot.quote_values)
     values[quote_id] = value
     curves = {name: tuple((qid, values[qid]) for qid, _ in entries)
@@ -72,7 +73,36 @@ def _synthetic_fx_case(tmp_path):
     assert contents.count(original) == 1
     market.write_text(contents.replace(original, "20160205 FX/RATE/EUR/USD 1.08", 1),
                       encoding="utf-8")
+    ore_contents = ore.read_text(encoding="utf-8")
+    ore.write_text(ore_contents.replace(
+        '<Parameter name="pricing">default</Parameter>',
+        '<Parameter name="pricing">default</Parameter>\n'
+        '    <Parameter name="sensitivity">risk-fx</Parameter>'), encoding="utf-8")
+    market_config = ore.parent / "todaysmarket.xml"
+    market_contents = market_config.read_text(encoding="utf-8")
+    market_config.write_text(market_contents.replace(
+        "</TodaysMarket>",
+        '<Configuration id="risk-fx"><FxSpotsId>fx-risk</FxSpotsId></Configuration>\n'
+        '<FxSpots id="fx-risk">\n'
+        '  <FxSpot pair="EURGBP">FX/EUR/GBP</FxSpot>\n'
+        '  <FxSpot pair="EURUSD">FX/EUR/USD</FxSpot>\n'
+        '</FxSpots></TodaysMarket>'), encoding="utf-8")
     return ore
+
+
+def _add_risk_fx_spot(market_config, pair, reference):
+    contents = market_config.read_text(encoding="utf-8")
+    start = contents.index('<FxSpots id="fx-risk">')
+    end = contents.index("</FxSpots>", start)
+    contents = contents[:end] + f'<FxSpot pair="{pair}">{reference}</FxSpot>' + contents[end:]
+    market_config.write_text(contents, encoding="utf-8")
+
+
+def _remove_fx_spot_pair(market_config, pair):
+    contents = market_config.read_text(encoding="utf-8")
+    mapping = f'<FxSpot pair="{pair}">FX/{pair[:3]}/{pair[3:]}</FxSpot>'
+    assert contents.count(mapping) >= 1
+    market_config.write_text(contents.replace(mapping, ""), encoding="utf-8")
 
 
 def _market_rate_case(tmp_path):
@@ -186,6 +216,11 @@ def test_inverse_fx_node_shifts_rebuild_selected_raw_quote(tmp_path, shift_type,
     assert binding is not None
     assert binding.orientation is FxSpotOrientation.INVERSE
     assert binding.source_pair == ("EUR", "USD")
+    risk_snapshot, selected_bindings = load_fx_risk_market_snapshot(
+        ore, request, snapshot, shifts)
+    assert risk_snapshot.selected_market_role.requested_configuration == "risk-fx"
+    assert risk_snapshot.fx_spot_references[("EUR", "USD")] == "FX/EUR/USD"
+    assert selected_bindings[shifts[0].key] == binding
     source = snapshot.quote_values[quote_id]
     node = binding.node_value_from_source(source)
 
@@ -201,8 +236,8 @@ def test_inverse_fx_node_shifts_rebuild_selected_raw_quote(tmp_path, shift_type,
         up_node, down_node = node + shift_size, node - shift_size
     up_source = binding.source_value_from_node(up_node)
     down_source = binding.source_value_from_node(down_node)
-    up_npv = _independent_price(ore, quote_id, up_source, selected)
-    down_npv = _independent_price(ore, quote_id, down_source, selected)
+    up_npv = _independent_price(ore, quote_id, up_source, selected, risk_snapshot)
+    down_npv = _independent_price(ore, quote_id, down_source, selected, risk_snapshot)
     assert result.result.scenarios[1].npv == pytest.approx(up_npv, abs=1e-10)
     assert result.result.scenarios[2].npv == pytest.approx(down_npv, abs=1e-10)
     assert factor.delta_pnl == pytest.approx((up_npv - down_npv) / 2, abs=1e-10)
@@ -212,30 +247,52 @@ def test_inverse_fx_node_shifts_rebuild_selected_raw_quote(tmp_path, shift_type,
 def test_inverse_fx_source_mapping_must_exist_in_selected_market(tmp_path):
     ore = _synthetic_fx_case(tmp_path)
     market_config = ore.parent / "todaysmarket.xml"
-    contents = market_config.read_text(encoding="utf-8")
-    selected_mapping = '<FxSpot pair="EURUSD">FX/EUR/USD</FxSpot>'
-    assert contents.count(selected_mapping) == 1
-    market_config.write_text(contents.replace(selected_mapping, "", 1), encoding="utf-8")
+    _remove_fx_spot_pair(market_config, "EURUSD")
     registry, shifts = _fx_sensitivity(("USD", "EUR"), "FX/RATE/EUR/USD", "Relative", 0.01)
 
-    with pytest.raises(UnsupportedSensitivityError, match="no direct or inverse source mapping"):
+    with pytest.raises(UnsupportedSensitivityError, match="selected sensitivity market has no FX source"):
         reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
                             compute_gamma=False)
+
+
+def test_direct_fx_node_uses_selected_sensitivity_source_and_rebuilds(tmp_path):
+    ore = _synthetic_fx_case(tmp_path)
+    market_config = ore.parent / "todaysmarket.xml"
+    _add_risk_fx_spot(market_config, "USDEUR", "FX/USD/EUR")
+    quote_id = "FX/RATE/USD/EUR"
+    (ore.parent / "market_20160205_flat.txt").write_text(
+        (ore.parent / "market_20160205_flat.txt").read_text(encoding="utf-8")
+        + "\n20160205 FX/RATE/USD/EUR 0.9259259259259259\n", encoding="utf-8")
+    request = read_request(ore)
+    pricing_snapshot = load_market_snapshot(request)
+    registry, shifts = _fx_sensitivity(("USD", "EUR"), quote_id, "Relative", 0.01)
+    risk_snapshot, bindings = load_fx_risk_market_snapshot(
+        ore, request, pricing_snapshot, shifts)
+    binding = bindings[shifts[0].key]
+    assert binding.orientation is FxSpotOrientation.DIRECT
+    assert risk_snapshot.fx_spot_references[("USD", "EUR")] == "FX/USD/EUR"
+    assert ("EUR", "USD") not in risk_snapshot.fx_spot_references
+
+    selected = (request.portfolio[0].trade_id,)
+    result = reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
+                                 compute_gamma=False, trade_ids=selected)
+    factor = result.result.factors[0]
+    up_source = pricing_snapshot.quote_values[quote_id] + factor.actual_shift
+    up_npv = _independent_price(ore, quote_id, up_source, selected, risk_snapshot)
+    assert result.result.scenarios[1].npv == pytest.approx(up_npv, abs=1e-10)
 
 
 def test_selected_direct_fx_mapping_takes_ore_precedence_over_inverse_source(tmp_path):
     ore = _synthetic_fx_case(tmp_path)
     market_config = ore.parent / "todaysmarket.xml"
     contents = market_config.read_text(encoding="utf-8")
-    contents = contents.replace(
-        "</FxSpots>", '<FxSpot pair="USDEUR">FX/USD/EUR</FxSpot></FxSpots>', 1)
-    market_config.write_text(contents, encoding="utf-8")
+    _add_risk_fx_spot(market_config, "USDEUR", "FX/USD/EUR")
     market_data = ore.parent / "market_20160205_flat.txt"
     market_data.write_text(market_data.read_text(encoding="utf-8")
                            + "\n20160205 FX/RATE/USD/EUR 0.9259259259259259\n",
                            encoding="utf-8")
     registry, shifts = _fx_sensitivity(("USD", "EUR"), "FX/RATE/EUR/USD", "Relative", 0.01)
 
-    with pytest.raises(UnsupportedSensitivityError, match="selected direct or inverse ORE spot source"):
+    with pytest.raises(UnsupportedSensitivityError, match="registered FX node/source binding differs"):
         reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
                             compute_gamma=False)

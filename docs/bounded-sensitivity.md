@@ -19,15 +19,19 @@ only when requested. FX spot bumps must preserve positive oriented quote values.
 `QuoteKey` against the selected `MarketSnapshot` role and the configured curve
 ID. Discount factors accept direct zero-rate quotes; index factors accept
 selected zero-rate quotes or market-rate quotes whose currency matches the
-configured yield curve. FX factors accept a direct selected spot in the
-registered base/quote orientation. The adapter bumps those raw sources and
-calls INGOT's `build_market_from_snapshot`, `evaluate_cashflows` and `price` interfaces for
-each state. Discount and projection sources remain separate configured roles.
-The cache stores selected quote data and source identity only, never a built
-market or live QuantLib handle.
+configured yield curve. FX nodes resolve from the ORE `sensitivity` market
+role, with direct-pair precedence and reciprocal inverse-source support. The
+adapter enriches the raw snapshot with those selected FX mappings and source
+quotes; non-FX mappings must agree with the pricing role. Missing, conflicting
+or ambiguous source bindings fail closed. FX shifts are applied in the oriented
+ORE node units and converted back to the selected raw source quote before each
+independent rebuild. Discount and projection sources remain separate
+configured roles. The cache stores selected quote data and source identity
+only, never a built market or live QuantLib handle.
 
 Tests compare raw ORE quote bumps against independent market rebuilds for the
-existing swap and FX fixtures. They also cover USD discounting, an alternate
+existing swap and FX fixtures, including selected direct and inverse FX source
+roles. They also cover USD discounting, an alternate
 configured curve ID, a GBP market-rate index quote, distinct discount and
 projection roles, currency and source mismatches, ORE layout rejection, cache
 reuse, coupon policy and unchanged finite-difference results. The capability
