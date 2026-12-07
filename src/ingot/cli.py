@@ -37,8 +37,9 @@ def _error(message: str) -> int:
     return 255
 
 
-def _cli_log_configuration(ore_xml: Path) -> tuple[Path, str, tuple[str, ...]]:
-    """Read only output-path settings needed for the CLI-level run log."""
+def _cli_log_configuration(ore_xml: Path) -> tuple[Path, Path, tuple[str, ...]]:
+    """Resolve log and active report destinations from the ORE case root."""
+    ore_xml = Path(ore_xml).resolve()
     root = ET.parse(ore_xml).getroot()
     setup = {
         node.get("name"): (node.text or "").strip()
@@ -48,23 +49,52 @@ def _cli_log_configuration(ore_xml: Path) -> tuple[Path, str, tuple[str, ...]]:
         node.get("name"): (node.text or "").strip()
         for node in root.findall("./Logging/Parameter")
     }
-    output_dir = Path(setup.get("outputPath") or "Output")
+    case_root = ore_xml.parent.parent if ore_xml.parent.name.lower() == "input" else ore_xml.parent
+    case_root = case_root.resolve()
+    configured_output = Path(setup.get("outputPath") or "Output")
+    output_candidate = (configured_output if configured_output.is_absolute()
+                        else case_root / configured_output)
+    output_dir = output_candidate.resolve()
+    if not output_dir.is_relative_to(case_root):
+        raise ValueError("outputPath must stay within the ORE case directory")
+
     log_name = logging.get("logFile") or setup.get("logFile") or "log.txt"
     name = Path(log_name)
     if name.is_absolute() or ".." in name.parts:
         raise ValueError(f"logFile must stay within outputPath: {log_name!r}")
+    log_candidate = output_dir / name
+    if log_candidate.is_symlink():
+        raise ValueError(f"logFile must not be a symlink: {log_candidate}")
+    log_target = log_candidate.resolve()
+    if not log_target.is_relative_to(output_dir):
+        raise ValueError("logFile must stay within outputPath after resolving symlinks")
+    if log_target.exists() and not log_target.is_file():
+        raise ValueError(f"logFile must name a file: {log_target}")
 
     reports: list[str] = []
+    report_targets: list[tuple[str, Path]] = []
+    output_parameters = {"outputFileName", "cubeFile", "aggregationScenarioDataFileName"}
     for analytic in root.findall("./Analytics/Analytic"):
         params = {
             node.get("name"): (node.text or "").strip()
             for node in analytic.findall("./Parameter")
         }
-        if params.get("active", "Y").upper() != "Y":
+        if params.get("active", "N").upper() != "Y":
             continue
-        if params.get("outputFileName"):
-            reports.append(params["outputFileName"])
-    return output_dir, name.as_posix(), tuple(reports)
+        for parameter, filename in params.items():
+            if parameter not in output_parameters and not parameter.endswith("OutputFile"):
+                continue
+            if not filename:
+                continue
+            reports.append(filename)
+            report_name = Path(filename)
+            report_candidate = (report_name if report_name.is_absolute()
+                                else output_dir / report_name)
+            report_targets.append((filename, report_candidate.resolve()))
+    for filename, report_target in report_targets:
+        if report_target.as_posix().casefold() == log_target.as_posix().casefold():
+            raise ValueError(f"logFile collides with active report destination {filename!r}")
+    return output_dir, log_target, tuple(reports)
 
 
 def _write_cli_log(
@@ -72,14 +102,15 @@ def _write_cli_log(
     *,
     status: str,
     message: str,
+    configuration: tuple[Path, Path, tuple[str, ...]],
 ) -> None:
     """Publish a small, explicitly INGOT-specific log beside requested files."""
-    output_dir, log_name, reports = _cli_log_configuration(ore_xml)
-    target = output_dir / log_name
+    output_dir, target, reports = configuration
     if target.is_symlink():
         raise ValueError(f"logFile must not be a symlink: {target}")
-    if target.exists() and not target.is_file():
-        raise ValueError(f"logFile must name a file: {target}")
+    resolved_target = target.resolve()
+    if resolved_target != target or not resolved_target.is_relative_to(output_dir):
+        raise ValueError("logFile path changed or escaped outputPath during the run")
     target.parent.mkdir(parents=True, exist_ok=True)
     lines = (
         "INGOT run log",
@@ -102,12 +133,7 @@ def _write_cli_log(
 
 def _ordinary_run(ore_xml: Path) -> int:
     try:
-        output_dir, log_name, _ = _cli_log_configuration(ore_xml)
-        log_target = output_dir / log_name
-        if log_target.is_symlink():
-            raise ValueError(f"logFile must not be a symlink: {log_target}")
-        if log_target.exists() and not log_target.is_file():
-            raise ValueError(f"logFile must name a file: {log_target}")
+        configuration = _cli_log_configuration(ore_xml)
         dispatch = dispatch_ore_capability(ore_xml)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
@@ -117,7 +143,8 @@ def _ordinary_run(ore_xml: Path) -> int:
             manifest = run_original_minimal_setup_cli(ore_xml, request=dispatch.request)
             if manifest.get("ordinary_request_complete") is True:
                 message = "Computed requested deterministic analytics."
-                _write_cli_log(ore_xml, status="complete", message=message)
+                _write_cli_log(ore_xml, status="complete", message=message,
+                               configuration=configuration)
                 print(f"INGOT priced requested deterministic analytics; wrote outputs to "
                       f"{manifest.get('output_path', 'configured outputPath')}.")
                 return 0
@@ -125,12 +152,14 @@ def _ordinary_run(ore_xml: Path) -> int:
             unavailable = ", ".join(name for name, _ in manifest["unavailable_report_details"])
             remaining = "; ".join(value for value in (blocked, unavailable) if value)
             message = f"Original request remains incomplete ({remaining})."
-            _write_cli_log(ore_xml, status="incomplete", message=message)
+            _write_cli_log(ore_xml, status="incomplete", message=message,
+                           configuration=configuration)
             return _error(f"INGOT computed bounded diagnostics; {message}")
 
         result = run(ore_xml)
         message = f"Priced {len(result.trades)} trade(s); wrote requested reports."
-        _write_cli_log(ore_xml, status="complete", message=message)
+        _write_cli_log(ore_xml, status="complete", message=message,
+                       configuration=configuration)
         print(f"INGOT {message}")
         return 0
     except Exception as exc:

@@ -66,7 +66,7 @@ The fresh native output directory contained ten files:
 | Native ORE file | INGOT after this CLI change | Status |
 | --- | --- | --- |
 | `npv.csv` | `npv.csv` | Two data rows; header order and all row values matched exactly in this run. |
-| `flows.csv` | `flows.csv` | 308 data rows; all 27 ordered column names matched. Two `AccruedAmount` zero cells serialize as `0.0000` in ORE and `-0.0000` in INGOT. |
+| `flows.csv` | `flows.csv` | 308 data rows; all 27 ordered column names matched. `AccruedAmount` differs in 266 cells only by signed-zero spelling; `PresentValue` and `PresentValue(Base)` each differ in 64 rendered cells, with maximum absolute difference `2.3001121008e-9`. |
 | `log.txt` | `log.txt` | Same configured filename and output directory; the content remains INGOT-specific and shorter. |
 | `dividends.csv` | — | Not emitted by the supported INGOT path. |
 | `fixings.csv` | — | Not emitted by the supported INGOT path. |
@@ -80,8 +80,9 @@ The fresh native output directory contained ten files:
 
 - Decide whether the seven absent data and pricing sidecars are in scope for an
   ordinary Example 51 request. The CLI does not create placeholder files.
-- Review the two signed-zero `AccruedAmount` values in the cashflow serializer;
-  this CLI change does not alter cashflow schemas or numeric formatting.
+- Review the 266 signed-zero `AccruedAmount` renderings and the 64 small
+  present-value text differences in each PV column. This CLI change does not
+  alter cashflow schemas, calculations, or numeric formatting.
 - If ORE-style detailed logs are required, define the log-field contract and
   owner. The new log only records the INGOT command outcome and configured
   report names.
@@ -121,3 +122,10 @@ acceptance check with:
 ```sh
 /private/tmp/pythonore-venv/bin/python -m pytest -q tests/integration/test_pinned_example51_launcher.py
 ```
+
+The CLI resolves `outputPath` from the same XML case root as the report reader,
+even when invoked from another working directory. Before valuation it also
+rejects output roots that resolve outside that case directory, including
+existing ancestor symlinks; log destinations that resolve outside
+`outputPath` or collide with an active report are rejected before report files
+can be written or replaced.

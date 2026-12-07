@@ -8,6 +8,7 @@ import sys
 from xml.etree import ElementTree as ET
 
 from ingot.cli import main
+from ingot import cli as cli_module
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -100,6 +101,115 @@ def test_cli_rejects_log_path_escape_before_writing_reports(tmp_path, monkeypatc
     assert not (case.parent / "escaped.log").exists()
 
 
+def test_cli_rejects_log_collision_with_any_active_report_before_writing(
+    tmp_path, monkeypatch, capsys,
+):
+    case = _stage_fixture(tmp_path)
+    ore = case / "Input/ore.xml"
+    root = ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='logFile']").text = "NPV.csv"
+    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
+    output = case / "Output"
+    output.mkdir()
+    original_report = "keep existing NPV report\n"
+    (output / "npv.csv").write_text(original_report, encoding="utf-8")
+
+    def valuation_must_not_start(*args, **kwargs):
+        raise AssertionError("validation must reject the collision before valuation")
+
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "logFile collides with active report destination 'npv.csv'" in result.out
+    assert result.err == ""
+    assert sorted(path.name for path in output.iterdir()) == ["npv.csv"]
+    assert (output / "npv.csv").read_text(encoding="utf-8") == original_report
+
+
+def test_cli_rejects_log_collision_with_active_cube_output_before_writing(
+    tmp_path, monkeypatch, capsys,
+):
+    case = _stage_fixture(tmp_path)
+    ore = case / "Input/ore.xml"
+    root = ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='logFile']").text = "cube.csv.gz"
+    simulation = ET.SubElement(root.find("./Analytics"), "Analytic", {"type": "simulation"})
+    ET.SubElement(simulation, "Parameter", {"name": "active"}).text = "Y"
+    ET.SubElement(simulation, "Parameter", {"name": "cubeFile"}).text = "cube.csv.gz"
+    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
+    output = case / "Output"
+    output.mkdir()
+    original_log = "preserve existing log\n"
+    (output / "cube.csv.gz").write_text(original_log, encoding="utf-8")
+
+    def valuation_must_not_start(*args, **kwargs):
+        raise AssertionError("active output collision must be rejected before valuation")
+
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "logFile collides with active report destination 'cube.csv.gz'" in result.out
+    assert result.err == ""
+    assert sorted(path.name for path in output.iterdir()) == ["cube.csv.gz"]
+    assert (output / "cube.csv.gz").read_text(encoding="utf-8") == original_log
+
+
+def test_cli_rejects_output_path_escaping_through_ancestor_symlink(
+    tmp_path, monkeypatch, capsys,
+):
+    case = _stage_fixture(tmp_path)
+    ore = case / "Input/ore.xml"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "Output").mkdir()
+    sentinel = outside / "Output/npv.csv"
+    sentinel.write_text("preserve external report\n", encoding="utf-8")
+    (case / "output-link").symlink_to(outside, target_is_directory=True)
+    root = ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='outputPath']").text = "output-link/Output"
+    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
+
+    def valuation_must_not_start(*args, **kwargs):
+        raise AssertionError("output containment must be checked before valuation")
+
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "outputPath must stay within the ORE case directory" in result.out
+    assert result.err == ""
+    assert sentinel.read_text(encoding="utf-8") == "preserve external report\n"
+    assert sorted(path.name for path in (outside / "Output").iterdir()) == ["npv.csv"]
+    assert not (case / "Output").exists()
+
+
+def test_cli_rejects_log_ancestor_symlink_escape_before_writing(
+    tmp_path, monkeypatch, capsys,
+):
+    case = _stage_fixture(tmp_path)
+    ore = case / "Input/ore.xml"
+    outside = tmp_path / "outside-log"
+    outside.mkdir()
+    sentinel = outside / "keep.log"
+    sentinel.write_text("preserve existing log\n", encoding="utf-8")
+    output = case / "Output"
+    output.mkdir()
+    (output / "log-link").symlink_to(outside, target_is_directory=True)
+    root = ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='logFile']").text = "log-link/keep.log"
+    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
+
+    def valuation_must_not_start(*args, **kwargs):
+        raise AssertionError("log containment must be checked before valuation")
+
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "logFile must stay within outputPath after resolving symlinks" in result.out
+    assert result.err == ""
+    assert sentinel.read_text(encoding="utf-8") == "preserve existing log\n"
+    assert sorted(path.name for path in output.iterdir()) == ["log-link"]
+
+
 def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_path):
     case = _stage_fixture(tmp_path)
     ore = case / "Input/ore.xml"
@@ -114,9 +224,11 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     source = str(REPOSITORY / "src")
     existing = environment.get("PYTHONPATH")
     environment["PYTHONPATH"] = source if not existing else f"{source}{os.pathsep}{existing}"
+    caller_directory = tmp_path / "unrelated-cwd"
+    caller_directory.mkdir()
     result = subprocess.run(
-        [sys.executable, "-m", "ingot", "Input/ore.xml"],
-        cwd=case,
+        [sys.executable, "-m", "ingot", str(ore)],
+        cwd=caller_directory,
         env=environment,
         text=True,
         capture_output=True,
@@ -131,4 +243,5 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     assert "INGOT run log" in log
     assert "status: complete" in log
     assert "price.csv, cashflows.csv" in log
-    assert not (case / "Output").exists()
+    assert not (caller_directory / "Published").exists()
+    assert not (caller_directory / "Output").exists()

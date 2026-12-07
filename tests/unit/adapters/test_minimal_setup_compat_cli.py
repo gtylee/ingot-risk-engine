@@ -155,7 +155,8 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
 
 
 def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    case, input_dir = _relocated_case(tmp_path)
+    monkeypatch.chdir(case)
     calls=[]
     request=object()
     monkeypatch.setattr(cli_module,"dispatch_ore_capability",lambda path:
@@ -165,8 +166,8 @@ def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(tmp
                         lambda path,request=None: calls.append((path,request)) or {
                             "blocked_analytics":(("simulation","scope"),("xva","scope")),
                             "unavailable_report_details":(("curves:today_market_calibration","scope"),)})
-    assert main([str(NATIVE/'ore.xml')])==255
-    assert calls==[(NATIVE/'ore.xml',request)]
+    assert main([str(input_dir/'ore.xml')])==255
+    assert calls==[(input_dir/'ore.xml',request)]
 
 
 def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
