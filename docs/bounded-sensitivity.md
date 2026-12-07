@@ -77,7 +77,11 @@ quotes requires the selected curve build and its quote-to-node Jacobian; the
 raw adapter cannot treat a tenor label as a quote ID. The FX subset has
 `USDEUR` and `GBPEUR`, each shifted 1% relative and forward. They map to the
 explicit inverse raw sources `FX/RATE/EUR/USD` and `FX/RATE/EUR/GBP`; inverse
-orientation itself is supported by the selected FX node binding.
+orientation is now validated against the original `xois_eur` pricing and
+sensitivity roles through `resolve_selected_fx_risk_bindings`. That check
+returns typed node/source bindings and verifies source quote values; it is not
+a MarketRisk valuation or report because the original request is rejected at
+the active curves analytic before a typed pricing request can be assembled.
 
 The original sensitivity-stress entrypoint is also mixed: its config contains
 rate and FX factors alongside volatility, credit, equity and inflation
@@ -89,12 +93,14 @@ par, recalibrated-model or stress results.
 
 The original MarketRisk source still cannot be repriced end to end by this
 slice. The raw request reader rejects its active curves/sensitivity analytics
-and mixed portfolio; source-specific FX-forward conventions are ambiguous;
-the selected market also contains an index name and curve-helper segment that
-the current market-input adapter cannot resolve. Resolving those requires
-shared market/trade/calibration work. Until then, the MarketRisk audit is a
-coverage inventory and the ORE report writer is exercised with independent
-raw-fixture bump-and-reprice results, not native MarketRisk parity evidence.
+and mixed portfolio before the selected trades reach the common pricer. FX
+spot role/orientation is validated, but the original FX-forward trade
+settlement conventions and selected portfolio scope are not assembled; the
+selected market also contains an index name and curve-helper segment that the
+current market-input adapter cannot resolve. Resolving those requires shared
+market/trade/calibration work. The MarketRisk audit remains a coverage
+inventory and supported raw-fixture reprice results are not native MarketRisk
+parity evidence.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

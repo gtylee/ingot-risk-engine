@@ -1,8 +1,9 @@
 """Assemble the selected ORE sensitivity FX market view for raw repricing."""
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 import xml.etree.ElementTree as ET
@@ -15,6 +16,13 @@ from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.risk_factors import QuoteKey, RiskFactorKey
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedFxRiskBindings:
+    pricing_role: ResolvedMarketRole
+    sensitivity_role: ResolvedMarketRole
+    bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
 
 
 def _fx_references(role: ResolvedMarketRole) -> dict[tuple[str, str], str]:
@@ -40,7 +48,8 @@ def _binding(node_pair: tuple[str, str], references: dict[tuple[str, str], str],
             f"selected sensitivity market has no FX source for {node_pair[0]}/{node_pair[1]}")
     quote_id = f"FX/RATE/{selected_pair[0]}/{selected_pair[1]}"
     value = quote_values.get(quote_id)
-    if value is None or value <= 0:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not isfinite(value) or value <= 0):
         raise UnsupportedSensitivityError(
             f"selected sensitivity FX quote {quote_id!r} is missing or non-positive")
     try:
@@ -61,27 +70,29 @@ def _conversion_currencies(request: RunRequest) -> set[str]:
     return currencies
 
 
-def load_fx_risk_market_snapshot(
+def resolve_selected_fx_risk_bindings(
     ore_xml: Path,
-    request: RunRequest,
-    pricing_snapshot: MarketSnapshot,
+    market_config_file: Path,
     shifts: Sequence[ResolvedShift],
-) -> tuple[MarketSnapshot, MappingProxyType]:
-    """Bind FX risk nodes from ORE's sensitivity role and enrich the raw view.
+    quote_values: Mapping[str, float],
+    *,
+    expected_pricing_configuration: str | None = None,
+) -> SelectedFxRiskBindings:
+    """Resolve FX nodes against selected ORE roles without needing a trade request.
 
-    Non-FX market objects must match the pricing role so this adapter does not
-    combine sensitivities from different curve selections. The returned
-    snapshot uses the selected sensitivity FX references and includes its risk
-    quote pairs for independent market rebuilds.
+    This is the source-bound market selection boundary: it verifies the risk
+    quote and orientation against the selected sensitivity role, and ensures
+    all non-FX objects remain consistent with pricing.
     """
     try:
         root = ET.parse(Path(ore_xml)).getroot()
-        roles = resolve_market_roles(root, request.market_config_file)
+        roles = resolve_market_roles(root, Path(market_config_file))
     except (OSError, ET.ParseError, MarketSelectionError) as exc:
         raise UnsupportedSensitivityError(f"cannot resolve selected ORE sensitivity market: {exc}") from exc
     pricing_role = roles["pricing"]
     sensitivity_role = roles.get("sensitivity", pricing_role)
-    if pricing_role.requested_configuration != request.market_configuration:
+    if (expected_pricing_configuration is not None
+            and pricing_role.requested_configuration != expected_pricing_configuration):
         raise UnsupportedSensitivityError("typed pricing selector differs from the raw ORE market role")
     for name in pricing_role.objects:
         if (name != "FxSpots"
@@ -97,7 +108,7 @@ def load_fx_risk_market_snapshot(
             continue
         if shift.fx_spot_binding is None:
             raise UnsupportedSensitivityError("FX shift lacks an explicit node/source binding")
-        binding = _binding(shift.fx_spot_binding.node_pair, references, pricing_snapshot.quote_values)
+        binding = _binding(shift.fx_spot_binding.node_pair, references, quote_values)
         if binding != shift.fx_spot_binding:
             raise UnsupportedSensitivityError(
                 "registered FX node/source binding differs from the selected sensitivity market")
@@ -105,6 +116,31 @@ def load_fx_risk_market_snapshot(
             raise UnsupportedSensitivityError("multiple FX risk nodes resolve to one selected source quote")
         source_keys.add(binding.source_key.value)
         bindings[shift.key] = binding
+    if not bindings:
+        raise UnsupportedSensitivityError("selected FX risk binding requires at least one FX spot shift")
+    return SelectedFxRiskBindings(pricing_role, sensitivity_role, MappingProxyType(bindings))
+
+
+def load_fx_risk_market_snapshot(
+    ore_xml: Path,
+    request: RunRequest,
+    pricing_snapshot: MarketSnapshot,
+    shifts: Sequence[ResolvedShift],
+) -> tuple[MarketSnapshot, MappingProxyType]:
+    """Bind FX risk nodes from ORE's sensitivity role and enrich the raw view.
+
+    Non-FX market objects must match the pricing role so this adapter does not
+    combine sensitivities from different curve selections. The returned
+    snapshot uses the selected sensitivity FX references and includes its risk
+    quote pairs for independent market rebuilds.
+    """
+    selected = resolve_selected_fx_risk_bindings(
+        ore_xml, request.market_config_file, shifts, pricing_snapshot.quote_values,
+        expected_pricing_configuration=request.market_configuration)
+    pricing_role = selected.pricing_role
+    sensitivity_role = selected.sensitivity_role
+    references = _fx_references(sensitivity_role)
+    bindings = selected.bindings
 
     currencies = _conversion_currencies(request)
     selected_pairs: set[tuple[str, str]] = set()
@@ -154,4 +190,4 @@ def load_fx_risk_market_snapshot(
         fx_spot_references=selected_references,
         fx_spot_conventions=fx_conventions,
     )
-    return risk_snapshot, MappingProxyType(bindings)
+    return risk_snapshot, selected.bindings
