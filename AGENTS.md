@@ -12,6 +12,14 @@ This is the design contract for all changes. It describes intended ownership, no
 - Prefer cohesive Python modules under 20 KB; split by responsibility, not arbitrary line count. Keep initializers small.
 - Every material convention change needs a focused numerical regression, non-EUR or alternative-config evidence where applicable, and missing/mismatched-input rejection. Never weaken tolerances to make a refactor pass.
 
+## Performance and state ownership
+
+- Resolve source inputs, conventions, contractual schedules and selected market objects once per compatible valuation context. Reuse immutable prepared terms in calibration and scenario loops; rebuild only dependencies affected by an economic change.
+- QuantLib isolation belongs at the compatible valuation-context boundary, not at each coupon, trade or curve helper. Batch valuations in an isolated process where required. Set effective evaluation date, curve/trade coupon policy, fixing history, calendar adjustments and cashflow-inclusion flags before constructing instruments; restore state or retire the worker before switching contexts.
+- Reuse only economically identical snapshots. Include effective settings, selected roles, source lineage, curve/model identity and relevant trade terms in reuse keys; never cache mutable QuantLib handles across incompatible contexts. Test conflicting A → B → A contexts against independent isolated results.
+- Keep path and report matrices in typed arrays through computation; validate at the boundary and serialize once. Preserve native storage precision, report ordering, seeded path identity and configured numerical tolerances.
+- Measure rather than guess. For material performance changes, record same-input baseline and candidate wall time, process/setup counts where relevant, and numerical/report equality. Prefer focused tests per lane and one parallel integrated regression; do not add validation layers that repeatedly perform the same work.
+
 ## Source folders
 
 | Folder | Owns | Must not own |
