@@ -8,6 +8,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
+from ingot.cashflows.ore_swap import DatedSwapCouponValue
 from ingot.reports.ore_npv import OreNpvReportRow
 
 PRICED = "PRICED"
@@ -63,6 +64,29 @@ class CurveBuildingFraValuation:
 
 
 @dataclass(frozen=True, slots=True)
+class CurveBuildingSwapValuation:
+    trade_id: str
+    currency: str
+    coupons: tuple[DatedSwapCouponValue, ...]
+    fx_rate_local_to_base: float
+    report_row: OreNpvReportRow
+
+    def __post_init__(self) -> None:
+        coupons = tuple(self.coupons)
+        numbers = (self.fx_rate_local_to_base,)
+        if (not self.trade_id or len(self.currency) != 3 or not self.currency.isalpha()
+                or not coupons or any(row.trade_id != self.trade_id for row in coupons)
+                or any(row.currency != self.currency for row in coupons)
+                or self.fx_rate_local_to_base <= 0
+                or any(not isfinite(float(value)) for value in numbers)
+                or self.report_row.trade_id != self.trade_id
+                or self.report_row.trade_type != "Swap"
+                or self.report_row.npv_currency != self.currency):
+            raise ValueError("invalid source-bound Swap valuation")
+        object.__setattr__(self, "coupons", coupons)
+
+
+@dataclass(frozen=True, slots=True)
 class CurveBuildingPortfolioResult:
     source_entrypoint: Path
     asof: date
@@ -70,10 +94,11 @@ class CurveBuildingPortfolioResult:
     source_sha256: Mapping[str, str]
     trade_statuses: tuple[CurveBuildingTradeStatus, ...]
     fra_valuations: tuple[CurveBuildingFraValuation, ...]
+    swap_valuations: tuple[CurveBuildingSwapValuation, ...]
     active_analytics: tuple[str, ...]
     active_output_files: Mapping[str, str]
     report_blockers: tuple[str, ...]
-    fra_npv_excerpt: str
+    npv_excerpt: str
 
     def __post_init__(self) -> None:
         hashes = dict(self.source_sha256)
@@ -83,11 +108,15 @@ class CurveBuildingPortfolioResult:
                 or any(len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value)
                        for value in hashes.values())
                 or len({row.ordinal for row in self.trade_statuses}) != len(self.trade_statuses)
-                or len({row.trade_id for row in self.fra_valuations}) != len(self.fra_valuations)):
+                or len({row.trade_id for row in self.fra_valuations}) != len(self.fra_valuations)
+                or len({row.trade_id for row in self.swap_valuations}) != len(self.swap_valuations)):
             raise ValueError("incomplete CurveBuilding portfolio result")
+        valuations = (*self.fra_valuations, *self.swap_valuations)
+        if len({row.trade_id for row in valuations}) != len(valuations):
+            raise ValueError("a portfolio trade cannot have multiple deterministic valuations")
         priced_ids = {row.trade_id for row in self.trade_statuses if row.status == PRICED}
-        if priced_ids != {row.trade_id for row in self.fra_valuations}:
-            raise ValueError("priced portfolio identities and FRA valuations differ")
+        if priced_ids != {row.trade_id for row in valuations}:
+            raise ValueError("priced portfolio identities and valuations differ")
         output_files = dict(self.active_output_files)
         if (set(output_files) != set(self.active_analytics)
                 or len(set(output_files.values())) != len(output_files)
@@ -97,6 +126,7 @@ class CurveBuildingPortfolioResult:
         object.__setattr__(self, "source_sha256", MappingProxyType(hashes))
         object.__setattr__(self, "trade_statuses", tuple(self.trade_statuses))
         object.__setattr__(self, "fra_valuations", tuple(self.fra_valuations))
+        object.__setattr__(self, "swap_valuations", tuple(self.swap_valuations))
         object.__setattr__(self, "active_analytics", tuple(self.active_analytics))
         object.__setattr__(self, "active_output_files", MappingProxyType(output_files))
         object.__setattr__(self, "report_blockers", tuple(self.report_blockers))
@@ -107,7 +137,7 @@ class CurveBuildingPortfolioResult:
 
     @property
     def priced_trade_count(self) -> int:
-        return len(self.fra_valuations)
+        return len(self.fra_valuations) + len(self.swap_valuations)
 
     @property
     def duplicate_trade_ids(self) -> tuple[str, ...]:

@@ -55,9 +55,11 @@ def _validated_context(data: dict):
 def _ibor_index(name: str, forwarding):
     import QuantLib as ql
     return {
+        "EUR-EURIBOR-1M": lambda: ql.Euribor(ql.Period(1, ql.Months), forwarding),
         "EUR-EURIBOR-3M": lambda: ql.Euribor3M(forwarding),
         "EUR-EURIBOR-6M": lambda: ql.Euribor6M(forwarding),
         "GBP-LIBOR-3M": lambda: ql.GBPLibor(ql.Period(3, ql.Months), forwarding),
+        "GBP-LIBOR-6M": lambda: ql.GBPLibor(ql.Period(6, ql.Months), forwarding),
         "USD-LIBOR-3M": lambda: ql.USDLibor(ql.Period(3, ql.Months), forwarding),
     }[name]()
 

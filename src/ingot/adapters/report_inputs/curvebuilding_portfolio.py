@@ -1,4 +1,4 @@
-"""Source-configured ORE FRA pricing."""
+"""Source-configured deterministic ORE portfolio pricing."""
 from __future__ import annotations
 
 from collections import Counter
@@ -14,8 +14,13 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_trade_input import (
+    _use_at_par_coupons_curves, _use_at_par_coupons_trades,
+)
 from ingot.adapters.ore_xml import _date_ore
 from ingot.adapters.report_inputs.curvebuilding_candidates import _verified_candidates
+from ingot.adapters.report_inputs.curvebuilding_fra_pricing import price_fra
+from ingot.adapters.report_inputs.curvebuilding_swap_pricing import price_source_swap
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _curve_nodes, _selected_columns,
 )
@@ -27,13 +32,11 @@ from ingot.adapters.report_inputs.curvebuilding_portfolio_types import (
     CurveBuildingFraValuation,
     CurveBuildingPortfolioError,
     CurveBuildingPortfolioResult,
+    CurveBuildingSwapValuation,
     CurveBuildingTradeStatus,
 )
-from ingot.conventions.indices import make_index, resolve_index
-from ingot.products.fra import fra_settlement_amount
-from ingot.reports.ore_csv_schema import _maturity_time
 from ingot.reports.ore_npv import (
-    OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report,
+    OreNpvNumberFormat, render_ore_npv_report,
 )
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
@@ -109,105 +112,10 @@ def _fx_rates_to_base(
     return result
 
 
-def _fra_fields(trade: ET.Element) -> tuple[date, date, str, str, bool, float, float]:
-    data = trade.find("./ForwardRateAgreementData")
-    if data is None:
-        raise CurveBuildingPortfolioError("ForwardRateAgreementData is missing")
-    allowed = {"StartDate", "EndDate", "Currency", "Index", "LongShort", "Strike", "Notional"}
-    children = list(data)
-    if (any(child.tag not in allowed for child in children)
-            or {child.tag for child in children} != allowed or len(children) != len(allowed)):
-        raise CurveBuildingPortfolioError("FRA fields are unsupported, missing, or duplicated")
-    fields = {child.tag: (child.text or "").strip() for child in children}
-    if any(not value for value in fields.values()):
-        raise CurveBuildingPortfolioError("FRA contains an empty economic field")
-    start, end = _date(fields["StartDate"], "FRA start"), _date(fields["EndDate"], "FRA end")
-    currency, index_name = fields["Currency"].upper(), fields["Index"]
-    long_short = fields["LongShort"].casefold()
-    if long_short not in {"long", "short"}:
-        raise CurveBuildingPortfolioError("FRA LongShort must be Long or Short")
-    if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
-        raise CurveBuildingPortfolioError("FRA currency must be a three-letter code")
-    try:
-        strike, notional = float(fields["Strike"]), float(fields["Notional"])
-    except ValueError as exc:
-        raise CurveBuildingPortfolioError("FRA strike and notional must be numeric") from exc
-    if not isfinite(strike) or not isfinite(notional) or notional <= 0 or end <= start:
-        raise CurveBuildingPortfolioError("FRA strike, notional, or dates are invalid")
-    return start, end, currency, index_name, long_short == "long", strike, notional
-
-
-def _price_fra(
-    trade: ET.Element, *, asof: date, base_currency: str, role,
-    curves: Mapping[str, ql.YieldTermStructure],
-    fixings: Mapping[tuple[str, date], float], fx_rates: Mapping[str, float],
-) -> CurveBuildingFraValuation:
-    trade_id = (trade.get("id") or "").strip()
-    start, end, currency, index_name, is_long, strike, notional = _fra_fields(trade)
-    try:
-        convention = resolve_index(index_name)
-    except ValueError as exc:
-        raise CurveBuildingPortfolioError(f"unsupported FRA index {index_name!r}: {exc}") from exc
-    if convention.currency != currency:
-        raise CurveBuildingPortfolioError(
-            f"FRA currency {currency} differs from named index currency {convention.currency}"
-        )
-    index_reference = role.objects["IndexForwardingCurves"].values.get(index_name)
-    discount_reference = role.objects["DiscountingCurves"].values.get(currency)
-    if not index_reference or not discount_reference:
-        raise CurveBuildingPortfolioError(
-            f"selected pricing market lacks FRA index or discount mapping for {trade_id}"
-        )
-    if index_reference not in curves or discount_reference not in curves:
-        missing = [ref for ref in (index_reference, discount_reference) if ref not in curves]
-        raise CurveBuildingPortfolioError(f"source builder did not resolve FRA curves {missing}")
-    ql_start, ql_end = ql.Date.from_date(start), ql.Date.from_date(end)
-    index = make_index(index_name, forwarding_curve=curves[index_reference])
-    fixing = index.fixingDate(ql_start)
-    fixing_date = date(fixing.year(), fixing.month(), fixing.dayOfMonth())
-    if fixing_date <= asof:
-        if (index_name, fixing_date) not in fixings:
-            raise CurveBuildingPortfolioError(
-                f"required historical FRA fixing {index_name} on {fixing_date} is missing"
-            )
-        forward = float(fixings[index_name, fixing_date])
-    else:
-        forward = float(index.fixing(fixing))
-    payment = index.fixingCalendar().adjust(ql_end, index.businessDayConvention())
-    accrual_end = date(payment.year(), payment.month(), payment.dayOfMonth())
-    accrual = float(index.dayCounter().yearFraction(ql_start, payment))
-    if not isfinite(forward) or accrual <= 0:
-        raise CurveBuildingPortfolioError(f"FRA fixing or accrual is invalid for {trade_id}")
-    try:
-        amount = fra_settlement_amount(
-            notional, strike, forward, accrual,
-            long=is_long, settled_in_advance=True,
-        )
-        discount = float(curves[discount_reference].discount(payment))
-        fx_rate = float(fx_rates[currency])
-    except (KeyError, RuntimeError, ValueError) as exc:
-        raise CurveBuildingPortfolioError(f"FRA valuation failed for {trade_id}: {exc}") from exc
-    local_npv, base_npv = amount * discount, amount * discount * fx_rate
-    envelope = trade.find("./Envelope")
-    counterparty = (envelope.findtext("./CounterParty") or "").strip() if envelope is not None else ""
-    netting_set = (envelope.findtext("./NettingSetId") or "").strip() if envelope is not None else ""
-    if not netting_set:
-        netting_set = counterparty
-    row = OreNpvReportRow(
-        trade_id, "ForwardRateAgreement", end, _maturity_time(asof, end),
-        local_npv, currency, base_npv, base_currency, notional, currency,
-        notional * fx_rate, netting_set, counterparty,
-    )
-    return CurveBuildingFraValuation(
-        trade_id, index_name, fixing_date, forward, start, accrual_end, accrual,
-        amount, discount, fx_rate, row,
-    )
-
-
-def price_curvebuilding_fra_portfolio(
+def price_curvebuilding_portfolio(
     ore_xml_path: str | Path,
 ) -> CurveBuildingPortfolioResult:
-    """Price configured FRAs; return an excerpt without publishing active reports."""
+    """Price supported raw swaps and FRAs; return an excerpt, never active reports."""
     entrypoint, ore_bytes = _regular(Path(ore_xml_path), "ORE entrypoint")
     try:
         root = ET.fromstring(ore_bytes)
@@ -281,7 +189,9 @@ def price_curvebuilding_fra_portfolio(
                    and (list(swap_engines[0].find(f"./{name}"))
                         or (swap_engines[0].findtext(f"./{name}") or "").strip())
                    for name in ("ModelParameters", "EngineParameters"))):
-        raise CurveBuildingPortfolioError("FRA route requires the configured DiscountingSwapEngine")
+        raise CurveBuildingPortfolioError(
+            "deterministic portfolio pricing requires the configured DiscountingSwapEngine"
+        )
     markets = root.find("./Markets")
     if markets is None:
         raise CurveBuildingPortfolioError("ORE Markets is missing")
@@ -308,7 +218,6 @@ def price_curvebuilding_fra_portfolio(
         paths["curveConfigFile"],
         paths["fixingDataFile"],
     )
-    # Only requested FRA curve dependencies determine pricing readiness.
     fixing_text = sources["fixingDataFile"].decode("utf-8")
     fixings = parse_global_fixings(fixing_text)
     currencies = {
@@ -321,13 +230,26 @@ def price_curvebuilding_fra_portfolio(
         currencies, base, role, sources["marketDataFile"], asof,
     )
     if setup.get("implyTodaysFixings", "N").upper() not in {"N", "NO", "FALSE", "0"}:
-        raise CurveBuildingPortfolioError("implyTodaysFixings=Y is unsupported by the FRA route")
+        raise CurveBuildingPortfolioError(
+            "implyTodaysFixings=Y is unsupported by the deterministic pricing slice"
+        )
+    try:
+        use_at_par_curves = _use_at_par_coupons_curves(setup_nodes[0])
+        use_at_par_trades = _use_at_par_coupons_trades(setup_nodes[0])
+    except ValueError as exc:
+        raise CurveBuildingPortfolioError(f"unsupported ORE coupon policy: {exc}") from exc
+    source_identity = sha256(b"".join(
+        sha256(sources[name]).digest() for name in sorted(sources)
+    ) + sha256(builder_bytes).digest()).hexdigest()
 
     previous_date = ql.Settings.instance().evaluationDate
     ql.Settings.instance().evaluationDate = ql.Date.from_date(asof)
     first_ids: dict[str, int] = {}
     statuses: list[CurveBuildingTradeStatus] = []
-    valuations: list[CurveBuildingFraValuation] = []
+    fra_valuations: list[CurveBuildingFraValuation] = []
+    swap_valuations: list[CurveBuildingSwapValuation] = []
+    curve_inputs = {}
+    fx_rates_by_currency = dict(fx_rates)
     try:
         for ordinal, trade in enumerate(trades, 1):
             trade_id = (trade.get("id") or "").strip()
@@ -346,7 +268,7 @@ def price_curvebuilding_fra_portfolio(
             first_ids[trade_id] = ordinal
             if trade_type == "ForwardRateAgreement":
                 try:
-                    value = _price_fra(
+                    value = price_fra(
                         trade, asof=asof, base_currency=base, role=role,
                         curves=candidate_curves, fixings=fixings, fx_rates=fx_rates,
                     )
@@ -355,16 +277,39 @@ def price_curvebuilding_fra_portfolio(
                         ordinal, trade_id, trade_type, UNSUPPORTED_PRODUCT, str(exc),
                     ))
                 else:
-                    valuations.append(value)
+                    fra_valuations.append(value)
                     statuses.append(CurveBuildingTradeStatus(
                         ordinal, trade_id, trade_type, PRICED,
                         "selected index, discount, and FX market objects were applied",
                     ))
             elif trade_type == "Swap":
-                statuses.append(CurveBuildingTradeStatus(
-                    ordinal, trade_id, trade_type, DEFERRED_SWAP,
-                    "generic deterministic Swap contract/report integration is not in this slice",
-                ))
+                try:
+                    def fx_rate_for_currency(currency: str) -> float:
+                        if currency not in fx_rates_by_currency:
+                            fx_rates_by_currency.update(_fx_rates_to_base(
+                                {currency}, base, role, sources["marketDataFile"], asof,
+                            ))
+                        return fx_rates_by_currency[currency]
+
+                    value = price_source_swap(
+                        trade, asof=asof, base_currency=base, role=role,
+                        curves=candidate_curves, curve_inputs=curve_inputs,
+                        source_identity=source_identity, fixings=fixings,
+                        fx_rate_for_currency=fx_rate_for_currency,
+                        use_at_par_curves=use_at_par_curves,
+                        use_at_par_trades=use_at_par_trades,
+                    )
+                except (CurveBuildingPortfolioError, KeyError, RuntimeError, ValueError) as exc:
+                    statuses.append(CurveBuildingTradeStatus(
+                        ordinal, trade_id, trade_type, DEFERRED_SWAP,
+                        f"generic source Swap pricing deferred: {exc}",
+                    ))
+                else:
+                    swap_valuations.append(value)
+                    statuses.append(CurveBuildingTradeStatus(
+                        ordinal, trade_id, trade_type, PRICED,
+                        "selected source schedules, curves, fixings, and FX were applied",
+                    ))
             else:
                 statuses.append(CurveBuildingTradeStatus(
                     ordinal, trade_id, trade_type, UNSUPPORTED_PRODUCT,
@@ -384,7 +329,9 @@ def price_curvebuilding_fra_portfolio(
     counts = Counter(row.status for row in statuses)
     blockers = []
     if counts[DEFERRED_SWAP]:
-        blockers.append(f"active NPV is incomplete: {counts[DEFERRED_SWAP]} Swap rows are deferred")
+        blockers.append(
+            f"active NPV is incomplete: {counts[DEFERRED_SWAP]} unique Swap rows are deferred"
+        )
     if counts[DUPLICATE_ID]:
         blockers.append(
             f"{counts[DUPLICATE_ID]} duplicate-ID rows use first-occurrence ORE semantics"
@@ -392,12 +339,13 @@ def price_curvebuilding_fra_portfolio(
     if counts[UNSUPPORTED_PRODUCT]:
         blockers.append(f"{counts[UNSUPPORTED_PRODUCT]} product rows could not be priced")
     if "cashflow" in active:
-        blockers.append("active cashflow analytic is not emitted by the FRA-only route")
+        blockers.append("active cashflow analytic is not emitted by the NPV excerpt route")
     blockers.extend(
-        f"active {name} analytic is outside the FRA report slice"
+        f"active {name} analytic is outside the NPV excerpt slice"
         for name in sorted(set(active) - {"npv", "cashflow"})
     )
-    valuations.sort(key=lambda item: item.trade_id)
+    all_valuations = [*fra_valuations, *swap_valuations]
+    all_valuations.sort(key=lambda item: item.trade_id)
     report_rows = tuple(
         replace(
             item.report_row,
@@ -407,13 +355,14 @@ def price_curvebuilding_fra_portfolio(
             and abs(item.report_row.npv_base) < 0.0000005
             else item.report_row.npv_base,
         )
-        for item in valuations
+        for item in all_valuations
     )
     excerpt = render_ore_npv_report(
         report_rows,
         number_format=OreNpvNumberFormat.SOURCE_FIXED,
     )
     return CurveBuildingPortfolioResult(
-        entrypoint, asof, base, hashes, tuple(statuses), tuple(valuations),
-        tuple(sorted(active)), active_outputs, tuple(blockers), excerpt,
+        entrypoint, asof, base, hashes, tuple(statuses), tuple(fra_valuations),
+        tuple(swap_valuations), tuple(sorted(active)), active_outputs,
+        tuple(blockers), excerpt,
     )

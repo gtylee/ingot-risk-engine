@@ -40,8 +40,8 @@ class HistoricalIborCashflow:
     ex_coupon_date: date | None = None
 
     def __post_init__(self) -> None:
-        if self.index_name not in ("EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
-                                   "GBP-LIBOR-3M", "USD-LIBOR-3M"):
+        if self.index_name not in ("EUR-EURIBOR-1M", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
+                                   "GBP-LIBOR-3M", "GBP-LIBOR-6M", "USD-LIBOR-3M"):
             raise ValueError("unsupported named IBOR index")
         for name in ("accrual_start", "accrual_end", "payment_date"):
             _date(getattr(self, name), name)
