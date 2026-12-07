@@ -76,6 +76,21 @@ def test_discount_ratio_curves_reprice_raw_quotes_and_combine_exactly():
                for group in closure.helper_cashflows)
     assert all(dict(group.fx_rates_to_base) == {"EUR": 1.132337, "USD": 1.0}
                for group in closure.helper_cashflows)
+    assert len(closure.rate_helper_cashflows) == 74
+    assert Counter(group.helper_type for group in closure.rate_helper_cashflows) == {
+        "OIS": 29,
+        "Deposit": 9,
+        "FRA": 7,
+        "Swap": 14,
+        "Tenor Basis Swap": 15,
+    }
+    assert sum(len(group.cashflows) for group in closure.rate_helper_cashflows) == 3_163
+    assert {group.curve_id for group in closure.rate_helper_cashflows} == {
+        "GBP1D", "GBP3M", "GBP6M",
+    }
+    assert all(group.base_currency == "GBP"
+               and dict(group.fx_rates_to_base) == {"GBP": 1.0}
+               for group in closure.rate_helper_cashflows)
     eur = build_exposure_eur_closure(
         ExposureEurSources(
             SHARED / "curveconfig.xml",

@@ -20,6 +20,7 @@ from ingot.adapters.ore_input import _parse_portfolio
 from ingot.adapters.ore_market_selection import MarketSelectionError, resolve_pricing_configuration
 from ingot.adapters.report_inputs.curvebuilding_contracts import ORE_SOURCE_COMMIT
 from ingot.adapters.report_inputs.curvebuilding_discountratio_calibration import (
+    _rate_helper_cashflows,
     _resettable_helper_cashflows,
 )
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import _selected_columns
@@ -389,16 +390,23 @@ def build_curvebuilding_discountratio_example(
     settlement_cashflows = tuple(settlement_rows)
     npv_report = _render_npv(pricing_result)
     cashflow_report = _render_fx_cashflow_report(pricing_result, settlement_cashflows)
-    computed_helper_cashflows = _resettable_helper_cashflows(
-        curve_inputs.helper_cashflows, asof=asof,
+    computed_helper_cashflows = (
+        _resettable_helper_cashflows(curve_inputs.helper_cashflows, asof=asof)
+        + _rate_helper_cashflows(curve_inputs.rate_helper_cashflows)
     )
-    missing_helper_count = sum(count for _, count in helper_counts) - len(curve_inputs.helper_cashflows)
+    computed_ledger_count = (
+        len(curve_inputs.helper_cashflows) + len(curve_inputs.rate_helper_cashflows)
+    )
+    computed_row_count = len(computed_helper_cashflows)
+    missing_helper_count = sum(count for _, count in helper_counts) - computed_ledger_count
     unsupported_outputs = (
         ((
             "todaysmarketcalibration_cashflows.csv is incomplete: computed "
-            f"{len(curve_inputs.helper_cashflows)} resettable basis helper ledgers "
-            f"({len(computed_helper_cashflows)} rows); {missing_helper_count} remaining "
-            "RateHelper ledgers do not yet have typed cashflow diagnostics"
+            f"{computed_ledger_count} RateHelper ledgers ({computed_row_count} rows), "
+            f"including {len(curve_inputs.helper_cashflows)} resettable cross-currency "
+            f"and {len(curve_inputs.rate_helper_cashflows)} ordinary domestic ledgers; "
+            f"{missing_helper_count} selected RateHelper ledgers still lack typed "
+            "cashflow diagnostics"
         ),)
         if request.output_todays_market_calibration else ()
     )

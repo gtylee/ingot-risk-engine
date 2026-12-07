@@ -12,6 +12,7 @@ from typing import Mapping
 
 from ingot.adapters.market_inputs.curvebuilding_raw import (
     CurveBuildingRawCashflowGroup,
+    CurveBuildingRawRateHelperCashflowGroup,
     CurveBuildingRawSources,
     build_curvebuilding_raw_curves,
 )
@@ -73,6 +74,7 @@ class DiscountRatioCurveInputs:
     helper_count_by_curve: tuple[tuple[str, int], ...]
     max_abs_helper_residual: float
     helper_cashflows: tuple[CurveBuildingRawCashflowGroup, ...] = ()
+    rate_helper_cashflows: tuple[CurveBuildingRawRateHelperCashflowGroup, ...] = ()
 
     def __post_init__(self) -> None:
         curves = dict(self.curves)
@@ -80,6 +82,7 @@ class DiscountRatioCurveInputs:
         calibrations = tuple(self.calibrations)
         helpers = tuple(self.helper_count_by_curve)
         cashflows = tuple(self.helper_cashflows)
+        rate_cashflows = tuple(self.rate_helper_cashflows)
         selected_ids = {curve_id for _, _, curve_id in selected}
         if (not selected_ids or len(selected_ids) != len(selected)
                 or not selected_ids <= curves.keys()
@@ -93,6 +96,7 @@ class DiscountRatioCurveInputs:
         object.__setattr__(self, "calibrations", calibrations)
         object.__setattr__(self, "helper_count_by_curve", helpers)
         object.__setattr__(self, "helper_cashflows", cashflows)
+        object.__setattr__(self, "rate_helper_cashflows", rate_cashflows)
 
 
 def build_discount_ratio_curve_inputs(
@@ -256,6 +260,7 @@ def build_discount_ratio_curve_inputs(
     return DiscountRatioCurveInputs(
         coverage, curves, selected_tuple, calibrations, report, helper_counts, max_error,
         raw.helper_cashflows,
+        raw.rate_helper_cashflows,
     )
 
 

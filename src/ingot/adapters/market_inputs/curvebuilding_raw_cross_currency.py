@@ -154,7 +154,7 @@ def _cross_currency_curves(
     if flat_resets and not is_resettable:
         raise CurveBuildingRawError("FlatIndexIsResettable requires an active resettable basis convention")
     if is_resettable:
-        eur_fx_curve, eur_fx_pillars = _bootstrap(
+        eur_fx_curve, eur_fx_pillars, _ = _bootstrap(
             "EUR-IN-USD", eur_helpers, asof=resolved_asof,
             day_counter=ql.Actual365Fixed(), extrapolate=True)
         fx_id = f"{spread_id[:3]}-{flat_id[:3]}-FX-CONVENTIONS"
@@ -237,7 +237,7 @@ def _cross_currency_curves(
                 False, True, False,
             )
             eur_helpers.append((key, quote, helper))
-        eur_in_usd, eur_pillars = _bootstrap(
+        eur_in_usd, eur_pillars, _ = _bootstrap(
             "EUR-IN-USD", eur_helpers, asof=resolved_asof,
             day_counter=ql.Actual365Fixed(), extrapolate=True)
 
@@ -253,7 +253,7 @@ def _cross_currency_curves(
             False, True,
         )
         gbp_helpers.append((key, quote, helper))
-    gbp_in_usd, gbp_pillars = _bootstrap(
+    gbp_in_usd, gbp_pillars, _ = _bootstrap(
         "GBP-IN-USD", gbp_helpers, asof=resolved_asof,
         day_counter=ql.Actual365Fixed(), extrapolate=True)
 

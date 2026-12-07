@@ -9,6 +9,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawClosure,
     CurveBuildingRawError,
     CurveBuildingRawPillar,
+    CurveBuildingRawRateHelperCashflowGroup,
     CurveBuildingRawSources,
 )
 from ingot.adapters.market_inputs.curvebuilding_raw_worker import _worker, build_curvebuilding_raw_curves
@@ -23,6 +24,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
 __all__ = [
     "CurveBuildingRawError",
     "CurveBuildingRawCashflowGroup",
+    "CurveBuildingRawRateHelperCashflowGroup",
     "CurveBuildingRawSources",
     "CurveBuildingRawPillar",
     "CurveBuildingRawClosure",

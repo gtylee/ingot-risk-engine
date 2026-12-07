@@ -7,6 +7,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawError,
+    RawRateHelperEntry,
     _CURVE_RECIPES,
     _period,
 )
@@ -23,8 +24,8 @@ def _domestic_helpers(
     quote_values: Mapping[str, float],
     discount: ql.YieldTermStructure | None,
     projection: ql.YieldTermStructure | None = None,
-) -> list[tuple[str, float, ql.RateHelper]]:
-    entries: list[tuple[str, float, ql.RateHelper]] = []
+) -> list[RawRateHelperEntry]:
+    entries: list[RawRateHelperEntry] = []
     if curve_id == "GBP1D":
         index = ql.Sonia()
         for key in _CURVE_RECIPES[curve_id][0][2]:
@@ -43,7 +44,7 @@ def _domestic_helpers(
             tenor = key.rsplit("/", 1)[1]
             index = ql.GBPLibor(_period(tenor))
             quote = quote_values[key]
-            entries.append((key, quote, _deposit(quote, tenor, index, 0)))
+            entries.append((key, quote, _deposit(quote, tenor, index, 0), index))
         if "BASIS_SWAP/BASIS_SPREAD/6M/3M/GBP/1Y" in quote_values:
             base_index = ql.GBPLibor(ql.Period(3, ql.Months))
             if discount is None or projection is None:
@@ -72,13 +73,13 @@ def _domestic_helpers(
             tenor = key.rsplit("/", 1)[1]
             index = ql.GBPLibor(_period(tenor))
             quote = quote_values[key]
-            entries.append((key, quote, _deposit(quote, tenor, index, 0)))
+            entries.append((key, quote, _deposit(quote, tenor, index, 0), index))
         index = ql.GBPLibor(ql.Period(6, ql.Months))
         for key in _CURVE_RECIPES[curve_id][1][2]:
             start = key.split("/")[-2]
             months = int(start[:-1]) * (12 if start.endswith("Y") else 1)
             quote = quote_values[key]
-            entries.append((key, quote, ql.FraRateHelper(quote, months, index)))
+            entries.append((key, quote, ql.FraRateHelper(quote, months, index), index))
         for key in _CURVE_RECIPES[curve_id][2][2]:
             tenor = key.rsplit("/", 1)[1]
             quote = quote_values[key]

@@ -12,8 +12,11 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.market_builders.helper_curve import bootstrap_helper_curve
 from ingot.market_builders.resettable_cross_currency import ResettableBasisHelperCashflows
+from ingot.adapters.market_inputs.curvebuilding_raw_rate_cashflows import (
+    CurveBuildingRawRateHelperCashflowGroup,
+    rate_helper_cashflows,
+)
 
 
 def _series(prefix: str, tenors: tuple[str, ...]) -> tuple[str, ...]:
@@ -22,6 +25,13 @@ def _series(prefix: str, tenors: tuple[str, ...]) -> tuple[str, ...]:
 
 class CurveBuildingRawError(ValueError):
     """Raw source does not match a supported CurveBuilding recipe."""
+
+
+RawRateHelperEntry = (
+    tuple[str, float, ql.RateHelper]
+    | tuple[str, float, ql.RateHelper, ql.IborIndex]
+)
+
 
 @dataclass(frozen=True, slots=True)
 class CurveBuildingRawSources:
@@ -66,6 +76,7 @@ class CurveBuildingRawCashflowGroup:
         object.__setattr__(self, "base_currency", self.base_currency.upper())
         object.__setattr__(self, "fx_rates_to_base", rates)
 
+
 @dataclass(frozen=True, slots=True)
 class CurveBuildingRawClosure:
     """Frozen curve nodes and independent rate-helper repricing evidence."""
@@ -76,6 +87,7 @@ class CurveBuildingRawClosure:
     source_sha256: tuple[tuple[str, str], ...]
     recipe: str
     helper_cashflows: tuple[CurveBuildingRawCashflowGroup, ...] = ()
+    rate_helper_cashflows: tuple[CurveBuildingRawRateHelperCashflowGroup, ...] = ()
 
     def __post_init__(self) -> None:
         nodes = tuple(
@@ -117,12 +129,17 @@ class CurveBuildingRawClosure:
         object.__setattr__(self, "pillars", tuple(self.pillars))
         object.__setattr__(self, "source_sha256", tuple(self.source_sha256))
         helper_cashflows = tuple(self.helper_cashflows)
-        identities = [(row.curve_id, row.helper.quote_key) for row in helper_cashflows]
+        rate_helper_cashflows = tuple(self.rate_helper_cashflows)
+        identities = ([(row.curve_id, row.helper.quote_key) for row in helper_cashflows]
+                      + [(row.curve_id, row.quote_key) for row in rate_helper_cashflows])
         if (len(identities) != len(set(identities))
                 or any(row.curve_id not in {curve_id for curve_id, _ in nodes}
-                       for row in helper_cashflows)):
+                       for row in helper_cashflows)
+                or any(row.curve_id not in {curve_id for curve_id, _ in nodes}
+                       for row in rate_helper_cashflows)):
             raise ValueError("raw CurveBuilding helper cashflow identities are invalid")
         object.__setattr__(self, "helper_cashflows", helper_cashflows)
+        object.__setattr__(self, "rate_helper_cashflows", rate_helper_cashflows)
 
     @property
     def curves(self) -> Mapping[str, ql.YieldTermStructure]:
@@ -254,29 +271,66 @@ def _as_date(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 
-
-
-
-
-
 def _bootstrap(
     curve_id: str,
-    entries: list[tuple[str, float, ql.RateHelper]],
+    entries: list[RawRateHelperEntry],
     *,
     asof: ql.Date,
     day_counter: ql.DayCounter,
     extrapolate: bool,
-) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...]]:
+    cashflow_base_currency: str | None = None,
+    cashflow_discount_curve: ql.YieldTermStructure | None = None,
+) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...],
+           tuple[CurveBuildingRawRateHelperCashflowGroup, ...]]:
     rows = tuple((key, quote, helper,
                   10000.0 if key.startswith("FXFWD/") else 1.0)
-                 for key, quote, helper in entries)
+                 for key, quote, helper, *_ in entries)
+    if not curve_id or not rows or asof.serialNumber() <= 0:
+        raise CurveBuildingRawError("curve identity, helpers, and as-of date are required")
+    if any(not key or not math.isfinite(quote) or not isinstance(helper, ql.RateHelper)
+           or helper.latestDate() <= asof for key, quote, helper, _ in rows):
+        raise CurveBuildingRawError("raw helper curve input is invalid")
+    dates = [asof]
+    dates.extend(helper.latestDate() for _, _, helper, _ in rows)
     try:
-        curve, repriced = bootstrap_helper_curve(
-            curve_id, rows, asof=asof, day_counter=day_counter,
-            extrapolate=extrapolate, residual_limit=_RESIDUAL_LIMIT)
+        # Keep this exact bootstrap object alive through cashflow extraction. RateHelper
+        # instruments retain a non-owning term-structure pointer in SWIG, so using them
+        # after freezing the curve can dereference a released native object.
+        bootstrap_curve = ql.PiecewiseLogLinearDiscount(
+            asof, [helper for _, _, helper, _ in rows], day_counter)
+        if extrapolate:
+            bootstrap_curve.enableExtrapolation()
+        bootstrap_curve.discount(max(helper.latestDate() for _, _, helper, _ in rows))
+        pillars = []
+        for identity, quote, helper, scale in rows:
+            implied = float(helper.impliedQuote()) * scale
+            residual = float(helper.quoteError()) * scale
+            if (not math.isfinite(implied) or not math.isfinite(residual)
+                    or abs(residual) > _RESIDUAL_LIMIT):
+                raise ValueError(f"{curve_id} helper failed quote repricing at {identity}")
+            pillars.append(CurveBuildingRawPillar(
+                curve_id, identity, quote, _as_date(helper.latestDate()), implied, residual))
+        ordinary_groups = ()
+        if cashflow_base_currency is not None:
+            cashflow_curve = (
+                cashflow_discount_curve
+                if cashflow_discount_curve is not None else bootstrap_curve
+            )
+            ordinary_groups = tuple(
+                group for key, quote, helper, *metadata in entries
+                if (group := rate_helper_cashflows(
+                    curve_id, key, quote, helper,
+                    metadata[0] if metadata else None,
+                    asof=asof,
+                    curve=bootstrap_curve,
+                    discount_curve=cashflow_curve,
+                    base_currency=cashflow_base_currency,
+                )) is not None
+            )
+        node_dates = sorted(set(dates))
+        frozen = DiscountCurveNodes.from_quantlib(
+            node_dates, [bootstrap_curve.discount(day) for day in node_dates]
+        ).to_quantlib(day_counter, extrapolate=extrapolate)
+        return frozen, tuple(pillars), ordinary_groups
     except ValueError as exc:
         raise CurveBuildingRawError(str(exc)) from exc
-    pillars = tuple(CurveBuildingRawPillar(
-        curve_id, item.quote_key, item.quote, item.maturity,
-        item.implied_quote, item.residual) for item in repriced)
-    return curve, pillars

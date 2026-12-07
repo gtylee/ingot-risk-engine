@@ -107,20 +107,34 @@ def test_original_discount_ratio_example_closes_all_selected_curves(example):
     assert not coverage.blocked_columns
     assert not example.complete
     assert example.unsupported_outputs == (
-        "todaysmarketcalibration_cashflows.csv is incomplete: computed 11 resettable "
-        "basis helper ledgers (2998 rows); 191 remaining RateHelper ledgers do not yet "
-        "have typed cashflow diagnostics",
+        "todaysmarketcalibration_cashflows.csv is incomplete: computed 85 RateHelper "
+        "ledgers (6161 rows), including 11 resettable cross-currency and 74 ordinary "
+        "domestic ledgers; 117 selected RateHelper ledgers still lack typed cashflow "
+        "diagnostics",
     )
     assert example.market_calibration_cashflows_report is None
-    assert len(example.computed_helper_cashflows) == 2_998
-    assert len({row.md_label for row in example.computed_helper_cashflows}) == 11
-    assert {row.market_object_id for row in example.computed_helper_cashflows} == {"EUR-IN-USD"}
-    assert {row.rate_helper_type for row in example.computed_helper_cashflows} == {
-        "XCCY Resettable Swap",
+    assert len(example.computed_helper_cashflows) == 6_161
+    resettable_rows = tuple(row for row in example.computed_helper_cashflows
+                            if row.rate_helper_type == "XCCY Resettable Swap")
+    assert len(resettable_rows) == 2_998
+    assert len({row.md_label for row in resettable_rows}) == 11
+    assert {row.market_object_id for row in resettable_rows} == {"EUR-IN-USD"}
+    assert all(row.base_currency == "USD" for row in resettable_rows)
+    ordinary_rows = tuple(row for row in example.computed_helper_cashflows
+                          if row.rate_helper_type != "XCCY Resettable Swap")
+    assert Counter(row.rate_helper_type for row in ordinary_rows) == {
+        "Deposit": 27,
+        "FRA": 42,
+        "OIS": 496,
+        "Swap": 624,
+        "Tenor Basis Swap": 1_974,
     }
-    assert all(row.base_currency == "USD" for row in example.computed_helper_cashflows)
+    assert len({(row.market_object_id, row.md_label) for row in ordinary_rows}) == 74
+    assert {row.market_object_id for row in ordinary_rows} == {"GBP1D", "GBP3M", "GBP6M"}
+    assert all(row.base_currency == "GBP" and row.fx_rate_local_base == 1.0
+               for row in ordinary_rows)
     assert len({(row.market_object_id, row.md_label, row.leg_no, row.cashflow_no)
-                for row in example.computed_helper_cashflows}) == 2_998
+                for row in example.computed_helper_cashflows}) == 6_161
     assert all(row.present_value == pytest.approx(row.amount * row.discount_factor, abs=1e-8)
                for row in example.computed_helper_cashflows)
     assert dict(example.report_output_names) == {

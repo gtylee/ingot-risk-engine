@@ -62,3 +62,48 @@ helper-bearing curves still require complete typed cash-flow rows. This report
 builder returns CSV contents and metadata but is not connected to the CLI or
 writing files. Tests build it directly from the original raw inputs. No native
 ORE executable or historical report output was used.
+
+## DiscountRatio helper cashflow checkpoint
+
+The raw `ore_discountratio_eur.xml` path now extracts ordinary helper cashflows
+while the calibrated QuantLib curve and its helper instruments are still live.
+The extract uses each helper's dates, quote, and exposed swap legs; deposit and
+FRA coupons use the resolved index and the helper's calibrated projection curve.
+The report adapter only maps those typed values to `CalibrationCashflow`.
+Together with the existing resettable EUR/USD ledger, the current result has
+85 helper ledgers and 6,161 rows: 11 resettable cross-currency ledgers (2,998
+rows) and 74 domestic GBP ledgers (3,163 rows).
+
+A separate post-build check against the saved pinned ORE report found exact
+row keys, multiplicity, and text fields for all 6,161 computed rows. Numeric
+values passed the existing per-field gates without widening them: amount and
+present value use `atol=1e-8, rtol=1e-12`; coupon, accrual, fixing value, and
+discount factor use `atol=5.1e-11`; notional uses `atol=5.1e-5`; local-to-base
+FX conversion is exact. The largest absolute differences were `4.27e-7` for
+amount, `1.60e-7` for present value, `1.65e-7` for base present value,
+`5.00e-11` for discount factor, `4.99e-11` for coupon and fixing value, and
+`4.95e-5` for notional. The saved report was read only after the independent
+raw-input calculation; no reference rows are used by INGOT at runtime.
+The compared artifact is the saved
+`Examples/CurveBuilding/Output/discountratio/eur_base/todaysmarketcalibration_cashflows.csv`
+from pinned ORE source `bf423b2bfe863914618ff8062a28c58038a0d0ab`, SHA-256
+`1ac79da1c324a40a88170e792d56a74fa1f74e1c07c130ebae343809a68c86c7`.
+
+The full requested cashflow report remains incomplete. The pinned report has
+117 remaining helper ledgers and 4,310 rows:
+
+| Helper type | Ledgers | Rows |
+| --- | ---: | ---: |
+| Deposit | 10 | 30 |
+| FRA | 12 | 72 |
+| OIS | 50 | 640 |
+| Swap | 29 | 2,016 |
+| XCCY Swap | 12 | 1,544 |
+| FX Forward | 4 | 8 |
+
+Those rows are outside the three GBP domestic curve builders and the already
+supported resettable EUR/USD builder. A raw market-quote mutation still stops
+at the existing USD/EUR prerequisite source binding (`market differs from
+pinned Exposure source`); this checkpoint does not change that market builder.
+Accordingly, the case keeps `market_calibration_cashflows_report=None` and
+`complete=False` until those additional source-bound ledgers are available.

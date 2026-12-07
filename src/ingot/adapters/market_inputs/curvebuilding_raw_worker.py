@@ -15,6 +15,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawClosure,
     CurveBuildingRawError,
     CurveBuildingRawPillar,
+    CurveBuildingRawRateHelperCashflowGroup,
     CurveBuildingRawSources,
     _ASOF,
     _as_date,
@@ -32,6 +33,9 @@ from ingot.adapters.market_inputs.curvebuilding_raw_validation import (
 )
 from ingot.adapters.market_inputs.curvebuilding_raw_cross_currency import _cross_currency_curves
 from ingot.adapters.market_inputs.curvebuilding_raw_domestic import _domestic_helpers
+from ingot.adapters.market_inputs.curvebuilding_raw_rate_cashflows import (
+    CurveBuildingRateHelperCashflow,
+)
 
 def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosure:
     if sources.asof != _ASOF:
@@ -79,16 +83,20 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
     ql.IborCoupon.createAtParCoupons()
     curves_built: dict[str, ql.YieldTermStructure] = {}
     pillars: list[CurveBuildingRawPillar] = []
+    rate_helper_cashflows = []
     for curve_id in domestic_ids:
         discount_id = None if curve_id.endswith("1D") else curve_id[:3] + "1D"
         discount = curves_built.get(discount_id) if discount_id else None
         projection = curves_built.get("GBP6M") if curve_id == "GBP3M" else None
         entries = _domestic_helpers(curve_id, quote_values, discount, projection)
-        curve, curve_pillars = _bootstrap(
+        curve, curve_pillars, curve_cashflows = _bootstrap(
             curve_id, entries, asof=ql.Date.from_date(sources.asof),
-            day_counter=ql.Actual365Fixed(), extrapolate=True)
+            day_counter=ql.Actual365Fixed(), extrapolate=True,
+            cashflow_base_currency=curve_id[:3] if recipe == "discount-ratio" else None,
+            cashflow_discount_curve=discount)
         curves_built[curve_id] = curve
         pillars.extend(curve_pillars)
+        rate_helper_cashflows.extend(curve_cashflows)
     helper_cashflows = ()
     if recipe == "discount-ratio":
         cross_curves, cross_pillars, helper_cashflows = _cross_currency_curves(
@@ -112,7 +120,7 @@ def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosu
         hashes.append(("fixingDataFile", sha256(fixing_raw).hexdigest()))
     return CurveBuildingRawClosure(
         sources.asof, tuple(node_data), tuple(pillars), tuple(hashes), recipe,
-        helper_cashflows,
+        helper_cashflows, tuple(rate_helper_cashflows),
     )
 
 def build_curvebuilding_raw_curves(sources: CurveBuildingRawSources) -> CurveBuildingRawClosure:
@@ -154,6 +162,8 @@ def build_curvebuilding_raw_curves(sources: CurveBuildingRawSources) -> CurveBui
             date.fromisoformat(data["asof"]), nodes, pillars,
             tuple(tuple(item) for item in data["source_sha256"]), data["recipe"],
             tuple(_helper_cashflow_group(row) for row in data.get("helper_cashflows", ())),
+            tuple(_rate_helper_cashflow_group(row)
+                  for row in data.get("rate_helper_cashflows", ())),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise CurveBuildingRawError("raw CurveBuilding worker returned an invalid closure") from exc
@@ -219,6 +229,40 @@ def _worker() -> None:
             }
             for group in result.helper_cashflows
         ],
+        "rate_helper_cashflows": [
+            {
+                "curve_id": group.curve_id,
+                "helper_type": group.helper_type,
+                "base_currency": group.base_currency,
+                "fx_rates_to_base": group.fx_rates_to_base,
+                "quote_key": group.quote_key,
+                "pillar_date": group.pillar_date.isoformat(),
+                "cashflows": [
+                    {
+                        "leg_no": flow.leg_no,
+                        "cashflow_no": flow.cashflow_no,
+                        "pay_date": flow.pay_date.isoformat(),
+                        "currency": flow.currency,
+                        "amount": flow.amount,
+                        "discount_factor": flow.discount_factor,
+                        "flow_type": flow.flow_type,
+                        "coupon": flow.coupon,
+                        "accrual": flow.accrual,
+                        "accrual_start_date": flow.accrual_start_date.isoformat()
+                            if flow.accrual_start_date else None,
+                        "accrual_end_date": flow.accrual_end_date.isoformat()
+                            if flow.accrual_end_date else None,
+                        "accrued_amount": flow.accrued_amount,
+                        "fixing_date": flow.fixing_date.isoformat()
+                            if flow.fixing_date else None,
+                        "fixing_value": flow.fixing_value,
+                        "notional": flow.notional,
+                    }
+                    for flow in group.cashflows
+                ],
+            }
+            for group in result.rate_helper_cashflows
+        ],
     }))
 
 
@@ -248,4 +292,24 @@ def _helper_cashflow_group(row: dict) -> CurveBuildingRawCashflowGroup:
     return CurveBuildingRawCashflowGroup(
         row["curve_id"], row["helper_type"], row["base_currency"],
         tuple(tuple(item) for item in row["fx_rates_to_base"]), helper,
+    )
+
+
+def _rate_helper_cashflow_group(row: dict) -> CurveBuildingRawRateHelperCashflowGroup:
+    return CurveBuildingRawRateHelperCashflowGroup(
+        row["curve_id"], row["helper_type"], row["base_currency"],
+        tuple(tuple(item) for item in row["fx_rates_to_base"]), row["quote_key"],
+        date.fromisoformat(row["pillar_date"]),
+        tuple(CurveBuildingRateHelperCashflow(
+            flow["leg_no"], flow["cashflow_no"], date.fromisoformat(flow["pay_date"]),
+            flow["currency"], flow["amount"], flow["discount_factor"], flow["flow_type"],
+            flow["coupon"], flow["accrual"],
+            date.fromisoformat(flow["accrual_start_date"])
+                if flow["accrual_start_date"] else None,
+            date.fromisoformat(flow["accrual_end_date"])
+                if flow["accrual_end_date"] else None,
+            flow["accrued_amount"],
+            date.fromisoformat(flow["fixing_date"]) if flow["fixing_date"] else None,
+            flow["fixing_value"], flow["notional"],
+        ) for flow in row["cashflows"]),
     )

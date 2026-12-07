@@ -10,6 +10,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawCashflowGroup,
+    CurveBuildingRawRateHelperCashflowGroup,
 )
 from ingot.adapters.report_inputs.curvebuilding_contracts import CurveBuildingCurvesCoverage
 from ingot.adapters.report_inputs.curvebuilding_discountratio_contracts import UnsupportedDiscountRatioExample
@@ -108,6 +109,33 @@ def _resettable_helper_cashflows(
     return tuple(rows)
 
 
+def _rate_helper_cashflows(
+    groups: tuple[CurveBuildingRawRateHelperCashflowGroup, ...],
+) -> tuple[CalibrationCashflow, ...]:
+    """Bind already computed ordinary helper rows to the established report type."""
+    rows: list[CalibrationCashflow] = []
+    for group in groups:
+        fx_roles = dict(group.fx_rates_to_base)
+        for flow in group.cashflows:
+            try:
+                fx = float(fx_roles[flow.currency])
+            except KeyError as exc:
+                raise UnsupportedDiscountRatioExample(
+                    f"helper currency {flow.currency} has no selected local-to-base FX role"
+                ) from exc
+            present_value = flow.amount * flow.discount_factor
+            rows.append(CalibrationCashflow(
+                group.curve_id, group.pillar_date, group.helper_type,
+                group.quote_key, flow.cashflow_no, flow.leg_no,
+                flow.pay_date, flow.flow_type, flow.amount, flow.currency,
+                flow.coupon, flow.accrual, flow.accrual_start_date,
+                flow.accrual_end_date, flow.accrued_amount, flow.fixing_date,
+                flow.fixing_value, flow.notional, flow.discount_factor,
+                present_value, fx, present_value * fx, group.base_currency,
+            ))
+    return tuple(rows)
+
+
 def _calibrations(
     selected: tuple[tuple[str, str, str], ...],
     curves: Mapping[str, object],
@@ -192,4 +220,7 @@ def _calibrations(
     return tuple(calibrations), counts, max(residuals, default=0.0)
 
 
-__all__ = ["_ql_date", "_selected_curve_ids", "_ratio_dependencies", "_calibrations"]
+__all__ = [
+    "_ql_date", "_selected_curve_ids", "_ratio_dependencies", "_calibrations",
+    "_resettable_helper_cashflows", "_rate_helper_cashflows",
+]
