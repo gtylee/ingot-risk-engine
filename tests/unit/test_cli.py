@@ -7,14 +7,25 @@ import subprocess
 import sys
 from xml.etree import ElementTree as ET
 
+import pytest
+
 from ingot.cli import main
 from ingot import cli as cli_module
+from ingot.adapters import minimal_setup_original_cli as original_cli
+from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 NATIVE_EXAMPLE_INPUT = Path(
     "/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51/Input")
 NATIVE_SHARED_INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Input")
+NATIVE_MINIMAL_SETUP_INPUT = Path(
+    "/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+MINIMAL_SETUP_FILES = (
+    "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
+    "todaysmarket.xml", "market_20160205_flat.txt", "fixings_20160205.txt",
+    "netting.xml", "portfolio_swap.xml", "pricingengine.xml",
+)
 
 
 def _stage_fixture(tmp_path: Path) -> Path:
@@ -28,6 +39,67 @@ def _stage_fixture(tmp_path: Path) -> Path:
     shutil.copytree(NATIVE_EXAMPLE_INPUT, case / "Input")
     shutil.copytree(NATIVE_SHARED_INPUT, examples / "Input")
     return case
+
+
+def _stage_minimal_setup_fixture(
+    tmp_path: Path, *, log_file: str, simulation_active: bool = True,
+) -> tuple[Path, Path, Path]:
+    if not NATIVE_MINIMAL_SETUP_INPUT.is_dir() or not NATIVE_SHARED_INPUT.is_dir():
+        pytest.skip("raw native MinimalSetup input is not available")
+    examples = tmp_path / "Examples"
+    case = examples / "MinimalSetup"
+    input_dir = case / "Input"
+    shared = examples / "Input"
+    input_dir.mkdir(parents=True)
+    shared.mkdir(parents=True)
+    for name in MINIMAL_SETUP_FILES:
+        shutil.copyfile(NATIVE_MINIMAL_SETUP_INPUT / name, input_dir / name)
+    shutil.copyfile(NATIVE_SHARED_INPUT / "pricingengine.xml", shared / "pricingengine.xml")
+    ore = input_dir / "ore.xml"
+    root = ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='logFile']").text = log_file
+    if not simulation_active:
+        for kind in ("simulation", "xva"):
+            root.find(f"./Analytics/Analytic[@type='{kind}']/Parameter[@name='active']").text = "N"
+    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
+    return case, ore, case / "Output"
+
+
+def _block_pricing(monkeypatch) -> None:
+    def unexpected(*args, **kwargs):
+        raise AssertionError("preflight must reject before valuation")
+
+    monkeypatch.setattr(cli_module, "run", unexpected)
+    monkeypatch.setattr(original_cli, "run_original_minimal_setup_cli", unexpected)
+
+
+def _force_generic_route(monkeypatch) -> None:
+    monkeypatch.setattr(
+        cli_module, "dispatch_ore_capability",
+        lambda path, **kwargs: EngineCapabilityDispatch(
+            "test-generic", EngineCapabilityStatus.NOT_APPLICABLE),
+    )
+
+
+def test_minimal_setup_plan_enumerates_generated_publication_files(tmp_path):
+    case, ore, _ = _stage_minimal_setup_fixture(tmp_path, log_file="ingot-run.log")
+    dispatch = cli_module.dispatch_ore_capability(ore, working_directory=case)
+    assert dispatch.status is EngineCapabilityStatus.RESOLVED
+    request = dispatch.request
+    assert request is not None
+
+    names = cli_module._minimal_setup_report_names(request)
+    assert names == (
+        "npv.csv", "flows.csv", "curves.csv",
+        "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv",
+        request.analytics["simulation"]["cubeFile"],
+        request.analytics["simulation"]["aggregationScenarioDataFileName"],
+        request.analytics["xva"]["rawCubeOutputFile"],
+        request.analytics["xva"]["netCubeOutputFile"],
+        "exposure_nettingset_CPTY_A.csv", "exposure_trade_Swap_20y.csv", "xva.csv",
+        "ingot_compatibility_xva.json", "ingot_compatibility_cube.csv",
+        "ingot_compatibility_exposure.csv",
+    )
 
 
 def test_missing_and_extra_arguments_match_ore_failure_channel(capsys):
@@ -114,13 +186,11 @@ def test_cli_rejects_log_collision_with_any_active_report_before_writing(
     original_report = "keep existing NPV report\n"
     (output / "npv.csv").write_text(original_report, encoding="utf-8")
 
-    def valuation_must_not_start(*args, **kwargs):
-        raise AssertionError("validation must reject the collision before valuation")
-
-    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    _force_generic_route(monkeypatch)
+    _block_pricing(monkeypatch)
     assert main([str(ore)]) == 255
     result = capsys.readouterr()
-    assert "logFile collides with active report destination 'npv.csv'" in result.out
+    assert "planned output files collide" in result.out
     assert result.err == ""
     assert sorted(path.name for path in output.iterdir()) == ["npv.csv"]
     assert (output / "npv.csv").read_text(encoding="utf-8") == original_report
@@ -129,29 +199,52 @@ def test_cli_rejects_log_collision_with_any_active_report_before_writing(
 def test_cli_rejects_log_collision_with_active_cube_output_before_writing(
     tmp_path, monkeypatch, capsys,
 ):
-    case = _stage_fixture(tmp_path)
-    ore = case / "Input/ore.xml"
-    root = ET.parse(ore).getroot()
-    root.find("./Setup/Parameter[@name='logFile']").text = "cube.csv.gz"
-    simulation = ET.SubElement(root.find("./Analytics"), "Analytic", {"type": "simulation"})
-    ET.SubElement(simulation, "Parameter", {"name": "active"}).text = "Y"
-    ET.SubElement(simulation, "Parameter", {"name": "cubeFile"}).text = "cube.csv.gz"
-    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
-    output = case / "Output"
+    _, ore, output = _stage_minimal_setup_fixture(tmp_path, log_file="cube.csv.gz")
     output.mkdir()
     original_log = "preserve existing log\n"
     (output / "cube.csv.gz").write_text(original_log, encoding="utf-8")
-
-    def valuation_must_not_start(*args, **kwargs):
-        raise AssertionError("active output collision must be rejected before valuation")
-
-    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    _block_pricing(monkeypatch)
     assert main([str(ore)]) == 255
     result = capsys.readouterr()
-    assert "logFile collides with active report destination 'cube.csv.gz'" in result.out
+    assert "planned output files collide" in result.out
     assert result.err == ""
     assert sorted(path.name for path in output.iterdir()) == ["cube.csv.gz"]
     assert (output / "cube.csv.gz").read_text(encoding="utf-8") == original_log
+
+
+def test_cli_rejects_collision_with_implicit_minimal_setup_manifest(
+    tmp_path, monkeypatch, capsys,
+):
+    _, ore, output = _stage_minimal_setup_fixture(
+        tmp_path, log_file="ingot_minimal_setup_manifest.json", simulation_active=False)
+    output.mkdir()
+    sentinel = output / "ingot_minimal_setup_manifest.json"
+    sentinel.write_text("preserve manifest\n", encoding="utf-8")
+    _block_pricing(monkeypatch)
+
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "planned output files collide" in result.out
+    assert result.err == ""
+    assert sorted(path.name for path in output.iterdir()) == [sentinel.name]
+    assert sentinel.read_text(encoding="utf-8") == "preserve manifest\n"
+
+
+def test_cli_rejects_collision_with_implicit_minimal_setup_xva_report(
+    tmp_path, monkeypatch, capsys,
+):
+    _, ore, output = _stage_minimal_setup_fixture(tmp_path, log_file="xva.csv")
+    output.mkdir()
+    sentinel = output / "xva.csv"
+    sentinel.write_text("preserve XVA report\n", encoding="utf-8")
+    _block_pricing(monkeypatch)
+
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "planned output files collide" in result.out
+    assert result.err == ""
+    assert sorted(path.name for path in output.iterdir()) == [sentinel.name]
+    assert sentinel.read_text(encoding="utf-8") == "preserve XVA report\n"
 
 
 def test_cli_rejects_output_path_escaping_through_ancestor_symlink(
@@ -169,10 +262,8 @@ def test_cli_rejects_output_path_escaping_through_ancestor_symlink(
     root.find("./Setup/Parameter[@name='outputPath']").text = "output-link/Output"
     ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
 
-    def valuation_must_not_start(*args, **kwargs):
-        raise AssertionError("output containment must be checked before valuation")
-
-    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    _force_generic_route(monkeypatch)
+    _block_pricing(monkeypatch)
     assert main([str(ore)]) == 255
     result = capsys.readouterr()
     assert "outputPath must stay within the ORE case directory" in result.out
@@ -198,10 +289,8 @@ def test_cli_rejects_log_ancestor_symlink_escape_before_writing(
     root.find("./Setup/Parameter[@name='logFile']").text = "log-link/keep.log"
     ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
 
-    def valuation_must_not_start(*args, **kwargs):
-        raise AssertionError("log containment must be checked before valuation")
-
-    monkeypatch.setattr(cli_module, "dispatch_ore_capability", valuation_must_not_start)
+    _force_generic_route(monkeypatch)
+    _block_pricing(monkeypatch)
     assert main([str(ore)]) == 255
     result = capsys.readouterr()
     assert "logFile must stay within outputPath after resolving symlinks" in result.out
@@ -215,7 +304,7 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     ore = case / "Input/ore.xml"
     root = ET.parse(ore).getroot()
     root.find("./Setup/Parameter[@name='outputPath']").text = "Published"
-    root.find("./Setup/Parameter[@name='logFile']").text = "ingot-run.log"
+    root.find("./Setup/Parameter[@name='logFile']").text = "logs/ingot-run.log"
     root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='outputFileName']").text = "price.csv"
     root.find("./Analytics/Analytic[@type='cashflow']/Parameter[@name='outputFileName']").text = "cashflows.csv"
     ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
@@ -239,9 +328,28 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     assert result.stderr == ""
     assert (case / "Published/price.csv").is_file()
     assert (case / "Published/cashflows.csv").is_file()
-    log = (case / "Published/ingot-run.log").read_text(encoding="utf-8")
+    log = (case / "Published/logs/ingot-run.log").read_text(encoding="utf-8")
     assert "INGOT run log" in log
     assert "status: complete" in log
     assert "price.csv, cashflows.csv" in log
     assert not (caller_directory / "Published").exists()
     assert not (caller_directory / "Output").exists()
+
+
+def test_cli_rejects_nested_generic_report_destination_before_valuation(
+    tmp_path, monkeypatch, capsys,
+):
+    case = _stage_fixture(tmp_path)
+    ore = case / "Input/ore.xml"
+    root = ET.parse(ore).getroot()
+    root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='outputFileName']").text = (
+        "nested/price.csv")
+    ET.ElementTree(root).write(ore, encoding="utf-8", xml_declaration=True)
+    _force_generic_route(monkeypatch)
+    _block_pricing(monkeypatch)
+
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "report destination must be a plain filename" in result.out
+    assert result.err == ""
+    assert not (case / "Output").exists()

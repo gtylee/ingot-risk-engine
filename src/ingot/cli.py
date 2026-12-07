@@ -1,12 +1,13 @@
 """Command line entry point for INGOT's ORE-file-compatible runner.
 
 The positional invocation and process statuses follow the pinned ORE command
-line. Output reports remain the responsibility of the engine's report layer;
-this module adds only an INGOT run log and command-level status text.
+line. Report contents remain the responsibility of the report writers; this
+module plans their destinations, writes an INGOT run log, and reports status.
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,117 @@ from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability, run
 
 _VERSION = "0.1.0"
 _USAGE = "usage: ingot path/to/ore.xml"
+_MINIMAL_SETUP_CALIBRATION_OUTPUTS = (
+    "todaysmarketcalibration.csv",
+    "todaysmarketcalibration_cashflows.csv",
+)
+_MINIMAL_SETUP_SIMULATION_OUTPUTS = (
+    "exposure_nettingset_CPTY_A.csv",
+    "xva.csv",
+    "ingot_compatibility_xva.json",
+    "ingot_compatibility_cube.csv",
+    "ingot_compatibility_exposure.csv",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CliPublicationPlan:
+    """Complete, validated destination set for one ordinary CLI run."""
+
+    output_dir: Path
+    log_path: Path
+    report_paths: tuple[Path, ...]
+    report_names: tuple[str, ...]
+
+
+def _case_root(ore_xml: Path) -> Path:
+    resolved = Path(ore_xml).resolve()
+    base = resolved.parent.parent if resolved.parent.name.lower() == "input" else resolved.parent
+    return base.resolve()
+
+
+def _parameter_values(parent: ET.Element, label: str) -> dict[str, str]:
+    if any(child.tag != "Parameter" for child in parent):
+        raise ValueError(f"cannot safely plan unrecognized {label} output configuration")
+    values: dict[str, str] = {}
+    for node in parent.findall("./Parameter"):
+        name = node.get("name")
+        if (not name or name in values or node.attrib != {"name": name}
+                or list(node)):
+            raise ValueError(f"cannot safely plan malformed {label} parameters")
+        values[name] = (node.text or "").strip()
+    return values
+
+
+def _minimal_setup_report_names(request) -> tuple[str, ...]:
+    """Inventory every file the ordinary MinimalSetup writer will publish."""
+    request.validate_source_files()
+    analytics = request.analytics
+    deterministic = ("npv", "cashflow", "curves")
+    if not set(deterministic).issubset(analytics):
+        raise ValueError("cannot plan incomplete MinimalSetup deterministic reports")
+    names = [analytics[kind].get("outputFileName", "") for kind in deterministic]
+    if any(not name for name in names):
+        raise ValueError("cannot plan MinimalSetup reports without configured output names")
+    if request.output_todays_market_calibration:
+        names.extend(_MINIMAL_SETUP_CALIBRATION_OUTPUTS)
+    if request.simulation_active:
+        portfolio = ET.parse(request.files["portfolio_swap.xml"]).getroot()
+        trades = portfolio.findall("./Trade")
+        if len(trades) != 1 or not trades[0].get("id"):
+            raise ValueError("cannot safely plan MinimalSetup trade exposure output")
+        trade_id = trades[0].get("id", "")
+        if Path(trade_id).name != trade_id or trade_id in {".", ".."}:
+            raise ValueError("cannot safely plan MinimalSetup trade exposure output")
+        simulation = analytics.get("simulation", {})
+        xva = analytics.get("xva", {})
+        names.extend((
+            simulation.get("cubeFile", ""),
+            simulation.get("aggregationScenarioDataFileName", ""),
+            xva.get("rawCubeOutputFile", ""),
+            xva.get("netCubeOutputFile", ""),
+            *_MINIMAL_SETUP_SIMULATION_OUTPUTS[:1],
+            f"exposure_trade_{trade_id}.csv",
+            *_MINIMAL_SETUP_SIMULATION_OUTPUTS[1:],
+        ))
+    else:
+        names.append("ingot_minimal_setup_manifest.json")
+    return tuple(names)
+
+
+def _ordinary_report_names(root: ET.Element) -> tuple[str, ...]:
+    """Inventory files emitted by the generic report writer, or fail closed."""
+    analytics_blocks = root.findall("./Analytics")
+    if len(analytics_blocks) != 1:
+        raise ValueError("cannot safely plan ordinary outputs without one Analytics block")
+    names: list[str] = []
+    seen_kinds: set[str] = set()
+    analytics = analytics_blocks[0]
+    if any(child.tag != "Analytic" for child in analytics):
+        raise ValueError("cannot safely plan unrecognized Analytics output configuration")
+    for analytic in analytics.findall("./Analytic"):
+        params = _parameter_values(analytic, f"analytic {analytic.get('type')!r}")
+        active = params.get("active", "N").upper()
+        if active not in {"Y", "N"}:
+            raise ValueError(f"analytic {analytic.get('type')!r} active must be Y or N")
+        if active != "Y":
+            continue
+        kind = (analytic.get("type") or "").strip()
+        if kind not in {"npv", "cashflow"}:
+            raise ValueError(f"cannot safely plan active analytic {kind!r}")
+        if kind in seen_kinds:
+            raise ValueError(f"cannot safely plan duplicate active analytic {kind!r}")
+        seen_kinds.add(kind)
+        allowed = {"active", "outputFileName"} | ({"baseCurrency"} if kind == "npv" else set())
+        if set(params) - allowed:
+            raise ValueError(f"cannot safely plan unrepresented active {kind} parameters")
+        filename = params.get("outputFileName", "")
+        if not filename:
+            raise ValueError(f"cannot determine outputFileName for active {kind} analytic")
+        names.append(filename)
+    if not names:
+        raise ValueError("cannot plan ordinary outputs without an active report")
+    return tuple(names)
 
 
 class _IngotArgumentParser(argparse.ArgumentParser):
@@ -37,26 +149,33 @@ def _error(message: str) -> int:
     return 255
 
 
-def _cli_log_configuration(ore_xml: Path) -> tuple[Path, Path, tuple[str, ...]]:
-    """Resolve log and active report destinations from the ORE case root."""
+def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
+    """Resolve the complete ordinary output inventory before valuation."""
     ore_xml = Path(ore_xml).resolve()
     root = ET.parse(ore_xml).getroot()
-    setup = {
-        node.get("name"): (node.text or "").strip()
-        for node in root.findall("./Setup/Parameter")
-    }
-    logging = {
-        node.get("name"): (node.text or "").strip()
-        for node in root.findall("./Logging/Parameter")
-    }
-    case_root = ore_xml.parent.parent if ore_xml.parent.name.lower() == "input" else ore_xml.parent
-    case_root = case_root.resolve()
+    setup_blocks = root.findall("./Setup")
+    if len(setup_blocks) != 1:
+        raise ValueError("cannot safely plan ordinary outputs without one Setup block")
+    logging_blocks = root.findall("./Logging")
+    if len(logging_blocks) > 1:
+        raise ValueError("cannot safely plan ordinary outputs with multiple Logging blocks")
+    setup = _parameter_values(setup_blocks[0], "Setup")
+    logging = _parameter_values(logging_blocks[0], "Logging") if logging_blocks else {}
+    case_root = _case_root(ore_xml)
     configured_output = Path(setup.get("outputPath") or "Output")
     output_candidate = (configured_output if configured_output.is_absolute()
                         else case_root / configured_output)
     output_dir = output_candidate.resolve()
     if not output_dir.is_relative_to(case_root):
         raise ValueError("outputPath must stay within the ORE case directory")
+    request = dispatch.request
+    if request is not None and output_dir != request.output_root:
+        raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
+
+    if request is not None:
+        report_names = _minimal_setup_report_names(request)
+    else:
+        report_names = _ordinary_report_names(root)
 
     log_name = logging.get("logFile") or setup.get("logFile") or "log.txt"
     name = Path(log_name)
@@ -71,30 +190,22 @@ def _cli_log_configuration(ore_xml: Path) -> tuple[Path, Path, tuple[str, ...]]:
     if log_target.exists() and not log_target.is_file():
         raise ValueError(f"logFile must name a file: {log_target}")
 
-    reports: list[str] = []
-    report_targets: list[tuple[str, Path]] = []
-    output_parameters = {"outputFileName", "cubeFile", "aggregationScenarioDataFileName"}
-    for analytic in root.findall("./Analytics/Analytic"):
-        params = {
-            node.get("name"): (node.text or "").strip()
-            for node in analytic.findall("./Parameter")
-        }
-        if params.get("active", "N").upper() != "Y":
-            continue
-        for parameter, filename in params.items():
-            if parameter not in output_parameters and not parameter.endswith("OutputFile"):
-                continue
-            if not filename:
-                continue
-            reports.append(filename)
-            report_name = Path(filename)
-            report_candidate = (report_name if report_name.is_absolute()
-                                else output_dir / report_name)
-            report_targets.append((filename, report_candidate.resolve()))
-    for filename, report_target in report_targets:
-        if report_target.as_posix().casefold() == log_target.as_posix().casefold():
-            raise ValueError(f"logFile collides with active report destination {filename!r}")
-    return output_dir, log_target, tuple(reports)
+    report_targets: list[Path] = []
+    for filename in report_names:
+        report_name = Path(filename)
+        if (not filename or report_name.is_absolute() or ".." in report_name.parts
+                or report_name.name != filename):
+            raise ValueError(f"report destination must be a plain filename: {filename!r}")
+        report_target = (output_dir / report_name).resolve()
+        if not report_target.is_relative_to(output_dir):
+            raise ValueError(f"report destination escapes outputPath: {filename!r}")
+        report_targets.append(report_target)
+
+    all_targets = [*report_targets, log_target]
+    canonical = [target.as_posix().casefold() for target in all_targets]
+    if len(canonical) != len(set(canonical)):
+        raise ValueError("planned output files collide")
+    return CliPublicationPlan(output_dir, log_target, tuple(report_targets), report_names)
 
 
 def _write_cli_log(
@@ -102,10 +213,10 @@ def _write_cli_log(
     *,
     status: str,
     message: str,
-    configuration: tuple[Path, Path, tuple[str, ...]],
+    configuration: CliPublicationPlan,
 ) -> None:
     """Publish a small, explicitly INGOT-specific log beside requested files."""
-    output_dir, target, reports = configuration
+    output_dir, target = configuration.output_dir, configuration.log_path
     if target.is_symlink():
         raise ValueError(f"logFile must not be a symlink: {target}")
     resolved_target = target.resolve()
@@ -117,7 +228,7 @@ def _write_cli_log(
         f"version: {_VERSION}",
         f"status: {status}",
         f"input: {ore_xml}",
-        f"requested reports: {', '.join(reports) if reports else '(none declared)' }",
+        f"planned reports: {', '.join(configuration.report_names)}",
         f"message: {message}",
     )
     descriptor, temporary = tempfile.mkstemp(
@@ -133,10 +244,11 @@ def _write_cli_log(
 
 def _ordinary_run(ore_xml: Path) -> int:
     try:
-        configuration = _cli_log_configuration(ore_xml)
-        dispatch = dispatch_ore_capability(ore_xml)
+        dispatch = dispatch_ore_capability(
+            ore_xml, working_directory=_case_root(Path(ore_xml)))
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
+        configuration = _plan_ordinary_publication(ore_xml, dispatch)
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
 

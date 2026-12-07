@@ -58,8 +58,7 @@ INGOT Priced 2 trade(s); wrote requested reports.
 Both exited 0 with empty stderr. INGOT also writes the configured `Output/log.txt`
 after successful valuation. It is clearly marked as an INGOT run log and records
 completion and requested report names; it does not imitate ORE's timestamped
-engine trace. INGOT rejects a configured `logFile` containing `..` so the run
-log stays below `outputPath`; this check happens before valuation.
+engine trace.
 
 The fresh native output directory contained ten files:
 
@@ -123,9 +122,24 @@ acceptance check with:
 /private/tmp/pythonore-venv/bin/python -m pytest -q tests/integration/test_pinned_example51_launcher.py
 ```
 
-The CLI resolves `outputPath` from the same XML case root as the report reader,
-even when invoked from another working directory. Before valuation it also
-rejects output roots that resolve outside that case directory, including
-existing ancestor symlinks; log destinations that resolve outside
-`outputPath` or collide with an active report are rejected before report files
-can be written or replaced.
+## Output planning before valuation
+
+Before a supported ordinary route starts valuation, the CLI builds and validates
+the full set of destinations it will publish. Generic pricing plans each active
+NPV or cashflow filename. The MinimalSetup route plans the configured
+deterministic reports, enabled market-calibration reports, configured
+simulation cube and scenario files, fixed XVA and exposure reports, and the
+route's generated manifest. With simulation disabled, it plans
+`ingot_minimal_setup_manifest.json`; with simulation active, it plans the
+compatibility XVA, cube, and exposure diagnostics. These are filenames the
+route actually writes. Unsupported analytics and unknown report configurations
+fail closed rather than receiving placeholder files.
+
+The CLI rejects collisions between the log and any configured or generated
+report, including case-only filename differences. It also rejects report names
+that are not plain filenames, output roots outside the ORE case directory, and
+log paths outside `outputPath` after resolving symlinks. A nested log path is
+allowed when it remains inside the output folder. These checks happen before
+valuation and before any existing destination can be replaced. MinimalSetup
+dispatch resolves its relative input files from the same XML case root, even
+when the command is launched from another working directory.

@@ -416,7 +416,8 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         'todaysmarketcalibration_cashflows.csv','ingot_compatibility_xva.json',
         'ingot_compatibility_cube.csv','ingot_compatibility_exposure.csv',
         'rawcube-custom.csv','netcube-custom.csv','exposure_nettingset_CPTY_A.csv',
-        'exposure_trade_Swap_20y.csv','xva.csv','cube-custom.csv.gz','scenarios-custom.csv.gz'}
+        'exposure_trade_Swap_20y.csv','xva.csv','cube-custom.csv.gz','scenarios-custom.csv.gz',
+        'log.txt'}
     calibration=(output/'todaysmarketcalibration.csv').read_text()
     assert len(calibration.splitlines())==223
     helper_cashflows=(output/'todaysmarketcalibration_cashflows.csv').read_text()
