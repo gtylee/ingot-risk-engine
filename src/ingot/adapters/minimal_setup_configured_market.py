@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
@@ -18,7 +19,11 @@ from ingot.adapters.model_inputs.minimal_setup import (
 )
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.conventions.indices import resolve_index
+from ingot.curve_views import ModelClockCurveView
 from ingot.errors import UnsupportedInputError
+from ingot.market_builders.quantlib_curve_mapping import (
+    QuantLibCurveMapping, map_quantlib_yield_curve,
+)
 from ingot.market_types import BuiltMarket, MarketSnapshot, ResolvedMarketRole
 
 
@@ -60,6 +65,70 @@ def _market_economics(market: BuiltMarket) -> tuple:
         tuple(market.index_overrides.items()),
         market.provenance,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class MinimalSetupCurrencyCurveViews:
+    """Discount and projection mappings bound to one selected currency/index role."""
+
+    currency: str
+    index_name: str
+    discount_reference: str
+    projection_reference: str
+    role: ResolvedMarketRole
+    source_hashes: tuple[tuple[str, str], ...]
+    simulation_sha256: str
+    discount_mapping: QuantLibCurveMapping
+    projection_mapping: QuantLibCurveMapping
+
+    def __post_init__(self) -> None:
+        hashes = tuple(sorted(self.source_hashes))
+        discount = self.role.objects["DiscountingCurves"].values.get(self.currency)
+        projection = self.role.objects["IndexForwardingCurves"].values.get(self.index_name)
+        identity = sha256(repr((hashes, self.simulation_sha256, self.role, self.discount_reference,
+                                self.index_name, self.projection_reference)).encode()).hexdigest()
+        if (discount != self.discount_reference or projection != self.projection_reference
+                or self.discount_mapping.role != "discount"
+                or self.projection_mapping.role != "projection"
+                or self.discount_mapping.snapshot.source_identity
+                   != f"minimal-setup:{identity}:{self.discount_reference}"
+                or self.projection_mapping.snapshot.source_identity
+                   != f"minimal-setup:{identity}:{self.projection_reference}"
+                or self.discount_mapping.snapshot.reference_date
+                   != self.projection_mapping.snapshot.reference_date
+                or self.discount_mapping.snapshot.through_date
+                   != self.projection_mapping.snapshot.through_date
+                or resolve_index(self.index_name).currency != self.currency
+                or not hashes
+                or len(self.simulation_sha256) != 64
+                or any(char not in "0123456789abcdef" for char in self.simulation_sha256)
+                or any(len(value) != 64 or any(char not in "0123456789abcdef" for char in value)
+                       for _, value in hashes)):
+            raise ValueError("MinimalSetup currency curve views differ from selected market roles")
+        object.__setattr__(self, "source_hashes", hashes)
+
+    @property
+    def discount_curve(self) -> ModelClockCurveView:
+        return self.discount_mapping.view
+
+    @property
+    def projection_curve(self) -> ModelClockCurveView:
+        return self.projection_mapping.view
+
+    def validate(self, market: "MinimalSetupConfiguredMarket") -> None:
+        market.validate()
+        if (market.selected_role != self.role
+                or tuple(sorted(market.source_hashes)) != self.source_hashes
+                or market.simulation_sha256 != self.simulation_sha256
+                or f"Yield/{self.currency}/{market.discount_curve_ids.get(self.currency)}"
+                   != self.discount_reference
+                or f"Yield/{self.currency}/{market.projection_curve_ids.get(self.index_name)}"
+                   != self.projection_reference):
+            raise ValueError("currency curve views belong to another configured market")
+        self.discount_mapping.assert_source_unchanged(
+            market.market.discount_curves[self.currency])
+        self.projection_mapping.assert_source_unchanged(
+            market.market.forwarding_curves[self.index_name])
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +185,43 @@ class MinimalSetupConfiguredMarket:
     @property
     def projection_curve_ids(self) -> Mapping[str, str]:
         return self.snapshot.index_forward_curves
+
+    def currency_curve_views(
+        self, currency: str, index_name: str, *, through_date: date,
+    ) -> MinimalSetupCurrencyCurveViews:
+        """Map selected QL roles to shared ACT/365F model-clock views."""
+        self.validate()
+        code = currency.strip().upper()
+        index = index_name.strip().upper()
+        if code not in self.currency_order:
+            raise UnsupportedInputError(f"configured market has no currency {code!r}")
+        if index not in self.snapshot.index_forward_curves:
+            raise UnsupportedInputError(f"configured market has no selected index {index!r}")
+        if resolve_index(index).currency != code:
+            raise UnsupportedInputError("selected projection index belongs to another currency")
+        discount_reference = f"Yield/{code}/{self.discount_curve_ids[code]}"
+        projection_reference = f"Yield/{code}/{self.projection_curve_ids[index]}"
+        identity = sha256(repr((self.source_hashes, self.simulation_sha256, self.selected_role,
+                                discount_reference, index, projection_reference)).encode()).hexdigest()
+        discount_source = self.market.discount_curves[code]
+        projection_source = self.market.forwarding_curves[index]
+        discount = map_quantlib_yield_curve(
+            discount_source, role="discount", through_date=through_date,
+            source_identity=f"minimal-setup:{identity}:{discount_reference}",
+            allow_extrapolation=bool(discount_source.allowsExtrapolation()),
+            jump_factors=(),
+        )
+        projection = map_quantlib_yield_curve(
+            projection_source, role="projection", through_date=through_date,
+            source_identity=f"minimal-setup:{identity}:{projection_reference}",
+            allow_extrapolation=bool(projection_source.allowsExtrapolation()),
+            jump_factors=(),
+        )
+        return MinimalSetupCurrencyCurveViews(
+            code, index, discount_reference, projection_reference,
+            self.selected_role, self.source_hashes, self.simulation_sha256,
+            discount, projection,
+        )
 
     def validate(self, model_context: MinimalSetupRunModelContext | None = None) -> None:
         context = (resolve_minimal_setup_run_model_context(self.source_root)
@@ -203,4 +309,5 @@ def build_minimal_setup_configured_market(
     )
 
 
-__all__ = ["MinimalSetupConfiguredMarket", "build_minimal_setup_configured_market"]
+__all__ = ["MinimalSetupConfiguredMarket", "MinimalSetupCurrencyCurveViews",
+           "build_minimal_setup_configured_market"]

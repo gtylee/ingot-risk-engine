@@ -23,3 +23,17 @@ The two non-EUR checks use constructed, source-bound USD/CHF and CHF/USD input
 sets to exercise role selection and independent quote repricing. They establish
 the adapter's supported market mechanics, not native ORE parity for those new
 currency pairs.
+
+`MinimalSetupConfiguredMarket.currency_curve_views(currency, index_name,
+through_date=...)` exposes the selected discount and projection curves as
+source-bound ACT/365F model-clock views. The USD vertical check sends those
+views through the shared CCS interest-rate fitter using one explicitly
+synthetic 1Y-by-2Y normal-vol quote, then prices one USD-LIBOR-6M coupon through
+the shared path pricer. Its calibration price residual is checked to `1e-8`,
+and its time-zero mark is checked against an independent forward-and-discount
+calculation. This is a successful generic USD calibration/pricing run, not a
+source-market calibration: the fixture does not supply a USD volatility quote
+basket matching MinimalSetup's full configured calibration grid. The full
+USD/CHF joint calibration, source portfolio valuation, and XVA/report route
+remain unsupported and are not claimed. Existing EUR/GBP report regressions
+remain covered by the focused MinimalSetup report tests.
