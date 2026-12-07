@@ -8,7 +8,7 @@ from ingot.ore_definitions import parse_sensitivity_xml
 from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout,
                                 ORELayoutEntry, QuoteKey, RiskFactorDefinition,
                                 RiskFactorKey, RiskFactorRegistry)
-from ingot.sensitivity.repricing import ScenarioValuation, reprice_quote_sensitivities
+from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_sensitivity import resolve_sensitivity
 from ingot.reports.ore_sensitivity import render_ore_sensitivity_report
@@ -35,7 +35,7 @@ def test_generic_quote_repricing_preserves_finite_difference_results_and_units()
         return ScenarioValuation(100 * rate + 10_000 * rate**2,
                                  f"CAD-discount:{rate:.6f}", rebuilt=1)
 
-    result = reprice_quote_sensitivities(shifts=(spec,), base_quotes=base,
+    result = reprice_factor_sensitivities(shifts=(spec,), base_values=base,
                                          compute_gamma=True, evaluate=evaluate)
     h = 0.001
     expected = lambda rate: 100 * rate + 10_000 * rate**2
@@ -63,9 +63,9 @@ def test_quote_repricing_scales_delta_and_gamma_to_target_shift_without_changing
         seen.append(quotes[key])
         return ScenarioValuation(price(quotes[key]), f"rate:{quotes[key]:.6f}")
 
-    result = reprice_quote_sensitivities(
+    result = reprice_factor_sensitivities(
         shifts=(shift(key=key, scheme=scheme, size=actual, target_size=target),),
-        base_quotes={key: base}, compute_gamma=True, evaluate=evaluate)
+        base_values={key: base}, compute_gamma=True, evaluate=evaluate)
     factor = result.factors[0]
     up, down = price(base + actual), price(base - actual)
     raw_delta = {"forward": up - price(base), "backward": price(base) - down,
@@ -91,11 +91,11 @@ def test_cross_gamma_uses_up_up_inclusion_exclusion_and_ore_target_scaling():
         x, y = values[first], values[second]
         return 7 * x * y + 2 * x - 3 * y
 
-    result = reprice_quote_sensitivities(
+    result = reprice_factor_sensitivities(
         shifts=(shift(key=first, size=h1, target_size=t1, scheme="forward"),
                 shift(key=second, source=QuoteKey("ZERO/RATE/CAD/CAD_DISC/ACT/5Y"),
                       size=h2, target_size=t2, scheme="forward")),
-        base_quotes=base, compute_gamma=False,
+        base_values=base, compute_gamma=False,
         evaluate=lambda values: ScenarioValuation(npv(values), repr(sorted(values.items(), key=str))),
         cross_pairs=((second, first),))
 
@@ -128,9 +128,9 @@ def test_invalid_cross_pair_is_rejected_before_valuation():
     second = RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "5Y"})
     called = []
     with pytest.raises(UnsupportedSensitivityError, match="duplicate cross"):
-        reprice_quote_sensitivities(
+        reprice_factor_sensitivities(
             shifts=(shift(key=first), shift(key=second)),
-            base_quotes={first: 0.02, second: 0.03}, compute_gamma=False,
+            base_values={first: 0.02, second: 0.03}, compute_gamma=False,
             evaluate=lambda quotes: called.append(True),
             cross_pairs=((first, second), (second, first)))
     assert called == []
@@ -148,8 +148,8 @@ def test_invalid_target_shift_is_rejected_at_resolved_boundary():
 ])
 def test_generic_quote_repricing_respects_ore_shift_scheme(scheme, expected_delta, scenario_count):
     key = RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "2Y"})
-    result = reprice_quote_sensitivities(
-        shifts=(shift(key=key, scheme=scheme),), base_quotes={key: 0.02},
+    result = reprice_factor_sensitivities(
+        shifts=(shift(key=key, scheme=scheme),), base_values={key: 0.02},
         compute_gamma=False,
         evaluate=lambda quotes: ScenarioValuation(100 * quotes[key], str(quotes[key])))
     assert result.factors[0].delta_pnl == pytest.approx(expected_delta)
@@ -157,18 +157,25 @@ def test_generic_quote_repricing_respects_ore_shift_scheme(scheme, expected_delt
     assert len(result.scenarios) == scenario_count
 
 
-@pytest.mark.parametrize("invalid", ["built-node", "missing-key"])
-def test_quote_repricing_rejects_non_quote_or_missing_semantic_source_before_valuation(invalid):
+def test_quote_repricing_rejects_missing_semantic_source_before_valuation():
     key = RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "2Y"})
-    spec = shift(key=(RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "3Y"})
-                      if invalid == "missing-key" else key),
-                 source=BuiltNodeKey("constructed:discount") if invalid == "built-node" else None)
+    spec = shift(key=RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "3Y"}))
     called = []
-    with pytest.raises(UnsupportedSensitivityError, match="raw quote"):
-        reprice_quote_sensitivities(
-            shifts=(spec,), base_quotes={key: 0.02}, compute_gamma=False,
+    with pytest.raises(UnsupportedSensitivityError, match="supported quote or built node"):
+        reprice_factor_sensitivities(
+            shifts=(spec,), base_values={key: 0.02}, compute_gamma=False,
             evaluate=lambda _: called.append(True))
     assert called == []
+
+
+def test_quote_repricing_accepts_a_typed_discount_curve_node():
+    key = RiskFactorKey("DISCOUNT_CURVE", "CAD", {"pillar": "2Y"})
+    spec = shift(key=key, source=BuiltNodeKey("discount-curve/CAD_DISC/CAD/2Y"),
+                 size=0.001, scheme="forward")
+    result = reprice_factor_sensitivities(
+        shifts=(spec,), base_values={key: 0.02}, compute_gamma=False,
+        evaluate=lambda values: ScenarioValuation(values[key] * 100.0, "discount-node"))
+    assert result.factors[0].delta_pnl == pytest.approx(0.1)
 
 
 def test_pure_repricing_module_has_no_source_or_market_parsing_dependencies():

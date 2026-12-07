@@ -1,4 +1,4 @@
-"""Currency-neutral finite-difference orchestration for resolved quote risk."""
+"""Currency-neutral finite-difference orchestration for resolved risk factors."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
 
-from ingot.risk_factors import QuoteKey, RiskFactorKey
+from ingot.risk_factors import BuiltNodeKey, QuoteKey, RiskFactorKey
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
 
@@ -65,8 +65,8 @@ class RepricingResult:
     crosses: tuple[RepricedCrossFactor, ...] = ()
 
 
-def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
-                                base_quotes: Mapping[RiskFactorKey, float],
+def reprice_factor_sensitivities(*, shifts: Sequence[ResolvedShift],
+                                base_values: Mapping[RiskFactorKey, float],
                                 compute_gamma: bool,
                                 evaluate: Callable[[Mapping[RiskFactorKey, float]], ScenarioValuation],
                                 cross_pairs: Sequence[tuple[RiskFactorKey, RiskFactorKey]] = (),
@@ -74,32 +74,34 @@ def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
     """Bump semantic factor values and delegate each state to the bound market.
 
     The source adapter resolves every factor to its configured ORE role and
-    maps it to raw quotes before valuation. This routine owns only scheme,
+    supplies its quote or built-node value. This routine owns only scheme,
     shift, and P&L arithmetic; it has no currency, market graph, XML, or
     product assumptions.
     """
     specs = tuple(shifts)
-    base = dict(base_quotes)
+    base = dict(base_values)
     if (not isinstance(compute_gamma, bool) or not callable(evaluate)
             or not specs or len({shift.key for shift in specs}) != len(specs)):
         raise UnsupportedSensitivityError("explicit gamma flag, valuation and unique resolved shifts required")
     if (not base or any(not isinstance(key, RiskFactorKey) or isinstance(value, bool)
                         or not isinstance(value, (int, float)) or not isfinite(value)
                         for key, value in base.items())):
-        raise UnsupportedSensitivityError("finite semantic raw quote values required")
+        raise UnsupportedSensitivityError("finite semantic factor values required")
     if any(key.kind == "FX_SPOT" and value <= 0 for key, value in base.items()):
         raise UnsupportedSensitivityError("FX spot base quotes must be positive")
 
     actual: dict[RiskFactorKey, float] = {}
     target: dict[RiskFactorKey, float] = {}
     for shift in specs:
-        if (shift.key not in base or not isinstance(shift.source_key, QuoteKey)
+        source_supported = isinstance(shift.source_key, QuoteKey) or (
+            shift.key.kind == "DISCOUNT_CURVE" and isinstance(shift.source_key, BuiltNodeKey))
+        if (shift.key not in base or not source_supported
                 or shift.kind not in {"absolute", "relative"}
                 or shift.scheme not in {"forward", "backward", "central"}):
-            raise UnsupportedSensitivityError("each shift must identify a supported raw quote")
+            raise UnsupportedSensitivityError("each shift must identify a supported quote or built node")
         size = shift.size * (base[shift.key] if shift.kind == "relative" else 1.0)
         if not isfinite(size) or size <= 0:
-            raise UnsupportedSensitivityError("actual source quote shift must be positive and finite")
+            raise UnsupportedSensitivityError("actual factor shift must be positive and finite")
         if shift.key.kind == "FX_SPOT" and (
                 not isfinite(base[shift.key] + size)
                 or ((compute_gamma or shift.scheme != "forward") and base[shift.key] - size <= 0)):

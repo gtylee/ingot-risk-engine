@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions
-from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
+from ingot.risk_factors import BuiltNodeKey, QuoteKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
@@ -100,9 +100,11 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                 except ValueError as exc:
                     raise UnsupportedSensitivityError(
                         "FX source quote must explicitly map directly or inversely to the ORE risk pair") from exc
+            source_type_supported = isinstance(definition.source_key, QuoteKey) or (
+                kind == "DISCOUNT_CURVE" and isinstance(definition.source_key, BuiltNodeKey))
             if (definition.representation not in profile.representations or definition.unit != profile.unit
-                    or definition.domain != profile.domain or not isinstance(definition.source_key, QuoteKey)):
-                raise UnsupportedSensitivityError("unsupported representation, unit, domain, or raw quote source")
+                    or definition.domain != profile.domain or not source_type_supported):
+                raise UnsupportedSensitivityError("unsupported representation, unit, domain, or source identity")
             resolved.append(ResolvedShift(definition.key, label, definition.source_key,
                                           profile.source_role,
                                           definition.representation, definition.unit, definition.currency,

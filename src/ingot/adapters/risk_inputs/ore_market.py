@@ -23,7 +23,7 @@ from ingot.risk_factors import QuoteKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.repricing import (RepricingResult, ScenarioValuation,
-                                         reprice_quote_sensitivities)
+                                         reprice_factor_sensitivities)
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_stress import ResolvedStressShift
 from ingot.domain import RunRequest
@@ -279,7 +279,7 @@ def reprice_raw_request(ore_xml: Path, *, shifts: Sequence[ResolvedShift],
               if key in fx_bindings else snapshot.quote_values[qid])
         for key, qid in source_ids.items()
     }
-    result = reprice_quote_sensitivities(shifts=specs, base_quotes=base_quotes,
+    result = reprice_factor_sensitivities(shifts=specs, base_values=base_quotes,
                                          compute_gamma=compute_gamma, evaluate=evaluate,
                                          cross_pairs=cross_pairs)
     return RawPricingSensitivity(request.context.asof, request.context.base_currency,

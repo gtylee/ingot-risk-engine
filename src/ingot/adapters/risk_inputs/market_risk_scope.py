@@ -1,9 +1,8 @@
 """Explicit FX-forward valuation scope for the mixed ORE MarketRisk source."""
 from __future__ import annotations
 
-from copy import deepcopy
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -13,16 +12,17 @@ from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.ore_market import RawPricingSensitivity
 from ingot.adapters.risk_inputs.ore_cross_currency_market import CrossCurrencyMarketEvidence
-from ingot.adapters.risk_inputs.ore_market_risk_pricing import reprice_market_risk_cross_currency_scope
+from ingot.adapters.risk_inputs.ore_market_risk_pricing import (
+    reprice_market_risk_cross_currency_scope, reprice_market_risk_simulation_nodes,
+)
+from ingot.adapters.risk_inputs.market_risk_sensitivity_scope import resolve_market_risk_sensitivity_scope
 from ingot.adapters.risk_inputs.ore_sensitivity_market import ORESensitivityMarket
 from ingot.domain import FXForward, RunRequest
 from ingot.errors import UnsupportedInputError
-from ingot.ore_definitions.sensitivity import SensitivityDefinitions, parse_sensitivity_xml
-from ingot.risk_factors import (OREFactorLabel, ORELayout, ORELayoutEntry, QuoteKey,
-                                RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
+from ingot.risk_factors import RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
-from ingot.adapters.risk_inputs.ore_sensitivity import ResolvedSensitivity, resolve_sensitivity
+from ingot.adapters.risk_inputs.ore_sensitivity import ResolvedSensitivity
 
 
 _PERIOD = re.compile(r"[1-9][0-9]*[DWMY]", re.IGNORECASE)
@@ -31,7 +31,7 @@ _SAFE_REPORT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv\Z")
 
 @dataclass(frozen=True, slots=True)
 class MarketRiskFxScope:
-    """Typed selection and explicit coverage for one FX-forward source slice."""
+    """Typed selection and explicit coverage for a supported FX-forward risk slice."""
 
     entrypoint: Path
     active_analytics: tuple[str, ...]
@@ -51,7 +51,7 @@ class MarketRiskFxScope:
 
     @property
     def scope_description(self) -> str:
-        return "source-bound FX-spot sensitivity of selected FX-forward trades"
+        return "source-bound discount and FX sensitivity of selected FX-forward trades"
 
     @property
     def unfulfilled_ore_analytics(self) -> tuple[str, ...]:
@@ -61,6 +61,15 @@ class MarketRiskFxScope:
 
 @dataclass(frozen=True, slots=True)
 class MarketRiskScopedValuation:
+    scope: MarketRiskFxScope
+    pricing: RawPricingSensitivity
+    curve_evidence: CrossCurrencyMarketEvidence
+    fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
+    sensitivity_market: ORESensitivityMarket
+
+
+@dataclass(frozen=True, slots=True)
+class MarketRiskNodeValuation:
     scope: MarketRiskFxScope
     pricing: RawPricingSensitivity
     curve_evidence: CrossCurrencyMarketEvidence
@@ -158,96 +167,6 @@ def _fx_trade_ids(portfolio_file: Path) -> tuple[tuple[str, ...], tuple[str, ...
     return selected, tuple(identifier for identifier in ids if identifier not in selected)
 
 
-def _parse_scoped_sensitivity(path: Path) -> tuple[SensitivityDefinitions,
-                                                   tuple[str, ...], tuple[str, ...]]:
-    """Project only configured FX spots to the existing strict risk parser.
-
-    All other source families remain in the coverage inventory. This adapter
-    does not reinterpret them or edit the original ORE file.
-    """
-    source_root = ET.parse(path).getroot()
-    if source_root.tag != "SensitivityAnalysis":
-        raise UnsupportedSensitivityError("active sensitivity config must have SensitivityAnalysis root")
-    families = tuple(child.tag for child in source_root
-                     if child.tag not in {"ComputeGamma", "CrossGammaFilter",
-                                          "UseSpreadedTermStructures", "ParConversionExcludes",
-                                          "ParSensiRemoveFixing", "ParConversionMatrixRegularisation"})
-    inventory = []
-    for family in source_root:
-        if family.tag in {"ComputeGamma", "CrossGammaFilter", "UseSpreadedTermStructures",
-                          "ParConversionExcludes", "ParSensiRemoveFixing",
-                          "ParConversionMatrixRegularisation"}:
-            continue
-        for entry in family:
-            identity = ",".join(f"{name}={value}" for name, value in sorted(entry.attrib.items()))
-            inventory.append(f"{family.tag}/{identity or entry.tag}")
-    scoped_root = ET.Element("SensitivityAnalysis")
-    for control in ("ComputeGamma", "UseSpreadedTermStructures", "ParConversionExcludes",
-                    "ParSensiRemoveFixing", "ParConversionMatrixRegularisation"):
-        for node in source_root.findall(f"./{control}"):
-            scoped_root.append(deepcopy(node))
-    fx_section = source_root.find("./FxSpots")
-    if fx_section is None:
-        raise UnsupportedSensitivityError("active sensitivity config has no FxSpots section")
-    scoped_root.append(deepcopy(fx_section))
-    definitions = parse_sensitivity_xml(ET.tostring(scoped_root, encoding="unicode"))
-    return definitions, families, tuple(inventory)
-
-
-def _scoped_sensitivity(definitions: SensitivityDefinitions, audit,
-                        request: RunRequest, needed_pairs: set[frozenset[str]],
-                        inventory: tuple[str, ...]) -> tuple[
-                            RiskFactorRegistry, ResolvedSensitivity,
-                            tuple[str, ...], tuple[str, ...]]:
-    source_spots = {spot.risk_pair: spot for spot in audit.spots}
-    eligible = [shift for shift in definitions.shifts if shift.family == "FxSpots"
-                and frozenset((shift.qualifier[:3].upper(), shift.qualifier[3:].upper()))
-                in needed_pairs]
-    selected_by_pair: dict[frozenset[str], object] = {}
-    for shift in eligible:
-        pair = frozenset((shift.qualifier[:3].upper(), shift.qualifier[3:].upper()))
-        if pair in selected_by_pair:
-            raise UnsupportedSensitivityError("multiple configured FX risk nodes cover one trade dependency")
-        selected_by_pair[pair] = shift
-    missing = needed_pairs.difference(selected_by_pair)
-    if missing:
-        pair = sorted(next(iter(missing)))
-        raise UnsupportedSensitivityError(
-            f"active sensitivity config lacks an FX spot node for trade dependency {pair[0]}/{pair[1]}")
-    if definitions.use_spreaded_term_structures or definitions.par_sensi_remove_fixing is not None:
-        raise UnsupportedSensitivityError("global sensitivity controls alter the selected FX valuation context")
-    if definitions.par_conversion_matrix_regularisation != "Silent":
-        raise UnsupportedSensitivityError("non-default par conversion regularisation is outside this FX scope")
-
-    definitions_for_scope = []
-    registry_definitions = []
-    layout_entries = []
-    selected_pairs = []
-    for source_shift in selected_by_pair.values():
-        pair = source_shift.qualifier.upper()
-        spot = source_spots.get(pair)
-        if spot is None or spot.source_quote is None or spot.source_value is None:
-            raise UnsupportedSensitivityError(f"configured FX risk node {pair} has no raw source quote")
-        key = RiskFactorKey("FX_SPOT", f"{pair[:3]}/{pair[3:]}")
-        definition = RiskFactorDefinition(key, "spot", "quote_per_base",
-                                          request.context.base_currency, "fx",
-                                          QuoteKey(spot.source_quote))
-        registry_definitions.append(definition)
-        layout_entries.append(ORELayoutEntry(OREFactorLabel("FXSpot", pair, 0), key))
-        definitions_for_scope.append(source_shift)
-        selected_pairs.append(pair)
-
-    registry = RiskFactorRegistry(
-        registry_definitions,
-        (ORELayout("market-risk-fx-scope-v1", layout_entries),))
-    scoped_definitions = replace(definitions, shifts=tuple(definitions_for_scope),
-                                 cross_gamma_filter=())
-    resolved = resolve_sensitivity(scoped_definitions, registry, "market-risk-fx-scope-v1")
-    selected_labels = {f"FxSpots/ccypair={shift.qualifier}" for shift in definitions_for_scope}
-    excluded = tuple(sorted(label for label in inventory if label not in selected_labels))
-    return registry, resolved, tuple(selected_pairs), excluded
-
-
 def build_market_risk_fx_scope(ore_xml: Path) -> MarketRiskFxScope:
     """Resolve active source config to a named, fail-closed FX-forward slice."""
     entrypoint = Path(ore_xml).resolve()
@@ -278,7 +197,6 @@ def build_market_risk_fx_scope(ore_xml: Path) -> MarketRiskFxScope:
                                           "active sensitivity market input")
     if ET.parse(sensitivity_market).getroot().tag != "Simulation":
         raise UnsupportedInputError("active sensitivity market input must be an ORE Simulation configuration")
-    definitions, source_families, sensitivity_inventory = _parse_scoped_sensitivity(sensitivity_file)
     selected_ids, excluded_ids = _fx_trade_ids(portfolio_file)
     request = read_request(entrypoint, analytic_scope=frozenset({"npv"}), trade_ids=selected_ids)
     if any(not isinstance(trade, FXForward) for trade in request.portfolio):
@@ -289,8 +207,11 @@ def build_market_risk_fx_scope(ore_xml: Path) -> MarketRiskFxScope:
                     if currency != request.context.base_currency}
     if not needed_pairs:
         raise UnsupportedSensitivityError("selected FX forwards have no non-base currency dependency")
-    registry, resolved, selected_pairs, excluded_risks = _scoped_sensitivity(
-        definitions, audit, request, needed_pairs, sensitivity_inventory)
+    needed_currencies = {request.context.base_currency}
+    for trade in request.portfolio:
+        needed_currencies.update((trade.bought_currency, trade.sold_currency))
+    selected_risk = resolve_market_risk_sensitivity_scope(
+        sensitivity_file, audit, request, needed_pairs, needed_currencies)
     deferred_controls = tuple(sorted(
         (name, value) for name, value in sensitivity_values.items()
         if name not in {"active", "sensitivityConfigFile", "marketConfigFile"}))
@@ -300,26 +221,45 @@ def build_market_risk_fx_scope(ore_xml: Path) -> MarketRiskFxScope:
         raise UnsupportedInputError("active MarketRisk analytics share an output destination")
     return MarketRiskFxScope(
         entrypoint, tuple((node.get("type") or "").strip() for node in active_nodes),
-        selected_ids, excluded_ids, selected_pairs, source_families, excluded_risks, deferred_controls,
+        selected_ids, excluded_ids, selected_risk.selected_pairs,
+        selected_risk.configured_families, selected_risk.excluded_risk_factors, deferred_controls,
         curve_settings, deferred_outputs, sensitivity_market,
         sha256(sensitivity_file.read_bytes()).hexdigest(),
-        request, registry, resolved)
+        request, selected_risk.registry, selected_risk.sensitivity)
 
 
 def reprice_market_risk_fx_scope(ore_xml: Path) -> MarketRiskScopedValuation:
     """Price the selected raw FX-forward states through configured curve kernels."""
     scope = build_market_risk_fx_scope(ore_xml)
+    fx_shifts = tuple(shift for shift in scope.sensitivity.shifts
+                      if shift.key.kind == "FX_SPOT")
     result = reprice_market_risk_cross_currency_scope(
-        scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts,
-        registry=scope.registry, layout_version="market-risk-fx-scope-v1",
+        scope.entrypoint, scope.request, shifts=fx_shifts,
+        registry=scope.registry, layout_version="market-risk-rates-fx-scope-v1",
         compute_gamma=scope.sensitivity.compute_gamma,
         trade_ids=scope.selected_trade_ids,
         simulation_market_file=scope.sensitivity_market_file,
-        cross_pairs=scope.sensitivity.cross_pairs)
+        cross_pairs=())
     return MarketRiskScopedValuation(
         scope, result.pricing, result.curve_evidence, result.fx_bindings,
         result.sensitivity_market)
 
 
-__all__ = ["MarketRiskFxScope", "MarketRiskScopedValuation", "build_market_risk_fx_scope",
-           "reprice_market_risk_fx_scope"]
+def reprice_market_risk_node_scope(ore_xml: Path) -> MarketRiskNodeValuation:
+    """Reprice selected source trades on configured ORE sensitivity nodes."""
+    scope = build_market_risk_fx_scope(ore_xml)
+    result = reprice_market_risk_simulation_nodes(
+        scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts,
+        registry=scope.registry, layout_version="market-risk-rates-fx-scope-v1",
+        compute_gamma=scope.sensitivity.compute_gamma,
+        trade_ids=scope.selected_trade_ids,
+        simulation_market_file=scope.sensitivity_market_file,
+        cross_pairs=scope.sensitivity.cross_pairs)
+    return MarketRiskNodeValuation(
+        scope, result.pricing, result.curve_evidence, result.fx_bindings,
+        result.sensitivity_market)
+
+
+__all__ = ["MarketRiskFxScope", "MarketRiskNodeValuation", "MarketRiskScopedValuation",
+           "build_market_risk_fx_scope", "reprice_market_risk_fx_scope",
+           "reprice_market_risk_node_scope"]

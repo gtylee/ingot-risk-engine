@@ -4,17 +4,18 @@
 definitions through the semantic `RiskFactorRegistry` and one explicit ORE
 layout version. Each resolved shift retains its ORE label, semantic key, source
 quote, selected market role, representation, unit and explicit currency.
-Unknown buckets, mismatched labels or roles, built-node shifts, keyed shifts,
+Unknown buckets, mismatched labels or roles, unbound built nodes, keyed shifts,
 par conversion, spreaded structures and model recalibration fail closed. ORE
 cross-gamma prefixes resolve to registered factor-key pairs; unmatched prefixes
 and duplicate selected pairs fail closed. Only `pricing_only_no_model` is
 supported.
 
-`sensitivity.repricing.reprice_quote_sensitivities` owns only finite-difference
-arithmetic over resolved semantic quote values. It has no ORE, XML, currency,
-market graph or product dependency. For each base and shifted quote map, an
-injected valuation returns an NPV, fingerprint and rebuild counts. The kernel
-retains the actual applied shift and the ORE target shift separately. Forward,
+`sensitivity.repricing.reprice_factor_sensitivities` owns only finite-difference
+arithmetic over resolved semantic factor values, whether a selected source is a
+quote or a built curve node. It has no ORE, XML, currency, market graph or
+product dependency. For each base and shifted factor map, an injected valuation
+returns an NPV, fingerprint and rebuild counts. The kernel retains the actual
+applied shift and the ORE target shift separately. Forward,
 backward and central delta P&L use the target-to-actual ratio; gamma uses its
 square. Explicit cross-factor pairs use ORE's joint-UP inclusion-exclusion
 calculation and both target-to-actual ratios. Scenario NPVs remain the raw
@@ -82,16 +83,18 @@ orientation is now validated against the original `xois_eur` pricing and
 sensitivity roles through `resolve_selected_fx_risk_bindings`. That check
 returns typed node/source bindings and verifies source quote values.
 
-`adapters.risk_inputs.market_risk_scope.build_market_risk_fx_scope` now builds
-an explicit typed slice from the unchanged source. It retains the four active
+`adapters.risk_inputs.market_risk_scope.build_market_risk_fx_scope` builds an
+explicit typed slice from the unchanged source. It retains the four active
 analytics, all 24 source trade identifiers, all configured sensitivity
 families and factors, the `curves` analytic configuration, all active output
-filenames, and sensitivity controls. Its selected set contains the one source
-FX forward and its `USDEUR` spot dependency; the GBP spot, rate nodes, other
-factor families, other trades and all ORE report outputs remain explicitly
-outside the scoped repricing output. The EUR/USD 10Y and USD 10Y rate rows are
-used below for a bounded numerical diagnostic only. The parser selects only
-the source trade and NPV input through the common typed request path.
+filenames, and sensitivity controls. The selected pricing request contains the
+one source FX forward. Its ORE simulation-market risk set contains the 16
+configured EUR discount nodes, the 16 configured USD discount nodes, and its
+`USDEUR` spot dependency. GBP discount and spot nodes, index nodes, other risk
+families, other trades and ORE report files remain outside this scoped result.
+All 23 other source trades fail the current typed request path on unsupported
+product terms or trade types. The selected request uses the common parser,
+cashflow and pricing interfaces.
 `FXFWD`'s `SensitivityTemplate` engine parameter is accepted as metadata;
 duplicate unrelated pricing-engine product entries do not block the selected
 trade.
@@ -104,18 +107,18 @@ remain outside the raw quote-risk slice. The report renderer emits ORE's
 10-column aggregate sensitivity record; it does not fabricate trade rows,
 par, recalibrated-model or stress results.
 
-The typed scope now builds the selected FX-forward discount curve from the
-source `YieldCurve` configuration. For the pinned `USD-IN-EUR` selection, the
-recipe resolves the EUR discount curve, USD and EUR projection curves, FX
-forward quote conventions, and resettable USD/EUR basis conventions. It uses
-the shared helper bootstrap and resettable-basis kernels, then evaluates the
-selected FX forward through the common cashflow and pricing interfaces. The
-configured `USDEUR` node retains its inverse mapping to `FX/RATE/EUR/USD`; a
-raw-quote bump converts back through that mapping and independently rebuilds
-the full selected curve before repricing. Quote-to-pillar residuals and the
-selected source binding are returned as typed evidence. That raw-quote bump is
-not the same operation as an ORE `FXSpot` scenario: ORE bumps the spot node
-while leaving the already-built discount curves fixed.
+The source-bound recipe resolves the selected `USD-IN-EUR` discount curve,
+EUR discount dependency, USD and EUR projection curves, FX-forward conventions,
+and resettable USD/EUR basis conventions. It uses shared helper-bootstrap and
+resettable-basis kernels. For ORE sensitivity rows, the adapter then resamples
+the selected discount curves on the configured ORE simulation grid and applies
+the configured discount-node and FX-spot moves to that market through the
+common cashflow and pricing interfaces. Discount nodes retain explicit
+`BuiltNodeKey` bindings to the selected curve IDs. The `USDEUR` spot node
+retains its inverse mapping to `FX/RATE/EUR/USD`; ORE spot bumps move that
+oriented node while keeping the already-built discount curves fixed. The
+separate raw-quote spot-bump path still rebuilds the configured source curve
+and is not reported as an ORE spot-node sensitivity.
 
 The pinned `ore_smrc.xml` and `ore_sensi.xml` use the same date, market inputs,
 pricing configuration, and FX-forward terms. The difference comes from the
@@ -153,13 +156,40 @@ separate exact ORE curve-construction details from drift in the historical
 outputs. These values are diagnostic evidence, not a fresh native parity
 claim.
 
-This remains a bounded raw repricing slice. The original active cashflow,
-curve and sensitivity report artifacts, rate-node repricing as a supported
-scope, par conversion, other risk families, other trades, model recalibration,
-stress analytics and Jacobian outputs remain deferred. No partial report is
-emitted as if it fulfilled those analytics. The curve recipe resolves
-configured curve IDs and currencies; it has no MarketRisk-specific currency
-defaults.
+The selected trade produces 33 single-factor rows: 32 discount nodes and one
+FX spot. It also produces the 120 configured EUR/EUR discount cross-gamma
+pairs. The saved native sensitivity file has six rows for this trade, covering
+the two active discount nodes on each currency, the FX spot, and the EUR 10Y / EUR
+15Y cross row. The table compares those saved rows with the common-kernel replay
+at the native file's displayed precision. The base and selected deltas retain
+the measured residuals above; these are diagnostics, not a parity claim.
+
+| Source factor | Replay delta | Saved delta | Replay minus saved |
+|---|---:|---:|---:|
+| EUR discount 10Y | -947.0741 | -950.23 | +3.1559 |
+| EUR discount 15Y | -19.7275 | -16.58 | -3.1475 |
+| USD discount 10Y | +770.1103 | +772.68 | -2.5697 |
+| USD discount 15Y | +16.0413 | +13.48 | +2.5613 |
+| `USDEUR` relative spot | -7805.4427 | -7805.51 | +0.0673 |
+| EUR 10Y / EUR 15Y cross gamma | +0.01946 | +0.02 | -0.00054 |
+
+The EUR 10Y gamma replay is +0.93534 versus +0.94 saved; the USD 10Y gamma is
+-0.76057 versus -0.77 saved. The native sensitivity base is 179362.44 EUR and
+the replay base is 179361.4056 EUR, leaving the measured -1.0344 EUR gap.
+Focused tests independently apply EUR 10Y and EUR 15Y node moves together, and
+independently replay the selected FX spot node. The typed node result is
+available from `reprice_market_risk_node_scope`; it does not publish an ORE CSV
+or the FX trade-currency subrows.
+
+This remains a bounded source repricing slice. Original cashflow and curve
+reports, par conversion, index and other risk families, other trades, model
+recalibration, stress analytics, Jacobian outputs, and FX trade-currency
+sensitivity subrows remain deferred. The source's `IR_FD` keyed 10bp central
+rate overrides are retained in the exclusion inventory; selected FX-forward
+discount rows use the generic 1bp forward shifts seen in the saved sensitivity
+file. No partial report is emitted as if it fulfilled the active ORE
+analytics. The curve recipe resolves configured curve IDs and currencies; it
+has no MarketRisk-specific currency defaults.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

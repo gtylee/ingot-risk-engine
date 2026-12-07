@@ -9,10 +9,13 @@ from ingot.adapters.ore_market_snapshot import _selected_mappings
 from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.market_risk_scope import (build_market_risk_fx_scope,
-                                                          reprice_market_risk_fx_scope)
+                                                          reprice_market_risk_fx_scope,
+                                                          reprice_market_risk_node_scope)
+from ingot.adapters.risk_inputs.market_risk_sensitivity_scope import resolve_market_risk_sensitivity_scope
 from ingot.adapters.risk_inputs.ore_fx_risk_market import resolve_selected_fx_risk_bindings
 from ingot.domain import FXForward
 from ingot.errors import UnsupportedInputError
+from ingot.risk_factors import RiskFactorKey
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.pricing import price
 from ingot.sensitivity.types import UnsupportedSensitivityError
@@ -20,6 +23,10 @@ from ingot.sensitivity.types import UnsupportedSensitivityError
 
 PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
 NATIVE_FX_NPV = PINNED.parent.parent / "ExpectedOutput/SMRC/smrcdetail.csv"
+
+
+def _fx_shifts(scope):
+    return tuple(shift for shift in scope.sensitivity.shifts if shift.key.kind == "FX_SPOT")
 
 
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
@@ -57,7 +64,7 @@ def test_original_market_risk_typed_scope_is_explicit_and_source_bound():
     quotes = {spot.source_quote: spot.source_value for spot in audit.spots
               if spot.source_quote is not None and spot.source_value is not None}
     selected = resolve_selected_fx_risk_bindings(
-        PINNED, scope.request.market_config_file, scope.sensitivity.shifts, quotes,
+        PINNED, scope.request.market_config_file, _fx_shifts(scope), quotes,
         expected_pricing_configuration=scope.request.market_configuration)
     binding = next(iter(selected.bindings.values()))
     assert (binding.node_pair, binding.source_key.value, binding.orientation.value) == (
@@ -129,7 +136,7 @@ def test_original_fx_forward_npv_and_configured_spot_bump_rebuild_match_native_e
     assert isfinite(up.npv) and up.npv != pricing.base_npv
     assert up.rebuilt == 1 and up.reused == 0
     base_market = build_market_risk_cross_currency_market(
-        PINNED, result.scope.request, result.scope.sensitivity.shifts)
+        PINNED, result.scope.request, _fx_shifts(result.scope))
     source_base = base_market.risk_snapshot.quote_values[binding.source_key.value]
     node_base = binding.node_value_from_source(source_base)
     source_bumped = binding.source_value_from_node(node_base + factor.actual_shift)
@@ -137,7 +144,7 @@ def test_original_fx_forward_npv_and_configured_spot_bump_rebuild_match_native_e
     bumped_quotes = dict(base_market.risk_snapshot.quote_values)
     bumped_quotes[binding.source_key.value] = source_bumped
     bumped_market = build_market_risk_cross_currency_market(
-        PINNED, result.scope.request, result.scope.sensitivity.shifts, bumped_quotes)
+        PINNED, result.scope.request, _fx_shifts(result.scope), bumped_quotes)
     cashflow_specs = compile_cashflow_specs(
         result.scope.request, index_overrides=bumped_market.market.index_overrides)
     flows = evaluate_cashflows(result.scope.request, cashflow_specs, bumped_market.market)
@@ -241,6 +248,102 @@ def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_ga
 
 
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
+def test_market_risk_source_discount_and_fx_rows_use_independent_node_repricing():
+    import csv
+
+    from ingot.adapters.risk_inputs.ore_sensitivity_market import (
+        OREDiscountCurveBump, OREFxSpotBump, bump_ore_discount_curve,
+        bump_ore_fx_spot,
+    )
+    from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+    from ingot.sensitivity.coupon_mode import coupon_mode
+
+    valuation = reprice_market_risk_node_scope(PINNED)
+    result = valuation.pricing.result
+    scope = valuation.scope
+    shifts = scope.sensitivity.shifts
+    assert len(shifts) == 33
+    assert {shift.currency for shift in shifts if shift.key.kind == "DISCOUNT_CURVE"} == {"EUR", "USD"}
+    assert {shift.key.qualifier for shift in shifts if shift.key.kind == "FX_SPOT"} == {"USD/EUR"}
+    assert len(scope.sensitivity.cross_pairs) == 120
+    assert result.base_npv == pytest.approx(179361.4055739356, abs=1e-8)
+
+    def label(shift):
+        bucket = shift.key.coordinate_value("pillar")
+        return (f"{shift.label.ore_type}/{shift.label.name}/{shift.label.index}/"
+                f"{bucket or 'spot'}")
+
+    factor_rows = {label(item.shift): item for item in result.factors}
+    cross_rows = {
+        (label(next(item.shift for item in result.factors if item.shift.key == first)),
+         label(next(item.shift for item in result.factors if item.shift.key == second))): cross
+        for cross in result.crosses for first, second in (cross.factors,)
+    }
+    sensitivity_file = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+    with sensitivity_file.open(newline="", encoding="utf-8-sig") as stream:
+        native = [row for row in csv.DictReader(stream)
+                  if row["#TradeId"] == "FXFWD_EURUSD_10Y"]
+    assert len(native) == 6
+    native_by_factors = {(row["Factor_1"], row["Factor_2"]): row for row in native}
+    for first, second in native_by_factors:
+        if second:
+            assert (first, second) in cross_rows
+        else:
+            assert first in factor_rows
+
+    comparisons = {
+        "DiscountCurve/EUR/11/10Y": (-947.0741318403743, -950.23, 3.15586816),
+        "DiscountCurve/EUR/12/15Y": (-19.727487121825106, -16.58, -3.14748712),
+        "DiscountCurve/USD/11/10Y": (770.1103408497293, 772.68, -2.56965915),
+        "DiscountCurve/USD/12/15Y": (16.041343883029185, 13.48, 2.56134388),
+        "FXSpot/USDEUR/0/spot": (-7805.442707151989, -7805.51, 0.06729285),
+    }
+    for factor, (candidate, saved, residual) in comparisons.items():
+        assert factor_rows[factor].delta_pnl == pytest.approx(candidate, abs=1e-8)
+        assert float(native_by_factors[(factor, "")]["Delta"]) == pytest.approx(saved)
+        assert candidate - saved == pytest.approx(residual, abs=0.01)
+    pair = ("DiscountCurve/EUR/11/10Y", "DiscountCurve/EUR/12/15Y")
+    assert cross_rows[pair].cross_gamma_pnl == pytest.approx(0.019463779754005373, abs=1e-10)
+    assert float(native_by_factors[pair]["Gamma"]) == pytest.approx(0.02)
+    assert result.base_npv - float(native[0]["Base NPV"]) == pytest.approx(-1.0344260644, abs=0.01)
+
+    market = valuation.sensitivity_market.market
+    cashflow_specs = compile_cashflow_specs(scope.request, index_overrides=market.index_overrides)
+
+    def independent_npv(state):
+        with coupon_mode(_coupon_policy(PINNED, "useAtParCouponsTrades")):
+            flows = evaluate_cashflows(scope.request, cashflow_specs, state.market)
+            return price(scope.request.context, scope.request.portfolio, flows,
+                         state.market).npvs["FXFWD_EURUSD_10Y"]
+
+    eur_10y = next(item for item in shifts if item.key.qualifier == "EUR"
+                   and item.key.coordinate_value("pillar") == "10Y")
+    eur_15y = next(item for item in shifts if item.key.qualifier == "EUR"
+                   and item.key.coordinate_value("pillar") == "15Y")
+    tenor_grid = tuple(item.key.coordinate_value("pillar") for item in shifts
+                       if item.key.kind == "DISCOUNT_CURVE" and item.currency == "EUR")
+    independent = bump_ore_discount_curve(
+        valuation.sensitivity_market,
+        OREDiscountCurveBump("EUR", "10Y", tenor_grid, eur_10y.size, "absolute", "up"))
+    production_up = next(item for item in result.scenarios
+                         if item.factors == (eur_10y.key,) and item.direction == "up")
+    assert production_up.npv == pytest.approx(independent_npv(independent), abs=1e-10)
+    joint = bump_ore_discount_curve(independent, OREDiscountCurveBump(
+        "EUR", "15Y", tenor_grid, eur_15y.size, "absolute", "up"))
+    production_joint = next(item for item in result.scenarios
+                            if item.factors == (eur_10y.key, eur_15y.key)
+                            and item.direction == "joint_up")
+    assert production_joint.npv == pytest.approx(independent_npv(joint), abs=1e-10)
+    fx_shift = next(item for item in shifts if item.key.kind == "FX_SPOT")
+    independent_fx = bump_ore_fx_spot(
+        valuation.sensitivity_market,
+        OREFxSpotBump(fx_shift.fx_spot_binding, fx_shift.size, "relative", "up"))
+    production_fx_up = next(item for item in result.scenarios
+                            if item.factors == (fx_shift.key,) and item.direction == "up")
+    assert production_fx_up.npv == pytest.approx(independent_npv(independent_fx), abs=1e-10)
+
+
+@pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
 def test_market_risk_cross_currency_recipe_uses_selected_alternate_curve_id(tmp_path):
     scope = build_market_risk_fx_scope(PINNED)
     market_root = ET.parse(scope.request.market_config_file).getroot()
@@ -260,8 +363,24 @@ def test_market_risk_cross_currency_recipe_uses_selected_alternate_curve_id(tmp_
 
     alternate_request = replace(scope.request, market_config_file=alternate_market,
                                 curve_config_file=alternate_curve_config)
+    needed_pairs = {frozenset((scope.request.context.base_currency, currency))
+                    for trade in scope.request.portfolio
+                    for currency in (trade.bought_currency, trade.sold_currency)
+                    if currency != scope.request.context.base_currency}
+    needed_currencies = {scope.request.context.base_currency}
+    for trade in scope.request.portfolio:
+        needed_currencies.update((trade.bought_currency, trade.sold_currency))
+    selected = resolve_market_risk_sensitivity_scope(
+        scope.request.input_dir / "sensitivity.xml", audit_market_risk_entrypoint(PINNED),
+        alternate_request, needed_pairs, needed_currencies)
+    usd_node = selected.registry.resolve(
+        RiskFactorKey("DISCOUNT_CURVE", "USD", {"pillar": "10Y"})).source_key
+    eur_node = selected.registry.resolve(
+        RiskFactorKey("DISCOUNT_CURVE", "EUR", {"pillar": "10Y"})).source_key
+    assert usd_node.value == "discount-curve/USD-IN-EUR_ALT/USD/10Y"
+    assert eur_node.value == "discount-curve/EUR1D/EUR/10Y"
     built = build_market_risk_cross_currency_market(
-        PINNED, alternate_request, scope.sensitivity.shifts)
+        PINNED, alternate_request, _fx_shifts(scope))
     assert built.evidence.curve_id == "USD-IN-EUR_ALT"
     assert "USD" in built.market.discount_curves
     assert built.market.provenance["discount:USD"]["curve_id"] == "USD-IN-EUR_ALT"
@@ -280,5 +399,5 @@ def test_market_risk_cross_currency_recipe_rejects_missing_selected_fx_source(tm
 
     request = replace(scope.request, market_config_file=missing_config)
     with pytest.raises(UnsupportedSensitivityError, match="no FX source for USD/EUR"):
-        build_market_risk_cross_currency_market(PINNED, request, scope.sensitivity.shifts)
+        build_market_risk_cross_currency_market(PINNED, request, _fx_shifts(scope))
 

@@ -151,6 +151,15 @@ def _quantlib_curve(market: BuiltMarket, grid: OREDiscountCurveGrid,
     return curve
 
 
+def ore_discount_zero_rate(state: ORESensitivityMarket, currency: str, tenor: str) -> float:
+    """Return the configured simulation-market zero rate at one named node."""
+    grid = state.curve_grids.get(currency)
+    if grid is None or tenor not in grid.tenors:
+        raise UnsupportedSensitivityError("ORE discount node does not resolve to a selected grid point")
+    index = grid.tenors.index(tenor)
+    return -log(grid.discounts[index]) / grid.times[index]
+
+
 def build_ore_sensitivity_market(simulation_xml: Path,
                                  source_market: BuiltMarket) -> ORESensitivityMarket:
     """Resample selected pricing curves on ORE's configured simulation grid.
@@ -223,7 +232,10 @@ def bump_ore_discount_curve(state: ORESensitivityMarket,
     new_discounts = tuple(exp(-zero * time) for zero, time in zip(shifted, grid.times))
     curves = dict(state.market.discount_curves)
     curves[bump.currency] = _quantlib_curve(state.market, grid, new_discounts)
-    return replace(state, market=replace(state.market, discount_curves=curves))
+    grids = dict(state.curve_grids)
+    grids[bump.currency] = replace(grid, discounts=new_discounts)
+    return replace(state, market=replace(state.market, discount_curves=curves),
+                   curve_grids=grids)
 
 
 def bump_ore_fx_spot(state: ORESensitivityMarket, bump: OREFxSpotBump) -> ORESensitivityMarket:
@@ -248,4 +260,4 @@ def bump_ore_fx_spot(state: ORESensitivityMarket, bump: OREFxSpotBump) -> ORESen
 
 __all__ = ["OREDiscountCurveBump", "OREDiscountCurveGrid", "OREFxSpotBump",
            "ORESensitivityMarket", "build_ore_sensitivity_market",
-           "bump_ore_discount_curve", "bump_ore_fx_spot"]
+           "bump_ore_discount_curve", "bump_ore_fx_spot", "ore_discount_zero_rate"]
