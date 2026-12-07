@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import date
-from math import exp, isfinite, log
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -19,7 +18,9 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
-from ingot.market_builders.root_finding import solve_bisection
+from ingot.market_builders.cross_currency_basis import (
+    fair_cross_currency_basis_spread, solve_monotone_discount_pillar,
+)
 
 
 def _basis_quote_curve(
@@ -156,58 +157,18 @@ def _basis_quote_curve(
                 spread_discount, flat_discount = candidate, known_discount
             else:
                 spread_discount, flat_discount = known_discount, candidate
-            if flat_is_domestic:
-                conversion = spot.value * flat_discount.discount(fx_settlement_date) / \
-                    spread_discount.discount(fx_settlement_date)
-                npv = (
-                    ql.CashFlows.npv(flat_leg, flat_discount, False, ql_asof, ql_asof)
-                    - conversion * ql.CashFlows.npv(
-                        spread_leg, spread_discount, False, ql_asof, ql_asof)
-                )
-                payer_bps = -conversion * ql.CashFlows.bps(
-                    spread_leg, spread_discount, False, ql_asof, ql_asof)
-            else:
-                conversion = spot.value * spread_discount.discount(fx_settlement_date) / \
-                    flat_discount.discount(fx_settlement_date)
-                npv = (
-                    -ql.CashFlows.npv(spread_leg, spread_discount, False, ql_asof, ql_asof)
-                    + conversion * ql.CashFlows.npv(
-                        flat_leg, flat_discount, False, ql_asof, ql_asof)
-                )
-                payer_bps = -ql.CashFlows.bps(
-                    spread_leg, spread_discount, False, ql_asof, ql_asof)
-            if not isfinite(payer_bps) or abs(payer_bps) <= 1e-18:
-                raise ArithmeticError("cross-currency basis spread leg has zero sensitivity")
-            return quote - npv / (payer_bps / 1e-4)
+            return fair_cross_currency_basis_spread(
+                flat_leg=flat_leg, spread_leg=spread_leg,
+                flat_discount=flat_discount, spread_discount=spread_discount,
+                spot=spot.value, settlement_date=fx_settlement_date,
+                asof=ql_asof, flat_is_domestic=flat_is_domestic, quote=quote,
+            )
 
         anchor = float(curve.discount(pillar_date, extrapolate))
-        if not isfinite(anchor) or anchor <= 0:
-            raise ArithmeticError("cross-currency basis extrapolation has an invalid initial discount")
-        lower, upper = anchor * exp(-0.25), anchor * exp(0.25)
-        lower_value, upper_value = fair_spread(lower) - quote, fair_spread(upper) - quote
-        expansion = 0
-        while lower_value * upper_value > 0 and expansion < 5:
-            lower *= exp(-0.25)
-            upper *= exp(0.25)
-            lower_value, upper_value = fair_spread(lower) - quote, fair_spread(upper) - quote
-            expansion += 1
-        if lower_value * upper_value > 0:
-            raise ArithmeticError(f"cross-currency basis root is not economically bracketed for {quote_id}")
-        samples = [lower * exp(log(upper / lower) * index / 16) for index in range(17)]
-        sample_values = [fair_spread(value) - quote for value in samples]
-        monotone = all(right <= left + 1e-10 for left, right in zip(sample_values, sample_values[1:]))
-        monotone = monotone or all(right >= left - 1e-10
-                                   for left, right in zip(sample_values, sample_values[1:]))
-        sign_changes = sum(left * right < 0 for left, right in zip(sample_values, sample_values[1:]))
-        if not monotone or sign_changes != 1:
-            raise ArithmeticError(f"cross-currency basis root is ambiguous for {quote_id}")
-        root, error = solve_bisection(
-            lambda value: fair_spread(value) - quote,
-            lower, upper, iterations=100)
-        implied = fair_spread(root)
-        residual = implied - quote
-        if abs(residual) > 1e-8 or abs(error) > 1e-10:
-            raise ArithmeticError(f"cross-currency basis quote failed repricing for {quote_id}")
+        root, implied, residual = solve_monotone_discount_pillar(
+            anchor_discount=anchor, quote=quote, implied_quote=fair_spread,
+            quote_key=quote_id,
+        )
         curve_dates.append(pillar_date)
         curve_discounts.append(root)
         frozen = DiscountCurveNodes.from_quantlib(curve_dates, curve_discounts)

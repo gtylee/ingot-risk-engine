@@ -104,9 +104,9 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert market.curve_quote_key_sha256
     assert set(market.curve_quote_key_sha256) == set(market.curve_max_abs_quote_residual)
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
-    assert len(market.curve_objects) == 18
-    assert len(market.curve_blockers) == 2
-    assert len(market.curve_max_abs_quote_residual) == 11
+    assert len(market.curve_objects) == 19
+    assert len(market.curve_blockers) == 1
+    assert len(market.curve_max_abs_quote_residual) == 12
     assert {
         "Yield/CHF/CHF1D", "Yield/CHF/CHF3M", "Yield/CHF/CHF6M",
         "Yield/GBP/GBP3M", "Yield/JPY/JPY1D", "Yield/JPY/JPY6M",
@@ -118,9 +118,9 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert "Yield/GBP/GBP1D" in market.curve_objects
     assert "Yield/GBP/GBP6M" in market.curve_objects
     assert {"Yield/CHF/CHF-IN-EUR", "Yield/GBP/GBP-IN-EUR"} <= set(market.curve_objects)
-    assert set(market.curve_blockers) == {"Yield/EUR/EUR12M", "Yield/USD/USDBMA"}
-    assert "Tenor Basis Two Swaps" in market.curve_blockers["Yield/EUR/EUR12M"]
-    assert "BMA Basis Swap" in market.curve_blockers["Yield/USD/USDBMA"]
+    assert set(market.curve_blockers) == {"Yield/USD/USDBMA"}
+    assert "source fixingDataFile" in market.curve_blockers["Yield/USD/USDBMA"]
+    assert market.curve_max_abs_quote_residual["Yield/EUR/EUR12M"] < 1e-8
 
 
 def test_source_yield_recipe_resolves_a_renamed_selected_curve(assembly, tmp_path):
@@ -144,6 +144,107 @@ def test_source_yield_recipe_resolves_a_renamed_selected_curve(assembly, tmp_pat
     )
     assert len(recipe.pillars) == 29
     assert max(abs(pillar.residual) for pillar in recipe.pillars) < 1e-8
+
+
+def test_eur12m_two_swap_basis_reprices_source_deposits_and_4m_tenor(assembly):
+    market = assembly.ccs_calibration_market
+    recipe = build_ccs_source_yield_curve(
+        reference="Yield/EUR/EUR12M", asof=assembly.asof,
+        curve_config_file=assembly.source_files["curveConfigFile"],
+        conventions_file=assembly.source_files["conventionsFile"],
+        market_file=assembly.source_files["marketDataFile"],
+        available_curves=market.curve_objects,
+    )
+    deposits = [row for row in recipe.pillars if row.quote_key.startswith("MM/RATE/")]
+    basis = [row for row in recipe.pillars if row.quote_key.startswith("BASIS_SWAP/")]
+    four_month = next(row for row in deposits if row.quote_key.endswith("/4M"))
+    assert len(deposits) == 13
+    assert len(basis) == 14
+    assert four_month.quote_key == "MM/RATE/EUR/2D/4M"
+    assert abs(four_month.residual) < 1e-8
+    assert max(abs(row.residual) for row in recipe.pillars) < 1e-8
+    assert recipe.curve.referenceDate() == ql.Date.from_date(assembly.asof)
+    assert recipe.curve.discount(recipe.curve.referenceDate()) == pytest.approx(1.0)
+
+
+def test_eur12m_two_swap_basis_uses_renamed_curve_and_configured_sign(assembly, tmp_path):
+    market = assembly.ccs_calibration_market
+    curve_config = ET.parse(assembly.source_files["curveConfigFile"])
+    curve_node = next(node for node in curve_config.getroot().findall("./YieldCurves/YieldCurve")
+                      if node.findtext("./CurveId") == "EUR12M")
+    curve_node.find("./CurveId").text = "EUR12M_ALT"
+    curve_node.find("./Segments/Simple/ProjectionCurve").text = "EUR12M_ALT"
+    curve_node.find("./Segments/TenorBasis/ProjectionCurvePay").text = "EUR12M_ALT"
+    curve_file = tmp_path / "curveconfig.xml"
+    curve_config.write(curve_file, encoding="utf-8", xml_declaration=True)
+
+    conventions = ET.parse(assembly.source_files["conventionsFile"])
+    node = next(item for item in conventions.getroot().findall("./TenorBasisTwoSwap")
+                if item.findtext("./Id") == "EUR-EURIBOR-6M-12M-BASIS-CONVENTIONS")
+    node.find("./LongMinusShort").text = "false"
+    conventions_file = tmp_path / "conventions.xml"
+    conventions.write(conventions_file, encoding="utf-8", xml_declaration=True)
+    recipe = build_ccs_source_yield_curve(
+        reference="Yield/EUR/EUR12M_ALT", asof=assembly.asof,
+        curve_config_file=curve_file, conventions_file=conventions_file,
+        market_file=assembly.source_files["marketDataFile"],
+        available_curves=market.curve_objects,
+    )
+    assert len(recipe.pillars) == 27
+    assert max(abs(row.residual) for row in recipe.pillars) < 1e-8
+    assert recipe.curve.discount(ql.Date.from_date(assembly.asof)) == pytest.approx(1.0)
+
+
+def test_eur12m_two_swap_basis_rejects_missing_selected_short_index_curve(assembly):
+    market = assembly.ccs_calibration_market
+    available = dict(market.curve_objects)
+    available.pop("Yield/EUR/EUR6M")
+    with pytest.raises(UnsupportedInputError, match="Yield/EUR/EUR6M"):
+        build_ccs_source_yield_curve(
+            reference="Yield/EUR/EUR12M", asof=assembly.asof,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_file=assembly.source_files["marketDataFile"],
+            available_curves=available,
+        )
+
+
+def test_usdbma_basis_reprices_with_source_fixings_and_restores_ql_history(assembly):
+    market = assembly.ccs_calibration_market
+    libor = ql.USDLibor(ql.Period(3, ql.Months))
+    bma = ql.BMAIndex()
+
+    def history(index):
+        series = index.timeSeries()
+        return tuple((day.ISO(), float(value))
+                     for day, value in zip(series.dates(), series.values()))
+
+    original = (history(libor), history(bma))
+    recipe = build_ccs_source_yield_curve(
+        reference="Yield/USD/USDBMA", asof=assembly.asof,
+        curve_config_file=assembly.source_files["curveConfigFile"],
+        conventions_file=assembly.source_files["conventionsFile"],
+        market_file=assembly.source_files["marketDataFile"],
+        fixings_file=assembly.source_files["fixingDataFile"],
+        available_curves=market.curve_objects,
+    )
+    assert len(recipe.pillars) == 16
+    assert max(abs(row.residual) for row in recipe.pillars) < 1e-8
+    assert recipe.curve.referenceDate() == ql.Date.from_date(assembly.asof)
+    assert recipe.curve.discount(recipe.curve.referenceDate()) == pytest.approx(1.0)
+    assert (history(libor), history(bma)) == original
+
+
+def test_usdbma_basis_requires_source_fixings(assembly):
+    market = assembly.ccs_calibration_market
+    with pytest.raises(UnsupportedInputError, match="source fixingDataFile"):
+        build_ccs_source_yield_curve(
+            reference="Yield/USD/USDBMA", asof=assembly.asof,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_file=assembly.source_files["marketDataFile"],
+            available_curves=market.curve_objects,
+        )
 
 
 def test_source_yield_recipe_pins_and_restores_ql_coupon_policy(assembly):
