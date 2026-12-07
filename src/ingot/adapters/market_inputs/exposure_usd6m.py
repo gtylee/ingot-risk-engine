@@ -116,7 +116,8 @@ def build_exposure_usd6m_closure(
     """Bootstrap the source-selected USD6M deposit/FRA/basis recipe."""
     spec, quotes = _validate(sources)
     if base is None:
-        base = build_exposure_usd_closure(sources)
+        source_curves = build_exposure_usd_closure(sources)
+        base = source_curves
     else:
         expected_hashes = {
             name: sha256(getattr(sources, name).read_bytes()).hexdigest()
@@ -126,14 +127,17 @@ def build_exposure_usd6m_closure(
                 or base.usd1d.referenceDate() != ql.Date.from_date(sources.asof)
                 or base.usd3m.referenceDate() != ql.Date.from_date(sources.asof)):
             raise ExposureUsd6mSourceError("shared USD dependency closure differs from selected sources")
-        try:
-            base.assert_source_curves_unchanged()
-        except ValueError as exc:
+        # Source labels are caller-controlled, so independently rebuild the raw
+        # selected recipes and compare actual curve economics before reuse.
+        source_curves = build_exposure_usd_closure(sources)
+        source_signatures = dict(source_curves.curve_economic_signatures)
+        if (_usd_curve_economic_signature(base.usd1d) != source_signatures["USD1D"]
+                or _usd_curve_economic_signature(base.usd3m) != source_signatures["USD3M"]):
             raise ExposureUsd6mSourceError(
-                "shared USD dependency curve economics differ from source-built nodes") from exc
+                "shared USD dependency curve economics differ from raw source-built curves")
     selected_usd3m = base.usd3m if usd3m is None else usd3m
     if (_usd_curve_economic_signature(selected_usd3m)
-            != dict(base.curve_economic_signatures)["USD3M"]):
+            != dict(source_curves.curve_economic_signatures)["USD3M"]):
         raise ExposureUsd6mSourceError("selected USD3M dependency differs from the configured base curve")
     segments = {segment.segment_type: segment for segment in spec.helper_segments}
     basis_segment = segments["Tenor Basis Swap"]

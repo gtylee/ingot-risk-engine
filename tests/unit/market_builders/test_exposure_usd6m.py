@@ -7,7 +7,10 @@ from types import SimpleNamespace
 import QuantLib as ql
 import pytest
 
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd import (
+    ExposureUsdSources, build_exposure_usd_closure,
+    _usd_curve_economic_signatures,
+)
 from ingot.adapters.market_inputs.exposure_usd6m import (
     ExposureUsd6mSourceError, build_exposure_usd6m_closure)
 from ingot.market_builders.tenor_basis import fair_tenor_basis_quote
@@ -77,9 +80,12 @@ def test_usd6m_recipe_reuses_selected_usd1d_and_usd3m_closure(monkeypatch):
         pytest.skip('pinned Exposure source snapshot unavailable')
     base = build_exposure_usd_closure(SOURCES)
     import ingot.adapters.market_inputs.exposure_usd6m as usd6m_module
+    source_builder = usd6m_module.build_exposure_usd_closure
+    source_builds = []
 
-    def unexpected_rebuild(*_args, **_kwargs):
-        raise AssertionError('USD6M recipe rebuilt an already resolved USD dependency')
+    def independently_rebuild(selected_sources):
+        source_builds.append(selected_sources)
+        return source_builder(selected_sources)
 
     def reduce_final_df(curve):
         dates, discounts = list(curve.dates()), list(curve.discounts())
@@ -89,12 +95,31 @@ def test_usd6m_recipe_reuses_selected_usd1d_and_usd3m_closure(monkeypatch):
             altered.enableExtrapolation()
         return altered
 
-    monkeypatch.setattr(usd6m_module, 'build_exposure_usd_closure', unexpected_rebuild)
+    monkeypatch.setattr(usd6m_module, 'build_exposure_usd_closure', independently_rebuild)
     reused = usd6m_module.build_exposure_usd6m_closure(
         SOURCES, base=base, usd3m=base.usd3m)
+    assert source_builds == [SOURCES]
     assert reused.usd1d is base.usd1d
     assert reused.usd3m is base.usd3m
     for name in ('usd1d', 'usd3m'):
+        altered_curves = {
+            'usd1d': base.usd1d,
+            'usd3m': base.usd3m,
+        }
+        altered_curves[name] = reduce_final_df(altered_curves[name])
+        forged = replace(
+            base,
+            **{
+                'usd1d': altered_curves['usd1d'],
+                'usd3m': altered_curves['usd3m'],
+                'curve_economic_signatures': _usd_curve_economic_signatures(
+                    altered_curves['usd1d'], altered_curves['usd3m']),
+            },
+        )
+        assert forged.curve_economic_signatures == _usd_curve_economic_signatures(
+            forged.usd1d, forged.usd3m)
+        with pytest.raises(ExposureUsd6mSourceError, match='raw source-built curves'):
+            usd6m_module.build_exposure_usd6m_closure(SOURCES, base=forged)
         with pytest.raises(ValueError, match='frozen source-built economics'):
             replace(base, **{name: reduce_final_df(getattr(base, name))})
     with pytest.raises(ExposureUsd6mSourceError, match='selected USD3M dependency differs'):
