@@ -13,7 +13,7 @@ from ingot.adapters.scenario_inputs.ore_exposure_paths import (
 )
 from ingot.curve_views import curve_fingerprint
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.lgm_market import LgmProjectionCurve, LgmScenarioMarket
+from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint
@@ -92,7 +92,9 @@ def _market():
         "analytic-cross-asset-spec", curve_ids, _grid_fingerprint(grid))
     market = LgmScenarioMarket(
         paths, spec,
-        {"USD-LIBOR-3M": LgmProjectionCurve("USD", "Yield/USD/USD3M", usd_projection)})
+        {"EUR": LgmCurveBinding("EUR", "EUR", eur),
+         "USD": LgmCurveBinding("USD", "USD", usd)},
+        {"USD-LIBOR-3M": LgmCurveBinding("USD", "Yield/USD/USD3M", usd_projection)})
     return market, params, (eur, usd, usd_projection)
 
 
@@ -154,12 +156,14 @@ def test_lgm_market_rejects_ba_paths_changed_curves_and_missing_exact_dates():
     wrong_identity = replace(market.paths.identity, measure="DOMESTIC_BANK_ACCOUNT")
     wrong_paths = replace(market.paths, measure="DOMESTIC_BANK_ACCOUNT", identity=wrong_identity)
     with pytest.raises(ValueError, match="ordered LGM path/model identity"):
-        LgmScenarioMarket(wrong_paths, market.spec, market.projection_curves)
+        LgmScenarioMarket(wrong_paths, market.spec, market.discount_curves,
+                          market.projection_curves)
 
     altered_eur = _Curve(0.022)
     altered_spec = replace(market.spec, rate_curves=(("EUR", altered_eur), ("USD", curves[1])))
     with pytest.raises(ValueError, match="discount curve differs"):
-        LgmScenarioMarket(market.paths, altered_spec, market.projection_curves)
+        LgmScenarioMarket(market.paths, altered_spec, market.discount_curves,
+                          market.projection_curves)
 
     with pytest.raises(ValueError, match="exact scenario grid"):
         market.conditional_bond("USD", DATES[1] + timedelta(days=1), DATES[3])
@@ -211,9 +215,16 @@ def test_native_ore_lgm_path_adapter_binds_to_conditional_market_views():
     projection_view = _GridCurveView(
         projection_reference, ore_market.forward_curves[projection_reference], source,
         object_provenance[projection_reference])
+    scenario_discount_views = {
+        currency: (reference, _GridCurveView(reference, ore_market.discount_curves[reference], source,
+            object_provenance[reference]))
+        for currency, reference in source.scenario_discount_references
+    }
     market = LgmScenarioMarket(
         generated.scenarios, spec,
-        {index: LgmProjectionCurve("EUR", projection_reference, projection_view)},
+        {currency: LgmCurveBinding(currency, reference, view)
+         for currency, (reference, view) in scenario_discount_views.items()},
+        {index: LgmCurveBinding("EUR", projection_reference, projection_view)},
     )
     value_date, maturity_date = source.grid.calendar_dates[1:3]
     bond = market.conditional_bond("EUR", value_date, maturity_date)

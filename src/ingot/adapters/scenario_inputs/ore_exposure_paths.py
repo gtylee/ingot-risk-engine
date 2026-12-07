@@ -115,11 +115,13 @@ class OreExposureGeneratedPaths:
 class _GridCurveView:
     """Date-preserving source curve view on the ORE process event grid.
 
-    CrossAssetStateProcess queries curves only at the configured event dates.
-    The view therefore retains each source discount exactly at those dates and
-    rejects off-grid use instead of resampling or silently changing clocks.
-    ``day_counter`` identifies the calibrated model parameter clock, while
-    discount lookups remain keyed by the explicit source process grid.
+    CrossAssetStateProcess queries this view only at configured event dates,
+    which are retained exactly for the scenario identity. Pricing can also
+    request an exact source term-structure discount by date through
+    ``discount_at_date``; that delegates date interpolation to QuantLib and
+    does not interpolate scenario states. ``day_counter`` identifies the
+    calibrated model parameter clock, while path discounts remain keyed by
+    the explicit source process grid.
     """
 
     def __init__(self, reference: str, curve, source: OreExposureModelSource,
@@ -178,6 +180,14 @@ class _GridCurveView:
 
     def discount(self, time: float) -> float:
         return self._discounts[self._index(time)]
+
+    def discount_at_date(self, value_date: date) -> float:
+        if value_date < self.reference_date:
+            raise ValueError(f"curve {self._reference} cannot discount before its reference date")
+        qdate = _qdate(value_date)
+        if qdate > self._curve.maxDate() and not self._source_allows_extrapolation:
+            raise ValueError(f"curve {self._reference} does not allow source extrapolation to {value_date}")
+        return self._source_discount(value_date)
 
     def instantaneous_forward(self, time: float) -> float:
         index = self._index(time)

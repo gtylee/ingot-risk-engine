@@ -1,7 +1,7 @@
 """Generate source-configured CCS paths from resolved calibration fits."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from math import isfinite
 from typing import Mapping
@@ -15,6 +15,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view, _pydate
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm_scenario_market
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
 )
@@ -25,6 +26,22 @@ from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
 from ingot.simulation import LGMParams
 from ingot.simulation.cross_asset_lgm import FxLgmFactor
+from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureCCSLgmRun:
+    """One calibrated ORE path run and its matching conditional pricing market."""
+
+    generated_paths: OreExposureGeneratedPaths
+    pricing_market: LgmScenarioMarket
+
+    def __post_init__(self) -> None:
+        paths = self.generated_paths.scenarios
+        if (self.pricing_market.paths is not paths
+                or self.pricing_market.measure_currency != paths.measure_currency
+                or self.pricing_market.spec.process_clock != paths.grid.model_clock):
+            raise ValueError("CCS pricing market must retain the exact generated ORE path identity")
 
 
 def _selected_role_market(
@@ -139,20 +156,13 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
     return rate_params
 
 
-def generate_exposure_ccs_calibrated_paths(
+def _resolve_exposure_ccs_model_market(
     assembly: ExposureMarketAssembly,
     ir_inputs: CcsIrCalibrationInputs,
     ir_results: Mapping[str, CalibrationResult],
     fx_results: Mapping[str, GaussianFxCalibrationFit],
-    *, path_count: int | None = None, run_id: str | None = None,
-) -> OreExposureGeneratedPaths:
-    """Join selected CCS calibration fits to the ordinary ORE path generator.
-
-    The source process clock remains on the ORE event grid. Calibrated model
-    clocks stay attached to their fitted curves; event-date discount lookups
-    preserve each selected simulation curve without relabelling calibration
-    time as process time. Product pricing and XVA aggregation are separate work.
-    """
+):
+    """Resolve calibrated model and selected scenario market inputs once."""
     if not isinstance(assembly, ExposureMarketAssembly):
         raise TypeError("resolved ORE Exposure market assembly is required")
     market = assembly.ccs_calibration_market
@@ -248,8 +258,46 @@ def generate_exposure_ccs_calibrated_paths(
         raise
     except (KeyError, ValueError, OSError) as exc:
         raise UnsupportedInputError(f"selected CCS calibration cannot be simulated: {exc}") from exc
+    return source, scenario_market
+
+
+def generate_exposure_ccs_calibrated_paths(
+    assembly: ExposureMarketAssembly,
+    ir_inputs: CcsIrCalibrationInputs,
+    ir_results: Mapping[str, CalibrationResult],
+    fx_results: Mapping[str, GaussianFxCalibrationFit],
+    *, path_count: int | None = None, run_id: str | None = None,
+) -> OreExposureGeneratedPaths:
+    """Join selected CCS calibration fits to the ordinary ORE path generator.
+
+    The source process clock remains on the ORE event grid. Calibrated model
+    clocks stay attached to their fitted curves; event-date discount lookups
+    preserve each selected simulation curve without relabelling calibration
+    time as process time. Product pricing and XVA aggregation are separate work.
+    """
+    source, scenario_market = _resolve_exposure_ccs_model_market(
+        assembly, ir_inputs, ir_results, fx_results)
     return generate_ore_exposure_paths(
         source, scenario_market, path_count=path_count, run_id=run_id)
 
 
-__all__ = ["generate_exposure_ccs_calibrated_paths"]
+def generate_exposure_ccs_calibrated_run(
+    assembly: ExposureMarketAssembly,
+    ir_inputs: CcsIrCalibrationInputs,
+    ir_results: Mapping[str, CalibrationResult],
+    fx_results: Mapping[str, GaussianFxCalibrationFit],
+    *, path_count: int | None = None, run_id: str | None = None,
+) -> ExposureCCSLgmRun:
+    """Generate unchanged ORE paths and bind their source-selected CCS market."""
+    source, selected_market = _resolve_exposure_ccs_model_market(
+        assembly, ir_inputs, ir_results, fx_results)
+    generated = generate_ore_exposure_paths(
+        source, selected_market, path_count=path_count, run_id=run_id)
+    pricing_market = build_ore_lgm_scenario_market(source, selected_market, generated)
+    return ExposureCCSLgmRun(generated, pricing_market)
+
+
+__all__ = [
+    "ExposureCCSLgmRun", "generate_exposure_ccs_calibrated_paths",
+    "generate_exposure_ccs_calibrated_run",
+]

@@ -2,17 +2,23 @@ from datetime import date, timedelta
 
 import numpy as np
 import pytest
+import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
 from ingot.products.ccs import (
     CCSContract, CCSContractBook, CCSCoupon, ResetNotional,
 )
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.ccs_lgm import (
-    LgmCCSFXResetPeriod, LgmCCSIndexPeriod, LgmCCSPathBindings,
-    price_ccs_lgm_paths,
+from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_marks, price_ccs_lgm_paths
+from ingot.scenario_pricing.ccs_lgm_types import (
+    LgmCCSFXBackfill, LgmCCSFXResetPeriod, LgmCCSIndexBackfill,
+    LgmCCSIndexPeriod, LgmCCSPathBindings,
 )
-from ingot.scenario_pricing.lgm_market import LgmProjectionCurve, LgmScenarioMarket
+from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import (
+    LgmFXFixingConvention, build_lgm_ccs_path_bindings,
+    resolve_ore_fx_fixing_conventions,
+)
+from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint
@@ -80,8 +86,10 @@ def _market():
     paths = ScenarioPaths(rates, fx, numeraires, grid, (17, 23), "EUR", "EUR", "LGM",
         identity, {key: parameter_fingerprint(value) for key, value in params.items()},
         "analytic-cross-asset-spec", ids, _grid_fingerprint(grid))
-    return LgmScenarioMarket(paths, spec, {
-        "USD-LIBOR-3M": LgmProjectionCurve("USD", "Yield/USD/USD3M", projection)})
+    return LgmScenarioMarket(paths, spec,
+        {"EUR": LgmCurveBinding("EUR", "EUR", curves["EUR"]),
+         "USD": LgmCurveBinding("USD", "USD", curves["USD"])},
+        {"USD-LIBOR-3M": LgmCurveBinding("USD", "Yield/USD/USD3M", projection)})
 
 
 def _book():
@@ -102,18 +110,27 @@ def _book():
     return CCSContractBook((contract,), "a" * 64, "b" * 64)
 
 
+def _bindings(book, market, *, observed_fixings=None):
+    period = LgmCCSIndexPeriod(DATES[2], DATES[3], 0.25)
+    index_backfill = LgmCCSIndexBackfill(DATES[2], DATES[2], DATES[2], DATES[3], 0.25)
+    reset_period = LgmCCSFXResetPeriod(DATES[1], DATES[2])
+    fx_backfill = LgmCCSFXBackfill(DATES[2], DATES[2], DATES[3])
+    return LgmCCSPathBindings(
+        book, market, {("CCS-ANALYTIC", 1, 1): period},
+        observed_fixings or {}, {}, {("EUR/USD", DATES[1]): reset_period},
+        {("CCS-ANALYTIC", 1, 1): index_backfill},
+        {("EUR/USD", DATES[1]): fx_backfill})
+
+
 def _price():
     market = _market()
     book = _book()
-    period = LgmCCSIndexPeriod(DATES[2], DATES[3], 0.25)
-    bindings = LgmCCSPathBindings(
-        book, market, {("CCS-ANALYTIC", 1, 1): period}, {}, {},
-        {("EUR/USD", DATES[1]): LgmCCSFXResetPeriod(DATES[1], DATES[2])})
-    return market, book, price_ccs_lgm_paths(bindings)
+    bindings = _bindings(book, market)
+    return market, book, price_ccs_lgm_paths(bindings), bindings
 
 
 def test_ccs_future_marks_revalue_fixed_reset_and_floating_legs_on_lgm_scenarios():
-    market, _book_value, values = _price()
+    market, _book_value, values, bindings = _price()
     trade = "CCS-ANALYTIC"
     eur_reset = 1_000_000.0 * market.fx_forward("USD", "EUR", DATES[0], DATES[2])
     eur_amount_t0 = eur_reset * 0.5 * (0.03 + 0.001)
@@ -126,13 +143,14 @@ def test_ccs_future_marks_revalue_fixed_reset_and_floating_legs_on_lgm_scenarios
     np.testing.assert_allclose(values.marks[trade][0], eur_leg_t0 + usd_leg_t0,
                                rtol=0, atol=1e-8)
 
-    # At DATES[2], both the DATES[1] reset and index fixing are known from
-    # their exact path state. Revaluation uses today's moved curves and spot.
-    reset_at_fix = 1_000_000.0 * market.fx_spot("USD", "EUR", DATES[1])
+    # ORE's FixingManager backfills DATES[1] from the DATES[2] market update,
+    # without inserting a path date or interpolating the intervening state.
+    reset_quote = market.fx_forward("EUR", "USD", DATES[2], DATES[3])
+    reset_at_fix = 1_000_000.0 / reset_quote
     eur_amount = reset_at_fix * 0.5 * (0.03 + 0.001)
     eur_leg = market.cashflow_mark("EUR", eur_amount, DATES[2], DATES[3])
     realized_rate = market.forward_rate(
-        "USD-LIBOR-3M", DATES[1], DATES[2], DATES[3], 0.25)
+        "USD-LIBOR-3M", DATES[2], DATES[2], DATES[3], 0.25)
     usd_amount = -1_000_000.0 * 0.25 * (realized_rate + 0.002)
     usd_leg = market.cashflow_mark("USD", usd_amount, DATES[2], DATES[3])
     np.testing.assert_allclose(values.marks[trade][2], eur_leg + usd_leg,
@@ -158,26 +176,40 @@ def test_ccs_future_marks_revalue_fixed_reset_and_floating_legs_on_lgm_scenarios
     np.testing.assert_allclose(deflated_paid[trade][3],
         values.paid[trade][3] / market.paths.numeraires["EUR"][3],
         rtol=0, atol=1e-12)
+    marks_only = price_ccs_lgm_marks(bindings)
+    assert marks_only.dates == DATES
+    assert marks_only.identity == market.paths.identity
+    np.testing.assert_array_equal(marks_only.marks[trade], values.marks[trade])
+    marks_deflated = marks_only.deflated(market)[trade]
+    np.testing.assert_allclose(
+        marks_deflated, marks_only.marks[trade] / market.paths.numeraires["EUR"],
+        rtol=0, atol=1e-12)
 
 
 def test_ccs_observed_history_and_exact_fixing_dates_fail_closed():
     market = _market()
     book = _book()
     period = LgmCCSIndexPeriod(DATES[2], DATES[3], 0.25)
+    index_backfill = LgmCCSIndexBackfill(DATES[2], DATES[2], DATES[2], DATES[3], 0.25)
+    fx_period = LgmCCSFXResetPeriod(DATES[1], DATES[2])
+    fx_backfill = LgmCCSFXBackfill(DATES[2], DATES[2], DATES[3])
     with pytest.raises(ValueError, match="future dates"):
         LgmCCSPathBindings(
             book, market, {("CCS-ANALYTIC", 1, 1): period},
             {("USD-LIBOR-3M", DATES[1]): 0.04}, {},
-            {("EUR/USD", DATES[1]): LgmCCSFXResetPeriod(DATES[1], DATES[2])})
+            {("EUR/USD", DATES[1]): fx_period},
+            {("CCS-ANALYTIC", 1, 1): index_backfill},
+            {("EUR/USD", DATES[1]): fx_backfill})
     with pytest.raises(ValueError, match="FX reset periods"):
         LgmCCSPathBindings(book, market,
-            {("CCS-ANALYTIC", 1, 1): period}, {}, {}, {})
+            {("CCS-ANALYTIC", 1, 1): period}, {}, {}, {},
+            {("CCS-ANALYTIC", 1, 1): index_backfill})
     with pytest.raises(ValueError, match="index periods"):
         LgmCCSPathBindings(book, market, {}, {}, {},
-            {("EUR/USD", DATES[1]): LgmCCSFXResetPeriod(DATES[1], DATES[2])})
+            {("EUR/USD", DATES[1]): fx_period})
 
 
-def test_ccs_cashflows_require_exact_observation_and_payment_dates():
+def test_ore_backfill_uses_first_scenario_update_after_fixing():
     market = _market()
     book = _book()
     coupon = book.contracts[0].coupons[1]
@@ -185,6 +217,82 @@ def test_ccs_cashflows_require_exact_observation_and_payment_dates():
                                        DATES[3], 0.25)
     bindings = LgmCCSPathBindings(
         book, market, {("CCS-ANALYTIC", 1, 1): altered_period}, {}, {},
-        {("EUR/USD", DATES[1]): LgmCCSFXResetPeriod(DATES[1], DATES[2])})
-    with pytest.raises(ValueError, match="exact scenario grid"):
-        price_ccs_lgm_paths(bindings)
+        {("EUR/USD", DATES[1]): LgmCCSFXResetPeriod(DATES[1], DATES[2])},
+        {("CCS-ANALYTIC", 1, 1): LgmCCSIndexBackfill(
+            DATES[2], DATES[2], DATES[2], DATES[3], 0.25)},
+        {("EUR/USD", DATES[1]): LgmCCSFXBackfill(DATES[2], DATES[2], DATES[3])})
+    values = price_ccs_lgm_marks(bindings)
+    assert values.dates == DATES
+    assert values.identity.path_ids == (17, 23)
+    assert np.isfinite(values.marks["CCS-ANALYTIC"]).all()
+
+
+def test_source_schedule_uses_ore_fixing_manager_dates_without_new_path_events():
+    market = _market()
+    book = _book()
+    index = ql.Euribor3M()
+    convention = LgmFXFixingConvention(
+        "EUR/USD", "EUR", "USD",
+        ql.JointCalendar(ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement),
+                         ql.UnitedKingdom()), 2,
+    )
+    bindings = build_lgm_ccs_path_bindings(
+        book, market, ibor_indices={"USD-LIBOR-3M": index},
+        fx_conventions={"EUR/USD": convention},
+        observed_fixings={}, observed_fx_fixings={},
+    )
+    coupon_key = ("CCS-ANALYTIC", 1, 1)
+    fx_key = ("EUR/USD", DATES[1])
+    expected_fixing = index.fixingCalendar().adjust(
+        ql.Date.from_date(DATES[2]), ql.Following)
+    assert bindings.index_backfills[coupon_key].update_date == DATES[2]
+    assert bindings.index_backfills[coupon_key].forecast_fixing_date == date(
+        expected_fixing.year(), expected_fixing.month(), expected_fixing.dayOfMonth())
+    expected_fx_fixing = convention.fixing_calendar.adjust(
+        ql.Date.from_date(DATES[2]), ql.Following)
+    assert bindings.fx_reset_backfills[fx_key].forecast_fixing_date == date(
+        expected_fx_fixing.year(), expected_fx_fixing.month(), expected_fx_fixing.dayOfMonth())
+    assert bindings.index_backfills[coupon_key].value_date == date(
+        index.valueDate(expected_fixing).year(), index.valueDate(expected_fixing).month(),
+        index.valueDate(expected_fixing).dayOfMonth())
+    assert market.paths.grid.calendar_dates == DATES
+    assert market.paths.path_ids == (17, 23)
+    with pytest.raises(ValueError, match="orientation"):
+        build_lgm_ccs_path_bindings(
+            book, market, ibor_indices={"USD-LIBOR-3M": index},
+            fx_conventions={"EUR/USD": LgmFXFixingConvention(
+                "EUR/USD", "USD", "EUR", convention.fixing_calendar, 2)},
+            observed_fixings={}, observed_fx_fixings={},
+        )
+
+
+def test_fx_index_forward_uses_spot_and_fixing_settlement_dates():
+    market = _market()
+    spot_date, fixing_date = DATES[1], DATES[3]
+    result = market.fx_index_forward(
+        "EUR", "USD", DATES[0], spot_date, fixing_date)
+    expected = (market.fx_spot("EUR", "USD", DATES[0])
+                * market.conditional_bond("EUR", DATES[0], fixing_date)
+                / market.conditional_bond("EUR", DATES[0], spot_date)
+                * market.conditional_bond("USD", DATES[0], spot_date)
+                / market.conditional_bond("USD", DATES[0], fixing_date))
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-14)
+    assert not np.allclose(
+        result, market.fx_forward("EUR", "USD", DATES[0], fixing_date),
+        rtol=0, atol=1e-12)
+
+
+def test_ore_fx_fixing_convention_resolves_configured_calendar_and_spot_days():
+    raw = b"""<Conventions><FX><Id>FX-A-B</Id><SpotDays>3</SpotDays>
+      <SourceCurrency>AAA</SourceCurrency><TargetCurrency>BBB</TargetCurrency>
+      <PointsFactor>10000</PointsFactor><AdvanceCalendar>TARGET</AdvanceCalendar>
+      <SpotRelative>true</SpotRelative></FX></Conventions>"""
+    convention = resolve_ore_fx_fixing_conventions(raw, {"FX-A-B"})["FX-A-B"]
+    assert convention.base_currency == "AAA"
+    assert convention.quote_currency == "BBB"
+    assert convention.settlement_days == 3
+    with pytest.raises(ValueError, match="missing selected"):
+        resolve_ore_fx_fixing_conventions(raw, {"FX-MISSING"})
+    unsupported = raw.replace(b"<SpotRelative>true</SpotRelative>", b"")
+    with pytest.raises(ValueError, match="unsupported ORE FX"):
+        resolve_ore_fx_fixing_conventions(unsupported, {"FX-A-B"})

@@ -24,8 +24,8 @@ from ingot.simulation.paths import ScenarioPaths
 
 
 @dataclass(frozen=True, slots=True)
-class LgmProjectionCurve:
-    """One selected source forwarding curve and its model currency."""
+class LgmCurveBinding:
+    """One selected source discount or forwarding curve."""
 
     currency: str
     reference: str
@@ -35,7 +35,7 @@ class LgmProjectionCurve:
         currency = self.currency.upper()
         if (len(currency) != 3 or not currency.isalpha()
                 or not isinstance(self.reference, str) or not self.reference.strip()):
-            raise ValueError("LGM projection curve requires explicit currency and source reference")
+            raise ValueError("LGM curve binding requires explicit currency and source reference")
         object.__setattr__(self, "currency", currency)
 
 
@@ -47,17 +47,21 @@ class LgmScenarioMarket:
     clock is retained separately from its parameterisation and exposed via
     :meth:`model_time`; native conditional bonds use the process coordinate
     supplied to ORE's scenario generator, just as its ``timeGrid_`` does.
-    All valuation dates and curve maturities must be present on the exact
-    scenario grid. The scenario numeraire is the LGM numeraire for the first
+    Valuation dates must be present on the exact scenario grid. Curve
+    maturities may be exact off-grid dates supported by the selected source
+    term structure. The scenario numeraire is the LGM numeraire for the first
     (domestic/measure) currency only.
     """
 
     paths: ScenarioPaths
     spec: CrossAssetLgmSpec
-    projection_curves: Mapping[str, LgmProjectionCurve]
+    discount_curves: Mapping[str, LgmCurveBinding]
+    projection_curves: Mapping[str, LgmCurveBinding]
 
     def __post_init__(self) -> None:
         paths, spec = self.paths, self.spec
+        discounts = {str(currency).upper(): curve
+                     for currency, curve in self.discount_curves.items()}
         projections = {str(index): curve for index, curve in self.projection_curves.items()}
         currencies = spec.currencies
         if (paths.measure != "LGM" or paths.identity.measure != "LGM"
@@ -109,6 +113,15 @@ class LgmScenarioMarket:
                     or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
                         binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
                 raise ValueError(f"selected projection curve differs from the generated paths: {index}")
+        if set(discounts) != set(currencies):
+            raise ValueError("conditional market requires each selected scenario discount curve")
+        for currency, binding in discounts.items():
+            if (binding.currency != currency
+                    or binding.curve.reference_date != paths.identity.clock_reference_date
+                    or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
+                        binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
+                raise ValueError(f"selected scenario discount curve differs from generated paths: {currency}")
+        object.__setattr__(self, "discount_curves", MappingProxyType(discounts))
         object.__setattr__(self, "projection_curves", MappingProxyType(projections))
 
     @property
@@ -138,6 +151,14 @@ class LgmScenarioMarket:
         from ingot.conventions.daycounts import year_fraction
         return year_fraction(params.model_day_counter, params.model_reference_date, value_date)
 
+    def process_time_at(self, value_date: date) -> float:
+        """Resolve a date coordinate analytically on the source process clock."""
+        if value_date < self.paths.identity.clock_reference_date:
+            raise ValueError("process-clock date precedes the selected scenario reference date")
+        from ingot.conventions.daycounts import year_fraction
+        return year_fraction(self.process_clock,
+                             self.paths.identity.clock_reference_date, value_date)
+
     def _coordinates(self, currency: str, valuation_date: date,
                      maturity_date: date) -> tuple[int, float, float]:
         code = currency.upper()
@@ -146,31 +167,52 @@ class LgmScenarioMarket:
         dates = self.paths.grid.calendar_dates
         try:
             row = dates.index(valuation_date)
-            maturity_row = dates.index(maturity_date)
         except ValueError as exc:
-            raise ValueError("conditional valuation and maturity dates must be on the exact scenario grid") from exc
-        if maturity_date < valuation_date or maturity_row < row:
+            raise ValueError("conditional valuation date must be on the exact scenario grid") from exc
+        if maturity_date < valuation_date:
             raise ValueError("conditional maturity must not precede valuation date")
-        return row, self.paths.grid.model_times[row], self.paths.grid.model_times[maturity_row]
+        t = self.paths.grid.model_times[row]
+        if maturity_date in dates:
+            maturity = self.paths.grid.model_times[dates.index(maturity_date)]
+        else:
+            from ingot.conventions.daycounts import year_fraction
+            maturity = t + year_fraction(self.process_clock, valuation_date, maturity_date)
+        return row, t, maturity
+
+    @staticmethod
+    def _discount_at(curve: DiscountCurve, value_date: date, time: float) -> float:
+        discount_at_date = getattr(curve, "discount_at_date", None)
+        value = discount_at_date(value_date) if callable(discount_at_date) else curve.discount(time)
+        result = float(value)
+        if not isfinite(result) or result <= 0:
+            raise ValueError("conditional bond source discounts must be finite and positive")
+        return result
 
     def conditional_bond(self, currency: str, valuation_date: date,
                          maturity_date: date, *, curve: DiscountCurve | None = None) -> np.ndarray:
         """Return ORE's state-conditional ``P(t,T)`` for every path.
 
-        ``curve`` may be the selected index/yield curve; omitting it selects
-        the currency's configured model discount curve. Curve and dates stay
-        on the native process-time grid, while the chosen model parameter
-        clock remains independently bound in ``LGMParams``.
+        ``curve`` may be a selected index curve; omitting it selects the
+        currency's configured scenario discount curve. The valuation state
+        remains on the native process grid. An off-grid maturity is evaluated
+        at its exact process-clock coordinate, without interpolating states.
         """
         code = currency.upper()
         row, t, maturity = self._coordinates(code, valuation_date, maturity_date)
         if maturity == t:
             result = np.ones(len(self.paths.path_ids), dtype=float)
         else:
-            selected = dict(self.spec.rate_curves)[code] if curve is None else curve
+            selected = self.discount_curves[code].curve if curve is None else curve
             state = self.paths.rate_states[code][row]
-            result = np.asarray(LGM1F(dict(self.spec.rate_params)[code]).conditional_bond(
-                t, maturity, state, selected), dtype=float)
+            model = LGM1F(dict(self.spec.rate_params)[code])
+            p0_t = self._discount_at(selected, valuation_date, t)
+            p0_maturity = self._discount_at(selected, maturity_date, maturity)
+            h_t, h_maturity = model.H(t), model.H(maturity)
+            result = np.asarray(
+                (p0_maturity / p0_t)
+                * np.exp(-(h_maturity - h_t) * state
+                         - 0.5 * (h_maturity**2 - h_t**2) * model.zeta(t)),
+                dtype=float)
         result = np.array(result, dtype=float, copy=True)
         if result.shape != (len(self.paths.path_ids),) or not np.isfinite(result).all() or np.any(result <= 0):
             raise ValueError("conditional bond must be a finite positive path vector")
@@ -240,6 +282,32 @@ class LgmScenarioMarket:
         result.setflags(write=False)
         return result
 
+    def fx_index_forward(self, base_currency: str, quote_currency: str,
+                         valuation_date: date, spot_value_date: date,
+                         fixing_value_date: date) -> np.ndarray:
+        """Forecast an ORE FX-index fixing using its spot settlement date.
+
+        ORE's ``FxIndex::forecastFixing`` treats the scenario spot as a quote
+        for ``spot_value_date`` and carries it to the fixing's value date.
+        This is distinct from a spot-start FX forward when the index has a
+        settlement lag.
+        """
+        if (spot_value_date < valuation_date
+                or fixing_value_date < spot_value_date):
+            raise ValueError("FX-index value dates must be ordered after valuation")
+        base, quote = base_currency.upper(), quote_currency.upper()
+        spot = self.fx_spot(base, quote, valuation_date)
+        base_spot = self.conditional_bond(base, valuation_date, spot_value_date)
+        base_fix = self.conditional_bond(base, valuation_date, fixing_value_date)
+        quote_spot = self.conditional_bond(quote, valuation_date, spot_value_date)
+        quote_fix = self.conditional_bond(quote, valuation_date, fixing_value_date)
+        result = spot * (base_fix / base_spot) * (quote_spot / quote_fix)
+        result = np.array(result, dtype=float, copy=True)
+        if not np.isfinite(result).all() or np.any(result <= 0):
+            raise ValueError("scenario FX-index fixings must be finite and positive")
+        result.setflags(write=False)
+        return result
+
     def cashflow_mark(self, currency: str, amount: np.ndarray | float,
                       valuation_date: date, payment_date: date) -> np.ndarray:
         """Revalue a known local cashflow in raw measure-currency units."""
@@ -283,4 +351,4 @@ class LgmScenarioMarket:
         return result
 
 
-__all__ = ["LgmProjectionCurve", "LgmScenarioMarket"]
+__all__ = ["LgmCurveBinding", "LgmScenarioMarket"]

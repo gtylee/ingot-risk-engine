@@ -8,6 +8,7 @@ from shutil import copyfile
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
+import numpy as np
 import pytest
 
 from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
@@ -18,11 +19,16 @@ from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
     build_exposure_ccs_fx_calibration_inputs, fit_exposure_ccs_fx_basket,
 )
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
-    generate_exposure_ccs_calibrated_paths,
+    generate_exposure_ccs_calibrated_run,
 )
 from ingot.adapters.scenario_inputs.exposure_ccs_lgm_checkpoint import (
     build_original_exposure_ccs_lgm_marks_checkpoint,
 )
+from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _source_fixings
+from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import (
+    build_lgm_ccs_path_bindings, resolve_ore_fx_fixing_conventions,
+)
+from ingot.adapters.product_inputs.ore_ccs import _index, compile_exposure_ccs
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
@@ -30,6 +36,7 @@ from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
 from ingot.calibration.lgm.swaption import bachelier_price
+from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_marks
 
 
 INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
@@ -149,9 +156,10 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         assert result.curve_digests == tuple(sorted(
             fx_inputs.baskets[factor].inputs.curve_digests))
 
-    paths = generate_exposure_ccs_calibrated_paths(
+    run = generate_exposure_ccs_calibrated_run(
         assembly, ir_inputs, ir_results, fitted_fx, path_count=8,
     )
+    paths = run.generated_paths
     scenarios = paths.scenarios
     assert paths.factor_order == market.requests.factor_order
     assert len(paths.factor_order) == 9
@@ -183,6 +191,50 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
                for row in checkpoint.cashflow_ledger)
     assert checkpoint.scope == "original_exposure_ccs_lgm_asof_marks_checkpoint_only"
     assert any("no pathwise CCS marks" in item for item in checkpoint.limitations)
+
+    book = compile_exposure_ccs(
+        assembly.source_files["portfolioFile"].read_bytes(),
+        assembly.source_files["conventionsFile"].read_bytes(),
+    )
+    raw_fixings, fixing_digest, _fixing_path = _source_fixings(assembly)
+    observed_indices = {key: value for key, value in raw_fixings.items()
+                        if key[0] != "FX-ECB-EUR-USD"}
+    observed_fx = {key: value for key, value in raw_fixings.items()
+                   if key[0] == "FX-ECB-EUR-USD"}
+    active_indices = {
+        coupon.index for contract in book.contracts for coupon in contract.coupons
+        if coupon.index is not None and coupon.fixing_date is not None
+        and coupon.fixing_date > assembly.asof and coupon.payment_date > assembly.asof
+    }
+    bindings = build_lgm_ccs_path_bindings(
+        book, run.pricing_market,
+        ibor_indices={name: _index(name) for name in active_indices},
+        fx_conventions=resolve_ore_fx_fixing_conventions(
+            assembly.source_files["conventionsFile"].read_bytes(),
+            {"FX-ECB-EUR-USD"},
+        ),
+        observed_fixings=observed_indices,
+        observed_fx_fixings=observed_fx,
+        source_sha256=tuple(sorted(assembly.source_sha256.items())),
+    )
+    marks = price_ccs_lgm_marks(bindings)
+    assert marks.dates == scenarios.grid.calendar_dates
+    assert marks.identity == scenarios.identity
+    assert set(marks.marks) == set(checkpoint.asof_npv_eur)
+    assert all(values.shape == (len(scenarios.grid.calendar_dates), 8)
+               and np.isfinite(values).all() for values in marks.marks.values())
+    assert len(bindings.index_backfills) > 0
+    assert len(bindings.fx_reset_backfills) > 0
+    assert dict(marks.source_sha256)["source:fixingDataFile"] == fixing_digest
+    t0_differences = {
+        trade: float(marks.marks[trade][0, 0] - expected)
+        for trade, expected in checkpoint.asof_npv_eur.items()
+    }
+    assert max(map(abs, t0_differences.values())) < 0.01, t0_differences
+    for trade, expected in checkpoint.asof_npv_eur.items():
+        np.testing.assert_allclose(marks.marks[trade][0], expected, rtol=0, atol=0.01)
+    assert paths.factor_order == market.requests.factor_order
+    assert scenarios.path_ids == tuple(range(8))
     bad_identity = replace(scenarios.identity, measure="DOMESTIC_BANK_ACCOUNT")
     bad_scenarios = replace(
         scenarios, measure="DOMESTIC_BANK_ACCOUNT", identity=bad_identity)
