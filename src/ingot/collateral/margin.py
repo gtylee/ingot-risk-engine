@@ -17,12 +17,13 @@ def target_collateral(value: float, terms: CsaTerms) -> float:
 
 
 def remuneration_factor(rate: float, days: int) -> float:
-    """Accrue an effective annual rate over calendar days on a 365-day basis.
+    """Accrue an annualized collateral index rate with daily compounding.
 
-    The cumulative factor ``(1+r)**(days/365)`` composes consistently when an
-    interval is split by extra observation dates.
+    Pinned ORE's CollateralAccount uses ``(1 + rate / 365) ** days``. The
+    cumulative factor composes consistently when an interval is split by
+    extra observation dates.
     """
-    return (1.0 + rate) ** (days / 365.0)
+    return (1.0 + rate / 365.0) ** days
 
 
 def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTerms,

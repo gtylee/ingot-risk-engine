@@ -13,9 +13,10 @@ class CsaTerms:
     """Scalar cash-VM terms for an already selected active CSA.
 
     Thresholds, minimum transfer, settlement lag and remuneration default to
-    zero. Currency has no usable default and must be supplied. Inactive-CSA
-    selection, directional MTAs, independent amount, haircuts and rounding are
-    outside this value object.
+    zero. The scalar remuneration rate is annualized and compounds daily on a
+    365-day basis. Currency has no usable default and must be supplied.
+    Inactive-CSA selection, directional MTAs, independent amount, haircuts and
+    rounding are outside this value object.
     """
     threshold_received: float = 0.0
     threshold_posted: float = 0.0
@@ -30,8 +31,8 @@ class CsaTerms:
             if not math.isfinite(value) or (name != "remuneration_rate" and value < 0):
                 raise ValueError(f"{name} is invalid")
             object.__setattr__(self, name, value)
-        if self.remuneration_rate <= -1.0:
-            raise ValueError("remuneration_rate must be greater than -1 so accrual factors stay positive")
+        if self.remuneration_rate <= -365.0:
+            raise ValueError("remuneration_rate must be greater than -365 so daily accrual factors stay positive")
         if type(self.settlement_lag_days) is not int or self.settlement_lag_days < 0:
             raise ValueError("settlement_lag_days must be a non-negative integer number of calendar days")
         currency = self.currency.upper() if isinstance(self.currency, str) else ""

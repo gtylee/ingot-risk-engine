@@ -47,7 +47,7 @@ def test_lag_remuneration_and_sign_reversal():
     assert result.pending[1] == (100,)
     assert result.settled[2] == (100,)
     assert result.pending[2] == (-200,)  # target reverses against settled balance
-    daily = (1 + .365) ** (1 / 365)
+    daily = 1 + .365 / 365
     assert result.settled[3] == pytest.approx((100 * daily - 200,))
 
 
@@ -105,7 +105,7 @@ def test_frozen_balance_accrues_to_closeout_and_gap_uses_closeout_value():
     out = collateralized_closeout_paths(dates, ((0,), (100,), (110,), (120,)), schedule,
                                         closeout, csa, gap_cashflows=gap, identity=identity,
                                         netting_set="ns-test")
-    accrued = 100 * (1 + .365) ** (1 / 365)
+    accrued = 100 * (1 + .365 / 365)
     assert out.frozen_collateral[0] == pytest.approx((accrued,))
     assert out.raw_exposure[0] == pytest.approx((125 - accrued,))
 
@@ -159,14 +159,23 @@ def test_remuneration_is_grid_refinement_invariant(rate):
                               CsaTerms(remuneration_rate=rate, currency="EUR"), initial_vm=100)
     fine = collateral_paths(fine_dates, ((0,), (0,), (0,)), MarginEventSchedule(fine_dates, ()),
                             CsaTerms(remuneration_rate=rate, currency="EUR"), initial_vm=100)
-    expected = 100 * (1 + rate) ** (3 / 365)
+    expected = 100 * (1 + rate / 365) ** 3
     assert math.isclose(coarse.settled[-1][0], expected, rel_tol=1e-12, abs_tol=1e-10)
     assert math.isclose(fine.settled[-1][0], expected, rel_tol=1e-12, abs_tol=1e-10)
 
 
-def test_remuneration_requires_positive_accrual_factor():
-    with pytest.raises(ValueError, match="greater than -1"):
-        CsaTerms(remuneration_rate=-1, currency="EUR")
+def test_remuneration_matches_pinned_ore_daily_compounding():
+    terms = CsaTerms(remuneration_rate=.05, currency="EUR")
+    dates = (D(1), D(4))
+    result = collateral_paths(
+        dates, ((0,), (0,)), MarginEventSchedule(dates, ()), terms, initial_vm=100,
+    )
+    assert result.settled[-1] == pytest.approx((100 * (1 + .05 / 365) ** 3,))
+
+
+def test_remuneration_requires_positive_daily_factor():
+    with pytest.raises(ValueError, match="greater than -365"):
+        CsaTerms(remuneration_rate=-365, currency="EUR")
 
 
 def test_rejects_missing_exact_settlement_and_closeout_dates():
