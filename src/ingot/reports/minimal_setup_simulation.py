@@ -5,8 +5,52 @@ import gzip
 from dataclasses import dataclass
 from datetime import date
 import math
+from typing import TypeAlias
 
 import numpy as np
+
+
+@dataclass(frozen=True, slots=True)
+class ReportMatrix:
+    """Validated read-only float matrix shared by ORE report serializers."""
+
+    values: np.ndarray
+
+    def __post_init__(self) -> None:
+        source = self.values
+        base_flags = getattr(getattr(source, "base", None), "flags", None)
+        if (isinstance(source, np.ndarray) and source.dtype == np.dtype(np.float64)
+                and not source.flags.writeable
+                and not getattr(base_flags, "writeable", False)):
+            matrix = source
+        else:
+            try:
+                matrix = np.array(source, dtype=np.float64, copy=True)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("report matrix must contain numeric values") from exc
+        if matrix.ndim != 2 or not np.isfinite(matrix).all():
+            raise ValueError("report matrix must be two-dimensional and finite")
+        matrix.setflags(write=False)
+        object.__setattr__(self, "values", matrix)
+
+    @classmethod
+    def _validated_view(cls, values: np.ndarray) -> ReportMatrix:
+        if values.ndim != 2 or values.flags.writeable:
+            raise ValueError("report matrix view must be two-dimensional and read-only")
+        result = object.__new__(cls)
+        object.__setattr__(result, "values", values)
+        return result
+
+    def rows(self, selection: slice) -> ReportMatrix:
+        """Return a read-only row view without recopying or rescanning values."""
+        return self._validated_view(self.values[selection, :])
+
+
+ReportMatrixInput: TypeAlias = ReportMatrix | np.ndarray | tuple[tuple[float, ...], ...]
+
+
+def _report_matrix(values: ReportMatrixInput) -> ReportMatrix:
+    return values if isinstance(values, ReportMatrix) else ReportMatrix(values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,25 +60,24 @@ class NpvCubeReportValues:
     npv_t0: float
     observation_dates: tuple[date, ...]
     path_ids: tuple[int, ...]
-    raw_marks: tuple[tuple[float, ...], ...]
-    numeraires: tuple[tuple[float, ...], ...]
+    raw_marks: ReportMatrixInput
+    numeraires: ReportMatrixInput
     scenario_generator_xml: str
     store_flows: bool
     store_credit_state_npvs: int
 
     def __post_init__(self) -> None:
         dates, paths = tuple(self.observation_dates), tuple(self.path_ids)
-        marks = tuple(tuple(float(value) for value in row) for row in self.raw_marks)
-        numeraires = tuple(tuple(float(value) for value in row) for row in self.numeraires)
+        marks, numeraires = _report_matrix(self.raw_marks), _report_matrix(self.numeraires)
+        expected_shape = (len(dates) + 1, len(paths))
         if (not isinstance(self.asof, date) or not self.trade_id or not dates or not paths
                 or any(not isinstance(day, date) or day <= self.asof for day in dates)
                 or any(right <= left for left, right in zip(dates, dates[1:]))
                 or len(set(paths)) != len(paths)
                 or any(isinstance(path, bool) or not isinstance(path, int) or path < 0 for path in paths)
-                or len(marks) != len(dates) + 1 or len(numeraires) != len(marks)
-                or any(len(row) != len(paths) for matrix in (marks, numeraires) for row in matrix)
-                or any(not math.isfinite(value) for matrix in (marks, numeraires) for row in matrix for value in row)
-                or any(value <= 0 for row in numeraires for value in row)
+                or marks.values.shape != expected_shape
+                or numeraires.values.shape != expected_shape
+                or np.any(numeraires.values <= 0)
                 or not math.isfinite(self.npv_t0) or not self.scenario_generator_xml
                 or type(self.store_flows) is not bool
                 or isinstance(self.store_credit_state_npvs, bool)
@@ -52,13 +95,13 @@ class AggregationScenarioReportValues:
     observation_dates: tuple[date, ...]
     path_ids: tuple[int, ...]
     keys: tuple[tuple[int, str], ...]
-    values: tuple[tuple[str, tuple[tuple[float, ...], ...]], ...]
+    values: tuple[tuple[str, ReportMatrixInput], ...]
 
     def __post_init__(self) -> None:
         dates, paths, keys, values = (tuple(self.observation_dates), tuple(self.path_ids),
                                       tuple(self.keys), tuple(self.values))
-        value_map = {key: tuple(tuple(float(value) for value in row) for row in matrix)
-                     for key, matrix in values}
+        matrices = tuple((key, _report_matrix(matrix)) for key, matrix in values)
+        value_map = dict(matrices)
         expected = {qualifier for _, qualifier in keys}
         if (not dates or not paths or not keys or len(set(keys)) != len(keys)
                 or len(value_map) != len(values) or set(value_map) != expected
@@ -68,14 +111,13 @@ class AggregationScenarioReportValues:
                 or any(not isinstance(day, date) for day in dates)
                 or any(not isinstance(kind, int) or isinstance(kind, bool) or not isinstance(qualifier, str)
                        for kind, qualifier in keys)
-                or any(len(matrix) != len(dates) or any(len(row) != len(paths) for row in matrix)
-                       or any(not math.isfinite(value) for row in matrix for value in row)
+                or any(matrix.values.shape != (len(dates), len(paths))
                        for matrix in value_map.values())):
             raise ValueError("incomplete or invalid aggregation scenario report values")
         object.__setattr__(self, "observation_dates", dates)
         object.__setattr__(self, "path_ids", paths)
         object.__setattr__(self, "keys", keys)
-        object.__setattr__(self, "values", tuple((key, value_map[key]) for key, _ in values))
+        object.__setattr__(self, "values", matrices)
 
 
 DEFAULT_REPORT_COMPRESSION_LEVEL = 1
@@ -87,8 +129,8 @@ def render_npv_cube_report(
     """Serialize generic typed mark and numeraire values as ORE rawcube data."""
     if not isinstance(values, NpvCubeReportValues):
         raise TypeError("typed NPV cube report values are required")
-    marks = np.asarray(values.raw_marks, dtype=float)
-    numeraires = np.asarray(values.numeraires, dtype=float)
+    marks = values.raw_marks.values
+    numeraires = values.numeraires.values
     deflated = marks / numeraires
     cube_values = np.asarray(deflated, dtype=np.float32)
     if (not np.isfinite(deflated).all() or not np.isfinite(cube_values).all()
@@ -125,7 +167,7 @@ def render_aggregation_scenario_data_report(
     """Serialize generic factor matrices in ORE aggregation-data order."""
     if not isinstance(values, AggregationScenarioReportValues):
         raise TypeError("typed aggregation scenario report values are required")
-    value_map = dict(values.values)
+    value_map = {key: matrix.values for key, matrix in values.values}
     lines = [
         f"# dimDates   : {len(values.observation_dates)}",
         f"# dimSamples : {len(values.path_ids)}",
@@ -136,6 +178,6 @@ def render_aggregation_scenario_data_report(
     for date_index in range(len(values.observation_dates)):
         for sample_index, path_id in enumerate(values.path_ids):
             for key_index, (_, qualifier) in enumerate(values.keys):
-                value = value_map[qualifier][date_index][sample_index]
+                value = value_map[qualifier][date_index, sample_index]
                 lines.append(f"{date_index + 1},{path_id},{key_index},{format(value, '.17g')}")
     return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=compression_level, mtime=0)

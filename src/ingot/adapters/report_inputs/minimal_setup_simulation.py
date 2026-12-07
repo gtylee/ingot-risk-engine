@@ -17,7 +17,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.reports.minimal_setup_simulation import (
-    AggregationScenarioReportValues, NpvCubeReportValues,
+    AggregationScenarioReportValues, NpvCubeReportValues, ReportMatrix,
     render_aggregation_scenario_data_report, render_npv_cube_report,
 )
 from ingot.scenario_pricing.ibor_fixings import IborCurveBinding, sampled_curve_ibor_fixing
@@ -219,41 +219,30 @@ def render_minimal_setup_simulation_artifacts(
     if (len(dates) != 81 or len(path_ids) != 1000 or path_ids != tuple(range(1000))
             or run.contract.trade_id != _NPV_ID or path_dates[0] != run.contract.asof):
         raise ValueError("MinimalSetup ORE artifacts require the calibrated 81 x 1,000 source run")
-    raw_marks = np.asarray(run.raw_marks_eur, dtype=float)
-    numeraires = np.asarray(run.numeraires_eur, dtype=float)
-    expected_shape = (len(path_dates), len(path_ids))
-    if (raw_marks.shape != expected_shape or numeraires.shape != expected_shape
-            or not np.isfinite(raw_marks).all() or not np.isfinite(numeraires).all()
-            or np.any(numeraires <= 0) or not np.all(numeraires[0] == 1.0)
+    raw_marks = run.raw_marks_eur
+    numeraires = run.numeraires_eur
+    if (not np.all(numeraires[0] == 1.0)
             or not np.all(raw_marks[0] == run.contract.npv)):
-        raise ValueError("MinimalSetup source marks or numeraires have invalid shape, values, or t0")
+        raise ValueError("MinimalSetup source marks or numeraires have invalid t0 values")
     fixing_values = _index_fixings(run, dates, source_bytes)
     source_hashes = dict(run.source_input_sha256)
     expected_fixings = {"EUR-EONIA", "EUR-EURIBOR-6M"}
-    if (set(fixing_values) != expected_fixings or not source_hashes.get("simulation.xml")
-            or any(fixing_values[name].shape != (len(dates), len(path_ids))
-                   for name in expected_fixings)):
-        raise ValueError("MinimalSetup aggregation keys or fixing arrays differ from source")
-    future_numeraires = numeraires[1:]
-    if (future_numeraires.shape != (len(dates), len(path_ids))
-            or not np.isfinite(future_numeraires).all() or np.any(future_numeraires <= 0)):
-        raise ValueError("MinimalSetup aggregation numeraire dimensions or values are invalid")
+    if set(fixing_values) != expected_fixings or not source_hashes.get("simulation.xml"):
+        raise ValueError("MinimalSetup aggregation keys differ from source")
     scenario_xml = _scenario_generator_xml(source_bytes)
     store_flows, store_credit_state_npvs = _cube_storage_options(source_bytes)
+    raw_mark_matrix = ReportMatrix(raw_marks)
+    numeraire_matrix = ReportMatrix(numeraires)
     cube_values = NpvCubeReportValues(
         run.contract.asof, run.contract.trade_id, run.contract.npv, dates, path_ids,
-        tuple(tuple(float(value) for value in row) for row in raw_marks),
-        tuple(tuple(float(value) for value in row) for row in numeraires),
+        raw_mark_matrix, numeraire_matrix,
         scenario_xml, store_flows, store_credit_state_npvs)
     cube = render_npv_cube_report(cube_values)
     aggregation_values = AggregationScenarioReportValues(
         dates, path_ids, _AGGREGATION_KEYS,
-        tuple((name, tuple(tuple(float(value) for value in row) for row in matrix))
-              for name, matrix in (
-                  ("EUR-EONIA", fixing_values["EUR-EONIA"]),
-                  ("EUR-EURIBOR-6M", fixing_values["EUR-EURIBOR-6M"]),
-                  ("", future_numeraires),
-              )))
+        (("EUR-EONIA", ReportMatrix(fixing_values["EUR-EONIA"])),
+         ("EUR-EURIBOR-6M", ReportMatrix(fixing_values["EUR-EURIBOR-6M"])),
+         ("", numeraire_matrix.rows(slice(1, None)))))
     scenario_data = render_aggregation_scenario_data_report(aggregation_values)
     return cube, scenario_data
 

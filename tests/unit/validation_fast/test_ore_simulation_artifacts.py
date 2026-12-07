@@ -11,7 +11,8 @@ import pytest
 
 from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.reports.minimal_setup_simulation import (
-    NpvCubeReportValues, render_npv_cube_report,
+    AggregationScenarioReportValues, NpvCubeReportValues, ReportMatrix,
+    render_aggregation_scenario_data_report, render_npv_cube_report,
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_joint import render_minimal_setup_joint_cubes
 from ingot.scenario_identity import ScenarioIdentity
@@ -138,12 +139,22 @@ def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tm
     numeraires[1, 0] = 3.0
     marks[1, 1] = 0.23456789
     numeraires[1, 1] = 2.0
+    marks.setflags(write=False)
+    numeraires.setflags(write=False)
     report_values = NpvCubeReportValues(
+        asof, "Swap_20y", 100.123456789, tuple(dates[1:]), paths,
+        marks, numeraires,
+        "<Simulation><Parameters/></Simulation>", False, 0)
+    tuple_report_values = NpvCubeReportValues(
         asof, "Swap_20y", 100.123456789, tuple(dates[1:]), paths,
         tuple(tuple(float(value) for value in row) for row in marks),
         tuple(tuple(float(value) for value in row) for row in numeraires),
         "<Simulation><Parameters/></Simulation>", False, 0)
     payload = render_npv_cube_report(report_values)
+    assert report_values.raw_marks.values is marks
+    assert report_values.numeraires.values is numeraires
+    assert gzip.decompress(payload) == gzip.decompress(
+        render_npv_cube_report(tuple_report_values))
     assert gzip.decompress(payload) == gzip.decompress(render_npv_cube_report(report_values, compression_level=9))
     path = tmp_path / "cube.csv.gz"
     path.write_bytes(payload)
@@ -158,6 +169,44 @@ def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tm
     assert cube.data_rows == 3  # t0 plus two nonzero first-date marks only
     assert cube.t0_values[0] == float(format(report_values.npv_t0, ".9g"))
     assert cube.store_flows is False and cube.store_credit_state_npvs == 0
+
+
+def test_report_matrices_share_readonly_arrays_and_snapshot_writable_inputs():
+    source = np.array([[1.0, 2.0], [3.0, 4.0]])
+    matrix = ReportMatrix(source)
+    assert not np.shares_memory(matrix.values, source)
+    source[0, 0] = 99.0
+    assert matrix.values[0, 0] == 1.0
+    assert matrix.values.flags.writeable is False
+
+    readonly = np.array([[1.0, 2.0], [3.0, 4.0]])
+    readonly.setflags(write=False)
+    shared = ReportMatrix(readonly)
+    future = shared.rows(slice(1, None))
+    assert shared.values is readonly
+    assert np.shares_memory(future.values, shared.values)
+    assert future.values.flags.writeable is False
+    with pytest.raises(ValueError, match="two-dimensional and finite"):
+        ReportMatrix(np.asarray([[np.inf]]))
+
+
+def test_array_backed_aggregation_report_matches_nested_tuple_payload():
+    day = date(2025, 7, 2)
+    paths = (0, 1)
+    eonia = np.asarray([[0.01, -0.02]])
+    numeraire = np.asarray([[1.0, 1.1]])
+    eonia.setflags(write=False)
+    numeraire.setflags(write=False)
+    array_values = AggregationScenarioReportValues(
+        (day,), paths, ((0, "EUR-EONIA"), (2, "")),
+        (("EUR-EONIA", eonia), ("", numeraire)))
+    tuple_values = AggregationScenarioReportValues(
+        (day,), paths, ((0, "EUR-EONIA"), (2, "")),
+        (("EUR-EONIA", ((0.01, -0.02),)), ("", ((1.0, 1.1),))))
+
+    assert array_values.values[0][1].values is eonia
+    assert gzip.decompress(render_aggregation_scenario_data_report(array_values)) == (
+        gzip.decompress(render_aggregation_scenario_data_report(tuple_values)))
 
 
 def test_rawcube_and_netcube_match_float_npvcube_units_once_deflated():
