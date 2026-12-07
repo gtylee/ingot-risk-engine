@@ -20,10 +20,14 @@ from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     generate_exposure_ccs_calibrated_paths,
 )
+from ingot.adapters.scenario_inputs.exposure_ccs_lgm_checkpoint import (
+    build_original_exposure_ccs_lgm_marks_checkpoint,
+)
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
 from ingot.calibration.lgm.swaption import bachelier_price
 
@@ -168,6 +172,23 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
             [expected_spot] * len(scenarios.path_ids), abs=1e-12)
     assert dict(paths.model_discount_references)["JPY"] == (
         ir_inputs.baskets["IR:JPY"].discount_curve_reference)
+    checkpoint = build_original_exposure_ccs_lgm_marks_checkpoint(assembly, paths)
+    assert checkpoint.identity == scenarios.identity
+    assert checkpoint.factor_order == market.requests.factor_order
+    assert set(checkpoint.asof_npv_eur) == {
+        "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET",
+    }
+    assert checkpoint.cashflow_ledger
+    assert any(row.source_fx_usd_per_eur is not None
+               for row in checkpoint.cashflow_ledger)
+    assert checkpoint.scope == "original_exposure_ccs_lgm_asof_marks_checkpoint_only"
+    assert any("no pathwise CCS marks" in item for item in checkpoint.limitations)
+    bad_identity = replace(scenarios.identity, measure="DOMESTIC_BANK_ACCOUNT")
+    bad_scenarios = replace(
+        scenarios, measure="DOMESTIC_BANK_ACCOUNT", identity=bad_identity)
+    bad_paths = replace(paths, scenarios=bad_scenarios)
+    with pytest.raises(UnsupportedInputError, match="source-selected LGM"):
+        build_original_exposure_ccs_lgm_marks_checkpoint(assembly, bad_paths)
 
 
 def test_ccs_fx_fit_rejects_changed_selected_model_source(ccs_ir_inputs, tmp_path):
