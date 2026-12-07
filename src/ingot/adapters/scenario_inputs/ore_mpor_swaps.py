@@ -30,6 +30,9 @@ from ingot.scenario_pricing.lgm_swap_paths import (
     LgmSwapPathBindings, LgmSwapPathMarks, build_lgm_swap_path_bindings,
     price_lgm_swap_path_marks,
 )
+from .ore_mpor_artifact import (
+    OreMporPredecessorCubes, build_ore_mpor_artifact_lineage,
+)
 from .ore_mpor_predecessor import OreMporPredecessorRun
 
 
@@ -58,36 +61,6 @@ class OreMporSwapPortfolio:
         if len({key for key, _ in hashes}) != len(hashes):
             raise ValueError("source swap input hashes must be uniquely named")
         object.__setattr__(self, "source_sha256", hashes)
-
-
-@dataclass(frozen=True, slots=True)
-class OreMporPredecessorCubes:
-    """Grid and source-expanded raw/deflated EUR mark cubes."""
-
-    grid_raw: TradeMarkCube
-    grid_deflated: DiscountedMarkCube
-    daily_raw: TradeMarkCube
-    daily_deflated: DiscountedMarkCube
-    daily_numeraires: NumerairePaths
-    assignments: tuple[tuple[str, str], ...]
-    source_sha256: tuple[tuple[str, str], ...]
-    scope: str = "ORE_LGM_predecessor_swap_marks_source_grid_and_flat_forward_daily_projection"
-
-    def __post_init__(self) -> None:
-        if (self.grid_raw.identity != self.grid_deflated.identity
-                or self.daily_raw.identity != self.daily_deflated.identity
-                or self.daily_raw.identity != self.daily_numeraires.identity
-                or self.daily_raw.path_ids != self.daily_numeraires.path_ids
-                or self.grid_raw.trade_ids != self.grid_deflated.trade_ids
-                or self.daily_raw.trade_ids != self.daily_deflated.trade_ids
-                or self.daily_raw.dates != self.daily_numeraires.dates
-                or self.daily_raw.currency != self.daily_deflated.currency
-                or self.daily_raw.currency != self.daily_numeraires.identity.base_currency):
-            raise ValueError("MPOR predecessor raw/deflated axes or identities differ")
-        if set(dict(self.assignments)) != set(self.grid_raw.trade_ids):
-            raise ValueError("source netting assignments must cover each predecessor swap")
-        if len({name for name, _ in self.source_sha256}) != len(self.source_sha256):
-            raise ValueError("predecessor cube source provenance names must be unique")
 
 
 def _text(node: ET.Element, path: str, label: str) -> str:
@@ -334,10 +307,15 @@ def build_ore_mpor_predecessor_cubes(
         **{f"swap:{name}": digest for name, digest in portfolio.source_sha256},
     }.items()))
     assignments = tuple((trade.trade_id, trade.netting_set) for trade in portfolio.trades)
+    lineage = build_ore_mpor_artifact_lineage(
+        run, cube_sources, grid_dates=raw_grid.dates,
+        daily_dates=raw_daily.dates, trade_ids=raw_grid.trade_ids,
+        assignments=assignments,
+    )
     run.assert_sources_unchanged()
     return OreMporPredecessorCubes(
         raw_grid, deflated_grid, raw_daily, deflated_daily, numeraires_daily,
-        assignments, cube_sources,
+        assignments, cube_sources, lineage,
     )
 
 
@@ -351,6 +329,6 @@ def require_scalar_mpor_ledger_compatible(run: OreMporPredecessorRun) -> None:
 
 
 __all__ = [
-    "OreMporSwapPortfolio", "OreMporPredecessorCubes",
-    "build_ore_mpor_predecessor_cubes", "require_scalar_mpor_ledger_compatible",
+    "OreMporSwapPortfolio", "build_ore_mpor_predecessor_cubes",
+    "require_scalar_mpor_ledger_compatible",
 ]

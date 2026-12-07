@@ -14,7 +14,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_predecessor import (
     _ConfiguredYieldCurve, _extrapolation_policy, build_ore_mpor_predecessor_run,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_swaps import (
-    _compile_source_portfolio, build_ore_mpor_predecessor_cubes,
+    _compile_source_portfolio,
     require_scalar_mpor_ledger_compatible,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import (
@@ -42,14 +42,6 @@ from ingot.reports.mpor_cva_diagnostic import (
 ROOT = Path(__file__).resolve().parents[4]
 CASE = ROOT / "tests/fixtures/ore_mpor_predecessor/Examples/ExposureWithCollateral/Input"
 ASOF = date(2016, 2, 5)
-
-
-@pytest.fixture(scope="module")
-def predecessor_run_and_cubes():
-    run = build_ore_mpor_predecessor_run(
-        CASE / "ore_mpor.xml", CASE / "ore.xml", max_fx_sigma=0.5, path_count=4,
-    )
-    return run, build_ore_mpor_predecessor_cubes(run)
 
 
 def test_raw_source_fits_all_targets_and_preserves_full_rates_fx_factor_order(
@@ -374,7 +366,10 @@ def test_actual_predecessor_cva_uses_shared_mpor_ledger_and_narrow_report(
         result.stream_seed, result.adjustment.cva,
         result.path_count, len(result.adjustment.default_dates), 14,
         result.factor_order, result.unsupported_factor_families,
-        result.source_provenance_sha256, result.scope, result.native_comparison,
+        result.source_provenance_sha256, result.artifact_sha256,
+        result.configuration_sha256, result.generated_horizon_end,
+        result.last_supported_closeout_date, result.omitted_terminal_events,
+        result.unsupported_analytics, result.scope, result.native_comparison,
     )
     report = render_mpor_cva_diagnostic(row)
     assert "#NettingSetId,AsOf,Currency,RunId,Measure,ModelClock,StreamAlgorithm,StreamSeed,CVA" in report

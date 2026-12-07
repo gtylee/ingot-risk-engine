@@ -11,7 +11,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_remuneration import (
     build_ore_mpor_remuneration_fixing_ledger,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_swaps import (
-    OreMporPredecessorCubes, build_ore_mpor_predecessor_cubes,
+    build_ore_mpor_predecessor_cubes,
 )
 from ingot.collateral import (
     CloseoutSchedule, GapCashflowPaths, MarginEventSchedule,
@@ -24,8 +24,17 @@ from ingot.scenario_identity import canonical_day_counter
 from ingot.adapters.scenario_inputs.ore_mpor_credit import (
     OreSourceHazardCurve, build_ore_mpor_source_hazard_curve,
 )
+from ingot.adapters.scenario_inputs.ore_mpor_artifact import (
+    OreMporArtifactLineage, OreMporPredecessorCubes,
+)
 from ingot.collateral.closeout_types import CollateralizedCloseoutPaths
 from ingot.exposure.closeout import CloseoutCreditAdjustment
+
+
+_UNSUPPORTED_ANALYTICS = (
+    "DVA", "FVA", "COLVA", "trade marginal allocation",
+    "full Basel exposure report",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,11 +53,19 @@ class OreMporPredecessorXva:
     unsupported_factor_families: tuple[str, ...]
     source_sha256: tuple[tuple[str, str], ...]
     source_provenance_sha256: str
+    artifact_sha256: str
+    configuration_sha256: str
+    generated_horizon_end: date
+    last_supported_closeout_date: date
+    omitted_terminal_events: tuple[tuple[date, date], ...]
+    unsupported_analytics: tuple[str, ...]
     terminal_default_intervals_omitted: int
     scope: str = "source-bound IR/FX predecessor swap portfolio; netting-set CVA diagnostic"
     native_comparison: str = "no exact saved native run; historical outputs are non-matching diagnostics"
 
     def __post_init__(self) -> None:
+        omitted = tuple((default, closeout) for default, closeout in self.omitted_terminal_events)
+        analytics = tuple(self.unsupported_analytics)
         if (not isinstance(self.adjustment, CloseoutCreditAdjustment)
                 or not isinstance(self.closeout, CollateralizedCloseoutPaths)
                 or self.closeout.identity.path_ids != self.adjustment.identity.path_ids
@@ -59,13 +76,23 @@ class OreMporPredecessorXva:
                 or type(self.stream_seed) is not int or self.stream_seed < 0
                 or not self.factor_order or self.unsupported_factor_families
                 or type(self.terminal_default_intervals_omitted) is not int
-                or self.terminal_default_intervals_omitted < 0):
+                or self.terminal_default_intervals_omitted != len(omitted)
+                or any(not isinstance(default, date) or not isinstance(closeout, date)
+                       or default >= closeout or closeout <= self.generated_horizon_end
+                       for default, closeout in omitted)
+                or type(self.generated_horizon_end) is not date
+                or type(self.last_supported_closeout_date) is not date
+                or self.last_supported_closeout_date > self.generated_horizon_end
+                or len(set(analytics)) != len(analytics)
+                or analytics != _UNSUPPORTED_ANALYTICS):
             raise ValueError("MPOR XVA result does not carry a complete supported scenario identity")
         hashes = tuple(self.source_sha256)
         if (len({key for key, _ in hashes}) != len(hashes)
                 or not hashes or any(len(value) != 64 for _, value in hashes)):
             raise ValueError("MPOR XVA result requires unique source SHA-256 identities")
         if (len(self.source_provenance_sha256) != 64
+                or len(self.artifact_sha256) != 64
+                or len(self.configuration_sha256) != 64
                 or self.adjustment.currency != self.currency.upper()
                 or canonical_day_counter(self.closeout.identity.day_counter)
                 != self.closeout.identity.day_counter):
@@ -75,6 +102,8 @@ class OreMporPredecessorXva:
         object.__setattr__(self, "unsupported_factor_families",
                            tuple(self.unsupported_factor_families))
         object.__setattr__(self, "source_sha256", hashes)
+        object.__setattr__(self, "omitted_terminal_events", omitted)
+        object.__setattr__(self, "unsupported_analytics", analytics)
 
 
 def build_ore_mpor_predecessor_xva(
@@ -105,6 +134,15 @@ def build_ore_mpor_predecessor_xva(
         raise UnsupportedInputError("only active bilateral same-currency source CSA is supported")
     curves = cubes if cubes is not None else build_ore_mpor_predecessor_cubes(run)
     identity = run.generated.scenarios.identity
+    if not isinstance(curves, OreMporPredecessorCubes):
+        raise TypeError("typed source-bound predecessor cubes are required")
+    if not isinstance(curves.lineage, OreMporArtifactLineage):
+        raise UnsupportedInputError("source predecessor cubes lack a versioned artifact lineage")
+    try:
+        curves.lineage.assert_compatible(run, curves)
+    except (TypeError, ValueError) as exc:
+        raise UnsupportedInputError(
+            "source predecessor cube artifact does not match consumer source/configuration") from exc
     if (curves.daily_raw.identity != identity
             or curves.daily_numeraires.identity != identity
             or curves.daily_raw.dates != curves.daily_numeraires.dates
@@ -118,10 +156,21 @@ def build_ore_mpor_predecessor_xva(
         raise UnsupportedInputError(f"source portfolio has no trades assigned to {netting_set_id!r}")
 
     model_dates = run.generated.scenarios.grid.calendar_dates
-    default_dates = tuple(model_dates[1:-1])
+    horizon_end = curves.daily_raw.dates[-1]
+    candidate_default_dates = tuple(model_dates[1:])
+    candidate_closeout_dates = tuple(terms.closeout_date(day) for day in candidate_default_dates)
+    supported = tuple((default, closeout) for default, closeout in
+                      zip(candidate_default_dates, candidate_closeout_dates)
+                      if closeout <= horizon_end)
+    omitted = tuple((default, closeout) for default, closeout in
+                    zip(candidate_default_dates, candidate_closeout_dates)
+                    if closeout > horizon_end)
+    default_dates = tuple(default for default, _ in supported)
     if not default_dates:
         raise UnsupportedInputError("source simulation grid has no in-horizon MPOR default events")
-    closeout_dates = tuple(terms.closeout_date(day) for day in default_dates)
+    closeout_dates = tuple(closeout for _, closeout in supported)
+    if omitted and any(default <= supported[-1][0] for default, _ in omitted):
+        raise UnsupportedInputError("source MPOR horizon omission is not a terminal event suffix")
     daily_dates = set(curves.daily_raw.dates)
     if any(closeout not in daily_dates for closeout in closeout_dates):
         raise UnsupportedInputError("source closeout dates exceed the available scenario mark horizon")
@@ -188,7 +237,9 @@ def build_ore_mpor_predecessor_xva(
         len(identity.path_ids), run.generated.stream_algorithm,
         run.generated.stream_seed, run.source_factor_order,
         run.unsupported_factor_families, source_hashes, source_digest,
-        len(model_dates) - 1 - len(default_dates),
+        curves.lineage.artifact_sha256, curves.lineage.configuration_sha256,
+        horizon_end, closeout_dates[-1], omitted, _UNSUPPORTED_ANALYTICS,
+        len(omitted),
     )
 
 

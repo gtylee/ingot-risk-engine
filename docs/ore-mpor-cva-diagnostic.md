@@ -38,10 +38,29 @@ applies the pinned ORE daily-compounding rule.
 netted exposure code excludes payments inside the gap under `BothPay`, so the
 closeout gap-flow amounts are explicitly zero with that source policy recorded.
 Closeout marks are read at the exact `default + 14 days` date and collateral is
-frozen at default. The final simulation date is excluded as a default event
-because its closeout date would be beyond the generated mark horizon. The
-source requests CVA only; DVA and FVA are rejected if enabled. Trade marginal
-allocation and the full Basel exposure report are not produced by this slice.
+frozen at default. Every simulation date after as-of is considered as a default
+event; an event is included only when its exact closeout date is present in the
+generated daily mark horizon. The final simulation date is omitted here because
+its 14-day closeout is beyond that horizon. The result and CSV record the
+generated horizon end, last supported closeout date, and each omitted
+default/closeout date pair. The adapter does not extend or extrapolate marks past
+the generated horizon.
+
+Each generated cube carries the versioned `ore-mpor-predecessor-cubes-v1`
+lineage. It binds scenario identity and ordered path IDs, exact grid and daily
+date axes, trade/netting assignments, factor and stream order, model/grid/curve
+fingerprints, and the raw source SHA-256 closure. The configuration digest
+binds those inputs to the generated model specification; the artifact digest
+checks the complete lineage metadata. The consumer reconstructs this identity
+from its selected source run and rejects a cube with changed dates, paths,
+factors, or configuration even when its `ScenarioIdentity` label happens to
+match. These digests identify source/configuration and axes; they are not a
+checksum of the numerical mark arrays.
+
+The source requests CVA only; DVA and FVA are rejected if enabled. DVA, FVA,
+COLVA, trade marginal allocation, and the full Basel exposure report remain
+outside this diagnostic. Those unsupported analytics are listed in the result
+and CSV rather than implied by the CVA value.
 
 ## Reproduction and evidence
 
@@ -51,6 +70,8 @@ Use the explicit PythonORE virtual environment and run the focused test:
 PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest -q \
   tests/unit/adapters/scenario_inputs/test_ore_mpor_predecessor.py \
   -k 'source_hazard_curve or actual_predecessor_cva or unsupported_factor_family'
+PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest -q \
+  tests/unit/adapters/scenario_inputs/test_ore_mpor_artifact_lineage.py
 ```
 
 To reproduce the full predecessor calculation and CVA through the adapter:
@@ -73,9 +94,9 @@ print(result.adjustment.cva)
 
 The resulting `MporCvaDiagnosticRow` is rendered with
 `render_mpor_cva_diagnostic`; it contains the computed CVA, event/path counts,
-factor scope, run/measure/clock and random-stream identity, plus a digest of the
-raw source hashes. It deliberately has no placeholder FVA, DVA, COLVA or trade
-allocation columns.
+factor scope, run/measure/clock and random-stream identity, source/configuration
+and artifact digests, terminal horizon coverage, and unsupported analytics. It
+deliberately has no placeholder FVA, DVA, COLVA or trade allocation values.
 
 On 7 December 2026, the full 1,000-path run produced netting-set CVA
 `EUR 21,848.59637866789` over 289 default events. The 55 IR target maximum

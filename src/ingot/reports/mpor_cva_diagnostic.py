@@ -24,6 +24,12 @@ class MporCvaDiagnosticRow:
     factor_order: tuple[str, ...]
     unsupported_factor_families: tuple[str, ...]
     source_provenance_sha256: str
+    artifact_sha256: str
+    configuration_sha256: str
+    generated_horizon_end: date
+    last_supported_closeout_date: date
+    omitted_terminal_events: tuple[tuple[date, date], ...]
+    unsupported_analytics: tuple[str, ...]
     scope: str
     native_comparison: str
 
@@ -54,12 +60,31 @@ def render_mpor_cva_diagnostic(row: MporCvaDiagnosticRow) -> str:
     if len(row.source_provenance_sha256) != 64 or any(
             value not in "0123456789abcdef" for value in row.source_provenance_sha256):
         raise ValueError("MPOR diagnostic requires a lowercase SHA-256 provenance digest")
+    for label, value in (("artifact", row.artifact_sha256),
+                         ("configuration", row.configuration_sha256)):
+        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+            raise ValueError(f"MPOR diagnostic requires a lowercase SHA-256 {label} digest")
+    if (type(row.generated_horizon_end) is not date
+            or type(row.last_supported_closeout_date) is not date
+            or row.last_supported_closeout_date > row.generated_horizon_end):
+        raise ValueError("MPOR diagnostic horizon coverage dates are invalid")
+    omitted = tuple(row.omitted_terminal_events)
+    if any(type(default) is not date or type(closeout) is not date
+           or default >= closeout or closeout <= row.generated_horizon_end
+           for default, closeout in omitted):
+        raise ValueError("MPOR diagnostic omitted terminal events must exceed the generated horizon")
+    analytics = tuple(row.unsupported_analytics)
+    if (not analytics or len(set(analytics)) != len(analytics)
+            or any(not isinstance(value, str) or not value for value in analytics)):
+        raise ValueError("MPOR diagnostic unsupported analytics must be explicit")
     scope = name(row.scope, "diagnostic scope")
     comparison = name(row.native_comparison, "native comparison status")
     columns = (
         "NettingSetId", "AsOf", "Currency", "RunId", "Measure", "ModelClock",
         "StreamAlgorithm", "StreamSeed", "CVA", "PathCount", "DefaultEvents",
         "MporCalendarDays", "FactorOrder", "UnsupportedFactorFamilies",
+        "ArtifactSHA256", "ConfigurationSHA256", "GeneratedHorizonEnd",
+        "LastSupportedCloseoutDate", "OmittedTerminalEvents", "UnsupportedAnalytics",
         "SourceProvenanceSHA256", "Scope", "NativeComparison",
     )
     values = (
@@ -68,6 +93,11 @@ def render_mpor_cva_diagnostic(row: MporCvaDiagnosticRow) -> str:
         str(row.path_count), str(row.default_events), str(row.mpor_calendar_days),
         ";".join(factors),
         ";".join(unsupported) if unsupported else "none",
+        row.artifact_sha256, row.configuration_sha256,
+        row.generated_horizon_end.isoformat(), row.last_supported_closeout_date.isoformat(),
+        ";".join(f"{default.isoformat()}:{closeout.isoformat()}"
+                  for default, closeout in omitted) if omitted else "none",
+        ";".join(analytics),
         row.source_provenance_sha256, scope, comparison,
     )
     return csv_report(columns, [values])
