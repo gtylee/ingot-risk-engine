@@ -11,6 +11,9 @@ import pytest
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     ExposureCcsMarketError, build_exposure_ccs_calibration_market,
 )
+from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
+    build_ccs_source_yield_curve,
+)
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.market_types import ResolvedMarketRole
@@ -99,14 +102,47 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert market.curve_quote_key_sha256
     assert set(market.curve_quote_key_sha256) == set(market.curve_max_abs_quote_residual)
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
+    assert len(market.curve_objects) == 16
+    assert len(market.curve_blockers) == 4
+    assert len(market.curve_max_abs_quote_residual) == 9
+    assert {
+        "Yield/CHF/CHF1D", "Yield/CHF/CHF3M", "Yield/CHF/CHF6M",
+        "Yield/GBP/GBP3M", "Yield/JPY/JPY1D", "Yield/JPY/JPY6M",
+    } <= set(market.curve_max_abs_quote_residual)
+    assert {
+        "Yield/CHF/CHF1D", "Yield/CHF/CHF3M", "Yield/CHF/CHF6M",
+        "Yield/GBP/GBP3M", "Yield/JPY/JPY1D", "Yield/JPY/JPY6M",
+    } <= set(market.curve_objects)
     assert "Yield/GBP/GBP1D" in market.curve_objects
     assert "Yield/GBP/GBP6M" in market.curve_objects
     assert "Yield/CHF/CHF-IN-EUR" in market.curve_blockers
     assert "Yield/GBP/GBP-IN-EUR" in market.curve_blockers
     assert "FX Forward" in market.curve_blockers["Yield/GBP/GBP-IN-EUR"]
-    assert "CHF-TOIS" in market.curve_blockers["Yield/CHF/CHF1D"]
-    assert "JPY-TONAR" in market.curve_blockers["Yield/JPY/JPY1D"]
-    assert "JPY-LIBOR" in market.curve_blockers["Yield/JPY/JPY6M"]
+    assert "Tenor Basis Two Swaps" in market.curve_blockers["Yield/EUR/EUR12M"]
+    assert "BMA Basis Swap" in market.curve_blockers["Yield/USD/USDBMA"]
+
+
+def test_source_yield_recipe_resolves_a_renamed_selected_curve(assembly, tmp_path):
+    source = assembly.source_files["curveConfigFile"]
+    config = ET.parse(source)
+    node = next(item for item in config.getroot().findall("./YieldCurves/YieldCurve")
+                if item.findtext("CurveId") == "CHF1D")
+    node.find("CurveId").text = "ALTCHF1D"
+    config_file = tmp_path / "curveconfig.xml"
+    config.write(config_file, encoding="utf-8", xml_declaration=True)
+
+    recipe = build_ccs_source_yield_curve(
+        reference="Yield/CHF/ALTCHF1D", asof=assembly.asof,
+        curve_config_file=config_file,
+        conventions_file=assembly.source_files["conventionsFile"],
+        market_file=assembly.source_files["marketDataFile"],
+        available_curves={
+            "Yield/CHF/CHF1D": assembly.ccs_calibration_market.curve_objects[
+                "Yield/CHF/CHF1D"],
+        },
+    )
+    assert len(recipe.pillars) == 29
+    assert max(abs(pillar.residual) for pillar in recipe.pillars) < 1e-8
 
 
 def test_market_roles_drive_swaption_alias_without_currency_substitution(assembly, tmp_path):
@@ -174,11 +210,18 @@ def test_selected_yield_reference_must_match_role_currency(assembly):
         )
 
 
-def test_explicit_fx_vol_curves_must_match_selected_fx_role(assembly, tmp_path):
+@pytest.mark.parametrize(
+    ("selector", "reversed_reference"),
+    (("FXForeignCurveID", "Yield/EUR/EUR1D"),
+     ("FXDomesticCurveID", "Yield/USD/USD1D")),
+)
+def test_explicit_fx_vol_curves_must_match_selected_fx_role(
+    assembly, tmp_path, selector, reversed_reference,
+):
     config = ET.parse(assembly.source_files["curveConfigFile"])
     node = next(item for item in config.getroot().findall("./FXVolatilities/FXVolatility")
                 if item.findtext("CurveId") == "EURUSD")
-    node.find("FXForeignCurveID").text = "Yield/EUR/EUR1D"
+    node.find(selector).text = reversed_reference
     config_file = tmp_path / "curveconfig.xml"
     config.write(config_file, encoding="utf-8", xml_declaration=True)
     roles = {name: role.selector for name, role in assembly.roles.items()}

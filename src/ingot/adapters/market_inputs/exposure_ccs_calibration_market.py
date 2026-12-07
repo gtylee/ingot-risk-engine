@@ -18,6 +18,9 @@ from ingot.adapters.model_inputs.calibration_request_types import (
 from ingot.adapters.model_inputs.calibration_requests import resolve_calibration_requests
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
+    build_ccs_source_yield_curve,
+)
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
     CcsFxSpot, CcsFxVolSurface, CcsSwaptionSurface, build_ccs_volatility_market,
@@ -223,8 +226,31 @@ def _build_curve_closure(
                 pending.remove(reference)
                 blockers.pop(reference, None)
                 progressed = True
-            except (ValueError, UnsupportedInputError, KeyError) as exc:
-                blockers[reference] = str(exc) or type(exc).__name__
+            except (ValueError, UnsupportedInputError, KeyError, TypeError,
+                    ArithmeticError, RuntimeError) as exc:
+                reason = str(exc) or type(exc).__name__
+                try:
+                    recipe = build_ccs_source_yield_curve(
+                        reference=reference,
+                        asof=asof,
+                        curve_config_file=sources["curveConfigFile"],
+                        conventions_file=sources["conventionsFile"],
+                        market_file=sources["marketDataFile"],
+                        available_curves=curves,
+                    )
+                except (ValueError, UnsupportedInputError, KeyError,
+                        TypeError, ArithmeticError, RuntimeError) as recipe_exc:
+                    blockers[reference] = f"{reason}; source recipe: {recipe_exc}"
+                else:
+                    curves[reference] = recipe.curve
+                    quote_hashes[reference] = sha256(
+                        "\n".join(pillar.quote_key for pillar in recipe.pillars).encode()
+                    ).hexdigest()
+                    residuals[reference] = max(
+                        abs(pillar.residual) for pillar in recipe.pillars)
+                    pending.remove(reference)
+                    blockers.pop(reference, None)
+                    progressed = True
         if not progressed:
             break
     for reference in pending:

@@ -1,0 +1,200 @@
+"""Source-bound QuantLib recipes for selected CCS yield curves."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from math import isfinite
+from pathlib import Path
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import QuantLib as ql
+
+from ingot.errors import UnsupportedInputError
+from ingot.market.ql_conventions import _day_counter
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
+    _basis_helper, _curve_reference, _deposit_helper, _fra_helper, _ois_helper,
+    _swap_helper,
+)
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.market_builders.helper_curve import HelperPillar
+
+
+@dataclass(frozen=True, slots=True)
+class CcsYieldRecipe:
+    curve: ql.YieldTermStructure
+    pillars: tuple[HelperPillar, ...]
+
+
+def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str]) -> dict[str, float]:
+    values: dict[str, float] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise UnsupportedInputError("selected CCS curve quote file is unavailable") from exc
+    selected = required | optional
+    for line in lines:
+        fields = line.partition("#")[0].split()
+        if len(fields) < 2 or fields[1] not in selected:
+            continue
+        if len(fields) != 3 or fields[0] != asof.strftime("%Y%m%d") or fields[1] in values:
+            raise UnsupportedInputError(
+                f"selected curve quote {fields[1]!r} is malformed, duplicated or wrong-dated")
+        try:
+            value = float(fields[2])
+        except ValueError as exc:
+            raise UnsupportedInputError(f"selected curve quote {fields[1]!r} is invalid") from exc
+        if not isfinite(value):
+            raise UnsupportedInputError(f"selected curve quote {fields[1]!r} is nonfinite")
+        values[fields[1]] = value
+    missing = required - values.keys()
+    if missing:
+        raise UnsupportedInputError(f"missing selected CCS curve quote {sorted(missing)[0]!r}")
+    return values
+
+
+def build_ccs_source_yield_curve(
+    *, reference: str, asof: date, curve_config_file: Path,
+    conventions_file: Path, market_file: Path,
+    available_curves: Mapping[str, ql.YieldTermStructure],
+) -> CcsYieldRecipe:
+    """Build supported selected raw Deposit/OIS/FRA/Swap/TenorBasis curves.
+
+    Raise an explicit source-recipe reason for a selected curve containing a
+    different instrument segment; no partial curve is bootstrapped.
+    """
+    fields = reference.split("/")
+    if len(fields) != 3 or fields[0] != "Yield":
+        raise UnsupportedInputError(f"invalid selected Yield reference {reference!r}")
+    currency, curve_id = fields[1].upper(), fields[2]
+    try:
+        root = ET.parse(curve_config_file).getroot()
+        conventions = ET.parse(conventions_file).getroot()
+    except (OSError, ET.ParseError) as exc:
+        raise UnsupportedInputError("selected CCS curve configuration is unavailable or invalid") from exc
+    configs = [node for node in root.findall("./YieldCurves/YieldCurve")
+               if (node.findtext("./CurveId") or "").strip() == curve_id]
+    if len(configs) != 1:
+        raise UnsupportedInputError(f"selected curve {curve_id!r} is missing or duplicated")
+    curve_node = configs[0]
+    if (curve_node.findtext("./Currency") or "").strip().upper() != currency:
+        raise UnsupportedInputError(f"selected curve {curve_id!r} currency differs from its Yield reference")
+    segments = curve_node.findall("./Segments/*")
+    supported = {"Deposit", "OIS", "FRA", "Swap", "Tenor Basis Swap"}
+    for segment in segments:
+        if segment.tag not in {"Simple", "TenorBasis"}:
+            raise UnsupportedInputError(
+                f"selected curve {curve_id!r} has unsupported segment container {segment.tag!r}")
+        segment_type = (segment.findtext("./Type") or "").strip()
+        if segment_type not in supported:
+            raise UnsupportedInputError(
+                f"selected curve {curve_id!r} has unsupported segment {segment_type!r}")
+    if not segments:
+        raise UnsupportedInputError(f"selected curve {curve_id!r} has no helper segments")
+    interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
+    variable = (curve_node.findtext("./InterpolationVariable") or "Discount").strip()
+    if interpolation.casefold() != "loglinear" or variable.casefold() != "discount":
+        raise UnsupportedInputError(
+            f"selected curve {curve_id!r} requires unsupported {variable}/{interpolation} interpolation")
+
+    selected_quotes: dict[str, bool] = {}
+    for segment in segments:
+        quote_nodes = segment.findall("./Quotes/Quote")
+        if not quote_nodes:
+            continue
+        for quote_node in quote_nodes:
+            quote_id = (quote_node.text or "").strip()
+            optional = quote_node.get("optional", "false").strip().casefold()
+            if (not quote_id or optional not in {"true", "false"}
+                    or quote_id in selected_quotes):
+                raise UnsupportedInputError(f"selected curve {curve_id!r} has an invalid quote declaration")
+            selected_quotes[quote_id] = optional == "true"
+    required = {key for key, optional in selected_quotes.items() if not optional}
+    optional = set(selected_quotes) - required
+    quote_values = _read_quotes(market_file, asof, required, optional)
+    if not quote_values:
+        raise UnsupportedInputError(f"selected curve {curve_id!r} has no available helper quotes")
+
+    discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
+    discount_curve = None
+    if discount_id and discount_id != curve_id:
+        discount_reference = _curve_reference(currency, discount_id)
+        selected_discount = available_curves.get(discount_reference)
+        if selected_discount is None:
+            raise UnsupportedInputError(f"selected curve requires built discount curve {discount_reference!r}")
+        discount_curve = ql.YieldTermStructureHandle(selected_discount)
+
+    settings = ql.Settings.instance()
+    previous_date = settings.evaluationDate
+    settings.evaluationDate = ql.Date.from_date(asof)
+    try:
+        forward = ql.RelinkableYieldTermStructureHandle()
+        helpers: list[tuple[str, float, ql.RateHelper]] = []
+        for segment in segments:
+            segment_type = (segment.findtext("./Type") or "").strip()
+            for quote_node in segment.findall("./Quotes/Quote"):
+                quote_id = (quote_node.text or "").strip()
+                if quote_id not in quote_values:
+                    continue
+                value = quote_values[quote_id]
+                if segment_type == "Deposit":
+                    helper = _deposit_helper(segment, conventions, quote_id, value, forward)
+                elif segment_type == "OIS":
+                    helper = _ois_helper(segment, conventions, quote_id, value, forward)
+                elif segment_type == "FRA":
+                    helper = _fra_helper(segment, conventions, quote_id, value, forward)
+                elif segment_type == "Swap":
+                    if discount_curve is None:
+                        if discount_id == curve_id:
+                            discount_curve = ql.YieldTermStructureHandle(forward)
+                        else:
+                            raise UnsupportedInputError(
+                                f"selected swap curve {curve_id!r} has no discount curve binding")
+                    helper = _swap_helper(
+                        segment, conventions, quote_id, value, forward, discount_curve)
+                else:
+                    if discount_curve is None:
+                        raise UnsupportedInputError(
+                            f"selected tenor-basis curve {curve_id!r} has no discount curve binding")
+                    helper = _basis_helper(
+                        segment, conventions, quote_id, value, curve_id, currency,
+                        forward, available_curves, discount_curve,
+                    )
+                helpers.append((quote_id, value, helper))
+        if not helpers:
+            raise UnsupportedInputError(f"selected curve {curve_id!r} has no available helper quotes")
+        day_counter = _day_counter(
+            (curve_node.findtext("./YieldCurveDayCounter") or "A365").strip())
+        curve = ql.PiecewiseLogLinearDiscount(
+            ql.Date.from_date(asof), [helper for _, _, helper in helpers], day_counter)
+        extrapolate = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
+        if extrapolate in {"true", "yes", "1", "y"}:
+            curve.enableExtrapolation()
+        elif extrapolate not in {"false", "no", "0", "n"}:
+            raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
+        forward.linkTo(curve)
+        curve.discount(curve.maxDate())
+        pillars = []
+        for quote_id, value, helper in helpers:
+            implied = float(helper.impliedQuote())
+            maturity = helper.latestDate()
+            pillars.append(HelperPillar(
+                quote_id, value,
+                date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
+                implied, implied - value,
+            ))
+        if any(abs(pillar.residual) > 1e-8 for pillar in pillars):
+            raise ArithmeticError(f"selected CCS curve {curve_id!r} failed quote repricing")
+        nodes = DiscountCurveNodes.from_quantlib(
+            tuple(curve.dates()),
+            tuple(float(curve.discount(day)) for day in curve.dates()),
+        )
+        return CcsYieldRecipe(
+            nodes.to_quantlib(day_counter, extrapolate=extrapolate in {"true", "yes", "1", "y"}),
+            tuple(pillars),
+        )
+    finally:
+        settings.evaluationDate = previous_date
+
+
+__all__ = ["CcsYieldRecipe", "build_ccs_source_yield_curve"]
