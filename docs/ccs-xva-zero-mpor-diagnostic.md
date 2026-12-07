@@ -104,3 +104,70 @@ remaining covariance/measure, numeraire and product-path discrepancies are
 unresolved. No tolerance was widened, no source output was fitted, and no
 native output was used as a runtime input. CVA/DVA remain zero-MPOR diagnostics;
 full native XVA parity is not established.
+
+## Native domestic state inversion follow-up
+
+The saved scenario file stores values by aggregation-key slot. Its key table has
+slot 0 = EUR-EONIA fixing, slot 1 = EUR-EURIBOR-3M fixing, slot 2 = USD-LIBOR-3M
+fixing, slot 3 = USD FX spot, and slot 4 = the numeraire. The state comparison
+uses slot 4; treating slot 2 as the numeraire would instead read an index fixing.
+The saved native samples 0 through 999 align with INGOT path IDs 0 through 999.
+
+For each saved native numeraire `N(t,x)`, the EUR LGM state was inferred from
+the pinned model identity
+`N = exp(H(t) x + 0.5 H(t)^2 zeta(t)) / D(t)`:
+`x = (ln(N D(t)) - 0.5 H(t)^2 zeta(t)) / H(t)`. `H` and `zeta` use the
+independently source-fitted raw EUR swaption basket and its configured
+piecewise-alpha model. The fit reprices the selected raw quotes with maximum
+absolute residual `1.6443e-13`; its effective alpha knots are at years
+`1.00548, 2.00274, 4.00274, 6.01096, 8.00548, 10.00822, 12.01370, 14.01096,
+16.01096, 18.01644`, with eleven piecewise values from `0.01068383` through
+`0.00916452` (including `0.01039084, 0.01073770, 0.01126845, 0.01213896,
+0.01350322, 0.01403338, 0.01361931, 0.01565835, 0.01467918`). These are
+INGOT's independently reconstructed fit values, not values read from the native
+run.
+
+The source clock distinction is material to interpreting the inversion. The
+scenario grid has no explicit day counter, so pinned ORE defaults it to
+Actual/Actual ISDA. The EUR curve itself uses Actual/365 Fixed, and ORE passes
+the scenario process time directly to LGM `H`, `zeta`, and discount lookup.
+For example, the first future grid date is 2016-03-07: process time is
+`31/366 = 0.0846994536`, while the curve's calendar fraction is
+`31/365 = 0.0849315068`. At 20 years the clock difference reaches `0.01416274`.
+The primary inversion therefore uses the ACT/ACT process time for both LGM
+coordinates and `D(t)`, matching the pinned call path. The stored INGOT
+numeraire view instead uses the date-bound discount factor; its reconstruction
+is exact against that view by construction.
+
+| Grid point | Date | State RMSE | State max abs | Correlation | H(t) | zeta(t) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Early (1) | 2016-03-07 | 0.00000364 | 0.00001180 | 1.00000000 | 0.084592 | 0.00000967 |
+| Middle (120) | 2026-02-05 | 0.00002746 | 0.00009662 | 0.99999996 | 8.639587 | 0.00136566 |
+| Late (242) | 2036-04-07 | 0.00030238 | 0.00093590 | 0.99998600 | 15.132344 | 0.00323586 |
+
+Across all future dates and paths, inferred native state versus saved INGOT EUR
+state has RMSE `0.00007552`, maximum absolute difference `0.00093590`, mean
+`0.00000779`, correlation `0.99999824`, and standard-deviation ratio
+`1.00053106` (native/INGOT). The EUR state and numeraire arrays in the original
+and post-simulation-relink INGOT archives are bit-identical, so the simulation
+curve relink did not create this domestic-state residual.
+
+Alternative clock/carry evaluations were diagnostic only. Using ACT/ACT for
+the model and date-bound `D(date)` gives state RMSE `0.000074996`; using
+ACT/365F calendar time with process-time `D(t)` gives `0.000072902`; using
+ACT/365F with date-bound `D(date)` gives `0.000075302`. Their corresponding
+numeraire RMSEs are `0.00365396`, `0.00372726`, and `0.00380749`; the pinned
+ACT/ACT process-time model with process-time discount has numeraire RMSE
+`0.00369323`. The source-correct choice is not the numerically smallest
+alternative, and none materially removes the residual. Date-bound versus
+process-time discount factors differ by at most `0.00016580` on this grid.
+
+This comparison does not demonstrate a random-coordinate or factor-order
+error: the pathwise inferred states remain almost perfectly correlated, and
+the early-date discrepancy is very small. A small long-horizon difference
+remains, but the saved native run does not publish fitted LGM alpha/parameter
+rows, so it cannot be attributed independently to native calibration versus
+floating-point or state-generation details. No model parameter or path was
+adjusted to the native output. No simulation correction is justified by this
+evidence alone; the domestic numeraire and trade-profile discrepancies above
+remain open, and native XVA parity is still not established.
