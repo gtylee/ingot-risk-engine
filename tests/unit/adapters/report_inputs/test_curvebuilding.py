@@ -98,7 +98,12 @@ def test_original_curvebuilding_requests_have_raw_builder_coverage():
         assert report.request.todays_market_calibration_precision == 8
         assert len(report.grid) == 240
         assert report.grid[0] == ("1M", date(2016, 3, 7))
-        assert report.grid[-1] == ("240M", date(2036, 2, 5))
+        assert report.grid[11:14] == (
+            ("1Y", date(2017, 2, 6)),
+            ("1Y1M", date(2017, 3, 6)),
+            ("1Y2M", date(2017, 4, 5)),
+        )
+        assert report.grid[-1] == ("20Y", date(2036, 2, 5))
         assert len(report.columns) == count
         assert report.computed_column_names == computed_names
         assert len(report.blocked_columns) == blocked_count
