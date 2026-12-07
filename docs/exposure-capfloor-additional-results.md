@@ -91,16 +91,23 @@ QuantLib Bachelier formula to a maximum absolute difference of
 `2.17e-18`.
 
 After raw pricing was complete, the generated additional-results rows were
-compared with the locally stored reference CSV. All 1,624 rows now have
-matching keys, including the four applicable blank `effectiveCapletVols[0]`
-and `effectiveFloorletVols[0]` rows. Of the compared values, 1,302 were exact
-text matches, four empty-vector values matched as blank, and 318 numeric
-values differed at the report precision. Six
-`indexFixings` entries differed by more than `1e-6`; the largest observed
-gap was `5.0069463e-05` at `indexFixings[8]`, followed by `2.5444881e-05` at
-`indexFixings[32]`. These are recorded observations, not an attributed cause.
-The archived file's exact producer/version provenance was not established
-here. No native C++ ORE executable was run for this result.
+compared with the saved CSV under the archive's native output tree. All 1,624
+`(TradeId, ResultId)` keys match. `Product`, `Engine`, `ResultType`, and the
+field types also match; there is no schema or row-coverage discrepancy. Of the
+values, 1,302 match as exact text, four applicable empty-vector values match as
+blank, and 318 numeric values differ at the report precision. Of those numeric
+differences, 312 are at most `1e-6`. The other six are `indexFixings` values;
+the largest gaps are `5.0069463e-05` at `indexFixings[8]` and
+`2.5444881e-05` at `indexFixings[32]`. Other fields have smaller differences:
+reported amounts differ by at most `4.051e-8`, optionlet amounts by less than
+`2.942e-8`, and volatility/rate values by about `1e-12`.
+
+The native and Python raw Exposure input directories in the saved comparison
+archive are byte-for-byte identical. The saved output's exact producer/version
+metadata was not independently established, however, so the six larger
+fixing differences remain unresolved source/economic differences rather than
+a schema issue or something to tune away as rounding. No fresh native C++ ORE
+run was used for this comparison.
 
 ## Separate bounded scenario marks
 

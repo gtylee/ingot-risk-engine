@@ -67,6 +67,17 @@ simulation and XVA/CVA analytics are separately marked unsupported, including
 their selected scenario and counterparty inputs. No matching saved native FRA
 report was available in the comparison directory used for this work.
 
+`build_original_exposure_fra_deterministic_manifest(ore_xml)` wraps that
+existing FRA report bundle without recalculating or reserializing it. It lists
+the two complete deterministic files, names the configured simulation and
+XVA cube files whose production is blocked, separately marks the requested
+netting-set and per-trade exposure profiles and CVA calculation unavailable,
+separates the unrequested
+today's-market calibration companion, and carries the 33 curve blockers. Pass
+an existing report bundle with `report_bundle=` to avoid another valuation.
+The focused test is
+[`test_exposure_fra_deterministic_manifest.py`](../tests/unit/reports/test_exposure_fra_deterministic_manifest.py).
+
 These FX and FRA notes describe the current code boundary; their report
 adapters were not changed here. The new CapFloor manifest API is in
 [`exposure_capfloor_reports.py`](../src/ingot/adapters/report_inputs/exposure_capfloor_reports.py)
