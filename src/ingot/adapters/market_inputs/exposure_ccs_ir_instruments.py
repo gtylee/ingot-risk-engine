@@ -1,10 +1,9 @@
 """ORE-selected CCS swaption instrument and curve binding helpers."""
 from __future__ import annotations
 
-from bisect import bisect_left
 from datetime import date, datetime
 from hashlib import sha256
-from math import exp, isfinite, log, sqrt
+from math import isfinite, sqrt
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
@@ -19,6 +18,9 @@ from ingot.calibration.lgm.types import (
 )
 from ingot.conventions.indices import make_index
 from ingot.curve_views import ContinuousCurveView
+from ingot.market_builders.quantlib_curve_mapping import (
+    CurveRole, map_quantlib_yield_curve,
+)
 from ingot.market_types import ResolvedMarketRole
 from ingot.ore_definitions._xml_common import parse_period
 from ingot.scenario_identity import canonical_day_counter
@@ -76,61 +78,27 @@ def _business_day_convention(value: int) -> str:
 
 
 def _curve_view(curve: ql.YieldTermStructure, reference: str,
-                source_hashes: tuple[tuple[str, str], ...]) -> ContinuousCurveView:
-    asof = _pydate(curve.referenceDate())
-    ql_dc = curve.dayCounter()
-    day_counter = canonical_day_counter(ql_dc.name())
-    if day_counter not in {"ACT/365F", "ACT/360"}:
-        raise ExposureCcsMarketError(f"unsupported selected calibration curve clock {ql_dc.name()!r}")
+                source_hashes: tuple[tuple[str, str], ...], *,
+                role: CurveRole) -> ContinuousCurveView:
+    """Freeze the selected log-linear curve with the shared QuantLib mapper."""
     try:
-        raw_nodes = tuple(curve.nodes())
-    except (AttributeError, RuntimeError) as exc:
-        raise ExposureCcsMarketError(f"selected calibration curve {reference!r} has no dated nodes") from exc
-    if not raw_nodes:
-        raise ExposureCcsMarketError(f"selected calibration curve {reference!r} has no dated nodes")
-    dates = tuple(_pydate(item[0]) for item in raw_nodes)
-    discounts = tuple(float(item[1]) for item in raw_nodes)
-    times = tuple(float(ql_dc.yearFraction(curve.referenceDate(), item[0])) for item in raw_nodes)
-    knots = tuple(zip(times, discounts, strict=True))
-    if (dates[0] != asof or abs(times[0]) > 1e-14 or abs(discounts[0] - 1.0) > 1e-12
-            or any(b[0] <= a[0] for a, b in zip(knots, knots[1:]))
-            or any(not isfinite(t) or not isfinite(df) or df <= 0 for t, df in knots)):
-        raise ExposureCcsMarketError(f"selected calibration curve {reference!r} has invalid source nodes")
-    log_discounts = tuple(log(value) for value in discounts)
-
-    def discount_time(time: float) -> float:
-        time = float(time)
-        if not isfinite(time) or time < 0 or time > times[-1]:
-            raise ValueError("calibration curve query is outside source nodes")
-        upper = bisect_left(times, time)
-        if upper < len(times) and times[upper] == time:
-            return discounts[upper]
-        if upper <= 0 or upper >= len(times):
-            raise ValueError("calibration curve query is outside source nodes")
-        lower = upper - 1
-        weight = (time - times[lower]) / (times[upper] - times[lower])
-        return exp(log_discounts[lower] + weight * (log_discounts[upper] - log_discounts[lower]))
-
-    # Reject a curve whose selected QL interpolation differs from log-linear DF.
-    for left, right in zip(raw_nodes, raw_nodes[1:]):
-        midpoint = left[0] + (right[0] - left[0]) // 2
-        sample_time = float(ql_dc.yearFraction(curve.referenceDate(), midpoint))
-        if abs(discount_time(sample_time) - float(curve.discount(midpoint))) > 2e-11:
-            raise ExposureCcsMarketError(
-                f"selected calibration curve {reference!r} is not log-linear discount")
-
-    def time_from_date(value: date) -> float:
-        if isinstance(value, datetime) or not isinstance(value, date) or value < asof:
-            raise ValueError("calibration curve query requires a future calendar date")
-        return float(ql_dc.yearFraction(curve.referenceDate(), ql.Date.from_date(value)))
-
-    digest = sha256(repr((reference, ql_dc.name(), tuple(source_hashes),
-                          tuple(zip(dates, knots, strict=True)))).encode()).hexdigest()
-    return ContinuousCurveView(
-        asof, ql_dc.name(), "LogLinearDiscount", times[-1],
-        f"ore-ccs-calibration:{reference}:{digest}", time_from_date,
-        discount_time, knots,
-    )
+        through_date = _pydate(curve.maxDate())
+        source_digest = sha256(repr((reference, tuple(source_hashes))).encode()).hexdigest()
+        mapping = map_quantlib_yield_curve(
+            curve, role=role, through_date=through_date,
+            source_identity=f"ore-ccs-calibration:{reference}:{source_digest}",
+            allow_extrapolation=bool(curve.allowsExtrapolation()), jump_factors=(),
+        )
+    except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+        raise ExposureCcsMarketError(
+            f"selected calibration curve {reference!r} cannot be frozen exactly: {exc}") from exc
+    if mapping.snapshot.interpolation != "LogLinearDiscount":
+        raise ExposureCcsMarketError(
+            f"selected calibration curve {reference!r} is not log-linear discount")
+    if mapping.snapshot.dated_values[-1][0] != through_date:
+        raise ExposureCcsMarketError(
+            f"selected calibration curve {reference!r} horizon differs from its final node")
+    return mapping.view.source
 
 
 def _select_swap_index_curve_group(market_root: ET.Element,

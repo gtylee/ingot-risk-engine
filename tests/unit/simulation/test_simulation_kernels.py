@@ -14,6 +14,7 @@ class FlatCurve:
     interpolation = "flat-rate"
     horizon = 2.0
     provenance = "unit-test-flat-curve"
+    extrapolation_policy = "flat-forward"
     def __init__(self, rate): self.rate = rate
     def discount(self, t): return np.exp(-self.rate * t)
     def instantaneous_forward(self, t): return self.rate

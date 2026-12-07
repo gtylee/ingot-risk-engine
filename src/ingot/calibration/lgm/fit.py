@@ -198,15 +198,17 @@ def calibrate_lgm(
                               for item, inst in zip(quote_payload, instruments, strict=True))
     quote_digest=sha256(repr(quote_payload).encode("utf-8")).hexdigest()
     status="converged" if success else "; ".join(failures)
+    if projection_curves is None:
+        projection_identity = spec.projection_curve_digest or "single-curve"
+    else:
+        projection_identity = ",".join(projection_curve_digests)
     provenance=("INGOT analytic Gaussian quadrature; resolved dated instruments; normal-price targets; "
-                f"source_curve_sha256={spec.source_curve_digest};projection_curve_sha256={spec.projection_curve_digest or 'single-curve'};quote_sha256={quote_digest}")
+                f"source_curve_sha256={spec.source_curve_digest};quote_sha256={quote_digest}")
     calibration_payload = (spec,quote_digest,params.alpha_times,params.alpha_values,model_prices,residuals,status)
     if projection_curves is not None:
         calibration_payload = (*calibration_payload, projection_curve_digests)
     calibration_digest=sha256(repr(calibration_payload).encode("utf-8")).hexdigest()
-    projection_provenance = (f"projection_curve_sha256={spec.projection_curve_digest or 'single-curve'}"
-                             if projection_curves is None else
-                             f"projection_curve_sha256={','.join(projection_curve_digests)}")
+    projection_provenance = f"projection_curve_sha256={projection_identity}"
     return CalibrationResult(alpha_times=params.alpha_times,alpha_values=params.alpha_values,kappa=spec.kappa,
                              model_reference_date=spec.asof,model_day_counter=spec.model_day_counter,
                              source_curve_digest=spec.source_curve_digest,quote_digest=quote_digest,

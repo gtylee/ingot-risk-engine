@@ -13,7 +13,7 @@ import QuantLib as ql
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.ore_exposure_calendar import resolve_process_calendar
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
-    OreExposureScenarioMarket, generate_ore_exposure_paths,
+    OreExposureScenarioMarket, _GridCurveView, generate_ore_exposure_paths,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.simulation.lgm import LGM1F
@@ -107,6 +107,22 @@ def test_original_fixed_exposure_input_resolves_full_model_and_clocks():
     assert {name for name, _ in source.source_sha256} == {
         "ore_xml", "simulation_xml", "market_config_xml", "calendar_adjustments_xml",
     }
+
+
+def test_grid_curve_view_records_native_source_extrapolation_and_grid_bound():
+    source = load_ore_exposure_model(_SOURCE)
+    market, curves = _market(source)
+    reference = source.model_discount_references[0][1]
+    curve = curves[reference]
+    bounded = _GridCurveView(reference, curve, source, market.object_provenance[reference])
+    assert "event-grid-bounded" in bounded.extrapolation_policy
+    assert "source-extrapolation-disabled" in bounded.extrapolation_policy
+    with pytest.raises(ValueError, match="configured ORE event dates"):
+        bounded.discount(source.grid.model_times[0] + 1e-6)
+
+    curve.enableExtrapolation()
+    enabled = _GridCurveView(reference, curve, source, market.object_provenance[reference])
+    assert "source-extrapolation-enabled" in enabled.extrapolation_policy
 
 
 def test_original_input_paths_preserve_full_factor_axis_and_reproduce():

@@ -39,6 +39,7 @@ class FlatCurve:
         self.reference_date=asof
         self.day_counter=day_counter
         self.interpolation="LogLinearDiscount"
+        self.extrapolation_policy="source-bounded"
         basis=360.0 if day_counter=="ACT/360" else 365.0
         self.time_from_date=lambda d:(d-asof).days/basis
         self.horizon=12.0
@@ -195,6 +196,9 @@ def test_three_bucket_bootstrap_supports_source_projection_curve_per_instrument(
     assert result.success
     assert result.projection_curve_digest is None
     assert result.projection_curve_digests==tuple(sorted(curves))
+    joined_projection_digests = ",".join(sorted(curves))
+    assert f"projection_curve_sha256={joined_projection_digests}" in result.provenance
+    assert "projection_curve_sha256=single-curve" not in result.provenance
     assert max(abs(value) for value in result.price_residuals)<1e-8
     assert max(abs(value) for value in result.quadrature_errors)<1e-9
     with pytest.raises(ValueError,match="cover exactly"):
@@ -406,8 +410,9 @@ def test_currency_profile_and_raw_quote_mismatches_fail_closed():
     jpy=SwaptionConvention(profile=SwaptionModelProfile(
         "JPY","UK","JPY-CMS-30Y","JPY-LIBOR-3M"),
         floating_frequency="3M",floating_day_count="ACT/360",smile_policy="flat_normal")
-    with pytest.raises(ValueError,match="unsupported configured floating index"):
-        compile_q(quote("unsupported-index",date(2027,3,11)),asof,curve,jpy)
+    jpy_instrument = compile_q(quote("jpy-supported-index",date(2027,3,11)),asof,curve,jpy)
+    assert jpy_instrument.convention.profile.floating_index_name == "JPY-LIBOR-3M"
+    assert jpy_instrument.forward > 0 and jpy_instrument.annuity > 0
 
 
 def test_explicit_schedule_daycount_frequency_lag_and_negative_rate():

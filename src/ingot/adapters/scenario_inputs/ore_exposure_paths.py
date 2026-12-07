@@ -135,8 +135,20 @@ class _GridCurveView:
         self._day_counter = _day_counter(self.day_counter)
         if curve.referenceDate() != _qdate(source.asof):
             raise UnsupportedInputError(f"market curve {reference} reference date differs from ORE asof")
-        if curve.maxDate() < _qdate(self._dates[-1]):
+        try:
+            source_max_date = curve.maxDate()
+            source_extrapolation = bool(curve.allowsExtrapolation())
+        except (AttributeError, RuntimeError) as exc:
+            raise UnsupportedInputError(
+                f"market curve {reference} lacks explicit source extrapolation metadata") from exc
+        if source_max_date < _qdate(self._dates[-1]):
             raise UnsupportedInputError(f"market curve {reference} does not cover the ORE simulation grid")
+        source_policy = "enabled" if source_extrapolation else "disabled"
+        self.extrapolation_policy = (
+            f"event-grid-bounded;source-extrapolation-{source_policy};"
+            "source-max-date="
+            f"{date(source_max_date.year(), source_max_date.month(), source_max_date.dayOfMonth()).isoformat()}"
+        )
         discounts = tuple(self._source_discount(day) for day in self._dates)
         if not all(isfinite(value) and value > 0 for value in discounts):
             raise UnsupportedInputError(f"market curve {reference} has invalid grid discounts")

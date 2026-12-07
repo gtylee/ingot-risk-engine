@@ -123,7 +123,8 @@ def build_exposure_ccs_ir_calibration_inputs(
                 raise ExposureCcsMarketError(
                     f"selected ORE swap-index discount curve is unavailable for {request.factor}: "
                     f"{long_discount_index}")
-            discount_view = _curve_view(discount_curve, long_discount_index, source_hashes)
+            discount_view = _curve_view(
+                discount_curve, long_discount_index, source_hashes, role="discount")
             target_values = market.target_surface_volatilities.get(request.factor)
             if target_values is None or len(target_values) != len(request.targets):
                 raise ExposureCcsMarketError(f"selected CCS surface values are incomplete for {request.factor}")
@@ -142,7 +143,8 @@ def build_exposure_ccs_ir_calibration_inputs(
                     raise ExposureCcsMarketError(
                         f"selected ORE projection curve is unavailable for {request.factor}: "
                         f"{projection_reference}")
-                projection_view = _curve_view(projection_qcurve, projection_reference, source_hashes)
+                projection_view = _curve_view(
+                    projection_qcurve, projection_reference, source_hashes, role="projection")
                 instrument, bound_reference = _instrument_for_target(
                     request, target, surface, value, discount_view, projection_view,
                     projection_reference, conventions_root,

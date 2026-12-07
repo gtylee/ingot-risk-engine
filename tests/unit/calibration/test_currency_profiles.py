@@ -21,6 +21,7 @@ class FlatCurve:
         self.reference_date = asof
         self.day_counter = "ACT/365F"
         self.interpolation = "LogLinearDiscount"
+        self.extrapolation_policy = "flat-forward"
         self.horizon = 40.0
         self.time_from_date = lambda day: (day - asof).days / 365.0
         self._rate = rate
@@ -94,7 +95,7 @@ def test_configured_usd_profile_parses_raw_quotes_and_compiles_named_index():
             ql.IborCoupon.createIndexedCoupons()
 
 
-def test_profile_currency_index_and_unsupported_currency_fail_closed():
+def test_profile_currency_checks_and_supported_jpy_index_compile():
     with pytest.raises(ValueError, match="swap index currency"):
         SwaptionModelProfile("USD", "US", "GBP-CMS-30Y", "USD-LIBOR-3M")
     with pytest.raises(ValueError, match="floating index currency"):
@@ -106,8 +107,9 @@ def test_profile_currency_index_and_unsupported_currency_fail_closed():
         floating_day_count="ACT/360", smile_policy="flat_normal")
     quote = SwaptionQuote("JPY-1Yx5Y", date(2027, 3, 11), date(2027, 3, 15),
                           date(2032, 3, 15), None, .01)
-    with pytest.raises(ValueError, match="unsupported configured floating index"):
-        compile_instrument(quote, asof, curve, convention)
+    instrument = compile_instrument(quote, asof, curve, convention)
+    assert instrument.convention.profile.floating_index_name == "JPY-LIBOR-3M"
+    assert instrument.forward > 0 and instrument.annuity > 0
     with pytest.raises(TypeError, match="missing 1 required positional argument: 'profile'"):
         SwaptionConvention()  # type: ignore[call-arg]
 

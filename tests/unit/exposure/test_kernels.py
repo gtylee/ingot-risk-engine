@@ -100,6 +100,7 @@ def test_actual_scenario_paths_adapt_and_measure_currency_is_checked():
         interpolation = "flat-rate"
         horizon = 2.0
         provenance = "unit-test-zero-curve"
+        extrapolation_policy = "flat-forward"
         def discount(self, t): return 1.0
         def instantaneous_forward(self, t): return 0.0
     grid = SimulationGrid(D, (0.0, 1.0), CLOCK)
