@@ -125,7 +125,15 @@ instead builds a `ScenarioSimMarket`; `ScenarioSimMarket::addYieldCurve`
 samples the original curves at the `simulation.xml` tenor grid and rebuilds
 log-linear discount curves for the sensitivity cube. The original curve
 valuation is therefore not the sensitivity cube's base valuation. This slice
-replayed that grid with the shared QuantLib curve and pricing interfaces:
+now carries a typed sensitivity market built by the risk input adapter. It
+uses ORE's unadjusted `asof + tenor` dates, the source day counter separately
+for each discount curve, and the ORE `TARGET` curve calendar. The legacy
+boolean extrapolation setting maps to ORE's `FlatFwd` default. Configured rate
+nodes use ORE's triangular zero-rate shift profile; inverse FX nodes move the
+mapped spot quote while keeping the selected discount curves fixed. The
+numerical replay uses the shared QuantLib curve and pricing interfaces, and
+the focused tests cover an unadjusted TARGET holiday date, distinct curve
+clocks, spot orientation, and the configured 10Y rate shifts:
 
 | Measure | Pinned sensitivity output | Shared-kernel grid replay | Replay minus pinned |
 |---|---:|---:|---:|

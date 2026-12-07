@@ -154,45 +154,22 @@ def test_original_fx_forward_npv_and_configured_spot_bump_rebuild_match_native_e
 @pytest.mark.skipif(not PINNED.exists() or not NATIVE_FX_NPV.exists(),
                     reason="pinned PythonORE MarketRisk input or NPV evidence unavailable")
 def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_gap():
-    """Recreate ORE's sim-market grid and retain the measured reference residuals."""
-    from dataclasses import replace
-    from math import exp, log
+    """Use the production adapter for ORE's grid and retain measured residuals."""
     import csv
-    import QuantLib as ql
 
-    from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+    from ingot.adapters.risk_inputs.ore_sensitivity_market import (
+        OREDiscountCurveBump, OREFxSpotBump, bump_ore_discount_curve,
+        bump_ore_fx_spot,
+    )
     from ingot.market import compile_cashflow_specs, evaluate_cashflows
     from ingot.pricing import price
     from ingot.sensitivity.coupon_mode import coupon_mode
+    from ingot.adapters.risk_inputs.ore_market import _coupon_policy
 
-    scope = build_market_risk_fx_scope(PINNED)
-    source_market = build_market_risk_cross_currency_market(
-        PINNED, scope.request, scope.sensitivity.shifts)
-    simulation = ET.parse(PINNED.parent / "simulation.xml").getroot()
-    tenors = tuple((simulation.findtext(
-        "./Market/YieldCurves/Configuration/Tenors") or "").split(","))
-    assert tenors and simulation.findtext(
-        "./Market/YieldCurves/Configuration/Interpolation") == "LogLinear"
-    asof = source_market.market.asof
-    ql_asof = ql.Date(asof.day, asof.month, asof.year)
-    dates = [ql_asof] + [ql_asof + ql.Period(tenor.strip()) for tenor in tenors]
-
-    def simmarket_curve(currency, *, zero_rate_bump=None):
-        source = source_market.market.discount_curves[currency]
-        discounts = [1.0] + [source.discount(d) for d in dates[1:]]
-        if zero_rate_bump is not None:
-            tenor, amount = zero_rate_bump
-            index = tenors.index(tenor) + 1
-            time = source.dayCounter().yearFraction(ql_asof, dates[index])
-            zero = -log(discounts[index]) / time
-            discounts[index] = exp(-(zero + amount) * time)
-        curve = ql.DiscountCurve(dates, discounts, source.dayCounter(), ql.TARGET())
-        curve.enableExtrapolation()
-        return curve
-
-    grid_curves = {currency: simmarket_curve(currency)
-                   for currency in source_market.market.discount_curves}
-    grid_market = replace(source_market.market, discount_curves=grid_curves)
+    valuation = reprice_market_risk_fx_scope(PINNED)
+    scope = valuation.scope
+    sensitivity_market = valuation.sensitivity_market
+    grid_market = sensitivity_market.market
     cashflow_specs = compile_cashflow_specs(
         scope.request, index_overrides=grid_market.index_overrides)
 
@@ -204,19 +181,20 @@ def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_ga
 
     grid_base = trade_npv(grid_market)
     sensitivity = ET.parse(PINNED.parent / "sensitivity.xml").getroot()
+    simulation = ET.parse(scope.sensitivity_market_file).getroot()
+    assert simulation.findtext("./Market/YieldCurves/Configuration/Interpolation") == "LogLinear"
     fx_config = sensitivity.find("./FxSpots/FxSpot[@ccypair='USDEUR']")
     assert fx_config is not None
     assert fx_config.findtext("ShiftType") == "Relative"
     fx_target = float(fx_config.findtext("ShiftSize"))
     fx_shift = next(item for item in scope.sensitivity.shifts
                     if item.key.kind == "FX_SPOT")
-    source_quote = source_market.risk_snapshot.quote_values[fx_shift.source_key.value]
+    source_quote = grid_market.fx_spots_asof[fx_shift.fx_spot_binding.source_pair]
     node_base = fx_shift.fx_spot_binding.node_value_from_source(source_quote)
     actual_spot_shift = fx_target * node_base
-    spot_values = dict(grid_market.fx_spots_asof)
-    spot_values[fx_shift.fx_spot_binding.source_pair] = (
-        fx_shift.fx_spot_binding.source_value_from_node(node_base + actual_spot_shift))
-    spot_npv = trade_npv(replace(grid_market, fx_spots_asof=spot_values))
+    spot_state = bump_ore_fx_spot(
+        sensitivity_market, OREFxSpotBump(fx_shift.fx_spot_binding, fx_target, "relative", "up"))
+    spot_npv = trade_npv(spot_state.market)
 
     curve_npvs = {}
     for currency in ("EUR", "USD"):
@@ -225,10 +203,13 @@ def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_ga
         assert curve_config is not None
         assert curve_config.findtext("ShiftType") == "Absolute"
         curve_target = float(curve_config.findtext("ShiftSize"))
-        assert "10Y" in (curve_config.findtext("ShiftTenors") or "").split(",")
-        curves = dict(grid_curves)
-        curves[currency] = simmarket_curve(currency, zero_rate_bump=("10Y", curve_target))
-        curve_npvs[currency] = trade_npv(replace(grid_market, discount_curves=curves))
+        shift_tenors = tuple(item.strip() for item in
+                             (curve_config.findtext("ShiftTenors") or "").split(",") if item.strip())
+        assert "10Y" in shift_tenors
+        bump = OREDiscountCurveBump(currency, "10Y", shift_tenors,
+                                    curve_target, "absolute", "up")
+        curve_state = bump_ore_discount_curve(sensitivity_market, bump)
+        curve_npvs[currency] = trade_npv(curve_state.market)
 
     sensitivity_path = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
     with sensitivity_path.open(newline="", encoding="utf-8-sig") as stream:
@@ -236,9 +217,12 @@ def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_ga
         references = {row["Factor_1"]: row for row in rows
                       if row["#TradeId"] == "FXFWD_EURUSD_10Y"
                       and not row["Factor_2"]}
-    spot_ref = references["FXSpot/USDEUR/0/spot"]
-    eur_ref = references["DiscountCurve/EUR/11/10Y"]
-    usd_ref = references["DiscountCurve/USD/11/10Y"]
+    spot_label = fx_shift.label
+    spot_ref = references[f"{spot_label.ore_type}/{spot_label.name}/{spot_label.index}/spot"]
+    eur_node = sensitivity_market.curve_grids["EUR"].tenors.index("10Y")
+    usd_node = sensitivity_market.curve_grids["USD"].tenors.index("10Y")
+    eur_ref = references[f"DiscountCurve/EUR/{eur_node}/10Y"]
+    usd_ref = references[f"DiscountCurve/USD/{usd_node}/10Y"]
 
     # These are diagnostic values at the precision of the pinned output. The
     # remaining residual is deliberately visible; it is not a parity assertion.

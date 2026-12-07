@@ -14,6 +14,7 @@ from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.ore_market import RawPricingSensitivity
 from ingot.adapters.risk_inputs.ore_cross_currency_market import CrossCurrencyMarketEvidence
 from ingot.adapters.risk_inputs.ore_market_risk_pricing import reprice_market_risk_cross_currency_scope
+from ingot.adapters.risk_inputs.ore_sensitivity_market import ORESensitivityMarket
 from ingot.domain import FXForward, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions, parse_sensitivity_xml
@@ -42,6 +43,7 @@ class MarketRiskFxScope:
     deferred_controls: tuple[tuple[str, str], ...]
     configured_curve_analytics: tuple[tuple[str, str], ...]
     deferred_analytic_outputs: tuple[tuple[str, str], ...]
+    sensitivity_market_file: Path
     sensitivity_source_sha256: str
     request: RunRequest
     registry: RiskFactorRegistry
@@ -63,6 +65,7 @@ class MarketRiskScopedValuation:
     pricing: RawPricingSensitivity
     curve_evidence: CrossCurrencyMarketEvidence
     fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
+    sensitivity_market: ORESensitivityMarket
 
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
@@ -298,7 +301,8 @@ def build_market_risk_fx_scope(ore_xml: Path) -> MarketRiskFxScope:
     return MarketRiskFxScope(
         entrypoint, tuple((node.get("type") or "").strip() for node in active_nodes),
         selected_ids, excluded_ids, selected_pairs, source_families, excluded_risks, deferred_controls,
-        curve_settings, deferred_outputs, sha256(sensitivity_file.read_bytes()).hexdigest(),
+        curve_settings, deferred_outputs, sensitivity_market,
+        sha256(sensitivity_file.read_bytes()).hexdigest(),
         request, registry, resolved)
 
 
@@ -310,9 +314,11 @@ def reprice_market_risk_fx_scope(ore_xml: Path) -> MarketRiskScopedValuation:
         registry=scope.registry, layout_version="market-risk-fx-scope-v1",
         compute_gamma=scope.sensitivity.compute_gamma,
         trade_ids=scope.selected_trade_ids,
+        simulation_market_file=scope.sensitivity_market_file,
         cross_pairs=scope.sensitivity.cross_pairs)
     return MarketRiskScopedValuation(
-        scope, result.pricing, result.curve_evidence, result.fx_bindings)
+        scope, result.pricing, result.curve_evidence, result.fx_bindings,
+        result.sensitivity_market)
 
 
 __all__ = ["MarketRiskFxScope", "MarketRiskScopedValuation", "build_market_risk_fx_scope",

@@ -12,6 +12,9 @@ from ingot.adapters.risk_inputs.ore_cross_currency_market import (
 from ingot.adapters.risk_inputs.ore_market import (
     RawPricingSensitivity, _coupon_policy, _verify_layout,
 )
+from ingot.adapters.risk_inputs.ore_sensitivity_market import (
+    ORESensitivityMarket, build_ore_sensitivity_market,
+)
 from ingot.domain import RunRequest
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.pricing import price
@@ -28,6 +31,7 @@ class MarketRiskRawRepricing:
     pricing: RawPricingSensitivity
     curve_evidence: CrossCurrencyMarketEvidence
     fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
+    sensitivity_market: ORESensitivityMarket
 
 
 def reprice_market_risk_cross_currency_scope(
@@ -39,6 +43,7 @@ def reprice_market_risk_cross_currency_scope(
     layout_version: str,
     compute_gamma: bool,
     trade_ids: Sequence[str],
+    simulation_market_file: Path,
     cross_pairs: Sequence[tuple[RiskFactorKey, RiskFactorKey]] = (),
 ) -> MarketRiskRawRepricing:
     """Rebuild the selected configured curve for base and each raw FX state."""
@@ -58,6 +63,8 @@ def reprice_market_risk_cross_currency_scope(
     with coupon_mode(curves_at_par):
         base_market = build_market_risk_cross_currency_market(
             path, request, specs)
+    sensitivity_market = build_ore_sensitivity_market(
+        simulation_market_file, base_market.market)
     raw_quotes = dict(base_market.risk_snapshot.quote_values)
     cashflow_specs = compile_cashflow_specs(
         request, index_overrides=base_market.market.index_overrides)
@@ -118,7 +125,7 @@ def reprice_market_risk_cross_currency_scope(
     return MarketRiskRawRepricing(
         RawPricingSensitivity(request.context.asof, request.context.base_currency,
                               selected_trades, scenario_result),
-        curve_evidence, MappingProxyType(dict(fx_bindings)),
+        curve_evidence, MappingProxyType(dict(fx_bindings)), sensitivity_market,
     )
 
 
