@@ -12,6 +12,10 @@ import pytest
 
 from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
     build_exposure_ccs_ir_calibration_inputs,
+    fit_exposure_ccs_ir_basket,
+)
+from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
+    build_exposure_ccs_fx_calibration_inputs, fit_exposure_ccs_fx_basket,
 )
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
@@ -86,6 +90,69 @@ def test_original_normal_surface_targets_remain_bachelier_prices(ccs_ir_inputs):
             bachelier_price(item.forward, item.quote.strike, source_vol,
                             item.quote_expiry_time, item.annuity, True),
             abs=2e-12,
+        )
+
+
+def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
+    """Fit the full source basket with source-selected curves and correlations."""
+    assembly, _role, market, ir_inputs = ccs_ir_inputs
+    ir_results = {
+        factor: fit_exposure_ccs_ir_basket(basket)
+        for factor, basket in ir_inputs.baskets.items()
+    }
+    assert set(ir_results) == {"IR:EUR", "IR:USD", "IR:GBP", "IR:CHF", "IR:JPY"}
+    assert all(result.success for result in ir_results.values())
+    assert all(result.model_day_counter == ir_inputs.baskets[factor].spec.model_day_counter
+               for factor, result in ir_results.items())
+    assert max(max(map(abs, result.price_residuals))
+               for result in ir_results.values()) < 2e-13
+    fx_inputs = build_exposure_ccs_fx_calibration_inputs(
+        market=market, source_files=assembly.source_files,
+        ir_inputs=ir_inputs, ir_results=ir_results,
+    )
+    assert set(fx_inputs.baskets) == {
+        request.factor for request in market.requests.requests
+        if request.family == "FX"
+    }
+    assert len(fx_inputs.baskets) == 4
+    assert all(len(basket.inputs.targets) == len(
+        next(request for request in market.requests.requests
+             if request.factor == factor).targets) == 6
+               for factor, basket in fx_inputs.baskets.items())
+
+    # The raw ORE model supplies sigma starting values but no maximum. This is
+    # an explicit numerical root-bracket choice, not a fitted market parameter.
+    fitted_fx = {
+        factor: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
+        for factor, basket in fx_inputs.baskets.items()
+    }
+    for factor, result in fitted_fx.items():
+        basket = fx_inputs.baskets[factor]
+        assert len(result.expiry_times) == len(result.sigma_values) == 6
+        assert result.model_day_counter == basket.inputs.model_day_counter
+        assert result.model_day_counter == basket.domestic_curve.day_counter
+        assert result.model_day_counter == basket.domestic_params.model_day_counter
+        assert max(map(abs, result.price_residuals)) < 1e-12
+        assert max(map(abs, result.discount_errors)) < 1e-12
+        assert max(map(abs, result.forward_errors)) < 1e-12
+        assert result.source_hashes == tuple(sorted(market.source_sha256.items()))
+        assert all(":ATMF" in target.quote_id
+                   for target in fx_inputs.baskets[factor].inputs.targets)
+        assert result.curve_digests == tuple(sorted(
+            fx_inputs.baskets[factor].inputs.curve_digests))
+
+
+def test_ccs_fx_fit_rejects_changed_selected_model_source(ccs_ir_inputs, tmp_path):
+    assembly, _role, market, ir_inputs = ccs_ir_inputs
+    sources = dict(assembly.source_files)
+    changed_model = tmp_path / "simulation_ccs.xml"
+    copyfile(sources["simulationFile"], changed_model)
+    changed_model.write_bytes(changed_model.read_bytes() + b"\n")
+    sources["simulationFile"] = changed_model
+    with pytest.raises(ExposureCcsMarketError, match="source changed: simulationFile"):
+        build_exposure_ccs_fx_calibration_inputs(
+            market=market, source_files=sources, ir_inputs=ir_inputs,
+            ir_results={},
         )
 
 
