@@ -273,7 +273,7 @@ def run_minimal_setup_joint_xva(
                 else value_original_minimal_setup_portfolio(native, companion))
     actual = build_minimal_setup_actual_eur_basket(
         resolved_request or native, through_date=_THROUGH_DATE,
-        market_context=market_context)
+        market_context=market_context, model_context=model_context)
     if calibration is None:
         calibration = calibrate_minimal_setup_joint(
             resolved_request or native,

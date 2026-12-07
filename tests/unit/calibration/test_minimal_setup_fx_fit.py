@@ -11,7 +11,6 @@ import QuantLib as ql
 from ingot.adapters.model_inputs.minimal_setup_fx import (
     resolve_minimal_setup_fx_calibration_input,
 )
-from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.model_inputs.minimal_setup import MinimalSetupRunModelContext
 from ingot.adapters.source_binding import bind_source_file
 from ingot.calibration.minimal_setup.fx_fit import (
@@ -175,8 +174,7 @@ def _source_context(path, *, omit_pair=None,
       </ForeignExchangeModels><InstantaneousCorrelations>{xml_rows}</InstantaneousCorrelations>
       </CrossAssetModel></Simulation>""")
     bound = bind_source_file(source, "simulation.xml")
-    model = parse_ore_simulation_model(bound.contents)
-    return MinimalSetupRunModelContext(bound, model)
+    return MinimalSetupRunModelContext(bound)
 
 
 def _source_closure(model_context):

@@ -21,7 +21,11 @@ from ingot.calibration.minimal_setup.quotes import (
     SwaptionMarketQuote,
     compile_swaption_market_basket,
 )
+from ingot.adapters.model_inputs.minimal_setup import (
+    MinimalSetupRunModelContext,
+)
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
+from ingot.adapters.source_binding import bind_source_file
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,7 @@ def resolve_minimal_setup_eur_swaption_basket(
     source_input: str | Path | MinimalSetupRequest,
     discount_curve: DateDiscountCurve,
     projection_curve: DateDiscountCurve,
+    *, model_context: MinimalSetupRunModelContext | None = None,
 ) -> MinimalSetupResolvedSwaptionBasket:
     """Resolve the configured constant-vol basket without embedding it in core."""
     request = source_input if isinstance(source_input, MinimalSetupRequest) else None
@@ -86,9 +91,21 @@ def resolve_minimal_setup_eur_swaption_basket(
         "ore.xml", "simulation.xml", "todaysmarket.xml", "curveconfig.xml",
         "conventions.xml", "market_20160205_flat.txt",
     )
-    contents = {name: _read_source(request or root, name) for name in names}
+    if model_context is None:
+        simulation_path = (request.files["simulation.xml"] if request is not None
+                           else root / "simulation.xml")
+        model_source = bind_source_file(simulation_path, "MinimalSetup simulation.xml")
+        model_context = MinimalSetupRunModelContext(model_source)
+    else:
+        model_context.validate_source_input(source_input)
+    contents = {
+        name: (model_context.source.contents if name == "simulation.xml"
+               else _read_source(request or root, name))
+        for name in names
+    }
     hashes = tuple((name, sha256(contents[name]).hexdigest()) for name in names)
-    xml = {name: ET.fromstring(contents[name]) for name in names if name.endswith(".xml")}
+    xml = {name: ET.fromstring(contents[name]) for name in names
+           if name.endswith(".xml") and name != "simulation.xml"}
 
     asof_text = _required(xml["ore.xml"], "./Setup/Parameter[@name='asofDate']")
     asof = date.fromisoformat(asof_text)
@@ -97,22 +114,25 @@ def resolve_minimal_setup_eur_swaption_basket(
     elif request.resolved_market_roles["lgmcalibration"].selected_configuration != "default":
         raise ValueError("selected EUR calibration market role differs from the resolved source")
 
-    simulation = xml["simulation.xml"]
-    _required(simulation, "./CrossAssetModel/DomesticCcy", "EUR")
-    model = simulation.find("./CrossAssetModel/InterestRateModels/LGM[@ccy='EUR']")
-    if model is None:
+    cross_asset = model_context.model.cross_asset
+    if cross_asset.domestic_currency != "EUR":
         raise ValueError("configured EUR LGM calibration model is missing")
+    selected_models = [item for item in cross_asset.rate_models if item.currency == "EUR"]
+    if len(selected_models) != 1 or selected_models[0].qualifier != "EUR":
+        raise ValueError("configured EUR LGM calibration model is missing")
+    model = selected_models[0]
     for path, expected in (("./CalibrationType", "Bootstrap"),
                            ("./Volatility/VolatilityType", "Hagan"),
                            ("./Reversion/ReversionType", "HullWhite")):
-        _required(model, path, expected)
-    expiries = tuple(x.strip() for x in _required(
-        model, "./CalibrationSwaptions/Expiries").split(","))
-    terms = tuple(x.strip() for x in _required(
-        model, "./CalibrationSwaptions/Terms").split(","))
+        if model.value(path.removeprefix("./")) != expected:
+            raise ValueError(f"source configuration requires {path}={expected}")
+    expiries = tuple(x.strip() for x in model.value(
+        "CalibrationSwaptions/Expiries").split(","))
+    terms = tuple(x.strip() for x in model.value(
+        "CalibrationSwaptions/Terms").split(","))
     if not expiries or len(expiries) != len(terms) or any(not x for x in (*expiries, *terms)):
         raise ValueError("configured expiry and term baskets must be non-empty and aligned")
-    if (model.findtext("./CalibrationSwaptions/Strikes") or "").strip():
+    if model.value("CalibrationSwaptions/Strikes", default="").strip():
         raise ValueError("only configured ATM calibration points are supported")
 
     market = xml["todaysmarket.xml"]

@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
+from ingot.adapters.model_inputs.minimal_setup import (
+    MinimalSetupRunModelContext, resolve_minimal_setup_lgm_calibration,
+    resolve_minimal_setup_run_model_context,
+)
 from ingot.adapters.model_inputs.minimal_setup_quotes import (
     MinimalSetupResolvedSwaptionBasket,
     resolve_minimal_setup_eur_swaption_basket,
@@ -16,13 +19,18 @@ def resolve_minimal_setup_eur_lgm_input(
     source_input: str | Path,
     discount_curve: DateDiscountCurve,
     projection_curve: DateDiscountCurve,
+    *, model_context: MinimalSetupRunModelContext | None = None,
 ) -> tuple[LgmCalibrationInput, MinimalSetupResolvedSwaptionBasket]:
     """Resolve EUR quotes and LGM config, then return a source-free fit input."""
+    context = (resolve_minimal_setup_run_model_context(source_input)
+               if model_context is None else model_context)
+    context.validate_source_input(source_input)
     source_basket = resolve_minimal_setup_eur_swaption_basket(
-        source_input, discount_curve, projection_curve,
+        source_input, discount_curve, projection_curve, model_context=context,
     )
     model_config = resolve_minimal_setup_lgm_calibration(
         source_input, "EUR", source_basket.instruments[0].convention.model_day_count,
+        model_context=context,
     )
     actual_hashes = dict(source_basket.source_hashes)
     if actual_hashes.get("simulation.xml") != model_config.source_simulation_sha256:

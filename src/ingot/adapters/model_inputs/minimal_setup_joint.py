@@ -53,7 +53,8 @@ def calibrate_minimal_setup_joint(
         model_context.validate_source_input(eur_root)
     model_context.validate_source_input(gbp_root)
     eur_actual = build_minimal_setup_actual_eur_basket(
-        eur_root, through_date=through_date, market_context=market_context)
+        eur_root, through_date=through_date, market_context=market_context,
+        model_context=model_context)
     gbp_basket = build_minimal_gbp_swaption_basket(
         gbp_root, market_context=market_context, model_context=model_context)
     fx_targets = build_minimal_setup_eurgbp_fx_vol(

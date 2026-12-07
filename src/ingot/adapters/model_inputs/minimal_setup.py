@@ -1,7 +1,7 @@
 """Fail-closed LGM settings adapter for the pinned MinimalSetup source."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import date
 from pathlib import Path
 
@@ -39,18 +39,27 @@ class MinimalSetupJointPathInput:
         return self.model.source_sha256
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class MinimalSetupRunModelContext:
     """One source-bound parse of simulation.xml and its ordered model axes."""
 
     source: BoundSourceFile
-    model: OreSimulationModelInput
+    model: OreSimulationModelInput = dataclass_field(init=False)
 
-    def __post_init__(self) -> None:
-        if (not isinstance(self.source, BoundSourceFile)
-                or not isinstance(self.model, OreSimulationModelInput)
-                or self.source.sha256 != self.model.source_sha256):
-            raise ValueError("MinimalSetup model context must bind parsed inputs to exact source bytes")
+    def __init__(self, source: BoundSourceFile, *,
+                 resolved_calendar_name: str | None = None) -> None:
+        """Parse the model only from the exact bytes carried by its source binding."""
+        if not isinstance(source, BoundSourceFile):
+            raise TypeError("MinimalSetup model context requires bound simulation.xml bytes")
+        model = parse_ore_simulation_model(source.contents)
+        if model.source_sha256 != source.sha256:
+            raise ValueError("MinimalSetup model parse does not match bound source bytes")
+        if resolved_calendar_name is not None:
+            process = replace(model.process, resolved_calendar_name=resolved_calendar_name)
+            cross_asset = replace(model.cross_asset, process=process)
+            model = replace(model, cross_asset=cross_asset, process=process)
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "model", model)
 
     @property
     def source_simulation_sha256(self) -> str:
@@ -134,12 +143,9 @@ def resolve_minimal_setup_run_model_context(
         _validate_minimal_setup_profile(source_input.model)
         return source_input
     source = bind_source_file(_simulation_path(source_input), "MinimalSetup simulation.xml")
-    parsed = parse_ore_simulation_model(source.contents)
-    _validate_minimal_setup_profile(parsed)
-    process = replace(parsed.process, resolved_calendar_name="TARGET,UK")
-    cross_asset = replace(parsed.cross_asset, process=process)
-    model = replace(parsed, cross_asset=cross_asset, process=process)
-    return MinimalSetupRunModelContext(source, model)
+    context = MinimalSetupRunModelContext(source, resolved_calendar_name="TARGET,UK")
+    _validate_minimal_setup_profile(context.model)
+    return context
 
 
 def resolve_minimal_setup_lgm_calibration(

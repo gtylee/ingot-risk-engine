@@ -191,6 +191,28 @@ def test_run_model_context_rejects_changed_simulation_source(tmp_path):
             root, "EUR", "ACT/360", model_context=context)
 
 
+def test_run_model_context_cannot_accept_forged_model_economics():
+    if not (ENGINE / "simulation.xml").is_file():
+        pytest.skip("pinned MinimalSetup simulation source unavailable")
+    context = resolve_minimal_setup_run_model_context(ENGINE)
+    assert context.factor_order[:2] == ("IR:EUR", "IR:GBP")
+    assert context.correlation_for(("IR:EUR", "IR:GBP"))[0][1] == pytest.approx(.30)
+
+    forged_matrix = [list(row) for row in context.model.cross_asset.correlation]
+    forged_matrix[0][1] = forged_matrix[1][0] = .25
+    forged_cross_asset = replace(
+        context.model.cross_asset,
+        correlation=tuple(tuple(row) for row in forged_matrix),
+    )
+    forged_model = replace(context.model, cross_asset=forged_cross_asset)
+    assert forged_model.source_sha256 == context.model.source_sha256
+    assert forged_model.cross_asset.correlation[0][1] == .25
+    with pytest.raises(ValueError, match="init=False"):
+        replace(context, model=forged_model)
+    with pytest.raises(TypeError):
+        type(context)(context.source, forged_model)
+
+
 def test_pinned_crosscclgm_target_prices_independent_black_reprice(joint):
     targets = build_minimal_setup_eurgbp_fx_vol(ENGINE, GBP_PIN).targets
     assert len(targets) == 6

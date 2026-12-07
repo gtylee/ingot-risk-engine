@@ -8,6 +8,8 @@ import pytest
 from ingot.adapters.model_inputs.minimal_setup_quotes import (
     resolve_minimal_setup_eur_swaption_basket,
 )
+from ingot.adapters.model_inputs.minimal_setup import MinimalSetupRunModelContext
+from ingot.adapters.source_binding import bind_source_file
 from ingot.curve_views import ContinuousCurveView
 
 
@@ -23,7 +25,7 @@ def curve(rate, name):
 def inputs(tmp_path):
     data={
         "ore.xml":"<ORE><Setup><Parameter name='asofDate'>2016-02-05</Parameter></Setup><Markets><Parameter name='lgmcalibration'>libor</Parameter></Markets></ORE>",
-        "simulation.xml":"<Simulation><CrossAssetModel><DomesticCcy>EUR</DomesticCcy><InterestRateModels><LGM ccy='EUR'><CalibrationType>Bootstrap</CalibrationType><Volatility><VolatilityType>Hagan</VolatilityType></Volatility><Reversion><ReversionType>HullWhite</ReversionType></Reversion><CalibrationSwaptions><Expiries>1Y,2Y,4Y,6Y,8Y,10Y,12Y,14Y,16Y,18Y,19Y</Expiries><Terms>19Y,18Y,16Y,14Y,12Y,10Y,8Y,6Y,4Y,2Y,1Y</Terms></CalibrationSwaptions></LGM></InterestRateModels></CrossAssetModel></Simulation>",
+        "simulation.xml":"<Simulation><Parameters><Scenario>Simple</Scenario><Calendar>EUR</Calendar><Grid>1,6M</Grid><Sequence>SobolBrownianBridge</Sequence><Seed>42</Seed><Samples>1000</Samples></Parameters><CrossAssetModel><DomesticCcy>EUR</DomesticCcy><Currencies><Currency>EUR</Currency></Currencies><BootstrapTolerance>0.0001</BootstrapTolerance><InterestRateModels><LGM ccy='EUR'><CalibrationType>Bootstrap</CalibrationType><Volatility><VolatilityType>Hagan</VolatilityType></Volatility><Reversion><ReversionType>HullWhite</ReversionType></Reversion><CalibrationSwaptions><Expiries>1Y,2Y,4Y,6Y,8Y,10Y,12Y,14Y,16Y,18Y,19Y</Expiries><Terms>19Y,18Y,16Y,14Y,12Y,10Y,8Y,6Y,4Y,2Y,1Y</Terms></CalibrationSwaptions></LGM></InterestRateModels></CrossAssetModel></Simulation>",
         "todaysmarket.xml":"<TodaysMarket><Configuration id='default'><DiscountingCurvesId>default</DiscountingCurvesId><YieldCurvesId>default</YieldCurvesId></Configuration><DiscountingCurves id='default'><DiscountingCurve currency='EUR'>Yield/EUR/EUR1D</DiscountingCurve></DiscountingCurves><IndexForwardingCurves id='default'><Index name='EUR-EURIBOR-6M'>Yield/EUR/EUR6M</Index><Index name='EUR-EONIA'>Yield/EUR/EUR1D</Index></IndexForwardingCurves><SwapIndexCurves id='default'><SwapIndex name='EUR-CMS-1Y'><Discounting>EUR-EONIA</Discounting></SwapIndex><SwapIndex name='EUR-CMS-30Y'><Discounting>EUR-EONIA</Discounting></SwapIndex></SwapIndexCurves><SwaptionVolatilities id='default'><SwaptionVolatility currency='EUR'>SwaptionVolatility/EUR/EUR_SWPTN</SwaptionVolatility></SwaptionVolatilities></TodaysMarket>",
         "curveconfig.xml":"<CurveConfiguration><SwaptionVolatilities><SwaptionVolatility><CurveId>EUR_SWPTN</CurveId><Dimension>ATM</Dimension><VolatilityType>Lognormal</VolatilityType><Extrapolation>Flat</Extrapolation><DayCounter>Actual/365 (Fixed)</DayCounter><Calendar>TARGET</Calendar><BusinessDayConvention>Following</BusinessDayConvention><OptionTenors>1Y</OptionTenors><SwapTenors>1Y</SwapTenors><ShortSwapIndexBase>EUR-CMS-1Y</ShortSwapIndexBase><SwapIndexBase>EUR-CMS-30Y</SwapIndexBase></SwaptionVolatility></SwaptionVolatilities></CurveConfiguration>",
         "conventions.xml":"<Conventions><SwapIndex><Id>EUR-CMS-1Y</Id><Conventions>EUR-6M-SWAP-CONVENTIONS</Conventions></SwapIndex><SwapIndex><Id>EUR-CMS-30Y</Id><Conventions>EUR-6M-SWAP-CONVENTIONS</Conventions></SwapIndex><Swap><Id>EUR-6M-SWAP-CONVENTIONS</Id><FixedCalendar>TARGET</FixedCalendar><FixedFrequency>Annual</FixedFrequency><FixedConvention>MF</FixedConvention><FixedDayCounter>A365</FixedDayCounter><Index>EUR-EURIBOR-6M</Index></Swap></Conventions>",
@@ -62,6 +64,36 @@ def test_available_raw_lognormal_quote_becomes_independent_ql_target(tmp_path):
         assert abs(instrument.target_price-target_price)<1e-12
         assert instrument.quote.provenance.startswith(basket.source_quote_id)
         assert selected_index==("EUR-CMS-1Y" if term=="1Y" else "EUR-CMS-30Y")
+
+
+def test_swaption_basket_reuses_the_source_bound_model_context(tmp_path, monkeypatch):
+    root = inputs(tmp_path)
+    context = MinimalSetupRunModelContext(
+        bind_source_file(root / "simulation.xml", "simulation.xml"))
+    import ingot.adapters.model_inputs.minimal_setup_quotes as quote_module
+
+    def unexpected_parse(*_args, **_kwargs):
+        raise AssertionError("swaption basket reparsed simulation.xml outside its run context")
+
+    parse_xml = quote_module.ET.fromstring
+
+    def reject_simulation_xml(contents, *args, **kwargs):
+        raw = contents.encode() if isinstance(contents, str) else contents
+        if b"<Simulation>" in raw:
+            raise AssertionError("swaption basket reparsed simulation.xml as raw XML")
+        return parse_xml(contents, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "ingot.adapters.model_inputs.minimal_setup.parse_ore_simulation_model",
+        unexpected_parse,
+    )
+    monkeypatch.setattr(quote_module.ET, "fromstring", reject_simulation_xml)
+    basket = resolve_minimal_setup_eur_swaption_basket(
+        root, curve(.02, "discount"), curve(.021, "projection"),
+        model_context=context,
+    )
+    assert basket.requested_tenors[0] == ("1Y", "19Y")
+    assert basket.requested_tenors[-1] == ("19Y", "1Y")
 
 
 def test_missing_quote_or_wrong_curve_binding_fails_closed(tmp_path):
