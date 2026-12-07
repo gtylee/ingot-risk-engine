@@ -7,7 +7,9 @@ from math import exp, isfinite, pi, sqrt
 
 import numpy as np
 
-from ingot.calibration.lgm.pricing import _price, _price_details, _validate_curve
+from ingot.calibration.lgm.pricing import (
+    _prepare_pricing_context, _price, _price_details, _validate_curve,
+)
 from ingot.calibration.lgm.swaption import (
     DateDiscountCurve, normal_vol_from_price, source_curve_digest,
 )
@@ -38,15 +40,20 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
     if any(i.quote.expiry < spec.asof for i in instruments): raise ValueError("expired calibration instrument")
     times = tuple(i.expiry_time for i in instruments)
     if any(t <= 0 for t in times) or any(b <= a for a,b in zip(times,times[1:])): raise ValueError("expiry times must be positive and unique")
+    pricing_contexts = tuple(
+        _prepare_pricing_context(inst, spec.asof, curve, spec.kappa, projection_curve)
+        for inst in instruments
+    )
     alpha_times: list[float] = []
     alpha_values: list[float] = []
-    for i, inst in enumerate(instruments):
+    for i, (inst, context) in enumerate(zip(instruments, pricing_contexts)):
         target = inst.target_price
         # The current interval is [previous expiry, current expiry); subsequent alpha is zero.
         def fitted(alpha):
             vals = tuple(alpha_values + [float(alpha)])
             knots = tuple(alpha_times)
-            return _price(inst, spec.asof, curve, knots, vals, spec.kappa, spec.quadrature_order,projection_curve)
+            return _price(inst, spec.asof, curve, knots, vals, spec.kappa,
+                          spec.quadrature_order,projection_curve,context)
         lo, hi = 0.0, spec.max_alpha
         flo, fhi = fitted(lo)-target, fitted(hi)-target
         if flo > 1e-12 or fhi < -1e-12: raise ValueError(f"quote {inst.quote.quote_id!r} alpha root is unbracketed")
@@ -62,9 +69,11 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
     knots=tuple(alpha_times[:-1])
     def basket_prices(values):
         schedule=tuple(float(v) for v in values)
-        return np.asarray([_price(inst,spec.asof,curve,knots,schedule,spec.kappa,
-                                  spec.quadrature_order,projection_curve)
-                           for inst in instruments])
+        return np.asarray([
+            _price(inst,spec.asof,curve,knots,schedule,spec.kappa,
+                   spec.quadrature_order,projection_curve,context)
+            for inst, context in zip(instruments, pricing_contexts)
+        ])
     values=np.asarray(alpha_values,dtype=float)
     targets=np.asarray([inst.target_price for inst in instruments])
     for _ in range(min(12,spec.bracket_steps//4) if spec.bracket_steps>=32 else 0):
@@ -93,9 +102,13 @@ def calibrate_lgm(instruments: tuple[SwaptionInstrument, ...] | list[SwaptionIns
                        shift=0.0,scaling=1.0,model_reference_date=spec.asof,
                        model_day_counter=spec.model_day_counter,provenance="manual-calibration-fit")
     low=[]; high=[]; tails=[]
-    for inst in instruments:
-        p1,t1=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,spec.kappa,spec.quadrature_order,projection_curve=projection_curve)
-        p2,t2=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,spec.kappa,2*spec.quadrature_order,projection_curve=projection_curve)
+    for inst, context in zip(instruments, pricing_contexts):
+        p1,t1=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,
+                             spec.kappa,spec.quadrature_order,
+                             projection_curve=projection_curve,context=context)
+        p2,t2=_price_details(inst,spec.asof,curve,params.alpha_times,params.alpha_values,
+                             spec.kappa,2*spec.quadrature_order,
+                             projection_curve=projection_curve,context=context)
         low.append(p1); high.append(p2); tails.append(max(t1,t2))
     model_prices=tuple(high)
     residuals = tuple(m-i.target_price for m,i in zip(model_prices,instruments))
