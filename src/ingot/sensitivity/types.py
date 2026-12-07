@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 
 from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, QuoteKey, RiskFactorKey
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
@@ -25,8 +26,15 @@ class ResolvedShift:
     kind: str
     scheme: str
     fx_spot_binding: FxSpotNodeBinding | None = None
+    # ORE target shift in semantic factor units. None uses the applied move.
+    target_size: float | None = None
 
     def __post_init__(self) -> None:
+        if self.target_size is not None and (
+                isinstance(self.target_size, bool)
+                or not isinstance(self.target_size, (int, float))
+                or not isfinite(self.target_size) or self.target_size <= 0):
+            raise ValueError("target shift size must be positive and finite")
         if self.key.kind == "FX_SPOT":
             if (self.fx_spot_binding is None
                     or self.fx_spot_binding.node_pair != tuple(self.key.qualifier.split("/"))

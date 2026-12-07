@@ -11,9 +11,23 @@ closed. Only `pricing_only_no_model` is supported.
 `sensitivity.repricing.reprice_quote_sensitivities` owns only finite-difference
 arithmetic over resolved semantic quote values. It has no ORE, XML, currency,
 market graph or product dependency. For each base and shifted quote map, an
-injected valuation returns an NPV, fingerprint and rebuild counts. Forward,
-backward and central deltas use the actual source shift; gamma is calculated
-only when requested. FX spot bumps must preserve positive oriented quote values.
+injected valuation returns an NPV, fingerprint and rebuild counts. The kernel
+retains the actual applied shift and the ORE target shift separately. Forward,
+backward and central delta P&L use the target-to-actual ratio; gamma uses its
+square. Explicit cross-factor pairs use ORE's joint-UP inclusion-exclusion
+calculation and both target-to-actual ratios. Scenario NPVs remain the raw
+values at the actual bumped quotes. FX spot bumps must preserve positive
+oriented quote values.
+
+This arithmetic contract does not yet make original MarketRisk's configured
+cross-gamma filter executable: the XML resolver rejects that filter and the
+raw-market adapter does not yet bind its selected pair list to this kernel.
+The adapter must resolve the configured filter to registered factor-key pairs
+and pass those pairs as `cross_pairs`. The report serializer must emit
+`RepricedFactor.target_shift` and normalized P&L fields; cross rows must use
+`RepricedCrossFactor.factors`, `target_shifts` and `cross_gamma_pnl`. Those are
+integration contracts, not proof that the original mixed portfolio or its
+configured par risks can be priced.
 
 `adapters.risk_inputs.ore_market.reprice_raw_request` binds each registry
 `QuoteKey` against the selected `MarketSnapshot` role and the configured curve

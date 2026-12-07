@@ -31,7 +31,7 @@ class ScenarioValuation:
 
 @dataclass(frozen=True, slots=True)
 class RepricedScenario:
-    key: RiskFactorKey | None
+    factors: tuple[RiskFactorKey, ...]
     direction: str
     npv: float
     fingerprint: str
@@ -43,8 +43,17 @@ class RepricedScenario:
 class RepricedFactor:
     shift: ResolvedShift
     actual_shift: float
+    target_shift: float
     delta_pnl: float
     gamma_pnl: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class RepricedCrossFactor:
+    factors: tuple[RiskFactorKey, RiskFactorKey]
+    actual_shifts: tuple[float, float]
+    target_shifts: tuple[float, float]
+    cross_gamma_pnl: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,12 +62,14 @@ class RepricingResult:
     factors: tuple[RepricedFactor, ...]
     scenarios: tuple[RepricedScenario, ...]
     valuation_mode: str = "pricing_only_no_model"
+    crosses: tuple[RepricedCrossFactor, ...] = ()
 
 
 def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
                                 base_quotes: Mapping[RiskFactorKey, float],
                                 compute_gamma: bool,
-                                evaluate: Callable[[Mapping[RiskFactorKey, float]], ScenarioValuation]
+                                evaluate: Callable[[Mapping[RiskFactorKey, float]], ScenarioValuation],
+                                cross_pairs: Sequence[tuple[RiskFactorKey, RiskFactorKey]] = (),
                                 ) -> RepricingResult:
     """Bump semantic factor values and delegate each state to the bound market.
 
@@ -80,6 +91,7 @@ def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
         raise UnsupportedSensitivityError("FX spot base quotes must be positive")
 
     actual: dict[RiskFactorKey, float] = {}
+    target: dict[RiskFactorKey, float] = {}
     for shift in specs:
         if (shift.key not in base or not isinstance(shift.source_key, QuoteKey)
                 or shift.kind not in {"absolute", "relative"}
@@ -94,29 +106,50 @@ def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
             raise UnsupportedSensitivityError("bumped FX spot must remain positive and finite")
         actual[shift.key] = size
 
+        target_size = size if shift.target_size is None else float(shift.target_size)
+        if not isfinite(target_size) or target_size <= 0:
+            raise UnsupportedSensitivityError("target shift must be positive and finite")
+        target[shift.key] = target_size
+
+    order = {shift.key: index for index, shift in enumerate(specs)}
+    pairs: list[tuple[RiskFactorKey, RiskFactorKey]] = []
+    seen_pairs: set[tuple[RiskFactorKey, RiskFactorKey]] = set()
+    for pair in cross_pairs:
+        if (not isinstance(pair, tuple) or len(pair) != 2 or pair[0] == pair[1]
+                or any(key not in order for key in pair)):
+            raise UnsupportedSensitivityError("cross pairs must identify two distinct shifted factors")
+        normalized = tuple(sorted(pair, key=order.__getitem__))
+        if normalized in seen_pairs:
+            raise UnsupportedSensitivityError("duplicate cross pair")
+        seen_pairs.add(normalized)
+        pairs.append(normalized)
+    pairs.sort(key=lambda pair: (order[pair[0]], order[pair[1]]))
+
     scenarios: list[RepricedScenario] = []
 
-    def price(key: RiskFactorKey | None, direction: str,
+    def price(factors: tuple[RiskFactorKey, ...], direction: str,
               quotes: Mapping[RiskFactorKey, float]) -> float:
         valuation = evaluate(MappingProxyType(dict(quotes)))
         if not isinstance(valuation, ScenarioValuation):
             raise TypeError("sensitivity valuation must return ScenarioValuation")
-        scenarios.append(RepricedScenario(key, direction, float(valuation.npv),
+        scenarios.append(RepricedScenario(factors, direction, float(valuation.npv),
                                           valuation.fingerprint, valuation.rebuilt, valuation.reused))
         return float(valuation.npv)
 
-    base_npv = price(None, "base", base)
+    base_npv = price((), "base", base)
     factors: list[RepricedFactor] = []
+    up_npvs: dict[RiskFactorKey, float] = {}
     for shift in specs:
         size = actual[shift.key]
         up = dict(base)
         up[shift.key] += size
-        up_npv = price(shift.key, "up", up)
+        up_npv = price((shift.key,), "up", up)
+        up_npvs[shift.key] = up_npv
         down_npv = None
         if compute_gamma or shift.scheme != "forward":
             down = dict(base)
             down[shift.key] -= size
-            down_npv = price(shift.key, "down", down)
+            down_npv = price((shift.key,), "down", down)
         if shift.scheme == "forward":
             delta = up_npv - base_npv
         elif shift.scheme == "backward":
@@ -125,6 +158,21 @@ def reprice_quote_sensitivities(*, shifts: Sequence[ResolvedShift],
         else:
             assert down_npv is not None
             delta = (up_npv - down_npv) / 2
-        gamma = None if not compute_gamma else up_npv - 2 * base_npv + down_npv
-        factors.append(RepricedFactor(shift, size, delta, gamma))
-    return RepricingResult(base_npv, tuple(factors), tuple(scenarios))
+        scale = target[shift.key] / size
+        gamma = None if not compute_gamma else (up_npv - 2 * base_npv + down_npv) * scale**2
+        factors.append(RepricedFactor(shift, size, target[shift.key], delta * scale, gamma))
+
+    crosses: list[RepricedCrossFactor] = []
+    for first, second in pairs:
+        joint = dict(base)
+        joint[first] += actual[first]
+        joint[second] += actual[second]
+        joint_npv = price((first, second), "joint_up", joint)
+        scale_first = target[first] / actual[first]
+        scale_second = target[second] / actual[second]
+        cross_gamma = joint_npv - up_npvs[first] - up_npvs[second] + base_npv
+        crosses.append(RepricedCrossFactor(
+            (first, second), (actual[first], actual[second]),
+            (target[first], target[second]), cross_gamma * scale_first * scale_second,
+        ))
+    return RepricingResult(base_npv, tuple(factors), tuple(scenarios), crosses=tuple(crosses))
