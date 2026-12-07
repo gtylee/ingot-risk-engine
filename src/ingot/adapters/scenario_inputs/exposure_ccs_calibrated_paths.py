@@ -12,7 +12,7 @@ from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
 from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
     CcsIrCalibrationInputs,
 )
-from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view
+from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view, _pydate
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
@@ -98,6 +98,14 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
             raise UnsupportedInputError(f"CCS IR projection fits differ from selected roles: {factor}")
         references = {basket.discount_curve_reference}
         references.update(basket.projection_curve_references)
+        required_dates_by_reference = {
+            basket.discount_curve_reference: [
+                day for instrument in basket.instruments for day in instrument.curve_dates
+            ],
+        }
+        for instrument, reference in zip(
+                basket.instruments, basket.projection_curve_references, strict=True):
+            required_dates_by_reference.setdefault(reference, []).extend(instrument.curve_dates)
         projection_digest_by_reference = {
             reference: instrument.projection_curve_digest
             for instrument, reference in zip(
@@ -110,7 +118,12 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
             if ql_curve is None:
                 raise UnsupportedInputError(f"selected CCS calibration curve is unavailable: {reference}")
             role = "discount" if reference == basket.discount_curve_reference else "projection"
-            view = _curve_view(ql_curve, reference, source_hashes, role=role)
+            through_date = max(
+                _pydate(ql_curve.maxDate()), max(required_dates_by_reference[reference]))
+            view = _curve_view(
+                ql_curve, reference, source_hashes, role=role,
+                through_date=through_date,
+            )
             expected = (basket.spec.source_curve_digest if role == "discount"
                         else source_curve_digest(basket.projection_curves[
                             projection_digest_by_reference[reference]]))

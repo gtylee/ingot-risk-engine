@@ -7,8 +7,6 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
-import QuantLib as ql
-
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     ExposureCcsCalibrationMarket,
 )
@@ -22,8 +20,9 @@ from ingot.curve_views import ContinuousCurveView
 from ingot.market_types import ResolvedMarketRole
 from ingot.scenario_identity import canonical_day_counter
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
-    _curve_view, _instrument_for_target, _period_years,
-    _select_swap_index_curve_group, _swap_index_discount_reference, _swap_terms,
+    _curve_view, _instrument_for_target, _pydate, _target_curve_query_dates,
+    _target_schedule,
+    _select_swap_index_curve_group, _swap_index_discount_reference,
 )
 
 
@@ -123,33 +122,68 @@ def build_exposure_ccs_ir_calibration_inputs(
                 raise ExposureCcsMarketError(
                     f"selected ORE swap-index discount curve is unavailable for {request.factor}: "
                     f"{long_discount_index}")
-            discount_view = _curve_view(
-                discount_curve, long_discount_index, source_hashes, role="discount")
             target_values = market.target_surface_volatilities.get(request.factor)
             if target_values is None or len(target_values) != len(request.targets):
                 raise ExposureCcsMarketError(f"selected CCS surface values are incomplete for {request.factor}")
-            instruments, projection_references, projections = [], [], {}
+
+            # Resolve target schedules before freezing curve views. QuantLib's
+            # source curves can end just before the last adjusted/index date;
+            # the mapper needs that exact requested horizon to preserve the
+            # source curve's configured extrapolation policy.
+            resolved_targets = []
+            discount_query_dates = []
+            projection_query_dates = {}
+            projection_objects = {}
             for target, value in zip(request.targets, target_values, strict=True):
-                index_name, _, _ = _swap_terms(
-                    surface.swap_index_base if int(_period_years(ql.Period(target.term.source)) + 0.5)
-                    > _period_years(ql.Period(surface.short_swap_index_base.rsplit("-", 1)[-1]))
-                    else surface.short_swap_index_base, conventions_root)
-                projection_reference = index_mapping.values.get(index_name)
+                schedule = _target_schedule(
+                    request, target, surface, conventions_root,
+                    market.requests.clock.asof,
+                )
+                projection_reference = index_mapping.values.get(schedule.index_name)
                 if not projection_reference:
                     raise ExposureCcsMarketError(
-                        f"selected ORE projection index {index_name!r} has no role curve")
+                        f"selected ORE projection index {schedule.index_name!r} has no role curve")
                 projection_qcurve = market.curve_objects.get(projection_reference)
                 if projection_qcurve is None:
                     raise ExposureCcsMarketError(
                         f"selected ORE projection curve is unavailable for {request.factor}: "
                         f"{projection_reference}")
-                projection_view = _curve_view(
-                    projection_qcurve, projection_reference, source_hashes, role="projection")
+                target_dates = _target_curve_query_dates(schedule)
+                discount_query_dates.extend(target_dates)
+                projection_query_dates.setdefault(projection_reference, []).extend(target_dates)
+                projection_objects[projection_reference] = projection_qcurve
+                resolved_targets.append((target, value, schedule, projection_reference,
+                                         target_dates))
+
+            discount_through_date = max(
+                _pydate(discount_curve.maxDate()), max(discount_query_dates))
+            discount_view = _curve_view(
+                discount_curve, long_discount_index, source_hashes,
+                role="discount", through_date=discount_through_date)
+            projections_by_reference = {
+                reference: _curve_view(
+                    projection_objects[reference], reference, source_hashes,
+                    role="projection",
+                    through_date=max(_pydate(projection_objects[reference].maxDate()),
+                                     max(dates)),
+                )
+                for reference, dates in projection_query_dates.items()
+            }
+
+            instruments, projection_references, projections = [], [], {}
+            for target, value, schedule, projection_reference, target_dates in resolved_targets:
+                projection_view = projections_by_reference[projection_reference]
                 instrument, bound_reference = _instrument_for_target(
                     request, target, surface, value, discount_view, projection_view,
                     projection_reference, conventions_root,
                     market.requests.clock.asof,
+                    resolved_schedule=schedule,
                 )
+                if not set(instrument.curve_dates) <= {
+                        market.requests.clock.asof, *target_dates}:
+                    raise ExposureCcsMarketError(
+                        f"selected swaption instrument schedule differs from its curve closure: "
+                        f"{request.factor}/{target.ordinal}")
                 if abs(instrument.expiry_time - discount_view.time_from_date(instrument.quote.expiry)) > 1e-12:
                     raise ExposureCcsMarketError("ORE LGM calibration knot differs from discount-curve timeFromReference")
                 instruments.append(instrument)

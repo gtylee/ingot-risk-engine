@@ -1,6 +1,7 @@
 """ORE-selected CCS swaption instrument and curve binding helpers."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
 from math import isfinite, sqrt
@@ -79,15 +80,24 @@ def _business_day_convention(value: int) -> str:
 
 def _curve_view(curve: ql.YieldTermStructure, reference: str,
                 source_hashes: tuple[tuple[str, str], ...], *,
-                role: CurveRole) -> ContinuousCurveView:
-    """Freeze the selected log-linear curve with the shared QuantLib mapper."""
+                role: CurveRole,
+                through_date: date | None = None) -> ContinuousCurveView:
+    """Freeze the selected log-linear curve through an explicitly required date.
+
+    The source's extrapolation flag is passed through to the shared mapper. A
+    calibration schedule may query a few days beyond the final market node
+    (for example, after an index fixing or payment-date adjustment); those
+    dates are admitted only when the selected source curve itself allows
+    extrapolation.
+    """
     try:
-        through_date = _pydate(curve.maxDate())
+        requested_through = (
+            _pydate(curve.maxDate()) if through_date is None else through_date)
         source_digest = sha256(repr((reference, tuple(source_hashes))).encode()).hexdigest()
         mapping = map_quantlib_yield_curve(
-            curve, role=role, through_date=through_date,
+            curve, role=role, through_date=requested_through,
             source_identity=f"ore-ccs-calibration:{reference}:{source_digest}",
-            allow_extrapolation=bool(curve.allowsExtrapolation()), jump_factors=(),
+            allow_extrapolation=None, jump_factors=(),
         )
     except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
         raise ExposureCcsMarketError(
@@ -95,10 +105,92 @@ def _curve_view(curve: ql.YieldTermStructure, reference: str,
     if mapping.snapshot.interpolation != "LogLinearDiscount":
         raise ExposureCcsMarketError(
             f"selected calibration curve {reference!r} is not log-linear discount")
-    if mapping.snapshot.dated_values[-1][0] != through_date:
+    if (mapping.snapshot.through_date != requested_through
+            or not mapping.snapshot.dated_values
+            or mapping.snapshot.dated_values[-1][0] != mapping.snapshot.source_max_date):
         raise ExposureCcsMarketError(
-            f"selected calibration curve {reference!r} horizon differs from its final node")
+            f"selected calibration curve {reference!r} source horizon differs from its final node")
     return mapping.view.source
+
+
+@dataclass(frozen=True, slots=True)
+class _TargetSchedule:
+    """Date-only QL resolution shared by curve closure and instrument build."""
+
+    swap_index_name: str
+    index_name: str
+    fixed_frequency: str
+    fixed_day_counter: str
+    index: ql.IborIndex
+    expiry: ql.Date
+    start: ql.Date
+    end: ql.Date
+
+
+def _target_schedule(
+    request: FactorCalibrationRequest, target, surface,
+    convention_root: ET.Element, asof: date,
+) -> _TargetSchedule:
+    """Resolve the exact selected swap-index dates without reading a curve."""
+    if target.term is None or target.strike_kind != "ATM":
+        raise ExposureCcsMarketError(f"unsupported selected IR calibration target {request.factor}")
+    short_name = surface.short_swap_index_base
+    long_name = surface.swap_index_base
+    short_tenor = _period_years(ql.Period(short_name.rsplit("-", 1)[-1]))
+    term = parse_period(target.term.source)
+    term_period = ql.Period(term.amount, {"D": ql.Days, "W": ql.Weeks,
+                                           "M": ql.Months, "Y": ql.Years}[term.unit])
+    rounded_term_years = int(_period_years(term_period) + 0.5)
+    swap_index_name = long_name if rounded_term_years > short_tenor else short_name
+    index_name, fixed_frequency, fixed_day_counter = _swap_terms(
+        swap_index_name, convention_root)
+    try:
+        index = make_index(index_name, forwarding_curve=ql.FlatForward(
+            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()))
+    except (ValueError, RuntimeError) as exc:
+        raise ExposureCcsMarketError(
+            f"unsupported selected ORE floating index {index_name!r}") from exc
+    expiry = surface.surface.optionDateFromTenor(ql.Period(target.expiry.source))
+    calendar = index.fixingCalendar()
+    start = index.valueDate(calendar.adjust(expiry))
+    end = calendar.advance(start, term_period, index.businessDayConvention())
+    return _TargetSchedule(swap_index_name, index_name, fixed_frequency,
+                           fixed_day_counter, index, expiry, start, end)
+
+
+def _target_curve_query_dates(schedule: _TargetSchedule) -> tuple[date, ...]:
+    """Return every date queried by the generic swaption schedule compiler."""
+    index = schedule.index
+    calendar = index.fixingCalendar()
+    convention = index.businessDayConvention()
+    start, end = schedule.start, schedule.end
+    dates = {
+        _pydate(schedule.expiry), _pydate(start), _pydate(end),
+    }
+
+    fixed_schedule = ql.Schedule(
+        start, end, _frequency_period(schedule.fixed_frequency), calendar,
+        convention, convention, ql.DateGeneration.Forward, False,
+    )
+    fixed_dates = tuple(fixed_schedule)
+    dates.update(_pydate(value) for value in fixed_dates)
+    dates.update(_pydate(calendar.adjust(value, convention)) for value in fixed_dates[1:])
+
+    float_schedule = ql.Schedule(
+        start, end, index.tenor(), calendar, convention, convention,
+        ql.DateGeneration.Forward, False,
+    )
+    for cashflow in ql.IborLeg(
+            [1.0], float_schedule, index, paymentConvention=convention):
+        coupon = ql.as_floating_rate_coupon(cashflow)
+        fixing = coupon.fixingDate()
+        value_date = index.valueDate(fixing)
+        maturity_date = index.maturityDate(value_date)
+        dates.update(_pydate(value) for value in (
+            fixing, value_date, maturity_date, cashflow.date(),
+            coupon.accrualStartDate(), coupon.accrualEndDate(),
+        ))
+    return tuple(sorted(dates))
 
 
 def _select_swap_index_curve_group(market_root: ET.Element,
@@ -163,27 +255,18 @@ def _instrument_for_target(
     request: FactorCalibrationRequest, target, surface, target_volatility: float,
     discount_curve: ContinuousCurveView, projection_curve: ContinuousCurveView,
     projection_curve_reference: str, convention_root: ET.Element, asof: date,
+    *, resolved_schedule: _TargetSchedule | None = None,
 ) :
-    if target.term is None or target.strike_kind != "ATM":
-        raise ExposureCcsMarketError(f"unsupported selected IR calibration target {request.factor}")
-    short_name = surface.short_swap_index_base
-    long_name = surface.swap_index_base
-    short_tenor = _period_years(ql.Period(short_name.rsplit("-", 1)[-1]))
-    term = parse_period(target.term.source)
-    term_period = ql.Period(term.amount, {"D": ql.Days, "W": ql.Weeks,
-                                           "M": ql.Months, "Y": ql.Years}[term.unit])
-    rounded_term_years = int(_period_years(term_period) + 0.5)
-    swap_index_name = long_name if rounded_term_years > short_tenor else short_name
-    index_name, fixed_frequency, fixed_day_counter = _swap_terms(swap_index_name, convention_root)
-    try:
-        ql_index = make_index(index_name, forwarding_curve=ql.FlatForward(
-            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()))
-    except (ValueError, RuntimeError) as exc:
-        raise ExposureCcsMarketError(f"unsupported selected ORE floating index {index_name!r}") from exc
-    expiry = surface.surface.optionDateFromTenor(ql.Period(target.expiry.source))
+    schedule = resolved_schedule or _target_schedule(
+        request, target, surface, convention_root, asof)
+    swap_index_name = schedule.swap_index_name
+    index_name = schedule.index_name
+    fixed_frequency = schedule.fixed_frequency
+    fixed_day_counter = schedule.fixed_day_counter
+    ql_index = schedule.index
+    expiry = schedule.expiry
     calendar = ql_index.fixingCalendar()
-    start = ql_index.valueDate(calendar.adjust(expiry))
-    end = calendar.advance(start, term_period, ql_index.businessDayConvention())
+    start, end = schedule.start, schedule.end
     ql_name = _business_day_convention(ql_index.businessDayConvention())
     profile = SwaptionModelProfile(
         ql_index.currency().code(), surface.surface.calendar().name(),
