@@ -269,13 +269,15 @@ def minimal_setup_model_views(closure: MinimalSetupEurClosure, *, through_date: 
     discount_curve = closure.market.discount_curves["EUR"]
     projection_curve = closure.market.forwarding_curves["EUR-EURIBOR-6M"]
     discount = build_two_node_quantlib_model_view(
-        discount_curve, through_date=through_date,
+        discount_curve, role="discount", through_date=through_date,
         source_identity=sha256(repr((closure.graph_digest, closure.source_hashes,
-                                     "discount:EUR")).encode()).hexdigest())
+                                     "discount:EUR")).encode()).hexdigest(),
+        jump_factors=())
     projection = build_two_node_quantlib_model_view(
-        projection_curve, through_date=through_date,
+        projection_curve, role="projection", through_date=through_date,
         source_identity=sha256(repr((closure.graph_digest, closure.source_hashes,
-                                     "forward:EUR-EURIBOR-6M")).encode()).hexdigest())
+                                     "forward:EUR-EURIBOR-6M")).encode()).hexdigest(),
+        jump_factors=())
     return discount, projection
 
 

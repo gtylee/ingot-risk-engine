@@ -29,11 +29,12 @@ class ContinuousCurveView:
     time_from_date: Callable[[date], float]
     _discount_time: Callable[[float], float]
     interpolation_knots: tuple[tuple[float, float], ...] = ()
+    extrapolation_policy: str = "bounded"
 
     def __post_init__(self):
         if isinstance(self.reference_date, datetime) or not isinstance(self.reference_date, date):
             raise ValueError("curve reference_date must be a calendar date")
-        for name in ("day_counter", "interpolation", "provenance"):
+        for name in ("day_counter", "interpolation", "provenance", "extrapolation_policy"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"curve {name} must be non-empty")
@@ -186,7 +187,8 @@ class ModelClockCurveView:
 
     @property
     def model_identity(self) -> str:
-        payload = repr((self.source_identity, self.day_counter, self.dated_knots))
+        payload = repr((self.source_identity, self.day_counter, self.dated_knots,
+                        self.source.extrapolation_policy))
         return sha256(payload.encode("utf-8")).hexdigest()
 
     @property
@@ -196,6 +198,10 @@ class ModelClockCurveView:
     @property
     def interpolation(self) -> str:
         return self.source.interpolation
+
+    @property
+    def extrapolation_policy(self) -> str:
+        return self.source.extrapolation_policy
 
     @property
     def _source_per_model_year(self) -> float:
@@ -251,9 +257,10 @@ def curve_fingerprint(curve, dates, times) -> str:
     the paths' bound grid; it is not a global identity for all possible curve
     queries.
     """
-    required = ("reference_date", "day_counter", "interpolation", "horizon", "provenance")
+    required = ("reference_date", "day_counter", "interpolation", "horizon", "provenance",
+                "extrapolation_policy")
     if any(not hasattr(curve, name) for name in required):
-        raise ValueError("scenario curves must expose reference date, clock, interpolation, horizon, and provenance")
+        raise ValueError("scenario curves must expose reference date, clock, interpolation, horizon, extrapolation, and provenance")
     if not isinstance(curve.provenance, str) or not curve.provenance.strip():
         raise ValueError("scenario curve provenance must be non-empty")
     if not isinstance(curve.day_counter, str) or not curve.day_counter.strip():
@@ -288,5 +295,5 @@ def curve_fingerprint(curve, dates, times) -> str:
     knots = tuple(getattr(curve, "interpolation_knots", ()))
     payload = repr((type(curve).__module__, type(curve).__qualname__, curve.reference_date,
                     curve.day_counter, curve.interpolation, horizon, curve.provenance,
-                    knots, dates, times, date_mapping, sampled))
+                    curve.extrapolation_policy, knots, dates, times, date_mapping, sampled))
     return sha256(payload.encode("utf-8")).hexdigest()
