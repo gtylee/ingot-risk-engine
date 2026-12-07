@@ -10,6 +10,7 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.reports.ore_request import OreReportRequest, OreReportRequestError
 
 
 class ExposureSourceError(ValueError):
@@ -85,9 +86,11 @@ def _configured_file(input_dir: Path, value: str, label: str) -> Path:
 
 
 def resolve_exposure_source_files(
-    entrypoint: Path, run_root: ET.Element,
+    entrypoint: Path, run_root: ET.Element, report_request: OreReportRequest,
 ) -> tuple[date, Mapping[str, Path], ExposureSimulationSource]:
-    """Resolve Setup files and the single active simulation source once."""
+    """Resolve source files from one previously selected analytic contract."""
+    if not isinstance(report_request, OreReportRequest):
+        raise TypeError("resolved ORE analytics are required for Exposure source selection")
     setup = run_root.find("./Setup")
     if setup is None:
         raise ExposureSourceError("ORE Setup is required")
@@ -106,24 +109,19 @@ def resolve_exposure_source_files(
     )
     paths = {name: _configured_file(input_dir, _parameter(setup, name), name)
              for name in names}
-    analytics = run_root.findall("./Analytics/Analytic[@type='simulation']")
-    active = []
-    for analytic in analytics:
-        flags = analytic.findall("./Parameter[@name='active']")
-        if len(flags) != 1:
-            raise ExposureSourceError("simulation analytic must have one active flag")
-        flag = (flags[0].text or "").strip().upper()
-        if flag not in {"Y", "N"}:
-            raise ExposureSourceError("simulation analytic active flag must be Y or N")
-        if flag == "Y":
-            active.append(analytic)
-    if len(active) != 1:
+    analytic = report_request.by_name.get("simulation")
+    if analytic is None:
         raise ExposureSourceError("exactly one active simulation analytic is required")
-    configs = active[0].findall("./Parameter[@name='simulationConfigFile']")
-    if len(configs) != 1 or not (configs[0].text or "").strip():
+    try:
+        is_active = analytic.active
+    except OreReportRequestError as exc:
+        raise ExposureSourceError("simulation analytic must have one valid active flag") from exc
+    if not is_active:
+        raise ExposureSourceError("exactly one active simulation analytic is required")
+    simulation_value = analytic.parameter("simulationConfigFile")
+    if not simulation_value:
         raise ExposureSourceError("active simulation analytic needs one simulationConfigFile")
-    simulation_file = _configured_file(input_dir, (configs[0].text or "").strip(),
-                                       "simulationConfigFile")
+    simulation_file = _configured_file(input_dir, simulation_value, "simulationConfigFile")
     if not simulation_file.is_relative_to(input_dir):
         raise ExposureSourceError("simulationConfigFile resolves outside the ORE input directory")
     paths["simulationFile"] = simulation_file

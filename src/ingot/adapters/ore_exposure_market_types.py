@@ -1,0 +1,124 @@
+"""Resolved source and role bindings for one original Exposure market build."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+
+import QuantLib as ql
+
+from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
+from ingot.adapters.ore_exposure_source import ExposureSimulationSource
+from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets
+from ingot.market_types import ResolvedMarketRole
+from ingot.ore_definitions.curves import CurvesRequest
+from ingot.reports.ore_request import OreReportRequest
+
+
+class ExposureMarketAssemblyError(ValueError):
+    """A raw entrypoint cannot be represented by the pinned Exposure market stage."""
+
+
+@dataclass(frozen=True)
+class ExposureRoleMarket:
+    selector: ResolvedMarketRole
+    discount_curves: Mapping[str, ql.YieldTermStructure]
+    index_curves: Mapping[str, ql.YieldTermStructure]
+    fx_spots: Mapping[str, float]
+    fx_volatilities: Mapping[str, ExposureFxVolClosure]
+    missing: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for name in ("discount_curves", "index_curves", "fx_spots", "fx_volatilities"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+
+    def local_to_eur(self, currency: str) -> float:
+        """ORE local-to-EUR factor from the selected source spot orientation."""
+        currency = currency.upper()
+        if currency == "EUR":
+            return 1.0
+        pair, reverse = "EUR" + currency, currency + "EUR"
+        if pair in self.fx_spots:
+            return 1.0 / self.fx_spots[pair]
+        if reverse in self.fx_spots:
+            return self.fx_spots[reverse]
+        raise ExposureMarketAssemblyError(f"source FX conversion {currency}/EUR is unavailable")
+
+
+@dataclass(frozen=True)
+class ExposureMarketAssembly:
+    """Run-scoped raw inputs and built market objects, separated by ORE role."""
+
+    entrypoint: Path
+    asof: date
+    source_files: Mapping[str, Path]
+    report_request: OreReportRequest
+    curves_request: CurvesRequest | None
+    curve_columns: tuple[tuple[str, str, str], ...]
+    curve_request_error: str
+    simulation_source: ExposureSimulationSource
+    roles: Mapping[str, ExposureRoleMarket]
+    available_curves: Mapping[str, ql.YieldTermStructure]
+    available_fx_volatilities: Mapping[str, ExposureFxVolClosure]
+    source_sha256: Mapping[str, str]
+    curve_quote_key_sha256: Mapping[str, str]
+    product_types: tuple[str, ...]
+    curve_report_blockers: tuple[str, ...]
+    cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
+
+    def __post_init__(self) -> None:
+        required_files = {
+            "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
+            "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
+        }
+        if (set(self.source_files) != required_files
+                or self.source_files["simulationFile"] != self.simulation_source.path
+                or not self.roles or not isinstance(self.report_request, OreReportRequest)
+                or (self.curves_request is None and self.curve_columns)):
+            raise ValueError("Exposure market assembly source and role identities are incomplete")
+        available = dict(self.available_curves)
+        fx_volatilities = dict(self.available_fx_volatilities)
+        for role in self.roles.values():
+            for section, bound in (("DiscountingCurves", role.discount_curves),
+                                   ("IndexForwardingCurves", role.index_curves)):
+                mappings = role.selector.objects[section].values
+                for name, curve in bound.items():
+                    reference = mappings.get(name)
+                    if not reference or available.get(reference) is not curve:
+                        raise ValueError("Exposure role curve is not its selected shared source object")
+            for pair, volatility in role.fx_volatilities.items():
+                reference = role.selector.objects["FxVolatilities"].values.get(pair)
+                if not reference or fx_volatilities.get(reference) is not volatility:
+                    raise ValueError("Exposure role volatility is not its selected shared source object")
+        object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
+        object.__setattr__(self, "curve_columns", tuple(self.curve_columns))
+        for name, value in (("source_files", self.source_files), ("roles", self.roles),
+                            ("available_curves", available),
+                            ("available_fx_volatilities", fx_volatilities),
+                            ("source_sha256", self.source_sha256),
+                            ("curve_quote_key_sha256", self.curve_quote_key_sha256)):
+            object.__setattr__(self, name, MappingProxyType(dict(value)))
+
+    def assert_sources_unchanged(self) -> None:
+        """Keep a resolved entrypoint context tied to the source bytes it built."""
+        for name, path in self.source_files.items():
+            if name == "simulationFile":
+                self.simulation_source.assert_unchanged()
+                continue
+            expected = self.source_sha256.get(name)
+            try:
+                actual = sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ExposureMarketAssemblyError(
+                    f"resolved Exposure source is unavailable: {name}") from exc
+            if expected is None or actual != expected:
+                raise ExposureMarketAssemblyError(f"resolved Exposure source changed: {name}")
+        try:
+            actual_entrypoint = sha256(self.entrypoint.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ExposureMarketAssemblyError("resolved Exposure entrypoint is unavailable") from exc
+        if actual_entrypoint != self.source_sha256.get("oreXml"):
+            raise ExposureMarketAssemblyError("resolved Exposure entrypoint changed")

@@ -17,7 +17,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_exposure_market import ExposureMarketAssembly, assemble_exposure_market
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.ore_definitions.curves import (
     CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
 )
@@ -182,51 +183,70 @@ def _sample_curve(curves: tuple[ql.YieldTermStructure, ...], grid: tuple[tuple[s
     return first
 
 
-def inspect_original_curves_report(ore_xml_path: str | Path) -> OriginalCurvesReportCoverage:
+def inspect_original_curves_report(
+    ore_xml_path: str | Path | ExposureMarketAssembly,
+) -> OriginalCurvesReportCoverage:
     """Inspect one of the six original cases using only verified raw builders.
 
     The returned object can carry values for source-built curve columns even
     when the full report remains blocked. Generic CSV rendering refuses to
     emit partial output.
     """
-    entrypoint = Path(ore_xml_path)
-    ore_bytes = entrypoint.read_bytes()
-    try:
-        root = ET.fromstring(ore_bytes)
-    except ET.ParseError as exc:
-        raise UnsupportedCurvesReport("invalid original ORE XML") from exc
-    if root.tag != "ORE":
-        raise UnsupportedCurvesReport("ORE root is required")
+    assembly = ore_xml_path if isinstance(ore_xml_path, ExposureMarketAssembly) else None
+    entrypoint = (assembly.entrypoint if assembly is not None
+                  else Path(ore_xml_path).resolve())
     case_id = f"{entrypoint.parent.parent.name}/{entrypoint.name}"
     if case_id not in ORIGINAL_CURVES_CASES:
         raise UnsupportedCurvesReport("entrypoint is outside the six pinned original curves cases")
-    ore_digest = sha256(ore_bytes).hexdigest()
-    if case_id == "ExposureWithCollateral/ore_mpor.xml" and ore_digest != _MPOR_ORE_SHA256:
-        raise UnsupportedCurvesReport("modified ExposureWithCollateral ore_mpor.xml is unsupported")
-    request = CurvesRequest.from_ore_xml(ore_bytes)
-    try:
-        asof = date.fromisoformat(_setup_parameter(root, "asofDate"))
-    except ValueError as exc:
-        raise UnsupportedCurvesReport("original ORE asofDate must be ISO calendar date") from exc
-    market_path = (entrypoint.parent / _setup_parameter(root, "marketConfigFile")).resolve()
-    if market_path.is_symlink() or not market_path.is_file():
-        raise UnsupportedCurvesReport("original selected market configuration must be a raw file")
-    market_xml = market_path.read_bytes()
-    selected = _selected_columns(market_xml, request.configuration)
-    grid = _grid(asof, request)
-    source_hashes: dict[str, str] = {
-        "ore.xml": ore_digest,
-        "marketConfigFile": sha256(market_xml).hexdigest(),
-    }
-    assembly: ExposureMarketAssembly | None = None
-    builder_blocker = ""
-    if case_id != "ExposureWithCollateral/ore_mpor.xml":
+    if assembly is None and case_id != "ExposureWithCollateral/ore_mpor.xml":
         assembly = assemble_exposure_market(entrypoint)
-        if assembly.asof != asof or assembly.source_sha256.get("marketConfigFile") != source_hashes["marketConfigFile"]:
-            raise UnsupportedCurvesReport("verified builder source differs from selected raw curves market")
+        return inspect_original_curves_report(assembly)
+
+    if assembly is not None:
+        if case_id == "ExposureWithCollateral/ore_mpor.xml":
+            raise UnsupportedCurvesReport("ExposureWithCollateral has no reusable Exposure market assembly")
+        assembly.assert_sources_unchanged()
+        request = assembly.curves_request
+        if assembly.curve_request_error:
+            raise UnsupportedCurvesReport(assembly.curve_request_error)
+        if request is None:
+            raise UnsupportedCurvesReport(
+                "curves analytic is not active")
+        asof = assembly.asof
+        selected = assembly.curve_columns
+        source_hashes: dict[str, str] = {
+            "ore.xml": assembly.source_sha256["oreXml"],
+            "marketConfigFile": assembly.source_sha256["marketConfigFile"],
+        }
         source_hashes.update(assembly.source_sha256)
+        builder_blocker = ""
     else:
-        builder_blocker = "no verified ExposureWithCollateral market builder exists for this original input"
+        ore_bytes = entrypoint.read_bytes()
+        try:
+            root = ET.fromstring(ore_bytes)
+        except ET.ParseError as exc:
+            raise UnsupportedCurvesReport("invalid original ORE XML") from exc
+        if root.tag != "ORE":
+            raise UnsupportedCurvesReport("ORE root is required")
+        ore_digest = sha256(ore_bytes).hexdigest()
+        if ore_digest != _MPOR_ORE_SHA256:
+            raise UnsupportedCurvesReport("modified ExposureWithCollateral ore_mpor.xml is unsupported")
+        request = CurvesRequest.from_ore_xml(ore_bytes)
+        try:
+            asof = date.fromisoformat(_setup_parameter(root, "asofDate"))
+        except ValueError as exc:
+            raise UnsupportedCurvesReport("original ORE asofDate must be ISO calendar date") from exc
+        market_path = (entrypoint.parent / _setup_parameter(root, "marketConfigFile")).resolve()
+        if market_path.is_symlink() or not market_path.is_file():
+            raise UnsupportedCurvesReport("original selected market configuration must be a raw file")
+        market_xml = market_path.read_bytes()
+        selected = _selected_columns(market_xml, request.configuration)
+        source_hashes = {"ore.xml": ore_digest,
+                         "marketConfigFile": sha256(market_xml).hexdigest()}
+        builder_blocker = (
+            "no verified ExposureWithCollateral market builder exists for this original input")
+
+    grid = _grid(asof, request)
 
     candidates = _curve_sources(assembly) if assembly is not None else {}
     hashes = tuple(sorted(source_hashes.items()))

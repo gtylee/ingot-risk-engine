@@ -8,13 +8,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from ingot.adapters.market_inputs.exposure_fx_vol import (
-    ExposureFxVolClosure, ExposureFxVolSources, build_exposure_eurusd_fx_vol,
-)
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurSources, build_exposure_usd_in_eur_closure,
-)
-from ingot.adapters.ore_exposure_market import ExposureMarketAssembly, assemble_exposure_market
+from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.product_inputs.raw_capfloor import (
     read_capfloor_vol_decay, read_raw_usd_capfloor_case,
 )
@@ -69,10 +65,17 @@ class ExposurePathMarket:
                 raise ExposurePathMarketError(f"raw source changed after market build: {name}")
 
 
-def build_exposure_path_market(ore_xml: str | Path) -> ExposurePathMarket:
+def build_exposure_path_market(
+    ore_xml: str | Path | ExposureMarketAssembly,
+) -> ExposurePathMarket:
     """Bind exact original Exposure curves, USD optionlets and EUR/USD FX vol."""
-    entrypoint = Path(ore_xml).resolve()
-    assembly = assemble_exposure_market(entrypoint)
+    if isinstance(ore_xml, ExposureMarketAssembly):
+        assembly = ore_xml
+        assembly.assert_sources_unchanged()
+        entrypoint = assembly.entrypoint
+    else:
+        entrypoint = Path(ore_xml).resolve()
+        assembly = assemble_exposure_market(entrypoint)
     case = entrypoint.stem.removeprefix("ore_")
     if case not in {"capfloor", "fx"}:
         raise ExposurePathMarketError("only original Exposure capfloor and fx entrypoints are supported")
@@ -96,15 +99,15 @@ def build_exposure_path_market(ore_xml: str | Path) -> ExposurePathMarket:
     if not any(key in pricing.fx_spots for key in ("EURUSD", "EUR/USD")):
         raise ExposurePathMarketError("selected pricing market must bind the raw EUR/USD spot")
     digest = sha256(repr(sorted(assembly.source_sha256.items())).encode("utf-8")).hexdigest()
-    selected_curves = dict(pricing.discount_curves)
-    if "EUR" not in selected_curves:
-        # Capfloor's USD-only portfolio does not cause market assembly to bind
-        # the EUR reporting curve. Rebuild the explicitly selected EUR1D object
-        # from the same raw market snapshot for EUR-domestic path pricing.
-        closure = build_exposure_usd_in_eur_closure(ExposureUsdInEurSources(
-            files["curveConfigFile"], files["conventionsFile"],
-            files["marketDataFile"], assembly.asof))
-        selected_curves["EUR"] = closure.eur1d
+    selected_curves = {}
+    for currency in ("EUR", "USD"):
+        reference = discount_mapping.get(currency)
+        if reference is None:
+            raise ExposurePathMarketError(f"selected pricing market lacks {currency} discount mapping")
+        curve = assembly.available_curves.get(reference)
+        if curve is None:
+            raise ExposurePathMarketError(f"selected pricing discount curve {reference} is unavailable")
+        selected_curves[currency] = curve
     model_curves = {
         currency: _model_clock_view(selected_curves[currency], assembly.asof,
             "EUR1D" if currency == "EUR" else "USD-IN-EUR", digest)
@@ -114,15 +117,22 @@ def build_exposure_path_market(ore_xml: str | Path) -> ExposurePathMarket:
     capfloor_decay = None
     if case == "capfloor":
         projection_mapping = pricing.selector.objects["IndexForwardingCurves"].values
-        if (projection_mapping.get("USD-LIBOR-3M") != "Yield/USD/USD3M"
+        projection_reference = projection_mapping.get("USD-LIBOR-3M")
+        if (projection_reference != "Yield/USD/USD3M"
                 or "USD-LIBOR-3M" not in pricing.index_curves):
             raise ExposurePathMarketError("cap/floor pricing requires the selected USD3M projection role")
-        projection = _model_clock_view(pricing.index_curves["USD-LIBOR-3M"], assembly.asof,
+        projection_curve = assembly.available_curves.get(projection_reference)
+        if projection_curve is None:
+            raise ExposurePathMarketError("selected USD3M projection curve is unavailable")
+        projection = _model_clock_view(projection_curve, assembly.asof,
                                        "USD3M", digest)
         _simulation, capfloor_decay = read_capfloor_vol_decay(read_raw_usd_capfloor_case(entrypoint))
 
-    fxvol = build_exposure_eurusd_fx_vol(ExposureFxVolSources(
-        entrypoint, files["curveConfigFile"], files["marketConfigFile"], files["marketDataFile"]))
+    fx_vol_reference = pricing.selector.objects["FxVolatilities"].values.get("EURUSD")
+    fxvol = (assembly.available_fx_volatilities.get(fx_vol_reference)
+             if fx_vol_reference is not None else None)
+    if fxvol is None:
+        raise ExposurePathMarketError("selected pricing market lacks a built EUR/USD FX volatility")
     simulation_source = assembly.simulation_source
     if simulation_source.fx_volatility_decay != "ConstantVariance":
         raise ExposurePathMarketError("source FX volatility supports ConstantVariance decay only")

@@ -6,11 +6,9 @@ and market objects remain explicit dependencies.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
-from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -20,19 +18,19 @@ from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.ore_exposure_source import (
     ExposureSimulationSource, ExposureSourceError, resolve_exposure_source_files,
 )
-from ingot.market_types import ResolvedMarketRole
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _selected_columns
+from ingot.reports.ore_request import OreReportRequestError
+from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_case
-from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets, build_raw_usd_cubic_optionlets
-from ingot.adapters.market_inputs.exposure_fx_vol import (ExposureFxVolClosure, ExposureFxVolSources,
+from ingot.adapters.product_inputs.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
+from ingot.adapters.market_inputs.exposure_fx_vol import (ExposureFxVolSources,
                               build_exposure_eurusd_fx_vol)
 from ingot.adapters.ore_exposure_eur6m import build_exposure_eur6m_closure
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.adapters.market_inputs.exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
-
-
-class ExposureMarketAssemblyError(ValueError):
-    """A raw entrypoint cannot be represented by the pinned Exposure market stage."""
+from ingot.adapters.ore_exposure_market_types import (
+    ExposureMarketAssembly, ExposureMarketAssemblyError, ExposureRoleMarket,
+)
 
 
 # These are byte identities of the five unchanged ORE bf423b2b Exposure
@@ -54,57 +52,6 @@ _PINNED_FIXINGS_SHA256 = "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47
 _PINNED_ENGINES_SHA256 = "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d"
 
 
-@dataclass(frozen=True)
-class ExposureRoleMarket:
-    selector: ResolvedMarketRole
-    discount_curves: Mapping[str, ql.YieldTermStructure]
-    index_curves: Mapping[str, ql.YieldTermStructure]
-    fx_spots: Mapping[str, float]
-    fx_volatilities: Mapping[str, ExposureFxVolClosure]
-    missing: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        for name in ("discount_curves", "index_curves", "fx_spots", "fx_volatilities"):
-            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
-
-    def local_to_eur(self, currency: str) -> float:
-        """ORE local-to-EUR factor from the selected source spot orientation."""
-        currency = currency.upper()
-        if currency == "EUR":
-            return 1.0
-        pair = "EUR" + currency
-        reverse = currency + "EUR"
-        if pair in self.fx_spots:
-            return 1.0 / self.fx_spots[pair]
-        if reverse in self.fx_spots:
-            return self.fx_spots[reverse]
-        raise ExposureMarketAssemblyError(f"source FX conversion {currency}/EUR is unavailable")
-
-
-@dataclass(frozen=True)
-class ExposureMarketAssembly:
-    entrypoint: Path
-    asof: date
-    source_files: Mapping[str, Path]
-    simulation_source: ExposureSimulationSource
-    roles: Mapping[str, ExposureRoleMarket]
-    source_sha256: Mapping[str, str]
-    curve_quote_key_sha256: Mapping[str, str]
-    product_types: tuple[str, ...]
-    curve_report_blockers: tuple[str, ...]
-    cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
-
-    def __post_init__(self) -> None:
-        required_files = {
-            "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
-            "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
-        }
-        if (set(self.source_files) != required_files
-                or self.source_files["simulationFile"] != self.simulation_source.path
-                or not self.roles):
-            raise ValueError("Exposure market assembly source and role identities are incomplete")
-        for name in ("source_files", "roles", "source_sha256", "curve_quote_key_sha256"):
-            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
 
 
 def _requirements(portfolio: Path) -> tuple[set[str], set[str], set[str], set[str]]:
@@ -142,26 +89,16 @@ def _requirements(portfolio: Path) -> tuple[set[str], set[str], set[str], set[st
     return currencies, indexes, pairs, kinds
 
 
-def _curves_report_blockers(run_root: ET.Element, market_config: Path,
-                            available: Mapping[str, ql.YieldTermStructure]) -> tuple[str, ...]:
-    analytics = run_root.findall("./Analytics/Analytic[@type='curves']")
-    if not analytics:
-        return ()
-    if len(analytics) != 1:
-        return ("curves analytic is duplicated",)
-    parameters = {}
-    for node in analytics[0].findall("Parameter"):
-        name = node.get("name", "")
-        if not name or name in parameters:
-            return (f"curves parameter {name!r} is missing or duplicated",)
-        parameters[name] = (node.text or "").strip()
-    if parameters.get("active", "N").upper() != "Y":
-        return ()
-    try:
-        request = CurvesRequest.from_parameters(parameters)
-        columns = _selected_columns(market_config.read_bytes(), request.configuration)
-    except (UnsupportedCurvesReport, ET.ParseError) as exc:
-        return (str(exc),)
+def _curves_report_blockers(
+    request: CurvesRequest | None,
+    columns: tuple[tuple[str, str, str], ...],
+    request_error: str,
+    available: Mapping[str, ql.YieldTermStructure],
+) -> tuple[str, ...]:
+    if request is None:
+        return (request_error,) if request_error else ()
+    if request_error:
+        return (request_error,)
     missing = []
     if request.output_todays_market_calibration:
         missing.append("curves: requested todays-market calibration report is unavailable")
@@ -180,22 +117,40 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
     simulate, activate analytics or write any ORE report.
     """
     entrypoint = Path(ore_xml).resolve()
-    root = ET.fromstring(entrypoint.read_bytes())
+    ore_bytes = entrypoint.read_bytes()
+    ore_digest = sha256(ore_bytes).hexdigest()
+    root = ET.fromstring(ore_bytes)
     if root.tag != "ORE":
         raise ExposureMarketAssemblyError("ORE root is required")
     try:
-        asof, source_files, simulation_source = resolve_exposure_source_files(entrypoint, root)
-    except ExposureSourceError as exc:
+        report_request = read_ore_report_request(root)
+        asof, source_files, simulation_source = resolve_exposure_source_files(
+            entrypoint, root, report_request)
+    except (ExposureSourceError, OreReportRequestError) as exc:
         raise ExposureMarketAssemblyError(str(exc)) from exc
     paths = {name: path for name, path in source_files.items() if name != "simulationFile"}
+    digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+    digests["oreXml"] = ore_digest
     case = entrypoint.stem.removeprefix("ore_")
     pinned = _PINNED_ENTRYPOINTS.get(case)
-    if (pinned is None or sha256(entrypoint.read_bytes()).hexdigest() != pinned[0]
-            or sha256(paths["portfolioFile"].read_bytes()).hexdigest() != pinned[1]
-            or sha256(paths["marketConfigFile"].read_bytes()).hexdigest() != _PINNED_MARKET_CONFIG_SHA256
-            or sha256(paths["fixingDataFile"].read_bytes()).hexdigest() != _PINNED_FIXINGS_SHA256
-            or sha256(paths["pricingEnginesFile"].read_bytes()).hexdigest() != _PINNED_ENGINES_SHA256):
+    if (pinned is None or digests["oreXml"] != pinned[0]
+            or digests["portfolioFile"] != pinned[1]
+            or digests["marketConfigFile"] != _PINNED_MARKET_CONFIG_SHA256
+            or digests["fixingDataFile"] != _PINNED_FIXINGS_SHA256
+            or digests["pricingEnginesFile"] != _PINNED_ENGINES_SHA256):
         raise ExposureMarketAssemblyError("modified or unsupported Exposure entrypoint or input source")
+    curves_request = None
+    curve_columns = ()
+    curve_request_error = ""
+    curves_analytic = report_request.by_name.get("curves")
+    if curves_analytic is not None:
+        try:
+            if curves_analytic.active:
+                curves_request = CurvesRequest.from_parameters(curves_analytic.parameters)
+                curve_columns = _selected_columns(
+                    paths["marketConfigFile"].read_bytes(), curves_request.configuration)
+        except (OreReportRequestError, UnsupportedCurvesReport, ET.ParseError) as exc:
+            curve_request_error = str(exc)
     roles = resolve_market_roles(root, paths["marketConfigFile"])
     required_currencies, required_indexes, required_pairs, kinds = _requirements(paths["portfolioFile"])
     sources = (paths["curveConfigFile"], paths["conventionsFile"], paths["marketDataFile"], asof)
@@ -226,7 +181,7 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
         quote_key_digests["EUR6M"] = sha256("\n".join(eur6m.quote_ids).encode()).hexdigest()
     spots = {"FX/EUR/USD": cross.spot_eur_usd}
     volatilities = {}
-    if case == "capfloor":
+    if case == "capfloor" or "FxOption" in kinds:
         fx_vol = build_exposure_eurusd_fx_vol(ExposureFxVolSources(
             entrypoint, paths["curveConfigFile"], paths["marketConfigFile"],
             paths["marketDataFile"]))
@@ -283,17 +238,22 @@ def assemble_exposure_market(ore_xml: Path) -> ExposureMarketAssembly:
                 missing.append("pricing:Swaption/CallableSwap model and exercise engine:unavailable")
         role_markets[role_name] = ExposureRoleMarket(selected, bound_discount, bound_index,
                                                     bound_spot, bound_vol, tuple(missing))
-    digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
-    digests["oreXml"] = sha256(entrypoint.read_bytes()).hexdigest()
-    blockers = _curves_report_blockers(root, paths["marketConfigFile"], available)
-    return ExposureMarketAssembly(entrypoint, asof, source_files, simulation_source,
-                                  role_markets, digests,
-                                  quote_key_digests, tuple(sorted(kinds)), blockers,
-                                  cubic_optionlets)
+    blockers = _curves_report_blockers(
+        curves_request, curve_columns, curve_request_error, available)
+    assembly = ExposureMarketAssembly(
+        entrypoint=entrypoint, asof=asof, source_files=source_files,
+        report_request=report_request, curves_request=curves_request,
+        curve_columns=curve_columns, curve_request_error=curve_request_error,
+        simulation_source=simulation_source, roles=role_markets,
+        available_curves=available, available_fx_volatilities=volatilities,
+        source_sha256=digests, curve_quote_key_sha256=quote_key_digests,
+        product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
+        cubic_optionlet_diagnostic=cubic_optionlets)
+    assembly.assert_sources_unchanged()
+    return assembly
 
 
-__all__ = ["ExposureMarketAssembly", "ExposureMarketAssemblyError",
-           "ExposureRoleMarket", "assemble_exposure_market"]
+__all__ = ["assemble_exposure_market"]
 
 
 def main(argv: list[str] | None = None) -> int:

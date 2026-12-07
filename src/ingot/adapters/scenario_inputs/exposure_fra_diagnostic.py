@@ -12,8 +12,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_exposure_market import (
-    ExposureMarketAssembly, assemble_exposure_market)
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.ore_exposure_simulation_market import ExposureSimulationMarket
 from ingot.products.fra import fra_settlement_amount
 from ingot.cashflows.amounts import discounted_cashflow_value, signed_coupon_amount

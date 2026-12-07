@@ -7,8 +7,8 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.ore_exposure_market import (
-    ExposureMarketAssemblyError, assemble_exposure_market)
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 
 
 INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
@@ -28,10 +28,16 @@ def test_fx_pricing_and_calibration_use_distinct_usd_curves():
     assert pricing.selector.objects["DiscountingCurves"].values["USD"] == "Yield/USD/USD-IN-EUR"
     assert calibration.selector.objects["DiscountingCurves"].values["USD"] == "Yield/USD/USD1D"
     assert pricing.discount_curves["USD"] is not calibration.discount_curves["USD"]
+    assert result.available_curves["Yield/USD/USD-IN-EUR"] is pricing.discount_curves["USD"]
+    assert result.available_curves["Yield/USD/USD1D"] is calibration.discount_curves["USD"]
+    assert result.available_curves["Yield/EUR/EUR1D"] is result.roles["simulation"].discount_curves["EUR"]
+    assert result.available_curves["Yield/EUR/EUR1D"] is not result.available_curves["Yield/EUR/EUR3M"]
     assert pricing.discount_curves["EUR"] is calibration.discount_curves["EUR"]
     assert pricing.fx_spots["EURUSD"] == pytest.approx(result.roles["simulation"].fx_spots["EURUSD"])
     assert pricing.local_to_eur("USD") * pricing.fx_spots["EURUSD"] == pytest.approx(1.0, abs=1e-15)
-    assert pricing.missing == ("pricing:FxVolatilities:EURUSD:FXVolatility/EUR/USD/EURUSD",)
+    assert pricing.missing == ()
+    assert pricing.fx_volatilities["EURUSD"] is result.available_fx_volatilities[
+        "FXVolatility/EUR/USD/EURUSD"]
     assert not calibration.missing
     assert len(result.source_sha256["marketDataFile"]) == 64
     assert len(result.curve_quote_key_sha256["USD-IN-EUR"]) == 64

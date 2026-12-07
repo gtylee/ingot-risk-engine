@@ -7,7 +7,7 @@ from typing import Mapping
 
 from ingot.simulation.lgm import DiscountCurve
 from ingot.products.ccs import CCSContractBook, ResetNotional
-from ingot.adapters.ore_exposure_market import ExposureMarketAssembly
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.scenario_pricing.ccs import (CCSPathPricingBindings,
                                          price_ccs_path_economics)

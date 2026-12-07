@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.exposure import TradeMarkCube
-from ingot.adapters.ore_exposure_market import ExposureMarketAssembly
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.adapters.product_inputs.raw_capfloor import RawUsdCapFloorCase, RawUsdCapFloorTrade, read_raw_usd_capfloor_case
 from ingot.adapters.product_inputs.raw_capfloor_pricing import (

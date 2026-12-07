@@ -9,7 +9,7 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.curve_views import ContinuousCurveView
-from ingot.adapters.ore_exposure_market import ExposureMarketAssembly, ExposureRoleMarket
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly, ExposureRoleMarket
 
 
 class ExposureSimulationMarketError(ValueError):

@@ -10,6 +10,7 @@ from ingot.adapters.ore_exposure_source import (
     inspect_exposure_simulation_source,
     resolve_exposure_source_files,
 )
+from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
 
 FIXTURE = Path("tests/fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml")
@@ -97,11 +98,14 @@ def test_source_file_resolution_requires_the_selected_simulation_file(tmp_path):
     selected = ET.SubElement(analytic, "Parameter", name="simulationConfigFile")
     selected.text = "simulation.xml"
 
-    asof, files, simulation = resolve_exposure_source_files(entrypoint, root)
+    report_request = read_ore_report_request(root)
+    asof, files, simulation = resolve_exposure_source_files(
+        entrypoint, root, report_request)
     assert asof.isoformat() == "2024-02-29"
     assert files["simulationFile"] == simulation.path == (case_input / "simulation.xml").resolve()
     assert set(files) == {*_SETUP_FILES, "simulationFile"}
 
     selected.text = "missing.xml"
     with pytest.raises(ExposureSourceError, match="simulationConfigFile is missing"):
-        resolve_exposure_source_files(entrypoint, root)
+        resolve_exposure_source_files(
+            entrypoint, root, read_ore_report_request(root))

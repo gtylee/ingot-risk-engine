@@ -11,8 +11,8 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
-from ingot.adapters.ore_exposure_market import (ExposureMarketAssembly,
-    _PINNED_FIXINGS_SHA256)
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_exposure_market import _PINNED_FIXINGS_SHA256
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources
 from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
