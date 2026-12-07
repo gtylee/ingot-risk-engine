@@ -1,0 +1,257 @@
+"""Resolve the original CCS calibration market from selected ORE roles."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import QuantLib as ql
+
+from ingot.adapters.model_inputs.calibration_request_types import (
+    CalibrationRequestSet, FactorCalibrationRequest,
+)
+from ingot.adapters.model_inputs.calibration_requests import resolve_calibration_requests
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
+    CcsFxSpot, CcsFxVolSurface, CcsSwaptionSurface, build_ccs_volatility_market,
+)
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.errors import UnsupportedInputError
+from ingot.market_types import ResolvedMarketRole
+from ingot.market.ql_conventions import _period
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureCcsCalibrationMarket:
+    """Source-bound surfaces, spot quotes, curve closure and calibration inputs."""
+
+    requests: CalibrationRequestSet
+    swaption_surfaces: Mapping[str, CcsSwaptionSurface]
+    fx_vol_surfaces: Mapping[str, CcsFxVolSurface]
+    fx_spots: Mapping[str, CcsFxSpot]
+    curve_objects: Mapping[str, ql.YieldTermStructure]
+    selected_curve_references: tuple[str, ...]
+    curve_blockers: Mapping[str, str]
+    curve_quote_key_sha256: Mapping[str, str]
+    curve_max_abs_quote_residual: Mapping[str, float]
+    target_surface_volatilities: Mapping[str, tuple[float, ...]]
+    quote_key_sha256: Mapping[str, str]
+    source_sha256: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        swaps, fxvols, spots, curves, blockers, curve_quote_hashes, curve_residuals = (
+            dict(self.swaption_surfaces), dict(self.fx_vol_surfaces), dict(self.fx_spots),
+            dict(self.curve_objects), dict(self.curve_blockers),
+            dict(self.curve_quote_key_sha256), dict(self.curve_max_abs_quote_residual))
+        selected = tuple(self.selected_curve_references)
+        if (not self.requests.requests or len(selected) != len(set(selected))
+                or set(curves) & set(blockers)
+                or set(curves) | set(blockers) != set(selected)):
+            raise ValueError("CCS curve selection must be completely built or explicitly blocked")
+        targets = {key: tuple(values) for key, values in self.target_surface_volatilities.items()}
+        if set(targets) != {request.factor for request in self.requests.requests}:
+            raise ValueError("CCS surface-derived calibration coordinates are incomplete")
+        for request in self.requests.requests:
+            selected_surface = (swaps if request.family == "IR" else fxvols).get(
+                request.surface.object_reference)
+            values = targets[request.factor]
+            if (selected_surface is None or len(values) != len(request.targets)
+                    or any(not isfinite(value) or value <= 0 for value in values)):
+                raise ValueError(f"CCS selected surface is incomplete for {request.factor}")
+        hashes = dict(self.source_sha256)
+        quote_hashes = dict(self.quote_key_sha256)
+        if (not hashes or any(len(value) != 64 for value in hashes.values())
+                or any(len(value) != 64 for value in quote_hashes.values())
+                or set(curve_quote_hashes) != set(curve_residuals)
+                or not set(curve_quote_hashes) <= set(curves)
+                or any(len(value) != 64 for value in curve_quote_hashes.values())
+                or any(not isfinite(value) or value < 0 or value > 1e-8
+                       for value in curve_residuals.values())):
+            raise ValueError("CCS market provenance hashes are invalid")
+        object.__setattr__(self, "selected_curve_references", selected)
+        for name, values in (("swaption_surfaces", swaps), ("fx_vol_surfaces", fxvols),
+                             ("fx_spots", spots), ("curve_objects", curves),
+                             ("curve_blockers", blockers),
+                             ("curve_quote_key_sha256", curve_quote_hashes),
+                             ("curve_max_abs_quote_residual", curve_residuals),
+                             ("target_surface_volatilities", targets),
+                             ("quote_key_sha256", quote_hashes), ("source_sha256", hashes)):
+            object.__setattr__(self, name, MappingProxyType(values))
+
+    @property
+    def factor_surface_references(self) -> Mapping[str, str]:
+        return MappingProxyType({request.factor: request.surface.object_reference
+                                 for request in self.requests.requests})
+
+    def assert_sources_unchanged(self, paths: Mapping[str, Path]) -> None:
+        for name, path in paths.items():
+            try:
+                actual = sha256(Path(path).read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ExposureCcsMarketError(f"CCS market source unavailable: {name}") from exc
+            if actual != self.source_sha256.get(name):
+                raise ExposureCcsMarketError(f"CCS market source changed: {name}")
+
+
+def _source_hashes(paths: Mapping[str, Path]) -> dict[str, str]:
+    result = {}
+    for name, path in paths.items():
+        try:
+            result[name] = sha256(Path(path).read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ExposureCcsMarketError(f"CCS market source unavailable: {name}") from exc
+    return result
+
+
+def _yield_curve_id(reference: str) -> str:
+    fields = reference.split("/")
+    if len(fields) != 3 or fields[0] != "Yield" or not fields[-1]:
+        raise ExposureCcsMarketError(f"invalid selected yield curve reference {reference!r}")
+    return fields[-1]
+
+
+def _selected_curves(roles: Mapping[str, ResolvedMarketRole]) -> tuple[str, ...]:
+    values = set()
+    for role in roles.values():
+        values.update(role.objects["DiscountingCurves"].values.values())
+        values.update(role.objects["IndexForwardingCurves"].values.values())
+    return tuple(sorted(values))
+
+
+def _build_curve_closure(
+    references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
+    existing: Mapping[str, ql.YieldTermStructure],
+) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
+           dict[str, str], dict[str, float]]:
+    curves = {reference: curve for reference, curve in existing.items()
+              if reference in references}
+    pending = set(references) - curves.keys()
+    blockers: dict[str, str] = {}
+    quote_hashes: dict[str, str] = {}
+    residuals: dict[str, float] = {}
+    request = SimpleNamespace(curve_config_file=sources["curveConfigFile"],
+                              conventions_file=sources["conventionsFile"])
+    while pending:
+        progressed = False
+        for reference in tuple(sorted(pending)):
+            curve_id = _yield_curve_id(reference)
+            try:
+                spec = resolve_curve_specs(request, {curve_id})[curve_id]
+                dependency = spec.discount_curve_id
+                dependencies = {}
+                if dependency and dependency != curve_id:
+                    dependency_refs = [key for key in references
+                                       if key.rsplit("/", 1)[-1] == dependency]
+                    ready = [key for key in dependency_refs if key in curves]
+                    if len(ready) != 1:
+                        blockers[reference] = (
+                            f"selected dependency {dependency!r} is not uniquely built"
+                        )
+                        continue
+                    dependencies[dependency] = curves[ready[0]]
+                built = build_ore_helper_curve(
+                    asof=asof,
+                    curve_id=curve_id,
+                    curve_config_file=sources["curveConfigFile"],
+                    conventions_file=sources["conventionsFile"],
+                    market_file=sources["marketDataFile"],
+                    dependency_curves=dependencies,
+                )
+                curves[reference] = built.curve
+                quote_hashes[reference] = sha256(
+                    "\n".join(pillar.quote_key for pillar in built.pillars).encode()).hexdigest()
+                residuals[reference] = max(abs(pillar.residual) for pillar in built.pillars)
+                pending.remove(reference)
+                blockers.pop(reference, None)
+                progressed = True
+            except (ValueError, UnsupportedInputError, KeyError) as exc:
+                blockers[reference] = str(exc) or type(exc).__name__
+        if not progressed:
+            break
+    for reference in pending:
+        blockers.setdefault(reference, "selected curve recipe is not supported by the helper builder")
+    return curves, blockers, quote_hashes, residuals
+
+
+def _target_volatility(
+    request: FactorCalibrationRequest,
+    swaps: Mapping[str, CcsSwaptionSurface],
+    fxvols: Mapping[str, CcsFxVolSurface],
+    asof: date,
+) -> tuple[float, ...]:
+    reference = request.surface.object_reference
+    result = []
+    for target in request.targets:
+        expiry = _period(target.expiry.source)
+        if request.family == "IR":
+            selected = swaps[reference]
+            if target.term is None or target.strike_kind != "ATM":
+                raise ExposureCcsMarketError(f"unsupported IR calibration target {request.factor}")
+            config_date = selected.surface.calendar().advance(
+                ql.Date.from_date(asof), expiry, selected.surface.businessDayConvention())
+            value = float(selected.surface.volatility(config_date, _period(target.term.source), 0.0))
+        else:
+            selected = fxvols[reference]
+            if target.term is not None or target.strike_kind != "ATMF":
+                raise ExposureCcsMarketError(f"unsupported FX calibration target {request.factor}")
+            value = float(selected.surface.blackVol(
+                selected.calendar.advance(ql.Date.from_date(asof), expiry), 0.0, True))
+        if not isfinite(value) or value <= 0:
+            raise ExposureCcsMarketError(f"invalid surface value for {request.factor} target {target.ordinal}")
+        result.append(value)
+    return tuple(result)
+
+
+def build_exposure_ccs_calibration_market(
+    *, simulation_file: Path, curve_config_file: Path, conventions_file: Path,
+    market_config_file: Path, market_data_file: Path, asof: date,
+    market_roles: Mapping[str, ResolvedMarketRole],
+    existing_curves: Mapping[str, ql.YieldTermStructure] | None = None,
+) -> ExposureCcsCalibrationMarket:
+    """Build selected CCS surfaces/spot quotes and expose every curve outcome."""
+    if isinstance(asof, datetime) or not isinstance(asof, date):
+        raise ExposureCcsMarketError("CCS market as-of must be a calendar date")
+    source_paths = {
+        "simulationFile": Path(simulation_file), "curveConfigFile": Path(curve_config_file),
+        "conventionsFile": Path(conventions_file), "marketConfigFile": Path(market_config_file),
+        "marketDataFile": Path(market_data_file),
+    }
+    source_hashes = _source_hashes(source_paths)
+    try:
+        model = parse_ore_simulation_model(source_paths["simulationFile"].read_bytes())
+        requests = resolve_calibration_requests(model, asof=asof, market_roles=market_roles)
+        config_root = ET.fromstring(source_paths["curveConfigFile"].read_bytes())
+    except (OSError, ET.ParseError, ValueError) as exc:
+        raise ExposureCcsMarketError(f"invalid CCS simulation or curve configuration: {exc}") from exc
+    swaps, fxvols, spots = build_ccs_volatility_market(
+        config_root, source_paths["marketDataFile"], asof, source_hashes,
+        market_roles, requests,
+    )
+    references = _selected_curves(market_roles)
+    curves, blockers, curve_quote_hashes, curve_residuals = _build_curve_closure(
+        references, source_paths, asof, existing_curves or {})
+    target_values = {request.factor: _target_volatility(request, swaps, fxvols, asof)
+                     for request in requests.requests}
+    quote_hashes = {}
+    for reference, surface in (*swaps.items(), *fxvols.items()):
+        quote_hashes[reference] = sha256("\n".join(surface.quote_keys).encode()).hexdigest()
+    for reference, spot in spots.items():
+        quote_hashes[reference] = sha256(spot.quote_id.encode()).hexdigest()
+    return ExposureCcsCalibrationMarket(
+        requests, swaps, fxvols, spots, curves, references, blockers,
+        curve_quote_hashes, curve_residuals, target_values, quote_hashes, source_hashes,
+    )
+
+
+__all__ = [
+    "CcsFxSpot", "CcsFxVolSurface", "CcsSwaptionSurface",
+    "ExposureCcsCalibrationMarket", "ExposureCcsMarketError",
+    "build_exposure_ccs_calibration_market",
+]

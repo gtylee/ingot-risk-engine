@@ -12,6 +12,7 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
+from ingot.adapters.market_inputs.exposure_ccs_calibration_market import ExposureCcsCalibrationMarket
 from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure
 from ingot.adapters.ore_exposure_source import ExposureSimulationSource
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets
@@ -72,6 +73,7 @@ class ExposureMarketAssembly:
     curve_report_blockers: tuple[str, ...]
     cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
     usd6m_projection_closure: ExposureUsd6mClosure | None = None
+    ccs_calibration_market: ExposureCcsCalibrationMarket | None = None
 
     def __post_init__(self) -> None:
         required_files = {
@@ -91,6 +93,28 @@ class ExposureMarketAssembly:
                for reference, value in spots.items()):
             raise ValueError("Exposure FX spot references and values must be valid")
         fx_volatilities = dict(self.available_fx_volatilities)
+        ccs_market = self.ccs_calibration_market
+        if ccs_market is not None:
+            expected_ccs_sources = {
+                "simulationFile": self.simulation_source.source_sha256,
+                "curveConfigFile": self.source_sha256.get("curveConfigFile"),
+                "conventionsFile": self.source_sha256.get("conventionsFile"),
+                "marketConfigFile": self.source_sha256.get("marketConfigFile"),
+                "marketDataFile": self.source_sha256.get("marketDataFile"),
+            }
+            if (dict(ccs_market.source_sha256) != expected_ccs_sources
+                    or ccs_market.requests.source_sha256 != self.simulation_source.source_sha256
+                    or ccs_market.requests.factor_order != self.simulation_source.factor_order
+                    or self.entrypoint.stem != "ore_ccs"):
+                raise ValueError("CCS calibration market sources differ from Exposure assembly")
+            for reference, curve in ccs_market.curve_objects.items():
+                if reference in available and available[reference] is not curve:
+                    raise ValueError("CCS selected curve object differs from shared Exposure object")
+            for reference, spot in ccs_market.fx_spots.items():
+                selected_pairs = [role.selector.objects["FxSpots"].values
+                                  for role in self.roles.values()]
+                if not any(mapping.get(spot.pair) == reference for mapping in selected_pairs):
+                    raise ValueError("CCS source spot is outside resolved Exposure market roles")
         usd6m = self.usd6m_projection_closure
         if usd6m is None:
             if "Yield/USD/USD6M" in available or "USD6M" in self.curve_quote_key_sha256:
@@ -152,3 +176,8 @@ class ExposureMarketAssembly:
             raise ExposureMarketAssemblyError("resolved Exposure entrypoint is unavailable") from exc
         if actual_entrypoint != self.source_sha256.get("oreXml"):
             raise ExposureMarketAssemblyError("resolved Exposure entrypoint changed")
+        if self.ccs_calibration_market is not None:
+            names = ("simulationFile", "curveConfigFile", "conventionsFile",
+                     "marketConfigFile", "marketDataFile")
+            self.ccs_calibration_market.assert_sources_unchanged(
+                {name: self.source_files[name] for name in names})

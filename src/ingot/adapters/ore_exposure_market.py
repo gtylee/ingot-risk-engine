@@ -28,6 +28,10 @@ from ingot.adapters.product_inputs.raw_capfloor import (
 from ingot.adapters.product_inputs.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
 from ingot.adapters.market_inputs.exposure_fx_vol import (ExposureFxVolSources,
                               build_exposure_eurusd_fx_vol)
+from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
+    build_exposure_ccs_calibration_market,
+)
+from ingot.adapters.ore_exposure_market_ccs import ccs_calibration_market_summary
 from ingot.adapters.ore_exposure_eur6m import build_exposure_eur6m_closure
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
@@ -292,6 +296,16 @@ def assemble_exposure_market(
                 missing.append("pricing:Swaption/CallableSwap model and exercise engine:unavailable")
         role_markets[role_name] = ExposureRoleMarket(selected, bound_discount, bound_index,
                                                     bound_spot, bound_vol, tuple(missing))
+    ccs_calibration_market = None
+    if case == "ccs":
+        ccs_calibration_market = build_exposure_ccs_calibration_market(
+            simulation_file=simulation_source.path,
+            curve_config_file=paths["curveConfigFile"],
+            conventions_file=paths["conventionsFile"],
+            market_config_file=paths["marketConfigFile"],
+            market_data_file=paths["marketDataFile"], asof=asof,
+            market_roles=roles, existing_curves=available,
+        )
     blockers = _curves_report_blockers(
         curves_request, curve_columns, curve_request_error, available)
     assembly = ExposureMarketAssembly(
@@ -304,7 +318,8 @@ def assemble_exposure_market(
         source_sha256=digests, curve_quote_key_sha256=quote_key_digests,
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
         cubic_optionlet_diagnostic=cubic_optionlets,
-        usd6m_projection_closure=usd6m_projection_closure)
+        usd6m_projection_closure=usd6m_projection_closure,
+        ccs_calibration_market=ccs_calibration_market)
     assembly.assert_sources_unchanged()
     return assembly
 
@@ -328,6 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         "source_sha256": dict(assembly.source_sha256),
         "curve_quote_key_sha256": dict(assembly.curve_quote_key_sha256),
         "curve_report_blockers": assembly.curve_report_blockers,
+        "ccs_calibration_market": ccs_calibration_market_summary(
+            assembly.ccs_calibration_market),
         "cubic_optionlet_diagnostic": None if assembly.cubic_optionlet_diagnostic is None else {
             "source": assembly.cubic_optionlet_diagnostic.source,
             "fixing_count": len(assembly.cubic_optionlet_diagnostic.fixing_dates),
