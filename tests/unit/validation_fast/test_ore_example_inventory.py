@@ -629,6 +629,80 @@ def test_report_acceptance_requires_declared_headers_and_unique_keys(tmp_path):
     assert any("traverses a symlink" in issue for issue in linked["issues"])
 
 
+def test_fx_forward_settlement_na_is_limited_to_nonapplicable_fields():
+    from ingot.validation.fast import REPORT_SCHEMAS
+
+    schema = REPORT_SCHEMAS["cashflow"]
+    row = {column: "0" for column in schema.columns}
+    row.update({"#TradeId": "FXFWD_1Y", "Type": "FxForward", "CashflowNo": "0",
+                "LegNo": "0", "PayDate": "2016-03-07", "FlowType": "Notional",
+                "Currency": "EUR", "BaseCurrency": "USD"})
+    for column in runner.OPTIONAL_NUMERIC_ABSENCE["cashflow"]:
+        row[column] = "#N/A"
+    for column in runner.FX_FORWARD_SETTLEMENT_NUMERIC_ABSENCE:
+        row[column] = "#N/A"
+    row["fixingDate"] = "#N/A"
+    for column in runner.FX_FORWARD_SETTLEMENT_DATE_ABSENCE:
+        row[column] = "#N/A"
+
+    assert runner._validate_report_rows("cashflow", schema, [row]) == []
+
+    unrelated_trade = dict(row, Type="Swap")
+    errors = runner._validate_report_rows("cashflow", schema, [unrelated_trade])
+    assert any("Coupon='#N/A'" in error for error in errors)
+    unrelated_flow = dict(row, FlowType="Fixed")
+    errors = runner._validate_report_rows("cashflow", schema, [unrelated_flow])
+    assert any("AccrualStartDate='#N/A'" in error for error in errors)
+    missing_payment_amount = dict(row, Amount="#N/A")
+    errors = runner._validate_report_rows("cashflow", schema, [missing_payment_amount])
+    assert any("Amount='#N/A'" in error for error in errors)
+
+
+def test_curve_report_schema_uses_active_selected_market_header(tmp_path):
+    from ingot.validation.fast import REPORT_SCHEMAS
+
+    source_root = Path(runner.DEFAULT_ORE_ROOT) / "Examples"
+    case_root = source_root / "CurveBuilding"
+    entrypoint = case_root / "Input" / "ore_discountratio_eur.xml"
+    if not entrypoint.is_file():
+        pytest.skip("pinned raw DiscountRatio input is unavailable")
+
+    schema = runner._source_selected_curves_schema(entrypoint, case_root, source_root)
+
+    expected = (
+        "#Tenor", "Date", "EUR", "GBP", "EUR-IN-USD", "GBP-IN-USD",
+        "EUR-EURIBOR-3M", "GBP-LIBOR-3M", "GBP-LIBOR-6M", "GBP-SONIA",
+        "USD-FedFunds", "USD-LIBOR-3M",
+    )
+    assert schema.columns == expected
+    assert schema.columns != REPORT_SCHEMAS["curves"].columns
+    output = tmp_path / "Output"
+    output.mkdir()
+    row = {column: "0.999" for column in schema.columns}
+    row.update({"#Tenor": "1M", "Date": "2016-03-07"})
+    with (output / "curves.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=schema.columns)
+        writer.writeheader()
+        writer.writerow(row)
+    active = [{"type": "curves", "parameters": {
+        "outputFileName": "curves.csv", "outputTodaysMarketCalibration": "N"}}]
+
+    accepted = runner.build_report_manifest(
+        output, active, schema_overrides={"curves": schema})
+
+    assert accepted["complete"] is True
+    assert accepted["reports"][0]["columns"] == list(expected)
+    assert accepted["reports"][0]["key_status"] == "PASS"
+
+    wrong = runner.build_report_manifest(output, active)
+    assert wrong["complete"] is False
+    assert wrong["reports"][0]["key_status"] == "HEADER_MISMATCH"
+    unresolved = runner.build_report_manifest(
+        output, active, schema_errors={"curves": "selected market schema is unavailable"})
+    assert unresolved["complete"] is False
+    assert unresolved["reports"][0]["key_status"] == "SOURCE_SCHEMA_UNRESOLVED"
+
+
 def test_curves_and_market_calibration_reports_have_declared_native_contracts(tmp_path):
     from ingot.validation.fast import REPORT_SCHEMAS
 
@@ -662,6 +736,18 @@ def test_curves_and_market_calibration_reports_have_declared_native_contracts(tm
         writer.writerows(calibration_rows)
 
     helper_cashflows = REPORT_SCHEMAS["market_calibration_cashflows"]
+    assert helper_cashflows.keys == (
+        "#MarketObjectType", "MarketObjectId", "MdLabel", "CashflowNo", "LegNo")
+    helper_identity_rows = [
+        {"#MarketObjectType": "yieldCurve", "MarketObjectId": "EUR-IN-USD",
+         "MdLabel": label, "CashflowNo": "1", "LegNo": "0"}
+        for label in ("CC_BASIS_SWAP/A", "CC_BASIS_SWAP/B")
+    ]
+    assert len({tuple(row[key] for key in helper_cashflows.keys)
+                for row in helper_identity_rows}) == 2
+    assert len({tuple(row[key] for key in ("#MarketObjectType", "MarketObjectId",
+                                           "CashflowNo", "LegNo"))
+                for row in helper_identity_rows}) == 1
     with (output / "todaysmarketcalibration_cashflows.csv").open(
             "w", newline="", encoding="utf-8") as handle:
         csv.writer(handle).writerow(helper_cashflows.columns)

@@ -204,7 +204,7 @@ REPORT_SCHEMAS = {
     "market_calibration_cashflows": ReportSchema(
         "market_calibration_cashflows", SCHEMA_VERSION,
         MARKET_CALIBRATION_CASHFLOW_COLUMNS,
-        ("#MarketObjectType", "MarketObjectId", "CashflowNo", "LegNo"),
+        ("#MarketObjectType", "MarketObjectId", "MdLabel", "CashflowNo", "LegNo"),
         MARKET_CALIBRATION_CASHFLOW_FIELDS,
         optional_numeric_fields=tuple(MARKET_CALIBRATION_CASHFLOW_FIELDS),
         optional_date_fields=("PillarDate", "AccrualStartDate", "AccrualEndDate", "fixingDate")),

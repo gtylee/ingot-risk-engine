@@ -157,8 +157,12 @@ def test_original_discount_ratio_example_closes_all_selected_curves(example):
     assert {row.market_object_id for row in fx_rows} == {"EUR-IN-USD"}
     assert {row.base_currency for row in fx_rows} == {"USD"}
     assert {row.currency_code for row in fx_rows} == {"EUR", "USD"}
-    assert len({(row.market_object_id, row.md_label, row.leg_no, row.cashflow_no)
-                for row in example.computed_helper_cashflows}) == 10_471
+    helper_keys = {
+        (row.market_object_type, row.market_object_id, row.md_label,
+         row.cashflow_no, row.leg_no)
+        for row in example.computed_helper_cashflows
+    }
+    assert len(helper_keys) == 10_471
     assert all(row.present_value == pytest.approx(row.amount * row.discount_factor, abs=1e-8)
                for row in example.computed_helper_cashflows)
     assert dict(example.report_output_names) == {

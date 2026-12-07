@@ -153,6 +153,9 @@ def build_curvebuilding_discountratio_example(
     entrypoint = Path(ore_xml_path)
     if entrypoint.is_symlink() or not entrypoint.is_file():
         raise UnsupportedDiscountRatioExample("ORE entrypoint must be a regular raw XML file")
+    # Resolve only after rejecting an entrypoint symlink. Relative invocation
+    # paths are rooted at the caller's case directory, as ORE's CLI expects.
+    entrypoint = entrypoint.resolve(strict=True)
     ore_bytes = entrypoint.read_bytes()
     try:
         root = ET.fromstring(ore_bytes)

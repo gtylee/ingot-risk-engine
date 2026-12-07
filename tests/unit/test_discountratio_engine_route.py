@@ -78,6 +78,28 @@ def test_dispatches_raw_ratio_recipe_with_renamed_entrypoint_and_unrelated_cwd(
     assert len(example.yield_calibrations) == 10
 
 
+def test_relative_case_root_invocation_resolves_renamed_discount_ratio_xml(
+    tmp_path, monkeypatch,
+):
+    case_root, entrypoint = _stage_raw_case(tmp_path, entrypoint_name="renamed-ratio.xml")
+    monkeypatch.chdir(case_root)
+    monkeypatch.setenv("PYTHONPATH", str(_SOURCE_ROOT))
+
+    relative = Path("Input/renamed-ratio.xml")
+    decision = dispatch_ore_capability(relative)
+
+    assert decision.status is EngineCapabilityStatus.RESOLVED
+    assert decision.capability == "curvebuilding_discount_ratio"
+    assert decision.prepared_result is not None
+    assert decision.prepared_result.coverage.case_id == "renamed-ratio.xml"
+    assert main([str(relative)]) == 0
+    output = case_root / "Output/discountratio/eur_base"
+    assert {path.name for path in output.iterdir()} == {
+        "curves.csv", "flows.csv", "npv.csv", "todaysmarketcalibration.csv",
+        "todaysmarketcalibration_cashflows.csv", "log.txt",
+    }
+
+
 def test_ratio_dispatch_fails_closed_for_a_missing_configured_source(tmp_path, monkeypatch):
     _, entrypoint = _stage_raw_case(tmp_path)
     root = ET.parse(entrypoint).getroot()

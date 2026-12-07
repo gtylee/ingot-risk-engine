@@ -57,6 +57,12 @@ OPTIONAL_NUMERIC_ABSENCE = {
                  "FloorStrike", "CapStrike", "FloorVolatility", "CapVolatility",
                  "EffectiveFloorVolatility", "EffectiveCapVolatility"},
 }
+FX_FORWARD_SETTLEMENT_NUMERIC_ABSENCE = frozenset({
+    "Coupon", "Accrual", "AccruedAmount", "Notional",
+})
+FX_FORWARD_SETTLEMENT_DATE_ABSENCE = frozenset({
+    "AccrualStartDate", "AccrualEndDate",
+})
 DATE_FIELDS = {"npv": {"Maturity"},
                "cashflow": {"PayDate", "AccrualStartDate", "AccrualEndDate", "fixingDate"},
                "curves": {"Date"},
@@ -125,7 +131,11 @@ from ingot.errors import UnsupportedInputError  # noqa: E402
 from ingot.adapters.ore_swap_request import (requires_fixing_aware_swap_contract,
                                              read_configured_eur_swap_request)  # noqa: E402
 from ingot.validation.fast import REPORT_SCHEMAS  # noqa: E402
-from ingot.validation.fast.contracts import REPORT_ARTIFACT_CONTRACTS  # noqa: E402
+from ingot.validation.fast.contracts import (  # noqa: E402
+    NumericField,
+    ReportSchema,
+    REPORT_ARTIFACT_CONTRACTS,
+)
 from ingot.validation.fast.ore_simulation_artifacts import (  # noqa: E402
     inspect_ore_simulation_artifact,
     read_ore_aggregation_scenario_data,
@@ -336,6 +346,58 @@ def _validated_input_directory(entrypoint: Path, case_root: Path,
     return input_root
 
 
+def _source_selected_curves_schema(
+    entrypoint: Path, case_root: Path, staging_root: Path,
+) -> ReportSchema:
+    """Build the curves report contract from this request's selected market roles."""
+    root = ET.parse(entrypoint).getroot()
+    setup_blocks = root.findall("./Setup")
+    if root.tag != "ORE" or len(setup_blocks) != 1:
+        raise ValueError("curves report needs one ORE Setup block")
+    curves_analytics = root.findall("./Analytics/Analytic[@type='curves']")
+    active_curves = [node for node in curves_analytics
+                     if any((parameter.text or "").strip().upper() == "Y"
+                            for parameter in node.findall("./Parameter[@name='active']"))]
+    if len(active_curves) != 1:
+        raise ValueError("curves report needs one unambiguous active curves analytic")
+    configuration_nodes = active_curves[0].findall("./Parameter[@name='configuration']")
+    if len(configuration_nodes) > 1:
+        raise ValueError("curves analytic configuration is ambiguous")
+    configuration = ((configuration_nodes[0].text or "").strip()
+                      if configuration_nodes else "default")
+    if not configuration:
+        raise ValueError("curves analytic configuration cannot be empty")
+    setup = setup_blocks[0]
+    market_nodes = setup.findall("./Parameter[@name='marketConfigFile']")
+    if len(market_nodes) != 1 or not (market_nodes[0].text or "").strip():
+        raise ValueError("Setup.marketConfigFile is missing or ambiguous")
+    input_root = _validated_input_directory(entrypoint, case_root, staging_root)
+    market_path = _path_inside_staging(
+        input_root, (market_nodes[0].text or "").strip(), staging_root,
+        "Setup.marketConfigFile",
+    )
+    from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
+        _selected_columns,
+    )
+
+    _, selected = _selected_columns(market_path, market_path.read_bytes(), configuration)
+    names = tuple(name for _, name, _ in selected)
+    if not names or len(set(names)) != len(names):
+        raise ValueError("selected market roles do not define unique curves report columns")
+    base = REPORT_SCHEMAS["curves"]
+    if set(names) & {"#Tenor", "Date"}:
+        raise ValueError("selected market role collides with a curves report key column")
+    return ReportSchema(
+        name=base.name,
+        version=base.version,
+        columns=("#Tenor", "Date", *names),
+        keys=base.keys,
+        numeric={name: NumericField("dimensionless", 1e-12) for name in names},
+        allow_empty=base.allow_empty,
+        allow_empty_key_fields=base.allow_empty_key_fields,
+    )
+
+
 def _market_calibration_output_option(
     active_analytics: list[dict[str, Any]],
 ) -> bool | None:
@@ -430,6 +492,11 @@ def _validate_report_rows(analytic: str, schema: Any,
                 errors.append(f"row {number}: missing {column}")
                 continue
             value = value.strip()
+            fx_forward_settlement = (
+                analytic == "cashflow"
+                and row.get("Type", "").strip() == "FxForward"
+                and row.get("FlowType", "").strip() == "Notional"
+            )
             if schema.typed_value and column == schema.typed_value[1]:
                 type_name = row.get(schema.typed_value[0], "").strip()
                 if type_name == "double":
@@ -451,7 +518,9 @@ def _validate_report_rows(analytic: str, schema: Any,
             elif column in schema.numeric:
                 if (value == "#N/A" and (
                         column in schema.optional_numeric_fields
-                        or column in OPTIONAL_NUMERIC_ABSENCE.get(analytic, set()))):
+                        or column in OPTIONAL_NUMERIC_ABSENCE.get(analytic, set())
+                        or (fx_forward_settlement
+                            and column in FX_FORWARD_SETTLEMENT_NUMERIC_ABSENCE))):
                     continue
                 try:
                     numeric = float(value)
@@ -463,7 +532,10 @@ def _validate_report_rows(analytic: str, schema: Any,
             elif column in DATE_FIELDS.get(schema.name, DATE_FIELDS.get(analytic, set())):
                 if value == "#N/A" and column in schema.optional_date_fields:
                     continue
-                if value == "#N/A" and column in OPTIONAL_DATE_ABSENCE.get(analytic, set()):
+                if value == "#N/A" and (
+                        column in OPTIONAL_DATE_ABSENCE.get(analytic, set())
+                        or (fx_forward_settlement
+                            and column in FX_FORWARD_SETTLEMENT_DATE_ABSENCE)):
                     continue
                 try:
                     parsed = date.fromisoformat(value)
@@ -489,6 +561,8 @@ def build_report_manifest(
     output_root: Path, active_analytics: list[dict[str, Any]], *,
     source_proven_empty_reports: frozenset[str] = frozenset(),
     additional_report_specs: tuple[dict[str, Any], ...] = (),
+    schema_overrides: dict[str, ReportSchema] | None = None,
+    schema_errors: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     specs = _report_specs(active_analytics) + list(additional_report_specs)
     report_items: list[dict[str, Any]] = []
@@ -570,7 +644,14 @@ def build_report_manifest(
             continue
         item.update({"columns": list(columns), "row_count": len(rows)})
         schema_name = spec.get("schema_name", spec["analytic"])
-        schema = REPORT_SCHEMAS.get(schema_name)
+        if schema_errors and schema_name in schema_errors:
+            item["key_columns"] = "UNRESOLVED"
+            item["key_status"] = "SOURCE_SCHEMA_UNRESOLVED"
+            item["validation_errors"] = [schema_errors[schema_name]]
+            issues.append(f"{spec['file']!r} source report schema could not be resolved")
+            report_items.append(item)
+            continue
+        schema = (schema_overrides or {}).get(schema_name, REPORT_SCHEMAS.get(schema_name))
         if schema is None:
             item["key_columns"] = "UNDECLARED"
             item["key_status"] = "UNSUPPORTED_ANALYTIC_SCHEMA"
@@ -1515,7 +1596,18 @@ def _ingot_lane(source: inventory.GitSource, case: dict[str, Any], lane_root: Pa
     if run.get("exit_code") != 0:
         payload["status"] = "EXECUTION_FAILURE"
         return payload
-    manifest = build_report_manifest(output_root, active)
+    schema_overrides: dict[str, ReportSchema] = {}
+    schema_errors: dict[str, str] = {}
+    if any(item.get("type") == "curves" for item in active):
+        try:
+            schema_overrides["curves"] = _source_selected_curves_schema(
+                entrypoint, case_root, examples_root)
+        except (OSError, ValueError, ET.ParseError) as exc:
+            schema_errors["curves"] = f"{type(exc).__name__}: {exc}"
+    manifest = build_report_manifest(
+        output_root, active, schema_overrides=schema_overrides,
+        schema_errors=schema_errors,
+    )
     payload["report_manifest"] = manifest
     if compare_recorded and not derived and manifest["complete"]:
         payload["recorded_comparison"] = compare_recorded_example51(

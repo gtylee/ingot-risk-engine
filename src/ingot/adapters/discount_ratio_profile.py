@@ -34,6 +34,9 @@ def discount_ratio_profile_matches(ore_xml: Path) -> bool:
         entrypoint = Path(ore_xml)
         if entrypoint.is_symlink() or not entrypoint.is_file():
             return False
+        # Keep raw source lookup rooted at the real case tree for relative
+        # ordinary invocations, after rejecting an entrypoint symlink.
+        entrypoint = entrypoint.resolve(strict=True)
         root = ET.parse(entrypoint).getroot()
         if root.tag != "ORE":
             return False
