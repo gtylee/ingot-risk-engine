@@ -15,9 +15,12 @@ from ingot.adapters.report_inputs.curvebuilding_portfolio import (
     CurveBuildingPortfolioError,
     price_curvebuilding_portfolio,
 )
+from ingot.adapters.report_inputs.curvebuilding import inspect_curvebuilding_curves_report
+from ingot.adapters.report_inputs.curvebuilding_reports import build_curvebuilding_scoped_reports
 from ingot.adapters.report_inputs.curvebuilding_fra_pricing import fra_fields
 from ingot.adapters.ore_swap_portfolio import parse_ore_swap_portfolio
 from ingot.cashflows.schedules import compile_schedule, notional_exchange_payment_dates
+from ingot.reports.ore_csv_schema import FLOW_COLUMNS
 
 
 ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
@@ -178,6 +181,52 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     assert excerpt_rows == native_rows == native_all
     assert not result.complete_npv_report_available
     assert all(row.report_row.trade_id == row.trade_id for row in result.swap_valuations)
+
+    coverage = inspect_curvebuilding_curves_report(ENTRYPOINT)
+    scoped = build_curvebuilding_scoped_reports(result, coverage)
+    assert set(scoped.reports) == {"npv.csv", "flows.csv", "curves.csv"}
+    assert scoped.reports["npv.csv"] == result.npv_excerpt
+    assert scoped.data_rows["npv.csv"] == 278
+    flow_rows = list(csv.DictReader(scoped.reports["flows.csv"].splitlines()))
+    assert tuple(flow_rows[0]) == FLOW_COLUMNS
+    assert len(flow_rows) == scoped.data_rows["flows.csv"]
+    assert {row["#TradeId"] for row in flow_rows} <= priced_ids
+    assert any(row["FlowType"] == "Notional" for row in flow_rows)
+    fra_flow_rows = {row["#TradeId"]: row for row in flow_rows
+                     if row["Type"] == "ForwardRateAgreement"}
+    assert set(fra_flow_rows) == {value.trade_id for value in result.fra_valuations}
+    for value in result.fra_valuations:
+        row = fra_flow_rows[value.trade_id]
+        assert row["FlowType"] == "InterestProjected"
+        assert row["PayDate"] == value.accrual_end.isoformat()
+        assert row["fixingDate"] == value.fixing_date.isoformat()
+        assert row["Amount"] == f"{value.signed_settlement_amount:.4f}"
+        assert row["Coupon"] == f"{value.fixing_value - value.strike:.10f}"
+        assert row["DiscountFactor"] == f"{value.discount_factor:.10f}"
+    principal_rows = [row for row in flow_rows if row["FlowType"] == "Notional"]
+    assert principal_rows
+    assert all(int(row["LegNo"]) in {2, 3} for row in principal_rows)
+    assert all(int(row["CashflowNo"]) in {1, 2} for row in principal_rows)
+    curve_rows = list(csv.reader(scoped.reports["curves.csv"].splitlines()))
+    assert curve_rows[0] == ["#Tenor", "Date", *coverage.computed_column_names]
+    assert len(curve_rows) == 241
+    assert scoped.data_rows["curves.csv"] == 240
+    assert len(scoped.deferred_trade_ids) == 25
+    assert len(scoped.duplicate_trade_row_ids) == 11
+    assert scoped.unsupported_curve_columns == tuple(
+        column.name for column in coverage.blocked_columns
+    )
+    assert set(scoped.unavailable_reports) == {
+        "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv",
+    }
+    assert not scoped.complete_for_raw_request
+
+    saved_ois_dir = ENGINE_EXAMPLES / "CurveBuilding/ExpectedOutput/consistency/ois"
+    assert not (saved_ois_dir / "flows.csv").exists()
+    assert not (saved_ois_dir / "curves.csv").exists()
+    assert not (saved_ois_dir / "todaysmarketcalibration.csv").exists()
+    assert not (saved_ois_dir / "todaysmarketcalibration_cashflows.csv").exists()
+
     source_portfolio = ET.parse(ENTRYPOINT.parent / "portfolio_consistency_ois.xml").getroot()
 
     exchange_trades = [

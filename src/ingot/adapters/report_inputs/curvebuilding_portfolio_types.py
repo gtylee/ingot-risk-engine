@@ -43,6 +43,7 @@ class CurveBuildingFraValuation:
     index_name: str
     fixing_date: date
     fixing_value: float
+    strike: float
     accrual_start: date
     accrual_end: date
     accrual_fraction: float
@@ -53,7 +54,7 @@ class CurveBuildingFraValuation:
 
     def __post_init__(self) -> None:
         numbers = (
-            self.fixing_value, self.accrual_fraction, self.signed_settlement_amount,
+            self.fixing_value, self.strike, self.accrual_fraction, self.signed_settlement_amount,
             self.discount_factor, self.fx_rate_local_to_base,
         )
         if (not self.trade_id or not self.index_name or self.accrual_fraction <= 0

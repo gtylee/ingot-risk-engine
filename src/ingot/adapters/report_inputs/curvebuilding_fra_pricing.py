@@ -116,6 +116,9 @@ def price_fra(
         notional * fx_rate, netting_set, counterparty,
     )
     return CurveBuildingFraValuation(
-        trade_id, index_name, fixing_date, forward, start, accrual_end, accrual,
-        amount, discount, fx_rate, row,
+        trade_id=trade_id, index_name=index_name, fixing_date=fixing_date,
+        fixing_value=forward, strike=strike, accrual_start=start,
+        accrual_end=accrual_end, accrual_fraction=accrual,
+        signed_settlement_amount=amount, discount_factor=discount,
+        fx_rate_local_to_base=fx_rate, report_row=row,
     )
