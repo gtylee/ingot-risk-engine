@@ -91,3 +91,33 @@ The fresh native output directory contained ten files:
 The native output inventory and CSV comparison above came from generated files
 in the temporary run roots after both calculations completed. They are
 diagnostics only and are not runtime inputs or checked-in baselines.
+
+## Pinned Example 51 launcher acceptance
+
+`tests/integration/test_pinned_example51_launcher.py` archives only the pinned
+Example 51 launcher, helper, `Input/`, and shared `Examples/Input/` from the
+source commit. It confirms the copied tree starts without `Output/` or
+`ExpectedOutput/`, leaves `ORE_EXAMPLES_USE_PYTHON` unset, and places an INGOT
+shell wrapper at the helper's first relative executable candidate,
+`Examples/App/build/ore`. The wrapper executes `python -m ingot`; it does not
+print native ORE identity or timing lines.
+
+The unchanged launcher completes successfully. Its helper calls
+`get_times("Output/log.txt")`, which searches only for the native
+`ValuationEngine completed` marker. The INGOT log does not contain that marker,
+so the helper prints its “Get times” heading and no timing values. This is an
+unsupported timing field and remains explicitly absent; the test does not add
+a fake marker. The helper's executable-discovery message says “Using ORE
+executable” for any file it finds at that fixed path, including the local
+wrapper; the wrapper's actual valuation output identifies INGOT.
+
+After the launcher exits, the test calls the same helper's
+`get_output_data_from_column` reader against generated `npv.csv` and
+`flows.csv`. It parses two finite NPV values and 308 finite flow amounts. The
+helper imports Matplotlib and pandas at module load; both are available in the
+validation environment, and no plotting function is called. Run this focused
+acceptance check with:
+
+```sh
+/private/tmp/pythonore-venv/bin/python -m pytest -q tests/integration/test_pinned_example51_launcher.py
+```
