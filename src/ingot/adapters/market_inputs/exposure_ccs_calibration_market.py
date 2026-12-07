@@ -125,6 +125,58 @@ def _selected_curves(roles: Mapping[str, ResolvedMarketRole]) -> tuple[str, ...]
     return tuple(sorted(values))
 
 
+def _validate_selected_curve_roles(
+    config_root: ET.Element, roles: Mapping[str, ResolvedMarketRole],
+    references: tuple[str, ...],
+) -> None:
+    """Bind each selected Yield path to both its curve config and role key."""
+    nodes = config_root.findall("./YieldCurves/YieldCurve")
+    currencies_by_reference: dict[str, list[tuple[str, str]]] = {}
+    for role_name, role in roles.items():
+        if role.role != role_name:
+            raise ExposureCcsMarketError("selected market role key and role name differ")
+        discounts = role.objects.get("DiscountingCurves")
+        forwards = role.objects.get("IndexForwardingCurves")
+        if discounts is None or forwards is None:
+            raise ExposureCcsMarketError(f"selected market role {role_name!r} lacks yield mappings")
+        for currency, reference in discounts.values.items():
+            currencies_by_reference.setdefault(reference, []).append(
+                (role_name, currency.strip().upper()))
+        for index_name, reference in forwards.values.items():
+            currency = index_name.strip().partition("-")[0].upper()
+            if len(currency) != 3 or not currency.isalpha():
+                raise ExposureCcsMarketError(
+                    f"selected forwarding index {index_name!r} has no source currency qualifier")
+            currencies_by_reference.setdefault(reference, []).append(
+                (role_name, currency))
+
+    for reference in references:
+        parts = reference.split("/")
+        if (len(parts) != 3 or parts[0] != "Yield" or len(parts[1]) != 3
+                or not parts[1].isalpha()):
+            raise ExposureCcsMarketError(f"invalid selected Yield reference {reference!r}")
+        reference_currency, curve_id = parts[1].upper(), parts[2]
+        selected = [node for node in nodes
+                    if (node.findtext("./CurveId") or "").strip() == curve_id]
+        if len(selected) != 1:
+            raise ExposureCcsMarketError(
+                f"selected Yield reference {reference!r} has missing or duplicate curve configuration")
+        configured_currency = (selected[0].findtext("./Currency") or "").strip().upper()
+        if not configured_currency:
+            raise ExposureCcsMarketError(
+                f"selected Yield reference {reference!r} has no configured curve currency")
+        if configured_currency != reference_currency:
+            raise ExposureCcsMarketError(
+                f"selected Yield reference {reference!r} currency differs from configured curve "
+                f"currency {configured_currency!r}")
+        bindings = currencies_by_reference.get(reference, ())
+        if not bindings or any(currency != configured_currency for _, currency in bindings):
+            roles_text = sorted({role_name for role_name, _ in bindings})
+            raise ExposureCcsMarketError(
+                f"selected Yield reference {reference!r} currency differs from its role binding "
+                f"in {roles_text}")
+
+
 def _build_curve_closure(
     references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
     existing: Mapping[str, ql.YieldTermStructure],
@@ -230,11 +282,12 @@ def build_exposure_ccs_calibration_market(
         config_root = ET.fromstring(source_paths["curveConfigFile"].read_bytes())
     except (OSError, ET.ParseError, ValueError) as exc:
         raise ExposureCcsMarketError(f"invalid CCS simulation or curve configuration: {exc}") from exc
+    references = _selected_curves(market_roles)
+    _validate_selected_curve_roles(config_root, market_roles, references)
     swaps, fxvols, spots = build_ccs_volatility_market(
         config_root, source_paths["marketDataFile"], asof, source_hashes,
         market_roles, requests,
     )
-    references = _selected_curves(market_roles)
     curves, blockers, curve_quote_hashes, curve_residuals = _build_curve_closure(
         references, source_paths, asof, existing_curves or {})
     target_values = {request.factor: _target_volatility(request, swaps, fxvols, asof)

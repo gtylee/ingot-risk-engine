@@ -4,6 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 
 import pytest
 
@@ -12,6 +13,7 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
 )
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.market_types import ResolvedMarketRole
 
 
 INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
@@ -57,6 +59,18 @@ def test_source_surfaces_spots_and_typed_model_targets_are_complete(assembly):
     }
     assert all(surface.max_abs_quote_residual < 1e-14
                for surface in market.fx_vol_surfaces.values())
+    for request in market.requests.requests:
+        if request.family != "FX":
+            continue
+        surface = market.fx_vol_surfaces[request.surface.object_reference]
+        selected = {item.object_key: item.object_reference for item in request.discount_curves}
+        if surface.configured_foreign_curve_reference is None:
+            assert surface.foreign_curve_reference == selected[request.currency]
+            assert surface.domestic_curve_reference == selected[
+                request.source_configuration.domestic_currency]
+    explicit = market.fx_vol_surfaces["FXVolatility/EUR/USD/EURUSD"]
+    assert explicit.configured_foreign_curve_reference == "Yield/USD/USD1D"
+    assert explicit.configured_domestic_curve_reference == "Yield/EUR/EUR1D"
     assert {key: spot.value for key, spot in market.fx_spots.items()} == pytest.approx({
         "FX/EUR/USD": 1.132337, "FX/EUR/GBP": 0.811938,
         "FX/EUR/CHF": 1.125046, "FX/EUR/JPY": 128.15046,
@@ -117,6 +131,66 @@ def test_market_roles_drive_swaption_alias_without_currency_substitution(assembl
     assert market.factor_surface_references["IR:JPY"] == "SwaptionVolatility/EUR/EUR_SW_N"
     assert market.target_surface_volatilities["IR:JPY"] == market.target_surface_volatilities["IR:EUR"]
     assert sha256(market_file.read_bytes()).hexdigest() == market.source_sha256["marketConfigFile"]
+
+
+def test_selected_yield_reference_must_match_curve_config_currency(assembly, tmp_path):
+    config = ET.parse(assembly.source_files["curveConfigFile"])
+    node = next(item for item in config.getroot().findall("./YieldCurves/YieldCurve")
+                if item.findtext("CurveId") == "CHF1D")
+    node.find("Currency").text = "GBP"
+    config_file = tmp_path / "curveconfig.xml"
+    config.write(config_file, encoding="utf-8", xml_declaration=True)
+    roles = {name: role.selector for name, role in assembly.roles.items()}
+    with pytest.raises(ExposureCcsMarketError, match="differs from configured curve currency"):
+        build_exposure_ccs_calibration_market(
+            simulation_file=assembly.simulation_source.path,
+            curve_config_file=config_file,
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_config_file=assembly.source_files["marketConfigFile"],
+            market_data_file=assembly.source_files["marketDataFile"],
+            asof=assembly.asof, market_roles=roles, existing_curves={},
+        )
+
+
+def test_selected_yield_reference_must_match_role_currency(assembly):
+    roles: dict[str, ResolvedMarketRole] = {
+        name: role.selector for name, role in assembly.roles.items()
+    }
+    original = roles["fxcalibration"]
+    objects = dict(original.objects)
+    discount_map = objects["DiscountingCurves"]
+    values = dict(discount_map.values)
+    values["CHF"] = "Yield/GBP/GBP1D"
+    objects["DiscountingCurves"] = replace(discount_map, values=values)
+    roles["fxcalibration"] = replace(original, objects=objects)
+    with pytest.raises(ExposureCcsMarketError, match="role binding"):
+        build_exposure_ccs_calibration_market(
+            simulation_file=assembly.simulation_source.path,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_config_file=assembly.source_files["marketConfigFile"],
+            market_data_file=assembly.source_files["marketDataFile"],
+            asof=assembly.asof, market_roles=roles, existing_curves={},
+        )
+
+
+def test_explicit_fx_vol_curves_must_match_selected_fx_role(assembly, tmp_path):
+    config = ET.parse(assembly.source_files["curveConfigFile"])
+    node = next(item for item in config.getroot().findall("./FXVolatilities/FXVolatility")
+                if item.findtext("CurveId") == "EURUSD")
+    node.find("FXForeignCurveID").text = "Yield/EUR/EUR1D"
+    config_file = tmp_path / "curveconfig.xml"
+    config.write(config_file, encoding="utf-8", xml_declaration=True)
+    roles = {name: role.selector for name, role in assembly.roles.items()}
+    with pytest.raises(ExposureCcsMarketError, match="not bound by a selected market role"):
+        build_exposure_ccs_calibration_market(
+            simulation_file=assembly.simulation_source.path,
+            curve_config_file=config_file,
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_config_file=assembly.source_files["marketConfigFile"],
+            market_data_file=assembly.source_files["marketDataFile"],
+            asof=assembly.asof, market_roles=roles, existing_curves={},
+        )
 
 
 def test_missing_selected_quote_fails_closed(assembly, tmp_path):

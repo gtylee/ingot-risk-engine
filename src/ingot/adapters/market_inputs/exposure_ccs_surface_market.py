@@ -45,6 +45,10 @@ class CcsFxVolSurface:
     curve_id: str
     pair: str
     spot_reference: str
+    foreign_curve_reference: str
+    domestic_curve_reference: str
+    configured_foreign_curve_reference: str | None
+    configured_domestic_curve_reference: str | None
     quote_keys: tuple[str, ...]
     quote_values: tuple[float, ...]
     max_abs_quote_residual: float
@@ -54,10 +58,16 @@ class CcsFxVolSurface:
 
     def __post_init__(self) -> None:
         if (not self.reference or not self.curve_id or len(self.pair) != 6
-                or not self.spot_reference or not self.quote_keys
+                or not self.spot_reference or not self.foreign_curve_reference
+                or not self.domestic_curve_reference or not self.quote_keys
                 or len(self.quote_keys) != len(self.quote_values)
                 or not isfinite(self.max_abs_quote_residual)
-                or self.max_abs_quote_residual > 1e-12):
+                or self.max_abs_quote_residual > 1e-12
+                or ((self.configured_foreign_curve_reference is None)
+                    != (self.configured_domestic_curve_reference is None))
+                or (self.configured_foreign_curve_reference is not None
+                    and (self.configured_foreign_curve_reference != self.foreign_curve_reference
+                         or self.configured_domestic_curve_reference != self.domestic_curve_reference))):
             raise ValueError("invalid CCS FX volatility surface evidence")
         for name in ("quote_keys", "quote_values", "source_sha256"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
@@ -210,6 +220,9 @@ def _swaption_surface(
 def _fx_surface(
     reference: str, config_root: ET.Element, market_file: Path, asof: date,
     source_hashes: Mapping[str, str], selected_spots: Mapping[str, CcsFxSpot],
+    foreign_curve_reference: str, domestic_curve_reference: str,
+    foreign_currency: str, domestic_currency: str,
+    market_roles: Mapping[str, ResolvedMarketRole],
 ) -> CcsFxVolSurface:
     curve_id = _curve_id(reference, "FXVolatility")
     matches = [node for node in config_root.findall("./FXVolatilities/FXVolatility")
@@ -226,6 +239,23 @@ def _fx_surface(
     pair = spot.pair
     if reference.split("/")[1:] != [pair[:3], pair[3:], curve_id]:
         raise ExposureCcsMarketError(f"selected FX surface {curve_id!r} and spot pair disagree")
+    configured_foreign = _one(node, "FXForeignCurveID", required=False) or None
+    configured_domestic = _one(node, "FXDomesticCurveID", required=False) or None
+    if (configured_foreign is None) != (configured_domestic is None):
+        raise ExposureCcsMarketError(
+            f"FX volatility config {curve_id!r} must select both foreign and domestic curves")
+    if configured_foreign is not None:
+        selected_role_pair = any(
+            role.objects["DiscountingCurves"].values.get(foreign_currency) == configured_foreign
+            and role.objects["DiscountingCurves"].values.get(domestic_currency) == configured_domestic
+            for role in market_roles.values()
+        )
+        if not selected_role_pair:
+            raise ExposureCcsMarketError(
+                f"FX volatility config {curve_id!r} foreign/domestic curve selectors are not "
+                "bound by a selected market role")
+        foreign_curve_reference = configured_foreign
+        domestic_curve_reference = configured_domestic
     raw_tenors = tuple(item.strip() for item in _one(node, "Expiries").split(","))
     if not raw_tenors or len(raw_tenors) != len(set(raw_tenors)):
         raise ExposureCcsMarketError(f"FX surface {curve_id!r} has empty or duplicate expiries")
@@ -252,11 +282,36 @@ def _fx_surface(
     residuals = tuple(float(surface.blackVol(expiry, 0.0, True)) - value
                       for expiry, value in zip(dates, values))
     return CcsFxVolSurface(
-        reference, curve_id, pair, spot_reference, keys, values,
+        reference, curve_id, pair, spot_reference,
+        foreign_curve_reference, domestic_curve_reference,
+        configured_foreign, configured_domestic, keys, values,
         max(abs(value) for value in residuals),
-        tuple((name, source_hashes[name]) for name in ("curveConfigFile", "marketDataFile")),
+        tuple((name, source_hashes[name]) for name in
+              ("curveConfigFile", "marketDataFile", "marketConfigFile")),
         calendar, surface,
     )
+
+
+def _selected_fx_curve_bindings(
+    request, roles: Mapping[str, ResolvedMarketRole],
+) -> tuple[str, str]:
+    if request.family != "FX" or request.fx_orientation is None:
+        raise ExposureCcsMarketError("selected FX volatility surface lacks an FX request")
+    domestic_currency = request.source_configuration.domestic_currency
+    foreign_currency = request.currency
+    selected_role = roles.get(request.surface.role)
+    if selected_role is None:
+        raise ExposureCcsMarketError(
+            f"selected FX calibration role {request.surface.role!r} is unavailable")
+    mapping = selected_role.objects["DiscountingCurves"].values
+    by_currency = {item.object_key: item.object_reference for item in request.discount_curves}
+    if set(by_currency) != {domestic_currency, foreign_currency}:
+        raise ExposureCcsMarketError("FX request curve currencies differ from its source configuration")
+    for currency, reference in by_currency.items():
+        if mapping.get(currency) != reference:
+            raise ExposureCcsMarketError(
+                f"selected FX {currency} curve differs from its resolved calibration role")
+    return by_currency[foreign_currency], by_currency[domestic_currency]
 
 
 def _spot_quotes(
@@ -301,8 +356,27 @@ def build_ccs_volatility_market(
                      if request.family == "FX"}
     swaps = {reference: _swaption_surface(reference, config_root, market_file, asof, source_hashes)
              for reference in sorted(swap_references)}
-    fxvols = {reference: _fx_surface(reference, config_root, market_file, asof,
-                source_hashes, spots) for reference in sorted(fx_references)}
+    requests_by_surface: dict[str, list] = {}
+    for request in requests.requests:
+        if request.family == "FX":
+            requests_by_surface.setdefault(request.surface.object_reference, []).append(request)
+    fxvols = {}
+    for reference in sorted(fx_references):
+        selected_requests = requests_by_surface.get(reference, [])
+        if not selected_requests:
+            raise ExposureCcsMarketError(f"selected FX surface {reference!r} has no model request")
+        bindings = {_selected_fx_curve_bindings(request, market_roles)
+                    for request in selected_requests}
+        if len(bindings) != 1:
+            raise ExposureCcsMarketError(
+                f"shared FX surface {reference!r} has inconsistent selected discount curves")
+        foreign_curve, domestic_curve = next(iter(bindings))
+        request = selected_requests[0]
+        fxvols[reference] = _fx_surface(
+            reference, config_root, market_file, asof, source_hashes, spots,
+            foreign_curve, domestic_curve, request.currency,
+            request.source_configuration.domestic_currency, market_roles,
+        )
     return swaps, fxvols, spots
 
 
