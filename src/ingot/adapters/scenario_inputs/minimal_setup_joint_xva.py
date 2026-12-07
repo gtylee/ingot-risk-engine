@@ -14,7 +14,10 @@ from ingot.adapters.model_inputs.minimal_setup_joint import (
     MinimalSetupJointCalibration,
     calibrate_minimal_setup_joint,
 )
-from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
+from ingot.adapters.model_inputs.minimal_setup import (
+    MinimalSetupRunModelContext, build_minimal_setup_joint_path_input,
+    resolve_minimal_setup_run_model_context,
+)
 from ingot.curve_views import curve_fingerprint
 from ingot.exposure.kernels import NettingAssignments, TradeMarkCube
 from ingot.adapters.model_inputs.minimal_setup_eur import (
@@ -208,6 +211,7 @@ def run_minimal_setup_joint_xva(
     run_id: str,
     calibration: MinimalSetupJointCalibration | None = None,
     market_context: MinimalSetupRunMarketContext | None = None,
+    model_context: MinimalSetupRunModelContext | None = None,
 ) -> MinimalSetupJointXvaRun:
     """Fit source EUR/GBP/FX markets, simulate the original grid, and value one swap.
 
@@ -253,6 +257,12 @@ def run_minimal_setup_joint_xva(
                    for name in set(_SOURCE_FILES) - {"ore.xml"})):
             raise ValueError("source and comparison MinimalSetup files differ outside the entrypoint")
 
+    if model_context is None:
+        model_context = resolve_minimal_setup_run_model_context(native_request)
+    else:
+        model_context.validate_source_input(native_request)
+    model_context.validate_source_input(companion_request)
+
     if resolved_request is not None and market_context is not None:
         pricing = market_context.role("pricing")
         contract = value_original_minimal_setup_portfolio(
@@ -270,7 +280,7 @@ def run_minimal_setup_joint_xva(
             None if resolved_request is not None else companion,
             through_date=_THROUGH_DATE,
             max_alpha=0.2, max_sigma=0.5,
-            market_context=market_context)
+            market_context=market_context, model_context=model_context)
     if not isinstance(calibration, MinimalSetupJointCalibration):
         raise TypeError("source-bound MinimalSetup joint calibration required")
     calibration_sources = dict(calibration.source_hashes)
@@ -290,7 +300,8 @@ def run_minimal_setup_joint_xva(
 
     path_input = build_minimal_setup_joint_path_input(resolved_request or native,
         asof=contract.asof, path_count=path_count,
-        expected_simulation_sha256=calibration_sources["eur-calibration/simulation.xml"])
+        expected_simulation_sha256=calibration_sources["eur-calibration/simulation.xml"],
+        model_context=model_context)
     paths = simulate_minimal_setup_joint(
         calibration, path_input, path_count=path_count, run_id=run_id)
     expected_grid = (contract.asof, *_observations(resolved_request or native, contract.asof))

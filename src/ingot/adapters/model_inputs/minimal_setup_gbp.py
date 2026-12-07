@@ -10,7 +10,9 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.model_inputs.minimal_setup import resolve_minimal_setup_lgm_calibration
+from ingot.adapters.model_inputs.minimal_setup import (
+    MinimalSetupRunModelContext, resolve_minimal_setup_lgm_calibration,
+)
 from ingot.calibration.lgm.swaption import bachelier_price, source_curve_digest
 from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, SwaptionConvention,
     SwaptionInstrument, SwaptionModelProfile, SwaptionQuote)
@@ -56,6 +58,7 @@ class MinimalGbpSwaptionBasket:
 def build_minimal_gbp_swaption_basket(
     source_input: str | Path | MinimalSetupRequest,
     *, market_context: MinimalSetupRunMarketContext | None = None,
+    model_context: MinimalSetupRunModelContext | None = None,
 ) -> MinimalGbpSwaptionBasket:
     """Resolve GBP's constant ATM normal surface and all configured basket points.
 
@@ -96,7 +99,8 @@ def build_minimal_gbp_swaption_basket(
         if len(found) != 1 or (found[0].text or "").strip() != expected:
             raise ValueError(f"GBP calibration requires {path}={expected}")
     model_configuration = resolve_minimal_setup_lgm_calibration(
-        source_input, "GBP", discount_view.day_counter)
+        source_input, "GBP", discount_view.day_counter,
+        model_context=model_context)
     expiries = model_configuration.calibration_expiries
     terms = model_configuration.calibration_terms
     simulation_digest = model_configuration.source_simulation_sha256

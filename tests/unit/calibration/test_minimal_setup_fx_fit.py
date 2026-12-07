@@ -1,7 +1,6 @@
 """Generic Gaussian FX calibration tests and source-adapter boundary checks."""
 from dataclasses import replace
 from datetime import date, timedelta
-from hashlib import sha256
 from math import exp, sqrt
 from types import SimpleNamespace
 
@@ -12,6 +11,9 @@ import QuantLib as ql
 from ingot.adapters.model_inputs.minimal_setup_fx import (
     resolve_minimal_setup_fx_calibration_input,
 )
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.model_inputs.minimal_setup import MinimalSetupRunModelContext
+from ingot.adapters.source_binding import bind_source_file
 from ingot.calibration.minimal_setup.fx_fit import (
     FxCalibrationInput,
     FxOptionMarketTarget,
@@ -144,7 +146,8 @@ def test_fit_result_has_repriced_market_and_rate_forward():
                                     max_sigma=.4)
 
 
-def _source_closure(path, *, omit_pair=None):
+def _source_context(path, *, omit_pair=None,
+                    currency_order=("USD", "CAD", "JPY")):
     rows = [
         ('IR:USD', 'IR:JPY', '.25'),
         ('IR:USD', 'FX:JPYUSD', '.20'),
@@ -154,20 +157,43 @@ def _source_closure(path, *, omit_pair=None):
         f'<Correlation factor1="{left}" factor2="{right}">{value}</Correlation>'
         for left,right,value in rows if omit_pair != frozenset((left,right))
     )
+    currency_xml = "".join(f"<Currency>{currency}</Currency>"
+                            for currency in currency_order)
+    fx_xml = "".join(
+        f'<CrossCcyLGM foreignCcy="{foreign}"><DomesticCcy>USD</DomesticCcy></CrossCcyLGM>'
+        for foreign in currency_order[1:])
     source = path / "simulation.xml"
-    source.write_text(f"<Simulation><CrossAssetModel><InstantaneousCorrelations>{xml_rows}</InstantaneousCorrelations></CrossAssetModel></Simulation>")
-    digest = sha256(source.read_bytes()).hexdigest()
+    source.write_text(f"""<Simulation>
+      <Parameters><Scenario>Simple</Scenario><Calendar>{','.join(currency_order)}</Calendar>
+        <Grid>3,6M</Grid><Sequence>SobolBrownianBridge</Sequence><Seed>7</Seed>
+        <Samples>16</Samples></Parameters>
+      <CrossAssetModel><DomesticCcy>USD</DomesticCcy><Currencies>
+        {currency_xml}
+      </Currencies><BootstrapTolerance>0.0001</BootstrapTolerance>
+      <InterestRateModels><LGM ccy="DEFAULT"><Volatility><InitialValue>0.01</InitialValue>
+      </Volatility></LGM></InterestRateModels><ForeignExchangeModels>{fx_xml}
+      </ForeignExchangeModels><InstantaneousCorrelations>{xml_rows}</InstantaneousCorrelations>
+      </CrossAssetModel></Simulation>""")
+    bound = bind_source_file(source, "simulation.xml")
+    model = parse_ore_simulation_model(bound.contents)
+    return MinimalSetupRunModelContext(bound, model)
+
+
+def _source_closure(model_context):
     targets = (SimpleNamespace(expiry=ASOF+timedelta(days=365), tenor="1Y",
         gbpeur_spot=1.2, strike_atmf=1.18, target_eur_per_gbp=.02,
         date_forward=1.19, helper_forward=1.19),)
     return SimpleNamespace(asof=ASOF, targets=targets,
-                           source_hashes=(("simulation.xml", digest),))
+        source_hashes=(("simulation.xml", model_context.source_simulation_sha256),))
 
 
 def test_source_adapter_maps_factor_permutation_and_rejects_missing_config(tmp_path):
-    closure = _source_closure(tmp_path)
+    context = _source_context(tmp_path, currency_order=("USD", "JPY", "CAD"))
+    assert context.factor_order == (
+        "IR:USD", "IR:JPY", "IR:CAD", "FX:JPYUSD", "FX:CADUSD")
+    closure = _source_closure(context)
     resolved = resolve_minimal_setup_fx_calibration_input(
-        tmp_path, closure, domestic_rate_factor="IR:JPY",
+        context, closure, domestic_rate_factor="IR:JPY",
         foreign_rate_factor="IR:USD", fx_factor="FX:JPYUSD",
         model_day_counter="ACT/365F", domestic_curve_digest="b"*64,
         foreign_curve_digest="c"*64,
@@ -176,10 +202,20 @@ def test_source_adapter_maps_factor_permutation_and_rejects_missing_config(tmp_p
     assert resolved.targets[0].target_price == .02
     assert resolved.targets[0].expected_forward == 1.19
     assert resolved.targets[0].call is False
-    closure = _source_closure(tmp_path, omit_pair=frozenset(("IR:USD", "FX:JPYUSD")))
-    with pytest.raises(ValueError, match="each pair"):
+    reordered = resolve_minimal_setup_fx_calibration_input(
+        context, closure, domestic_rate_factor="IR:USD",
+        foreign_rate_factor="IR:JPY", fx_factor="FX:JPYUSD",
+        model_day_counter="ACT/365F", domestic_curve_digest="b"*64,
+        foreign_curve_digest="c"*64,
+    )
+    assert reordered.correlation == ((1., .25, .20), (.25, 1., -.10), (.20, -.10, 1.))
+
+    incomplete = _source_context(
+        tmp_path, omit_pair=frozenset(("IR:USD", "FX:JPYUSD")))
+    closure = _source_closure(incomplete)
+    with pytest.raises(ValueError, match="explicitly configure each selected factor pair"):
         resolve_minimal_setup_fx_calibration_input(
-            tmp_path, closure, domestic_rate_factor="IR:JPY",
+            incomplete, closure, domestic_rate_factor="IR:JPY",
             foreign_rate_factor="IR:USD", fx_factor="FX:JPYUSD",
             model_day_counter="ACT/365F", domestic_curve_digest="b"*64,
             foreign_curve_digest="c"*64,

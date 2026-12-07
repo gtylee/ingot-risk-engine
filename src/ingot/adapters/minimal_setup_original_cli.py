@@ -29,6 +29,9 @@ from ingot.adapters.minimal_setup_request import (
     MinimalSetupRequest, resolve_minimal_setup_request,
 )
 from ingot.adapters.minimal_setup_market import build_minimal_setup_run_market_context
+from ingot.adapters.model_inputs.minimal_setup import (
+    resolve_minimal_setup_run_model_context,
+)
 from ingot.adapters.minimal_setup_outputs import (
     rename_minimal_setup_outputs, write_minimal_setup_outputs,
 )
@@ -65,6 +68,8 @@ def run_original_minimal_setup_cli(
     if request.ore_file != Path(ore_xml).resolve():
         raise ValueError("dispatched MinimalSetup request belongs to a different ORE entrypoint")
     source_sha=request.source_sha256["ore.xml"]
+    model_context = (resolve_minimal_setup_run_model_context(request)
+                     if request.simulation_active else None)
     if output_dir is not None and Path(output_dir).is_symlink():
         raise ValueError("MinimalSetup outputPath must not be a symlink")
     output_dir=Path(output_dir).resolve() if output_dir is not None else request.output_root
@@ -129,7 +134,7 @@ def run_original_minimal_setup_cli(
         run_minimal_setup_joint_xva)
     joint_run=run_minimal_setup_joint_xva(
         request,path_count=request.simulation_samples,run_id=run_id,
-        market_context=market_context)
+        market_context=market_context, model_context=model_context)
     xva_reports=postprocess_minimal_setup_joint(joint_run)
     simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
         joint_run,request.files["simulation.xml"])

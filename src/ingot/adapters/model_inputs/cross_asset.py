@@ -64,6 +64,16 @@ class OreFxConfiguration:
     fields: tuple[tuple[str, str], ...]
     cloned_from: str | None = None
 
+    def value(self, path: str, *, default: str | None = None) -> str:
+        matches = [value for key, value in self.fields if key == path]
+        if len(matches) > 1:
+            raise ValueError(f"duplicate ORE FX field {path}")
+        if not matches:
+            if default is not None:
+                return default
+            raise ValueError(f"missing ORE FX field {path}")
+        return matches[0]
+
 
 @dataclass(frozen=True, slots=True)
 class OreProcessConfiguration:
@@ -112,6 +122,7 @@ class OreCrossAssetConfiguration:
     bootstrap_tolerance: float
     process: OreProcessConfiguration
     source_sha256: str
+    explicit_correlation_pairs: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         rates = tuple(model.currency for model in self.rate_models)
@@ -128,6 +139,11 @@ class OreCrossAssetConfiguration:
                 or not np.isfinite(matrix).all()
                 or not np.allclose(matrix, matrix.T, atol=1e-13, rtol=0)
                 or not np.allclose(np.diag(matrix), 1.0, atol=1e-13, rtol=0)
+                or len({frozenset(pair) for pair in self.explicit_correlation_pairs})
+                   != len(self.explicit_correlation_pairs)
+                or any(len(pair) != 2 or pair[0] == pair[1]
+                       or not set(pair).issubset(self.factor_order)
+                       for pair in self.explicit_correlation_pairs)
                 or np.linalg.eigvalsh(matrix)[0] < -1e-12
                 or self.measure not in {"LGM", "BA"}
                 or self.discretization != "Exact"
@@ -272,6 +288,7 @@ def _cross_asset(root: ET.Element, digest: str, process: OreProcessConfiguration
     index = {factor: i for i, factor in enumerate(factor_order)}
     corr_parent = model.find("./InstantaneousCorrelations")
     seen: set[frozenset[str]] = set()
+    explicit_pairs: list[tuple[str, str]] = []
     if corr_parent is not None:
         for node in corr_parent.findall("./Correlation"):
             first, second = node.get("factor1"), node.get("factor2")
@@ -281,6 +298,7 @@ def _cross_asset(root: ET.Element, digest: str, process: OreProcessConfiguration
             if pair in seen:
                 raise ValueError("duplicate ORE instantaneous correlation")
             seen.add(pair)
+            explicit_pairs.append((first, second))
             try:
                 value = float((node.text or "").strip())
             except ValueError as exc:
@@ -299,7 +317,7 @@ def _cross_asset(root: ET.Element, digest: str, process: OreProcessConfiguration
     salvaging = (model.findtext("./SalvagingAlgorithm") or "").strip() or "None"
     return OreCrossAssetConfiguration(domestic, currencies, tuple(resolved_rates),
         tuple(resolved_fx), factor_order, tuple(map(tuple, matrix)), measure,
-        discretization, salvaging, tolerance, process, digest)
+        discretization, salvaging, tolerance, process, digest, tuple(explicit_pairs))
 
 
 def parse_ore_simulation_model(xml: bytes | str) -> OreSimulationModelInput:

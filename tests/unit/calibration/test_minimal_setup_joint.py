@@ -10,6 +10,13 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.model_inputs.minimal_setup_joint import calibrate_minimal_setup_joint
+from ingot.adapters.model_inputs.minimal_setup import (
+    build_minimal_setup_joint_path_input, resolve_minimal_setup_lgm_calibration,
+    resolve_minimal_setup_run_model_context,
+)
+from ingot.adapters.model_inputs.minimal_setup_fx import (
+    resolve_minimal_setup_fx_calibration_input,
+)
 from ingot.calibration.minimal_setup.joint.fx import cross_cclgm_fx_variance
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
 from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
@@ -21,7 +28,6 @@ from ingot.simulation.lgm_coordinates import effective_alpha
 from ingot.simulation.cross_asset_lgm import (
     CrossAssetLgmSpec, FxLgmFactor, cross_asset_transition,
 )
-from ingot.adapters.model_inputs.minimal_setup import build_minimal_setup_joint_path_input
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.adapters.report_inputs.minimal_setup_xva_joint import (
     postprocess_minimal_setup_joint,
@@ -119,6 +125,70 @@ def test_resolved_request_joint_calibration_preserves_market_numerics(joint):
         assert left == pytest.approx(right, rel=1e-12, abs=1e-14)
     hashes = dict(resolved.source_hashes)
     assert hashes["eur-calibration/ore.xml"] == hashes["gbp-calibration/ore.xml"]
+
+
+def test_run_model_context_is_shared_by_ir_fx_and_path_inputs(monkeypatch):
+    if not (ENGINE / "simulation.xml").is_file():
+        pytest.skip("pinned MinimalSetup simulation source unavailable")
+    import ingot.adapters.model_inputs.minimal_setup as model_module
+    import ingot.adapters.market_inputs.minimal_setup_fx_vol as fx_module
+
+    parse = model_module.parse_ore_simulation_model
+    calls = []
+
+    def count_parse(contents):
+        calls.append(contents)
+        return parse(contents)
+
+    monkeypatch.setattr(model_module, "parse_ore_simulation_model", count_parse)
+    context = resolve_minimal_setup_run_model_context(ENGINE)
+    assert len(calls) == 1
+
+    def unexpected_parse(*_args, **_kwargs):
+        raise AssertionError("run model context consumer reparsed simulation.xml")
+
+    monkeypatch.setattr(model_module, "parse_ore_simulation_model", unexpected_parse)
+    monkeypatch.setattr(fx_module, "parse_ore_simulation_model", unexpected_parse)
+    eur = resolve_minimal_setup_lgm_calibration(
+        ENGINE, "EUR", "ACT/360", model_context=context)
+    gbp = resolve_minimal_setup_lgm_calibration(
+        GBP_PIN, "GBP", "ACT/365F", model_context=context)
+    fx_targets = build_minimal_setup_eurgbp_fx_vol(
+        ENGINE, GBP_PIN, model_context=context)
+    factors = ("IR:EUR", "IR:GBP", "FX:GBPEUR")
+    fx_input = resolve_minimal_setup_fx_calibration_input(
+        context, fx_targets, domestic_rate_factor=factors[0],
+        foreign_rate_factor=factors[1], fx_factor=factors[2],
+        model_day_counter="ACT/365F", domestic_curve_digest="b" * 64,
+        foreign_curve_digest="c" * 64)
+    path_input = build_minimal_setup_joint_path_input(
+        ENGINE, asof=date(2016, 2, 5), path_count=4,
+        expected_simulation_sha256=context.source_simulation_sha256,
+        model_context=context)
+
+    assert eur.source_simulation_sha256 == gbp.source_simulation_sha256
+    assert fx_input.correlation == context.correlation_for(
+        factors, require_explicit_pairs=True)
+    assert path_input.model_context is context
+    assert path_input.model is context.model
+    assert path_input.stream.factor_order == context.factor_order
+    assert len(calls) == 1
+
+
+def test_run_model_context_rejects_changed_simulation_source(tmp_path):
+    source = ENGINE / "simulation.xml"
+    if not source.is_file():
+        pytest.skip("pinned MinimalSetup simulation source unavailable")
+    import shutil
+
+    shutil.copytree(ENGINE, tmp_path / "input")
+    root = tmp_path / "input"
+    context = resolve_minimal_setup_run_model_context(root)
+    simulation = root / "simulation.xml"
+    simulation.write_bytes(simulation.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="simulation source differs"):
+        resolve_minimal_setup_lgm_calibration(
+            root, "EUR", "ACT/360", model_context=context)
 
 
 def test_pinned_crosscclgm_target_prices_independent_black_reprice(joint):

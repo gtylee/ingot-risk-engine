@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.model_inputs.minimal_setup import MinimalSetupRunModelContext
 from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.minimal_setup_market import MinimalSetupRunMarketContext
@@ -123,6 +125,7 @@ def build_minimal_setup_eurgbp_fx_vol(
     source_input: Path | MinimalSetupRequest,
     gbp_pin_input: Path | None = None,
     *, market_context: MinimalSetupRunMarketContext | None = None,
+    model_context: MinimalSetupRunModelContext | None = None,
 ) -> MinimalFxVolClosure:
     """Resolve raw EURGBP ATM inputs and price source targets with generic Black."""
     request = source_input if isinstance(source_input, MinimalSetupRequest) else None
@@ -254,17 +257,39 @@ def build_minimal_setup_eurgbp_fx_vol(
         raise UnsupportedInputError("FX spot quote must be positive")
     _value(vol_node, "./FXSpotID", spot_reference, "FX volatility spot reference")
 
-    simulation = ET.fromstring(source_files["simulation.xml"])
+    simulation_sha256 = sha256(source_files["simulation.xml"]).hexdigest()
+    if model_context is None:
+        simulation_model = parse_ore_simulation_model(source_files["simulation.xml"])
+    else:
+        if model_context.source_simulation_sha256 != simulation_sha256:
+            raise UnsupportedInputError(
+                "FX target source differs from the resolved simulation model context")
+        simulation_model = model_context.model
     foreign, domestic = source_foreign, source_domestic
-    model = _one(simulation,
-        f".//ForeignExchangeModels/CrossCcyLGM[@foreignCcy='{foreign}']", "FX calibration model")
-    _value(model, "./DomesticCcy", domestic, "FX domestic currency")
-    _value(model, "./CalibrationType", "Bootstrap", "FX calibration type")
-    _value(model, "./Sigma/Calibrate", "Y", "FX sigma calibration flag")
-    _value(model, "./Sigma/ParamType", "Piecewise", "FX sigma parameter type")
-    tenor_text = (_one(model, "./CalibrationOptions/Expiries", "FX target expiries").text or "").strip()
+    matches = tuple(item for item in simulation_model.cross_asset.fx_models
+                    if item.foreign_currency == foreign)
+    if len(matches) != 1:
+        raise UnsupportedInputError("one selected source FX calibration model is required")
+    model = matches[0]
+
+    def model_value(path: str, label: str, expected: str | None = None) -> str:
+        try:
+            value = model.value(path)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"source FX model is missing {label}") from exc
+        if expected is not None and value != expected:
+            raise UnsupportedInputError(f"{label} differs from pinned MinimalSetup source")
+        return value
+
+    if model.domestic_currency != domestic:
+        raise UnsupportedInputError("FX domestic currency differs from selected FX spot")
+    model_value("CalibrationType", "FX calibration type", "Bootstrap")
+    model_value("Sigma/Calibrate", "FX sigma calibration flag", "Y")
+    model_value("Sigma/ParamType", "FX sigma parameter type", "Piecewise")
+    tenor_text = model_value("CalibrationOptions/Expiries", "FX target expiries").strip()
     tenors = tuple(part.strip() for part in tenor_text.split(",") if part.strip())
-    strikes = (_one(model, "./CalibrationOptions/Strikes", "FX target strikes").text or "").strip()
+    strikes = model_value("CalibrationOptions/Strikes", "FX target strikes",
+                          expected="")
     if not tenors or strikes:
         raise UnsupportedInputError("source FX targets must have explicit expiries and ATMF strikes")
     pricing = ET.fromstring(source_files["pricingengine.xml"])

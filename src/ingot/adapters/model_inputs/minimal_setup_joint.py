@@ -8,7 +8,8 @@ from math import isfinite
 from pathlib import Path
 
 from ingot.adapters.model_inputs.minimal_setup import (
-    load_minimal_setup_simulation, resolve_minimal_setup_lgm_calibration,
+    MinimalSetupRunModelContext, resolve_minimal_setup_lgm_calibration,
+    resolve_minimal_setup_run_model_context,
 )
 from ingot.adapters.minimal_setup_market import (
     MinimalSetupRunMarketContext, build_minimal_setup_gbp_fx_closure,
@@ -32,7 +33,8 @@ def calibrate_minimal_setup_joint(
                                  through_date: date = date(2060, 1, 1),
                                  max_alpha: float = 0.2,
                                  max_sigma: float = 0.5,
-                                 market_context: MinimalSetupRunMarketContext | None = None
+                                 market_context: MinimalSetupRunMarketContext | None = None,
+                                 model_context: MinimalSetupRunModelContext | None = None,
                                  ) -> MinimalSetupJointCalibration:
     """Resolve and independently fit the source EUR/GBP LGM and GBPEUR FX model."""
     request = eur_source_input if isinstance(eur_source_input, MinimalSetupRequest) else None
@@ -45,18 +47,26 @@ def calibrate_minimal_setup_joint(
         if gbp_source_input is None:
             raise ValueError("both raw source roots are required for joint calibration")
         eur_root, gbp_root = Path(eur_source_input), Path(gbp_source_input)
+    if model_context is None:
+        model_context = resolve_minimal_setup_run_model_context(eur_root)
+    else:
+        model_context.validate_source_input(eur_root)
+    model_context.validate_source_input(gbp_root)
     eur_actual = build_minimal_setup_actual_eur_basket(
         eur_root, through_date=through_date, market_context=market_context)
-    gbp_basket = build_minimal_gbp_swaption_basket(gbp_root, market_context=market_context)
+    gbp_basket = build_minimal_gbp_swaption_basket(
+        gbp_root, market_context=market_context, model_context=model_context)
     fx_targets = build_minimal_setup_eurgbp_fx_vol(
         eur_root, None if request is not None else gbp_root,
-        market_context=market_context)
+        market_context=market_context, model_context=model_context)
     eur_model = resolve_minimal_setup_lgm_calibration(
-        eur_root, "EUR", eur_actual.discount.source.day_counter)
+        eur_root, "EUR", eur_actual.discount.source.day_counter,
+        model_context=model_context)
     gbp_model = resolve_minimal_setup_lgm_calibration(
-        gbp_root, "GBP", gbp_basket.discount_curve.day_counter)
-    model_input = load_minimal_setup_simulation(eur_root)
-    simulation_sha = model_input.source_sha256
+        gbp_root, "GBP", gbp_basket.discount_curve.day_counter,
+        model_context=model_context)
+    model_input = model_context.model
+    simulation_sha = model_context.source_simulation_sha256
     if (eur_actual.discount.reference_date != gbp_basket.discount_curve.reference_date
             or fx_targets.asof != eur_actual.discount.reference_date
             or dict(eur_actual.basket.source_hashes).get("simulation.xml") != simulation_sha
@@ -76,9 +86,15 @@ def calibrate_minimal_setup_joint(
         eur_raw.model_reference_date, eur_raw.kappa)
     eur_params, gbp_params = eur_fit.params, gbp_raw.params
     cross_asset = model_input.cross_asset
-    corr = cross_asset.correlation
-    if cross_asset.currencies != (eur_fit.currency, gbp_raw.currency):
+    if (cross_asset.currencies != (eur_fit.currency, gbp_raw.currency)
+            or len(cross_asset.fx_models) != 1
+            or (cross_asset.fx_models[0].foreign_currency,
+                cross_asset.fx_models[0].domestic_currency)
+               != (gbp_raw.currency, eur_fit.currency)):
         raise ValueError("resolved ORE IR currency order differs from the two calibration baskets")
+    fx_factors = (f"IR:{eur_fit.currency}", f"IR:{gbp_raw.currency}",
+                  f"FX:{gbp_raw.currency}{eur_fit.currency}")
+    corr = model_context.correlation_for(fx_factors, require_explicit_pairs=True)
     fx_fit = _fit_source_fx(fx_targets.targets, eur_params, gbp_params,
         eur_actual.discount.source, gbp_basket.discount_curve, corr,
         max_sigma=max_sigma)
