@@ -1,4 +1,6 @@
+from dataclasses import replace
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -10,6 +12,12 @@ from ingot.adapters.ore_collateral_request import (
     resolve_ore_symmetric_mpor_request,
 )
 from ingot.collateral import MporCloseoutHorizon
+from ingot.collateral.ore_request_types import (
+    GeneratedOutputArtifact,
+    SourceRunBinding,
+    VerifiedSourceRunEvidence,
+)
+from ingot.scenario_identity import ScenarioIdentity
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "exposure_with_collateral" / "Input"
 
@@ -110,10 +118,153 @@ def test_source_cube_lineage_is_bound_but_runtime_artifact_availability_is_not_c
 
     with pytest.raises(UnsupportedOreCollateralRequest, match="source_trade_cube_content=configured_not_loaded"):
         request.require_source_prerequisites()
-    verified = {name: f"verified:{name}" for name in prereqs}
-    request.require_source_prerequisites(verified)
-    with pytest.raises(UnsupportedOreCollateralRequest, match="unknown source prerequisite"):
-        request.require_source_prerequisites({"invented_artifact": "verified"})
+    arbitrary_strings = {name: f"verified:{name}" for name in prereqs}
+    with pytest.raises(UnsupportedOreCollateralRequest, match="truthy strings are not evidence"):
+        request.require_source_prerequisites(arbitrary_strings)
+
+
+def synthetic_source_run_evidence(request):
+    lineage = request.source_lineage
+    path_ids = tuple(range(lineage.simulation_samples))
+    identity = ScenarioIdentity(
+        run_id="synthetic-ingot-run-001",
+        base_currency=lineage.producer_base_currency,
+        measure_currency=lineage.producer_base_currency,
+        measure="riskNeutral",
+        clock_reference_date=lineage.producer_asof_date,
+        day_counter="ACT/365F",
+        path_ids=path_ids,
+    )
+    ordered_dates = (lineage.producer_asof_date, date(2016, 2, 19), date(2016, 3, 4))
+    cube_bytes = b"synthetic generated INGOT trade cube\n"
+    scenario_bytes = b"synthetic generated INGOT scenario data\n"
+    binding = SourceRunBinding.for_run(
+        identity=identity,
+        ordered_dates=ordered_dates,
+        ordered_path_ids=path_ids,
+        producer_request_sha256=lineage.producer_request_sha256,
+        expected_sibling_request_sha256=lineage.expected_sibling_request_sha256,
+        market_source_lineage_sha256=lineage.market_source_lineage_sha256,
+        trade_cube_sha256=sha256(cube_bytes).hexdigest(),
+        scenario_data_sha256=sha256(scenario_bytes).hexdigest(),
+    )
+    return VerifiedSourceRunEvidence(
+        identity=identity,
+        ordered_dates=ordered_dates,
+        ordered_path_ids=path_ids,
+        run_binding=binding,
+        trade_cube=GeneratedOutputArtifact(
+            role="trade_cube",
+            relative_path=lineage.expected_cube_artifact,
+            content=cube_bytes,
+            run_binding=binding,
+        ),
+        scenario_data=GeneratedOutputArtifact(
+            role="scenario_data",
+            relative_path=lineage.expected_scenario_artifact,
+            content=scenario_bytes,
+            run_binding=binding,
+        ),
+    )
+
+
+def test_typed_source_evidence_binds_artifact_bytes_identity_axes_and_sibling_request():
+    request = resolve()
+    evidence = synthetic_source_run_evidence(request)
+
+    evidence.validate_against(request.source_lineage)
+    assert evidence.trade_cube.sha256 == "442a61ce2fbd9a4013a78021accd100d7997fa592bcd01dc690e7447657dcacd"
+    assert evidence.scenario_data.sha256 != evidence.trade_cube.sha256
+    with pytest.raises(UnsupportedOreCollateralRequest, match="daily_netting_marks=not_materialized"):
+        request.require_source_prerequisites(evidence)
+
+
+@pytest.mark.parametrize(
+    ("binding_field", "value", "message"),
+    [
+        ("expected_sibling_request_sha256", "0" * 64, "identity or ordered lineage binding"),
+        ("market_source_lineage_sha256", "1" * 64, "identity or ordered lineage binding"),
+        ("producer_request_sha256", "2" * 64, "identity or ordered lineage binding"),
+    ],
+)
+def test_source_evidence_rejects_mismatched_request_or_market_lineage(binding_field, value, message):
+    request = resolve()
+    evidence = synthetic_source_run_evidence(request)
+    wrong_binding = replace(evidence.run_binding, **{binding_field: value})
+    evidence = replace(evidence, run_binding=wrong_binding)
+    with pytest.raises(UnsupportedOreCollateralRequest, match=message):
+        evidence.validate_against(request.source_lineage)
+
+
+def test_source_evidence_rejects_changed_sibling_and_market_source_inputs():
+    request = resolve()
+    evidence = synthetic_source_run_evidence(request)
+    source_hashes = dict(request.source_lineage.source_sha256)
+
+    changed_sibling_hashes = dict(source_hashes)
+    changed_sibling_hashes["consumer_netting_xml"] = "a" * 64
+    changed_sibling = replace(
+        request.source_lineage,
+        source_sha256=tuple(sorted(changed_sibling_hashes.items())),
+    )
+    with pytest.raises(UnsupportedOreCollateralRequest, match="ordered lineage binding"):
+        evidence.validate_against(changed_sibling)
+
+    changed_market_hashes = dict(source_hashes)
+    changed_market_hashes["producer_ore_xml"] = "b" * 64
+    changed_market = replace(
+        request.source_lineage,
+        source_sha256=tuple(sorted(changed_market_hashes.items())),
+    )
+    with pytest.raises(UnsupportedOreCollateralRequest, match="ordered lineage binding"):
+        evidence.validate_against(changed_market)
+
+
+def test_source_evidence_rejects_date_order_and_identity_axis_mismatches():
+    request = resolve()
+    evidence = synthetic_source_run_evidence(request)
+    with pytest.raises(UnsupportedOreCollateralRequest, match="start at producer as-of"):
+        replace(evidence, ordered_dates=(date(2016, 2, 6), date(2016, 2, 19))).validate_against(
+            request.source_lineage,
+        )
+    with pytest.raises(UnsupportedOreCollateralRequest, match="strictly increasing"):
+        replace(evidence, ordered_dates=(request.asof_date, date(2016, 2, 19), date(2016, 2, 19))).validate_against(
+            request.source_lineage,
+        )
+    with pytest.raises(UnsupportedOreCollateralRequest, match="clock date does not match"):
+        wrong_identity = replace(evidence.identity, clock_reference_date=date(2016, 2, 6))
+        replace(evidence, identity=wrong_identity).validate_against(request.source_lineage)
+    with pytest.raises(UnsupportedOreCollateralRequest, match="identity or ordered lineage binding"):
+        wrong_identity = replace(evidence.identity, run_id="different-source-run")
+        replace(evidence, identity=wrong_identity).validate_against(request.source_lineage)
+
+
+def test_source_evidence_rejects_reordered_paths_missing_artifacts_and_wrong_artifact_path():
+    request = resolve()
+    evidence = synthetic_source_run_evidence(request)
+    swapped = (1, 0) + evidence.ordered_path_ids[2:]
+    with pytest.raises(UnsupportedOreCollateralRequest, match="path IDs do not match"):
+        replace(evidence, ordered_path_ids=swapped).validate_against(request.source_lineage)
+    with pytest.raises(UnsupportedOreCollateralRequest, match="missing generated trade_cube"):
+        replace(evidence, trade_cube=None).validate_against(request.source_lineage)
+    wrong_path = replace(evidence.trade_cube, relative_path="Output/other/cube.csv.gz")
+    with pytest.raises(UnsupportedOreCollateralRequest, match="does not match the bound source artifact"):
+        replace(evidence, trade_cube=wrong_path).validate_against(request.source_lineage)
+    wrong_binding = replace(evidence.scenario_data.run_binding, run_id="another-run")
+    wrong_scenario = replace(evidence.scenario_data, run_binding=wrong_binding)
+    with pytest.raises(UnsupportedOreCollateralRequest, match="run lineage does not match"):
+        replace(evidence, scenario_data=wrong_scenario).validate_against(request.source_lineage)
+    altered_bytes = replace(evidence.scenario_data, content=b"different output bytes\n")
+    with pytest.raises(UnsupportedOreCollateralRequest, match="bytes do not match the bound artifact digest"):
+        replace(evidence, scenario_data=altered_bytes).validate_against(request.source_lineage)
+
+
+def test_generated_artifacts_require_nonempty_bytes_and_safe_relative_paths():
+    binding = synthetic_source_run_evidence(resolve()).run_binding
+    with pytest.raises(ValueError, match="non-empty bytes"):
+        GeneratedOutputArtifact("trade_cube", "Output/cube.csv.gz", b"", binding)
+    with pytest.raises(ValueError, match="normalized relative POSIX path"):
+        GeneratedOutputArtifact("trade_cube", "../cube.csv.gz", b"bytes", binding)
 
 
 def test_synthetic_alternate_netting_xml_preserves_directional_terms_and_fails_kernel_adaptation(tmp_path):
