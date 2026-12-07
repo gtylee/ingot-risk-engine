@@ -48,7 +48,10 @@ def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
             continue
         for entry in family:
             identity = ",".join(f"{name}={value}" for name, value in sorted(entry.attrib.items()))
-            inventory.append(f"{family.tag}/{identity or entry.tag}")
+            label = f"{family.tag}/{identity or entry.tag}"
+            inventory.append(label)
+            if entry.find("./ParConversion") is not None:
+                inventory.append(f"{label}/control=ParConversion")
 
     scoped_root = ET.Element("SensitivityAnalysis")
     for control in ("ComputeGamma", "UseSpreadedTermStructures", "ParConversionExcludes",
@@ -98,13 +101,16 @@ def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
     if cross_source is not None:
         selected_cross = ET.Element("CrossGammaFilter")
         for pair_node in cross_source.findall("./Pair"):
-            parts = tuple(part.strip() for part in (pair_node.text or "").split(","))
+            pair_text = (pair_node.text or "").strip()
+            parts = tuple(part.strip() for part in pair_text.split(","))
             if len(parts) != 2:
-                continue
+                raise UnsupportedSensitivityError("cross-gamma source pair must name two factor prefixes")
             if (any(prefix.startswith(parts[0]) or parts[0].startswith(prefix) for prefix in prefixes)
                     and any(prefix.startswith(parts[1]) or parts[1].startswith(prefix)
                             for prefix in prefixes)):
                 selected_cross.append(deepcopy(pair_node))
+            else:
+                inventory.append(f"CrossGammaFilter/pair={pair_text}")
         if list(selected_cross):
             scoped_root.append(selected_cross)
     return (parse_sensitivity_xml(ET.tostring(scoped_root, encoding="unicode")),
@@ -187,5 +193,5 @@ def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
         f"{shift.family}/{shift.qualifier_attribute}={shift.qualifier}"
         for shift in selected_shifts
     }
-    excluded = tuple(sorted(label for label in inventory if label not in selected_labels))
+    excluded = tuple(sorted(set(label for label in inventory if label not in selected_labels)))
     return MarketRiskSensitivitySelection(registry, resolved, tuple(selected_pairs), families, excluded)

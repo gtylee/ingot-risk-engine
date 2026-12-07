@@ -178,8 +178,14 @@ The EUR 10Y gamma replay is +0.93534 versus +0.94 saved; the USD 10Y gamma is
 the replay base is 179361.4056 EUR, leaving the measured -1.0344 EUR gap.
 Focused tests independently apply EUR 10Y and EUR 15Y node moves together, and
 independently replay the selected FX spot node. The typed node result is
-available from `reprice_market_risk_node_scope`; it does not publish an ORE CSV
-or the FX trade-currency subrows.
+available from `reprice_market_risk_node_scope`. The report-input adapter
+projects it into the shared typed ORE sensitivity row schema, and the report
+serializer returns the configured sensitivity CSV with the selected source
+trade ID plus a coverage sidecar derived from that output filename. The sidecar
+retains the 23 excluded trade IDs, omitted risk factors and cross-gamma filters,
+par conversion entries, deferred controls, and active output files. These
+artifacts are available to a caller; engine/CLI publication is not wired. FX
+trade-currency subrows remain unsupported.
 
 This remains a bounded source repricing slice. Original cashflow and curve
 reports, par conversion, index and other risk families, other trades, model
