@@ -36,6 +36,26 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
     settlement must be present as an exact grid date. The first date is only
     the opening balance (default zero) and does not trigger a call.
     """
+    result, _ = _collateral_paths_with_snapshots(
+        dates, values, schedule, terms, frozen_dates=frozen_dates,
+        cancel_pending_dates=cancel_pending_dates, stop_after=stop_after,
+        initial_vm=initial_vm,
+    )
+    return result
+
+
+def _collateral_paths_with_snapshots(
+    dates, values, schedule: MarginEventSchedule, terms: CsaTerms, *,
+    snapshot_dates=(), frozen_dates=(), cancel_pending_dates=(), stop_after=None,
+    initial_vm: float = 0.0,
+) -> tuple[CollateralStatePaths, dict[date, tuple[float, ...]]]:
+    """Run the ledger once and optionally retain settled balances before calls.
+
+    A snapshot at a call date reflects remuneration and due settlements on the
+    date, before that date's margin call. This is the collateral balance for an
+    alternative default at that date: the default-date call is suppressed and
+    pending transfers are cancelled after due settlements.
+    """
     dates = tuple(dates)
     if dates != schedule.dates:
         raise ValueError("value and margin schedule dates must match exactly; interpolation is unsupported")
@@ -44,6 +64,9 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
     if terms.minimum_transfer_amount < 0:
         raise ValueError("minimum transfer amount must be non-negative")
     index = {d: i for i, d in enumerate(dates)}
+    snapshot_dates = set(snapshot_dates)
+    if not snapshot_dates.issubset(index):
+        raise ValueError("collateral snapshot dates must lie on the exact value grid")
     calls = set(schedule.call_dates)
     frozen_dates = set(frozen_dates)
     cancel_pending_dates = set(cancel_pending_dates)
@@ -55,6 +78,7 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
     pending = []  # (due date, per-path signed amount)
     prev = dates[0]
     s_rows, p_rows, t_rows = [], [], []
+    snapshots: dict[date, tuple[float, ...]] = {}
     for i, day in enumerate(dates):
         target = [target_collateral(vals[i][p], terms) for p in range(paths)]
         if stop_after is not None and day > stop_after:
@@ -69,6 +93,8 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
             for transfer in due:
                 settled = [x + y for x, y in zip(settled, transfer)]
             pending = [(d, a) for d, a in pending if d != day]
+        if day in snapshot_dates:
+            snapshots[day] = tuple(settled)
         if day in calls and day not in frozen_dates:
             current_pending = [sum(amount[p] for _, amount in pending) for p in range(paths)]
             transfers = [target[p] - settled[p] - current_pending[p] for p in range(paths)]
@@ -87,4 +113,5 @@ def collateral_paths(dates, values, schedule: MarginEventSchedule, terms: CsaTer
         p_rows.append(tuple(sum(amount[p] for _, amount in pending) for p in range(paths)))
         t_rows.append(tuple(target))
         prev = day
-    return CollateralStatePaths(dates, tuple(s_rows), tuple(p_rows), tuple(t_rows), terms.currency)
+    result = CollateralStatePaths(dates, tuple(s_rows), tuple(p_rows), tuple(t_rows), terms.currency)
+    return result, snapshots

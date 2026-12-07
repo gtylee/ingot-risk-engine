@@ -4,7 +4,7 @@ from __future__ import annotations
 from ingot.scenario_identity import ScenarioIdentity
 from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
                     CollateralizedCloseoutPaths, _matrix, _validate_identity_currency)
-from .margin import collateral_paths, remuneration_factor
+from .margin import _collateral_paths_with_snapshots, remuneration_factor
 
 
 def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSchedule,
@@ -44,18 +44,33 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
     if (gap_cashflows.default_dates != closeout_schedule.default_dates
             or gap_cashflows.closeout_dates != closeout_schedule.closeout_dates):
         raise ValueError("gap cashflow axes must exactly match the closeout schedule")
+    # Each default is an alternative scenario. At an earlier default date,
+    # calls on that date are suppressed for its own scenario; later scenarios
+    # survive that date, so its call must still affect their common prefix.
+    # Snapshot settled balances before each call in one ledger pass. The last
+    # default is frozen in that pass because no scenario needs a later call,
+    # preserving the rule that calls after default cannot demand future dates.
+    # Pending amounts are absent from each snapshot and therefore cancelled at
+    # that event; they remain in the shared state only for later surviving
+    # alternatives.
+    last_default = closeout_schedule.default_dates[-1]
+    _, settled_at_default = _collateral_paths_with_snapshots(
+        dates, vals, margin_schedule, terms,
+        snapshot_dates=closeout_schedule.default_dates,
+        frozen_dates=(last_default,), cancel_pending_dates=(last_default,),
+        stop_after=last_default, initial_vm=initial_vm,
+    )
     exposures, frozen_rows = [], []
-    for event, (default, closeout) in enumerate(zip(closeout_schedule.default_dates, closeout_schedule.closeout_dates)):
-        di, ci = index[default], index[closeout]
-        # Defaults are alternative scenarios. Earlier scheduled calls survive in
-        # every later scenario; only this scenario's own default-date call is frozen.
-        states = collateral_paths(dates, vals, margin_schedule, terms,
-                                  frozen_dates=(default,), cancel_pending_dates=(default,),
-                                  stop_after=default, initial_vm=initial_vm)
+    for event, (default, closeout) in enumerate(zip(
+            closeout_schedule.default_dates, closeout_schedule.closeout_dates)):
+        ci = index[closeout]
+        # Due transfers settle and the settled balance accrues on the default
+        # date. The pre-call snapshot suppresses that date's call; pending
+        # transfers never enter the frozen balance and are cancelled at default.
+        settled = settled_at_default[default]
         collateral_at_close = tuple(x * remuneration_factor(terms.remuneration_rate,
                                                             (closeout - default).days)
-                                    for x in states.settled[di])
-        # Only unsettled transfers due by default have entered settled[di]; all others are cancelled.
+                                    for x in settled)
         frozen_rows.append(collateral_at_close)
         exposures.append(tuple(vals[ci][p] + gap_cashflows.amounts[event][p] - collateral_at_close[p]
                                for p in range(len(vals[ci]))))
