@@ -1,6 +1,8 @@
+from collections import Counter
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 
@@ -10,6 +12,9 @@ import pytest
 from ingot.adapters.market_inputs.exposure_eur import (
     ExposureEurSourceError, ExposureEurSources, build_exposure_eur_closure,
 )
+from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 
 RAW = Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
 SOURCES = ExposureEurSources(RAW/'curveconfig.xml',RAW/'conventions.xml',RAW/'market_20160205.txt')
@@ -38,6 +43,71 @@ def test_pinned_source_curve_selection_dates_and_residuals():
     assert result.pillars[-1].maturity == date(2066,2,9)
     # Source selects EUR1D to discount EUR3M swaps; projection differs.
     assert abs(result.eur1d.discount(ql.Date(9,2,2026))-result.eur3m.discount(ql.Date(9,2,2026))) > 1e-5
+
+
+def test_live_helper_cashflows_preserve_eur_roles_and_quotes():
+    result = build_exposure_eur_closure(SOURCES)
+    groups = result.rate_helper_cashflows
+    assert len(groups) == 59
+    assert sum(len(group.cashflows) for group in groups) == 1_495
+    assert Counter(group.helper_type for group in groups) == {
+        "Deposit": 5, "OIS": 31, "FRA": 8, "Swap": 15,
+    }
+    assert {(group.curve_id, group.quote_key) for group in groups} == {
+        (pillar.curve, pillar.key) for pillar in result.pillars
+    }
+    assert all(group.base_currency == "EUR"
+               and dict(group.fx_rates_to_base) == {"EUR": 1.0}
+               and all(row.currency == "EUR" for row in group.cashflows)
+               for group in groups)
+
+    # EUR3M swaps project on EUR3M but the configured EUR1D curve discounts.
+    for group in groups:
+        if group.curve_id != "EUR3M" or group.helper_type != "Swap":
+            continue
+        for row in group.cashflows:
+            pay_date = ql.Date(row.pay_date.day, row.pay_date.month, row.pay_date.year)
+            assert row.discount_factor == pytest.approx(result.eur1d.discount(pay_date), abs=1e-14)
+        sample = group.cashflows[0]
+        pay_date = ql.Date(sample.pay_date.day, sample.pay_date.month, sample.pay_date.year)
+        assert abs(sample.discount_factor - result.eur3m.discount(pay_date)) > 1e-8
+
+
+def test_resolved_swap_quote_change_recalibrates_curve_and_cashflows():
+    result = build_exposure_eur_closure(SOURCES)
+    request = SimpleNamespace(curve_config_file=SOURCES.curveconfig,
+                               conventions_file=SOURCES.conventions)
+    spec = resolve_curve_specs(request, {"EUR1D", "EUR3M"})["EUR3M"]
+    quote_ids = {item.quote_id for item in spec.quote_specs}
+    quotes = read_quotes(SOURCES.market.read_bytes(), quote_ids, SOURCES.asof)
+    target = next(key for key in quotes
+                  if key.startswith("IR_SWAP/") and key.endswith("/2Y"))
+    quotes[target] += 0.0001
+
+    settings = ql.Settings.instance()
+    previous_date = settings.evaluationDate
+    previous_at_par = ql.IborCoupon.usingAtParCoupons()
+    settings.evaluationDate = ql.Date.from_date(SOURCES.asof)
+    ql.IborCoupon.createAtParCoupons()
+    try:
+        changed = build_helper_curve_with_cashflows(
+            SOURCES.asof, spec, quotes, dependency_curves={"EUR1D": result.eur1d},
+        )
+    finally:
+        settings.evaluationDate = previous_date
+        if previous_at_par:
+            ql.IborCoupon.createAtParCoupons()
+        else:
+            ql.IborCoupon.createIndexedCoupons()
+
+    changed_pillar = next(pillar for pillar in changed.pillars if pillar.quote_key == target)
+    baseline_pillar = next(pillar for pillar in result.pillars if pillar.key == target)
+    assert changed_pillar.quote == quotes[target] == baseline_pillar.quote + 0.0001
+    at = ql.Date(9, 2, 2026)
+    assert changed.curve.discount(at) != result.eur3m.discount(at)
+    changed_group = next(group for group in changed.cashflows if group.quote_key == target)
+    baseline_group = next(group for group in result.rate_helper_cashflows if group.quote_key == target)
+    assert changed_group.cashflows != baseline_group.cashflows
 
 
 def test_independent_cashflow_repricing_all_quotes():

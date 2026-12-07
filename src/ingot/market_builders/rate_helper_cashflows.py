@@ -1,15 +1,16 @@
-"""Snapshot cashflows from calibrated ordinary QuantLib rate helpers."""
+"""Typed, source-agnostic snapshots from live calibrated QuantLib helpers."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
 import math
+from typing import Mapping
 
 import QuantLib as ql
 
 
 @dataclass(frozen=True, slots=True)
-class CurveBuildingRateHelperCashflow:
+class RateHelperCashflow:
     """One already valued row from a calibrated QuantLib rate helper."""
 
     leg_no: int
@@ -58,8 +59,8 @@ class CurveBuildingRateHelperCashflow:
 
 
 @dataclass(frozen=True, slots=True)
-class CurveBuildingRawRateHelperCashflowGroup:
-    """Computed local helper rows bound to their selected source curve."""
+class RateHelperCashflowGroup:
+    """Computed helper rows bound to their selected curve and FX role."""
 
     curve_id: str
     helper_type: str
@@ -67,7 +68,7 @@ class CurveBuildingRawRateHelperCashflowGroup:
     fx_rates_to_base: tuple[tuple[str, float], ...]
     quote_key: str
     pillar_date: date
-    cashflows: tuple[CurveBuildingRateHelperCashflow, ...]
+    cashflows: tuple[RateHelperCashflow, ...]
 
     def __post_init__(self) -> None:
         base = self.base_currency.upper()
@@ -85,8 +86,8 @@ class CurveBuildingRawRateHelperCashflowGroup:
                 or base not in {currency for currency, _ in rates}
                 or not currencies <= {currency for currency, _ in rates}
                 or not rows or len(keys) != len(set(keys))
-                or any(not isinstance(row, CurveBuildingRateHelperCashflow) for row in rows)):
-            raise ValueError("raw rate-helper cashflow group is incomplete")
+                or any(not isinstance(row, RateHelperCashflow) for row in rows)):
+            raise ValueError("rate-helper cashflow group is incomplete")
         object.__setattr__(self, "base_currency", base)
         object.__setattr__(self, "fx_rates_to_base", rates)
         object.__setattr__(self, "cashflows", rows)
@@ -107,7 +108,7 @@ def rate_helper_cashflows(
     curve: ql.YieldTermStructure,
     discount_curve: ql.YieldTermStructure,
     base_currency: str,
-) -> CurveBuildingRawRateHelperCashflowGroup | None:
+) -> RateHelperCashflowGroup | None:
     """Snapshot supported helper instruments before their temporary curve expires."""
     helper_types = {
         "DepositRateHelper": "Deposit",
@@ -126,14 +127,14 @@ def rate_helper_cashflows(
     report_discount_curve = (
         curve if helper_type in {"Deposit", "FRA"} else discount_curve
     )
-    rows: list[CurveBuildingRateHelperCashflow] = []
+    rows: list[RateHelperCashflow] = []
 
     def discount_factor(pay_date: ql.Date) -> float:
         return 0.0 if pay_date < asof else float(report_discount_curve.discount(pay_date))
 
     def notional_flow(leg_no: int, cashflow_no: int, pay_date: ql.Date,
                       amount_per_unit: float) -> None:
-        rows.append(CurveBuildingRateHelperCashflow(
+        rows.append(RateHelperCashflow(
             leg_no, cashflow_no, _as_date(pay_date), currency,
             amount_per_unit * 1_000_000.0, discount_factor(pay_date), "Notional",
         ))
@@ -176,7 +177,7 @@ def rate_helper_cashflows(
             else float(coupon.accruedAmount(asof)) * payer_sign
             * (1_000_000.0 / nominal)
         )
-        rows.append(CurveBuildingRateHelperCashflow(
+        rows.append(RateHelperCashflow(
             leg_no, cashflow_no, _as_date(flow.date()), currency, amount,
             discount_factor(flow.date()), flow_type, rate, accrual,
             _as_date(coupon.accrualStartDate()), _as_date(coupon.accrualEndDate()),
@@ -193,7 +194,7 @@ def rate_helper_cashflows(
         ql.setCouponPricer([coupon], ql.BlackIborCouponPricer())
         coupon_flow(0, 1, coupon, 1.0)
         notional_flow(0, 2, end, 1.0)
-        notional_flow(0, 3, start, -1.0)
+        notional_flow(0, 3, asof, -1.0)
     elif helper_type == "FRA":
         if index_hint is None:
             raise ValueError(f"{quote_key} FRA helper has no resolved index")
@@ -209,7 +210,7 @@ def rate_helper_cashflows(
                     fixing_value_override=implied_rate)
         notional_flow(0, 2, end, 1.0)
         notional_flow(0, 3, start, -1.0)
-        rows.append(CurveBuildingRateHelperCashflow(
+        rows.append(RateHelperCashflow(
             1, 1, _as_date(end), currency, -quote * accrual * 1_000_000.0,
             discount_factor(end), "Interest", quote, accrual,
             _as_date(start), _as_date(end), 0.0, None, None, 1_000_000.0,
@@ -236,7 +237,68 @@ def rate_helper_cashflows(
                     spread_override=implied_spread if leg_no == 0 else 0.0,
                 )
 
-    return CurveBuildingRawRateHelperCashflowGroup(
+    return RateHelperCashflowGroup(
         curve_id, helper_type, currency, ((currency, 1.0),), quote_key,
         _as_date(helper.latestDate()), tuple(rows),
     )
+
+
+def rate_helper_cashflow_group_to_dict(group: RateHelperCashflowGroup) -> dict:
+    """Serialize the immutable worker value without QuantLib objects."""
+    return {
+        "curve_id": group.curve_id,
+        "helper_type": group.helper_type,
+        "base_currency": group.base_currency,
+        "fx_rates_to_base": group.fx_rates_to_base,
+        "quote_key": group.quote_key,
+        "pillar_date": group.pillar_date.isoformat(),
+        "cashflows": [{
+            "leg_no": row.leg_no,
+            "cashflow_no": row.cashflow_no,
+            "pay_date": row.pay_date.isoformat(),
+            "currency": row.currency,
+            "amount": row.amount,
+            "discount_factor": row.discount_factor,
+            "flow_type": row.flow_type,
+            "coupon": row.coupon,
+            "accrual": row.accrual,
+            "accrual_start_date": row.accrual_start_date.isoformat()
+                if row.accrual_start_date else None,
+            "accrual_end_date": row.accrual_end_date.isoformat()
+                if row.accrual_end_date else None,
+            "accrued_amount": row.accrued_amount,
+            "fixing_date": row.fixing_date.isoformat() if row.fixing_date else None,
+            "fixing_value": row.fixing_value,
+            "notional": row.notional,
+        } for row in group.cashflows],
+    }
+
+
+def rate_helper_cashflow_group_from_dict(data: Mapping) -> RateHelperCashflowGroup:
+    """Restore a validated immutable helper ledger from worker data."""
+    return RateHelperCashflowGroup(
+        data["curve_id"], data["helper_type"], data["base_currency"],
+        tuple(tuple(item) for item in data["fx_rates_to_base"]), data["quote_key"],
+        date.fromisoformat(data["pillar_date"]),
+        tuple(RateHelperCashflow(
+            row["leg_no"], row["cashflow_no"], date.fromisoformat(row["pay_date"]),
+            row["currency"], row["amount"], row["discount_factor"], row["flow_type"],
+            row["coupon"], row["accrual"],
+            date.fromisoformat(row["accrual_start_date"])
+                if row["accrual_start_date"] else None,
+            date.fromisoformat(row["accrual_end_date"])
+                if row["accrual_end_date"] else None,
+            row["accrued_amount"],
+            date.fromisoformat(row["fixing_date"]) if row["fixing_date"] else None,
+            row["fixing_value"], row["notional"],
+        ) for row in data["cashflows"]),
+    )
+
+
+__all__ = [
+    "RateHelperCashflow",
+    "RateHelperCashflowGroup",
+    "rate_helper_cashflows",
+    "rate_helper_cashflow_group_to_dict",
+    "rate_helper_cashflow_group_from_dict",
+]

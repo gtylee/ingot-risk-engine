@@ -12,10 +12,10 @@ from typing import Mapping
 
 from ingot.adapters.market_inputs.curvebuilding_raw import (
     CurveBuildingRawCashflowGroup,
-    CurveBuildingRawRateHelperCashflowGroup,
     CurveBuildingRawSources,
     build_curvebuilding_raw_curves,
 )
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.adapters.market_inputs.exposure_eur import (
     ExposureEurSources,
     build_exposure_eur_closure,
@@ -74,7 +74,7 @@ class DiscountRatioCurveInputs:
     helper_count_by_curve: tuple[tuple[str, int], ...]
     max_abs_helper_residual: float
     helper_cashflows: tuple[CurveBuildingRawCashflowGroup, ...] = ()
-    rate_helper_cashflows: tuple[CurveBuildingRawRateHelperCashflowGroup, ...] = ()
+    rate_helper_cashflows: tuple[RateHelperCashflowGroup, ...] = ()
 
     def __post_init__(self) -> None:
         curves = dict(self.curves)
@@ -260,7 +260,7 @@ def build_discount_ratio_curve_inputs(
     return DiscountRatioCurveInputs(
         coverage, curves, selected_tuple, calibrations, report, helper_counts, max_error,
         raw.helper_cashflows,
-        raw.rate_helper_cashflows,
+        raw.rate_helper_cashflows + eur.rate_helper_cashflows + usd.rate_helper_cashflows,
     )
 
 

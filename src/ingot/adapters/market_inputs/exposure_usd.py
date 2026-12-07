@@ -17,8 +17,14 @@ from types import SimpleNamespace
 import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+from ingot.market_builders.rate_helper_cashflows import (
+    RateHelperCashflowGroup,
+    rate_helper_cashflow_group_from_dict,
+    rate_helper_cashflow_group_to_dict,
+)
 
 
 class ExposureUsdSourceError(ValueError):
@@ -53,12 +59,26 @@ class ExposureUsdClosure:
     source_sha256: tuple[tuple[str, str], ...]
     quote_key_sha256: str
     curve_economic_signatures: tuple[tuple[str, tuple], ...]
+    rate_helper_cashflows: tuple[RateHelperCashflowGroup, ...]
 
     def __post_init__(self) -> None:
         signatures = _usd_curve_economic_signatures(self.usd1d, self.usd3m)
         if self.curve_economic_signatures != signatures:
             raise ExposureUsdSourceError(
                 "USD curve nodes differ from their frozen source-built economics")
+        groups = tuple(self.rate_helper_cashflows)
+        expected = {(pillar.curve, pillar.key, pillar.maturity, pillar.segment)
+                    for pillar in self.pillars}
+        actual = {(group.curve_id, group.quote_key, group.pillar_date, group.helper_type)
+                  for group in groups}
+        if (actual != expected or len(actual) != len(groups)
+                or any(group.base_currency != "USD"
+                       or dict(group.fx_rates_to_base) != {"USD": 1.0}
+                       or any(row.currency != "USD" for row in group.cashflows)
+                       for group in groups)):
+            raise ExposureUsdSourceError(
+                "USD helper cashflows are incomplete or have an unselected currency role")
+        object.__setattr__(self, "rate_helper_cashflows", groups)
 
     def assert_source_curves_unchanged(self) -> None:
         """Reject changed nodes or interpolation terms despite retained source hashes."""
@@ -138,19 +158,28 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
     asof = ql.Date.from_date(sources.asof)
     ql.Settings.instance().evaluationDate = asof
     try:
-        first = build_ore_helper_curve(
-            asof=sources.asof, curve_id='USD1D',
-            curve_config_file=sources.curveconfig,
-            conventions_file=sources.conventions, market_file=sources.market)
-        second = build_ore_helper_curve(
-            asof=sources.asof, curve_id="USD3M",
-            curve_config_file=sources.curveconfig,
-            conventions_file=sources.conventions, market_file=sources.market,
-            dependency_curves={"USD1D": first.curve})
+        specs = resolve_curve_specs(
+            SimpleNamespace(curve_config_file=sources.curveconfig,
+                             conventions_file=sources.conventions),
+            {"USD1D", "USD3M"},
+        )
+        quote_ids = {item.quote_id for spec in specs.values() for item in spec.quote_specs}
+        quotes = read_quotes(sources.market.read_bytes(), quote_ids, sources.asof)
+        first_quotes = {item.quote_id: quotes[item.quote_id]
+                        for item in specs["USD1D"].quote_specs}
+        second_quotes = {item.quote_id: quotes[item.quote_id]
+                         for item in specs["USD3M"].quote_specs}
+        first = build_helper_curve_with_cashflows(
+            sources.asof, specs["USD1D"], first_quotes,
+        )
+        second = build_helper_curve_with_cashflows(
+            sources.asof, specs["USD3M"], second_quotes,
+            dependency_curves={"USD1D": first.curve},
+        )
         segment_by_quote = {
             quote_id: segment.segment_type
-            for closure in (first, second)
-            for segment in closure.spec.helper_segments
+            for spec in (specs["USD1D"], specs["USD3M"])
+            for segment in spec.helper_segments
             for quote_id in segment.quote_ids
         }
         pillars = tuple(ExposureUsdPillar(
@@ -162,7 +191,9 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
         key_hash = sha256('\n'.join(p.key for p in pillars).encode()).hexdigest()
         return ExposureUsdClosure(
             sources.asof, first.curve, second.curve, pillars, hashes, key_hash,
-            _usd_curve_economic_signatures(first.curve, second.curve))
+            _usd_curve_economic_signatures(first.curve, second.curve),
+            first.cashflows + second.cashflows,
+        )
     finally:
         ql.Settings.instance().evaluationDate = previous
         if previous_at_par:
@@ -200,6 +231,7 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
              for p in result['pillars']),
         tuple(tuple(x) for x in result['source_sha256']), result['quote_key_sha256'],
         _usd_curve_economic_signatures(usd1d, usd3m),
+        tuple(rate_helper_cashflow_group_from_dict(x) for x in result['rate_helper_cashflows']),
     )
 
 
@@ -216,6 +248,8 @@ def _worker() -> None:
                          maturity=p.maturity.isoformat(), implied_quote=p.implied_quote,
                          residual=p.residual) for p in result.pillars],
         'source_sha256': result.source_sha256, 'quote_key_sha256': result.quote_key_sha256,
+        'rate_helper_cashflows': [rate_helper_cashflow_group_to_dict(x)
+                                  for x in result.rate_helper_cashflows],
     }))
 
 

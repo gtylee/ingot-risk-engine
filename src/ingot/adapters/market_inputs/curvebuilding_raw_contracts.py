@@ -13,8 +13,8 @@ import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.resettable_cross_currency import ResettableBasisHelperCashflows
-from ingot.adapters.market_inputs.curvebuilding_raw_rate_cashflows import (
-    CurveBuildingRawRateHelperCashflowGroup,
+from ingot.market_builders.rate_helper_cashflows import (
+    RateHelperCashflowGroup,
     rate_helper_cashflows,
 )
 
@@ -87,7 +87,7 @@ class CurveBuildingRawClosure:
     source_sha256: tuple[tuple[str, str], ...]
     recipe: str
     helper_cashflows: tuple[CurveBuildingRawCashflowGroup, ...] = ()
-    rate_helper_cashflows: tuple[CurveBuildingRawRateHelperCashflowGroup, ...] = ()
+    rate_helper_cashflows: tuple[RateHelperCashflowGroup, ...] = ()
 
     def __post_init__(self) -> None:
         nodes = tuple(
@@ -281,7 +281,7 @@ def _bootstrap(
     cashflow_base_currency: str | None = None,
     cashflow_discount_curve: ql.YieldTermStructure | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[CurveBuildingRawPillar, ...],
-           tuple[CurveBuildingRawRateHelperCashflowGroup, ...]]:
+           tuple[RateHelperCashflowGroup, ...]]:
     rows = tuple((key, quote, helper,
                   10000.0 if key.startswith("FXFWD/") else 1.0)
                  for key, quote, helper, *_ in entries)

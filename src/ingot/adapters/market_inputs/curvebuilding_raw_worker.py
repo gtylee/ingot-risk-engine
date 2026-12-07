@@ -15,7 +15,6 @@ from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawClosure,
     CurveBuildingRawError,
     CurveBuildingRawPillar,
-    CurveBuildingRawRateHelperCashflowGroup,
     CurveBuildingRawSources,
     _ASOF,
     _as_date,
@@ -33,8 +32,9 @@ from ingot.adapters.market_inputs.curvebuilding_raw_validation import (
 )
 from ingot.adapters.market_inputs.curvebuilding_raw_cross_currency import _cross_currency_curves
 from ingot.adapters.market_inputs.curvebuilding_raw_domestic import _domestic_helpers
-from ingot.adapters.market_inputs.curvebuilding_raw_rate_cashflows import (
-    CurveBuildingRateHelperCashflow,
+from ingot.market_builders.rate_helper_cashflows import (
+    RateHelperCashflow,
+    RateHelperCashflowGroup,
 )
 
 def _build_in_process(sources: CurveBuildingRawSources) -> CurveBuildingRawClosure:
@@ -295,12 +295,12 @@ def _helper_cashflow_group(row: dict) -> CurveBuildingRawCashflowGroup:
     )
 
 
-def _rate_helper_cashflow_group(row: dict) -> CurveBuildingRawRateHelperCashflowGroup:
-    return CurveBuildingRawRateHelperCashflowGroup(
+def _rate_helper_cashflow_group(row: dict) -> RateHelperCashflowGroup:
+    return RateHelperCashflowGroup(
         row["curve_id"], row["helper_type"], row["base_currency"],
         tuple(tuple(item) for item in row["fx_rates_to_base"]), row["quote_key"],
         date.fromisoformat(row["pillar_date"]),
-        tuple(CurveBuildingRateHelperCashflow(
+        tuple(RateHelperCashflow(
             flow["leg_no"], flow["cashflow_no"], date.fromisoformat(flow["pay_date"]),
             flow["currency"], flow["amount"], flow["discount_factor"], flow["flow_type"],
             flow["coupon"], flow["accrual"],

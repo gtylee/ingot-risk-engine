@@ -404,7 +404,7 @@ def build_curvebuilding_discountratio_example(
             "todaysmarketcalibration_cashflows.csv is incomplete: computed "
             f"{computed_ledger_count} RateHelper ledgers ({computed_row_count} rows), "
             f"including {len(curve_inputs.helper_cashflows)} resettable cross-currency "
-            f"and {len(curve_inputs.rate_helper_cashflows)} ordinary domestic ledgers; "
+            f"and {len(curve_inputs.rate_helper_cashflows)} ordinary single-currency ledgers; "
             f"{missing_helper_count} selected RateHelper ledgers still lack typed "
             "cashflow diagnostics"
         ),)

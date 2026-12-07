@@ -107,13 +107,13 @@ def test_original_discount_ratio_example_closes_all_selected_curves(example):
     assert not coverage.blocked_columns
     assert not example.complete
     assert example.unsupported_outputs == (
-        "todaysmarketcalibration_cashflows.csv is incomplete: computed 85 RateHelper "
-        "ledgers (6161 rows), including 11 resettable cross-currency and 74 ordinary "
-        "domestic ledgers; 117 selected RateHelper ledgers still lack typed cashflow "
+        "todaysmarketcalibration_cashflows.csv is incomplete: computed 186 RateHelper "
+        "ledgers (8919 rows), including 11 resettable cross-currency and 175 ordinary "
+        "single-currency ledgers; 16 selected RateHelper ledgers still lack typed cashflow "
         "diagnostics",
     )
     assert example.market_calibration_cashflows_report is None
-    assert len(example.computed_helper_cashflows) == 6_161
+    assert len(example.computed_helper_cashflows) == 8_919
     resettable_rows = tuple(row for row in example.computed_helper_cashflows
                             if row.rate_helper_type == "XCCY Resettable Swap")
     assert len(resettable_rows) == 2_998
@@ -123,18 +123,23 @@ def test_original_discount_ratio_example_closes_all_selected_curves(example):
     ordinary_rows = tuple(row for row in example.computed_helper_cashflows
                           if row.rate_helper_type != "XCCY Resettable Swap")
     assert Counter(row.rate_helper_type for row in ordinary_rows) == {
-        "Deposit": 27,
-        "FRA": 42,
-        "OIS": 496,
-        "Swap": 624,
+        "Deposit": 57,
+        "FRA": 114,
+        "OIS": 1_136,
+        "Swap": 2_640,
         "Tenor Basis Swap": 1_974,
     }
-    assert len({(row.market_object_id, row.md_label) for row in ordinary_rows}) == 74
-    assert {row.market_object_id for row in ordinary_rows} == {"GBP1D", "GBP3M", "GBP6M"}
-    assert all(row.base_currency == "GBP" and row.fx_rate_local_base == 1.0
+    assert len({(row.market_object_id, row.md_label) for row in ordinary_rows}) == 175
+    expected_currencies = {
+        "GBP1D": "GBP", "GBP3M": "GBP", "GBP6M": "GBP",
+        "EUR1D": "EUR", "EUR3M": "EUR", "USD1D": "USD", "USD3M": "USD",
+    }
+    assert {row.market_object_id for row in ordinary_rows} == set(expected_currencies)
+    assert all(row.base_currency == expected_currencies[row.market_object_id]
+               and row.fx_rate_local_base == 1.0
                for row in ordinary_rows)
     assert len({(row.market_object_id, row.md_label, row.leg_no, row.cashflow_no)
-                for row in example.computed_helper_cashflows}) == 6_161
+                for row in example.computed_helper_cashflows}) == 8_919
     assert all(row.present_value == pytest.approx(row.amount * row.discount_factor, abs=1e-8)
                for row in example.computed_helper_cashflows)
     assert dict(example.report_output_names) == {

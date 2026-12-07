@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -37,6 +38,34 @@ def test_pinned_source_hashes_quotes_pillars_and_residuals():
     assert result.pillars[20].maturity == date(2016, 2, 16)
     assert result.pillars[28].maturity == date(2018, 2, 9)
     assert result.pillars[-1].maturity == date(2046, 2, 9)
+
+
+def test_live_helper_cashflows_preserve_usd_roles_and_quotes():
+    result = build_exposure_usd_closure(SOURCES)
+    groups = result.rate_helper_cashflows
+    assert len(groups) == 42
+    assert sum(len(group.cashflows) for group in groups) == 1_263
+    assert Counter(group.helper_type for group in groups) == {
+        "Deposit": 5, "OIS": 19, "FRA": 4, "Swap": 14,
+    }
+    assert {(group.curve_id, group.quote_key) for group in groups} == {
+        (pillar.curve, pillar.key) for pillar in result.pillars
+    }
+    assert all(group.base_currency == "USD"
+               and dict(group.fx_rates_to_base) == {"USD": 1.0}
+               and all(row.currency == "USD" for row in group.cashflows)
+               for group in groups)
+
+    # USD3M swaps project on USD3M but the configured USD1D curve discounts.
+    for group in groups:
+        if group.curve_id != "USD3M" or group.helper_type != "Swap":
+            continue
+        for row in group.cashflows:
+            pay_date = ql.Date(row.pay_date.day, row.pay_date.month, row.pay_date.year)
+            assert row.discount_factor == pytest.approx(result.usd1d.discount(pay_date), abs=1e-14)
+        sample = group.cashflows[0]
+        pay_date = ql.Date(sample.pay_date.day, sample.pay_date.month, sample.pay_date.year)
+        assert abs(sample.discount_factor - result.usd3m.discount(pay_date)) > 1e-8
 
 
 def test_independent_short_deposit_and_forward_checks():

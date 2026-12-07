@@ -8,10 +8,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
-    CurveBuildingRawCashflowGroup,
-    CurveBuildingRawRateHelperCashflowGroup,
-)
+from ingot.adapters.market_inputs.curvebuilding_raw_contracts import CurveBuildingRawCashflowGroup
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.adapters.report_inputs.curvebuilding_contracts import CurveBuildingCurvesCoverage
 from ingot.adapters.report_inputs.curvebuilding_discountratio_contracts import UnsupportedDiscountRatioExample
 from ingot.conventions.indices import make_index
@@ -110,7 +108,7 @@ def _resettable_helper_cashflows(
 
 
 def _rate_helper_cashflows(
-    groups: tuple[CurveBuildingRawRateHelperCashflowGroup, ...],
+    groups: tuple[RateHelperCashflowGroup, ...],
 ) -> tuple[CalibrationCashflow, ...]:
     """Bind already computed ordinary helper rows to the established report type."""
     rows: list[CalibrationCashflow] = []

@@ -16,8 +16,14 @@ from types import SimpleNamespace
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_usd import _date, _PINNED_SHA256
-from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+from ingot.market_builders.rate_helper_cashflows import (
+    RateHelperCashflowGroup,
+    rate_helper_cashflow_group_from_dict,
+    rate_helper_cashflow_group_to_dict,
+)
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 
 
@@ -51,6 +57,22 @@ class ExposureEurClosure:
     pillars: tuple[ExposureEurPillar, ...]
     source_sha256: tuple[tuple[str, str], ...]
     quote_key_sha256: str
+    rate_helper_cashflows: tuple[RateHelperCashflowGroup, ...]
+
+    def __post_init__(self) -> None:
+        groups = tuple(self.rate_helper_cashflows)
+        expected = {(pillar.curve, pillar.key, pillar.maturity, pillar.segment)
+                    for pillar in self.pillars}
+        actual = {(group.curve_id, group.quote_key, group.pillar_date, group.helper_type)
+                  for group in groups}
+        if (actual != expected or len(actual) != len(groups)
+                or any(group.base_currency != "EUR"
+                       or dict(group.fx_rates_to_base) != {"EUR": 1.0}
+                       or any(row.currency != "EUR" for row in group.cashflows)
+                       for group in groups)):
+            raise ExposureEurSourceError(
+                "EUR helper cashflows are incomplete or have an unselected currency role")
+        object.__setattr__(self, "rate_helper_cashflows", groups)
 
 
 def _validate(s: ExposureEurSources) -> None:
@@ -81,17 +103,27 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
     ql.Settings.instance().evaluationDate = asof
     ql.IborCoupon.createAtParCoupons()
     try:
-        first = build_ore_helper_curve(
-            asof=s.asof, curve_id="EUR1D", curve_config_file=s.curveconfig,
-            conventions_file=s.conventions, market_file=s.market)
-        second = build_ore_helper_curve(
-            asof=s.asof, curve_id="EUR3M", curve_config_file=s.curveconfig,
-            conventions_file=s.conventions, market_file=s.market,
-            dependency_curves={"EUR1D": first.curve})
+        specs = resolve_curve_specs(
+            SimpleNamespace(curve_config_file=s.curveconfig, conventions_file=s.conventions),
+            {"EUR1D", "EUR3M"},
+        )
+        quote_ids = {item.quote_id for spec in specs.values() for item in spec.quote_specs}
+        quotes = read_quotes(s.market.read_bytes(), quote_ids, s.asof)
+        first_quotes = {item.quote_id: quotes[item.quote_id]
+                        for item in specs["EUR1D"].quote_specs}
+        second_quotes = {item.quote_id: quotes[item.quote_id]
+                         for item in specs["EUR3M"].quote_specs}
+        first = build_helper_curve_with_cashflows(
+            s.asof, specs["EUR1D"], first_quotes,
+        )
+        second = build_helper_curve_with_cashflows(
+            s.asof, specs["EUR3M"], second_quotes,
+            dependency_curves={"EUR1D": first.curve},
+        )
         segment_by_quote = {
             quote_id: segment.segment_type
-            for closure in (first, second)
-            for segment in closure.spec.helper_segments
+            for spec in (specs["EUR1D"], specs["EUR3M"])
+            for segment in spec.helper_segments
             for quote_id in segment.quote_ids
         }
         pillars = tuple(ExposureEurPillar(
@@ -103,7 +135,9 @@ def _build(s: ExposureEurSources) -> ExposureEurClosure:
                        for name in ("curveconfig", "conventions", "market"))
         return ExposureEurClosure(
             s.asof, first.curve, second.curve, pillars, hashes,
-            sha256("\n".join(p.key for p in pillars).encode()).hexdigest())
+            sha256("\n".join(p.key for p in pillars).encode()).hexdigest(),
+            first.cashflows + second.cashflows,
+        )
     finally:
         ql.Settings.instance().evaluationDate = previous_date
         if previous_at_par:
@@ -129,7 +163,8 @@ def build_exposure_eur_closure(s: ExposureEurSources) -> ExposureEurClosure:
         ).to_quantlib(ql.Actual365Fixed())
     return ExposureEurClosure(date.fromisoformat(data['asof']),curve('eur1d'),curve('eur3m'),
         tuple(ExposureEurPillar(x['curve'],x['segment'],x['key'],x['quote'],date.fromisoformat(x['maturity']),x['residual']) for x in data['pillars']),
-        tuple(tuple(x) for x in data['source_sha256']),data['quote_key_sha256'])
+        tuple(tuple(x) for x in data['source_sha256']),data['quote_key_sha256'],
+        tuple(rate_helper_cashflow_group_from_dict(x) for x in data['rate_helper_cashflows']))
 
 
 def _worker() -> None:
@@ -140,7 +175,8 @@ def _worker() -> None:
         return [(_date(d).isoformat(),float(v)) for d,v in zip(curve.dates(),curve.discounts())]
     print(json.dumps(dict(asof=result.asof.isoformat(),eur1d=nodes(result.eur1d),eur3m=nodes(result.eur3m),
         pillars=[dict(curve=p.curve,segment=p.segment,key=p.key,quote=p.quote,maturity=p.maturity.isoformat(),residual=p.residual) for p in result.pillars],
-        source_sha256=result.source_sha256,quote_key_sha256=result.quote_key_sha256)))
+        source_sha256=result.source_sha256,quote_key_sha256=result.quote_key_sha256,
+        rate_helper_cashflows=[rate_helper_cashflow_group_to_dict(x) for x in result.rate_helper_cashflows])))
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--worker']:
