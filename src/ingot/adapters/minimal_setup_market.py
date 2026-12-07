@@ -5,10 +5,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.adapters.minimal_setup_market_source import _assemble_source_market
+from ingot.adapters.minimal_setup_market_source import (
+    _SourceMarketAssembly, _assemble_source_market,
+)
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.curve_views import ModelClockCurveView
 from ingot.errors import UnsupportedInputError
@@ -47,9 +51,79 @@ class MinimalSetupGbpFxClosure:
     selected_configuration: str
 
 
+@dataclass(frozen=True, slots=True)
+class MinimalSetupRoleMarketContext:
+    """Economics resolved once for one explicitly selected ORE market role."""
+
+    role_name: str
+    role_signature: tuple
+    eur: MinimalSetupEurClosure
+    gbp_fx: MinimalSetupGbpFxClosure
+
+    def __post_init__(self) -> None:
+        if (not self.role_name or not self.role_signature
+                or self.eur.snapshot.asof != self.gbp_fx.asof
+                or dict(self.eur.source_hashes) != dict(self.gbp_fx.source_hashes)
+                or self.eur.snapshot.selected_market_role is None
+                or self.eur.snapshot.selected_market_role.role != self.role_name
+                or self.gbp_fx.selected_configuration != self.eur.resolved_configuration):
+            raise ValueError("MinimalSetup role context has inconsistent market economics")
+
+
+@dataclass(frozen=True, slots=True)
+class MinimalSetupRunMarketContext:
+    """Immutable run-scoped resolved markets, kept separate by selected role."""
+
+    entrypoint: Path
+    source_sha256: tuple[tuple[str, str], ...]
+    roles: Mapping[str, MinimalSetupRoleMarketContext]
+
+    def __post_init__(self) -> None:
+        source = tuple(sorted((str(name), str(digest)) for name, digest in self.source_sha256))
+        roles = dict(self.roles)
+        source_by_name = dict(source)
+        if (not source or len({name for name, _ in source}) != len(source)
+                or any(len(digest) != 64 for _, digest in source)
+                or not roles or set(roles) != {value.role_name for value in roles.values()}
+                or any(dict(value.eur.source_hashes) != dict(value.gbp_fx.source_hashes)
+                       for value in roles.values())
+                or any(source_by_name.get(name) != digest
+                       for value in roles.values()
+                       for name, digest in value.eur.source_hashes)):
+            raise ValueError("MinimalSetup run market context is incomplete")
+        object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
+        object.__setattr__(self, "source_sha256", source)
+        object.__setattr__(self, "roles", MappingProxyType(roles))
+
+    def validate(self, request: MinimalSetupRequest) -> None:
+        request.validate_source_files()
+        if (request.ore_file != self.entrypoint
+                or tuple(sorted(request.source_sha256.items())) != self.source_sha256):
+            raise ValueError("MinimalSetup run market context belongs to different source bytes")
+        for name, context in self.roles.items():
+            selected = request.resolved_market_roles.get(name)
+            if selected is None or _role_signature(selected) != context.role_signature:
+                raise ValueError(f"MinimalSetup market role changed after resolution: {name}")
+
+    def role(self, role_name: str) -> MinimalSetupRoleMarketContext:
+        try:
+            return self.roles[role_name]
+        except KeyError as exc:
+            raise ValueError(f"MinimalSetup run context has no selected {role_name!r} market role") from exc
+
+def _role_signature(role) -> tuple:
+    return (role.role, role.requested_configuration, role.selected_configuration,
+            tuple((section, mapping.selected_id,
+                   tuple(sorted(mapping.values.items())),
+                   tuple(sorted(mapping.source_ids.items())))
+                  for section, mapping in sorted(role.objects.items())))
+
+
 def _validate_eur_zero_recipe(assembly: _SourceMarketAssembly) -> None:
-    selected_ids = set(assembly.snapshot.currency_discount_curves.values()) | {
-        assembly.snapshot.index_forward_curves["EUR-EURIBOR-6M"]}
+    selected_ids = {
+        assembly.snapshot.currency_discount_curves["EUR"],
+        assembly.snapshot.index_forward_curves["EUR-EURIBOR-6M"],
+    }
     for curve_id in selected_ids:
         spec = assembly.snapshot.curve_specs[curve_id]
         convention = spec.zero_convention
@@ -65,46 +139,24 @@ def _validate_eur_zero_recipe(assembly: _SourceMarketAssembly) -> None:
             raise UnsupportedInputError("selected EUR direct-zero source requires a one-year pillar")
 
 
-def build_minimal_setup_eur_closure(source_input: Path | MinimalSetupRequest, *,
-                                    required_currencies: tuple[str, ...] = ("EUR",),
-                                    market_role_name: str = "pricing",
-                                    ) -> MinimalSetupEurClosure:
-    """Resolve the original EUR source roles through the ORE pricing selector."""
-    if required_currencies != ("EUR",):
-        raise UnsupportedInputError("bounded MinimalSetup EUR source closure requires explicit EUR")
-    direct_request = isinstance(source_input, MinimalSetupRequest)
-    assembly = _assemble_source_market(
-        source_input, required_currencies=("EUR",),
-        required_indices=("EUR-EONIA", "EUR-EURIBOR-6M"),
-        expected_selector=None if direct_request else _EUR_SOURCE_SELECTOR,
-        expected_resolved_configuration="default",
-        market_role_name=market_role_name)
-    if (assembly.pricing_role.selected_configuration != "default"
-            or assembly.snapshot.index_forward_curves["EUR-EONIA"]
-            != assembly.snapshot.currency_discount_curves["EUR"]
-            or assembly.snapshot.index_forward_curves["EUR-EURIBOR-6M"]
-            == assembly.snapshot.currency_discount_curves["EUR"]):
+def _eur_closure_from_assembly(assembly: _SourceMarketAssembly) -> MinimalSetupEurClosure:
+    snapshot = assembly.snapshot
+    if (snapshot.index_forward_curves["EUR-EONIA"]
+            != snapshot.currency_discount_curves["EUR"]
+            or snapshot.index_forward_curves["EUR-EURIBOR-6M"]
+            == snapshot.currency_discount_curves["EUR"]):
         raise UnsupportedInputError("selected EUR pricing roles differ from supported source topology")
     _validate_eur_zero_recipe(assembly)
+    role = assembly.pricing_role
     return MinimalSetupEurClosure(
-        assembly.snapshot, assembly.market,
-        assembly.pricing_role.requested_configuration,
-        assembly.pricing_role.selected_configuration, assembly.graph_digest,
+        snapshot, assembly.market, role.requested_configuration,
+        role.selected_configuration, assembly.graph_digest,
         assembly.source_hashes, assembly.quote_residuals)
 
 
-def build_minimal_setup_gbp_fx_closure(
-    source_input: Path | MinimalSetupRequest,
-    *, market_role_name: str = "pricing",
+def _gbp_fx_closure_from_assembly(
+    assembly: _SourceMarketAssembly,
 ) -> MinimalSetupGbpFxClosure:
-    """Resolve the pinned GBP curves and EUR/GBP spot through ORE role mappings."""
-    direct_request = isinstance(source_input, MinimalSetupRequest)
-    assembly = _assemble_source_market(
-        source_input, required_currencies=("EUR", "GBP"),
-        required_indices=("GBP-SONIA", "GBP-LIBOR-6M", "GBP-LIBOR-3M"),
-        required_fx_pairs=(("EUR", "GBP"),),
-        expected_selector=None if direct_request else _GBP_SOURCE_SELECTOR,
-        expected_resolved_configuration="default", market_role_name=market_role_name)
     snapshot = assembly.snapshot
     gbp_discount = snapshot.currency_discount_curves["GBP"]
     gbp_projection = snapshot.index_forward_curves["GBP-LIBOR-6M"]
@@ -131,10 +183,79 @@ def build_minimal_setup_gbp_fx_closure(
         ("fx:EURGBP", snapshot.selected_market_role.objects["FxSpots"].values["EURGBP"]),
     )
     return MinimalSetupGbpFxClosure(
-        snapshot.asof, gbp_curve, projection_curve,
-        snapshot.fx_spots[("EUR", "GBP")], maturity_date,
-        quote_values, quote_residuals, role_values,
+        snapshot.asof, gbp_curve, projection_curve, snapshot.fx_spots[("EUR", "GBP")],
+        maturity_date, quote_values, quote_residuals, role_values,
         assembly.source_hashes, assembly.pricing_role.selected_configuration)
+
+
+def build_minimal_setup_run_market_context(
+    request: MinimalSetupRequest,
+    *, role_names: tuple[str, ...] = ("pricing", "lgmcalibration", "fxcalibration"),
+) -> MinimalSetupRunMarketContext:
+    """Resolve one full source market per selected role for a single ORE run.
+
+    Each role is built independently from its selected mappings. EUR and GBP
+    views within a role share one parsed snapshot and one QL market build.
+    """
+    if not isinstance(request, MinimalSetupRequest):
+        raise TypeError("a resolved MinimalSetupRequest is required")
+    request.validate_source_files()
+    if not role_names or len(set(role_names)) != len(role_names):
+        raise ValueError("MinimalSetup run context requires unique explicit market roles")
+    contexts: dict[str, MinimalSetupRoleMarketContext] = {}
+    for role_name in role_names:
+        role = request.resolved_market_roles.get(role_name)
+        if role is None:
+            raise UnsupportedInputError(f"MinimalSetup has no resolved {role_name!r} market role")
+        assembly = _assemble_source_market(
+            request,
+            required_currencies=("EUR", "GBP"),
+            required_indices=("EUR-EONIA", "EUR-EURIBOR-6M", "GBP-SONIA",
+                              "GBP-LIBOR-6M", "GBP-LIBOR-3M"),
+            required_fx_pairs=(("EUR", "GBP"),),
+            expected_selector=None,
+            expected_resolved_configuration=role.selected_configuration,
+            market_role_name=role_name,
+        )
+        contexts[role_name] = MinimalSetupRoleMarketContext(
+            role_name, _role_signature(role), _eur_closure_from_assembly(assembly),
+            _gbp_fx_closure_from_assembly(assembly))
+    return MinimalSetupRunMarketContext(
+        request.ore_file, tuple(sorted(request.source_sha256.items())), contexts)
+
+
+def build_minimal_setup_eur_closure(source_input: Path | MinimalSetupRequest, *,
+                                    required_currencies: tuple[str, ...] = ("EUR",),
+                                    market_role_name: str = "pricing",
+                                    ) -> MinimalSetupEurClosure:
+    """Resolve the original EUR source roles through the ORE pricing selector."""
+    if required_currencies != ("EUR",):
+        raise UnsupportedInputError("bounded MinimalSetup EUR source closure requires explicit EUR")
+    direct_request = isinstance(source_input, MinimalSetupRequest)
+    assembly = _assemble_source_market(
+        source_input, required_currencies=("EUR",),
+        required_indices=("EUR-EONIA", "EUR-EURIBOR-6M"),
+        expected_selector=None if direct_request else _EUR_SOURCE_SELECTOR,
+        expected_resolved_configuration="default",
+        market_role_name=market_role_name)
+    if assembly.pricing_role.selected_configuration != "default":
+        raise UnsupportedInputError("selected EUR pricing roles differ from supported source topology")
+    return _eur_closure_from_assembly(assembly)
+
+
+def build_minimal_setup_gbp_fx_closure(
+    source_input: Path | MinimalSetupRequest,
+    *, market_role_name: str = "pricing",
+) -> MinimalSetupGbpFxClosure:
+    """Resolve the pinned GBP curves and EUR/GBP spot through ORE role mappings."""
+    direct_request = isinstance(source_input, MinimalSetupRequest)
+    assembly = _assemble_source_market(
+        source_input, required_currencies=("EUR", "GBP"),
+        required_indices=("GBP-SONIA", "GBP-LIBOR-6M", "GBP-LIBOR-3M"),
+        required_fx_pairs=(("EUR", "GBP"),),
+        expected_selector=None if direct_request else _GBP_SOURCE_SELECTOR,
+        expected_resolved_configuration="default", market_role_name=market_role_name)
+    return _gbp_fx_closure_from_assembly(assembly)
 
 
 def minimal_setup_model_views(closure: MinimalSetupEurClosure, *, through_date: date):
@@ -159,5 +280,7 @@ def minimal_setup_model_views(closure: MinimalSetupEurClosure, *, through_date: 
 
 
 __all__ = ["MinimalSetupEurClosure", "MinimalSetupGbpFxClosure",
+           "MinimalSetupRoleMarketContext", "MinimalSetupRunMarketContext",
+           "build_minimal_setup_run_market_context",
            "build_minimal_setup_eur_closure", "build_minimal_setup_gbp_fx_closure",
            "minimal_setup_model_views"]

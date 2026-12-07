@@ -20,7 +20,7 @@ from ingot.adapters.scenario_inputs.minimal_setup_diagnostic import (
     MinimalSetupMarketModelDiagnostic, run_minimal_setup_market_model_diagnostic)
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.adapters.minimal_setup_market import (
-    MinimalSetupEurClosure, MinimalSetupGbpFxClosure,
+    MinimalSetupEurClosure, MinimalSetupGbpFxClosure, MinimalSetupRunMarketContext,
     build_minimal_setup_eur_closure, build_minimal_setup_gbp_fx_closure)
 from ingot.adapters.market_inputs.minimal_setup_credit import (
     MinimalSetupCreditFundingClosure, build_minimal_setup_credit_funding_closure)
@@ -63,14 +63,21 @@ class _DeterministicMarketView:
 def _deterministic_market_view(
     native: Path | MinimalSetupRequest,
     pinned: Path | None = None,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> _DeterministicMarketView:
     """Build only the source curves and trade marks used by active reports."""
     if isinstance(native, MinimalSetupRequest):
         if pinned is not None:
             raise ValueError("a resolved MinimalSetup request is a complete source contract")
-        eur = build_minimal_setup_eur_closure(native)
-        gbp = build_minimal_setup_gbp_fx_closure(native)
-        credit = build_minimal_setup_credit_funding_closure(native)
+        if market_context is not None:
+            market_context.validate(native)
+            pricing = market_context.role("pricing")
+            eur, gbp = pricing.eur, pricing.gbp_fx
+        else:
+            eur = build_minimal_setup_eur_closure(native)
+            gbp = build_minimal_setup_gbp_fx_closure(native)
+        credit = build_minimal_setup_credit_funding_closure(
+            native, market_context=market_context)
         portfolio = value_original_minimal_setup_portfolio(
             native, eur_closure=eur, gbp_fx_closure=gbp)
     else:
@@ -221,6 +228,7 @@ def _curve_report_values(market: MinimalSetupMarketModelDiagnostic,
 def render_original_minimal_setup_reports(
     native_input: Path | MinimalSetupRequest,
     pinned_input: Path | None = None,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalSetupReportBundle:
     """Render three computed reports and record the active analytic boundary."""
     resolved_request = (native_input if isinstance(native_input, MinimalSetupRequest)
@@ -237,7 +245,7 @@ def render_original_minimal_setup_reports(
         source = (native/"ore.xml").read_bytes()
     requested,params=_analytic_contract(source)
     if resolved_request is not None:
-        market = _deterministic_market_view(resolved_request)
+        market = _deterministic_market_view(resolved_request, market_context=market_context)
         blocked = (("simulation","original joint EUR/GBP/FX model and cube are not native-equivalent"),
                    ("xva","source pathwise marks, closeout and native CVA gate remain open")) \
             if "simulation" in requested else ()

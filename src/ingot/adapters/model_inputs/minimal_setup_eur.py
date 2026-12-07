@@ -9,6 +9,7 @@ from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.curve_views import ModelClockCurveView
 from ingot.adapters.minimal_setup_market import (
     MinimalSetupEurClosure,
+    MinimalSetupRunMarketContext,
     build_minimal_setup_eur_closure,
     minimal_setup_model_views,
 )
@@ -54,10 +55,17 @@ class MinimalSetupActualCurveBasket:
 
 def build_minimal_setup_actual_eur_basket(
     source_input: str | Path | MinimalSetupRequest, *, through_date: date,
+    market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalSetupActualCurveBasket:
     """Build the source-bounded EUR curves and all eleven quote targets."""
     role_name = "lgmcalibration" if isinstance(source_input, MinimalSetupRequest) else "pricing"
-    closure = build_minimal_setup_eur_closure(source_input, market_role_name=role_name)
+    if market_context is not None:
+        if not isinstance(source_input, MinimalSetupRequest):
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
+        market_context.validate(source_input)
+        closure = market_context.role(role_name).eur
+    else:
+        closure = build_minimal_setup_eur_closure(source_input, market_role_name=role_name)
     discount, projection = minimal_setup_model_views(closure, through_date=through_date)
     basket = resolve_minimal_setup_eur_swaption_basket(source_input, discount, projection)
     return MinimalSetupActualCurveBasket(closure, discount, projection, basket)

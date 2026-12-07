@@ -12,6 +12,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.minimal_setup_market import MinimalSetupRunMarketContext
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 from ingot.errors import UnsupportedInputError
 from ingot.market.minimal_setup_fx_vol import MinimalFxTarget, MinimalFxVolClosure
@@ -121,6 +122,7 @@ def _tenor(text: str) -> ql.Period:
 def build_minimal_setup_eurgbp_fx_vol(
     source_input: Path | MinimalSetupRequest,
     gbp_pin_input: Path | None = None,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalFxVolClosure:
     """Resolve raw EURGBP ATM inputs and price source targets with generic Black."""
     request = source_input if isinstance(source_input, MinimalSetupRequest) else None
@@ -148,6 +150,12 @@ def build_minimal_setup_eurgbp_fx_vol(
         gbp_files = {name: _read(gbp_source / name, f"GBP {name}") for name in (
             "ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",
             "market_20160205_flat.txt")}
+    role_market = None
+    if market_context is not None:
+        if request is None:
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
+        market_context.validate(request)
+        role_market = market_context.role("fxcalibration")
     if request is None:
         for name in ("todaysmarket.xml", "curveconfig.xml", "conventions.xml"):
             if _semantic_xml(source_files[name]) != _semantic_xml(gbp_files[name]):
@@ -167,8 +175,9 @@ def build_minimal_setup_eurgbp_fx_vol(
         role = _market_role(source_files["ore.xml"], market_path)
         gbp_role = _market_role(gbp_files["ore.xml"], gbp_source / "todaysmarket.xml")
     else:
-        role = request.resolved_market_roles["fxcalibration"]
-        gbp_role = request.resolved_market_roles["fxcalibration"]
+        role = (role_market.eur.snapshot.selected_market_role if role_market is not None
+                else request.resolved_market_roles["fxcalibration"])
+        gbp_role = role
     vol_reference = role.objects["FxVolatilities"].values.get("EURGBP")
     if vol_reference != "FXVolatility/EUR/GBP/EURGBP":
         raise UnsupportedInputError("EURGBP volatility role differs from source")
@@ -180,32 +189,48 @@ def build_minimal_setup_eurgbp_fx_vol(
             or gbp_role.objects["IndexForwardingCurves"].values.get("GBP-LIBOR-6M") != "Yield/GBP/GBP6M"):
         raise UnsupportedInputError("selected EUR/GBP curve roles differ from MinimalSetup")
 
-    eur_curve = build_selected_direct_zero_curve(asof=asof, market_role=role,
-        object_section="DiscountingCurves", market_key="EUR",
-        curve_config_file=(request.files["curveconfig.xml"] if request else source / "curveconfig.xml"),
-        conventions_file=(request.files["conventions.xml"] if request else source / "conventions.xml"),
-        market_file=(request.files["market_20160205_flat.txt"] if request else source / "market_20160205_flat.txt"))
-    gbp1d = build_selected_direct_zero_curve(asof=asof, market_role=gbp_role,
-        object_section="DiscountingCurves", market_key="GBP",
-        curve_config_file=(request.files["curveconfig.xml"] if request else gbp_source / "curveconfig.xml"),
-        conventions_file=(request.files["conventions.xml"] if request else gbp_source / "conventions.xml"),
-        market_file=(request.files["market_20160205_flat.txt"] if request else gbp_source / "market_20160205_flat.txt"))
-    gbp6m = build_selected_direct_zero_curve(asof=asof, market_role=gbp_role,
-        object_section="IndexForwardingCurves", market_key="GBP-LIBOR-6M",
-        curve_config_file=(request.files["curveconfig.xml"] if request else gbp_source / "curveconfig.xml"),
-        conventions_file=(request.files["conventions.xml"] if request else gbp_source / "conventions.xml"),
-        market_file=(request.files["market_20160205_flat.txt"] if request else gbp_source / "market_20160205_flat.txt"))
-    market_data_source_name = (request.files["market_20160205_flat.txt"].name
-                               if request is not None else "market_20160205_flat.txt")
-    for selected, raw_files in ((eur_curve, source_files), (gbp1d, gbp_files), (gbp6m, gbp_files)):
-        expected_sources = {
-            "curveconfig.xml": sha256(raw_files["curveconfig.xml"]).hexdigest(),
-            "conventions.xml": sha256(raw_files["conventions.xml"]).hexdigest(),
-            market_data_source_name:
-                sha256(raw_files["market_20160205_flat.txt"]).hexdigest(),
-        }
-        if dict(selected.source_sha256) != expected_sources:
-            raise UnsupportedInputError("direct-zero input changed after FX source validation")
+    if role_market is not None:
+        role_snapshot = role_market.eur.snapshot
+        if (role_snapshot.currency_discount_curves["EUR"] != "EUR1D"
+                or role_snapshot.currency_discount_curves["GBP"] != "GBP1D"
+                or role_snapshot.index_forward_curves["GBP-LIBOR-6M"] != "GBP6M"):
+            raise UnsupportedInputError("resolved FX market context has unsupported curve roles")
+        quote_residuals = dict(role_market.eur.quote_residuals)
+        for curve_id in ("EUR1D", "GBP1D", "GBP6M"):
+            for quote_id, _ in role_snapshot.curve_quotes[curve_id]:
+                if abs(quote_residuals.get(quote_id, float("inf"))) > 1e-10:
+                    raise UnsupportedInputError(
+                        f"source FX curve quote {quote_id} lacks independent repricing")
+        eur_curve_q = role_market.eur.market.discount_curves["EUR"]
+        gbp1d_q = role_market.eur.market.discount_curves["GBP"]
+    else:
+        eur_curve = build_selected_direct_zero_curve(asof=asof, market_role=role,
+            object_section="DiscountingCurves", market_key="EUR",
+            curve_config_file=(request.files["curveconfig.xml"] if request else source / "curveconfig.xml"),
+            conventions_file=(request.files["conventions.xml"] if request else source / "conventions.xml"),
+            market_file=(request.files["market_20160205_flat.txt"] if request else source / "market_20160205_flat.txt"))
+        gbp1d = build_selected_direct_zero_curve(asof=asof, market_role=gbp_role,
+            object_section="DiscountingCurves", market_key="GBP",
+            curve_config_file=(request.files["curveconfig.xml"] if request else gbp_source / "curveconfig.xml"),
+            conventions_file=(request.files["conventions.xml"] if request else gbp_source / "conventions.xml"),
+            market_file=(request.files["market_20160205_flat.txt"] if request else gbp_source / "market_20160205_flat.txt"))
+        gbp6m = build_selected_direct_zero_curve(asof=asof, market_role=gbp_role,
+            object_section="IndexForwardingCurves", market_key="GBP-LIBOR-6M",
+            curve_config_file=(request.files["curveconfig.xml"] if request else gbp_source / "curveconfig.xml"),
+            conventions_file=(request.files["conventions.xml"] if request else gbp_source / "conventions.xml"),
+            market_file=(request.files["market_20160205_flat.txt"] if request else gbp_source / "market_20160205_flat.txt"))
+        market_data_source_name = (request.files["market_20160205_flat.txt"].name
+                                   if request is not None else "market_20160205_flat.txt")
+        for selected, raw_files in ((eur_curve, source_files), (gbp1d, gbp_files), (gbp6m, gbp_files)):
+            expected_sources = {
+                "curveconfig.xml": sha256(raw_files["curveconfig.xml"]).hexdigest(),
+                "conventions.xml": sha256(raw_files["conventions.xml"]).hexdigest(),
+                market_data_source_name:
+                    sha256(raw_files["market_20160205_flat.txt"]).hexdigest(),
+            }
+            if dict(selected.source_sha256) != expected_sources:
+                raise UnsupportedInputError("direct-zero input changed after FX source validation")
+        eur_curve_q, gbp1d_q = eur_curve.result.curve, gbp1d.result.curve
 
     config = ET.fromstring(source_files["curveconfig.xml"])
     vol_node = _one(config, "./FXVolatilities/FXVolatility[CurveId='EURGBP']", "EURGBP volatility curve")
@@ -256,8 +281,8 @@ def build_minimal_setup_eurgbp_fx_vol(
                      for text in tenors)
     target_set = build_fx_black_targets(FxBlackTargetSpec(
         asof, foreign, domestic, 1.0 / source_spot, quote_vol, quote_expiry,
-        calendar, ql.Actual365Fixed(), expiries, eur_curve.result.curve,
-        gbp1d.result.curve, use_domestic_time_for_foreign_curve=True))
+        calendar, ql.Actual365Fixed(), expiries, eur_curve_q,
+        gbp1d_q, use_domestic_time_for_foreign_curve=True))
     targets = tuple(MinimalFxTarget(
         item.expiry_label, item.expiry, item.spot_domestic_per_foreign,
         item.date_forward, item.helper_forward, item.strike, item.volatility,

@@ -10,6 +10,7 @@ import QuantLib as ql
 
 from ingot.adapters.minimal_setup_market import (
     MinimalSetupEurClosure,
+    MinimalSetupRunMarketContext,
     build_minimal_setup_eur_closure,
 )
 from ingot.adapters.minimal_setup_market import (
@@ -263,6 +264,7 @@ def _index_forward_rates(source: object, curve_id: str, curve, pillars):
 def build_minimal_setup_default_yield_calibrations(
     engine_input: str | Path | MinimalSetupRequest,
     gbp_input: str | Path | None = None,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> tuple[SourceBoundYieldCalibration, ...]:
     """Build four selected direct-zero curves from their actual raw snapshots."""
     request = engine_input if isinstance(engine_input, MinimalSetupRequest) else None
@@ -275,10 +277,17 @@ def build_minimal_setup_default_yield_calibrations(
         if gbp_input is None:
             raise ValueError("EUR and GBP raw source roots are required")
         engine, gbp = Path(engine_input), Path(gbp_input)
-    eur = build_minimal_setup_eur_closure(
-        engine, market_role_name="lgmcalibration" if request is not None else "pricing")
-    gbp_closure = build_minimal_setup_gbp_fx_closure(
-        gbp, market_role_name="lgmcalibration" if request is not None else "pricing")
+    if market_context is not None:
+        if request is None:
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
+        market_context.validate(request)
+        calibration = market_context.role("lgmcalibration")
+        eur, gbp_closure = calibration.eur, calibration.gbp_fx
+    else:
+        eur = build_minimal_setup_eur_closure(
+            engine, market_role_name="lgmcalibration" if request is not None else "pricing")
+        gbp_closure = build_minimal_setup_gbp_fx_closure(
+            gbp, market_role_name="lgmcalibration" if request is not None else "pricing")
     if eur.snapshot.asof != gbp_closure.asof:
         raise ValueError("MinimalSetup EUR and GBP source snapshots have different dates")
     if request is None and any((engine / filename).read_bytes() != (gbp / filename).read_bytes()
@@ -297,6 +306,7 @@ def build_minimal_setup_default_yield_calibrations(
 def build_minimal_setup_default_calibration_reports(
     engine_input: str | Path | MinimalSetupRequest,
     gbp_input: str | Path | None = None,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalSetupDefaultCalibrationReports:
     """Render both native market-calibration files from pinned raw source data."""
     request = engine_input if isinstance(engine_input, MinimalSetupRequest) else None
@@ -311,9 +321,10 @@ def build_minimal_setup_default_calibration_reports(
         engine = Path(engine_input)
         market_config = (engine / "todaysmarket.xml").read_bytes()
     manifest = MinimalCalibrationManifest.from_raw_todaysmarket(market_config)
-    yields = build_minimal_setup_default_yield_calibrations(engine_input, gbp_input)
+    yields = build_minimal_setup_default_yield_calibrations(
+        engine_input, gbp_input, market_context=market_context)
     vols = build_minimal_setup_volatility_calibration_objects(
-        engine_input, None if request else gbp_input)
+        engine_input, None if request else gbp_input, market_context=market_context)
     yield_map = {item.curve.curve_id: item for item in yields}
     vol_map_fx = {item.market_object_id: item for item in vols if item.market_object_type == "fxVol"}
     vol_map_ir = {item.market_object_id: item for item in vols if item.market_object_type == "irVol"}

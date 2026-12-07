@@ -28,6 +28,7 @@ from ingot.adapters.report_inputs.minimal_setup_simulation import (
 from ingot.adapters.minimal_setup_request import (
     MinimalSetupRequest, resolve_minimal_setup_request,
 )
+from ingot.adapters.minimal_setup_market import build_minimal_setup_run_market_context
 from ingot.adapters.minimal_setup_outputs import (
     rename_minimal_setup_outputs, write_minimal_setup_outputs,
 )
@@ -68,8 +69,16 @@ def run_original_minimal_setup_cli(
         raise ValueError("MinimalSetup outputPath must not be a symlink")
     output_dir=Path(output_dir).resolve() if output_dir is not None else request.output_root
     run_id=f"minimal-setup-ordinary:{source_sha}:{request.simulation_samples or 0}:{request.simulation_seed or 0}"
-    reports=render_original_minimal_setup_reports(request)
-    calibration_reports=(build_minimal_setup_default_calibration_reports(request)
+    role_names = ["pricing"]
+    if request.output_todays_market_calibration or request.simulation_active:
+        role_names.extend(("lgmcalibration", "fxcalibration"))
+    if request.simulation_active:
+        role_names.append("simulation")
+    market_context = build_minimal_setup_run_market_context(
+        request, role_names=tuple(role_names))
+    reports=render_original_minimal_setup_reports(request, market_context=market_context)
+    calibration_reports=(build_minimal_setup_default_calibration_reports(
+                             request, market_context=market_context)
                          if request.output_todays_market_calibration else None)
     if not request.simulation_active:
         unavailable_report_details=tuple(
@@ -119,7 +128,8 @@ def run_original_minimal_setup_cli(
     from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import (
         run_minimal_setup_joint_xva)
     joint_run=run_minimal_setup_joint_xva(
-        request,path_count=request.simulation_samples,run_id=run_id)
+        request,path_count=request.simulation_samples,run_id=run_id,
+        market_context=market_context)
     xva_reports=postprocess_minimal_setup_joint(joint_run)
     simulation_cube_gzip,scenario_data_gzip=render_minimal_setup_simulation_artifacts(
         joint_run,request.files["simulation.xml"])

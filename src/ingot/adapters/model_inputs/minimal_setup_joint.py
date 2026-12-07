@@ -10,7 +10,9 @@ from pathlib import Path
 from ingot.adapters.model_inputs.minimal_setup import (
     load_minimal_setup_simulation, resolve_minimal_setup_lgm_calibration,
 )
-from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupRunMarketContext, build_minimal_setup_gbp_fx_closure,
+)
 from ingot.adapters.model_inputs.minimal_setup_gbp import build_minimal_gbp_swaption_basket
 from ingot.calibration.minimal_setup.joint.fx import _fit_source_fx
 from ingot.calibration.minimal_setup.joint.gbp import fit_minimal_gbp_ore_prorata
@@ -29,7 +31,9 @@ def calibrate_minimal_setup_joint(
                                  gbp_source_input: str | Path | None = None, *,
                                  through_date: date = date(2060, 1, 1),
                                  max_alpha: float = 0.2,
-                                 max_sigma: float = 0.5) -> MinimalSetupJointCalibration:
+                                 max_sigma: float = 0.5,
+                                 market_context: MinimalSetupRunMarketContext | None = None
+                                 ) -> MinimalSetupJointCalibration:
     """Resolve and independently fit the source EUR/GBP LGM and GBPEUR FX model."""
     request = eur_source_input if isinstance(eur_source_input, MinimalSetupRequest) else None
     if request is not None:
@@ -41,10 +45,12 @@ def calibrate_minimal_setup_joint(
         if gbp_source_input is None:
             raise ValueError("both raw source roots are required for joint calibration")
         eur_root, gbp_root = Path(eur_source_input), Path(gbp_source_input)
-    eur_actual = build_minimal_setup_actual_eur_basket(eur_root, through_date=through_date)
-    gbp_basket = build_minimal_gbp_swaption_basket(gbp_root)
+    eur_actual = build_minimal_setup_actual_eur_basket(
+        eur_root, through_date=through_date, market_context=market_context)
+    gbp_basket = build_minimal_gbp_swaption_basket(gbp_root, market_context=market_context)
     fx_targets = build_minimal_setup_eurgbp_fx_vol(
-        eur_root, None if request is not None else gbp_root)
+        eur_root, None if request is not None else gbp_root,
+        market_context=market_context)
     eur_model = resolve_minimal_setup_lgm_calibration(
         eur_root, "EUR", eur_actual.discount.source.day_counter)
     gbp_model = resolve_minimal_setup_lgm_calibration(
@@ -109,7 +115,8 @@ def calibrate_minimal_setup_joint(
     return MinimalSetupJointCalibration(eur_fit, gbp_raw, fx_fit,
         eur_params, gbp_params, eur_actual.discount.source,
         gbp_path_curve, build_minimal_setup_joint_spot(
-            request if request is not None else gbp_root),
+            request if request is not None else gbp_root,
+            market_context=market_context),
         corr, hashes, fingerprint,
         ((eur_fit.currency, eur_fit.model_clock),
          (gbp_raw.currency, gbp_raw.model_clock),
@@ -120,12 +127,19 @@ def calibrate_minimal_setup_joint(
 
 def build_minimal_setup_joint_spot(
     gbp_source_input: str | Path | MinimalSetupRequest,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> float:
     """Return the source EUR-per-GBP spot used by the ORE GBPEUR model."""
-    closure = build_minimal_setup_gbp_fx_closure(
-        gbp_source_input, market_role_name=(
-            "fxcalibration" if isinstance(gbp_source_input, MinimalSetupRequest)
-            else "pricing"))
+    if market_context is not None:
+        if not isinstance(gbp_source_input, MinimalSetupRequest):
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
+        market_context.validate(gbp_source_input)
+        closure = market_context.role("fxcalibration").gbp_fx
+    else:
+        closure = build_minimal_setup_gbp_fx_closure(
+            gbp_source_input, market_role_name=(
+                "fxcalibration" if isinstance(gbp_source_input, MinimalSetupRequest)
+                else "pricing"))
     if not isfinite(closure.gbp_per_eur) or closure.gbp_per_eur <= 0:
         raise ValueError("source GBP-per-EUR spot must be positive")
     return 1.0 / closure.gbp_per_eur

@@ -16,7 +16,9 @@ from ingot.calibration.lgm.types import (FixedSchedule, FloatingCoupon, Swaption
     SwaptionInstrument, SwaptionModelProfile, SwaptionQuote)
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
 from ingot.curve_views import ContinuousCurveView
-from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
+from ingot.adapters.minimal_setup_market import (
+    MinimalSetupRunMarketContext, build_minimal_setup_gbp_fx_closure,
+)
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
 
 
@@ -53,6 +55,7 @@ class MinimalGbpSwaptionBasket:
 
 def build_minimal_gbp_swaption_basket(
     source_input: str | Path | MinimalSetupRequest,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalGbpSwaptionBasket:
     """Resolve GBP's constant ATM normal surface and all configured basket points.
 
@@ -64,8 +67,14 @@ def build_minimal_gbp_swaption_basket(
     root = request.input_root if request is not None else Path(source_input)
     if request is not None:
         request.validate_source_files()
-    closure = build_minimal_setup_gbp_fx_closure(
-        source_input, market_role_name="lgmcalibration")
+    if market_context is not None:
+        if request is None:
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
+        market_context.validate(request)
+        closure = market_context.role("lgmcalibration").gbp_fx
+    else:
+        closure = build_minimal_setup_gbp_fx_closure(
+            source_input, market_role_name="lgmcalibration")
     asof_date = closure.asof
     def dated_view(label: str, qcurve) -> ContinuousCurveView:
         nodes = tuple((date(d.year(), d.month(), d.dayOfMonth()), float(df))

@@ -19,6 +19,7 @@ from ingot.adapters.market_inputs.direct_zero import SelectedDirectZeroCurve, bu
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
+from ingot.adapters.minimal_setup_market import MinimalSetupRunMarketContext
 from ingot.conventions.daycounts import day_counter
 from ingot.credit.ore_spread_cds import (
     SpreadCdsCalibrationSpec, SpreadCdsConvention, SpreadQuote,
@@ -251,12 +252,21 @@ def _hazard_configuration(config_bytes: bytes, market_role: ResolvedMarketRole,
 
 def build_minimal_setup_credit_funding_closure(
     source_input: Path | MinimalSetupRequest,
+    *, market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalSetupCreditFundingClosure:
     """Resolve raw MinimalSetup roles and build source-bound credit/funding curves."""
     source = source_input if isinstance(source_input, MinimalSetupRequest) else Path(source_input)
     files, hashes = _read_sources(source)
     asof = _date_from_setup(files["ore.xml"])
-    pricing = _resolve_role(source, files, "pricing")
+    if market_context is not None:
+        if not isinstance(source_input, MinimalSetupRequest):
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
+        market_context.validate(source_input)
+        pricing = market_context.role("pricing").eur.snapshot.selected_market_role
+        if pricing is None:
+            raise UnsupportedInputError("resolved pricing market role is missing")
+    else:
+        pricing = _resolve_role(source, files, "pricing")
     bindings = (
         _binding(pricing, "credit:BANK", "DefaultCurves", "BANK", "Default/EUR/BANK_SR_EUR"),
         _binding(pricing, "credit:CPTY_A", "DefaultCurves", "CPTY_A", "Default/EUR/CPTY_A_SR_EUR"),
@@ -272,30 +282,62 @@ def build_minimal_setup_credit_funding_closure(
         curve_config = source / "curveconfig.xml"
         conventions = source / "conventions.xml"
         market_data = source / "market_20160205_flat.txt"
-    eur1d = build_selected_direct_zero_curve(asof=asof, market_role=pricing,
-        object_section="YieldCurves", market_key="BANK_EUR_LEND", curve_config_file=curve_config,
-        conventions_file=conventions, market_file=market_data)
     eur6m_role = _binding(pricing, "CDS discount", "IndexForwardingCurves",
                           "EUR-EURIBOR-6M", "Yield/EUR/EUR6M")
-    eur6m = build_selected_direct_zero_curve(asof=asof, market_role=pricing,
-        object_section=eur6m_role.object_section, market_key=eur6m_role.object_key,
-        curve_config_file=curve_config, conventions_file=conventions, market_file=market_data)
-    expected_curve_sources = {
-        "curveconfig.xml": hashes["curveconfig.xml"],
-        "conventions.xml": hashes["conventions.xml"],
-        market_data.name: hashes["market_20160205_flat.txt"],
-    }
-    for selected_curve in (eur1d, eur6m):
-        if dict(selected_curve.source_sha256) != expected_curve_sources:
-            raise UnsupportedInputError("direct-zero input changed after source validation")
+    if market_context is not None:
+        role_market = market_context.role("pricing")
+        snapshot = role_market.eur.snapshot
+        discount_id = snapshot.currency_discount_curves["EUR"]
+        if (snapshot.selected_market_role is None
+                or snapshot.selected_market_role.objects["YieldCurves"].values.get(
+                    "BANK_EUR_LEND") != f"Yield/EUR/{discount_id}"
+                or snapshot.selected_market_role.objects["YieldCurves"].values.get(
+                    "BANK_EUR_BORROW") != f"Yield/EUR/{discount_id}"):
+            raise UnsupportedInputError(
+                "resolved funding role does not share the selected EUR discount economics")
+        eur1d_curve = role_market.eur.market.discount_curves["EUR"]
+        eur6m_curve = role_market.eur.market.forwarding_curves["EUR-EURIBOR-6M"]
+        eur1d_values = tuple((quote_id, snapshot.quote_values[quote_id])
+                             for quote_id, _ in snapshot.curve_quotes[
+                                 snapshot.currency_discount_curves["EUR"]])
+        eur6m_values = tuple((quote_id, snapshot.quote_values[quote_id])
+                             for quote_id, _ in snapshot.curve_quotes[
+                                 snapshot.index_forward_curves["EUR-EURIBOR-6M"]])
+        role_residuals = dict(role_market.eur.quote_residuals)
+        if (not eur1d_values or not eur6m_values
+                or any(abs(role_residuals.get(name, float("inf"))) > 1e-10
+                       for name, _ in (*eur1d_values, *eur6m_values))):
+            raise UnsupportedInputError("resolved EUR discount inputs lack source quote repricing")
+        eur6m_curve_id = snapshot.index_forward_curves["EUR-EURIBOR-6M"]
+        eur6m_currency = snapshot.curve_specs[eur6m_curve_id].currency
+        eur6m_reference = pricing.objects["IndexForwardingCurves"].values[
+            "EUR-EURIBOR-6M"]
+    else:
+        eur1d = build_selected_direct_zero_curve(asof=asof, market_role=pricing,
+            object_section="YieldCurves", market_key="BANK_EUR_LEND", curve_config_file=curve_config,
+            conventions_file=conventions, market_file=market_data)
+        eur6m = build_selected_direct_zero_curve(asof=asof, market_role=pricing,
+            object_section=eur6m_role.object_section, market_key=eur6m_role.object_key,
+            curve_config_file=curve_config, conventions_file=conventions, market_file=market_data)
+        expected_curve_sources = {
+            "curveconfig.xml": hashes["curveconfig.xml"],
+            "conventions.xml": hashes["conventions.xml"],
+            market_data.name: hashes["market_20160205_flat.txt"],
+        }
+        for selected_curve in (eur1d, eur6m):
+            if dict(selected_curve.source_sha256) != expected_curve_sources:
+                raise UnsupportedInputError("direct-zero input changed after source validation")
+        eur1d_curve, eur6m_curve = eur1d.result.curve, eur6m.result.curve
+        eur1d_values, eur6m_values = eur1d.quote_values, eur6m.quote_values
+        eur6m_currency, eur6m_reference = eur6m.currency, eur6m.market_reference
 
     try:
         bank_inputs = parse_spread_cds_inputs(
             asof=asof, curve_id="BANK_SR_EUR", curveconfig_xml=files["curveconfig.xml"].decode(),
             conventions_xml=files["conventions.xml"].decode(),
             market_text=files["market_20160205_flat.txt"].decode(), obligor="BANK")
-        if (bank_inputs.currency != eur6m.currency
-                or bank_inputs.discount_curve_id != eur6m.market_reference):
+        if (bank_inputs.currency != eur6m_currency
+                or bank_inputs.discount_curve_id != eur6m_reference):
             raise UnsupportedInputError("BANK CDS discount curve differs from its resolved market role")
         spread_convention = bank_inputs.convention
         quote_specs = [SpreadQuote(ql.Period(quote.tenor_years, ql.Years), quote.spread)
@@ -316,7 +358,7 @@ def build_minimal_setup_credit_funding_closure(
         bank_result = calibrate_spread_cds(SpreadCdsCalibrationSpec(
             asof, tuple(quote_specs), bank_inputs.recovery,
             day_counter(bank_inputs.curve_day_count),
-            ql.YieldTermStructureHandle(eur6m.result.curve), bank_convention,
+            ql.YieldTermStructureHandle(eur6m_curve), bank_convention,
             extrapolate=bank_extrapolation_text == "true"))
     except (ValueError, KeyError, ET.ParseError) as exc:
         if isinstance(exc, UnsupportedInputError):
@@ -337,7 +379,7 @@ def build_minimal_setup_credit_funding_closure(
                                (quote.spread for quote in bank_inputs.quotes))),
                     (bank_recovery_id, bank_inputs.recovery),
                     (hazard_id, cpty_hazard), (cpty_recovery_id, cpty_recovery),
-                    *eur1d.quote_values, *eur6m.quote_values)
+                    *eur1d_values, *eur6m_values)
     cpty_tenor = ql.Period(1, ql.Years)
     anchor = ql.Date.from_date(asof)
     cpty_date = ql.WeekendsOnly().advance(anchor, cpty_tenor, ql.Following, False)
@@ -346,7 +388,7 @@ def build_minimal_setup_credit_funding_closure(
                                    extrapolate=cpty_extrapolate)
     return MinimalSetupCreditFundingClosure(
         asof, bank_result.curve, cpty_curve, cpty_curve, bank_inputs.recovery,
-        cpty_recovery, eur1d.result.curve, eur1d.result.curve, eur6m.result.curve,
+        cpty_recovery, eur1d_curve, eur1d_curve, eur6m_curve,
         bank_result.pillar_dates[-1], cpty_pillar, bank_result.effective_hazards[-1],
         cpty_hazard, pricing, bindings, tuple(quote_values), bank_result.quote_residuals[0],
         bank_result.instrument_residuals[0], tuple(sorted(hashes.items())))

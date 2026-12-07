@@ -138,10 +138,23 @@ curve/model builders.
 
 ## Next safe work
 
-1. Carry one immutable, run-scoped resolved role closure from entrypoint parsing
-   into deterministic pricing, report construction, and calibration when the
-   requested role and economics are identical. Keep pricing, calibration, and
-   simulation roles separate when ORE selects different objects.
+The first bounded run-context slice is implemented for the original MinimalSetup
+request. One immutable `MinimalSetupRunMarketContext` carries a combined EUR/GBP
+market build per explicitly selected pricing, LGM-calibration, and FX-calibration
+role. Deterministic report marks and funding, direct-zero calibration rows, FX
+calibration targets, and the joint scenario calibration consume those same
+role-scoped curves. Each role retains its own selected-configuration identity;
+contexts are not collapsed just because their curve mappings currently match.
+Every consumer checks the request's raw source hashes and the resolved role
+signature before reuse. The existing EUR/GBP MinimalSetup profile remains a
+bounded adapter, while the generic ORE selector test covers renamed input files
+and an alternate GBP role. Native simulation/XVA parity is still outside this
+context change.
+
+1. Extend run-scoped role-context reuse to other ORE entrypoints only when their
+   resolved role signatures, source hashes, and economic objects match. Keep
+   pricing, calibration, and simulation roles separate when ORE selects
+   different objects.
 2. Remove repeated deterministic market construction at those call sites only
    after identical resolved role signatures and source hashes are proven.
 3. Split any oversized adapter at an actual ownership boundary; do not split

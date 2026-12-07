@@ -40,6 +40,7 @@ from ingot.adapters.scenario_inputs.minimal_setup_joint_paths import (
 from .minimal_setup_sobol_observation import _observation_marks
 from .minimal_setup_xva import _observations
 from ingot.adapters.minimal_setup_request import MinimalSetupRequest
+from ingot.adapters.minimal_setup_market import MinimalSetupRunMarketContext
 
 
 _SOURCE_FILES = (
@@ -206,6 +207,7 @@ def run_minimal_setup_joint_xva(
     path_count: int = 1000,
     run_id: str,
     calibration: MinimalSetupJointCalibration | None = None,
+    market_context: MinimalSetupRunMarketContext | None = None,
 ) -> MinimalSetupJointXvaRun:
     """Fit source EUR/GBP/FX markets, simulate the original grid, and value one swap.
 
@@ -218,6 +220,8 @@ def run_minimal_setup_joint_xva(
         if comparison_input is not None:
             raise ValueError("a resolved request is the complete joint XVA source contract")
         resolved_request.validate_source_files()
+        if market_context is not None:
+            market_context.validate(resolved_request)
         if not resolved_request.simulation_active:
             raise ValueError("joint XVA requires active simulation and XVA analytics")
         native = companion = resolved_request.input_root
@@ -231,6 +235,8 @@ def run_minimal_setup_joint_xva(
             or not 1 <= path_count <= 1000):
         raise ValueError("regular source roots, explicit run ID, and 1–1000 paths are required")
     if resolved_request is None:
+        if market_context is not None:
+            raise ValueError("run-scoped MinimalSetup market context requires its resolved request")
         from ingot.adapters.minimal_setup_request import (
             resolve_minimal_setup_request_from_input_root,
         )
@@ -247,17 +253,24 @@ def run_minimal_setup_joint_xva(
                    for name in set(_SOURCE_FILES) - {"ore.xml"})):
             raise ValueError("source and comparison MinimalSetup files differ outside the entrypoint")
 
-    contract = (value_original_minimal_setup_portfolio(resolved_request)
+    if resolved_request is not None and market_context is not None:
+        pricing = market_context.role("pricing")
+        contract = value_original_minimal_setup_portfolio(
+            resolved_request, eur_closure=pricing.eur, gbp_fx_closure=pricing.gbp_fx)
+    else:
+        contract = (value_original_minimal_setup_portfolio(resolved_request)
                 if resolved_request is not None
                 else value_original_minimal_setup_portfolio(native, companion))
     actual = build_minimal_setup_actual_eur_basket(
-        resolved_request or native, through_date=_THROUGH_DATE)
+        resolved_request or native, through_date=_THROUGH_DATE,
+        market_context=market_context)
     if calibration is None:
         calibration = calibrate_minimal_setup_joint(
             resolved_request or native,
             None if resolved_request is not None else companion,
             through_date=_THROUGH_DATE,
-            max_alpha=0.2, max_sigma=0.5)
+            max_alpha=0.2, max_sigma=0.5,
+            market_context=market_context)
     if not isinstance(calibration, MinimalSetupJointCalibration):
         raise TypeError("source-bound MinimalSetup joint calibration required")
     calibration_sources = dict(calibration.source_hashes)
@@ -308,7 +321,7 @@ def run_minimal_setup_joint_xva(
         mark_cube, NettingAssignments((contract.trade_id,), ("CPTY_A",)),
         (contract.npv,))
     credit_market = build_minimal_setup_credit_funding_closure(
-        resolved_request or companion_request)
+        resolved_request or companion_request, market_context=market_context)
     credit_sources = dict(credit_market.source_hashes)
     if (any(credit_sources.get(name) != native_map[name] for name in _CURVE_FILES)
             or any(credit_sources.get(name) != companion_map[name]
