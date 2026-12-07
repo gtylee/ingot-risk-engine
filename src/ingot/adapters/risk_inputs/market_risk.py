@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -31,6 +32,20 @@ class InverseSpotBump:
     representation: str = "inverse_built_spot"
 
 
+@dataclass(frozen=True, slots=True)
+class ConfiguredRiskShift:
+    """Source-level factor settings retained for a bounded MarketRisk audit."""
+
+    family: str
+    qualifier: str
+    shift_type: str
+    shift_size: float
+    shift_scheme: str
+    buckets: tuple[str, ...]
+    keyed_overrides: tuple[str, ...]
+    has_par_conversion: bool
+
+
 def inverse_spot_source_bump(source: SpotSource) -> InverseSpotBump:
     """Convert a relative inverse-node shift to its exact raw source value.
 
@@ -56,6 +71,10 @@ class MarketRiskAudit:
     sensitivity_config: Path | None
     active_analytics: tuple[str, ...]
     risk_families: tuple[str, ...]
+    configured_shifts: tuple[ConfiguredRiskShift, ...]
+    portfolio_trade_types: tuple[tuple[str, str], ...]
+    unsupported_portfolio_trade_types: tuple[str, ...]
+    source_sha256: tuple[tuple[str, str], ...]
     spots: tuple[SpotSource, ...]
     blockers: tuple[str, ...]
 
@@ -103,7 +122,7 @@ def audit_market_risk_entrypoint(ore_xml: Path) -> MarketRiskAudit:
     sensitivity_nodes = tuple(node for node in active if node.get("type") == "sensitivity")
     if len(sensitivity_nodes) != 1:
         blockers.append("exactly one active sensitivity analytic is required")
-        return MarketRiskAudit(entrypoint, None, active_names, (), (), tuple(blockers))
+        return MarketRiskAudit(entrypoint, None, active_names, (), (), (), (), (), (), tuple(blockers))
     sensitivity_node = sensitivity_nodes[0]
     for name in ("recalibrateModels", "parSensitivity", "outputJacobi"):
         node = sensitivity_node.find(f"./Parameter[@name='{name}']")
@@ -122,6 +141,51 @@ def audit_market_risk_entrypoint(ore_xml: Path) -> MarketRiskAudit:
         blockers.append("keyed source shifts require explicit bucket resolution")
     if config.findall(".//ParConversion"):
         blockers.append("par conversion requires a supported quote-to-node Jacobian")
+
+    configured_shifts: list[ConfiguredRiskShift] = []
+    for family, (entry_name, qualifier_name, axes) in FAMILIES.items():
+        for node in config.findall(f"./{family}/{entry_name}"):
+            qualifier = (node.get(qualifier_name) or "").strip()
+            def base(tag: str, default: str = "") -> str:
+                child = next((item for item in node.findall(tag) if not item.get("key")), None)
+                return (child.text or "").strip() if child is not None else default
+
+            shift_type = base("ShiftType")
+            shift_scheme = base("ShiftScheme", "Forward")
+            try:
+                shift_size = float(base("ShiftSize"))
+            except ValueError as exc:
+                raise UnsupportedSensitivityError(
+                    f"invalid original risk shift size for {family}/{qualifier}") from exc
+            if not isfinite(shift_size):
+                raise UnsupportedSensitivityError(
+                    f"non-finite original risk shift size for {family}/{qualifier}")
+            buckets = tuple(part.strip() for axis in filter(None, axes.split(","))
+                            for part in (node.findtext(axis) or "").split(",") if part.strip())
+            keyed = tuple(f"{child.tag}[{child.get('key')}]:{(child.text or '').strip()}"
+                          for tag in ("ShiftType", "ShiftSize", "ShiftScheme")
+                          for child in node.findall(tag) if child.get("key"))
+            configured_shifts.append(ConfiguredRiskShift(
+                family, qualifier, shift_type, shift_size, shift_scheme,
+                buckets, keyed, node.find("./ParConversion") is not None))
+
+    portfolio_path = (input_dir / _param(setup, "portfolioFile")).resolve()
+    portfolio = ET.parse(portfolio_path).getroot()
+    if portfolio.tag != "Portfolio":
+        raise UnsupportedSensitivityError("original MarketRisk portfolio must have a Portfolio root")
+    portfolio_trade_types = tuple((trade.get("id", ""),
+                                   (trade.findtext("./TradeType") or "").strip())
+                                  for trade in portfolio.findall("./Trade"))
+    supported_trade_types = {"Swap", "FxForward", "CapFloor"}
+    unsupported_trade_types = tuple(sorted({kind for _, kind in portfolio_trade_types
+                                            if kind not in supported_trade_types}))
+    if unsupported_trade_types:
+        blockers.append("unsupported portfolio trade types: " + ", ".join(unsupported_trade_types))
+    source_sha256 = (
+        ("entrypoint", sha256(entrypoint.read_bytes()).hexdigest()),
+        ("sensitivity", sha256(config_path.read_bytes()).hexdigest()),
+        ("portfolio", sha256(portfolio_path.read_bytes()).hexdigest()),
+    )
     market_path = (input_dir / _param(setup, "marketDataFile")).resolve()
     asof = _param(setup, "asofDate").replace("-", "")
     quotes = {fields[1]: float(fields[2]) for line in market_path.read_text(encoding="utf-8").splitlines()
@@ -149,11 +213,11 @@ def audit_market_risk_entrypoint(ore_xml: Path) -> MarketRiskAudit:
         elif inverse in quotes:
             source = SpotSource(pair, inverse, "inverse_built_spot", quotes[inverse],
                                 shift_type, shift_size, shift_scheme)
-            blockers.append(f"FX risk {pair} is inverse to raw source {inverse}")
         else:
             source = SpotSource(pair, None, "unresolved", None,
                                 shift_type, shift_size, shift_scheme)
             blockers.append(f"FX risk {pair} has no direct raw source quote")
         spots.append(source)
     return MarketRiskAudit(entrypoint, config_path, active_names, families,
-                           tuple(spots), tuple(blockers))
+                           tuple(configured_shifts), portfolio_trade_types,
+                           unsupported_trade_types, source_sha256, tuple(spots), tuple(blockers))

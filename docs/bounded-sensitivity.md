@@ -40,6 +40,46 @@ audit for original ORE MarketRisk inputs lives in
 not claim to produce prices. The native MarketRisk configuration's keyed
 shifts and par conversion remain outside this slice.
 
+## Original MarketRisk coverage inventory
+
+The original `ore_sensi.xml` entrypoint is a mixed run, not an executable
+raw-price sensitivity request in the current bounded market adapter. It
+activates NPV, cashflow, curves and sensitivity analytics; the sensitivity
+analytic requests model recalibration, par sensitivity and Jacobian output.
+Its 24-trade portfolio mixes supported product names with credit, option,
+inflation and other trade types. The source audit retains hashes for the
+entrypoint, sensitivity config and portfolio, all portfolio trade types, and
+shift details for risk families represented by the current parser. It reports
+other families and controls as blockers so a partial selection cannot be
+mistaken for full ORE coverage.
+
+The configured rate subset has three discount curves and ten index curves,
+each with 16 tenors. The generic shift is absolute 1 bp, while the `IR_FD`
+override is absolute 10 bp and central. Every rate entry also has a par
+conversion block. These are built curve nodes, so mapping them to raw market
+quotes requires the selected curve build and its quote-to-node Jacobian; the
+raw adapter cannot treat a tenor label as a quote ID. The FX subset has
+`USDEUR` and `GBPEUR`, each shifted 1% relative and forward. They map to the
+explicit inverse raw sources `FX/RATE/EUR/USD` and `FX/RATE/EUR/GBP`; inverse
+orientation itself is supported by the selected FX node binding.
+
+The original sensitivity-stress entrypoint is also mixed: its config contains
+rate and FX factors alongside volatility, credit, equity and inflation
+families, plus cross-gamma filters. The stress file defines two multi-factor
+stress cases. Those analytics are inventoried but are outside the raw
+single-factor report slice. The report renderer emits ORE's accepted
+10-column aggregate sensitivity record; it does not fabricate trade rows or
+par, cross-gamma, recalibrated-model or stress results.
+
+The original MarketRisk source still cannot be repriced end to end by this
+slice. The raw request reader rejects its active curves/sensitivity analytics
+and mixed portfolio; source-specific FX-forward conventions are ambiguous;
+the selected market also contains an index name and curve-helper segment that
+the current market-input adapter cannot resolve. Resolving those requires
+shared market/trade/calibration work. Until then, the MarketRisk audit is a
+coverage inventory and the ORE report writer is exercised with independent
+raw-fixture bump-and-reprice results, not native MarketRisk parity evidence.
+
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not
 provide an ORE risk-index layout, so their tests supply a versioned layout.

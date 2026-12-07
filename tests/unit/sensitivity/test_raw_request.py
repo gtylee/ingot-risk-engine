@@ -1,4 +1,5 @@
 from dataclasses import replace
+import csv
 from pathlib import Path
 import shutil
 
@@ -18,6 +19,7 @@ from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
 from ingot.adapters.risk_inputs.ore_sensitivity import resolve_sensitivity
+from ingot.reports.ore_sensitivity import render_ore_sensitivity_report
 
 
 ROOT = Path(__file__).resolve().parents[2] / "fixtures"
@@ -119,6 +121,32 @@ def test_unchanged_raw_fx_source_quote_report_units_and_reprice():
     assert factor.delta_pnl == pytest.approx((
         independent_price(FX, qid, base + factor.actual_shift, selected)
         - independent_price(FX, qid, base - factor.actual_shift, selected)) / 2, abs=1e-10)
+
+
+def test_raw_fx_reprice_renders_ore_aggregate_record():
+    registry, shifts = registry_for(FX)
+    request = read_request(FX)
+    selected = (request.portfolio[0].trade_id,)
+    priced = reprice_raw_request(FX, shifts=shifts, registry=registry,
+                                 layout_version="raw-v1", compute_gamma=True,
+                                 trade_ids=selected)
+    factor = priced.result.factors[0]
+    quote_id = factor.shift.source_key.value
+    base_quote = load_market_snapshot(request).quote_values[quote_id]
+    up = independent_price(FX, quote_id, base_quote + factor.actual_shift, selected)
+    down = independent_price(FX, quote_id, base_quote - factor.actual_shift, selected)
+
+    rows = list(csv.reader(render_ore_sensitivity_report(
+        priced.result, priced.currency).splitlines()))
+    assert rows[0] == ["#TradeId", "IsPar", "Factor_1", "ShiftSize_1", "Factor_2",
+                       "ShiftSize_2", "Currency", "Base NPV", "Delta", "Gamma"]
+    row, = rows[1:]
+    assert row[:3] == ["", "false", "FXSpot/EURGBP/0/spot"]
+    assert row[6] == "EUR"
+    assert float(row[3]) == pytest.approx(factor.actual_shift)
+    assert float(row[7]) == pytest.approx(priced.result.base_npv)
+    assert float(row[8]) == pytest.approx((up - down) / 2, abs=1e-10)
+    assert float(row[9]) == pytest.approx(up - 2 * priced.result.base_npv + down, abs=1e-10)
 
 
 def _discount_sensitivity(ore_xml, currency, quote_id):
