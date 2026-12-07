@@ -13,8 +13,9 @@ from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index
 from .schedules import ScheduleTerms, compile_schedule
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
-                            DatedDiscountCurveInput, evaluate_historical_ibor,
-                            evaluate_historical_eonia)
+                            DatedDiscountCurveInput, HistoricalIborEvaluationRequest,
+                            HistoricalOvernightEvaluationRequest, QuantLibCouponContext,
+                            evaluate_historical_ibor_batch, evaluate_historical_eonia_batch)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +110,17 @@ def _floating_day_count(value: str) -> str:
     return name
 
 
+def _calendar_identity(terms: ScheduleTerms) -> tuple[str, ...]:
+    """Keep each configured schedule and payment adjustment in its batch key."""
+    return (
+        terms.calendar, terms.convention, terms.term_convention, terms.rule,
+        str(terms.end_of_month), str(terms.payment_lag), terms.payment_calendar,
+        terms.payment_convention,
+        terms.first_date.isoformat() if terms.first_date else "",
+        terms.next_to_last_date.isoformat() if terms.next_to_last_date else "",
+    )
+
+
 def evaluate_ore_swap_leg(
     leg: SwapLegInput, *, asof: date,
     global_fixings: Mapping[tuple[str, date], float],
@@ -116,6 +128,8 @@ def evaluate_ore_swap_leg(
     projection_curves: Mapping[str, DatedDiscountCurveInput],
     today_fixing: str, coupon_numbers: Sequence[int] | None = None,
     include_settled_payment: bool = False,
+    use_at_par_coupons_curves: bool,
+    use_at_par_coupons_trades: bool,
 ) -> tuple[DatedSwapCouponValue, ...]:
     """Value one resolved swap leg against explicit dated curves and fixings."""
     if not isinstance(leg, SwapLegInput):
@@ -146,6 +160,40 @@ def evaluate_ore_swap_leg(
     history = {day: rate for (name, day), rate in global_fixings.items() if name == index_name}
     history.update(override)
     sign = -1 if terms.payer else 1
+    selected_coupons = tuple(coupon for coupon in coupons if coupon.number in selected)
+    evaluation_values = ()
+    if index is not None:
+        context = QuantLibCouponContext(
+            asof=asof,
+            historical_fixings=history,
+            forward_flat_rate=None,
+            discount_flat_rate=None,
+            today_fixing=today_fixing,
+            include_settled_payment=include_settled_payment,
+            forward_curve=(projection_curve if not index.overnight else discount_curve),
+            discount_curve=discount_curve,
+            use_at_par_coupons_curves=use_at_par_coupons_curves,
+            use_at_par_coupons_trades=use_at_par_coupons_trades,
+            calendar_identity=_calendar_identity(terms),
+        )
+        if index.overnight:
+            requests = tuple(HistoricalOvernightEvaluationRequest(
+                HistoricalOvernightCashflow(
+                    coupon.accrual_start, coupon.accrual_end, coupon.payment_date,
+                    terms.notional, terms.spread,
+                    _floating_day_count(terms.coupon_day_count)), context)
+                for coupon in selected_coupons)
+            evaluation_values = evaluate_historical_eonia_batch(requests)
+        else:
+            requests = tuple(HistoricalIborEvaluationRequest(
+                HistoricalIborCashflow(
+                    index_name, coupon.accrual_start, coupon.accrual_end,
+                    coupon.payment_date, terms.notional,
+                    _floating_day_count(terms.coupon_day_count), spread=terms.spread),
+                context)
+                for coupon in selected_coupons)
+            evaluation_values = evaluate_historical_ibor_batch(requests)
+    evaluated = iter(evaluation_values)
     result = []
     for coupon in coupons:
         if coupon.number not in selected:
@@ -163,16 +211,7 @@ def evaluate_ore_swap_leg(
             native_accrued = None
             source = "fixed"
         elif index is not None and not index.overnight:
-            cashflow = HistoricalIborCashflow(index_name, start, end, payment,
-                                              terms.notional,
-                                              _floating_day_count(terms.coupon_day_count), spread=terms.spread)
-            value = evaluate_historical_ibor(cashflow, asof=asof, historical_fixings=history,
-                                             forward_flat_rate=None,
-                                             discount_flat_rate=None,
-                                             forward_curve=projection_curve,
-                                             discount_curve=discount_curve,
-                                             today_fixing=today_fixing,
-                                             include_settled_payment=include_settled_payment)
+            value = next(evaluated)
             amount, npv = sign * value.amount, sign * value.npv
             accrued = sign * value.accrued_amount
             coupon_rate, accrual = value.coupon_rate, value.accrual_fraction
@@ -184,16 +223,7 @@ def evaluate_ore_swap_leg(
             source = "override" if value.fixing_date in override else (
                 "global" if value.fixing_date in history else "projected")
         else:
-            cashflow = HistoricalOvernightCashflow(start, end, payment, terms.notional,
-                                                   terms.spread, _floating_day_count(terms.coupon_day_count))
-            value = evaluate_historical_eonia(cashflow, asof=asof,
-                                              historical_fixings=history,
-                                              forward_flat_rate=None,
-                                              discount_flat_rate=None,
-                                              forward_curve=discount_curve,
-                                              discount_curve=discount_curve,
-                                              today_fixing=today_fixing,
-                                              include_settled_payment=include_settled_payment)
+            value = next(evaluated)
             amount, accrued, npv = sign * value.amount, sign * value.accrued_amount, sign * value.npv
             coupon_rate, accrual = value.coupon_rate, value.accrual_fraction
             fixing_date, fixing_value = value.fixing_date, value.fixing_value

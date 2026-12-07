@@ -1,11 +1,25 @@
 from datetime import date
 from math import exp
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 import QuantLib as ql
 
-from ingot.cashflows.ql_evaluation import (DatedDiscountCurveInput,
-                                            HistoricalIborCashflow, evaluate_historical_ibor)
+from ingot.cashflows.ql_evaluation import (
+    DatedDiscountCurveInput, HistoricalIborCashflow,
+    HistoricalIborEvaluationRequest, HistoricalOvernightCashflow,
+    HistoricalOvernightEvaluationRequest, QuantLibCouponContext,
+    evaluate_historical_eonia_batch, evaluate_historical_ibor,
+    evaluate_historical_ibor_batch,
+)
+
+
+def _evaluate_historical_ibor(cashflow, **kwargs):
+    kwargs.setdefault("use_at_par_coupons_curves", True)
+    kwargs.setdefault("use_at_par_coupons_trades", True)
+    kwargs.setdefault("calendar_identity", ("TARGET", "Following", "Following"))
+    return evaluate_historical_ibor(cashflow, **kwargs)
 
 
 @pytest.mark.parametrize("name,basis,fixing_date", [
@@ -17,7 +31,7 @@ def test_named_index_historical_amount_and_independent_discount(name, basis, fix
     cashflow = HistoricalIborCashflow(name, date(2026, 3, 20), date(2026, 6, 22),
                                       date(2026, 6, 22), 1_000_000, basis, spread=.001)
     asof = date(2026, 4, 1)
-    value = evaluate_historical_ibor(cashflow, asof=asof,
+    value = _evaluate_historical_ibor(cashflow, asof=asof,
                                      historical_fixings={fixing_date: .03},
                                      forward_flat_rate=.025, discount_flat_rate=.02,
                                      today_fixing="projected")
@@ -40,9 +54,9 @@ def test_missing_required_history_and_today_policy():
     args = dict(asof=date(2026, 3, 20), historical_fixings={},
                 forward_flat_rate=.02, discount_flat_rate=.02)
     with pytest.raises(ValueError, match="missing required historical fixing"):
-        evaluate_historical_ibor(cashflow, **args, today_fixing="historical")
-    projected = evaluate_historical_ibor(cashflow, **args, today_fixing="projected")
-    observed = evaluate_historical_ibor(cashflow, **{**args, "historical_fixings":
+        _evaluate_historical_ibor(cashflow, **args, today_fixing="historical")
+    projected = _evaluate_historical_ibor(cashflow, **args, today_fixing="projected")
+    observed = _evaluate_historical_ibor(cashflow, **{**args, "historical_fixings":
                                                        {date(2026, 3, 20): .03}},
                                         today_fixing="historical")
     assert observed.fixing == .03
@@ -56,8 +70,8 @@ def test_payment_date_boundary_is_explicit():
     args = dict(asof=date(2026, 6, 22), historical_fixings={date(2026, 3, 18): .03},
                 forward_flat_rate=.02, discount_flat_rate=.02,
                 today_fixing="historical")
-    excluded = evaluate_historical_ibor(cashflow, **args)
-    included = evaluate_historical_ibor(cashflow, **args, include_settled_payment=True)
+    excluded = _evaluate_historical_ibor(cashflow, **args)
+    included = _evaluate_historical_ibor(cashflow, **args, include_settled_payment=True)
     assert excluded.npv == excluded.swap_engine_npv == 0
     assert included.npv == pytest.approx(included.amount, abs=1e-12)
     # QuantLib treats the one-leg Swap as expired on its payment date even
@@ -78,10 +92,10 @@ def test_parent_quantlib_settings_and_contaminated_history_survive_success_and_f
                                           100, "Actual/360")
         args = dict(asof=date(2026, 4, 1), forward_flat_rate=.02,
                     discount_flat_rate=.02, today_fixing="historical")
-        value = evaluate_historical_ibor(cashflow, historical_fixings={date(2026, 3, 18): .03}, **args)
+        value = _evaluate_historical_ibor(cashflow, historical_fixings={date(2026, 3, 18): .03}, **args)
         assert value.fixing == .03
         with pytest.raises(ValueError, match="missing required historical fixing"):
-            evaluate_historical_ibor(cashflow, historical_fixings={}, **args)
+            _evaluate_historical_ibor(cashflow, historical_fixings={}, **args)
         assert settings.evaluationDate == ql.Date(1, 4, 2026)
         assert index.fixing(fixing) == .09
     finally:
@@ -100,7 +114,7 @@ def test_reference_period_and_ex_coupon_are_explicit_inputs():
         reference_period_start=date(2026, 3, 20),
         reference_period_end=date(2026, 6, 22),
         ex_coupon_date=date(2026, 6, 19))
-    result = evaluate_historical_ibor(cashflow, asof=date(2026, 4, 1),
+    result = _evaluate_historical_ibor(cashflow, asof=date(2026, 4, 1),
                                       historical_fixings={date(2026, 3, 18): .03},
                                       forward_flat_rate=.02, discount_flat_rate=.02,
                                       today_fixing="projected")
@@ -115,7 +129,7 @@ def test_projected_regular_short_long_coupon_uses_coupon_forecast(end, gearing, 
     cashflow = HistoricalIborCashflow("EUR-EURIBOR-3M", start, end, end,
                                       1_000_000, "Actual/360",
                                       gearing=gearing, spread=spread)
-    value = evaluate_historical_ibor(cashflow, asof=date(2026, 3, 17),
+    value = _evaluate_historical_ibor(cashflow, asof=date(2026, 3, 17),
                                      historical_fixings={}, forward_flat_rate=.025,
                                      discount_flat_rate=.02, today_fixing="projected")
     accrual = (end - start).days / 360
@@ -134,7 +148,7 @@ def test_today_published_fixing_is_coupon_applied_even_for_short_stub():
     cashflow = HistoricalIborCashflow("EUR-EURIBOR-3M", date(2026, 3, 20),
                                       date(2026, 4, 20), date(2026, 4, 20),
                                       1_000_000, "Actual/360", gearing=1.5, spread=.001)
-    value = evaluate_historical_ibor(cashflow, asof=date(2026, 3, 18),
+    value = _evaluate_historical_ibor(cashflow, asof=date(2026, 3, 18),
                                      historical_fixings={date(2026, 3, 18): .03},
                                      forward_flat_rate=.025, discount_flat_rate=.02,
                                      today_fixing="historical")
@@ -152,7 +166,7 @@ def test_nonflat_dated_forward_knots_match_independent_ql_coupon():
     cashflow = HistoricalIborCashflow("EUR-EURIBOR-6M", date(2026, 3, 20),
                                       date(2026, 9, 21), date(2026, 9, 21),
                                       1_000_000, "Actual/360", gearing=1.2, spread=.001)
-    value = evaluate_historical_ibor(cashflow, asof=asof, historical_fixings={},
+    value = _evaluate_historical_ibor(cashflow, asof=asof, historical_fixings={},
                                      forward_flat_rate=None, discount_flat_rate=None,
                                      forward_curve=forward, discount_curve=discount,
                                      today_fixing="projected")
@@ -173,3 +187,152 @@ def test_nonflat_dated_forward_knots_match_independent_ql_coupon():
         assert value.amount == pytest.approx(direct.amount(), abs=1e-10)
     finally:
         ql.Settings.instance().evaluationDate = old
+
+
+def _coupon_context(**changes):
+    values = dict(
+        asof=date(2026, 3, 19),
+        historical_fixings={date(2026, 3, 18): .03},
+        forward_flat_rate=.025,
+        discount_flat_rate=.02,
+        today_fixing="historical",
+        include_settled_payment=False,
+        forward_curve=None,
+        discount_curve=None,
+        use_at_par_coupons_curves=True,
+        use_at_par_coupons_trades=True,
+        calendar_identity=("TARGET", "Following", "ModifiedFollowing",
+                           "TARGET", "Following", "payment_lag=0"),
+    )
+    values.update(changes)
+    return QuantLibCouponContext(**values)
+
+
+def _ibor_request(context, *, end=date(2026, 4, 20), nominal=1_000_000):
+    cashflow = HistoricalIborCashflow(
+        "EUR-EURIBOR-3M", date(2026, 3, 20), end, end, nominal, "Actual/360")
+    return HistoricalIborEvaluationRequest(cashflow, context)
+
+
+def _assert_interleaved_context_batches(context_a, context_b, monkeypatch):
+    requests = (_ibor_request(context_a, nominal=1_000_000),
+                _ibor_request(context_b, end=date(2026, 6, 22), nominal=2_000_000),
+                _ibor_request(context_a, end=date(2026, 9, 21), nominal=3_000_000))
+    import ingot.cashflows.ql_evaluation as qle
+    original = qle.subprocess.run
+    launches = []
+
+    def count_worker(args, *pargs, **kwargs):
+        if (isinstance(args, (tuple, list)) and "-m" in args
+                and args[args.index("-m") + 1] == "ingot.cashflows.ql_evaluation_worker"):
+            launches.append(tuple(args))
+        return original(args, *pargs, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(qle.subprocess, "run", count_worker)
+        actual = evaluate_historical_ibor_batch(requests)
+    assert len(launches) == 2
+    isolated = tuple(evaluate_historical_ibor_batch((request,))[0]
+                     for request in requests)
+    assert actual == isolated
+
+
+@pytest.mark.parametrize("change", [
+    {"asof": date(2026, 3, 20)},
+    {"historical_fixings": {date(2026, 3, 18): .031}},
+    {"today_fixing": "projected"},
+    {"include_settled_payment": True},
+    {"forward_flat_rate": .026},
+    {"discount_flat_rate": .021},
+    {"use_at_par_coupons_curves": False},
+    {"use_at_par_coupons_trades": False},
+    {"calendar_identity": ("UK", "ModifiedFollowing", "Preceding",
+                            "UK", "Following", "payment_lag=2")},
+])
+def test_interleaved_ibor_contexts_batch_only_when_full_context_matches(change, monkeypatch):
+    base = _coupon_context()
+    _assert_interleaved_context_batches(base, replace(base, **change), monkeypatch)
+
+
+def test_dated_curve_identity_participates_in_interleaved_batch_context(monkeypatch):
+    asof = date(2026, 3, 19)
+    discount = DatedDiscountCurveInput(
+        asof, "EUR1D", "fixture:discount", "A365F",
+        ((asof, 1.0), (date(2026, 12, 19), .98)))
+    forward_a = DatedDiscountCurveInput(
+        asof, "EUR3M", "fixture:forward-a", "A365F",
+        ((asof, 1.0), (date(2026, 12, 19), .975)))
+    forward_b = replace(forward_a, source_id="EUR3M_ALT", source_identity="fixture:forward-b")
+    base = _coupon_context(forward_flat_rate=None, discount_flat_rate=None,
+                           forward_curve=forward_a, discount_curve=discount)
+    other = replace(base, forward_curve=forward_b)
+    _assert_interleaved_context_batches(base, other, monkeypatch)
+
+
+def test_eonia_batch_preserves_each_coupon_value_and_fixing_sequence(monkeypatch):
+    context = _coupon_context(asof=date(2026, 3, 17), historical_fixings={},
+                              today_fixing="projected")
+    requests = tuple(HistoricalOvernightEvaluationRequest(
+        HistoricalOvernightCashflow(start, end, end, 1_000_000, .0005), context)
+        for start, end in ((date(2026, 3, 20), date(2026, 4, 20)),
+                           (date(2026, 4, 20), date(2026, 5, 20))))
+    import ingot.cashflows.ql_evaluation as qle
+    original = qle.subprocess.run
+    launches = []
+
+    def count_worker(args, *pargs, **kwargs):
+        if (isinstance(args, (tuple, list)) and "-m" in args
+                and args[args.index("-m") + 1] == "ingot.cashflows.ql_evaluation_worker"):
+            launches.append(tuple(args))
+        return original(args, *pargs, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(qle.subprocess, "run", count_worker)
+        batched = evaluate_historical_eonia_batch(requests)
+    isolated = tuple(evaluate_historical_eonia_batch((request,))[0]
+                     for request in requests)
+    assert len(launches) == 1
+    assert batched == isolated
+
+
+def test_parallel_conflicting_context_batches_keep_quantlib_state_isolated():
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    parent_index = ql.Euribor3M()
+    parent_index.clearFixings()
+    day = ql.Date(18, 3, 2026)
+    parent_index.addFixing(day, .09, True)
+    settings.evaluationDate = ql.Date(1, 4, 2026)
+    left = _ibor_request(_coupon_context())
+    right = _ibor_request(_coupon_context(
+        asof=date(2026, 3, 20), historical_fixings={date(2026, 3, 18): .031},
+        use_at_par_coupons_trades=False,
+        calendar_identity=("UK", "ModifiedFollowing", "Preceding")))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left_future = pool.submit(evaluate_historical_ibor_batch, (left,))
+            right_future = pool.submit(evaluate_historical_ibor_batch, (right,))
+            left_value = left_future.result()[0]
+            right_value = right_future.result()[0]
+        assert left_value == evaluate_historical_ibor_batch((left,))[0]
+        assert right_value == evaluate_historical_ibor_batch((right,))[0]
+        assert settings.evaluationDate == ql.Date(1, 4, 2026)
+        assert parent_index.fixing(day) == .09
+    finally:
+        parent_index.clearFixings()
+        settings.evaluationDate = previous
+
+
+def test_batched_missing_fixing_fails_without_returning_partial_values():
+    context = _coupon_context(asof=date(2026, 4, 1), historical_fixings={},
+                              today_fixing="projected")
+    valid = HistoricalIborEvaluationRequest(
+        HistoricalIborCashflow("EUR-EURIBOR-3M", date(2026, 4, 3),
+                               date(2026, 6, 22), date(2026, 6, 22),
+                               1_000_000, "Actual/360"), context)
+    missing = HistoricalIborEvaluationRequest(
+        HistoricalIborCashflow("EUR-EURIBOR-3M", date(2026, 1, 20),
+                               date(2026, 4, 20), date(2026, 4, 20),
+                               1_000_000, "Actual/360"), context)
+    with pytest.raises(ValueError, match="missing required historical fixing"):
+        evaluate_historical_ibor_batch((valid, missing))

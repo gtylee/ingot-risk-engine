@@ -169,7 +169,10 @@ def test_unmapped_pricing_selector_uses_explicit_ore_default_and_today_policy_fa
     copy = _copied_ore(tmp_path)
     original = copy.read_text()
     assert requires_fixing_aware_swap_contract(copy)
-    assert read_configured_eur_swap_request(copy).asof == date(2016, 2, 5)
+    resolved = read_configured_eur_swap_request(copy)
+    assert resolved.asof == date(2016, 2, 5)
+    assert resolved.use_at_par_coupons_curves is True
+    assert resolved.use_at_par_coupons_trades is True
     copy.write_text(original.replace('name="pricing">default', 'name="pricing">nonexistent'))
     fallback = read_configured_eur_swap_request(copy)
     assert fallback.pricing_role.requested_configuration == "nonexistent"
@@ -189,6 +192,16 @@ def test_fixing_aware_route_rejects_unsupported_coupon_projection_override(tmp_p
         "</Setup>",
         "<Parameter name=\"useAtParCouponsTrades\">N</Parameter></Setup>"))
     with pytest.raises(ValueError, match="requires at-par trade coupons"):
+        read_configured_eur_swap_request(copy)
+
+
+def test_fixing_aware_route_rejects_unsupported_curve_coupon_mode(tmp_path):
+    copy = _copied_ore(tmp_path)
+    original = copy.read_text()
+    copy.write_text(original.replace(
+        "</Setup>",
+        "<Parameter name=\"useAtParCouponsCurves\">N</Parameter></Setup>"))
+    with pytest.raises(ValueError, match="requires at-par curve coupons"):
         read_configured_eur_swap_request(copy)
 
 

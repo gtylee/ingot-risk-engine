@@ -1,0 +1,201 @@
+"""Isolated QuantLib workers for compatible historical coupon batches."""
+from __future__ import annotations
+
+from datetime import date
+import json
+import sys
+
+
+def _date(value: str):
+    day = date.fromisoformat(value)
+    import QuantLib as ql
+    return ql.Date(day.day, day.month, day.year)
+
+
+def _worker_curve(spec: dict):
+    import QuantLib as ql
+    dc = ql.Actual360() if spec["day_count"] in ("A360", "Actual/360") else ql.Actual365Fixed()
+    curve = ql.DiscountCurve([_date(day) for day, _ in spec["knots"]],
+                             [df for _, df in spec["knots"]], dc,
+                             ql.NullCalendar(), ql.LogLinear())
+    if spec["extrapolation"]:
+        curve.enableExtrapolation()
+    return ql.YieldTermStructureHandle(curve)
+
+
+def _curves(data: dict, asof):
+    import QuantLib as ql
+    forward = (_worker_curve(data["forward_curve"]) if data["forward_curve"] else
+               ql.YieldTermStructureHandle(ql.FlatForward(
+                   asof, data["forward_rate"], ql.Actual365Fixed())))
+    discount = (_worker_curve(data["discount_curve"]) if data["discount_curve"] else
+                ql.YieldTermStructureHandle(ql.FlatForward(
+                    asof, data["discount_rate"], ql.Actual365Fixed())))
+    return forward, discount
+
+
+def _validated_context(data: dict):
+    import QuantLib as ql
+    asof = _date(data["asof"])
+    ql.Settings.instance().evaluationDate = asof
+    if type(data["use_at_par_coupons_curves"]) is not bool:
+        raise ValueError("curve coupon mode must be an explicit boolean")
+    if type(data["use_at_par_coupons_trades"]) is not bool:
+        raise ValueError("trade coupon mode must be an explicit boolean")
+    if not isinstance(data["calendar_identity"], list) or not data["calendar_identity"]:
+        raise ValueError("calendar identity is required")
+    if data["use_at_par_coupons_trades"]:
+        ql.IborCoupon.createAtParCoupons()
+    else:
+        ql.IborCoupon.createIndexedCoupons()
+    forward, discount = _curves(data, asof)
+    return asof, forward, discount
+
+
+def _ibor_index(name: str, forwarding):
+    import QuantLib as ql
+    return {
+        "EUR-EURIBOR-3M": lambda: ql.Euribor3M(forwarding),
+        "EUR-EURIBOR-6M": lambda: ql.Euribor6M(forwarding),
+        "GBP-LIBOR-3M": lambda: ql.GBPLibor(ql.Period(3, ql.Months), forwarding),
+        "USD-LIBOR-3M": lambda: ql.USDLibor(ql.Period(3, ql.Months), forwarding),
+    }[name]()
+
+
+def _ibor_worker() -> None:
+    import QuantLib as ql
+    data = json.load(sys.stdin)
+    asof, forwarding, discount = _validated_context(data)
+    specs = data["cashflows"]
+    if not specs or any(row["index_name"] != specs[0]["index_name"] for row in specs):
+        raise ValueError("an IBOR batch must contain one named index")
+    index = _ibor_index(specs[0]["index_name"], forwarding)
+    history = data["history"]
+    for day, rate in history.items():
+        fixing = _date(day)
+        if fixing > asof or (fixing == asof and data["today_fixing"] == "projected"):
+            raise ValueError("historical fixing is beyond published fixing boundary")
+        index.addFixing(fixing, rate)
+
+    values = []
+    for spec in specs:
+        start, end, payment = (_date(spec[key]) for key in
+                               ("accrual_start", "accrual_end", "payment_date"))
+        fixing = index.fixingDate(start)
+        fixing_iso = fixing.ISO()
+        require_history = fixing < asof or (
+            fixing == asof and data["today_fixing"] == "historical")
+        if require_history and fixing_iso not in history:
+            raise ValueError(f"missing required historical fixing {spec['index_name']} {fixing_iso}")
+        day_count = {"Actual/360": ql.Actual360,
+                     "Actual/365 (Fixed)": ql.Actual365Fixed}[spec["day_count"]]()
+        ref_start = _date(spec["reference_period_start"]) if spec["reference_period_start"] else ql.Date()
+        ref_end = _date(spec["reference_period_end"]) if spec["reference_period_end"] else ql.Date()
+        ex_coupon = _date(spec["ex_coupon_date"]) if spec["ex_coupon_date"] else ql.Date()
+        coupon = ql.IborCoupon(payment, spec["nominal"], start, end, index.fixingDays(),
+                              index, spec["gearing"], spec["spread"], ref_start,
+                              ref_end, day_count, False, ex_coupon)
+        leg = ql.Leg([coupon])
+        ql.setCouponPricer(leg, ql.BlackIborCouponPricer())
+        amount = float(coupon.amount())
+        accrued = float(coupon.accruedAmount(asof))
+        npv = float(ql.CashFlows.npv(
+            leg, discount, data["include_settled"], asof, asof))
+        swap = ql.Swap(ql.Leg(), leg)
+        swap.setPricingEngine(ql.DiscountingSwapEngine(
+            discount, data["include_settled"], asof, asof))
+        values.append({
+            "fixing_date": fixing_iso,
+            "fixing": float(coupon.indexFixing()),
+            "index_fixing": float(index.fixing(fixing)),
+            "coupon_rate": float(coupon.rate()),
+            "amount": amount,
+            "accrued_amount": accrued,
+            "npv": npv,
+            "swap_engine_npv": float(swap.NPV()),
+            "accrual_fraction": float(coupon.accrualPeriod()),
+            "discount_factor": (float(discount.discount(payment))
+                                if payment >= asof and
+                                (payment > asof or data["include_settled"]) else None),
+        })
+    print(json.dumps({"values": values}))
+
+
+def _overnight_worker() -> None:
+    import QuantLib as ql
+    data = json.load(sys.stdin)
+    asof, forwarding, discount = _validated_context(data)
+    index = ql.Eonia(forwarding)
+    specs = data["cashflows"]
+    if not specs:
+        raise ValueError("an overnight batch must contain at least one coupon")
+    rows = []
+    required: set[str] = set()
+    for spec in specs:
+        start, end, payment = (_date(spec[key]) for key in
+                               ("accrual_start", "accrual_end", "payment_date"))
+        day_count = (ql.Actual360() if spec["day_count"] == "Actual/360"
+                     else ql.Actual365Fixed())
+        coupon = ql.OvernightIndexedCoupon(
+            payment, spec["nominal"], start, end, index, 1.0, spec["spread"],
+            dayCounter=day_count)
+        dates = tuple(coupon.fixingDates())
+        required.update(day.ISO() for day in dates if day < asof or (
+            day == asof and data["today_fixing"] == "historical"))
+        rows.append((spec, day_count, coupon, dates))
+
+    history = data["history"]
+    missing = required - history.keys()
+    if missing:
+        raise ValueError(f"missing required historical EONIA fixing {min(missing)}")
+    for day, rate in history.items():
+        fixing = _date(day)
+        if fixing > asof or (fixing == asof and data["today_fixing"] == "projected"):
+            raise ValueError("historical EONIA fixing is beyond published boundary")
+        index.addFixing(fixing, rate)
+
+    values = []
+    for spec, day_count, coupon, dates in rows:
+        start = _date(spec["accrual_start"])
+        payment = _date(spec["payment_date"])
+        amount = float(coupon.amount())
+        ql_accrued = float(coupon.accruedAmount(asof))
+        # Pinned ORE QuantExt::OvernightIndexedCoupon inherits FloatingRateCoupon
+        # accruedAmount, which applies the full coupon rate to elapsed accrual.
+        accrued = (float(coupon.nominal() * coupon.rate() *
+                         day_count.yearFraction(start, min(asof, _date(spec["accrual_end"]))))
+                   if start < asof <= payment else 0.0)
+        npv = float(ql.CashFlows.npv(
+            ql.Leg([coupon]), discount, data["include_settled"], asof, asof))
+        values.append({
+            "amount": amount,
+            "accrued_amount": accrued,
+            "quantlib_accrued_amount": ql_accrued,
+            "npv": npv,
+            "fixing_dates": [day.ISO() for day in dates],
+            "index_fixings": list(map(float, coupon.indexFixings())),
+            "fixing_date": coupon.fixingDate().ISO(),
+            "fixing_value": float(coupon.rate() - spec["spread"]),
+            "coupon_rate": float(coupon.rate()),
+            "accrual_fraction": float(coupon.accrualPeriod()),
+            "discount_factor": (float(discount.discount(payment)) if payment >= asof and
+                                (payment > asof or data["include_settled"]) else None),
+        })
+    print(json.dumps({"values": values}))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--worker"]:
+        try:
+            _ibor_worker()
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(1)
+    elif sys.argv[1:] == ["--overnight-worker"]:
+        try:
+            _overnight_worker()
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(1)
+    else:
+        raise SystemExit("expected --worker or --overnight-worker")

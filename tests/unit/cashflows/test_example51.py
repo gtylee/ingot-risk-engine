@@ -42,7 +42,8 @@ def evaluate(leg, global_fixings, number):
     return evaluate_ore_swap_leg(
         leg, asof=ASOF, global_fixings=global_fixings,
         discount_curve=discount, projection_curves={"EUR-EURIBOR-6M": forward},
-        today_fixing="projected", coupon_numbers=[number])[0]
+        today_fixing="projected", coupon_numbers=[number],
+        use_at_par_coupons_curves=True, use_at_par_coupons_trades=True)[0]
 
 
 def test_actual_example51_dates_and_leg_specific_ibor_amount():
@@ -118,7 +119,8 @@ def test_all_320_example51_coupons_and_payment_boundary():
     discount, forward = curves()
     values = [value for leg in legs for value in evaluate_ore_swap_leg(
         leg, asof=ASOF, global_fixings=global_fixings, discount_curve=discount,
-        projection_curves={"EUR-EURIBOR-6M": forward}, today_fixing="projected")]
+        projection_curves={"EUR-EURIBOR-6M": forward}, today_fixing="projected",
+        use_at_par_coupons_curves=True, use_at_par_coupons_trades=True)]
     assert len(values) == 320
     assert sum(value.settled for value in values) == 12
     assert sum(not value.settled for value in values) == 308
@@ -158,7 +160,8 @@ def test_fixed_coupon_ql_amount_accrual_and_payment_inclusion():
     discount, forward = curves(payment_asof)
     kwargs = dict(asof=payment_asof, global_fixings=global_fixings,
                   discount_curve=discount, projection_curves={"EUR-EURIBOR-6M": forward},
-                  today_fixing="projected", coupon_numbers=[1])
+                  today_fixing="projected", coupon_numbers=[1],
+                  use_at_par_coupons_curves=True, use_at_par_coupons_trades=True)
     excluded = evaluate_ore_swap_leg(fixed, **kwargs)[0]
     included = evaluate_ore_swap_leg(fixed, **kwargs, include_settled_payment=True)[0]
     assert excluded.settled and excluded.signed_npv == 0
@@ -175,7 +178,9 @@ def test_dated_nonflat_discount_matches_independent_ql_curve():
     value = evaluate_ore_swap_leg(legs[0], asof=ASOF, global_fixings=global_fixings,
                                    discount_curve=discount,
                                    projection_curves={"EUR-EURIBOR-6M": forward},
-                                   today_fixing="projected", coupon_numbers=[1])[0]
+                                   today_fixing="projected", coupon_numbers=[1],
+                                   use_at_par_coupons_curves=True,
+                                   use_at_par_coupons_trades=True)[0]
     qd = lambda day: ql.Date(day.day, day.month, day.year)
     ql_curve = ql.DiscountCurve([qd(day) for day, _ in discount.knots],
                                 [df for _, df in discount.knots], ql.Actual365Fixed(),
@@ -273,7 +278,9 @@ def test_projected_fixing_today_is_interest_not_projected_type():
     value = evaluate_ore_swap_leg(legs[3], asof=asof, global_fixings=history,
                                    discount_curve=discount,
                                    projection_curves={"EUR-EURIBOR-6M": forward},
-                                   today_fixing="projected", coupon_numbers=[12])[0]
+                                   today_fixing="projected", coupon_numbers=[12],
+                                   use_at_par_coupons_curves=True,
+                                   use_at_par_coupons_trades=True)[0]
     assert value.fixing_date == asof
     assert value.flow_type == "Interest"
 
@@ -298,10 +305,12 @@ def test_resolved_swap_cashflow_core_uses_explicit_non_eur_currency(currency, in
     leg = SwapLegInput("synthetic", 1, currency, terms)
     with pytest.raises(ValueError, match="configured .* projection curve"):
         evaluate_ore_swap_leg(leg, asof=asof, global_fixings={},
-            discount_curve=discount, projection_curves={}, today_fixing="projected")
+            discount_curve=discount, projection_curves={}, today_fixing="projected",
+            use_at_par_coupons_curves=True, use_at_par_coupons_trades=True)
     value = evaluate_ore_swap_leg(
         leg, asof=asof, global_fixings={}, discount_curve=discount,
-        projection_curves={index_name: projection}, today_fixing="projected")[0]
+        projection_curves={index_name: projection}, today_fixing="projected",
+        use_at_par_coupons_curves=True, use_at_par_coupons_trades=True)[0]
     assert value.currency == currency
     assert value.forward_source_identity == projection.source_identity
     assert value.fixing_source == "projected"

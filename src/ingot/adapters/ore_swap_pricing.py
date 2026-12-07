@@ -56,7 +56,9 @@ def price_configured_eur_swaps(ore_xml: Path) -> ConfiguredEurSwapPricingResult:
     fixings = parse_global_fixings(request.fixing_file.read_text())
     coupons = tuple(row for leg in request.legs for row in evaluate_ore_swap_leg(
         leg, asof=request.asof, global_fixings=fixings, discount_curve=discount,
-        projection_curves=projections, today_fixing="projected"))
+        projection_curves=projections, today_fixing="projected",
+        use_at_par_coupons_curves=request.use_at_par_coupons_curves,
+        use_at_par_coupons_trades=request.use_at_par_coupons_trades))
     expected_coupon_count = sum(len(compile_schedule(
         replace(leg.terms, index_name=None, fixed_rate=0.0)
         if leg.terms.index_name == "EUR-EONIA" else leg.terms))

@@ -1,7 +1,8 @@
-"""Isolated QuantLib evaluation of one standard historical IBOR cashflow."""
+"""Typed inputs and isolated batch evaluation for historical QuantLib coupons."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import date, datetime
 from math import isfinite
@@ -154,229 +155,244 @@ def _curve_payload(curve: DatedDiscountCurveInput) -> dict:
             "knots": [(day.isoformat(), df) for day, df in curve.knots]}
 
 
-def _worker_curve(spec: dict):
-    import QuantLib as ql
-    def qd(value):
-        day = date.fromisoformat(value)
-        return ql.Date(day.day, day.month, day.year)
-    dc = ql.Actual360() if spec["day_count"] in ("A360", "Actual/360") else ql.Actual365Fixed()
-    curve = ql.DiscountCurve([qd(day) for day, _ in spec["knots"]],
-                             [df for _, df in spec["knots"]], dc,
-                             ql.NullCalendar(), ql.LogLinear())
-    if spec["extrapolation"]:
-        curve.enableExtrapolation()
-    return ql.YieldTermStructureHandle(curve)
+
+@dataclass(frozen=True, slots=True)
+class QuantLibCouponContext:
+    """Complete immutable market and convention identity for compatible coupons."""
+
+    asof: date
+    historical_fixings: Mapping[date, float] | tuple[tuple[date, float], ...]
+    forward_flat_rate: float | None
+    discount_flat_rate: float | None
+    today_fixing: str
+    include_settled_payment: bool
+    forward_curve: DatedDiscountCurveInput | None
+    discount_curve: DatedDiscountCurveInput | None
+    use_at_par_coupons_curves: bool
+    use_at_par_coupons_trades: bool
+    calendar_identity: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _date(self.asof, "asof")
+        if self.today_fixing not in ("historical", "projected"):
+            raise ValueError("today_fixing must be historical or projected")
+        if (self.forward_flat_rate is None) == (self.forward_curve is None) or \
+           (self.discount_flat_rate is None) == (self.discount_curve is None):
+            raise ValueError("exactly one flat rate or dated view is required for each curve")
+        for name in ("forward_flat_rate", "discount_flat_rate"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _finite(value, name))
+        for curve in (self.forward_curve, self.discount_curve):
+            if curve is not None and curve.reference_date != self.asof:
+                raise ValueError("dated curve reference date must equal valuation date")
+        for name in ("include_settled_payment", "use_at_par_coupons_curves",
+                     "use_at_par_coupons_trades"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be bool")
+        source = self.historical_fixings
+        rows = tuple(source.items()) if isinstance(source, Mapping) else tuple(source)
+        normalized = tuple(sorted((_date(day, "fixing date"), _finite(rate, "historical fixing"))
+                                  for day, rate in rows))
+        if len({day for day, _ in normalized}) != len(normalized):
+            raise ValueError("historical fixing dates must be unique")
+        calendar = tuple(self.calendar_identity)
+        if not calendar or any(not isinstance(part, str) for part in calendar):
+            raise ValueError("configured calendar identity is required")
+        object.__setattr__(self, "historical_fixings", normalized)
+        object.__setattr__(self, "calendar_identity", calendar)
 
 
-def evaluate_historical_eonia(
-    cashflow: HistoricalOvernightCashflow, *, asof: date,
-    historical_fixings: dict[date, float], forward_flat_rate: float | None,
-    discount_flat_rate: float | None, today_fixing: str,
-    include_settled_payment: bool = False,
-    forward_curve: DatedDiscountCurveInput | None = None,
-    discount_curve: DatedDiscountCurveInput | None = None,
-) -> QLOvernightValue:
-    """Price a compounded EONIA coupon in an isolated QuantLib process."""
-    if not isinstance(cashflow, HistoricalOvernightCashflow):
-        raise ValueError("HistoricalOvernightCashflow required")
-    _date(asof, "asof")
-    if today_fixing not in ("historical", "projected"):
-        raise ValueError("today_fixing must be historical or projected")
-    if (forward_flat_rate is None) == (forward_curve is None) or \
-       (discount_flat_rate is None) == (discount_curve is None):
-        raise ValueError("exactly one flat rate or dated view is required for each curve")
-    for curve in (forward_curve, discount_curve):
-        if curve is not None and curve.reference_date != asof:
-            raise ValueError("dated curve reference date must equal valuation date")
-    history = {_date(day, "fixing date").isoformat(): _finite(rate, "fixing")
-               for day, rate in historical_fixings.items()}
-    payload = {"cashflow": {field.name: value.isoformat() if isinstance(value := getattr(cashflow, field.name), date)
-                            else value for field in fields(cashflow)},
-               "asof": asof.isoformat(), "history": history,
-               "forward_rate": None if forward_flat_rate is None else _finite(forward_flat_rate, "forward rate"),
-               "discount_rate": None if discount_flat_rate is None else _finite(discount_flat_rate, "discount rate"),
-               "forward_curve": _curve_payload(forward_curve) if forward_curve else None,
-               "discount_curve": _curve_payload(discount_curve) if discount_curve else None,
-               "today_fixing": today_fixing, "include_settled": include_settled_payment}
+@dataclass(frozen=True, slots=True)
+class HistoricalIborEvaluationRequest:
+    cashflow: HistoricalIborCashflow
+    context: QuantLibCouponContext
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cashflow, HistoricalIborCashflow):
+            raise TypeError("HistoricalIborCashflow required")
+        if not isinstance(self.context, QuantLibCouponContext):
+            raise TypeError("QuantLibCouponContext required")
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalOvernightEvaluationRequest:
+    cashflow: HistoricalOvernightCashflow
+    context: QuantLibCouponContext
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cashflow, HistoricalOvernightCashflow):
+            raise TypeError("HistoricalOvernightCashflow required")
+        if not isinstance(self.context, QuantLibCouponContext):
+            raise TypeError("QuantLibCouponContext required")
+
+
+def _context_payload(context: QuantLibCouponContext) -> dict:
+    return {
+        "asof": context.asof.isoformat(),
+        "history": {day.isoformat(): rate for day, rate in context.historical_fixings},
+        "forward_rate": context.forward_flat_rate,
+        "discount_rate": context.discount_flat_rate,
+        "forward_curve": _curve_payload(context.forward_curve) if context.forward_curve else None,
+        "discount_curve": _curve_payload(context.discount_curve) if context.discount_curve else None,
+        "today_fixing": context.today_fixing,
+        "include_settled": context.include_settled_payment,
+        "use_at_par_coupons_curves": context.use_at_par_coupons_curves,
+        "use_at_par_coupons_trades": context.use_at_par_coupons_trades,
+        "calendar_identity": list(context.calendar_identity),
+    }
+
+
+def _cashflow_payload(cashflow) -> dict:
+    return {field.name: value.isoformat() if isinstance(value := getattr(cashflow, field.name), date)
+            else value for field in fields(cashflow)}
+
+
+def _isolated_worker(mode: str, payload: dict, label: str, expected: int) -> tuple[dict, ...]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get("PYTHONPATH", "")
-    process = subprocess.run([sys.executable, "-m", "ingot.cashflows.ql_evaluation", "--overnight-worker"],
-                             input=json.dumps(payload), text=True, capture_output=True,
-                             env=env, timeout=30, check=False)
+    source_root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
+    try:
+        process = subprocess.run(
+            [sys.executable, "-m", "ingot.cashflows.ql_evaluation_worker", mode],
+            input=json.dumps(payload), text=True, capture_output=True,
+            env=env, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"QuantLib {label} worker could not complete") from exc
     if process.returncode:
-        raise ValueError(process.stderr.strip() or "QuantLib overnight evaluation failed")
-    result = json.loads(process.stdout)
-    return QLOvernightValue(result["amount"], result["accrued_amount"],
-                            result["quantlib_accrued_amount"], result["npv"],
-                            tuple(date.fromisoformat(day) for day in result["fixing_dates"]),
-                            tuple(result["index_fixings"]),
-                            date.fromisoformat(result["fixing_date"]), result["fixing_value"],
-                            result["coupon_rate"],
-                            result["accrual_fraction"], result["discount_factor"])
+        raise ValueError(process.stderr.strip() or f"QuantLib {label} evaluation failed")
+    try:
+        values = json.loads(process.stdout)["values"]
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"QuantLib {label} worker returned an invalid response") from exc
+    if not isinstance(values, list) or len(values) != expected or any(not isinstance(row, dict) for row in values):
+        raise ValueError(f"QuantLib {label} worker returned an incomplete batch")
+    return tuple(values)
+
+
+def _groups(requests: Sequence, key):
+    groups: dict[object, list[tuple[int, object]]] = {}
+    for position, request in enumerate(requests):
+        groups.setdefault(key(request), []).append((position, request))
+    return groups
+
+
+def _ibor_value(row: dict) -> QLCashflowValue:
+    return QLCashflowValue(
+        date.fromisoformat(row["fixing_date"]), row["fixing"], row["index_fixing"],
+        row["coupon_rate"], row["amount"], row["accrued_amount"], row["npv"],
+        row["swap_engine_npv"], row["accrual_fraction"], row["discount_factor"],
+    )
+
+
+def _overnight_value(row: dict) -> QLOvernightValue:
+    return QLOvernightValue(
+        row["amount"], row["accrued_amount"], row["quantlib_accrued_amount"], row["npv"],
+        tuple(date.fromisoformat(day) for day in row["fixing_dates"]),
+        tuple(row["index_fixings"]), date.fromisoformat(row["fixing_date"]),
+        row["fixing_value"], row["coupon_rate"], row["accrual_fraction"],
+        row["discount_factor"],
+    )
+
+
+def evaluate_historical_ibor_batch(
+    requests: Sequence[HistoricalIborEvaluationRequest],
+) -> tuple[QLCashflowValue, ...]:
+    """Value compatible IBOR coupons together, returning values in input order."""
+    rows = tuple(requests)
+    if any(not isinstance(row, HistoricalIborEvaluationRequest) for row in rows):
+        raise TypeError("historical IBOR evaluation requests are required")
+    output: list[QLCashflowValue | None] = [None] * len(rows)
+    groups = _groups(rows, lambda row: (row.cashflow.index_name, row.context))
+    for entries in groups.values():
+        context = entries[0][1].context
+        payload = _context_payload(context)
+        payload["cashflows"] = [_cashflow_payload(row.cashflow) for _, row in entries]
+        values = _isolated_worker("--worker", payload, "IBOR", len(entries))
+        for (position, _), value in zip(entries, values):
+            output[position] = _ibor_value(value)
+    if any(value is None for value in output):
+        raise ValueError("QuantLib IBOR batch did not resolve every input position")
+    return tuple(output)  # type: ignore[arg-type]
+
+
+def evaluate_historical_eonia_batch(
+    requests: Sequence[HistoricalOvernightEvaluationRequest],
+) -> tuple[QLOvernightValue, ...]:
+    """Value compatible overnight coupons together, preserving input order."""
+    rows = tuple(requests)
+    if any(not isinstance(row, HistoricalOvernightEvaluationRequest) for row in rows):
+        raise TypeError("historical overnight evaluation requests are required")
+    output: list[QLOvernightValue | None] = [None] * len(rows)
+    for entries in _groups(rows, lambda row: row.context).values():
+        context = entries[0][1].context
+        payload = _context_payload(context)
+        payload["cashflows"] = [_cashflow_payload(row.cashflow) for _, row in entries]
+        values = _isolated_worker("--overnight-worker", payload, "overnight", len(entries))
+        for (position, _), value in zip(entries, values):
+            output[position] = _overnight_value(value)
+    if any(value is None for value in output):
+        raise ValueError("QuantLib overnight batch did not resolve every input position")
+    return tuple(output)  # type: ignore[arg-type]
+
+
+def _context(
+    *, asof: date, historical_fixings, forward_flat_rate: float | None,
+    discount_flat_rate: float | None, today_fixing: str,
+    include_settled_payment: bool, forward_curve: DatedDiscountCurveInput | None,
+    discount_curve: DatedDiscountCurveInput | None,
+    use_at_par_coupons_curves: bool, use_at_par_coupons_trades: bool,
+    calendar_identity: tuple[str, ...],
+) -> QuantLibCouponContext:
+    return QuantLibCouponContext(
+        asof, historical_fixings, forward_flat_rate, discount_flat_rate,
+        today_fixing, include_settled_payment, forward_curve, discount_curve,
+        use_at_par_coupons_curves, use_at_par_coupons_trades, calendar_identity,
+    )
 
 
 def evaluate_historical_ibor(
     cashflow: HistoricalIborCashflow, *, asof: date,
-    historical_fixings: dict[date, float],
+    historical_fixings: Mapping[date, float],
     forward_flat_rate: float | None, discount_flat_rate: float | None,
     today_fixing: str, include_settled_payment: bool = False,
     forward_curve: DatedDiscountCurveInput | None = None,
     discount_curve: DatedDiscountCurveInput | None = None,
+    use_at_par_coupons_curves: bool,
+    use_at_par_coupons_trades: bool,
+    calendar_identity: tuple[str, ...],
 ) -> QLCashflowValue:
-    """Price in a new process; QuantLib global state never enters the caller."""
-    if not isinstance(cashflow, HistoricalIborCashflow):
-        raise ValueError("HistoricalIborCashflow required")
-    _date(asof, "asof")
-    if today_fixing not in ("historical", "projected"):
-        raise ValueError("today_fixing must be historical or projected")
-    if (forward_flat_rate is None) == (forward_curve is None) or \
-       (discount_flat_rate is None) == (discount_curve is None):
-        raise ValueError("exactly one flat rate or dated view is required for each curve")
-    for curve in (forward_curve, discount_curve):
-        if curve is not None and curve.reference_date != asof:
-            raise ValueError("dated curve reference date must equal valuation date")
-    if not isinstance(include_settled_payment, bool):
-        raise ValueError("include_settled_payment must be bool")
-    history = {}
-    for day, rate in historical_fixings.items():
-        history[_date(day, "fixing date").isoformat()] = _finite(rate, "historical fixing")
-    payload = {
-        "cashflow": {field.name: value.isoformat() if isinstance(value := getattr(cashflow, field.name), date)
-                     else value for field in fields(cashflow)},
-        "asof": asof.isoformat(), "history": history,
-        "forward_rate": None if forward_flat_rate is None else _finite(forward_flat_rate, "forward rate"),
-        "discount_rate": None if discount_flat_rate is None else _finite(discount_flat_rate, "discount rate"),
-        "forward_curve": _curve_payload(forward_curve) if forward_curve else None,
-        "discount_curve": _curve_payload(discount_curve) if discount_curve else None,
-        "today_fixing": today_fixing, "include_settled": include_settled_payment,
-    }
-    env = dict(os.environ)
-    source_root = str(Path(__file__).resolve().parents[2])
-    env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
-    result = subprocess.run([sys.executable, "-m", "ingot.cashflows.ql_evaluation", "--worker"],
-                            input=json.dumps(payload), text=True, capture_output=True,
-                            env=env, timeout=30, check=False)
-    if result.returncode:
-        raise ValueError(result.stderr.strip() or "QuantLib cashflow evaluation failed")
-    value = json.loads(result.stdout)
-    return QLCashflowValue(date.fromisoformat(value["fixing_date"]), value["fixing"],
-                           value["index_fixing"], value["coupon_rate"],
-                           value["amount"], value["accrued_amount"],
-                           value["npv"], value["swap_engine_npv"],
-                           value["accrual_fraction"], value["discount_factor"])
+    context = _context(
+        asof=asof, historical_fixings=historical_fixings,
+        forward_flat_rate=forward_flat_rate, discount_flat_rate=discount_flat_rate,
+        today_fixing=today_fixing, include_settled_payment=include_settled_payment,
+        forward_curve=forward_curve, discount_curve=discount_curve,
+        use_at_par_coupons_curves=use_at_par_coupons_curves,
+        use_at_par_coupons_trades=use_at_par_coupons_trades,
+        calendar_identity=calendar_identity,
+    )
+    return evaluate_historical_ibor_batch((HistoricalIborEvaluationRequest(cashflow, context),))[0]
 
 
-def _worker() -> None:
-    import QuantLib as ql
-
-    data = json.load(sys.stdin)
-    spec = data["cashflow"]
-    def qd(value):
-        day = date.fromisoformat(value)
-        return ql.Date(day.day, day.month, day.year)
-    asof = qd(data["asof"])
-    ql.Settings.instance().evaluationDate = asof
-    dc = {"Actual/360": ql.Actual360, "Actual/365 (Fixed)": ql.Actual365Fixed}[spec["day_count"]]()
-    forward = (_worker_curve(data["forward_curve"]) if data["forward_curve"] else
-               ql.YieldTermStructureHandle(ql.FlatForward(asof, data["forward_rate"], ql.Actual365Fixed())))
-    discount = (_worker_curve(data["discount_curve"]) if data["discount_curve"] else
-                ql.YieldTermStructureHandle(ql.FlatForward(asof, data["discount_rate"], ql.Actual365Fixed())))
-    index = {
-        "EUR-EURIBOR-3M": lambda: ql.Euribor3M(forward),
-        "EUR-EURIBOR-6M": lambda: ql.Euribor6M(forward),
-        "GBP-LIBOR-3M": lambda: ql.GBPLibor(ql.Period(3, ql.Months), forward),
-        "USD-LIBOR-3M": lambda: ql.USDLibor(ql.Period(3, ql.Months), forward),
-    }[spec["index_name"]]()
-    start, end, payment = (qd(spec[key]) for key in
-                           ("accrual_start", "accrual_end", "payment_date"))
-    fixing = index.fixingDate(start)
-    fixing_iso = fixing.ISO()
-    require_history = fixing < asof or (fixing == asof and data["today_fixing"] == "historical")
-    if require_history and fixing_iso not in data["history"]:
-        raise ValueError(f"missing required historical fixing {spec['index_name']} {fixing_iso}")
-    if not require_history and fixing_iso in data["history"]:
-        raise ValueError("projected fixing date also supplied in history")
-    for day, rate in data["history"].items():
-        if qd(day) > asof or (qd(day) == asof and data["today_fixing"] == "projected"):
-            raise ValueError("historical fixing is beyond published fixing boundary")
-        index.addFixing(qd(day), rate)
-    ref_start = qd(spec["reference_period_start"]) if spec["reference_period_start"] else ql.Date()
-    ref_end = qd(spec["reference_period_end"]) if spec["reference_period_end"] else ql.Date()
-    ex_coupon = qd(spec["ex_coupon_date"]) if spec["ex_coupon_date"] else ql.Date()
-    coupon = ql.IborCoupon(payment, spec["nominal"], start, end, index.fixingDays(),
-                          index, spec["gearing"], spec["spread"], ref_start, ref_end,
-                          dc, False, ex_coupon)
-    ql.setCouponPricer(ql.Leg([coupon]), ql.BlackIborCouponPricer())
-    amount = float(coupon.amount())
-    accrued = float(coupon.accruedAmount(asof))
-    leg = ql.Leg([coupon])
-    npv = float(ql.CashFlows.npv(leg, discount, data["include_settled"], asof, asof))
-    swap = ql.Swap(ql.Leg(), leg)
-    swap.setPricingEngine(ql.DiscountingSwapEngine(discount, data["include_settled"], asof, asof))
-    engine_npv = float(swap.NPV())
-    output = {"fixing_date": fixing_iso, "fixing": float(coupon.indexFixing()),
-              "index_fixing": float(index.fixing(fixing)),
-              "coupon_rate": float(coupon.rate()),
-              "amount": amount, "accrued_amount": accrued,
-              "npv": npv, "swap_engine_npv": engine_npv,
-              "accrual_fraction": float(coupon.accrualPeriod()),
-              "discount_factor": (float(discount.discount(payment)) if payment >= asof and
-                                  (payment > asof or data["include_settled"]) else None)}
-    print(json.dumps(output))
-
-
-def _overnight_worker() -> None:
-    import QuantLib as ql
-
-    data = json.load(sys.stdin)
-    spec = data["cashflow"]
-    def qd(value):
-        day = date.fromisoformat(value)
-        return ql.Date(day.day, day.month, day.year)
-    asof = qd(data["asof"])
-    ql.Settings.instance().evaluationDate = asof
-    forwarding = (_worker_curve(data["forward_curve"]) if data["forward_curve"] else
-                  ql.YieldTermStructureHandle(ql.FlatForward(asof, data["forward_rate"], ql.Actual360())))
-    discount = (_worker_curve(data["discount_curve"]) if data["discount_curve"] else
-                ql.YieldTermStructureHandle(ql.FlatForward(asof, data["discount_rate"], ql.Actual365Fixed())))
-    index = ql.Eonia(forwarding)
-    start, end, payment = (qd(spec[key]) for key in
-                           ("accrual_start", "accrual_end", "payment_date"))
-    coupon_dc = (ql.Actual360() if spec["day_count"] == "Actual/360" else ql.Actual365Fixed())
-    coupon = ql.OvernightIndexedCoupon(payment, spec["nominal"], start, end,
-                                        index, 1.0, spec["spread"], dayCounter=coupon_dc)
-    dates = tuple(coupon.fixingDates())
-    required = {day.ISO() for day in dates if day < asof or
-                (day == asof and data["today_fixing"] == "historical")}
-    missing = required - data["history"].keys()
-    if missing:
-        raise ValueError(f"missing required historical EONIA fixing {min(missing)}")
-    for day, rate in data["history"].items():
-        if qd(day) > asof or (qd(day) == asof and data["today_fixing"] == "projected"):
-            raise ValueError("historical EONIA fixing is beyond published boundary")
-        index.addFixing(qd(day), rate)
-    amount = float(coupon.amount())
-    ql_accrued = float(coupon.accruedAmount(asof))
-    # Pinned ORE QuantExt::OvernightIndexedCoupon inherits FloatingRateCoupon
-    # accruedAmount, which applies the full coupon rate to elapsed accrual.
-    # QL's native overnight coupon instead compounds the observed subperiod.
-    accrued = (float(coupon.nominal() * coupon.rate() *
-                     coupon_dc.yearFraction(start, min(asof, end)))
-               if start < asof <= payment else 0.0)
-    npv = float(ql.CashFlows.npv(ql.Leg([coupon]), discount, data["include_settled"], asof, asof))
-    print(json.dumps({"amount": amount, "accrued_amount": accrued,
-                      "quantlib_accrued_amount": ql_accrued, "npv": npv,
-                      "fixing_dates": [day.ISO() for day in dates],
-                      "index_fixings": list(map(float, coupon.indexFixings())),
-                      "fixing_date": coupon.fixingDate().ISO(),
-                      "fixing_value": float(coupon.rate() - spec["spread"]),
-                      "coupon_rate": float(coupon.rate()),
-                      "accrual_fraction": float(coupon.accrualPeriod()),
-                      "discount_factor": (float(discount.discount(payment)) if payment >= asof and
-                                          (payment > asof or data["include_settled"]) else None)}))
-
-
-if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
-    _worker()
-elif __name__ == "__main__" and sys.argv[1:] == ["--overnight-worker"]:
-    _overnight_worker()
+def evaluate_historical_eonia(
+    cashflow: HistoricalOvernightCashflow, *, asof: date,
+    historical_fixings: Mapping[date, float], forward_flat_rate: float | None,
+    discount_flat_rate: float | None, today_fixing: str,
+    include_settled_payment: bool = False,
+    forward_curve: DatedDiscountCurveInput | None = None,
+    discount_curve: DatedDiscountCurveInput | None = None,
+    use_at_par_coupons_curves: bool,
+    use_at_par_coupons_trades: bool,
+    calendar_identity: tuple[str, ...],
+) -> QLOvernightValue:
+    context = _context(
+        asof=asof, historical_fixings=historical_fixings,
+        forward_flat_rate=forward_flat_rate, discount_flat_rate=discount_flat_rate,
+        today_fixing=today_fixing, include_settled_payment=include_settled_payment,
+        forward_curve=forward_curve, discount_curve=discount_curve,
+        use_at_par_coupons_curves=use_at_par_coupons_curves,
+        use_at_par_coupons_trades=use_at_par_coupons_trades,
+        calendar_identity=calendar_identity,
+    )
+    return evaluate_historical_eonia_batch((HistoricalOvernightEvaluationRequest(cashflow, context),))[0]

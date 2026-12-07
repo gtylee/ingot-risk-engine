@@ -9,19 +9,29 @@ from ingot.errors import UnsupportedInputError
 from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
 from .ore_xml import _date_ore, _single_text, _xml
 
-def _use_at_par_coupons_trades(setup: ET.Element) -> bool:
-    """Resolve ORE's trade-coupon projection setting before engine dispatch."""
-    rows = setup.findall("./Parameter[@name='useAtParCouponsTrades']")
+def _use_at_par_coupons(setup: ET.Element, name: str) -> bool:
+    """Resolve an ORE coupon mode using InputParameters' pinned default."""
+    rows = setup.findall(f"./Parameter[@name='{name}']")
     if len(rows) > 1:
-        raise ValueError("duplicate useAtParCouponsTrades setting")
+        raise ValueError(f"duplicate {name} setting")
     if not rows:
         return True
     value = (rows[0].text or "").strip()
     true_values = {"Y", "YES", "TRUE", "True", "true", "1"}
     false_values = {"N", "NO", "FALSE", "False", "false", "0"}
     if value not in true_values | false_values:
-        raise ValueError("unsupported useAtParCouponsTrades setting")
+        raise ValueError(f"unsupported {name} setting")
     return value in true_values
+
+
+def _use_at_par_coupons_trades(setup: ET.Element) -> bool:
+    """Resolve ORE's trade-coupon projection setting before engine dispatch."""
+    return _use_at_par_coupons(setup, "useAtParCouponsTrades")
+
+
+def _use_at_par_coupons_curves(setup: ET.Element) -> bool:
+    """Resolve ORE's curve-helper projection setting before market assembly."""
+    return _use_at_par_coupons(setup, "useAtParCouponsCurves")
 
 def _parse_leg(node: ET.Element) -> SwapLeg:
     try:

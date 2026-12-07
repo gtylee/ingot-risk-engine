@@ -6,7 +6,9 @@ from datetime import date, datetime
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_trade_input import _use_at_par_coupons_trades
+from ingot.adapters.ore_trade_input import (
+    _use_at_par_coupons_curves, _use_at_par_coupons_trades,
+)
 from ingot.adapters.ore_run_validation import validate_run_configuration
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
@@ -29,6 +31,8 @@ class ConfiguredEurSwapRequest:
     reports: dict[str, str]
     ore_file: Path
     source_files: tuple[tuple[str, Path], ...]
+    use_at_par_coupons_curves: bool
+    use_at_par_coupons_trades: bool
 
 
 def _parameters(parent: ET.Element) -> dict[str, str]:
@@ -71,7 +75,11 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     if setup_node is None:
         raise ValueError("ORE Setup is required")
     setup = _parameters(setup_node)
-    if not _use_at_par_coupons_trades(setup_node):
+    use_at_par_curves = _use_at_par_coupons_curves(setup_node)
+    use_at_par_trades = _use_at_par_coupons_trades(setup_node)
+    if not use_at_par_curves:
+        raise ValueError("configured EUR swap route requires at-par curve coupons")
+    if not use_at_par_trades:
         raise ValueError("fixing-aware EUR swap route requires at-par trade coupons")
     case_root = path.parent.parent if path.parent.name.lower() == "input" else path.parent
     input_dir = (case_root / setup.get("inputPath", "Input")).resolve()
@@ -135,4 +143,5 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
                *((key, source_paths[key]) for key in sorted(source_paths)))
     return ConfiguredEurSwapRequest(asof, base, legs, tuple(counterparties), input_dir,
                                     output_dir, market_sources, pricing_role, portfolio,
-                                    fixings, reports, path, sources)
+                                    fixings, reports, path, sources,
+                                    use_at_par_curves, use_at_par_trades)
