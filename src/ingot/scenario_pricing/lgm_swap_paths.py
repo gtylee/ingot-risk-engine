@@ -1,0 +1,273 @@
+"""Single-currency swap marks on the source-configured LGM scenario market."""
+from __future__ import annotations
+
+from bisect import bisect_right
+from dataclasses import dataclass
+from datetime import date
+from math import isfinite
+from types import MappingProxyType
+from typing import Mapping, Sequence
+
+import numpy as np
+import QuantLib as ql
+
+from ingot.domain.cashflows import CashflowSpec
+from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_identity import ScenarioIdentity
+
+
+CashflowKey = tuple[str, int, int]
+FixingKey = tuple[str, date]
+
+
+def _qdate(value: date) -> ql.Date:
+    return ql.Date(value.day, value.month, value.year)
+
+
+def _pydate(value: ql.Date) -> date:
+    return date(value.year(), value.month(), value.dayOfMonth())
+
+
+@dataclass(frozen=True, slots=True)
+class IndexPeriod:
+    value_date: date
+    maturity_date: date
+    accrual: float
+
+    def __post_init__(self) -> None:
+        if (self.maturity_date <= self.value_date or not isfinite(self.accrual)
+                or self.accrual <= 0):
+            raise ValueError("LGM swap index period must have positive dates and accrual")
+
+
+@dataclass(frozen=True, slots=True)
+class IndexBackfill:
+    update_date: date
+    forecast_fixing_date: date
+    period: IndexPeriod
+
+
+@dataclass(frozen=True, slots=True)
+class LgmSwapPathBindings:
+    """Resolved coupon periods, historical fixings, and ORE update backfills."""
+
+    market: LgmScenarioMarket
+    cashflows: tuple[CashflowSpec, ...]
+    ibor_indices: Mapping[str, ql.IborIndex]
+    fixing_days_by_leg: Mapping[tuple[str, int], int]
+    observed_fixings: Mapping[FixingKey, float]
+    index_periods: Mapping[CashflowKey, IndexPeriod]
+    index_backfills: Mapping[CashflowKey, IndexBackfill]
+
+    def __post_init__(self) -> None:
+        flows = tuple(self.cashflows)
+        if not flows or any(not isinstance(item, CashflowSpec) for item in flows):
+            raise ValueError("LGM swap path bindings require compiled cashflows")
+        trade_legs: dict[str, dict[int, set[str]]] = {}
+        for flow in flows:
+            trade_legs.setdefault(flow.trade_id, {}).setdefault(flow.leg_no, set()).add(flow.currency)
+        if (any(len(currencies) != 1 for legs in trade_legs.values() for currencies in legs.values())
+                or any(len(legs) < 2 for legs in trade_legs.values())):
+            raise ValueError("pathwise swap contracts require at least two legs in one currency per trade")
+        asof = self.market.paths.identity.clock_reference_date
+        needed_indices = {
+            flow.index for flow in flows
+            if flow.index is not None and flow.pay_date > asof
+        }
+        indices = dict(self.ibor_indices)
+        if (set(indices) != needed_indices
+                or any(not isinstance(index, ql.IborIndex) for index in indices.values())):
+            raise ValueError("resolved Ibor indices must exactly cover future floating swap coupons")
+        fixing_days = dict(self.fixing_days_by_leg)
+        required_legs = {
+            (flow.trade_id, flow.leg_no) for flow in flows
+            if flow.index is not None and flow.pay_date > asof
+        }
+        if (set(fixing_days) != required_legs
+                or any(type(value) is not int or value < 0 for value in fixing_days.values())):
+            raise ValueError("fixing-day settings must exactly cover floating swap legs")
+        observed = {key: float(value) for key, value in self.observed_fixings.items()}
+        if any(not isfinite(value) for value in observed.values()):
+            raise ValueError("historical swap fixings must be finite")
+        for flow in flows:
+            if (flow.index is not None and flow.pay_date > asof
+                    and flow.fixing_date is not None and flow.fixing_date <= asof
+                    and (flow.index, flow.fixing_date) not in observed):
+                raise ValueError(f"missing historical swap fixing: {(flow.index, flow.fixing_date)}")
+        periods = dict(self.index_periods)
+        backfills = dict(self.index_backfills)
+        expected_periods = {
+            (flow.trade_id, flow.leg_no, flow.cashflow_no) for flow in flows
+            if flow.index is not None and flow.pay_date > asof
+            and flow.fixing_date is not None and flow.fixing_date > asof
+        }
+        if set(periods) != expected_periods or not set(backfills) <= expected_periods:
+            raise ValueError("swap index periods or pseudo-fixing backfills do not match the coupons")
+        object.__setattr__(self, "cashflows", flows)
+        for name, value in (("ibor_indices", indices), ("fixing_days_by_leg", fixing_days),
+                            ("observed_fixings", observed), ("index_periods", periods),
+                            ("index_backfills", backfills)):
+            object.__setattr__(self, name, MappingProxyType(value))
+
+
+@dataclass(frozen=True, slots=True)
+class LgmSwapPathMarks:
+    """Raw EUR-measure NPV for each trade on the exact LGM event grid."""
+
+    dates: tuple[date, ...]
+    identity: ScenarioIdentity
+    marks: Mapping[str, np.ndarray]
+    model_spec_fingerprint: str
+
+    def __post_init__(self) -> None:
+        dates = tuple(self.dates)
+        if (not dates or dates[0] != self.identity.clock_reference_date
+                or any(a >= b for a, b in zip(dates, dates[1:]))
+                or self.identity.measure != "LGM" or not self.model_spec_fingerprint):
+            raise ValueError("LGM swap marks require an ordered exact-grid identity")
+        shape = (len(dates), len(self.identity.path_ids))
+        values = {}
+        for trade, matrix in self.marks.items():
+            result = np.array(matrix, dtype=float, copy=True)
+            if not trade or result.shape != shape or not np.isfinite(result).all():
+                raise ValueError("LGM swap mark matrices must be finite [date,path]")
+            result.setflags(write=False)
+            values[trade] = result
+        if not values:
+            raise ValueError("LGM swap marks require at least one trade")
+        object.__setattr__(self, "dates", dates)
+        object.__setattr__(self, "marks", MappingProxyType(values))
+
+
+def _next_valid_fixing(index: ql.IborIndex, update_date: date) -> date:
+    candidate = index.fixingCalendar().adjust(_qdate(update_date), ql.Following)
+    for _ in range(15):
+        if index.isValidFixingDate(candidate):
+            return _pydate(candidate)
+        candidate += 1
+    raise ValueError("selected index has no valid fixing shortly after the ORE scenario update")
+
+
+def _index_period(index: ql.IborIndex, fixing_date: date) -> IndexPeriod:
+    fixing = _qdate(fixing_date)
+    if not index.isValidFixingDate(fixing):
+        raise ValueError(f"invalid source fixing date {fixing_date} for {index.name()}")
+    value = index.valueDate(fixing)
+    maturity = index.maturityDate(value)
+    accrual = float(index.dayCounter().yearFraction(value, maturity))
+    return IndexPeriod(_pydate(value), _pydate(maturity), accrual)
+
+
+def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int) -> IndexPeriod:
+    """Resolve the IborCoupon reference period, including short schedule stubs."""
+    if flow.fixing_date is None:
+        raise ValueError("floating swap cashflow has no fixing date")
+    fixing = _qdate(flow.fixing_date)
+    if not index.isValidFixingDate(fixing):
+        raise ValueError(f"invalid source fixing date {flow.fixing_date} for {index.name()}")
+    value = index.valueDate(fixing)
+    calendar = index.fixingCalendar()
+    next_fixing = calendar.advance(_qdate(flow.accrual_end), -fixing_days, ql.Days)
+    maturity = calendar.advance(next_fixing, fixing_days, ql.Days)
+    maturity = max(maturity, value + 1)
+    accrual = float(index.dayCounter().yearFraction(value, maturity))
+    return IndexPeriod(_pydate(value), _pydate(maturity), accrual)
+
+
+def build_lgm_swap_path_bindings(
+    cashflows: Sequence[CashflowSpec], market: LgmScenarioMarket, *,
+    ibor_indices: Mapping[str, ql.IborIndex],
+    fixing_days_by_leg: Mapping[tuple[str, int], int],
+    observed_fixings: Mapping[FixingKey, float],
+) -> LgmSwapPathBindings:
+    """Bind selected fixings and the pinned ORE next-grid-update backfill rule."""
+    flows = tuple(cashflows)
+    if not isinstance(market, LgmScenarioMarket):
+        raise TypeError("source-configured LgmScenarioMarket is required")
+    asof, dates = market.paths.grid.calendar_dates[0], market.paths.grid.calendar_dates
+    indices = dict(ibor_indices)
+    fixing_days = dict(fixing_days_by_leg)
+    periods: dict[CashflowKey, IndexPeriod] = {}
+    backfills: dict[CashflowKey, IndexBackfill] = {}
+    for flow in flows:
+        if (flow.index is None or flow.pay_date <= asof or flow.fixing_date is None
+                or flow.fixing_date <= asof):
+            continue
+        try:
+            index = indices[flow.index]
+            days = fixing_days[(flow.trade_id, flow.leg_no)]
+        except KeyError as exc:
+            raise ValueError(f"missing resolved swap index or fixing-day setting: {exc.args[0]}") from exc
+        key = flow.trade_id, flow.leg_no, flow.cashflow_no
+        periods[key] = _coupon_period(index, flow, days)
+        if flow.fixing_date < dates[-1]:
+            update_index = bisect_right(dates, flow.fixing_date)
+            if update_index >= len(dates):
+                raise ValueError("future swap fixing has no later ORE scenario update")
+            update_date = dates[update_index]
+            forecast_date = _next_valid_fixing(index, update_date)
+            backfills[key] = IndexBackfill(update_date, forecast_date,
+                                           _index_period(index, forecast_date))
+    return LgmSwapPathBindings(
+        market, flows, indices, fixing_days, observed_fixings, periods, backfills,
+    )
+
+
+def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
+    """Revalue future fixed and floating coupons in the domestic LGM measure."""
+    market = bindings.market
+    dates = market.paths.grid.calendar_dates
+    count = len(market.paths.path_ids)
+    asof = dates[0]
+    backfilled = {}
+    for key, update in bindings.index_backfills.items():
+        flow = next(item for item in bindings.cashflows
+                    if (item.trade_id, item.leg_no, item.cashflow_no) == key)
+        period = update.period
+        backfilled[key] = market.forward_rate(
+            flow.index, update.update_date, period.value_date,
+            period.maturity_date, period.accrual)
+
+    by_trade: dict[str, list[CashflowSpec]] = {}
+    for flow in bindings.cashflows:
+        by_trade.setdefault(flow.trade_id, []).append(flow)
+    results: dict[str, np.ndarray] = {}
+    for trade, flows in by_trade.items():
+        matrix = np.zeros((len(dates), count), dtype=float)
+        for flow in flows:
+            if flow.pay_date <= asof:
+                continue
+            key = flow.trade_id, flow.leg_no, flow.cashflow_no
+            for row, valuation_date in enumerate(dates):
+                if flow.pay_date <= valuation_date:
+                    continue
+                if flow.fixed_rate is not None:
+                    rate = flow.fixed_rate
+                else:
+                    assert flow.index is not None and flow.fixing_date is not None
+                    if flow.fixing_date <= asof:
+                        rate = bindings.observed_fixings[(flow.index, flow.fixing_date)]
+                    elif flow.fixing_date < valuation_date:
+                        try:
+                            rate = backfilled[key]
+                        except KeyError as exc:
+                            raise ValueError(f"missing ORE pseudo-fixing for swap coupon {key}") from exc
+                    else:
+                        period = bindings.index_periods[key]
+                        rate = market.forward_rate(
+                            flow.index, valuation_date, period.value_date,
+                            period.maturity_date, period.accrual)
+                amount = flow.notional * flow.accrual * (rate + flow.spread)
+                if flow.payer:
+                    amount = -amount
+                matrix[row] += market.cashflow_mark(
+                    flow.currency, amount, valuation_date, flow.pay_date)
+        results[trade] = matrix
+    return LgmSwapPathMarks(dates, market.paths.identity, results,
+                            market.paths.model_spec_fingerprint)
+
+
+__all__ = [
+    "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
+    "build_lgm_swap_path_bindings", "price_lgm_swap_path_marks",
+]

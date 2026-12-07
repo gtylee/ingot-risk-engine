@@ -1,0 +1,8 @@
+Raw inputs copied from PythonORE commit
+e2dff507ce68d30a8f23aa067f4a7112270bf635 (ORE source commit
+bf423b2bfe863914618ff8062a28c58038a0d0ab).
+
+Included files are source configuration, market data, and historical fixing
+inputs under Examples/ExposureWithCollateral/Input and Examples/Input. No
+generated cube, scenario data, historical valuation report, or native output
+is included or consumed by the adapter or its tests.
