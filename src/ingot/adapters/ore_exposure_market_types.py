@@ -101,6 +101,7 @@ class ExposureMarketAssembly:
                 "conventionsFile": self.source_sha256.get("conventionsFile"),
                 "marketConfigFile": self.source_sha256.get("marketConfigFile"),
                 "marketDataFile": self.source_sha256.get("marketDataFile"),
+                "fixingDataFile": self.source_sha256.get("fixingDataFile"),
             }
             if (dict(ccs_market.source_sha256) != expected_ccs_sources
                     or ccs_market.requests.source_sha256 != self.simulation_source.source_sha256

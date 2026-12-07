@@ -23,6 +23,9 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
 )
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_calibration_binding import (
+    BoundCcsCalibrationRequest, bind_ccs_calibration_requests,
+)
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
     CcsFxSpot, CcsFxVolSurface, CcsSwaptionSurface, build_ccs_volatility_market,
 )
@@ -93,6 +96,19 @@ class ExposureCcsCalibrationMarket:
     def factor_surface_references(self) -> Mapping[str, str]:
         return MappingProxyType({request.factor: request.surface.object_reference
                                  for request in self.requests.requests})
+
+    @property
+    def bound_calibration_requests(self) -> tuple[BoundCcsCalibrationRequest, ...]:
+        """Resolve typed 55+24 requests to selected curves, surfaces and spot inputs.
+
+        This is a read-only market binding. It does not construct a model or
+        perform calibration.
+        """
+        return bind_ccs_calibration_requests(
+            requests=self.requests, curves=self.curve_objects,
+            swaption_surfaces=self.swaption_surfaces, fx_vol_surfaces=self.fx_vol_surfaces,
+            fx_spots=self.fx_spots, target_values=self.target_surface_volatilities,
+        )
 
     def assert_sources_unchanged(self, paths: Mapping[str, Path]) -> None:
         for name, path in paths.items():
@@ -238,6 +254,7 @@ def _build_curve_closure_impl(
                         curve_config_file=sources["curveConfigFile"],
                         conventions_file=sources["conventionsFile"],
                         market_file=sources["marketDataFile"],
+                        fixings_file=sources.get("fixingDataFile"),
                         available_curves=curves,
                         selected_spots=selected_spots,
                     )
@@ -304,6 +321,7 @@ def _target_volatility(
 def build_exposure_ccs_calibration_market(
     *, simulation_file: Path, curve_config_file: Path, conventions_file: Path,
     market_config_file: Path, market_data_file: Path, asof: date,
+    fixing_data_file: Path | None = None,
     market_roles: Mapping[str, ResolvedMarketRole],
     existing_curves: Mapping[str, ql.YieldTermStructure] | None = None,
 ) -> ExposureCcsCalibrationMarket:
@@ -315,6 +333,8 @@ def build_exposure_ccs_calibration_market(
         "conventionsFile": Path(conventions_file), "marketConfigFile": Path(market_config_file),
         "marketDataFile": Path(market_data_file),
     }
+    if fixing_data_file is not None:
+        source_paths["fixingDataFile"] = Path(fixing_data_file)
     source_hashes = _source_hashes(source_paths)
     try:
         model = parse_ore_simulation_model(source_paths["simulationFile"].read_bytes())
@@ -344,7 +364,7 @@ def build_exposure_ccs_calibration_market(
 
 
 __all__ = [
-    "CcsFxSpot", "CcsFxVolSurface", "CcsSwaptionSurface",
+    "BoundCcsCalibrationRequest", "CcsFxSpot", "CcsFxVolSurface", "CcsSwaptionSurface",
     "ExposureCcsCalibrationMarket", "ExposureCcsMarketError",
     "build_exposure_ccs_calibration_market",
 ]

@@ -95,6 +95,31 @@ def test_source_surfaces_spots_and_typed_model_targets_are_complete(assembly):
         set(market.swaption_surfaces) | set(market.fx_vol_surfaces) | set(market.fx_spots))
 
 
+def test_typed_calibration_requests_bind_to_selected_market_objects(assembly):
+    market = assembly.ccs_calibration_market
+    bound = market.bound_calibration_requests
+    assert tuple(item.request.factor for item in bound) == market.requests.factor_order
+    assert sum(len(item.target_values) for item in bound
+               if item.request.family == "IR") == 55
+    assert sum(len(item.target_values) for item in bound
+               if item.request.family == "FX") == 24
+    assert sum(len(item.target_values) for item in bound) == market.requests.target_count == 79
+    for item in bound:
+        request = item.request
+        assert item.target_values == market.target_surface_volatilities[request.factor]
+        assert item.discount_curves == tuple(
+            market.curve_objects[ref.object_reference] for ref in request.discount_curves)
+        if request.family == "IR":
+            assert item.volatility_surface is market.swaption_surfaces[
+                request.surface.object_reference]
+            assert item.source_spot is None
+        else:
+            assert item.volatility_surface is market.fx_vol_surfaces[
+                request.surface.object_reference]
+            assert item.source_spot is market.fx_spots[
+                request.fx_orientation.source_spot_reference.object_reference]
+
+
 def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     market = assembly.ccs_calibration_market
     assert market is not None
@@ -104,9 +129,9 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert market.curve_quote_key_sha256
     assert set(market.curve_quote_key_sha256) == set(market.curve_max_abs_quote_residual)
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
-    assert len(market.curve_objects) == 19
-    assert len(market.curve_blockers) == 1
-    assert len(market.curve_max_abs_quote_residual) == 12
+    assert len(market.curve_objects) == 20
+    assert len(market.curve_blockers) == 0
+    assert len(market.curve_max_abs_quote_residual) == 13
     assert {
         "Yield/CHF/CHF1D", "Yield/CHF/CHF3M", "Yield/CHF/CHF6M",
         "Yield/GBP/GBP3M", "Yield/JPY/JPY1D", "Yield/JPY/JPY6M",
@@ -118,9 +143,11 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert "Yield/GBP/GBP1D" in market.curve_objects
     assert "Yield/GBP/GBP6M" in market.curve_objects
     assert {"Yield/CHF/CHF-IN-EUR", "Yield/GBP/GBP-IN-EUR"} <= set(market.curve_objects)
-    assert set(market.curve_blockers) == {"Yield/USD/USDBMA"}
-    assert "source fixingDataFile" in market.curve_blockers["Yield/USD/USDBMA"]
+    assert not market.curve_blockers
     assert market.curve_max_abs_quote_residual["Yield/EUR/EUR12M"] < 1e-8
+    assert market.curve_max_abs_quote_residual["Yield/USD/USDBMA"] < 1e-8
+    assert "fixingDataFile" in market.source_sha256
+    assert "Yield/USD/USDBMA" in market.curve_quote_key_sha256
 
 
 def test_source_yield_recipe_resolves_a_renamed_selected_curve(assembly, tmp_path):
@@ -244,6 +271,24 @@ def test_usdbma_basis_requires_source_fixings(assembly):
             conventions_file=assembly.source_files["conventionsFile"],
             market_file=assembly.source_files["marketDataFile"],
             available_curves=market.curve_objects,
+        )
+
+
+def test_usdbma_basis_rejects_missing_bma_fixing(assembly, tmp_path):
+    market = assembly.ccs_calibration_market
+    original = assembly.source_files["fixingDataFile"].read_text(encoding="utf-8")
+    altered = tmp_path / "fixings.txt"
+    altered.write_text("\n".join(
+        line for line in original.splitlines() if " USD-SIFMA " not in line) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(UnsupportedInputError, match="source fixing history is missing 'USD-SIFMA'"):
+        build_ccs_source_yield_curve(
+            reference="Yield/USD/USDBMA", asof=assembly.asof,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_file=assembly.source_files["marketDataFile"],
+            fixings_file=altered, available_curves=market.curve_objects,
         )
 
 
@@ -469,6 +514,21 @@ def test_missing_selected_quote_fails_closed(assembly, tmp_path):
         )
 
 
+def test_missing_fixing_source_file_fails_closed(assembly, tmp_path):
+    roles = {name: role.selector for name, role in assembly.roles.items()}
+    with pytest.raises(ExposureCcsMarketError, match="fixingDataFile"):
+        build_exposure_ccs_calibration_market(
+            simulation_file=assembly.simulation_source.path,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_config_file=assembly.source_files["marketConfigFile"],
+            market_data_file=assembly.source_files["marketDataFile"],
+            fixing_data_file=tmp_path / "missing-fixings.txt",
+            asof=assembly.asof, market_roles=roles,
+            existing_curves=assembly.available_curves,
+        )
+
+
 def test_source_snapshot_change_is_detected(assembly, tmp_path):
     market = assembly.ccs_calibration_market
     assert market is not None
@@ -477,3 +537,8 @@ def test_source_snapshot_change_is_detected(assembly, tmp_path):
     altered.write_bytes(original.read_bytes() + b"\n# changed after construction\n")
     with pytest.raises(ExposureCcsMarketError, match="marketDataFile"):
         market.assert_sources_unchanged({"marketDataFile": altered})
+    original_fixings = assembly.source_files["fixingDataFile"]
+    altered_fixings = tmp_path / "fixings.txt"
+    altered_fixings.write_bytes(original_fixings.read_bytes() + b"\n# changed after construction\n")
+    with pytest.raises(ExposureCcsMarketError, match="fixingDataFile"):
+        market.assert_sources_unchanged({"fixingDataFile": altered_fixings})

@@ -304,6 +304,7 @@ def assemble_exposure_market(
             conventions_file=paths["conventionsFile"],
             market_config_file=paths["marketConfigFile"],
             market_data_file=paths["marketDataFile"], asof=asof,
+            fixing_data_file=paths["fixingDataFile"],
             market_roles=roles, existing_curves=available,
         )
     blockers = _curves_report_blockers(
