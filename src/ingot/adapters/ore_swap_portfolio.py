@@ -8,6 +8,7 @@ from datetime import date, datetime
 from hashlib import sha256
 import json
 from math import isfinite
+import re
 from xml.etree import ElementTree as ET
 
 from ingot.cashflows.ore_swap import SwapLegInput
@@ -38,6 +39,27 @@ def _text(node: ET.Element, path: str) -> str:
     return value.strip()
 
 
+def _payment_lag_days(node: ET.Element) -> int:
+    lag = node.find("./PaymentLag")
+    if lag is None:
+        return 0
+    if list(lag) or lag.attrib:
+        raise ValueError("unsupported ORE PaymentLag structure")
+    raw = (lag.text or "").strip().upper()
+    if not raw:
+        return 0
+    # ORE tries Period first, then a Natural. Its FixedRateLeg visitor converts
+    # day periods directly and week periods to seven business-day lag units;
+    # month/year periods cannot be converted to the visitor's Natural.
+    match = re.fullmatch(r"(\d+)([DW]?)", raw)
+    if match is None:
+        raise ValueError(
+            f"unsupported ORE PaymentLag {raw!r}; only non-negative day/week lags are supported"
+        )
+    length = int(match.group(1))
+    return length * 7 if match.group(2) == "W" else length
+
+
 def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
     """Resolve standard ORE swap legs into typed, currency-explicit cashflows."""
     root = ET.fromstring(xml)
@@ -63,7 +85,7 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 override_copy = floating_copy.find("./HistoricalFixings")
                 if override_copy is not None:
                     floating_copy.remove(override_copy)
-            validate_leg(copy)
+            validate_leg(copy, allow_payment_delay=True)
             floating = node.find("./FloatingLegData")
             overrides = {}
             if floating is not None:
@@ -102,12 +124,15 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                         and fixing_days != str(index_convention.fixing_days)):
                     raise ValueError("fixing lag differs from named index convention")
             spread = float(node.findtext("./FloatingLegData/Spreads/Spread") or 0)
+            schedule_calendar = _text(schedule, "./Calendar")
+            raw_payment_calendar = (node.findtext("./PaymentCalendar") or "").strip()
+            payment_calendar = raw_payment_calendar or schedule_calendar
             terms = ScheduleTerms(
                 _date(_text(schedule, "./StartDate")), _date(_text(schedule, "./EndDate")),
-                _text(schedule, "./Tenor"), _text(schedule, "./Calendar"),
+                _text(schedule, "./Tenor"), schedule_calendar,
                 _text(schedule, "./Convention"), _text(schedule, "./TermConvention"),
                 (schedule.findtext("./Rule") or "").strip() or "Forward",
-                False, 0, _text(schedule, "./Calendar"),
+                False, _payment_lag_days(node), payment_calendar,
                 _text(node, "./PaymentConvention"), _text(node, "./DayCounter"),
                 float(_text(node, "./Notionals/Notional")),
                 _text(node, "./Payer").lower() == "true", fixed_rate=fixed_rate,

@@ -41,7 +41,9 @@ def _false_default(node: ET.Element, tag: str) -> None:
         _unsupported(tag)
 
 
-def validate_leg(node: ET.Element, *, capfloor: bool = False) -> None:
+def validate_leg(
+    node: ET.Element, *, capfloor: bool = False, allow_payment_delay: bool = False,
+) -> None:
     """Check fields whose omission would change coupon dates or amounts."""
     _fields(node, {"LegType", "Payer", "Currency", "Notionals", "DayCounter",
                    "PaymentConvention", "PaymentLag", "NotionalPaymentLag",
@@ -50,9 +52,16 @@ def validate_leg(node: ET.Element, *, capfloor: bool = False) -> None:
                    "FixedLegData", "FloatingLegData"}, "LegData")
     for tag in ("PaymentLag", "NotionalPaymentLag"):
         value = node.findtext(tag)
+        if tag == "PaymentLag" and allow_payment_delay:
+            continue
         if value is not None and value.strip() not in {"", "0", "0D"}:
             _unsupported(tag)
     for tag in ("PaymentCalendar", "PaymentDates", "PaymentSchedule", "Amortizations", "SettlementData"):
+        if tag == "PaymentCalendar" and allow_payment_delay:
+            calendar = node.find(tag)
+            if calendar is not None and (list(calendar) or calendar.attrib):
+                _unsupported("PaymentCalendar")
+            continue
         if node.find(tag) is not None:
             _unsupported(tag)
     notionals = node.find("Notionals")

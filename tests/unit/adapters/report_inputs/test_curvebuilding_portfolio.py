@@ -39,7 +39,7 @@ def test_fra_parser_fails_closed_on_unpriced_fields():
         fra_fields(trade)
 
 
-def test_generic_swap_parser_uses_the_ore_forward_schedule_default():
+def _minimal_swap_portfolio(payment_lag: str) -> str:
     portfolio = ET.fromstring("""
         <Portfolio><Trade id="Swap"><TradeType>Swap</TradeType><SwapData>
           <LegData><LegType>Fixed</LegType><Payer>true</Payer><Currency>EUR</Currency>
@@ -60,9 +60,25 @@ def test_generic_swap_parser_uses_the_ore_forward_schedule_default():
           </LegData>
         </SwapData></Trade></Portfolio>
     """)
-    legs = parse_ore_swap_portfolio(ET.tostring(portfolio, encoding="unicode"))
+    for leg in portfolio.findall("./Trade/SwapData/LegData"):
+        ET.SubElement(leg, "PaymentLag").text = payment_lag
+        ET.SubElement(leg, "PaymentCalendar").text = "ZUB,UK"
+    return ET.tostring(portfolio, encoding="unicode")
+
+
+def test_generic_swap_parser_uses_the_ore_forward_schedule_default():
+    legs = parse_ore_swap_portfolio(_minimal_swap_portfolio("2"))
     assert len(legs) == 2
     assert {leg.terms.rule for leg in legs} == {"Forward"}
+    assert {leg.terms.payment_lag for leg in legs} == {2}
+    assert {leg.terms.payment_calendar for leg in legs} == {"ZUB,UK"}
+
+
+def test_ore_period_payment_lags_convert_only_days_and_weeks():
+    week_lag = parse_ore_swap_portfolio(_minimal_swap_portfolio("1W"))
+    assert {leg.terms.payment_lag for leg in week_lag} == {7}
+    with pytest.raises(ValueError, match="unsupported ORE PaymentLag"):
+        parse_ore_swap_portfolio(_minimal_swap_portfolio("1M"))
 
 
 def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
@@ -79,16 +95,16 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     assert result.asof.isoformat() == "2016-02-05"
     assert result.base_currency == "EUR"
     assert result.source_trade_count == 314
-    assert result.priced_trade_count == 94
+    assert result.priced_trade_count == 108
     assert len(result.fra_valuations) == 27
-    assert len(result.swap_valuations) == 67
+    assert len(result.swap_valuations) == 81
     assert len(result.duplicate_trade_ids) == 11
     assert result.active_analytics == ("cashflow", "curves", "npv")
     assert result.active_output_files == {
         "cashflow": "flows.csv", "curves": "curves.csv", "npv": "npv.csv",
     }
     assert not result.complete_npv_report_available
-    assert any("209 unique Swap rows are deferred" in blocker for blocker in result.report_blockers)
+    assert any("195 unique Swap rows are deferred" in blocker for blocker in result.report_blockers)
     assert any("cashflow analytic is not emitted" in blocker for blocker in result.report_blockers)
 
     duplicates = [row for row in result.trade_statuses if row.status == DUPLICATE_ID]
@@ -98,17 +114,17 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     swaps = [row for row in result.trade_statuses
              if row.trade_type == "Swap" and row.status != DUPLICATE_ID]
     assert len(swaps) == 276
-    assert sum(row.status == PRICED for row in swaps) == 67
-    assert sum(row.status == DEFERRED_SWAP for row in swaps) == 209
+    assert sum(row.status == PRICED for row in swaps) == 81
+    assert sum(row.status == DEFERRED_SWAP for row in swaps) == 195
     assert Counter(row.reason for row in swaps if row.status == DEFERRED_SWAP) == {
-        "generic source Swap pricing deferred: unsupported ORE trade term: PaymentLag": 98,
-        "generic source Swap pricing deferred: unsupported calendar 'GBP'": 29,
+        "generic source Swap pricing deferred: fixing lag differs from named index convention": 50,
+        "generic source Swap pricing deferred: historical EONIA evaluator is not configured for 'GBP-SONIA'": 29,
+        "generic source Swap pricing deferred: unsupported named IBOR index": 28,
+        "generic source Swap pricing deferred: unsupported index 'CHF-TOIS'": 28,
         "generic source Swap pricing deferred: unsupported ORE trade term: notional exchanges or FX reset": 15,
-        "generic source Swap pricing deferred: unsupported calendar 'ZUB,UK'": 14,
-        "generic source Swap pricing deferred: unsupported calendar 'US,UK'": 14,
-        "generic source Swap pricing deferred: unsupported calendar 'SS'": 14,
-        "generic source Swap pricing deferred: unsupported calendar 'JP,UK'": 14,
-        "generic source Swap pricing deferred: unsupported calendar 'RUB'": 11,
+        "generic source Swap pricing deferred: unsupported index 'SEK-STIBOR-6M'": 14,
+        "generic source Swap pricing deferred: unsupported index 'JPY-TONAR'": 20,
+        "generic source Swap pricing deferred: unsupported day count 'ACT/ACT'": 11,
     }
     assert all(row.status == PRICED
                for row in result.trade_statuses if row.trade_type == "ForwardRateAgreement")
@@ -122,7 +138,7 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     excerpt_rows = {
         row["#TradeId"]: row for row in csv.DictReader(result.npv_excerpt.splitlines())
     }
-    assert len(native_rows) == 94
+    assert len(native_rows) == 108
     assert excerpt_rows == native_rows
     assert not result.complete_npv_report_available
     assert all(row.report_row.trade_id == row.trade_id for row in result.swap_valuations)
