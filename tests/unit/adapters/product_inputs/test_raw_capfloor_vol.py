@@ -81,7 +81,7 @@ def test_mismatched_case_hash_or_curve_date_rejected(raw, tmp_path):
 
 def test_same_hashes_cannot_hide_swapped_or_changed_curve_nodes(raw):
     case, curves = raw
-    with pytest.raises(ValueError, match='usd1d dated curve nodes'):
+    with pytest.raises(ValueError, match='USD curve nodes differ from their frozen source-built economics'):
         build_raw_usd_normal_optionlets(case,
             replace(curves, usd1d=curves.usd3m, usd3m=curves.usd1d),
             EXPOSURE/'Input/conventions.xml')
@@ -90,13 +90,13 @@ def test_same_hashes_cannot_hide_swapped_or_changed_curve_nodes(raw):
     dfs[5] += 1e-8
     changed = ql.DiscountCurve(dates, dfs, ql.Actual365Fixed())
     changed.enableExtrapolation()
-    with pytest.raises(ValueError, match='usd3m dated curve nodes'):
+    with pytest.raises(ValueError, match='USD curve nodes differ from their frozen source-built economics'):
         build_raw_usd_normal_optionlets(case, replace(curves, usd3m=changed),
                                          EXPOSURE/'Input/conventions.xml')
     log_cubic = ql.LogCubicDiscountCurve(list(curves.usd1d.dates()),
         list(curves.usd1d.discounts()), ql.Actual365Fixed())
     log_cubic.enableExtrapolation()
     assert list(log_cubic.discounts()) == list(curves.usd1d.discounts())
-    with pytest.raises(ValueError, match='usd1d interpolation type'):
+    with pytest.raises(ValueError, match='USD curve nodes differ from their frozen source-built economics'):
         build_raw_usd_normal_optionlets(case, replace(curves, usd1d=log_cubic),
                                          EXPOSURE/'Input/conventions.xml')

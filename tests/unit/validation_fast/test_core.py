@@ -147,7 +147,7 @@ def test_report_gate_rejects_empty_expected_reports(tmp_path):
 
 
 def test_report_schemas_are_complete_and_versioned_from_serializer():
-    from ingot.reports.ore_csv import FLOW_COLUMNS
+    from ingot.reports.ore_csv_schema import FLOW_COLUMNS
     assert REPORT_SCHEMAS["npv"].columns == NPV_COLUMNS
     assert REPORT_SCHEMAS["cashflow"].columns == FLOW_COLUMNS
     for schema in REPORT_SCHEMAS.values():

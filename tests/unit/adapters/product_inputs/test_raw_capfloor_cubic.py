@@ -83,7 +83,7 @@ def test_grid_extrapolation_is_explicit_and_source_roles_fail_closed(cubic):
                      for row in result.volatilities]
     assert early == pytest.approx(_hermite_kruger(result.fixing_times, across_strike,
         (outside-result.asof).days/365), abs=1e-15)
-    with pytest.raises(ValueError, match='usd1d dated curve nodes'):
+    with pytest.raises(ValueError, match='USD curve nodes differ from their frozen source-built economics'):
         build_raw_usd_cubic_optionlets(case,
             replace(curves, usd1d=curves.usd3m, usd3m=curves.usd1d),
             EXPOSURE/'Input/conventions.xml')
@@ -100,6 +100,6 @@ def test_grid_extrapolation_is_explicit_and_source_roles_fail_closed(cubic):
     assert list(log_cubic.discounts()) == list(curves.usd1d.discounts())
     between = curves.usd1d.dates()[5] + 30
     assert abs(log_cubic.discount(between) - curves.usd1d.discount(between)) > 1e-10
-    with pytest.raises(ValueError, match='usd1d interpolation type'):
+    with pytest.raises(ValueError, match='USD curve nodes differ from their frozen source-built economics'):
         build_raw_usd_cubic_optionlets(case, replace(curves, usd1d=log_cubic),
                                        EXPOSURE/'Input/conventions.xml')

@@ -12,6 +12,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.cli import main as cli_main
+from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/minimal_eur_swap/Input"
@@ -196,6 +197,7 @@ def test_omitted_fixing_file_runs_without_a_source_or_fallback(tmp_path, capsys)
     baseline_dir = tmp_path / "baseline"
     baseline_dir.mkdir()
     baseline_ore = _copy(baseline_dir)
+    assert dispatch_ore_capability(baseline_ore).status is EngineCapabilityStatus.NOT_APPLICABLE
     assert cli_main([str(baseline_ore)]) == 0
     baseline_output = baseline_ore.parents[1] / "Output"
     expected_reports = {name: (baseline_output / name).read_bytes()
@@ -231,6 +233,7 @@ def test_configured_missing_fixing_rejects_without_fallback_or_reports(tmp_path,
 
     request = read_request(ore)
     assert request.fixing_data_file == (ore.parent / "absent/fixings.txt").absolute()
+    assert dispatch_ore_capability(ore).status is EngineCapabilityStatus.NOT_APPLICABLE
     with pytest.raises(UnsupportedInputError, match="configured fixing input does not exist"):
         load_market_snapshot(request)
     assert cli_main([str(ore)]) == 255

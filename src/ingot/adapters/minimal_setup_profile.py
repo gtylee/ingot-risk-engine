@@ -19,10 +19,16 @@ def minimal_setup_profile_matches(
         root = ET.parse(Path(ore_xml)).getroot()
         if root.tag != "ORE":
             return False
-        analytics = {node.get("type", "").strip(): node
-                     for node in root.findall("./Analytics/Analytic")}
-        if not {"npv", "simulation", "xva"}.issubset(analytics):
+        analytics_nodes = root.findall("./Analytics/Analytic")
+        analytics = {node.get("type", "").strip(): node for node in analytics_nodes}
+        required = {"npv", "cashflow", "curves", "simulation", "xva"}
+        if (len(analytics) != len(analytics_nodes)
+                or not required.issubset(analytics)):
             return False
+        for kind in required:
+            active = analytics[kind].findall("./Parameter[@name='active']")
+            if len(active) != 1 or (active[0].text or "").strip().upper() != "Y":
+                return False
         npv_names = {node.get("name", "").strip()
                      for node in analytics["npv"].findall("./Parameter")}
         if npv_names & {"additionalResults", "additionalResultsReportPrecision"}:
@@ -61,21 +67,9 @@ def minimal_setup_profile_matches(
                     and (model.findtext("./CrossAssetModel/DomesticCcy") or "").strip() == "EUR"
                     and currencies == ("EUR", "GBP"))
 
-        # Either semantic signal keeps malformed references on the bounded
-        # route so the full resolver can report them as invalid.
-        portfolio_file = setup.get("portfolioFile", "")
-        portfolio_matches = False
-        if portfolio_file:
-            ref = Path(portfolio_file)
-            portfolio_path = ref if ref.is_absolute() else input_root / ref
-            if portfolio_path.is_file() and not portfolio_path.is_symlink():
-                portfolio = ET.parse(portfolio_path).getroot()
-                trades = portfolio.findall("./Trade")
-                portfolio_matches = (
-                    len(trades) == 1
-                    and (trades[0].findtext("./TradeType") or "").strip().casefold() == "swap")
-
-        return model_matches or portfolio_matches
+        # The capability is selected by the configured joint path model, not
+        # by a generic one-swap portfolio that may use ordinary pricing.
+        return model_matches
     except (OSError, ET.ParseError, ValueError, TypeError):
         return False
 
