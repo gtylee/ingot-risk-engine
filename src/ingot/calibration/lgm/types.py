@@ -247,6 +247,7 @@ class CalibrationResult:
     status: str
     provenance: str
     projection_curve_digest: str | None = None
+    projection_curve_digests: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.model_reference_date,date): raise ValueError("calibration result reference date must be a calendar date")
@@ -255,6 +256,13 @@ class CalibrationResult:
             value=getattr(self,name)
             if not isinstance(value,str) or len(value)!=64 or any(c not in "0123456789abcdef" for c in value):
                 raise ValueError(f"{name} must be a SHA-256 digest")
+        projection_digests = tuple(self.projection_curve_digests)
+        if (len(projection_digests) != len(set(projection_digests))
+                or any(len(value) != 64 or any(char not in "0123456789abcdef" for char in value)
+                       for value in projection_digests)
+                or (self.projection_curve_digest is not None and projection_digests)):
+            raise ValueError("projection curve digests must be unique SHA-256 values and use one result form")
+        object.__setattr__(self, "projection_curve_digests", projection_digests)
         count=len(self.instruments)
         if count==0 or any(len(x)!=count for x in (self.model_prices,self.price_residuals,self.implied_vol_residuals,self.quadrature_errors,self.tail_bounds)):
             raise ValueError("calibration result arrays must match the resolved instrument count")

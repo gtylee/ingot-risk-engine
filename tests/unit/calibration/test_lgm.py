@@ -166,6 +166,79 @@ def test_dual_curve_three_bucket_synthetic_bootstrap():
         calibrate_lgm(market,calibration_spec,discount,projection_curve=FlatCurve(asof,.03))
 
 
+def test_three_bucket_bootstrap_supports_source_projection_curve_per_instrument():
+    asof=date(2026,3,11)
+    discount=FlatCurve(asof,.0275)
+    projection_3m=FlatCurve(asof,.0291)
+    projection_6m=NonFlatCurve(asof)
+    expiries=(date(2027,3,11),date(2028,3,13),date(2029,3,12))
+    projections=(projection_3m,projection_6m,projection_3m)
+    templates=tuple(quote(f"mixed-{year}",expiry) for year,expiry in enumerate(expiries,1))
+    knots=tuple((expiry-asof).days/365. for expiry in expiries[:-1])
+    truth=LGMParams(knots,(.009,.013,.011),(),(.03,),model_reference_date=asof,
+                    model_day_counter=CLOCK,provenance="manual-mixed-projection-truth")
+    instruments=[]
+    for template,projection in zip(templates,projections,strict=True):
+        resolved=compile_instrument(template,asof,discount,CONV,projection_curve=projection)
+        target=price_swaption(resolved,asof,discount,truth,projection_curve=projection)
+        volatility=normal_vol_from_price(target,resolved.forward,resolved.quote.strike,
+                                         resolved.quote_expiry_time,resolved.annuity,
+                                         template.payer)
+        quote_with_vol=SwaptionQuote(template.quote_id,template.expiry,template.swap_start,
+            template.swap_end,resolved.quote.strike,volatility,template.payer)
+        instruments.append(compile_instrument(quote_with_vol,asof,discount,CONV,
+                                               projection_curve=projection))
+    curves={source_curve_digest(projection):projection
+            for projection in (projection_3m,projection_6m)}
+    result=calibrate_lgm(instruments,spec(asof,curve=discount),discount,
+                         projection_curves=curves)
+    assert result.success
+    assert result.projection_curve_digest is None
+    assert result.projection_curve_digests==tuple(sorted(curves))
+    assert max(abs(value) for value in result.price_residuals)<1e-8
+    assert max(abs(value) for value in result.quadrature_errors)<1e-9
+    with pytest.raises(ValueError,match="cover exactly"):
+        calibrate_lgm(instruments,spec(asof,curve=discount),discount,
+                      projection_curves={next(iter(curves)):next(iter(curves.values()))})
+
+
+def test_long_dated_alpha_root_uses_a_finite_bracket_below_a_wide_bound():
+    import QuantLib as ql
+
+    asof=date(2026,3,11)
+    curve=FlatCurve(asof,.02)
+    curve.horizon=25.0
+    curve._times=(0.0,1.0,3.0,7.0,12.0,20.0,25.0)
+    curve._logs=tuple(-.02*t for t in curve._times)
+    curve.interpolation_knots=tuple((t,exp(value)) for t,value in zip(curve._times,curve._logs))
+    curve.provenance=f"long-dated-test:{sha256(repr(curve.interpolation_knots).encode()).hexdigest()}"
+
+    expiry=date(2036,3,11)
+    qexpiry=ql.Date(expiry.day,expiry.month,expiry.year)
+    index=ql.Euribor(ql.Period("6M"))
+    qstart=index.valueDate(index.fixingCalendar().adjust(qexpiry))
+    qend=index.fixingCalendar().advance(qstart,ql.Period("10Y"),index.businessDayConvention())
+    to_date=lambda value:date(value.year(),value.month(),value.dayOfMonth())
+    template=SwaptionQuote("long-wide-bound",expiry,to_date(qstart),to_date(qend),None,.01)
+    resolved=compile_instrument(template,asof,curve,CONV)
+    truth=LGMParams.constant(.01,.03,model_reference_date=asof,
+                             model_day_counter=CLOCK,provenance="manual-long-dated-truth")
+    target=price_swaption(resolved,asof,curve,truth,quadrature_order=32)
+    volatility=normal_vol_from_price(target,resolved.forward,resolved.quote.strike,
+                                     resolved.quote_expiry_time,resolved.annuity,True)
+    market=compile_instrument(SwaptionQuote(
+        template.quote_id,expiry,to_date(qstart),to_date(qend),None,volatility,
+    ),asof,curve,CONV)
+
+    result=calibrate_lgm(
+        [market],spec(asof,curve=curve,max_alpha=2.0,quadrature_order=32,
+                      bracket_steps=32),curve,
+    )
+    assert result.success
+    assert result.alpha_values == pytest.approx((.01,),rel=5e-3)
+    assert abs(result.price_residuals[0]) < 1e-8
+
+
 def test_future_fixing_conditional_coupon_matches_independent_gaussian_transition():
     asof=date(2026,3,11); discount=FlatCurve(asof,.0275); projection=FlatCurve(asof,.0291)
     q=quote("future-fixing",date(2027,3,11))

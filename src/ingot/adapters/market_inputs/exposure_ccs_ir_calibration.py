@@ -1,0 +1,199 @@
+"""Resolve and fit source-selected ORE CCS interest-rate calibration baskets."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import QuantLib as ql
+
+from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
+    ExposureCcsCalibrationMarket,
+)
+from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.adapters.model_inputs.calibration_request_types import FactorCalibrationRequest
+from ingot.calibration.lgm.fit import calibrate_lgm
+from ingot.calibration.lgm.swaption import source_curve_digest
+from ingot.calibration.lgm.types import CalibrationResult, LGMCalibrationSpec
+from ingot.curve_views import ContinuousCurveView
+from ingot.market_types import ResolvedMarketRole
+from ingot.scenario_identity import canonical_day_counter
+from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
+    _curve_view, _instrument_for_target, _period_years,
+    _select_swap_index_curve_group, _swap_index_discount_reference, _swap_terms,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CcsIrCalibrationBasket:
+    """Source-bound helper basket ready for the shared LGM fitter."""
+
+    request: FactorCalibrationRequest
+    instruments: tuple
+    discount_curve: ContinuousCurveView
+    discount_curve_reference: str
+    projection_curves: Mapping[str, ContinuousCurveView]
+    projection_curve_references: tuple[str, ...]
+    spec: LGMCalibrationSpec
+    source_sha256: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        instruments = tuple(self.instruments)
+        projections = dict(self.projection_curves)
+        references = tuple(self.projection_curve_references)
+        if (self.request.family != "IR" or not instruments
+                or len(instruments) != len(self.request.targets)
+                or len(references) != len(instruments)
+                or set(projections) != {item.projection_curve_digest for item in instruments}
+                or self.discount_curve_reference == ""
+                or self.spec.source_curve_digest != source_curve_digest(self.discount_curve)):
+            raise ValueError("CCS IR calibration basket is incomplete or inconsistently bound")
+        object.__setattr__(self, "instruments", instruments)
+        object.__setattr__(self, "projection_curves", MappingProxyType(projections))
+        object.__setattr__(self, "projection_curve_references", references)
+        object.__setattr__(self, "source_sha256", tuple(self.source_sha256))
+
+
+@dataclass(frozen=True, slots=True)
+class CcsIrCalibrationInputs:
+    baskets: Mapping[str, CcsIrCalibrationBasket]
+    selected_role: str
+    source_sha256: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        baskets = dict(self.baskets)
+        if not baskets or any(key != value.request.factor for key, value in baskets.items()):
+            raise ValueError("CCS IR calibration inputs require factor-keyed baskets")
+        object.__setattr__(self, "baskets", MappingProxyType(baskets))
+        object.__setattr__(self, "source_sha256", tuple(self.source_sha256))
+
+    @property
+    def target_count(self) -> int:
+        return sum(len(basket.instruments) for basket in self.baskets.values())
+
+
+def build_exposure_ccs_ir_calibration_inputs(
+    *, market: ExposureCcsCalibrationMarket,
+    role: ResolvedMarketRole,
+    source_files: Mapping[str, Path],
+    quadrature_order: int = 32,
+    bracket_steps: int = 32,
+) -> CcsIrCalibrationInputs:
+    """Bind all selected source IR targets to ORE swap-index curve roles."""
+    if role.role != "lgmcalibration":
+        raise ExposureCcsMarketError("CCS IR calibration requires the selected lgmcalibration role")
+    if quadrature_order < 32 or bracket_steps < 8:
+        raise ValueError("LGM fit requires quadrature_order >= 32 and bracket_steps >= 8")
+    required_sources = set(market.source_sha256)
+    if not required_sources <= set(source_files):
+        raise ExposureCcsMarketError(
+            f"CCS IR source bindings are incomplete: {sorted(required_sources - set(source_files))}")
+    bound_paths = {name: Path(source_files[name]) for name in required_sources}
+    market.assert_sources_unchanged(bound_paths)
+    convention_path = bound_paths.get("conventionsFile")
+    market_path = bound_paths.get("marketConfigFile")
+    if convention_path is None or market_path is None:
+        raise ExposureCcsMarketError(
+            "CCS IR calibration requires selected conventionsFile and marketConfigFile sources")
+    try:
+        conventions_root = ET.fromstring(convention_path.read_bytes())
+        market_root = ET.fromstring(market_path.read_bytes())
+    except (OSError, ET.ParseError) as exc:
+        raise ExposureCcsMarketError("selected CCS calibration convention files are invalid") from exc
+    index_mapping = role.objects.get("IndexForwardingCurves")
+    if index_mapping is None:
+        raise ExposureCcsMarketError("selected CCS lgmcalibration role lacks index forwarding curves")
+    swap_index_group = _select_swap_index_curve_group(market_root, role)
+    source_hashes = tuple(sorted(market.source_sha256.items()))
+    baskets = {}
+    with source_curve_ql_state(market.requests.clock.asof, at_par_coupons=True):
+        for request in market.requests.requests:
+            if request.family != "IR":
+                continue
+            surface = market.swaption_surfaces.get(request.surface.object_reference)
+            if surface is None:
+                raise ExposureCcsMarketError(f"selected CCS swaption surface is missing for {request.factor}")
+            long_discount_index = _swap_index_discount_reference(
+                surface.swap_index_base, swap_index_group, role)
+            discount_curve = market.curve_objects.get(long_discount_index)
+            if discount_curve is None:
+                raise ExposureCcsMarketError(
+                    f"selected ORE swap-index discount curve is unavailable for {request.factor}: "
+                    f"{long_discount_index}")
+            discount_view = _curve_view(discount_curve, long_discount_index, source_hashes)
+            target_values = market.target_surface_volatilities.get(request.factor)
+            if target_values is None or len(target_values) != len(request.targets):
+                raise ExposureCcsMarketError(f"selected CCS surface values are incomplete for {request.factor}")
+            instruments, projection_references, projections = [], [], {}
+            for target, value in zip(request.targets, target_values, strict=True):
+                index_name, _, _ = _swap_terms(
+                    surface.swap_index_base if int(_period_years(ql.Period(target.term.source)) + 0.5)
+                    > _period_years(ql.Period(surface.short_swap_index_base.rsplit("-", 1)[-1]))
+                    else surface.short_swap_index_base, conventions_root)
+                projection_reference = index_mapping.values.get(index_name)
+                if not projection_reference:
+                    raise ExposureCcsMarketError(
+                        f"selected ORE projection index {index_name!r} has no role curve")
+                projection_qcurve = market.curve_objects.get(projection_reference)
+                if projection_qcurve is None:
+                    raise ExposureCcsMarketError(
+                        f"selected ORE projection curve is unavailable for {request.factor}: "
+                        f"{projection_reference}")
+                projection_view = _curve_view(projection_qcurve, projection_reference, source_hashes)
+                instrument, bound_reference = _instrument_for_target(
+                    request, target, surface, value, discount_view, projection_view,
+                    projection_reference, conventions_root,
+                    market.requests.clock.asof,
+                )
+                if abs(instrument.expiry_time - discount_view.time_from_date(instrument.quote.expiry)) > 1e-12:
+                    raise ExposureCcsMarketError("ORE LGM calibration knot differs from discount-curve timeFromReference")
+                instruments.append(instrument)
+                projection_references.append(bound_reference)
+                projections[instrument.projection_curve_digest] = projection_view
+            model = request.source_configuration
+            try:
+                if model.value("Volatility/Calibrate").strip().upper() != "Y":
+                    raise ValueError("volatility parameter is not selected for calibration")
+                if model.value("Reversion/Calibrate").strip().upper() != "N":
+                    raise ValueError("simultaneous reversion calibration is unsupported")
+                if model.value("Reversion/ParamType").strip().casefold() != "constant":
+                    raise ValueError("nonconstant source LGM reversion is unsupported")
+                kappa = float(model.value("Reversion/InitialValue"))
+                transform_shift = float(model.value("ParameterTransformation/ShiftHorizon", default="0.0"))
+                transform_scale = float(model.value("ParameterTransformation/Scaling", default="1.0"))
+                if transform_shift != 0.0 or transform_scale != 1.0:
+                    raise ValueError("source LGM parameter transformation is unsupported")
+            except (KeyError, ValueError) as exc:
+                raise ExposureCcsMarketError(f"unsupported source LGM parameterization for {request.factor}: {exc}") from exc
+            spec = LGMCalibrationSpec(
+                market.requests.clock.asof, kappa, discount_view.day_counter,
+                source_curve_digest(discount_view), quadrature_order=quadrature_order,
+                bracket_steps=bracket_steps,
+            )
+            baskets[request.factor] = CcsIrCalibrationBasket(
+                request, tuple(instruments), discount_view, long_discount_index,
+                projections, tuple(projection_references), spec, source_hashes,
+            )
+    return CcsIrCalibrationInputs(baskets, role.role, source_hashes)
+
+
+def fit_exposure_ccs_ir_basket(basket: CcsIrCalibrationBasket) -> CalibrationResult:
+    """Fit one source-bound CCS IR basket with the shared LGM calibrator."""
+    if not isinstance(basket, CcsIrCalibrationBasket):
+        raise TypeError("source-bound CCS IR calibration basket required")
+    result = calibrate_lgm(
+        basket.instruments, basket.spec, basket.discount_curve,
+        projection_curves=basket.projection_curves,
+    )
+    if not result.success:
+        raise ArithmeticError(f"CCS IR fit failed for {basket.request.factor}: {result.status}")
+    return result
+
+
+__all__ = [
+    "CcsIrCalibrationBasket", "CcsIrCalibrationInputs",
+    "build_exposure_ccs_ir_calibration_inputs", "fit_exposure_ccs_ir_basket",
+]

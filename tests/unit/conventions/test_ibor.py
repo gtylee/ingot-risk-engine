@@ -49,6 +49,21 @@ def test_eur_and_gbp_index_conventions_match_quantlib_primitives():
         assert dates.index_accrual == pytest.approx(native.dayCounter().yearFraction(value, maturity))
 
 
+@pytest.mark.parametrize("name,native", (
+    ("CHF-LIBOR-3M", ql.CHFLibor(ql.Period("3M"))),
+    ("CHF-LIBOR-6M", ql.CHFLibor(ql.Period("6M"))),
+    ("JPY-LIBOR-6M", ql.JPYLibor(ql.Period("6M"))),
+))
+def test_chf_and_jpy_source_term_indices_match_quantlib_primitives(name, native):
+    resolved=resolve_index(name)
+    index=make_index(name)
+    assert index.name()==native.name()
+    assert resolved.currency==native.currency().code()
+    assert resolved.fixing_days==native.fixingDays()
+    assert resolved.fixing_calendar==native.fixingCalendar().name()
+    assert resolved.day_count==native.dayCounter().name()
+
+
 def test_shared_index_factory_keeps_overnight_and_term_conventions_separate():
     for name, currency, day_count in (("EUR-EONIA", "EUR", "Actual/360"),
                                       ("GBP-SONIA", "GBP", "Actual/365 (Fixed)"),

@@ -50,6 +50,10 @@ def _term_factory(family: str, tenor: str) -> IndexFactory:
         return lambda handle: ql.GBPLibor(period, handle)
     if family == "USD-LIBOR":
         return lambda handle: ql.USDLibor(period, handle)
+    if family == "CHF-LIBOR":
+        return lambda handle: ql.CHFLibor(period, handle)
+    if family == "JPY-LIBOR":
+        return lambda handle: ql.JPYLibor(period, handle)
     raise AssertionError(f"unregistered index family {family!r}")
 
 
@@ -57,6 +61,8 @@ _TERM_TENORS = {
     "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "GBP-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "CHF-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "JPY-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
 }
 _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     "EUR-EONIA": lambda handle: ql.Eonia(handle),

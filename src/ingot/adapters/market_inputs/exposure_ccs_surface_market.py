@@ -21,6 +21,8 @@ class CcsSwaptionSurface:
     reference: str
     curve_id: str
     qualifier: str
+    short_swap_index_base: str
+    swap_index_base: str
     quote_type: str
     quote_keys: tuple[str, ...]
     quote_values: tuple[float, ...]
@@ -30,6 +32,7 @@ class CcsSwaptionSurface:
 
     def __post_init__(self) -> None:
         if (not self.reference or not self.curve_id or not self.qualifier
+                or not self.short_swap_index_base or not self.swap_index_base
                 or self.quote_type not in {"Normal", "Lognormal"}
                 or not self.quote_keys or len(self.quote_keys) != len(self.quote_values)
                 or not isfinite(self.max_abs_quote_residual)
@@ -210,10 +213,14 @@ def _swaption_surface(
             key = f"SWAPTION/{qtype}/{qualifier}/{expiry}/{term}/ATM"
             residuals.append(float(surface.volatility(option_date, _period(term), 0.0)) - quotes[key])
     return CcsSwaptionSurface(
-        reference, curve_id, qualifier, vol_type, keys, tuple(quotes[key] for key in keys),
-        max(abs(value) for value in residuals),
-        tuple((name, source_hashes[name]) for name in ("curveConfigFile", "marketDataFile")),
-        surface,
+        reference=reference, curve_id=curve_id, qualifier=qualifier,
+        short_swap_index_base=short_index, swap_index_base=long_index,
+        quote_type=vol_type, quote_keys=keys,
+        quote_values=tuple(quotes[key] for key in keys),
+        max_abs_quote_residual=max(abs(value) for value in residuals),
+        source_sha256=tuple((name, source_hashes[name])
+                            for name in ("curveConfigFile", "marketDataFile")),
+        surface=surface,
     )
 
 

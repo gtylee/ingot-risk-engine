@@ -60,26 +60,14 @@ def _calendar_from_name(name: str):
 
 def _configured_ibor_index(profile):
     """Build the explicitly named standard Ibor index for a resolved profile."""
-    import QuantLib as ql
+    from ingot.conventions.indices import make_index
     parts = profile.floating_index_name.split("-")
-    if len(parts) != 3:
+    if len(parts) != 3 or parts[0] != profile.currency:
         raise ValueError(f"unsupported configured floating index {profile.floating_index_name!r}")
-    currency, family, tenor = parts
-    if currency != profile.currency:
-        raise ValueError("configured floating-index currency differs from model profile")
     try:
-        period = ql.Period(tenor)
-    except Exception as exc:
-        raise ValueError(f"unsupported configured Ibor tenor {tenor!r}") from exc
-    factories = {
-        ("EUR", "EURIBOR"): ql.Euribor,
-        ("USD", "LIBOR"): ql.USDLibor,
-        ("GBP", "LIBOR"): ql.GBPLibor,
-    }
-    factory = factories.get((currency, family))
-    if factory is None:
-        raise ValueError(f"unsupported configured floating index {profile.floating_index_name!r}")
-    index = factory(period)
+        index = make_index(profile.floating_index_name)
+    except ValueError as exc:
+        raise ValueError(f"unsupported configured floating index {profile.floating_index_name!r}") from exc
     if index.currency().code().upper() != profile.currency:
         raise ValueError("QuantLib Ibor index currency differs from the configured model profile")
     return index
