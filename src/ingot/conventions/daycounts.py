@@ -24,7 +24,8 @@ def day_counter(name: str) -> ql.DayCounter:
         return ql.Thirty360(ql.Thirty360.USA)
     if key in {"30E/360", "30E/360(EUROBOND BASIS)"}:
         return ql.Thirty360(ql.Thirty360.European)
-    if key in {"ACT/ACT.ISDA", "ACT/ACT(ISDA)", "ACTUAL/ACTUAL(ISDA)"}:
+    # Pinned ORE parsers.cpp maps the unqualified ACT/ACT spelling to ISDA.
+    if key in {"ACT/ACT", "ACT/ACT.ISDA", "ACT/ACT(ISDA)", "ACTUAL/ACTUAL(ISDA)"}:
         return ql.ActualActual(ql.ActualActual.ISDA)
     raise ValueError(f"unsupported day count {name!r}")
 

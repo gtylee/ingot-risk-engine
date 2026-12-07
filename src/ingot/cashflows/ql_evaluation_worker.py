@@ -53,15 +53,35 @@ def _validated_context(data: dict):
 
 
 def _ibor_index(name: str, forwarding):
+    from ingot.conventions.indices import make_index, resolve_index
+    if resolve_index(name).overnight:
+        raise ValueError(f"{name} is not a term IBOR index")
+    return make_index(name, forwarding_curve=forwarding)
+
+
+def _coupon_day_counter(name: str):
     import QuantLib as ql
-    return {
-        "EUR-EURIBOR-1M": lambda: ql.Euribor(ql.Period(1, ql.Months), forwarding),
-        "EUR-EURIBOR-3M": lambda: ql.Euribor3M(forwarding),
-        "EUR-EURIBOR-6M": lambda: ql.Euribor6M(forwarding),
-        "GBP-LIBOR-3M": lambda: ql.GBPLibor(ql.Period(3, ql.Months), forwarding),
-        "GBP-LIBOR-6M": lambda: ql.GBPLibor(ql.Period(6, ql.Months), forwarding),
-        "USD-LIBOR-3M": lambda: ql.USDLibor(ql.Period(3, ql.Months), forwarding),
-    }[name]()
+    if name == "Actual/360":
+        return ql.Actual360()
+    if name == "Actual/365 (Fixed)":
+        return ql.Actual365Fixed()
+    if name == "Actual/Actual (ISDA)":
+        return ql.ActualActual(ql.ActualActual.ISDA)
+    raise ValueError(f"unsupported coupon day counter {name!r}")
+
+
+def _overnight_index(name: str, forwarding, fixing_days: int | None):
+    import QuantLib as ql
+    from ingot.conventions.indices import make_overnight_index
+    index = make_overnight_index(name, forwarding_curve=forwarding)
+    if fixing_days is None or fixing_days == index.fixingDays():
+        return index
+    # ORE applies a leg's FixingDays to its coupon schedule. The QuantLib
+    # OvernightIndexedCoupon obtains that lag from the index itself.
+    return ql.OvernightIndex(
+        name, fixing_days, index.currency(), index.fixingCalendar(),
+        index.dayCounter(), forwarding,
+    )
 
 
 def _ibor_worker() -> None:
@@ -83,20 +103,24 @@ def _ibor_worker() -> None:
     for spec in specs:
         start, end, payment = (_date(spec[key]) for key in
                                ("accrual_start", "accrual_end", "payment_date"))
-        fixing = index.fixingDate(start)
+        fixing_days = (index.fixingDays() if spec["fixing_days"] is None
+                       else spec["fixing_days"])
+        fixing = (index.fixingDate(start) if fixing_days == index.fixingDays()
+                  else index.fixingCalendar().advance(start, -fixing_days, ql.Days))
         fixing_iso = fixing.ISO()
         require_history = fixing < asof or (
             fixing == asof and data["today_fixing"] == "historical")
         if require_history and fixing_iso not in history:
             raise ValueError(f"missing required historical fixing {spec['index_name']} {fixing_iso}")
-        day_count = {"Actual/360": ql.Actual360,
-                     "Actual/365 (Fixed)": ql.Actual365Fixed}[spec["day_count"]]()
+        day_count = _coupon_day_counter(spec["day_count"])
         ref_start = _date(spec["reference_period_start"]) if spec["reference_period_start"] else ql.Date()
         ref_end = _date(spec["reference_period_end"]) if spec["reference_period_end"] else ql.Date()
         ex_coupon = _date(spec["ex_coupon_date"]) if spec["ex_coupon_date"] else ql.Date()
-        coupon = ql.IborCoupon(payment, spec["nominal"], start, end, index.fixingDays(),
+        coupon = ql.IborCoupon(payment, spec["nominal"], start, end, fixing_days,
                               index, spec["gearing"], spec["spread"], ref_start,
                               ref_end, day_count, False, ex_coupon)
+        if coupon.fixingDate() != fixing:
+            raise ValueError("source fixing-day resolution disagrees with QuantLib coupon")
         leg = ql.Leg([coupon])
         ql.setCouponPricer(leg, ql.BlackIborCouponPricer())
         amount = float(coupon.amount())
@@ -127,37 +151,41 @@ def _overnight_worker() -> None:
     import QuantLib as ql
     data = json.load(sys.stdin)
     asof, forwarding, discount = _validated_context(data)
-    index = ql.Eonia(forwarding)
     specs = data["cashflows"]
     if not specs:
         raise ValueError("an overnight batch must contain at least one coupon")
     rows = []
+    indexes = {}
     required: set[str] = set()
     for spec in specs:
+        key = (spec["index_name"], spec["fixing_days"])
+        if key not in indexes:
+            indexes[key] = _overnight_index(spec["index_name"], forwarding, spec["fixing_days"])
+        index = indexes[key]
         start, end, payment = (_date(spec[key]) for key in
                                ("accrual_start", "accrual_end", "payment_date"))
-        day_count = (ql.Actual360() if spec["day_count"] == "Actual/360"
-                     else ql.Actual365Fixed())
+        day_count = _coupon_day_counter(spec["day_count"])
         coupon = ql.OvernightIndexedCoupon(
             payment, spec["nominal"], start, end, index, 1.0, spec["spread"],
             dayCounter=day_count)
         dates = tuple(coupon.fixingDates())
         required.update(day.ISO() for day in dates if day < asof or (
             day == asof and data["today_fixing"] == "historical"))
-        rows.append((spec, day_count, coupon, dates))
+        rows.append((spec, day_count, coupon, dates, index))
 
     history = data["history"]
     missing = required - history.keys()
     if missing:
-        raise ValueError(f"missing required historical EONIA fixing {min(missing)}")
+        raise ValueError(f"missing required historical overnight fixing {min(missing)}")
     for day, rate in history.items():
         fixing = _date(day)
         if fixing > asof or (fixing == asof and data["today_fixing"] == "projected"):
-            raise ValueError("historical EONIA fixing is beyond published boundary")
-        index.addFixing(fixing, rate)
+            raise ValueError("historical overnight fixing is beyond published boundary")
+        for index in indexes.values():
+            index.addFixing(fixing, rate)
 
     values = []
-    for spec, day_count, coupon, dates in rows:
+    for spec, day_count, coupon, dates, index in rows:
         start = _date(spec["accrual_start"])
         payment = _date(spec["payment_date"])
         amount = float(coupon.amount())

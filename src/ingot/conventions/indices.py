@@ -54,6 +54,12 @@ def _term_factory(family: str, tenor: str) -> IndexFactory:
         return lambda handle: ql.CHFLibor(period, handle)
     if family == "JPY-LIBOR":
         return lambda handle: ql.JPYLibor(period, handle)
+    if family == "SEK-STIBOR":
+        # QuantExt/qle/indexes/ibor/sekstibor.hpp defines this constructor.
+        return lambda handle: ql.IborIndex(
+            "SEK-STIBOR", period, 2, ql.SEKCurrency(), ql.Sweden(),
+            ql.ModifiedFollowing, False, ql.Actual360(), handle,
+        )
     raise AssertionError(f"unregistered index family {family!r}")
 
 
@@ -63,6 +69,7 @@ _TERM_TENORS = {
     "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "CHF-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "JPY-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "SEK-STIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
 }
 _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     "EUR-EONIA": lambda handle: ql.Eonia(handle),
@@ -71,6 +78,12 @@ _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     "GBP-SONIA": lambda handle: ql.Sonia(handle),
     "USD-SOFR": lambda handle: ql.Sofr(handle),
     "USD-FEDFUNDS": lambda handle: ql.FedFunds(handle),
+    # Pinned QuantExt CHFTois: one settlement day, Switzerland, Actual/360.
+    "CHF-TOIS": lambda handle: ql.OvernightIndex(
+        "CHF-TOIS", 1, ql.CHFCurrency(), ql.Switzerland(), ql.Actual360(), handle,
+    ),
+    # ORE's index parser maps JPY-TONAR to QuantLib::Tonar.
+    "JPY-TONAR": lambda handle: ql.Tonar(handle),
 }
 
 

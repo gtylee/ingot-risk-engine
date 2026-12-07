@@ -10,7 +10,7 @@ from ingot.cashflows.ql_evaluation import (
     DatedDiscountCurveInput, HistoricalIborCashflow,
     HistoricalIborEvaluationRequest, HistoricalOvernightCashflow,
     HistoricalOvernightEvaluationRequest, QuantLibCouponContext,
-    evaluate_historical_eonia_batch, evaluate_historical_ibor,
+    evaluate_historical_overnight_batch, evaluate_historical_ibor,
     evaluate_historical_ibor_batch,
 )
 
@@ -45,6 +45,75 @@ def test_named_index_historical_amount_and_independent_discount(name, basis, fix
     assert value.amount == pytest.approx(independent, abs=1e-10)
     assert value.npv == pytest.approx(independent * discount, abs=1e-10)
     assert value.swap_engine_npv == pytest.approx(value.npv, abs=1e-10)
+
+
+@pytest.mark.parametrize("index_name,currency,calendar", [
+    ("CHF-LIBOR-6M", "CHF", "London stock exchange"),
+    ("JPY-LIBOR-6M", "JPY", "London stock exchange"),
+    ("SEK-STIBOR-6M", "SEK", "Sweden"),
+])
+def test_source_registered_non_eur_term_indices_and_fixing_override(
+        index_name, currency, calendar):
+    from ingot.conventions.indices import make_index, resolve_index
+
+    convention = resolve_index(index_name)
+    assert convention.currency == currency
+    assert convention.fixing_calendar == calendar
+    cashflow = HistoricalIborCashflow(
+        index_name, date(2026, 3, 23), date(2026, 9, 23), date(2026, 9, 23),
+        1_000_000, "Actual/Actual (ISDA)", fixing_days=0,
+    )
+    result = _evaluate_historical_ibor(
+        cashflow, asof=date(2026, 3, 17), historical_fixings={},
+        forward_flat_rate=.025, discount_flat_rate=.02, today_fixing="projected",
+    )
+    expected = make_index(index_name).fixingCalendar().advance(
+        ql.Date(23, ql.March, 2026), 0, ql.Days,
+    )
+    assert result.fixing_date == date(expected.year(), expected.month(), expected.dayOfMonth())
+    assert result.amount > 0
+
+
+@pytest.mark.parametrize("index_name,fixing_days,day_count", [
+    ("EUR-EONIA", 2, "Actual/360"),
+    ("GBP-SONIA", 0, "Actual/365 (Fixed)"),
+    ("CHF-TOIS", 1, "Actual/360"),
+    ("JPY-TONAR", 2, "Actual/365 (Fixed)"),
+    ("USD-FEDFUNDS", 2, "Actual/360"),
+    ("EUR-EONIA", 1, "Actual/Actual (ISDA)"),
+])
+def test_source_registered_overnight_indices_apply_leg_fixing_days(
+        index_name, fixing_days, day_count):
+    from ingot.conventions.indices import make_overnight_index
+
+    asof = date(2026, 3, 17)
+    cashflow = HistoricalOvernightCashflow(
+        date(2026, 3, 23), date(2026, 3, 27), date(2026, 3, 27),
+        1_000_000, day_count=day_count, index_name=index_name,
+        fixing_days=fixing_days,
+    )
+    context = QuantLibCouponContext(
+        asof, {}, .025, .02, "projected", False, None, None,
+        True, True, (index_name, str(fixing_days)),
+    )
+    value = evaluate_historical_overnight_batch((
+        HistoricalOvernightEvaluationRequest(cashflow, context),
+    ))[0]
+    index = make_overnight_index(index_name)
+    start = ql.Date(23, ql.March, 2026)
+    expected = index.fixingCalendar().advance(start, -fixing_days, ql.Days)
+    assert value.fixing_dates[0] == date(expected.year(), expected.month(), expected.dayOfMonth())
+    assert value.amount > 0
+
+
+def test_ore_act_act_token_is_actual_actual_isda():
+    from ingot.conventions.daycounts import day_counter, year_fraction
+
+    start, end = date(2024, 12, 31), date(2025, 1, 2)
+    isda = ql.ActualActual(ql.ActualActual.ISDA)
+    ql_fraction = isda.yearFraction(ql.Date(31, 12, 2024), ql.Date(2, 1, 2025))
+    assert day_counter("ACT/ACT").name() == isda.name()
+    assert year_fraction("ACT/ACT", start, end) == pytest.approx(ql_fraction, abs=1e-15)
 
 
 def test_missing_required_history_and_today_policy():
@@ -269,7 +338,7 @@ def test_dated_curve_identity_participates_in_interleaved_batch_context(monkeypa
     _assert_interleaved_context_batches(base, other, monkeypatch)
 
 
-def test_eonia_batch_preserves_each_coupon_value_and_fixing_sequence(monkeypatch):
+def test_overnight_batch_preserves_each_coupon_value_and_fixing_sequence(monkeypatch):
     context = _coupon_context(asof=date(2026, 3, 17), historical_fixings={},
                               today_fixing="projected")
     requests = tuple(HistoricalOvernightEvaluationRequest(
@@ -288,8 +357,8 @@ def test_eonia_batch_preserves_each_coupon_value_and_fixing_sequence(monkeypatch
 
     with monkeypatch.context() as scoped:
         scoped.setattr(qle.subprocess, "run", count_worker)
-        batched = evaluate_historical_eonia_batch(requests)
-    isolated = tuple(evaluate_historical_eonia_batch((request,))[0]
+        batched = evaluate_historical_overnight_batch(requests)
+    isolated = tuple(evaluate_historical_overnight_batch((request,))[0]
                      for request in requests)
     assert len(launches) == 1
     assert batched == isolated

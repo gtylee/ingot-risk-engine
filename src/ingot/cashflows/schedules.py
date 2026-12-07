@@ -82,6 +82,7 @@ class ScheduleTerms:
     spread: float = 0.0
     first_date: date | None = None
     next_to_last_date: date | None = None
+    fixing_days: int | None = None
 
     def __post_init__(self) -> None:
         _ql_date(self.start)
@@ -92,6 +93,10 @@ class ScheduleTerms:
             raise ValueError("exactly one fixed_rate or index_name is required")
         if isinstance(self.payment_lag, bool) or not isinstance(self.payment_lag, int) or self.payment_lag < 0:
             raise ValueError("payment_lag must be non-negative business days")
+        if self.fixing_days is not None and (
+                isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int)
+                or self.fixing_days < 0):
+            raise ValueError("fixing_days must be a non-negative integer or None")
         if not isinstance(self.payer, bool) or not isfinite(self.notional) or self.notional <= 0:
             raise ValueError("invalid payer or notional")
         if not isfinite(self.spread) or (self.fixed_rate is not None and not isfinite(self.fixed_rate)):
@@ -170,10 +175,15 @@ def compile_schedule(terms: ScheduleTerms, *, dated_notionals: object = None,
         payment = payment_calendar.advance(end, terms.payment_lag, ql.Days, pay_convention)
         index_dates = None
         if terms.index_name is not None:
-            from ingot.conventions.indices import make_index
-            index = make_index(terms.index_name)
-            fixing = _pydate(index.fixingDate(start))
-            index_dates = resolve_index_dates(terms.index_name, fixing)
+            from ingot.conventions.indices import make_index, resolve_index
+            convention = resolve_index(terms.index_name)
+            if not convention.overnight:
+                index = make_index(terms.index_name)
+                fixing_days = index.fixingDays() if terms.fixing_days is None else terms.fixing_days
+                fixing_qld = (index.fixingDate(start) if fixing_days == index.fixingDays()
+                              else index.fixingCalendar().advance(start, -fixing_days, ql.Days))
+                fixing = _pydate(fixing_qld)
+                index_dates = resolve_index_dates(terms.index_name, fixing)
         result.append(ScheduleCoupon(number, _pydate(raw_start), _pydate(raw_end),
             _pydate(start), _pydate(end), _pydate(payment),
             year_fraction(terms.coupon_day_count, _pydate(start), _pydate(end)),

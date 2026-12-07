@@ -38,11 +38,16 @@ class HistoricalIborCashflow:
     reference_period_start: date | None = None
     reference_period_end: date | None = None
     ex_coupon_date: date | None = None
+    fixing_days: int | None = None
 
     def __post_init__(self) -> None:
-        if self.index_name not in ("EUR-EURIBOR-1M", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
-                                   "GBP-LIBOR-3M", "GBP-LIBOR-6M", "USD-LIBOR-3M"):
-            raise ValueError("unsupported named IBOR index")
+        from ingot.conventions.indices import resolve_index
+        try:
+            convention = resolve_index(self.index_name)
+        except ValueError as exc:
+            raise ValueError("unsupported named IBOR index") from exc
+        if convention.overnight:
+            raise ValueError("overnight index is not an IBOR cashflow")
         for name in ("accrual_start", "accrual_end", "payment_date"):
             _date(getattr(self, name), name)
         if not self.accrual_start < self.accrual_end <= self.payment_date:
@@ -51,8 +56,12 @@ class HistoricalIborCashflow:
             object.__setattr__(self, name, _finite(getattr(self, name), name))
         if self.nominal < 0:
             raise ValueError("nominal must be nonnegative")
-        if self.day_count not in ("Actual/360", "Actual/365 (Fixed)"):
+        if self.day_count not in ("Actual/360", "Actual/365 (Fixed)", "Actual/Actual (ISDA)"):
             raise ValueError("unsupported explicit coupon day count")
+        if self.fixing_days is not None and (
+                isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int)
+                or self.fixing_days < 0):
+            raise ValueError("fixing_days must be a non-negative integer or None")
         if (self.reference_period_start is None) != (self.reference_period_end is None):
             raise ValueError("reference period dates must be supplied together")
         if self.reference_period_start is not None:
@@ -88,6 +97,8 @@ class HistoricalOvernightCashflow:
     nominal: float
     spread: float = 0.0
     day_count: str = "Actual/360"
+    index_name: str = "EUR-EONIA"
+    fixing_days: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("accrual_start", "accrual_end", "payment_date"):
@@ -97,8 +108,19 @@ class HistoricalOvernightCashflow:
         if _finite(self.nominal, "nominal") < 0:
             raise ValueError("nominal must be nonnegative")
         _finite(self.spread, "spread")
-        if self.day_count not in ("Actual/360", "Actual/365 (Fixed)"):
+        if self.day_count not in ("Actual/360", "Actual/365 (Fixed)", "Actual/Actual (ISDA)"):
             raise ValueError("unsupported overnight coupon day count")
+        from ingot.conventions.indices import resolve_index
+        try:
+            convention = resolve_index(self.index_name)
+        except ValueError as exc:
+            raise ValueError("unsupported named overnight index") from exc
+        if not convention.overnight:
+            raise ValueError("term index is not an overnight cashflow")
+        if self.fixing_days is not None and (
+                isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int)
+                or self.fixing_days < 0):
+            raise ValueError("fixing_days must be a non-negative integer or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,7 +339,7 @@ def evaluate_historical_ibor_batch(
     return tuple(output)  # type: ignore[arg-type]
 
 
-def evaluate_historical_eonia_batch(
+def evaluate_historical_overnight_batch(
     requests: Sequence[HistoricalOvernightEvaluationRequest],
 ) -> tuple[QLOvernightValue, ...]:
     """Value compatible overnight coupons together, preserving input order."""
@@ -325,7 +347,8 @@ def evaluate_historical_eonia_batch(
     if any(not isinstance(row, HistoricalOvernightEvaluationRequest) for row in rows):
         raise TypeError("historical overnight evaluation requests are required")
     output: list[QLOvernightValue | None] = [None] * len(rows)
-    for entries in _groups(rows, lambda row: row.context).values():
+    for entries in _groups(rows, lambda row: (
+            row.context, row.cashflow.index_name, row.cashflow.fixing_days)).values():
         context = entries[0][1].context
         payload = _context_payload(context)
         payload["cashflows"] = [_cashflow_payload(row.cashflow) for _, row in entries]
@@ -375,7 +398,7 @@ def evaluate_historical_ibor(
     return evaluate_historical_ibor_batch((HistoricalIborEvaluationRequest(cashflow, context),))[0]
 
 
-def evaluate_historical_eonia(
+def evaluate_historical_overnight(
     cashflow: HistoricalOvernightCashflow, *, asof: date,
     historical_fixings: Mapping[date, float], forward_flat_rate: float | None,
     discount_flat_rate: float | None, today_fixing: str,
@@ -395,4 +418,4 @@ def evaluate_historical_eonia(
         use_at_par_coupons_trades=use_at_par_coupons_trades,
         calendar_identity=calendar_identity,
     )
-    return evaluate_historical_eonia_batch((HistoricalOvernightEvaluationRequest(cashflow, context),))[0]
+    return evaluate_historical_overnight_batch((HistoricalOvernightEvaluationRequest(cashflow, context),))[0]

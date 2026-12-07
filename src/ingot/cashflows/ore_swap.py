@@ -15,7 +15,7 @@ from .schedules import ScheduleTerms, compile_schedule
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
                             DatedDiscountCurveInput, HistoricalIborEvaluationRequest,
                             HistoricalOvernightEvaluationRequest, QuantLibCouponContext,
-                            evaluate_historical_ibor_batch, evaluate_historical_eonia_batch)
+                            evaluate_historical_ibor_batch, evaluate_historical_overnight_batch)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +105,7 @@ def _fixed_amount_accrued(coupon, terms, asof: date) -> tuple[float, float, floa
 
 def _floating_day_count(value: str) -> str:
     name = day_counter(value).name()
-    if name not in ("Actual/360", "Actual/365 (Fixed)"):
+    if name not in ("Actual/360", "Actual/365 (Fixed)", "Actual/Actual (ISDA)"):
         raise ValueError("unsupported floating coupon day count")
     return name
 
@@ -115,7 +115,7 @@ def _calendar_identity(terms: ScheduleTerms) -> tuple[str, ...]:
     return (
         terms.calendar, terms.convention, terms.term_convention, terms.rule,
         str(terms.end_of_month), str(terms.payment_lag), terms.payment_calendar,
-        terms.payment_convention,
+        terms.payment_convention, str(terms.fixing_days),
         terms.first_date.isoformat() if terms.first_date else "",
         terms.next_to_last_date.isoformat() if terms.next_to_last_date else "",
     )
@@ -140,8 +140,6 @@ def evaluate_ore_swap_leg(
     index = resolve_index(terms.index_name) if terms.index_name else None
     if index is not None and index.currency != leg.currency:
         raise ValueError("swap leg currency does not match its index convention")
-    if index is not None and index.overnight and not index.name.endswith("-EONIA"):
-        raise ValueError(f"historical EONIA evaluator is not configured for {index.name!r}")
     projection_curve = (projection_curves.get(terms.index_name)
                         if index is not None and not index.overnight else None)
     if index is not None and not index.overnight and (
@@ -181,15 +179,17 @@ def evaluate_ore_swap_leg(
                 HistoricalOvernightCashflow(
                     coupon.accrual_start, coupon.accrual_end, coupon.payment_date,
                     terms.notional, terms.spread,
-                    _floating_day_count(terms.coupon_day_count)), context)
+                    _floating_day_count(terms.coupon_day_count),
+                    index_name=index_name, fixing_days=terms.fixing_days), context)
                 for coupon in selected_coupons)
-            evaluation_values = evaluate_historical_eonia_batch(requests)
+            evaluation_values = evaluate_historical_overnight_batch(requests)
         else:
             requests = tuple(HistoricalIborEvaluationRequest(
                 HistoricalIborCashflow(
                     index_name, coupon.accrual_start, coupon.accrual_end,
                     coupon.payment_date, terms.notional,
-                    _floating_day_count(terms.coupon_day_count), spread=terms.spread),
+                    _floating_day_count(terms.coupon_day_count), spread=terms.spread,
+                    fixing_days=terms.fixing_days),
                 context)
                 for coupon in selected_coupons)
             evaluation_values = evaluate_historical_ibor_batch(requests)

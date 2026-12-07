@@ -116,13 +116,14 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
             index_convention = resolve_index(index) if index is not None else None
             if index_convention is not None and index_convention.currency != currency:
                 raise ValueError("ORE swap leg currency does not match its configured index")
+            fixing_days = None
             if floating is not None:
                 if (floating.findtext("./IsInArrears") or "false").strip().lower() not in ("false", "n", "0"):
                     raise ValueError("in-arrears ORE swap coupons are unsupported")
-                fixing_days = (floating.findtext("./FixingDays") or "").strip()
-                if (index_convention is not None and fixing_days
-                        and fixing_days != str(index_convention.fixing_days)):
-                    raise ValueError("fixing lag differs from named index convention")
+                raw_fixing_days = (floating.findtext("./FixingDays") or "").strip()
+                if raw_fixing_days and not re.fullmatch(r"\d+", raw_fixing_days):
+                    raise ValueError("ORE FixingDays must be a non-negative integer")
+                fixing_days = int(raw_fixing_days) if raw_fixing_days else None
             spread = float(node.findtext("./FloatingLegData/Spreads/Spread") or 0)
             schedule_calendar = _text(schedule, "./Calendar")
             raw_payment_calendar = (node.findtext("./PaymentCalendar") or "").strip()
@@ -136,7 +137,7 @@ def parse_ore_swap_portfolio(xml: str) -> tuple[OreSwapLegSpec, ...]:
                 _text(node, "./PaymentConvention"), _text(node, "./DayCounter"),
                 float(_text(node, "./Notionals/Notional")),
                 _text(node, "./Payer").lower() == "true", fixed_rate=fixed_rate,
-                index_name=index, spread=spread)
+                index_name=index, spread=spread, fixing_days=fixing_days)
             result.append(OreSwapLegSpec(trade_id, number, currency, terms,
                                          tuple(sorted(overrides.items()))))
     if not result:

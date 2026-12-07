@@ -67,3 +67,16 @@ def test_payment_lag_moves_payment_date_without_shifting_accrual_or_fixing_dates
     assert one_business_day.accrual_start == no_lag.accrual_start
     assert one_business_day.accrual_end == no_lag.accrual_end
     assert one_business_day.index_dates == no_lag.index_dates
+
+
+def test_explicit_fixing_days_use_selected_index_calendar():
+    terms = ScheduleTerms(
+        date(2024, 1, 8), date(2025, 1, 8), "6M", "JP", "MF", "MF",
+        "Forward", False, 0, "JP", "MF", "ACT/360", 1_000_000, False,
+        index_name="JPY-LIBOR-6M", fixing_days=0,
+    )
+    coupon = compile_schedule(terms)[0]
+    # The JP schedule adjusts the Japan holiday on Jan 8 to Jan 9; ORE's
+    # JPY LIBOR parser uses QuantLib's London fixing calendar.
+    assert coupon.index_dates.fixing_date == date(2024, 1, 9)
+    assert coupon.index_dates.convention.fixing_calendar == "London stock exchange"
