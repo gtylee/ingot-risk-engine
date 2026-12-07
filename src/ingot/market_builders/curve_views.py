@@ -21,6 +21,7 @@ def build_quantlib_curve_mapping(
     model_day_counter: str = "ACT/365F",
     allow_extrapolation: bool | None = None,
     jump_factors: tuple[tuple[date, float], ...] | None = None,
+    interpolation_method: str | None = None,
 ) -> QuantLibCurveMapping:
     """Build a role-bound immutable view for a supported QuantLib curve."""
     return map_quantlib_yield_curve(
@@ -28,6 +29,7 @@ def build_quantlib_curve_mapping(
         source_identity=source_identity, model_day_counter=model_day_counter,
         allow_extrapolation=allow_extrapolation,
         jump_factors=jump_factors,
+        interpolation_method=interpolation_method,
     )
 
 
@@ -39,6 +41,7 @@ def build_two_node_quantlib_model_view(
     source_identity: str,
     model_day_counter: str = "ACT/365F",
     jump_factors: tuple[tuple[date, float], ...] | None = None,
+    interpolation_method: str | None = None,
 ) -> ModelClockCurveView:
     """Keep the existing two-node adapter contract on an immutable QL snapshot.
 
@@ -68,6 +71,7 @@ def build_two_node_quantlib_model_view(
         curve, role=role, through_date=through_date,
         source_identity=source_identity, model_day_counter=model_day_counter,
         allow_extrapolation=True, jump_factors=jump_factors,
+        interpolation_method=interpolation_method,
     )
     return mapping.view
 

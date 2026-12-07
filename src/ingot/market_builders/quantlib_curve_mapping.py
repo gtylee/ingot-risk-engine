@@ -10,6 +10,9 @@ from typing import Literal
 import QuantLib as ql
 
 from ingot.curve_views import ContinuousCurveView, ModelClockCurveView
+from ingot.market_builders.quantlib_curve_interpolations import (
+    rebuild_node_curve, resolve_curve_interpolation,
+)
 from ingot.scenario_identity import canonical_day_counter
 
 CurveRole = Literal["discount", "projection"]
@@ -69,6 +72,7 @@ class QuantLibCurveSnapshot:
     reference_date: date
     source_day_counter: str
     interpolation: str
+    interpolation_method: str
     value_representation: str
     dated_values: tuple[tuple[date, float], ...]
     jump_factors: tuple[tuple[date, float], ...]
@@ -105,6 +109,7 @@ class QuantLibCurveMapping:
                 model_day_counter=self.model_day_counter,
                 allow_extrapolation=self._requested_extrapolation,
                 jump_factors=self.snapshot.jump_factors,
+                interpolation_method=self.snapshot.interpolation_method,
             )
         except (ValueError, RuntimeError) as exc:
             raise ValueError("QuantLib source curve changed after its snapshot was mapped") from exc
@@ -114,7 +119,8 @@ class QuantLibCurveMapping:
 
 def _capture(curve: ql.YieldTermStructure, *, role: CurveRole, through_date: date,
              source_identity: str, allow_extrapolation: bool | None,
-             jump_factors: tuple[tuple[date, float], ...] | None):
+             jump_factors: tuple[tuple[date, float], ...] | None,
+             interpolation_method: str | None):
     if not isinstance(curve, ql.YieldTermStructure):
         raise TypeError("a QuantLib yield term structure is required")
     if role not in ("discount", "projection"):
@@ -126,8 +132,10 @@ def _capture(curve: ql.YieldTermStructure, *, role: CurveRole, through_date: dat
         raise ValueError("allow_extrapolation must be true, false, or omitted")
 
     source_type = type(curve)
-    node_curve = source_type in (ql.DiscountCurve, ql.PiecewiseLogLinearDiscount,
-                                 ql.ZeroCurve, ql.PiecewiseLinearZero)
+    layout = resolve_curve_interpolation(source_type, interpolation_method)
+    node_curve = layout is not None
+    if source_type is ql.FlatForward and interpolation_method not in (None, "FlatForward"):
+        raise ValueError("FlatForward source requires FlatForward interpolation metadata")
     if node_curve and jump_factors is None:
         raise ValueError("node-based curves require explicit source jump metadata")
     if not node_curve and jump_factors not in (None, ()):
@@ -172,39 +180,29 @@ def _capture(curve: ql.YieldTermStructure, *, role: CurveRole, through_date: dat
                     for _, value in normalized_jumps]
     jump_dates = [_ql_date(day) for day, _ in normalized_jumps]
 
-    if source_type in (ql.DiscountCurve, ql.PiecewiseLogLinearDiscount):
+    if layout is not None:
         try:
             nodes = tuple(curve.nodes())
         except (AttributeError, RuntimeError) as exc:
-            raise ValueError("discount curve nodes cannot be captured") from exc
+            raise ValueError("source curve nodes cannot be captured") from exc
         dated_values = tuple((_py_date(node_date), float(value)) for node_date, value in nodes)
-        interpolation = "LogLinearDiscount"
-        representation = "discount_factor_nodes"
+        finite_values = all(isfinite(value) for _, value in dated_values)
+        discount_values_valid = (
+            layout.value_representation != "discount_factor_nodes"
+            or (bool(dated_values) and abs(dated_values[0][1] - 1.0) <= 1e-12
+                and all(value > 0 for _, value in dated_values)))
         if (len(dated_values) < 2 or dated_values[0][0] != reference
-                or abs(dated_values[0][1] - 1.0) > 1e-12
-                or any(not isfinite(value) or value <= 0 for _, value in dated_values)
+                or not finite_values or not discount_values_valid
                 or any(b[0] <= a[0] for a, b in zip(dated_values, dated_values[1:]))):
-            raise ValueError("discount nodes must be ordered, positive, and anchored at P(0)=1")
-        clone = ql.DiscountCurve([_ql_date(day) for day, _ in dated_values],
-                                 [value for _, value in dated_values], day_counter,
-                                 calendar, jump_handles, jump_dates, ql.LogLinear())
-    elif source_type in (ql.ZeroCurve, ql.PiecewiseLinearZero):
-        try:
-            nodes = tuple(curve.nodes())
-        except (AttributeError, RuntimeError) as exc:
-            raise ValueError("zero-rate curve nodes cannot be captured") from exc
-        dated_values = tuple((_py_date(node_date), float(value)) for node_date, value in nodes)
-        interpolation = "LinearZeroRate"
-        representation = "zero_rate_nodes"
-        if (len(dated_values) < 2 or dated_values[0][0] != reference
-                or any(not isfinite(value) for _, value in dated_values)
-                or any(b[0] <= a[0] for a, b in zip(dated_values, dated_values[1:]))):
-            raise ValueError("zero-rate nodes must be finite, ordered, and start at the reference date")
-        # The values are continuous zero rates, never discount factors.
-        clone = ql.ZeroCurve([_ql_date(day) for day, _ in dated_values],
-                             [value for _, value in dated_values], day_counter,
-                             calendar, jump_handles, jump_dates, ql.Linear(),
-                             ql.Continuous, ql.Annual)
+            raise ValueError(f"{layout.value_representation} must be finite, ordered, and start at the reference date")
+        interpolation = layout.label
+        interpolation_method = layout.method
+        representation = layout.value_representation
+        clone = rebuild_node_curve(
+            layout, [_ql_date(day) for day, _ in dated_values],
+            [value for _, value in dated_values], day_counter, calendar,
+            jump_handles, jump_dates,
+        )
     elif source_type is ql.FlatForward:
         compounding_value = int(curve.compounding())
         frequency_value = int(curve.compoundingFrequency())
@@ -214,6 +212,7 @@ def _capture(curve: ql.YieldTermStructure, *, role: CurveRole, through_date: dat
         if not isfinite(flat_rate):
             raise ValueError("flat-forward rate must be finite")
         interpolation = f"FlatForward:{compounding}:{frequency}"
+        interpolation_method = "FlatForward"
         representation = "flat_forward_rate"
         clone = ql.FlatForward(reference_date, flat_rate, day_counter,
                                compounding_value, frequency_value)
@@ -249,7 +248,8 @@ def _capture(curve: ql.YieldTermStructure, *, role: CurveRole, through_date: dat
                     raise ValueError("source jump metadata differs from effective QuantLib discounts")
 
     payload = (role, source_identity.strip(), source_type.__module__, source_type.__qualname__,
-               reference, source_clock, interpolation, representation, dated_values,
+               reference, source_clock, interpolation, interpolation_method,
+               representation, dated_values,
                normalized_jumps, flat_rate,
                compounding, frequency, calendar_name, maximum, through_date,
                source_allows, effective_allows)
@@ -260,7 +260,8 @@ def _capture(curve: ql.YieldTermStructure, *, role: CurveRole, through_date: dat
               else "explicitly-bounded")
     snapshot = QuantLibCurveSnapshot(
         role, source_identity.strip(), source_type.__name__, reference, source_clock,
-        interpolation, representation, dated_values, normalized_jumps, flat_rate, compounding,
+        interpolation, interpolation_method, representation, dated_values,
+        normalized_jumps, flat_rate, compounding,
         frequency, calendar_name, maximum, through_date, source_allows,
         effective_allows, provenance,
     )
@@ -276,6 +277,7 @@ def _make_mapping(
     model_day_counter: str = "ACT/365F",
     allow_extrapolation: bool | None = None,
     jump_factors: tuple[tuple[date, float], ...] | None = None,
+    interpolation_method: str | None = None,
 ) -> QuantLibCurveMapping:
     """Freeze a supported QL curve and bind its exact interpolation to model time."""
     if canonical_day_counter(model_day_counter) != "ACT/365F":
@@ -283,7 +285,7 @@ def _make_mapping(
     snapshot, fixed_curve, policy = _capture(
         curve, role=role, through_date=through_date,
         source_identity=source_identity, allow_extrapolation=allow_extrapolation,
-        jump_factors=jump_factors,
+        jump_factors=jump_factors, interpolation_method=interpolation_method,
     )
     ref_ql = _ql_date(snapshot.reference_date)
     dc = fixed_curve.dayCounter()
@@ -325,6 +327,7 @@ def map_quantlib_yield_curve(
     model_day_counter: str = "ACT/365F",
     allow_extrapolation: bool | None = None,
     jump_factors: tuple[tuple[date, float], ...] | None = None,
+    interpolation_method: str | None = None,
 ) -> QuantLibCurveMapping:
     """Map an explicitly role-bound discount or projection curve."""
     if role not in ("discount", "projection"):
@@ -332,7 +335,7 @@ def map_quantlib_yield_curve(
     return _make_mapping(
         curve, role=role, through_date=through_date, source_identity=source_identity,
         model_day_counter=model_day_counter, allow_extrapolation=allow_extrapolation,
-        jump_factors=jump_factors,
+        jump_factors=jump_factors, interpolation_method=interpolation_method,
     )
 
 

@@ -15,7 +15,20 @@ changed since the snapshot was made.
 | --- | --- | --- |
 | `DiscountCurve`, `PiecewiseLogLinearDiscount` | Dated discount factors | Log-linear discount factors |
 | `ZeroCurve`, `PiecewiseLinearZero` | Dated continuous zero rates | Linear zero rates |
+| `LogCubicDiscountCurve`, `PiecewiseLogCubicDiscount` | Dated discount factors | `LogNaturalCubic`, `LogFinancialCubic`, `LogCubicSpline`, or `MonotonicLogCubicSpline` |
+| `CubicZeroCurve`, `PiecewiseCubicZero` | Dated continuous zero rates | `NaturalCubic`, `FinancialCubic`, `Hermite`, or `CubicSpline` |
+| `LinearForwardCurve`, `PiecewiseLinearForward` | Dated instantaneous forward rates | Linear forward rates |
+| `CubicForwardCurve` | Dated instantaneous forward rates | `NaturalCubic`, `FinancialCubic`, `Hermite`, or `CubicSpline` |
 | `FlatForward` | Current scalar forward rate, compounding and frequency | Flat forward with the same compounding and frequency |
+
+The cubic forms require an explicit `interpolation_method` from the supported
+set above because QuantLib 1.44 does not expose the configured cubic boundary
+conditions on an existing curve. These method names use the constructor
+settings selected by pinned ORE Engine `bf423b2b` `yieldcurve.cpp`; the
+reconstructed QuantLib interpolator is built with those same settings and is
+checked against the source curve before use. The mapper supports only the
+listed source-variable pairs; a curve built with a different variable or a
+QuantLib interpolation type without a matching constructor fails closed.
 
 Node-based curves require an explicit `jump_factors` argument because the
 installed QuantLib Python binding does not expose the source jump dates. Pass
@@ -55,8 +68,14 @@ mapping API and choose the extrapolation policy explicitly.
 
 ## Closed scope
 
-Forward-rate node curves, spreaded/ratio/composite term structures, unknown
-curve subclasses, and source clocks outside ACT/360 and ACT/365F fail closed.
+Forward-rate node curves other than the listed linear and cubic forms,
+spreaded/ratio/composite term structures, unknown curve subclasses, and source
+clocks outside ACT/360 and ACT/365F fail closed. The shared model-clock view
+currently converts source date times exactly only for ACT/360 and ACT/365F;
+it does not approximate nonlinear clocks such as Actual/Actual by a constant
+scale. In particular, QuantLib 1.44's available Python constructors do not
+provide every ORE combination (for example, non-log cubic discount or log
+cubic zero nodes) as a matching detached curve class.
 The mapper checks reconstructed values at source nodes, interval interiors,
 supplied jump boundaries, and a deterministic interior grid before binding the view. This supports the
 listed QuantLib representations; it is not a general parser for every ORE
@@ -73,7 +92,8 @@ ContinuousForward extrapolation when those fields are omitted. This mapper
 does not infer those choices from currency or source names; an adapter must
 select a compatible QuantLib curve form and supply any known jump factors.
 
-Focused tests compare multi-node discount and zero curves, bootstrapped
-piecewise curves, flat forwards, random off-node dates and times, forward
-boundary behavior, role identity, quote mutation, and rejection of unsupported
-composite curves and implicit extrapolation.
+Focused tests compare multi-node discount, zero, cubic-discount, cubic-zero,
+linear-forward and cubic-forward curves, bootstrapped piecewise curves, flat
+forwards, random off-node dates and times, negative rates, discount/forward extrapolation,
+forward boundary behavior, role identity, quote mutation, and rejection of
+unsupported composite curves and implicit extrapolation.
