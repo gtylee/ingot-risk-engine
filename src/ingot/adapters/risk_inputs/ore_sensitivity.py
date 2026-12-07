@@ -86,6 +86,9 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                         or definition.key.qualifier != f"{raw_pair[:3]}/{raw_pair[3:]}"
                         or definition.currency is None or not _CURRENCY.fullmatch(definition.currency)):
                     raise UnsupportedSensitivityError("FX pair or reporting currency differs from source profile")
+                if definition.source_key != QuoteKey(f"FX/RATE/{raw_pair[:3]}/{raw_pair[3:]}"):
+                    raise UnsupportedSensitivityError(
+                        "FX raw quote orientation differs from the registered ORE risk pair")
             if (definition.representation not in profile.representations or definition.unit != profile.unit
                     or definition.domain != profile.domain or not isinstance(definition.source_key, QuoteKey)):
                 raise UnsupportedSensitivityError("unsupported representation, unit, domain, or raw quote source")

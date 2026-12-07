@@ -147,3 +147,16 @@ def test_market_rate_source_cannot_bind_a_different_tenor_bucket(tmp_path):
     with pytest.raises(UnsupportedSensitivityError, match="quote differs from the selected index bucket"):
         reprice_raw_request(ore, shifts=shifts, registry=registry,
                             layout_version="raw-v1", compute_gamma=False)
+
+
+def test_inverse_fx_raw_quote_cannot_resolve_as_a_direct_ore_risk_pair():
+    key = RiskFactorKey("FX_SPOT", "USD/EUR")
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "spot", "quote_per_base", "EUR", "fx", QuoteKey("FX/RATE/EUR/USD")),),
+        (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("FXSpot", "USDEUR", 0), key),)),))
+    xml = '''<SensitivityAnalysis><FxSpots><FxSpot ccypair="USDEUR">
+      <ShiftType>Relative</ShiftType><ShiftSize>0.01</ShiftSize>
+      <ShiftScheme>Forward</ShiftScheme></FxSpot></FxSpots></SensitivityAnalysis>'''
+
+    with pytest.raises(UnsupportedSensitivityError, match="FX raw quote orientation"):
+        resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1")
