@@ -14,7 +14,11 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _day_counter
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
     _basis_helper, _curve_reference, _deposit_helper, _fra_helper, _ois_helper,
-    _swap_helper,
+    _swap_helper, source_curve_ql_state,
+)
+from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
+from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import (
+    build_ccs_cross_currency_curve,
 )
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
@@ -53,10 +57,11 @@ def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str])
     return values
 
 
-def build_ccs_source_yield_curve(
+def _build_ccs_source_yield_curve_impl(
     *, reference: str, asof: date, curve_config_file: Path,
     conventions_file: Path, market_file: Path,
     available_curves: Mapping[str, ql.YieldTermStructure],
+    selected_spots: Mapping[str, CcsFxSpot],
 ) -> CcsYieldRecipe:
     """Build supported selected raw Deposit/OIS/FRA/Swap/TenorBasis curves.
 
@@ -80,9 +85,12 @@ def build_ccs_source_yield_curve(
     if (curve_node.findtext("./Currency") or "").strip().upper() != currency:
         raise UnsupportedInputError(f"selected curve {curve_id!r} currency differs from its Yield reference")
     segments = curve_node.findall("./Segments/*")
-    supported = {"Deposit", "OIS", "FRA", "Swap", "Tenor Basis Swap"}
+    has_cross_currency = any(segment.tag == "CrossCurrency" for segment in segments)
+    supported = ({"FX Forward", "Cross Currency Basis Swap"} if has_cross_currency else
+                 {"Deposit", "OIS", "FRA", "Swap", "Tenor Basis Swap"})
     for segment in segments:
-        if segment.tag not in {"Simple", "TenorBasis"}:
+        allowed_containers = {"CrossCurrency"} if has_cross_currency else {"Simple", "TenorBasis"}
+        if segment.tag not in allowed_containers:
             raise UnsupportedInputError(
                 f"selected curve {curve_id!r} has unsupported segment container {segment.tag!r}")
         segment_type = (segment.findtext("./Type") or "").strip()
@@ -114,6 +122,20 @@ def build_ccs_source_yield_curve(
     quote_values = _read_quotes(market_file, asof, required, optional)
     if not quote_values:
         raise UnsupportedInputError(f"selected curve {curve_id!r} has no available helper quotes")
+
+    if any(segment.tag == "CrossCurrency" for segment in segments):
+        day_counter = _day_counter(
+            (curve_node.findtext("./YieldCurveDayCounter") or "A365").strip())
+        extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
+        if extrapolation not in {"true", "yes", "1", "y", "false", "no", "0", "n"}:
+            raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
+        curve, pillars = build_ccs_cross_currency_curve(
+            curve_node=curve_node, conventions=conventions, quote_values=quote_values,
+            currency=currency, curve_id=curve_id, asof=asof, day_counter=day_counter,
+            extrapolate=extrapolation in {"true", "yes", "1", "y"},
+            available_curves=available_curves, selected_spots=selected_spots,
+        )
+        return CcsYieldRecipe(curve, pillars)
 
     discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
     discount_curve = None
@@ -195,6 +217,21 @@ def build_ccs_source_yield_curve(
         )
     finally:
         settings.evaluationDate = previous_date
+
+
+def build_ccs_source_yield_curve(
+    *, reference: str, asof: date, curve_config_file: Path,
+    conventions_file: Path, market_file: Path,
+    available_curves: Mapping[str, ql.YieldTermStructure],
+    selected_spots: Mapping[str, CcsFxSpot] | None = None,
+) -> CcsYieldRecipe:
+    with source_curve_ql_state(asof, at_par_coupons=True):
+        return _build_ccs_source_yield_curve_impl(
+            reference=reference, asof=asof, curve_config_file=curve_config_file,
+            conventions_file=conventions_file, market_file=market_file,
+            available_curves=available_curves,
+            selected_spots=selected_spots or {},
+        )
 
 
 __all__ = ["CcsYieldRecipe", "build_ccs_source_yield_curve"]

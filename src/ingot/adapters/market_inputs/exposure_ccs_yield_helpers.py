@@ -1,14 +1,37 @@
 """Configured QuantLib helper construction for selected CCS curves."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import date, datetime
 import re
-from typing import Mapping
+from typing import Iterator, Mapping
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _day_counter, _period, _source_calendar
+
+
+@contextmanager
+def source_curve_ql_state(asof: date, *, at_par_coupons: bool = True) -> Iterator[None]:
+    """Apply ORE curve-build QL settings and restore the caller's process state."""
+    if isinstance(asof, datetime) or not isinstance(asof, date):
+        raise ValueError("source curve as-of must be a calendar date")
+    settings = ql.Settings.instance()
+    previous_date = settings.evaluationDate
+    previous_coupon_policy = ql.IborCoupon.usingAtParCoupons()
+    try:
+        settings.evaluationDate = ql.Date.from_date(asof)
+        (ql.IborCoupon.createAtParCoupons if at_par_coupons
+         else ql.IborCoupon.createIndexedCoupons)()
+        yield
+    finally:
+        try:
+            (ql.IborCoupon.createAtParCoupons if previous_coupon_policy
+             else ql.IborCoupon.createIndexedCoupons)()
+        finally:
+            settings.evaluationDate = previous_date
 
 
 def _one(node: ET.Element, tag: str, *, optional: bool = False) -> str | None:
@@ -282,4 +305,5 @@ def _basis_helper(
 __all__ = [
     "_basis_helper", "_convention", "_curve_reference", "_day_token",
     "_deposit_helper", "_fra_helper", "_one", "_ois_helper", "_swap_helper",
+    "source_curve_ql_state",
 ]

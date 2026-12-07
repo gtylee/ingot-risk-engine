@@ -21,6 +21,7 @@ from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
     build_ccs_source_yield_curve,
 )
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
     CcsFxSpot, CcsFxVolSurface, CcsSwaptionSurface, build_ccs_volatility_market,
@@ -180,9 +181,10 @@ def _validate_selected_curve_roles(
                 f"in {roles_text}")
 
 
-def _build_curve_closure(
+def _build_curve_closure_impl(
     references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
     existing: Mapping[str, ql.YieldTermStructure],
+    selected_spots: Mapping[str, CcsFxSpot],
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     curves = {reference: curve for reference, curve in existing.items()
@@ -237,6 +239,7 @@ def _build_curve_closure(
                         conventions_file=sources["conventionsFile"],
                         market_file=sources["marketDataFile"],
                         available_curves=curves,
+                        selected_spots=selected_spots,
                     )
                 except (ValueError, UnsupportedInputError, KeyError,
                         TypeError, ArithmeticError, RuntimeError) as recipe_exc:
@@ -256,6 +259,17 @@ def _build_curve_closure(
     for reference in pending:
         blockers.setdefault(reference, "selected curve recipe is not supported by the helper builder")
     return curves, blockers, quote_hashes, residuals
+
+
+def _build_curve_closure(
+    references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
+    existing: Mapping[str, ql.YieldTermStructure],
+    selected_spots: Mapping[str, CcsFxSpot],
+) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
+           dict[str, str], dict[str, float]]:
+    with source_curve_ql_state(asof, at_par_coupons=True):
+        return _build_curve_closure_impl(
+            references, sources, asof, existing, selected_spots)
 
 
 def _target_volatility(
@@ -315,7 +329,7 @@ def build_exposure_ccs_calibration_market(
         market_roles, requests,
     )
     curves, blockers, curve_quote_hashes, curve_residuals = _build_curve_closure(
-        references, source_paths, asof, existing_curves or {})
+        references, source_paths, asof, existing_curves or {}, spots)
     target_values = {request.factor: _target_volatility(request, swaps, fxvols, asof)
                      for request in requests.requests}
     quote_hashes = {}

@@ -6,6 +6,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 
+import QuantLib as ql
 import pytest
 
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
@@ -14,6 +15,7 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
     build_ccs_source_yield_curve,
 )
+from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.market_types import ResolvedMarketRole
@@ -102,9 +104,9 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert market.curve_quote_key_sha256
     assert set(market.curve_quote_key_sha256) == set(market.curve_max_abs_quote_residual)
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
-    assert len(market.curve_objects) == 16
-    assert len(market.curve_blockers) == 4
-    assert len(market.curve_max_abs_quote_residual) == 9
+    assert len(market.curve_objects) == 18
+    assert len(market.curve_blockers) == 2
+    assert len(market.curve_max_abs_quote_residual) == 11
     assert {
         "Yield/CHF/CHF1D", "Yield/CHF/CHF3M", "Yield/CHF/CHF6M",
         "Yield/GBP/GBP3M", "Yield/JPY/JPY1D", "Yield/JPY/JPY6M",
@@ -115,9 +117,8 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     } <= set(market.curve_objects)
     assert "Yield/GBP/GBP1D" in market.curve_objects
     assert "Yield/GBP/GBP6M" in market.curve_objects
-    assert "Yield/CHF/CHF-IN-EUR" in market.curve_blockers
-    assert "Yield/GBP/GBP-IN-EUR" in market.curve_blockers
-    assert "FX Forward" in market.curve_blockers["Yield/GBP/GBP-IN-EUR"]
+    assert {"Yield/CHF/CHF-IN-EUR", "Yield/GBP/GBP-IN-EUR"} <= set(market.curve_objects)
+    assert set(market.curve_blockers) == {"Yield/EUR/EUR12M", "Yield/USD/USDBMA"}
     assert "Tenor Basis Two Swaps" in market.curve_blockers["Yield/EUR/EUR12M"]
     assert "BMA Basis Swap" in market.curve_blockers["Yield/USD/USDBMA"]
 
@@ -143,6 +144,119 @@ def test_source_yield_recipe_resolves_a_renamed_selected_curve(assembly, tmp_pat
     )
     assert len(recipe.pillars) == 29
     assert max(abs(pillar.residual) for pillar in recipe.pillars) < 1e-8
+
+
+def test_source_yield_recipe_pins_and_restores_ql_coupon_policy(assembly):
+    market = assembly.ccs_calibration_market
+    assert market is not None
+    settings = ql.Settings.instance()
+    original_date = settings.evaluationDate
+    original_policy = ql.IborCoupon.usingAtParCoupons()
+    observations = []
+    caller_date = ql.Date(17, ql.January, 2020)
+    try:
+        for caller_policy in (False, True):
+            settings.evaluationDate = caller_date
+            (ql.IborCoupon.createAtParCoupons if caller_policy
+             else ql.IborCoupon.createIndexedCoupons)()
+            recipe = build_ccs_source_yield_curve(
+                reference="Yield/CHF/CHF3M", asof=assembly.asof,
+                curve_config_file=assembly.source_files["curveConfigFile"],
+                conventions_file=assembly.source_files["conventionsFile"],
+                market_file=assembly.source_files["marketDataFile"],
+                available_curves={
+                    "Yield/CHF/CHF1D": market.curve_objects["Yield/CHF/CHF1D"],
+                },
+            )
+            assert settings.evaluationDate == caller_date
+            assert ql.IborCoupon.usingAtParCoupons() is caller_policy
+            observations.append(tuple(
+                (day.ISO(), float(recipe.curve.discount(day)))
+                for day in recipe.curve.dates()
+            ))
+        assert [row[0] for row in observations[0]] == [row[0] for row in observations[1]]
+        assert [row[1] for row in observations[0]] == pytest.approx(
+            [row[1] for row in observations[1]], rel=0.0, abs=1e-13)
+    finally:
+        settings.evaluationDate = original_date
+        (ql.IborCoupon.createAtParCoupons if original_policy
+         else ql.IborCoupon.createIndexedCoupons)()
+
+
+def test_configured_chf_and_gbp_cross_currency_curves_reprice_raw_quotes(assembly):
+    market = assembly.ccs_calibration_market
+    assert market is not None
+    available = {
+        reference: curve for reference, curve in market.curve_objects.items()
+        if reference not in {"Yield/CHF/CHF-IN-EUR", "Yield/GBP/GBP-IN-EUR"}
+    }
+    expected = {
+        "Yield/CHF/CHF-IN-EUR": ("EUR/CHF", 10, 2),
+        "Yield/GBP/GBP-IN-EUR": ("EUR/GBP", 15, 4),
+    }
+    for reference, (pair, count, forward_count) in expected.items():
+        recipe = build_ccs_source_yield_curve(
+            reference=reference, asof=assembly.asof,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_file=assembly.source_files["marketDataFile"],
+            available_curves=available, selected_spots=market.fx_spots,
+        )
+        assert len(recipe.pillars) == count
+        assert sum(pillar.quote_key.startswith("FXFWD/")
+                   for pillar in recipe.pillars) == forward_count
+        assert sum(pillar.quote_key.startswith("CC_BASIS_SWAP/")
+                   for pillar in recipe.pillars) == count - forward_count
+        assert max(abs(pillar.residual) for pillar in recipe.pillars) < 1e-8
+        assert recipe.curve.referenceDate() == ql.Date.from_date(assembly.asof)
+        assert recipe.curve.discount(ql.Date.from_date(assembly.asof)) == pytest.approx(1.0)
+        assert recipe.pillars[-1].quote_key.split("/")[2] == "EUR"
+        assert {pillar.quote_key.split("/")[4] for pillar in recipe.pillars
+                if pillar.quote_key.startswith("CC_BASIS_SWAP/")} == {pair.split("/")[1]}
+
+
+def test_cross_currency_recipe_rejects_unselected_spot_orientation_and_projection(assembly):
+    market = assembly.ccs_calibration_market
+    assert market is not None
+    wrong_spots = dict(market.fx_spots)
+    wrong_spots["FX/EUR/CHF"] = market.fx_spots["FX/EUR/GBP"]
+    arguments = {
+        "reference": "Yield/CHF/CHF-IN-EUR", "asof": assembly.asof,
+        "curve_config_file": assembly.source_files["curveConfigFile"],
+        "conventions_file": assembly.source_files["conventionsFile"],
+        "market_file": assembly.source_files["marketDataFile"],
+        "available_curves": market.curve_objects,
+    }
+    with pytest.raises(UnsupportedInputError, match="not selected with that orientation"):
+        build_ccs_source_yield_curve(**arguments, selected_spots=wrong_spots)
+    without_domestic_projection = {
+        key: curve for key, curve in market.curve_objects.items()
+        if key != "Yield/CHF/CHF3M"
+    }
+    with pytest.raises(UnsupportedInputError, match="Yield/CHF/CHF3M"):
+        build_ccs_source_yield_curve(
+            **{**arguments, "available_curves": without_domestic_projection},
+            selected_spots=market.fx_spots,
+        )
+
+
+def test_cross_currency_recipe_rejects_resettable_basis_conventions(assembly, tmp_path):
+    market = assembly.ccs_calibration_market
+    assert market is not None
+    conventions = ET.parse(assembly.source_files["conventionsFile"])
+    node = next(item for item in conventions.getroot().findall("./CrossCurrencyBasis")
+                if item.findtext("./Id") == "EUR-CHF-XCCY-BASIS-CONVENTIONS")
+    ET.SubElement(node, "IsResettable").text = "Y"
+    conventions_file = tmp_path / "conventions.xml"
+    conventions.write(conventions_file, encoding="utf-8", xml_declaration=True)
+    with pytest.raises(UnsupportedInputError, match="resettable cross-currency basis"):
+        build_ccs_source_yield_curve(
+            reference="Yield/CHF/CHF-IN-EUR", asof=assembly.asof,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=conventions_file,
+            market_file=assembly.source_files["marketDataFile"],
+            available_curves=market.curve_objects, selected_spots=market.fx_spots,
+        )
 
 
 def test_market_roles_drive_swaption_alias_without_currency_substitution(assembly, tmp_path):
