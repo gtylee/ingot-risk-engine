@@ -23,6 +23,9 @@ The console entry point accepts the ORE XML file directly:
 ingot path/to/Input/ore.xml
 ```
 
+Command-line behavior and the fresh native Example 51 output inventory are in
+[`docs/cli-compatibility.md`](docs/cli-compatibility.md).
+
 INGOT only supports explicitly implemented configurations. Unsupported trade,
 analytics or convention inputs should fail closed rather than emit partial or
 misleading reports. Recorded native comparisons pass for EUR swaps,

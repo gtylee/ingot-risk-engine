@@ -1,58 +1,189 @@
-"""Command line entry point for the strict ORE-file-compatible runner.
+"""Command line entry point for INGOT's ORE-file-compatible runner.
 
-The CLI is intentionally thin: it translates a path into one engine call,
-prints a concise success line, and converts request failures into a nonzero
-exit status with the error on stderr.
+The positional invocation and process statuses follow the pinned ORE command
+line. Output reports remain the responsibility of the engine's report layer;
+this module adds only an INGOT run log and command-level status text.
 """
+from __future__ import annotations
+
 import argparse
-import sys
+import os
 from pathlib import Path
+import sys
+import tempfile
+from xml.etree import ElementTree as ET
 
-from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability, run)
+from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability, run
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the configured request and return shell status ``0`` or ``2``."""
-    parser = argparse.ArgumentParser(prog="ingot", description="Price the supported subset of an ORE XML request")
-    parser.add_argument("ore_xml", type=Path, help="path to ore.xml")
-    parser.add_argument("--minimal-setup-compatibility", action="store_true",
-                        help="run the pinned original 1000-path MinimalSetup diagnostic")
-    parser.add_argument("--pinned-input", type=Path,
-                        help="companion source checkout Input for MinimalSetup compatibility")
-    parser.add_argument("--diagnostic-output", type=Path,
-                        help="separate output folder for compatibility diagnostics")
-    args = parser.parse_args(argv)
+_VERSION = "0.1.0"
+_USAGE = "usage: ingot path/to/ore.xml"
+
+
+class _IngotArgumentParser(argparse.ArgumentParser):
+    """Turn INGOT-only option errors into the native-style stdout failure."""
+
+    def error(self, message: str) -> None:
+        raise ValueError(message)
+
+
+def _usage_error() -> int:
+    sys.stdout.write(f"\n{_USAGE}\n\n")
+    return 255
+
+
+def _error(message: str) -> int:
+    sys.stdout.write(f"\nan error occurred: {message}\n\n")
+    return 255
+
+
+def _cli_log_configuration(ore_xml: Path) -> tuple[Path, str, tuple[str, ...]]:
+    """Read only output-path settings needed for the CLI-level run log."""
+    root = ET.parse(ore_xml).getroot()
+    setup = {
+        node.get("name"): (node.text or "").strip()
+        for node in root.findall("./Setup/Parameter")
+    }
+    logging = {
+        node.get("name"): (node.text or "").strip()
+        for node in root.findall("./Logging/Parameter")
+    }
+    output_dir = Path(setup.get("outputPath") or "Output")
+    log_name = logging.get("logFile") or setup.get("logFile") or "log.txt"
+    name = Path(log_name)
+    if name.is_absolute() or ".." in name.parts:
+        raise ValueError(f"logFile must stay within outputPath: {log_name!r}")
+
+    reports: list[str] = []
+    for analytic in root.findall("./Analytics/Analytic"):
+        params = {
+            node.get("name"): (node.text or "").strip()
+            for node in analytic.findall("./Parameter")
+        }
+        if params.get("active", "Y").upper() != "Y":
+            continue
+        if params.get("outputFileName"):
+            reports.append(params["outputFileName"])
+    return output_dir, name.as_posix(), tuple(reports)
+
+
+def _write_cli_log(
+    ore_xml: Path,
+    *,
+    status: str,
+    message: str,
+) -> None:
+    """Publish a small, explicitly INGOT-specific log beside requested files."""
+    output_dir, log_name, reports = _cli_log_configuration(ore_xml)
+    target = output_dir / log_name
+    if target.is_symlink():
+        raise ValueError(f"logFile must not be a symlink: {target}")
+    if target.exists() and not target.is_file():
+        raise ValueError(f"logFile must name a file: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = (
+        "INGOT run log",
+        f"version: {_VERSION}",
+        f"status: {status}",
+        f"input: {ore_xml}",
+        f"requested reports: {', '.join(reports) if reports else '(none declared)' }",
+        f"message: {message}",
+    )
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    temporary_path = Path(temporary)
     try:
-        if args.minimal_setup_compatibility:
-            if args.pinned_input is None or args.diagnostic_output is None:
-                raise ValueError("compatibility mode requires --pinned-input and --diagnostic-output")
-            from ingot.adapters.minimal_setup_compat_cli import run_minimal_setup_compatibility_cli
-            manifest = run_minimal_setup_compatibility_cli(
-                args.ore_xml,args.pinned_input,args.diagnostic_output)
-            print(f"Computed {manifest['path_count']} MinimalSetup compatibility paths; "
-                  "wrote labelled diagnostic reports.")
-            return 0
-        if args.pinned_input is not None or args.diagnostic_output is not None:
-            raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
-        dispatch = dispatch_ore_capability(args.ore_xml)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+            stream.write("\n".join(lines) + "\n")
+        os.replace(temporary_path, target)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def _ordinary_run(ore_xml: Path) -> int:
+    try:
+        output_dir, log_name, _ = _cli_log_configuration(ore_xml)
+        log_target = output_dir / log_name
+        if log_target.is_symlink():
+            raise ValueError(f"logFile must not be a symlink: {log_target}")
+        if log_target.exists() and not log_target.is_file():
+            raise ValueError(f"logFile must name a file: {log_target}")
+        dispatch = dispatch_ore_capability(ore_xml)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
-            manifest=run_original_minimal_setup_cli(
-                args.ore_xml, request=dispatch.request)
+
+            manifest = run_original_minimal_setup_cli(ore_xml, request=dispatch.request)
             if manifest.get("ordinary_request_complete") is True:
-                print(f"Priced requested deterministic MinimalSetup analytics; wrote outputs to {manifest.get('output_path', 'configured outputPath')}.")
+                message = "Computed requested deterministic analytics."
+                _write_cli_log(ore_xml, status="complete", message=message)
+                print(f"INGOT priced requested deterministic analytics; wrote outputs to "
+                      f"{manifest.get('output_path', 'configured outputPath')}.")
                 return 0
-            blocked=", ".join(name for name,_ in manifest["blocked_analytics"])
-            unavailable=", ".join(name for name,_ in manifest["unavailable_report_details"])
-            remaining="; ".join(value for value in (blocked,unavailable) if value)
-            print("Computed MinimalSetup bounded diagnostics; the original request "
-                  f"remains incomplete ({remaining}).",file=sys.stderr)
-            return 2
-        result = run(args.ore_xml)
+            blocked = ", ".join(name for name, _ in manifest["blocked_analytics"])
+            unavailable = ", ".join(name for name, _ in manifest["unavailable_report_details"])
+            remaining = "; ".join(value for value in (blocked, unavailable) if value)
+            message = f"Original request remains incomplete ({remaining})."
+            _write_cli_log(ore_xml, status="incomplete", message=message)
+            return _error(f"INGOT computed bounded diagnostics; {message}")
+
+        result = run(ore_xml)
+        message = f"Priced {len(result.trades)} trade(s); wrote requested reports."
+        _write_cli_log(ore_xml, status="complete", message=message)
+        print(f"INGOT {message}")
+        return 0
     except Exception as exc:
-        print(f"ingot: {exc}", file=sys.stderr)
-        return 2
-    print(f"Priced {len(result.trades)} trade(s); wrote requested reports.")
-    return 0
+        return _error(str(exc))
+
+
+def _compatibility_run(tokens: list[str]) -> int:
+    parser = _IngotArgumentParser(
+        prog="ingot", description="INGOT-specific MinimalSetup compatibility diagnostic",
+        add_help=False, allow_abbrev=False)
+    parser.add_argument("ore_xml", type=Path)
+    parser.add_argument("--minimal-setup-compatibility", action="store_true")
+    parser.add_argument("--pinned-input", type=Path)
+    parser.add_argument("--diagnostic-output", type=Path)
+    try:
+        args = parser.parse_args(tokens)
+        if args.minimal_setup_compatibility:
+            if args.pinned_input is None or args.diagnostic_output is None:
+                raise ValueError(
+                    "compatibility mode requires --pinned-input and --diagnostic-output")
+            from ingot.adapters.minimal_setup_compat_cli import (
+                run_minimal_setup_compatibility_cli,
+            )
+
+            manifest = run_minimal_setup_compatibility_cli(
+                args.ore_xml, args.pinned_input, args.diagnostic_output)
+            print(f"INGOT computed {manifest['path_count']} MinimalSetup compatibility paths; "
+                  "wrote labelled diagnostic reports.")
+            return 0
+        if args.pinned_input is not None or args.diagnostic_output is not None:
+            raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
+        return _ordinary_run(args.ore_xml)
+    except Exception as exc:
+        return _error(str(exc))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one ORE XML request and return an ORE-compatible shell status."""
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if tokens in (["-v"], ["--version"]):
+        print(f"INGOT version {_VERSION}")
+        return 0
+    if tokens in (["-h"], ["--hash"]):
+        print("INGOT source hash unavailable (not embedded in this Python build)")
+        return 0
+    if any(token == "--minimal-setup-compatibility" for token in tokens):
+        return _compatibility_run(tokens)
+    if tokens and any(token in ("--pinned-input", "--diagnostic-output") for token in tokens):
+        return _compatibility_run(tokens)
+    if len(tokens) != 1:
+        return _usage_error()
+    return _ordinary_run(Path(tokens[0]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

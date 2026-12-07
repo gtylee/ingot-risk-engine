@@ -233,8 +233,10 @@ def test_configured_missing_fixing_rejects_without_fallback_or_reports(tmp_path,
     assert request.fixing_data_file == (ore.parent / "absent/fixings.txt").absolute()
     with pytest.raises(UnsupportedInputError, match="configured fixing input does not exist"):
         load_market_snapshot(request)
-    assert cli_main([str(ore)]) == 2
-    assert "configured fixing input does not exist" in capsys.readouterr().err
+    assert cli_main([str(ore)]) == 255
+    captured = capsys.readouterr()
+    assert "configured fixing input does not exist" in captured.out
+    assert captured.err == ""
     assert not (ore.parents[1] / "Output").exists()
 
 

@@ -154,7 +154,8 @@ def test_explicit_original_1000_path_cli_writes_labelled_computed_reports(tmp_pa
     assert profiles[0]['Date']=='2016-02-05'
 
 
-def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(monkeypatch):
+def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     calls=[]
     request=object()
     monkeypatch.setattr(cli_module,"dispatch_ore_capability",lambda path:
@@ -164,13 +165,13 @@ def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(mon
                         lambda path,request=None: calls.append((path,request)) or {
                             "blocked_analytics":(("simulation","scope"),("xva","scope")),
                             "unavailable_report_details":(("curves:today_market_calibration","scope"),)})
-    assert main([str(NATIVE/'ore.xml')])==2
+    assert main([str(NATIVE/'ore.xml')])==255
     assert calls==[(NATIVE/'ore.xml',request)]
 
 
 def test_ordinary_cli_rejects_incomplete_compatibility_flags(tmp_path):
-    assert main([str(NATIVE/'ore.xml'),'--minimal-setup-compatibility'])==2
-    assert main([str(NATIVE/'ore.xml'),'--diagnostic-output',str(tmp_path)])==2
+    assert main([str(NATIVE/'ore.xml'),'--minimal-setup-compatibility'])==255
+    assert main([str(NATIVE/'ore.xml'),'--diagnostic-output',str(tmp_path)])==255
     assert not list(tmp_path.iterdir())
 
 
@@ -214,8 +215,10 @@ def test_market_selector_aliases_must_resolve_to_the_selected_objects(
     else:
         dispatch=dispatch_ore_capability(input_dir/'ore.xml',working_directory=case)
         assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
-        assert main([str(input_dir/'ore.xml')])==2
-        assert 'cannot be normalized to the supported libor/default views' in capsys.readouterr().err
+        assert main([str(input_dir/'ore.xml')])==255
+        captured=capsys.readouterr()
+        assert 'cannot be normalized to the supported libor/default views' in captured.out
+        assert captured.err==''
         assert not (case/'Output').exists()
 
 
@@ -224,16 +227,20 @@ def test_future_engine_and_unsupported_samples_fail_before_output(tmp_path,monke
     monkeypatch.chdir(case)
     dispatch=dispatch_ore_capability(input_dir/'ore.xml',working_directory=case)
     assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
-    assert main([str(input_dir/'ore.xml')])==2
-    assert 'unsupported Swap pricing engine' in capsys.readouterr().err
+    assert main([str(input_dir/'ore.xml')])==255
+    captured=capsys.readouterr()
+    assert 'unsupported Swap pricing engine' in captured.out
+    assert captured.err==''
     assert not (case/'Output').exists()
 
     other,other_input=_relocated_case(tmp_path/'sample-count',sample_count=50)
     monkeypatch.chdir(other)
     dispatch=dispatch_ore_capability(other_input/'ore.xml',working_directory=other)
     assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
-    assert main([str(other_input/'ore.xml')])==2
-    assert 'only 1000 paths are supported' in capsys.readouterr().err
+    assert main([str(other_input/'ore.xml')])==255
+    captured=capsys.readouterr()
+    assert 'only 1000 paths are supported' in captured.out
+    assert captured.err==''
     assert not (other/'Output').exists()
 
 
@@ -307,7 +314,7 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
     case,input_dir=_relocated_case(tmp_path,aliases=True,selector='default',custom_outputs=True,
                                    reformat_simulation=True,reformat_source_xml=True)
     monkeypatch.chdir(case)
-    assert main([str(input_dir/'ore.xml')])==2
+    assert main([str(input_dir/'ore.xml')])==255
     output=case/'Output'
     manifest=json.loads((output/'ingot_compatibility_xva.json').read_text())
     request=original_cli.resolve_minimal_setup_request(input_dir/'ore.xml')
@@ -315,9 +322,10 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         (NATIVE/'ore.xml').read_bytes()).hexdigest()
     assert manifest['raw_input_sha256']['simulation.xml']==hashlib.sha256(
         request.files['simulation.xml'].read_bytes()).hexdigest()
-    assert capsys.readouterr().err==(
-        'Computed MinimalSetup bounded diagnostics; the original request remains '
-        'incomplete (simulation, xva).\n')
+    captured=capsys.readouterr()
+    assert 'INGOT computed bounded diagnostics' in captured.out
+    assert 'incomplete (simulation, xva)' in captured.out
+    assert captured.err==''
 
     assert manifest['ordinary_request_complete'] is False
     assert manifest['blocked_analytics']==[

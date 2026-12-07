@@ -354,7 +354,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path,monk
     shared_engine.parent.mkdir(parents=True)
     shared_engine.write_bytes((Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml").read_bytes())
     monkeypatch.chdir(entrypoint.parent.parent)
-    assert main([str(entrypoint)]) == 2
+    assert main([str(entrypoint)]) == 255
 
     active = runner._analytics_from_file(entrypoint)
     output = entrypoint.parent.parent / "Output"
