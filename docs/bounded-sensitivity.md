@@ -102,20 +102,34 @@ remain outside the raw quote-risk slice. The report renderer emits ORE's
 10-column aggregate sensitivity record; it does not fabricate trade rows,
 par, recalibrated-model or stress results.
 
-The typed source scope currently reaches the generic market snapshot but does
-not produce an original MarketRisk NPV or sensitivity result. The selected USD
-discount curve `USD-IN-EUR` contains an `FX Forward` helper segment and a
-`Cross Currency Basis Swap` segment. It uses EUR/USD FX-forward quotes from 3M
-through 12M, then USD 3M versus EUR 3M basis quotes from 2Y through 50Y with
-the configured resettable EUR-USD basis convention. The generic market-input
-adapter rejects the FX Forward segment at quote resolution. Supporting this
-curve requires a source-configured cross-currency recipe that resolves those
-FX-forward helpers, the EUR discount curve and spot, USD and EUR projection
-curves, basis conventions, and resettable basis cashflows through reusable
-market-builder kernels. Until that recipe is available, no prices, Greeks or
-source report files are emitted by this slice. This is a market-construction
-dependency, not a reason to substitute an example-specific curve or a second
-pricing implementation.
+The typed scope now builds the selected FX-forward discount curve from the
+source `YieldCurve` configuration. For the pinned `USD-IN-EUR` selection, the
+recipe resolves the EUR discount curve, USD and EUR projection curves, FX
+forward quote conventions, and resettable USD/EUR basis conventions. It uses
+the shared helper bootstrap and resettable-basis kernels, then evaluates the
+selected FX forward through the common cashflow and pricing interfaces. The
+configured `USDEUR` node retains its inverse mapping to `FX/RATE/EUR/USD`; a
+node bump converts back to that raw quote and independently rebuilds the full
+selected curve before repricing. Quote-to-pillar residuals and the selected
+source binding are returned as typed evidence. The test compares the original
+trade's base NPV with the pinned MarketRisk SMRC expected output, without
+running native ORE. It also converts the configured inverse-node bump to the
+raw EUR/USD quote, rebuilds the configured market independently, and checks the
+repriced NPV against that separate bumped build.
+
+The pinned files contain two different historical base NPVs for this trade:
+`SMRC/smrcdetail.csv` records 179397.79 EUR, while
+`Sensi/sensitivity.csv` records 179362.44 EUR. The candidate matches the SMRC
+valuation; the sensitivity file's base and delta are therefore not used as a
+numerical parity claim for this raw repricing slice. The discrepancy remains
+open with the deferred sensitivity/report contract.
+
+This remains a bounded raw repricing slice. The original active cashflow,
+curves and sensitivity report artifacts, configured rate nodes and their par
+conversion, other risk families, other trades, model recalibration, stress
+analytics and Jacobian outputs remain deferred. No partial report is emitted
+as if it fulfilled those analytics. The curve recipe resolves configured
+curve IDs and currencies; it has no MarketRisk-specific currency defaults.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

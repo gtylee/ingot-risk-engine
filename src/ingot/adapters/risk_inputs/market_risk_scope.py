@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -10,13 +11,16 @@ import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
-from ingot.adapters.risk_inputs.ore_market import RawPricingSensitivity, reprice_raw_request
+from ingot.adapters.risk_inputs.ore_market import RawPricingSensitivity
+from ingot.adapters.risk_inputs.ore_cross_currency_market import CrossCurrencyMarketEvidence
+from ingot.adapters.risk_inputs.ore_market_risk_pricing import reprice_market_risk_cross_currency_scope
 from ingot.domain import FXForward, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions, parse_sensitivity_xml
 from ingot.risk_factors import (OREFactorLabel, ORELayout, ORELayoutEntry, QuoteKey,
                                 RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
 from ingot.sensitivity.types import UnsupportedSensitivityError
+from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.adapters.risk_inputs.ore_sensitivity import ResolvedSensitivity, resolve_sensitivity
 
 
@@ -57,6 +61,8 @@ class MarketRiskFxScope:
 class MarketRiskScopedValuation:
     scope: MarketRiskFxScope
     pricing: RawPricingSensitivity
+    curve_evidence: CrossCurrencyMarketEvidence
+    fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
 
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
@@ -297,15 +303,16 @@ def build_market_risk_fx_scope(ore_xml: Path) -> MarketRiskFxScope:
 
 
 def reprice_market_risk_fx_scope(ore_xml: Path) -> MarketRiskScopedValuation:
-    """Price the selected raw FX-forward states through common market kernels."""
+    """Price the selected raw FX-forward states through configured curve kernels."""
     scope = build_market_risk_fx_scope(ore_xml)
-    pricing = reprice_raw_request(
-        scope.entrypoint, request=scope.request, shifts=scope.sensitivity.shifts,
+    result = reprice_market_risk_cross_currency_scope(
+        scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts,
         registry=scope.registry, layout_version="market-risk-fx-scope-v1",
         compute_gamma=scope.sensitivity.compute_gamma,
         trade_ids=scope.selected_trade_ids,
         cross_pairs=scope.sensitivity.cross_pairs)
-    return MarketRiskScopedValuation(scope, pricing)
+    return MarketRiskScopedValuation(
+        scope, result.pricing, result.curve_evidence, result.fx_bindings)
 
 
 __all__ = ["MarketRiskFxScope", "MarketRiskScopedValuation", "build_market_risk_fx_scope",

@@ -6,16 +6,20 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from ingot.adapters.ore_market_snapshot import _selected_mappings
+from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.market_risk_scope import (build_market_risk_fx_scope,
                                                           reprice_market_risk_fx_scope)
 from ingot.adapters.risk_inputs.ore_fx_risk_market import resolve_selected_fx_risk_bindings
 from ingot.domain import FXForward
 from ingot.errors import UnsupportedInputError
+from ingot.market import compile_cashflow_specs, evaluate_cashflows
+from ingot.pricing import price
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
 PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
+NATIVE_FX_NPV = PINNED.parent.parent / "ExpectedOutput/SMRC/smrcdetail.csv"
 
 
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
@@ -94,8 +98,98 @@ def test_selected_fx_dependencies_ignore_unneeded_market_indices_and_accept_alte
                            risk_factor_keys=factor_keys)
 
 
+@pytest.mark.skipif(not PINNED.exists() or not NATIVE_FX_NPV.exists(),
+                    reason="pinned PythonORE MarketRisk input or NPV evidence unavailable")
+def test_original_fx_forward_npv_and_configured_spot_bump_rebuild_match_native_evidence():
+    import csv
+    from math import isfinite
+
+    scope = build_market_risk_fx_scope(PINNED)
+    source_paths = (
+        PINNED, PINNED.parent / "sensitivity.xml", PINNED.parent / "portfolio_parsensi.xml",
+        PINNED.parent / "todaysmarket.xml", PINNED.parent / "simulation.xml",
+        scope.request.market_data_file, scope.request.curve_config_file,
+        scope.request.conventions_file, scope.request.fixing_data_file, NATIVE_FX_NPV,
+    )
+    before = tuple(sha256(path.read_bytes()).hexdigest() for path in source_paths)
+    with NATIVE_FX_NPV.open(newline="", encoding="utf-8") as stream:
+        rows = csv.reader(stream)
+        header = next(rows)
+        header[0] = header[0].lstrip("#")
+        oracle = next(dict(zip(header, row)) for row in rows
+                      if row[0] == "FXFWD_EURUSD_10Y" and row[3] == "EUR")
+
+    result = reprice_market_risk_fx_scope(PINNED)
+    pricing = result.pricing.result
+    factor = pricing.factors[0]
+    binding = result.fx_bindings[factor.shift.key]
+    up = next(row for row in pricing.scenarios if row.direction == "up")
+
+    assert pricing.base_npv == pytest.approx(float(oracle["NPV"]), abs=0.01)
+    assert isfinite(up.npv) and up.npv != pricing.base_npv
+    assert up.rebuilt == 1 and up.reused == 0
+    base_market = build_market_risk_cross_currency_market(
+        PINNED, result.scope.request, result.scope.sensitivity.shifts)
+    source_base = base_market.risk_snapshot.quote_values[binding.source_key.value]
+    node_base = binding.node_value_from_source(source_base)
+    source_bumped = binding.source_value_from_node(node_base + factor.actual_shift)
+    assert source_bumped == pytest.approx(source_base / (1.0 + factor.actual_shift / node_base))
+    bumped_quotes = dict(base_market.risk_snapshot.quote_values)
+    bumped_quotes[binding.source_key.value] = source_bumped
+    bumped_market = build_market_risk_cross_currency_market(
+        PINNED, result.scope.request, result.scope.sensitivity.shifts, bumped_quotes)
+    cashflow_specs = compile_cashflow_specs(
+        result.scope.request, index_overrides=bumped_market.market.index_overrides)
+    flows = evaluate_cashflows(result.scope.request, cashflow_specs, bumped_market.market)
+    independent_up = price(result.scope.request.context, result.scope.request.portfolio,
+                           flows, bumped_market.market).npvs["FXFWD_EURUSD_10Y"]
+    assert up.npv == pytest.approx(independent_up, abs=1e-10)
+    assert result.curve_evidence.curve_id == "USD-IN-EUR"
+    assert result.curve_evidence.spot_quote_id == binding.source_key.value
+    assert {item.segment_type for item in result.curve_evidence.quote_nodes} >= {
+        "FX Forward", "Cross Currency Basis Swap"}
+    assert tuple(sha256(path.read_bytes()).hexdigest() for path in source_paths) == before
+
+
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
-def test_original_fx_forward_reprice_fails_closed_at_unsupported_cross_currency_curve_recipe():
-    with pytest.raises(UnsupportedInputError, match="unsupported segment 'FX Forward'"):
-        reprice_market_risk_fx_scope(PINNED)
+def test_market_risk_cross_currency_recipe_uses_selected_alternate_curve_id(tmp_path):
+    scope = build_market_risk_fx_scope(PINNED)
+    market_root = ET.parse(scope.request.market_config_file).getroot()
+    for node in market_root.findall(".//DiscountingCurve"):
+        if (node.text or "").strip() == "Yield/USD/USD-IN-EUR":
+            node.text = "Yield/USD/USD-IN-EUR_ALT"
+    alternate_market = tmp_path / "todaysmarket-alt.xml"
+    ET.ElementTree(market_root).write(alternate_market, encoding="utf-8", xml_declaration=True)
+
+    curve_root = ET.parse(scope.request.curve_config_file).getroot()
+    selected = [node for node in curve_root.findall("./YieldCurves/YieldCurve")
+                if (node.findtext("./CurveId") or "").strip() == "USD-IN-EUR"]
+    assert len(selected) == 1
+    selected[0].find("./CurveId").text = "USD-IN-EUR_ALT"
+    alternate_curve_config = tmp_path / "curveconfig-alt.xml"
+    ET.ElementTree(curve_root).write(alternate_curve_config, encoding="utf-8", xml_declaration=True)
+
+    alternate_request = replace(scope.request, market_config_file=alternate_market,
+                                curve_config_file=alternate_curve_config)
+    built = build_market_risk_cross_currency_market(
+        PINNED, alternate_request, scope.sensitivity.shifts)
+    assert built.evidence.curve_id == "USD-IN-EUR_ALT"
+    assert "USD" in built.market.discount_curves
+    assert built.market.provenance["discount:USD"]["curve_id"] == "USD-IN-EUR_ALT"
+
+
+@pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
+def test_market_risk_cross_currency_recipe_rejects_missing_selected_fx_source(tmp_path):
+    scope = build_market_risk_fx_scope(PINNED)
+    root = ET.parse(scope.request.market_config_file).getroot()
+    for parent in root.findall("./FxSpots"):
+        for node in tuple(parent.findall("./FxSpot")):
+            if (node.get("pair") or "").upper() == "EURUSD":
+                parent.remove(node)
+    missing_config = tmp_path / "todaysmarket-no-eurusd.xml"
+    ET.ElementTree(root).write(missing_config, encoding="utf-8", xml_declaration=True)
+
+    request = replace(scope.request, market_config_file=missing_config)
+    with pytest.raises(UnsupportedSensitivityError, match="no FX source for USD/EUR"):
+        build_market_risk_cross_currency_market(PINNED, request, scope.sensitivity.shifts)
 
