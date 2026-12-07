@@ -29,6 +29,15 @@ inventory = load_script("ore_example_inventory")
 runner = load_script("run_ore_examples_fast")
 
 
+def _minimal_setup_source_files(source_input: Path) -> dict[str, Path]:
+    from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
+
+    request = resolve_minimal_setup_request(
+        source_input / "ore.xml", working_directory=source_input.parent)
+    root = source_input.resolve()
+    return {name: path for name, path in request.files.items() if path.parent == root}
+
+
 def test_recorded_example51_comparison_is_post_run_and_npv_byte_exact(tmp_path):
     case = {"entrypoint": "Examples/Legacy/Example_51/Input/ore.xml",
             "case_root": "Examples/Legacy/Example_51"}
@@ -127,9 +136,8 @@ def test_minimal_setup_pythonore_reference_view_is_explicit_and_pinned(tmp_path)
     case_root = examples / "MinimalSetup"
     entrypoint = case_root / "Input" / "alternate-entrypoint.xml"
     entrypoint.parent.mkdir(parents=True)
-    from ingot.adapters.minimal_setup_original_cli import _SOURCE_FILES
-    for name in _SOURCE_FILES:
-        shutil.copyfile(source_input / name, entrypoint.parent / name)
+    for name, source in _minimal_setup_source_files(source_input).items():
+        shutil.copyfile(source, entrypoint.parent / name)
     shared = examples / "Input"
     shared.mkdir(parents=True)
     shutil.copyfile(source_examples / "Input/pricingengine.xml", shared / "pricingengine.xml")
@@ -329,19 +337,19 @@ def test_exact_source_minimal_setup_routes_before_generic_parser(monkeypatch,tmp
 
 def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path,monkeypatch):
     from hashlib import sha256
-    from ingot.adapters import minimal_setup_original_cli
     from ingot.cli import main
 
     source_input = Path(runner.DEFAULT_ORE_ROOT) / "Examples/MinimalSetup/Input"
-    if any(not (source_input / name).is_file()
-           for name in minimal_setup_original_cli._SOURCE_FILES):
+    source_files = _minimal_setup_source_files(source_input)
+    if not source_files or any(not path.is_file() for path in source_files.values()):
         pytest.skip("pinned raw MinimalSetup input is not available")
 
     examples = tmp_path / "Examples"
     entrypoint = examples / "MinimalSetup" / "Input" / "ore.xml"
     entrypoint.parent.mkdir(parents=True)
-    for name in minimal_setup_original_cli._SOURCE_FILES:
-        (entrypoint.parent / name).write_bytes((source_input / name).read_bytes())
+    for name, source in source_files.items():
+        shutil.copyfile(source, entrypoint.parent / name)
+    shutil.copyfile(source_input / "ore.xml", entrypoint)
     shared_engine = examples / "Input" / "pricingengine.xml"
     shared_engine.parent.mkdir(parents=True)
     shared_engine.write_bytes((Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml").read_bytes())

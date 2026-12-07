@@ -1,6 +1,8 @@
 """Computed ORE-format rows for configured source-bound EUR swap pricing."""
 from __future__ import annotations
 
+from math import isfinite
+
 from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
 from .ore_cashflow import OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report
 from .ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report

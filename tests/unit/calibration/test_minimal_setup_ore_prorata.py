@@ -213,6 +213,6 @@ def test_wrong_clock_or_mapping_source_fails_closed(actual,tmp_path):
     root=ET.parse(SOURCE/"simulation.xml").getroot()
     root.find("./CrossAssetModel/InterestRateModels/LGM[@ccy='EUR']/Reversion/ReversionType").text="Hagan"
     source.write_bytes(ET.tostring(root,encoding="utf-8",xml_declaration=True))
-    with pytest.raises(ValueError,match="Reversion/ReversionType=HullWhite"):
+    with pytest.raises(ValueError,match="unsupported ORE LGM setting Reversion/ReversionType"):
         resolve_minimal_setup_lgm_calibration(
             tmp_path,"EUR",actual.discount.source.day_counter)
