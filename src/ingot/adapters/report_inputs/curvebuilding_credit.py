@@ -13,7 +13,10 @@ from ingot.adapters.market_inputs.curvebuilding_raw_contracts import _period
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
 from ingot.adapters.report_inputs.curvebuilding_credit_benchmark import build_benchmark_series
-from ingot.credit.bootstrap import bootstrap_spread_cds
+from ingot.credit.bootstrap import (
+    SpreadCdsHelperSemantics,
+    bootstrap_spread_cds,
+)
 from ingot.conventions.daycounts import day_counter
 from ingot.credit.term_structures import build_hazard_rate_curve
 from ingot.market_types import ResolvedMarketRole
@@ -110,13 +113,14 @@ def _spread_series(
     source_digest = sha256("\n".join(
         f"{name}:{digest}" for name, digest in parsed.source_digests
     ).encode()).hexdigest()
-    # ORE validates the configured helpers; its CDS2015 accrual differs from
-    # the additional trade reconstruction performed by this generic kernel.
+    # Use ORE's helper schedule, as-of trade date, and midpoint clean-spread
+    # convention; QuantLib 1.44's default helper has different trade semantics.
     result = bootstrap_spread_cds(
         parsed,
         discount_curves={configured: ql.YieldTermStructureHandle(yields[configured])},
         discount_source_digests={configured: source_digest},
         validate_instruments=False,
+        helper_semantics=SpreadCdsHelperSemantics.ORE,
     )
     # ORE copies SpreadCDS pillar survivals into a LogLinear survival curve.
     # The typed bootstrap sampler applies the same interpolation; HazardRate

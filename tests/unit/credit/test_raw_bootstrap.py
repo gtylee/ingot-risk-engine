@@ -8,7 +8,11 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
-from ingot.credit.bootstrap import bootstrap_spread_cds, credit_inputs_on_dates
+from ingot.credit.bootstrap import (
+    SpreadCdsHelperSemantics,
+    bootstrap_spread_cds,
+    credit_inputs_on_dates,
+)
 
 
 ASOF = date(2026, 1, 5)
@@ -76,6 +80,27 @@ def test_source_helper_bootstrap_can_skip_only_independent_trade_reconstruction(
     )
     assert result.quote_residuals == pytest.approx((0.0, 0.0, 0.0), abs=1e-12)
     assert result.instrument_residuals == ()
+
+
+def test_ore_spread_cds_mode_uses_source_helper_dates_and_reprices_quotes():
+    raw = parse_spread_cds_inputs(
+        asof=ASOF, curve_id="BANK", curveconfig_xml=config(),
+        conventions_xml=CONVENTIONS, market_text=market(), obligor="BANK",
+    )
+    args = {
+        "discount_curves": {"Yield/USD/OIS": discount()},
+        "discount_source_digests": {"Yield/USD/OIS": DIGEST},
+    }
+    quantlib = bootstrap_spread_cds(raw, **args)
+    ore = bootstrap_spread_cds(
+        raw, **args, helper_semantics=SpreadCdsHelperSemantics.ORE,
+    )
+
+    assert ore.pillar_dates == quantlib.pillar_dates
+    assert ore.pillar_survival != pytest.approx(quantlib.pillar_survival, abs=1e-8)
+    assert max(map(abs, ore.quote_residuals)) <= 1e-10
+    assert max(map(abs, ore.instrument_residuals)) <= 1e-10
+    assert ore.curve_id == quantlib.curve_id == "BANK"
 
 
 def test_spread_cds_sampling_interpolates_survival_probabilities_loglinearly():

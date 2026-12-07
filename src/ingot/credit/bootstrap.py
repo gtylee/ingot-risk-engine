@@ -6,12 +6,21 @@ from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import Enum
 from math import exp, isfinite, log
 
 import QuantLib as ql
 
 from ingot.conventions.daycounts import day_counter
+from ingot.credit.ore_source_bootstrap import bootstrap_ore_spread_cds
 from ingot.exposure.kernels import CreditInputs
+
+
+class SpreadCdsHelperSemantics(Enum):
+    """Helper construction contract used for a configured SpreadCDS curve."""
+
+    QUANTLIB = "quantlib"
+    ORE = "ore"
 
 
 def _qdate(value: date) -> ql.Date:
@@ -159,7 +168,9 @@ def bootstrap_spread_cds(spec: SpreadCdsBootstrapSpec, *,
                          discount_curves: Mapping[str, ql.YieldTermStructureHandle],
                          discount_source_digests: Mapping[str, str],
                          quote_tolerance: float = 1e-10,
-                         validate_instruments: bool = True) -> BootstrappedCreditCurve:
+                         validate_instruments: bool = True,
+                         helper_semantics: SpreadCdsHelperSemantics =
+                         SpreadCdsHelperSemantics.QUANTLIB) -> BootstrappedCreditCurve:
     """Bootstrap configured credit spreads using resolved curve and QL conventions."""
     if not isinstance(spec, SpreadCdsBootstrapSpec):
         raise TypeError("resolved SpreadCDS bootstrap specification required")
@@ -168,6 +179,8 @@ def bootstrap_spread_cds(spec: SpreadCdsBootstrapSpec, *,
         raise ValueError("quote tolerance must be finite and in (0, 1e-8]")
     if not isinstance(validate_instruments, bool):
         raise ValueError("instrument validation flag must be boolean")
+    if not isinstance(helper_semantics, SpreadCdsHelperSemantics):
+        raise ValueError("SpreadCDS helper semantics must be explicit and supported")
     if spec.discount_curve_id not in discount_curves:
         raise ValueError(f"missing configured discount curve {spec.discount_curve_id}")
     digest = discount_source_digests.get(spec.discount_curve_id)
@@ -191,6 +204,26 @@ def bootstrap_spread_cds(spec: SpreadCdsBootstrapSpec, *,
         convention = spec.convention
         coupon_day_counter = convention.coupon_day_counter
         curve_day_counter = day_counter(spec.curve_day_count)
+        if helper_semantics is SpreadCdsHelperSemantics.ORE:
+            source = bootstrap_ore_spread_cds(
+                spec, discount, curve_day_counter, quote_tolerance,
+                validate_instruments,
+            )
+            pillars = source.pillar_dates
+            probabilities = source.pillar_survival
+            residuals = source.quote_residuals
+            independent = source.instrument_residuals
+            curve = source.curve
+            if any(not 0 < value <= 1 for value in probabilities) or any(
+                    left < right for left, right in zip(probabilities, probabilities[1:])):
+                raise ValueError("survival curve must be positive and nonincreasing")
+            if spec.extrapolation:
+                curve.enableExtrapolation()
+            return BootstrappedCreditCurve(
+                spec.obligor, spec.curve_id, spec.currency, spec.asof, spec.recovery,
+                curve_day_counter.name(), spec.discount_curve_id, digest, pillars,
+                probabilities, residuals, independent, spec.source_digests,
+                spec.extrapolation)
         helpers = []
         for quote in spec.quotes:
             helper = ql.SpreadCdsHelper(
