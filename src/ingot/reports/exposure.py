@@ -3,8 +3,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from math import isfinite
 from typing import Mapping, Sequence
 
+import QuantLib as ql
+
+from ingot.conventions.daycounts import year_fraction
+from ingot.exposure.kernels import DeflatedExposureProfiles
+from ingot.errors import UnsupportedInputError
 from ingot.reports.schema import csv_report, currency, day, format_number, name, number
 
 
@@ -63,3 +69,76 @@ def render_trade_exposure(asof: date, maturity: date, currency_code: str,
 def render_netting_exposure(asof: date, maturity: date, currency_code: str,
                             rows: Sequence[ExposureRow]) -> str:
     return _render(asof, maturity, currency_code, rows, NET_FIELDS, "NettingSet")
+
+
+def rows_from_deflated_profile(
+    profile: DeflatedExposureProfiles,
+    *,
+    discount_factors: Sequence[float],
+    discount_reference: str,
+    contract_maturity: date,
+    key: str,
+    netting: bool,
+    expected_collateral: Sequence[float] | None = None,
+) -> tuple[tuple[ExposureRow, ...], tuple[float, float]]:
+    """Build ORE exposure rows and its one-year Basel profile from typed values."""
+    dates = profile.dates
+    if (not dates or dates[0] > contract_maturity
+            or len(discount_factors) != len(dates)
+            or not discount_reference):
+        raise UnsupportedInputError("exposure report inputs have incompatible date axes")
+    if netting and (expected_collateral is None or len(expected_collateral) != len(dates)):
+        raise UnsupportedInputError("netting exposure rows require an explicit collateral axis")
+    if not netting and expected_collateral is not None:
+        raise UnsupportedInputError("trade exposure rows cannot carry netting collateral")
+    asof = dates[0]
+    try:
+        times = tuple(0.0 if value == asof else year_fraction(
+            profile.clock_id, asof, value) for value in dates)
+    except ValueError as exc:
+        raise UnsupportedInputError(f"unsupported exposure clock {profile.clock_id!r}") from exc
+    if times[0] != 0.0:
+        raise UnsupportedInputError("exposure grid must start at t0")
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    cutoff = ql.WeekendsOnly().adjust(
+        ql_asof + ql.Period(1, ql.Years) + ql.Period(4, ql.Days), ql.Following)
+    cutoff_date = date(cutoff.year(), cutoff.month(), cutoff.dayOfMonth())
+    rows: list[ExposureRow] = []
+    running_epe = running_eepe = running_max = 0.0
+    for index, observation_date in enumerate(dates):
+        discount = float(discount_factors[index])
+        if not isfinite(discount) or discount <= 0.0:
+            raise UnsupportedInputError("exposure discount factor must be positive and finite")
+        basel_ee = profile.epe[index] / discount
+        running_max = max(running_max, basel_ee)
+        if index == 0:
+            time_epe = time_eepe = basel_ee
+        elif observation_date <= contract_maturity:
+            dt = times[index] - times[index - 1]
+            running_epe += basel_ee * dt
+            running_eepe += running_max * dt
+            time_epe = running_epe / times[index]
+            time_eepe = running_eepe / times[index]
+        else:
+            time_epe = time_eepe = 0.0
+        if netting:
+            collateral = float(expected_collateral[index])
+            values = {
+                "EPE": profile.epe[index], "ENE": profile.ene[index], "PFE": profile.pfe[index],
+                "ExpectedCollateral": collateral, "BaselEE": basel_ee, "BaselEEE": running_max,
+                "TimeWeightedBaselEPE": time_epe, "TimeWeightedBaselEEPE": time_eepe,
+            }
+        else:
+            values = {
+                "EPE": profile.epe[index], "ENE": profile.ene[index],
+                "AllocatedEPE": profile.epe[index], "AllocatedENE": profile.ene[index],
+                "PFE": profile.pfe[index], "BaselEE": basel_ee, "BaselEEE": running_max,
+                "TimeWeightedBaselEPE": time_epe, "TimeWeightedBaselEEPE": time_eepe,
+            }
+        rows.append(ExposureRow(key, observation_date, times[index], profile.currency, values))
+    eligible = [index for index, observation_date in enumerate(dates)
+                if observation_date <= cutoff_date]
+    if not eligible:
+        raise UnsupportedInputError("exposure grid has no one-year Basel horizon observation")
+    horizon = rows[eligible[-1]].values
+    return tuple(rows), (horizon["TimeWeightedBaselEPE"], horizon["TimeWeightedBaselEEPE"])
