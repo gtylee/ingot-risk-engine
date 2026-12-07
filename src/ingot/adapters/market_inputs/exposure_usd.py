@@ -52,6 +52,36 @@ class ExposureUsdClosure:
     pillars: tuple[ExposureUsdPillar, ...]
     source_sha256: tuple[tuple[str, str], ...]
     quote_key_sha256: str
+    curve_economic_signatures: tuple[tuple[str, tuple], ...]
+
+    def __post_init__(self) -> None:
+        signatures = _usd_curve_economic_signatures(self.usd1d, self.usd3m)
+        if self.curve_economic_signatures != signatures:
+            raise ExposureUsdSourceError(
+                "USD curve nodes differ from their frozen source-built economics")
+
+    def assert_source_curves_unchanged(self) -> None:
+        """Reject changed nodes or interpolation terms despite retained source hashes."""
+        if self.curve_economic_signatures != _usd_curve_economic_signatures(
+                self.usd1d, self.usd3m):
+            raise ExposureUsdSourceError(
+                "USD curve nodes differ from their frozen source-built economics")
+
+
+def _usd_curve_economic_signature(curve: ql.YieldTermStructure) -> tuple:
+    return (
+        type(curve).__module__, type(curve).__qualname__, curve.referenceDate().ISO(),
+        curve.dayCounter().name(), bool(curve.allowsExtrapolation()),
+        tuple((date(day.year(), day.month(), day.dayOfMonth()).isoformat(), float(df))
+              for day, df in curve.nodes()),
+    )
+
+
+def _usd_curve_economic_signatures(
+    usd1d: ql.YieldTermStructure, usd3m: ql.YieldTermStructure,
+) -> tuple[tuple[str, tuple], ...]:
+    return (("USD1D", _usd_curve_economic_signature(usd1d)),
+            ("USD3M", _usd_curve_economic_signature(usd3m)))
 
 
 _PINNED_SHA256 = {
@@ -130,8 +160,9 @@ def _build_in_process(sources: ExposureUsdSources) -> ExposureUsdClosure:
             for item in closure.pillars)
         hashes = tuple((name, sha256(getattr(sources,name).read_bytes()).hexdigest()) for name in ('curveconfig','conventions','market'))
         key_hash = sha256('\n'.join(p.key for p in pillars).encode()).hexdigest()
-        return ExposureUsdClosure(sources.asof, first.curve, second.curve,
-                                  pillars, hashes, key_hash)
+        return ExposureUsdClosure(
+            sources.asof, first.curve, second.curve, pillars, hashes, key_hash,
+            _usd_curve_economic_signatures(first.curve, second.curve))
     finally:
         ql.Settings.instance().evaluationDate = previous
         if previous_at_par:
@@ -161,12 +192,14 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
             tuple(date.fromisoformat(x[0]) for x in nodes),
             tuple(x[1] for x in nodes),
         ).to_quantlib(ql.Actual365Fixed())
+    usd1d, usd3m = restore_curve('usd1d'), restore_curve('usd3m')
     return ExposureUsdClosure(
-        date.fromisoformat(result['asof']), restore_curve('usd1d'), restore_curve('usd3m'),
+        date.fromisoformat(result['asof']), usd1d, usd3m,
         tuple(ExposureUsdPillar(p['curve'], p['segment'], p['key'], p['quote'],
              date.fromisoformat(p['maturity']), p['implied_quote'], p['residual'])
              for p in result['pillars']),
         tuple(tuple(x) for x in result['source_sha256']), result['quote_key_sha256'],
+        _usd_curve_economic_signatures(usd1d, usd3m),
     )
 
 

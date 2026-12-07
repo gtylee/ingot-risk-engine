@@ -81,11 +81,25 @@ def test_usd6m_recipe_reuses_selected_usd1d_and_usd3m_closure(monkeypatch):
     def unexpected_rebuild(*_args, **_kwargs):
         raise AssertionError('USD6M recipe rebuilt an already resolved USD dependency')
 
+    def reduce_final_df(curve):
+        dates, discounts = list(curve.dates()), list(curve.discounts())
+        discounts[-1] *= 0.99
+        altered = ql.DiscountCurve(dates, discounts, curve.dayCounter())
+        if curve.allowsExtrapolation():
+            altered.enableExtrapolation()
+        return altered
+
     monkeypatch.setattr(usd6m_module, 'build_exposure_usd_closure', unexpected_rebuild)
     reused = usd6m_module.build_exposure_usd6m_closure(
         SOURCES, base=base, usd3m=base.usd3m)
     assert reused.usd1d is base.usd1d
     assert reused.usd3m is base.usd3m
+    for name in ('usd1d', 'usd3m'):
+        with pytest.raises(ValueError, match='frozen source-built economics'):
+            replace(base, **{name: reduce_final_df(getattr(base, name))})
+    with pytest.raises(ExposureUsd6mSourceError, match='selected USD3M dependency differs'):
+        usd6m_module.build_exposure_usd6m_closure(
+            SOURCES, base=base, usd3m=reduce_final_df(base.usd3m))
     with pytest.raises(ExposureUsd6mSourceError, match='selected USD3M dependency differs'):
         usd6m_module.build_exposure_usd6m_closure(
             SOURCES, base=base, usd3m=base.usd1d)

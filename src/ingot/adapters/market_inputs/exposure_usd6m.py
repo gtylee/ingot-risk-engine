@@ -17,7 +17,8 @@ from types import SimpleNamespace
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdClosure, ExposureUsdSources,
-    build_exposure_usd_closure, _PINNED_SHA256, _period, _date)
+    build_exposure_usd_closure, _PINNED_SHA256, _period, _date,
+    _usd_curve_economic_signature)
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.conventions.indices import resolve_index
@@ -125,9 +126,14 @@ def build_exposure_usd6m_closure(
                 or base.usd1d.referenceDate() != ql.Date.from_date(sources.asof)
                 or base.usd3m.referenceDate() != ql.Date.from_date(sources.asof)):
             raise ExposureUsd6mSourceError("shared USD dependency closure differs from selected sources")
+        try:
+            base.assert_source_curves_unchanged()
+        except ValueError as exc:
+            raise ExposureUsd6mSourceError(
+                "shared USD dependency curve economics differ from source-built nodes") from exc
     selected_usd3m = base.usd3m if usd3m is None else usd3m
-    if (type(selected_usd3m) is not type(base.usd3m)
-            or tuple(selected_usd3m.nodes()) != tuple(base.usd3m.nodes())):
+    if (_usd_curve_economic_signature(selected_usd3m)
+            != dict(base.curve_economic_signatures)["USD3M"]):
         raise ExposureUsd6mSourceError("selected USD3M dependency differs from the configured base curve")
     segments = {segment.segment_type: segment for segment in spec.helper_segments}
     basis_segment = segments["Tenor Basis Swap"]
