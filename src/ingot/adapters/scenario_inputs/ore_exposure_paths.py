@@ -113,17 +113,20 @@ class OreExposureGeneratedPaths:
 
 
 class _GridCurveView:
-    """Date-preserving source curve view on the ORE process clock.
+    """Date-preserving source curve view on the ORE process event grid.
 
     CrossAssetStateProcess queries curves only at the configured event dates.
     The view therefore retains each source discount exactly at those dates and
     rejects off-grid use instead of resampling or silently changing clocks.
+    ``day_counter`` identifies the calibrated model parameter clock, while
+    discount lookups remain keyed by the explicit source process grid.
     """
 
     def __init__(self, reference: str, curve, source: OreExposureModelSource,
-                 provenance: str):
+                 provenance: str, *, model_day_counter: str | None = None):
         self.reference_date = source.asof
-        self.day_counter = source.grid.model_clock
+        self.process_clock = source.grid.model_clock
+        self.day_counter = model_day_counter or self.process_clock
         self.horizon = float(source.grid.model_times[-1])
         self.provenance = provenance
         self.interpolation = f"{type(curve).__name__}:{curve.dayCounter().name()}"
@@ -132,7 +135,7 @@ class _GridCurveView:
         self._grid = source.grid
         self._times = tuple(source.grid.model_times)
         self._dates = tuple(source.grid.calendar_dates)
-        self._day_counter = _day_counter(self.day_counter)
+        self._day_counter = _day_counter(self.process_clock)
         if curve.referenceDate() != _qdate(source.asof):
             raise UnsupportedInputError(f"market curve {reference} reference date differs from ORE asof")
         try:
@@ -141,11 +144,17 @@ class _GridCurveView:
         except (AttributeError, RuntimeError) as exc:
             raise UnsupportedInputError(
                 f"market curve {reference} lacks explicit source extrapolation metadata") from exc
-        if source_max_date < _qdate(self._dates[-1]):
+        grid_end = _qdate(self._dates[-1])
+        if source_max_date < grid_end and not source_extrapolation:
             raise UnsupportedInputError(f"market curve {reference} does not cover the ORE simulation grid")
+        self._source_allows_extrapolation = source_extrapolation
         source_policy = "enabled" if source_extrapolation else "disabled"
+        horizon_policy = (
+            ";event-grid-uses-source-extrapolation"
+            if source_max_date < grid_end else ";event-grid-within-source-horizon"
+        )
         self.extrapolation_policy = (
-            f"event-grid-bounded;source-extrapolation-{source_policy};"
+            f"event-grid-bounded;source-extrapolation-{source_policy}{horizon_policy};"
             "source-max-date="
             f"{date(source_max_date.year(), source_max_date.month(), source_max_date.dayOfMonth()).isoformat()}"
         )
@@ -155,7 +164,7 @@ class _GridCurveView:
         self._discounts = discounts
 
     def _source_discount(self, value_date: date) -> float:
-        return float(self._curve.discount(_qdate(value_date), False))
+        return float(self._curve.discount(_qdate(value_date), self._source_allows_extrapolation))
 
     def time_from_date(self, value_date: date) -> float:
         return float(self._day_counter.yearFraction(_qdate(self.reference_date), _qdate(value_date)))
@@ -229,10 +238,12 @@ def generate_ore_exposure_paths(
     discount_refs, forward_refs, fx_refs = _curve_map(source, market)
     model_ref_by_currency = dict(source.model_discount_references)
     curve_views = {}
+    rate_params = dict(source.rate_params)
     for currency, reference in model_ref_by_currency.items():
         curve_views[currency] = _GridCurveView(
             reference, market.discount_curves[reference], source,
-            market.object_provenance[reference])
+            market.object_provenance[reference],
+            model_day_counter=rate_params[currency].model_day_counter)
     if set(curve_views) != set(source.model.cross_asset.currencies):
         raise UnsupportedInputError("LGM source discount curves do not cover every ordered currency")
     fx_spots = {}
@@ -257,7 +268,7 @@ def generate_ore_exposure_paths(
     fx = {factor.pair: np.exp(factor_paths.fx_log_spot(factor.pair))
           for factor in source.fx_factors}
     numeraires = {}
-    params = dict(source.rate_params)
+    params = rate_params
     for currency in cross.currencies:
         model = LGM1F(params[currency])
         values = np.vstack([

@@ -1,8 +1,7 @@
-"""Resolve a bounded ORE Exposure LGM input into typed model and path inputs.
+"""Resolve ORE Exposure LGM inputs into source-bound model and path inputs.
 
-The adapter accepts fixed one-factor LGM rates and one-factor domestic FX
-models. Calibration baskets are retained as inactive source descriptors;
-active ORE calibration fails closed until quote construction is available.
+Fixed factors use explicit source parameter values. Active factors require
+calibrated overrides tied to the selected simulation source hash.
 """
 from __future__ import annotations
 
@@ -33,6 +32,7 @@ from .ore_exposure_calendar import (
 )
 from .ore_exposure_model_config import (
     CalibrationInputDescriptor, fixed_fx_parameters, fixed_lgm_parameters,
+    fx_calibration_descriptor, lgm_calibration_descriptor,
 )
 
 
@@ -159,8 +159,13 @@ def _resolve_refs(model, roles):
     return tuple(model_discounts), tuple(scenario_discounts)
 
 
-def load_ore_exposure_model(ore_xml: str | Path) -> OreExposureModelSource:
-    """Resolve the active ORE simulation input and its fixed LGM/FX parameters."""
+def load_ore_exposure_model(
+    ore_xml: str | Path, *,
+    calibrated_rate_params: Mapping[str, LGMParams] | None = None,
+    calibrated_fx_factors: Mapping[str, FxLgmFactor] | None = None,
+    calibration_source_sha256: Mapping[str, str] | None = None,
+) -> OreExposureModelSource:
+    """Resolve ORE model inputs, optionally binding validated active calibrations."""
     candidate = Path(ore_xml)
     if candidate.is_symlink() or not candidate.is_file():
         raise UnsupportedInputError("ORE Exposure entrypoint must be a regular file")
@@ -238,17 +243,60 @@ def load_ore_exposure_model(ore_xml: str | Path) -> OreExposureModelSource:
         fx_bindings.append(FxSpotBinding(model_pair, source_pair, reference, invert))
 
     model_digest = sha256(raw_simulation).hexdigest()
+    rate_overrides = dict(calibrated_rate_params or {})
+    fx_overrides = dict(calibrated_fx_factors or {})
+    active_hashes = dict(calibration_source_sha256 or {})
+    if rate_overrides or fx_overrides:
+        if (not active_hashes or len(active_hashes) != len(calibration_source_sha256 or {})
+                or active_hashes.get("simulationFile") != model_digest
+                or any(len(value) != 64 or any(c not in "0123456789abcdef" for c in value)
+                       for value in active_hashes.values())):
+            raise UnsupportedInputError(
+                "calibrated model overrides require source hashes for the selected simulation file")
     rate_params = []
     calibration_inputs = []
+    active_rates = set()
     for config in cross.rate_models:
-        params, descriptor = fixed_lgm_parameters(config, asof, process.day_counter, model_digest)
+        descriptor = lgm_calibration_descriptor(config)
+        if descriptor.active:
+            active_rates.add(config.currency)
+            params = rate_overrides.get(config.currency)
+            if not isinstance(params, LGMParams):
+                raise UnsupportedInputError(
+                    f"{config.currency} requests active LGM calibration; its selected calibrated fit is required")
+            if (params.model_reference_date != asof or params.model_day_counter is None
+                    or not params.provenance.strip()):
+                raise UnsupportedInputError(
+                    f"calibrated ORE rate factor {config.currency} lacks source clock identity")
+        else:
+            if config.currency in rate_overrides:
+                raise UnsupportedInputError(
+                    f"calibrated rate override was supplied for inactive factor {config.currency}")
+            params, descriptor = fixed_lgm_parameters(config, asof, process.day_counter, model_digest)
         rate_params.append((config.currency, params))
         calibration_inputs.append(descriptor)
     fx_factors = []
+    active_fx = set()
     for config in cross.fx_models:
-        factor, descriptor = fixed_fx_parameters(config, model_digest)
+        descriptor = fx_calibration_descriptor(config)
+        factor_key = f"FX:{config.foreign_currency}{config.domestic_currency}"
+        if descriptor.active:
+            active_fx.add(factor_key)
+            factor = fx_overrides.get(factor_key)
+            if not isinstance(factor, FxLgmFactor) or factor.pair != (
+                f"{config.foreign_currency}{config.domestic_currency}"):
+                raise UnsupportedInputError(
+                    f"{factor_key} requests active FX calibration; its selected calibrated fit is required")
+        else:
+            if factor_key in fx_overrides:
+                raise UnsupportedInputError(
+                    f"calibrated FX override was supplied for inactive factor {factor_key}")
+            factor, descriptor = fixed_fx_parameters(config, model_digest)
         fx_factors.append(factor)
         calibration_inputs.append(descriptor)
+    if set(rate_overrides) != active_rates or set(fx_overrides) != active_fx:
+        raise UnsupportedInputError(
+            "calibrated model overrides must cover exactly the active source factors")
 
     adjustments, raw_adjustments = read_calendar_adjustments(calendar_path, process.calendar)
     calendar_name = _calendar_name_from_ore_tokens(process.calendar)

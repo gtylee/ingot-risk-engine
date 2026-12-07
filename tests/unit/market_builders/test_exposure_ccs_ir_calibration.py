@@ -17,6 +17,10 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
     build_exposure_ccs_fx_calibration_inputs, fit_exposure_ccs_fx_basket,
 )
+from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
+    generate_exposure_ccs_calibrated_paths,
+)
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
@@ -140,6 +144,30 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
                    for target in fx_inputs.baskets[factor].inputs.targets)
         assert result.curve_digests == tuple(sorted(
             fx_inputs.baskets[factor].inputs.curve_digests))
+
+    paths = generate_exposure_ccs_calibrated_paths(
+        assembly, ir_inputs, ir_results, fitted_fx, path_count=8,
+    )
+    scenarios = paths.scenarios
+    assert paths.factor_order == market.requests.factor_order
+    assert len(paths.factor_order) == 9
+    source_model = parse_ore_simulation_model(
+        assembly.source_files["simulationFile"].read_bytes())
+    assert scenarios.grid.model_clock == source_model.process.day_counter
+    assert scenarios.path_ids == tuple(range(8))
+    for currency, states in scenarios.rate_states.items():
+        assert all(abs(value) <= 1e-15 for value in states[0])
+        assert all(abs(value - 1.0) <= 1e-12
+                   for value in scenarios.numeraires[currency][0])
+    for binding in paths.fx_spot_bindings:
+        source_spot = assembly.available_fx_spots.get(binding.source_reference)
+        if source_spot is None:
+            source_spot = market.fx_spots[binding.source_reference].value
+        expected_spot = 1. / source_spot if binding.invert_source_quote else source_spot
+        assert scenarios.fx_spots[binding.model_pair][0] == pytest.approx(
+            [expected_spot] * len(scenarios.path_ids), abs=1e-12)
+    assert dict(paths.model_discount_references)["JPY"] == (
+        ir_inputs.baskets["IR:JPY"].discount_curve_reference)
 
 
 def test_ccs_fx_fit_rejects_changed_selected_model_source(ccs_ir_inputs, tmp_path):

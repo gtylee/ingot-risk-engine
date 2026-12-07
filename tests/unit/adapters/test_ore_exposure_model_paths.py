@@ -125,6 +125,28 @@ def test_grid_curve_view_records_native_source_extrapolation_and_grid_bound():
     assert "source-extrapolation-enabled" in enabled.extrapolation_policy
 
 
+def test_grid_curve_view_uses_only_explicit_source_extrapolation_beyond_curve_horizon():
+    source = load_ore_exposure_model(_SOURCE)
+    market, _curves = _market(source)
+    reference = source.model_discount_references[0][1]
+    asof = ql.Date(source.asof.day, source.asof.month, source.asof.year)
+    short_end = ql.Date(source.asof.day, source.asof.month, source.asof.year + 1)
+    short_curve = ql.DiscountCurve(
+        [asof, short_end], [1.0, 0.98], ql.ActualActual(ql.ActualActual.ISDA))
+    with pytest.raises(UnsupportedInputError, match="does not cover the ORE simulation grid"):
+        _GridCurveView(reference, short_curve, source, market.object_provenance[reference])
+
+    short_curve.enableExtrapolation()
+    view = _GridCurveView(reference, short_curve, source, market.object_provenance[reference])
+    last_time = source.grid.model_times[-1]
+    last_date = source.grid.calendar_dates[-1]
+    expected = short_curve.discount(ql.Date(last_date.day, last_date.month, last_date.year), True)
+    assert "event-grid-uses-source-extrapolation" in view.extrapolation_policy
+    assert view.discount(last_time) == pytest.approx(expected, abs=1e-14)
+    with pytest.raises(ValueError, match="configured ORE event dates"):
+        view.discount(last_time - 1e-6)
+
+
 def test_original_input_paths_preserve_full_factor_axis_and_reproduce():
     source = load_ore_exposure_model(_SOURCE)
     market, curves = _market(source)

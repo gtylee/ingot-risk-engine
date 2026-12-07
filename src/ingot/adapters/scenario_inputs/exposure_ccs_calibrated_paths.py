@@ -1,0 +1,242 @@
+"""Generate source-configured CCS paths from resolved calibration fits."""
+from __future__ import annotations
+
+from dataclasses import replace
+from hashlib import sha256
+from math import isfinite
+from typing import Mapping
+
+from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
+    build_exposure_ccs_fx_calibration_inputs,
+)
+from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
+    CcsIrCalibrationInputs,
+)
+from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_paths import (
+    OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
+)
+from ingot.calibration.lgm.swaption import source_curve_digest
+from ingot.calibration.lgm.types import CalibrationResult
+from ingot.calibration.minimal_setup.fx_fit import GaussianFxCalibrationFit
+from ingot.conventions.daycounts import year_fraction
+from ingot.errors import UnsupportedInputError
+from ingot.simulation import LGMParams
+from ingot.simulation.cross_asset_lgm import FxLgmFactor
+
+
+def _selected_role_market(
+    assembly: ExposureMarketAssembly, ir_inputs: CcsIrCalibrationInputs, source,
+) -> OreExposureScenarioMarket:
+    source_hashes = dict(assembly.source_sha256)
+    simulation = assembly.roles.get("simulation")
+    if simulation is None:
+        raise UnsupportedInputError("CCS calibrated paths require the selected simulation market role")
+    discount_refs = {
+        reference for _currency, reference in (
+            *source.model_discount_references, *source.scenario_discount_references)
+    }
+    ccs_market = assembly.ccs_calibration_market
+    discount_refs.update(
+        basket.discount_curve_reference for basket in ir_inputs.baskets.values())
+    forward_refs = {reference for _index, reference in source.forward_references}
+    spot_refs = {binding.source_reference for binding in source.fx_spot_bindings}
+    all_refs = discount_refs | forward_refs | spot_refs
+    if not discount_refs or not forward_refs or not spot_refs:
+        raise UnsupportedInputError("selected CCS simulation role is missing curves or FX spots")
+    source_curves = dict(assembly.available_curves)
+    source_spots = dict(assembly.available_fx_spots)
+    if ccs_market is not None:
+        for reference, curve in ccs_market.curve_objects.items():
+            source_curves.setdefault(reference, curve)
+        for reference, spot in ccs_market.fx_spots.items():
+            source_spots.setdefault(reference, spot.value)
+    missing_curves = (discount_refs | forward_refs) - set(source_curves)
+    missing_spots = spot_refs - set(source_spots)
+    if missing_curves or missing_spots:
+        raise UnsupportedInputError(
+            f"selected CCS simulation objects are unavailable: curves={sorted(missing_curves)}, "
+            f"spots={sorted(missing_spots)}")
+    lineage = repr((tuple(sorted(source_hashes.items())),
+                    tuple(sorted(assembly.curve_quote_key_sha256.items())))
+                   ).encode("utf-8")
+    provenance = {
+        reference: sha256(reference.encode("utf-8") + b"\0" + lineage).hexdigest()
+        for reference in all_refs
+    }
+    role_configs = {
+        name: item.selector.selected_configuration
+        for name, item in assembly.roles.items()
+    }
+    return OreExposureScenarioMarket(
+        assembly.asof,
+        {reference: source_curves[reference] for reference in discount_refs},
+        {reference: source_curves[reference] for reference in forward_refs},
+        {reference: source_spots[reference] for reference in spot_refs},
+        role_configs, provenance, source_hashes,
+    )
+
+
+def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[str, LGMParams]:
+    if set(ir_inputs.baskets) != set(ir_results):
+        raise UnsupportedInputError("CCS IR results must cover all selected calibration baskets")
+    source_hashes = tuple(sorted(market.source_sha256.items()))
+    rate_params = {}
+    for factor, basket in ir_inputs.baskets.items():
+        result = ir_results[factor]
+        if (not isinstance(result, CalibrationResult) or not result.success
+                or result.instruments != basket.instruments
+                or result.source_curve_digest != basket.spec.source_curve_digest
+                or result.model_reference_date != basket.spec.asof
+                or result.model_day_counter != basket.spec.model_day_counter
+                or result.kappa != basket.spec.kappa):
+            raise UnsupportedInputError(f"CCS IR fit differs from its selected source basket: {factor}")
+        expected_projections = tuple(sorted(basket.projection_curves))
+        if tuple(result.projection_curve_digests) != expected_projections:
+            raise UnsupportedInputError(f"CCS IR projection fits differ from selected roles: {factor}")
+        references = {basket.discount_curve_reference}
+        references.update(basket.projection_curve_references)
+        projection_digest_by_reference = {
+            reference: instrument.projection_curve_digest
+            for instrument, reference in zip(
+                basket.instruments, basket.projection_curve_references, strict=True)
+        }
+        for reference in references:
+            ql_curve = market.curve_objects.get(reference)
+            if ql_curve is None:
+                ql_curve = assembly.available_curves.get(reference)
+            if ql_curve is None:
+                raise UnsupportedInputError(f"selected CCS calibration curve is unavailable: {reference}")
+            role = "discount" if reference == basket.discount_curve_reference else "projection"
+            view = _curve_view(ql_curve, reference, source_hashes, role=role)
+            expected = (basket.spec.source_curve_digest if role == "discount"
+                        else source_curve_digest(basket.projection_curves[
+                            projection_digest_by_reference[reference]]))
+            if source_curve_digest(view) != expected:
+                raise UnsupportedInputError(f"selected CCS curve economics differ: {reference}")
+        rate_params[basket.request.currency] = LGMParams(
+            result.alpha_times, result.alpha_values, (), (result.kappa,),
+            model_reference_date=result.model_reference_date,
+            model_day_counter=result.model_day_counter,
+            provenance=(f"ccs-selected-fit:{result.calibration_digest};"
+                        f"simulation={market.source_sha256['simulationFile']}"),
+        )
+    return rate_params
+
+
+def generate_exposure_ccs_calibrated_paths(
+    assembly: ExposureMarketAssembly,
+    ir_inputs: CcsIrCalibrationInputs,
+    ir_results: Mapping[str, CalibrationResult],
+    fx_results: Mapping[str, GaussianFxCalibrationFit],
+    *, path_count: int | None = None, run_id: str | None = None,
+) -> OreExposureGeneratedPaths:
+    """Join selected CCS calibration fits to the ordinary ORE path generator.
+
+    The source process clock remains on the ORE event grid. Calibrated model
+    clocks stay attached to their fitted curves; event-date discount lookups
+    preserve each selected simulation curve without relabelling calibration
+    time as process time. Product pricing and XVA aggregation are separate work.
+    """
+    if not isinstance(assembly, ExposureMarketAssembly):
+        raise TypeError("resolved ORE Exposure market assembly is required")
+    market = assembly.ccs_calibration_market
+    if market is None:
+        raise UnsupportedInputError("selected ORE market has no CCS calibration closure")
+    try:
+        assembly.assert_sources_unchanged()
+        source_hashes = tuple(sorted(market.source_sha256.items()))
+        if (set(market.source_sha256) - set(assembly.source_files)
+                or market.source_sha256["simulationFile"]
+                != assembly.simulation_source.source_sha256
+                or market.requests.factor_order != assembly.simulation_source.factor_order
+                or ir_inputs.source_sha256 != source_hashes):
+            raise UnsupportedInputError("CCS calibration source identity differs from its entrypoint")
+
+        selected_fx_inputs = build_exposure_ccs_fx_calibration_inputs(
+            market=market, source_files=assembly.source_files,
+            ir_inputs=ir_inputs, ir_results=ir_results,
+        )
+        if set(fx_results) != set(selected_fx_inputs.baskets):
+            raise UnsupportedInputError("CCS FX fits must cover every selected FX factor")
+        rate_params = _validate_ir_curve_closure(
+            assembly, market, ir_inputs, ir_results)
+        fx_factors = {}
+        for factor, basket in selected_fx_inputs.baskets.items():
+            fit = fx_results[factor]
+            expected_digests = tuple(sorted(basket.inputs.curve_digests))
+            expected_times = tuple(year_fraction(
+                basket.inputs.model_day_counter, basket.inputs.asof, target.expiry)
+                for target in basket.inputs.targets)
+            if (not isinstance(fit, GaussianFxCalibrationFit)
+                    or fit.source_hashes != source_hashes
+                    or tuple(sorted(fit.curve_digests)) != expected_digests
+                    or fit.model_day_counter != basket.inputs.model_day_counter
+                    or len(fit.expiry_times) != len(expected_times)
+                    or any(abs(actual - expected) > 1e-12
+                           for actual, expected in zip(fit.expiry_times, expected_times, strict=True))
+                    or fit.sigma_times != fit.expiry_times[:-1]
+                    or len(fit.sigma_values) != len(basket.inputs.targets)
+                    or len(fit.sigma_times) + 1 != len(fit.sigma_values)
+                    or not all(isfinite(value) and value >= 0 for value in fit.sigma_values)
+                    or not all(isfinite(value) for value in (
+                        *fit.price_residuals, *fit.discount_errors, *fit.forward_errors))
+                    or max(map(abs, fit.price_residuals), default=float("inf")) > 1e-8
+                    or max(map(abs, fit.discount_errors), default=float("inf")) > 1e-10
+                    or max(map(abs, fit.forward_errors), default=float("inf")) > 1e-10):
+                raise UnsupportedInputError(f"CCS FX fit differs from selected source basket: {factor}")
+            reference_curves = (
+                (basket.domestic_curve_reference, "domestic"),
+                (basket.foreign_curve_reference, "foreign"),
+            )
+            curve_digests = dict(basket.inputs.curve_digests)
+            for reference, role in reference_curves:
+                ql_curve = market.curve_objects.get(reference)
+                if ql_curve is None:
+                    ql_curve = assembly.available_curves.get(reference)
+                if ql_curve is None:
+                    raise UnsupportedInputError(f"selected CCS FX curve is unavailable: {reference}")
+                view = _curve_view(
+                    ql_curve, reference, source_hashes, role="discount")
+                if source_curve_digest(view) != curve_digests.get(role):
+                    raise UnsupportedInputError(f"selected CCS FX curve economics differ: {reference}")
+            fx_factors[factor] = FxLgmFactor(
+                basket.foreign_currency, basket.domestic_currency,
+                fit.sigma_times, fit.sigma_values,
+            )
+
+        source = load_ore_exposure_model(
+            assembly.entrypoint, calibrated_rate_params=rate_params,
+            calibrated_fx_factors=fx_factors,
+            calibration_source_sha256=market.source_sha256,
+        )
+        basket_by_currency = {
+            basket.request.currency: basket
+            for basket in ir_inputs.baskets.values()
+        }
+        model_references = tuple(
+            (currency, basket_by_currency[currency].discount_curve_reference)
+            if currency in basket_by_currency else (currency, reference)
+            for currency, reference in source.model_discount_references
+        )
+        source = replace(source, model_discount_references=model_references)
+        if (source.model.cross_asset.factor_order != market.requests.factor_order
+                or source.model.process.day_counter != source.grid.model_clock):
+            raise UnsupportedInputError("resolved CCS model order or process clock changed before simulation")
+        for name, resolved in source.market_roles.items():
+            selected = assembly.roles.get(name)
+            if (selected is None
+                    or selected.selector.selected_configuration != resolved.selected_configuration):
+                raise UnsupportedInputError(f"CCS market role changed before simulation: {name}")
+        scenario_market = _selected_role_market(assembly, ir_inputs, source)
+    except UnsupportedInputError:
+        raise
+    except (KeyError, ValueError, OSError) as exc:
+        raise UnsupportedInputError(f"selected CCS calibration cannot be simulated: {exc}") from exc
+    return generate_ore_exposure_paths(
+        source, scenario_market, path_count=path_count, run_id=run_id)
+
+
+__all__ = ["generate_exposure_ccs_calibrated_paths"]
