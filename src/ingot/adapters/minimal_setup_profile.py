@@ -25,7 +25,10 @@ def minimal_setup_profile_matches(
         if (len(analytics) != len(analytics_nodes)
                 or not required.issubset(analytics)):
             return False
-        for kind in required:
+        # Deterministic outputs identify the MinimalSetup request. Simulation
+        # and XVA may be disabled while the same source model configuration
+        # still selects the bounded request resolver and its manifest checks.
+        for kind in ("npv", "cashflow", "curves"):
             active = analytics[kind].findall("./Parameter[@name='active']")
             if len(active) != 1 or (active[0].text or "").strip().upper() != "Y":
                 return False

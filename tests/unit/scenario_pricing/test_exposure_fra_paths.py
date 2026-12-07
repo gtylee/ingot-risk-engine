@@ -105,7 +105,7 @@ def test_original_fra_path_values_feed_resolved_active_csa_closeout():
 
     selected = tuple(i for i, assigned in enumerate(inputs.assignments.netting_sets)
                      if assigned == netting_set)
-    frozen = opening_vm * (1 + rate) ** ((payment - default).days / 365)
+    frozen = opening_vm * (1 + rate / 365) ** (payment - default).days
     expected = []
     for path in range(len(values.identity.path_ids)):
         marks = sum(inputs.marks.marks[i][path][close_index] for i in selected)

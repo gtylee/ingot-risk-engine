@@ -18,7 +18,8 @@ EXPECTED_SUPPORTED = {
     "Exposure/ore_fra.xml": ("EUR", "EUR-EONIA", "EUR-EURIBOR-6M", "USD-FedFunds"),
     "Exposure/ore_capfloor.xml": ("USD", "USD-FedFunds", "USD-LIBOR-3M"),
     "Exposure/ore_ccs.xml": (
-        "EUR", "USD", "EUR-EONIA", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-FedFunds"),
+        "EUR", "USD", "EUR-EONIA", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
+        "USD-FedFunds", "USD-LIBOR-6M"),
     "Exposure/ore_swaption.xml": ("EUR", "EUR-EONIA", "EUR-EURIBOR-3M"),
     "ExposureWithCollateral/ore_mpor.xml": (),
 }

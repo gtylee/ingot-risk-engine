@@ -267,10 +267,8 @@ def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
                                  initial_fx_spot=spot, source_market=market)
     source_hashes = dict(market.source_sha256)
     source_hashes["fixingDataFile"] = "0" * 64
-    unbound_fixing_source = replace(market, source_sha256=source_hashes)
-    with pytest.raises(ExposureCCSPathError, match="source market is stale"):
-        _price_ccs(book, paths, models, curves, projections,
-                                 initial_fx_spot=spot, source_market=unbound_fixing_source)
+    with pytest.raises(ValueError, match="CCS calibration market sources differ from Exposure assembly"):
+        replace(market, source_sha256=source_hashes)
     context_fixings = ExposureScenarioContext(
         market, paths, models, {("EURUSD", ASOF): spot},
     )
