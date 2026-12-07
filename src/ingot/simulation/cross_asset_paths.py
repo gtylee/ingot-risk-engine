@@ -2,16 +2,47 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite, log
+from math import isfinite, log, sqrt
 from typing import Mapping
 
 import numpy as np
 
 from .cross_asset_lgm import CrossAssetLgmSpec, cross_asset_transition
-from .gaussian_integrals import psd_factor
 from .grid import SimulationGrid
 from .lgm import LGM1F
 from .sobol_bridge import SobolBridgeStream
+
+
+def _ore_exact_covariance_factor(covariance: np.ndarray) -> np.ndarray:
+    """Return QuantLib's flexible lower Cholesky factor used by pinned ORE.
+
+    ``CrossAssetStateProcess::ExactDiscretization::diffusion`` calls
+    ``pseudoSqrt(covariance, salvaging)``. The source XML default is
+    ``SalvagingAlgorithm::None``; QuantLib implements that branch with
+    ``CholeskyDecomposition(matrix, true)``. The flexible form preserves
+    zero pivots in positive-semidefinite transitions and keeps the full
+    ordered Brownian coordinate axis.
+    """
+    matrix = np.asarray(covariance, dtype=float)
+    if (matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]
+            or not np.isfinite(matrix).all()
+            or not np.allclose(matrix, matrix.T, atol=1e-13, rtol=1e-13)):
+        raise ValueError("ORE exact covariance factor requires a finite symmetric matrix")
+    size = matrix.shape[0]
+    factor = np.zeros((size, size), dtype=float)
+    zero_tolerance = (42.0 * np.finfo(float).eps) ** 2
+    for i in range(size):
+        for j in range(i, size):
+            value = matrix[i, j]
+            for k in range(i):
+                value -= factor[i, k] * factor[j, k]
+            if i == j:
+                factor[i, i] = sqrt(max(value, 0.0))
+            elif factor[i, i] == 0.0 or abs(factor[i, i]) < zero_tolerance:
+                factor[j, i] = 0.0
+            else:
+                factor[j, i] = value / factor[i, i]
+    return factor
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,11 +134,7 @@ def simulate_cross_asset_paths(
     for step, (start, end) in enumerate(zip(grid.model_times, grid.model_times[1:])):
         moments = cross_asset_transition(spec, start, end)
         covariance = np.asarray(moments.covariance, dtype=float)
-        try:
-            # The ordered Cholesky factor preserves the source's Sobol prefix.
-            factor = np.linalg.cholesky(covariance)
-        except np.linalg.LinAlgError:
-            factor = psd_factor(covariance)
+        factor = _ore_exact_covariance_factor(covariance)
         innovations = factor @ draws[step, :factor.shape[1], :]
         for rate_index, currency in enumerate(spec.currencies):
             states[currency][step + 1] = (states[currency][step]
