@@ -14,7 +14,10 @@ class CsaTerms:
 
     Thresholds, minimum transfer, settlement lag and remuneration default to
     zero. The scalar remuneration rate is annualized and compounds daily on a
-    365-day basis. Currency has no usable default and must be supplied.
+    365-day basis. Optional receive/pay spreads are subtracted according to
+    settled-balance sign; a separately supplied pathwise fixing ledger can
+    replace the scalar index rate. Currency has no usable default and must be
+    supplied.
     Inactive-CSA selection, directional MTAs, independent amount, haircuts and
     rounding are outside this value object.
     """
@@ -24,11 +27,17 @@ class CsaTerms:
     settlement_lag_days: int = 0
     remuneration_rate: float = 0.0
     currency: str = ""
+    remuneration_spread_pay: float = 0.0
+    remuneration_spread_receive: float = 0.0
 
     def __post_init__(self):
-        for name in ("threshold_received", "threshold_posted", "minimum_transfer_amount", "remuneration_rate"):
+        for name in ("threshold_received", "threshold_posted", "minimum_transfer_amount",
+                     "remuneration_rate", "remuneration_spread_pay",
+                     "remuneration_spread_receive"):
             value = float(getattr(self, name))
-            if not math.isfinite(value) or (name != "remuneration_rate" and value < 0):
+            if not math.isfinite(value) or (name not in (
+                    "remuneration_rate", "remuneration_spread_pay",
+                    "remuneration_spread_receive") and value < 0):
                 raise ValueError(f"{name} is invalid")
             object.__setattr__(self, name, value)
         if self.remuneration_rate <= -365.0:

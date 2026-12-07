@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
@@ -16,7 +16,15 @@ from ingot.adapters.scenario_inputs.ore_mpor_swaps import (
     _compile_source_portfolio, build_ore_mpor_predecessor_cubes,
     require_scalar_mpor_ledger_compatible,
 )
+from ingot.adapters.scenario_inputs.ore_mpor_remuneration import (
+    build_ore_mpor_remuneration_fixing_ledger,
+)
+from ingot.collateral import (
+    CloseoutSchedule, MarginEventSchedule, MporCloseoutHorizon,
+    symmetric_mpor_from_raw_marks,
+)
 from ingot.errors import UnsupportedInputError
+from ingot.exposure import NettingAssignments
 from ingot.adapters.scenario_inputs.ore_exposure_paths import _GridCurveView
 from ingot.scenario_pricing.lgm_swap_paths import build_lgm_swap_path_bindings
 
@@ -200,6 +208,65 @@ def test_current_scalar_mpor_ledger_fails_closed_on_selected_pathwise_eonia(
     run, _cubes = predecessor_run_and_cubes
     with pytest.raises(UnsupportedInputError, match="pathwise EUR-EONIA remuneration"):
         require_scalar_mpor_ledger_compatible(run)
+
+
+def test_actual_predecessor_uses_configured_pathwise_remuneration_fixings(
+    predecessor_run_and_cubes,
+):
+    run, cubes = predecessor_run_and_cubes
+    ledger = build_ore_mpor_remuneration_fixing_ledger(run, netting_set_id="CPTY_A")
+    assert ledger.index_name == run.request.netting_set("CPTY_A").remuneration_index
+    assert ledger.currency == "EUR"
+    assert ledger.index_day_counter == "Actual/360"
+    assert ledger.projection_curve_reference == \
+        run.pricing_market.projection_curves[ledger.index_name].reference
+    assert ledger.update_dates == run.generated.scenarios.grid.calendar_dates
+    assert ledger.fixing_dates[0] == ASOF
+    assert ledger.path_ids == cubes.daily_raw.path_ids
+    assert ledger.identity == cubes.daily_raw.identity
+    assert len(ledger.rates) == 291
+    assert len(set(ledger.rates[0])) == 1  # deterministic as-of state; history used when present
+    assert any(len(set(row)) > 1 for row in ledger.rates[1:])
+    assert ledger.rates_for_event(ledger.update_dates[1]) == ledger.rates[1]
+    midpoint = ledger.update_dates[1] + timedelta(
+        days=(ledger.update_dates[2] - ledger.update_dates[1]).days // 2)
+    assert ledger.rates_for_event(midpoint) == ledger.rates[2]
+
+    source_terms = run.request.netting_set("CPTY_A")
+    # The scalar field is only a fallback; the explicit pathwise ledger below
+    # supplies the configured index rate for every accrual interval.
+    terms = source_terms.to_kernel_terms(
+        flat_remuneration_rate=0.0,
+        transfer_settlement_lag_days=source_terms.margin_period_days,
+    )
+    collateral_horizon = cubes.daily_raw.dates[-1] - timedelta(
+        days=terms.settlement_lag_days)
+    margin = MarginEventSchedule(
+        cubes.daily_raw.dates,
+        source_terms.call_dates(ASOF, collateral_horizon),
+    )
+    default = ASOF + timedelta(days=14)
+    closeout = source_terms.closeout_date(default)
+    assignments = NettingAssignments(
+        tuple(trade for trade, _ in cubes.assignments),
+        tuple(netting for _, netting in cubes.assignments),
+    )
+    selected = tuple(i for i, (_, netting) in enumerate(cubes.assignments)
+                     if netting == "CPTY_A")
+    t0_mark = sum(cubes.daily_raw.marks[i][0][0] for i in selected)
+    initial_vm = source_terms.initial_collateral_from_t0_mark(
+        t0_mark, value_date=ASOF,
+    ).initial_vm
+    raw = symmetric_mpor_from_raw_marks(
+        cubes.daily_raw, assignments, "CPTY_A", margin,
+        CloseoutSchedule((default,), (closeout,)), source_terms.closeout_horizon,
+        terms, expected_identity=run.generated.scenarios.identity,
+        initial_vm=initial_vm, cashflow_mode="BothPay",
+        remuneration_fixings=ledger,
+    )
+    assert raw.default_dates == (default,)
+    assert len(set(raw.frozen_settled_collateral[0])) > 1
+    assert all(np.isfinite(value) for value in raw.frozen_settled_collateral[0])
 
 
 def test_simulation_curve_extrapolation_policy_is_explicit_and_enforced(tmp_path):

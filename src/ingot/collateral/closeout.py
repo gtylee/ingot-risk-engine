@@ -4,7 +4,8 @@ from __future__ import annotations
 from ingot.scenario_identity import ScenarioIdentity
 from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
                     CollateralizedCloseoutPaths, _matrix, _validate_identity_currency)
-from .margin import _collateral_paths_with_snapshots, remuneration_factor
+from .margin import _collateral_paths_with_snapshots, _remuneration_factors
+from .remuneration import PathwiseFixingLedger
 
 
 def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSchedule,
@@ -12,7 +13,9 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
                                   *, gap_cashflows: GapCashflowPaths,
                                   identity: ScenarioIdentity,
                                   netting_set: str,
-                                  initial_vm: float = 0.0) -> CollateralizedCloseoutPaths:
+                                  initial_vm: float = 0.0,
+                                  remuneration_fixings: PathwiseFixingLedger | None = None
+                                  ) -> CollateralizedCloseoutPaths:
     """Compute raw closeout exposure for each alternative default event.
 
     Earlier calls remain in each scenario; the default-date call is suppressed,
@@ -41,6 +44,12 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         raise ValueError("gap cashflow netting set does not match raw value netting set")
     if gap_cashflows.currency.upper() != terms.currency.upper() or gap_cashflows.path_ids != identity.path_ids:
         raise ValueError("gap cashflow currency and path ordering must match collateral identity")
+    if remuneration_fixings is not None and (
+            not isinstance(remuneration_fixings, PathwiseFixingLedger)
+            or remuneration_fixings.identity != identity
+            or remuneration_fixings.path_ids != identity.path_ids
+            or remuneration_fixings.currency != terms.currency):
+        raise ValueError("pathwise fixing ledger must match the collateral scenario, paths and currency")
     if (gap_cashflows.default_dates != closeout_schedule.default_dates
             or gap_cashflows.closeout_dates != closeout_schedule.closeout_dates):
         raise ValueError("gap cashflow axes must exactly match the closeout schedule")
@@ -59,6 +68,7 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         snapshot_dates=closeout_schedule.default_dates,
         frozen_dates=(last_default,), cancel_pending_dates=(last_default,),
         stop_after=last_default, initial_vm=initial_vm,
+        remuneration_fixings=remuneration_fixings,
     )
     exposures, frozen_rows = [], []
     for event, (default, closeout) in enumerate(zip(
@@ -68,9 +78,9 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
         # date. The pre-call snapshot suppresses that date's call; pending
         # transfers never enter the frozen balance and are cancelled at default.
         settled = settled_at_default[default]
-        collateral_at_close = tuple(x * remuneration_factor(terms.remuneration_rate,
-                                                            (closeout - default).days)
-                                    for x in settled)
+        factors = _remuneration_factors(default, closeout, terms,
+                                        remuneration_fixings, list(settled))
+        collateral_at_close = tuple(x * factor for x, factor in zip(settled, factors))
         frozen_rows.append(collateral_at_close)
         exposures.append(tuple(vals[ci][p] + gap_cashflows.amounts[event][p] - collateral_at_close[p]
                                for p in range(len(vals[ci]))))

@@ -1,5 +1,6 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
+import numpy as np
 
 import pytest
 
@@ -10,7 +11,9 @@ from ingot.collateral import (
     GapCashflowPaths,
     MarginEventSchedule,
     MporCloseoutHorizon,
+    PathwiseFixingLedger,
     RawSymmetricMporPaths,
+    collateral_paths,
     deflate_symmetric_mpor_paths,
     deflated_symmetric_mpor_from_raw_marks,
     symmetric_mpor_from_raw_marks,
@@ -76,6 +79,129 @@ def test_symmetric_bridge_nets_then_uses_default_mark_and_retains_pending_vm():
     # A different future closeout mark cannot change symmetric default exposure.
     alternative = bridge(marks(closeout_value=9000.0))
     assert alternative.raw_exposure == raw.raw_exposure
+
+
+def test_pathwise_fixings_accrue_before_due_transfer_and_freeze_at_default():
+    dates = tuple(D0 + timedelta(days=offset) for offset in range(6))
+    path_ids = (31, 47)
+    identity = ScenarioIdentity("variable-remuneration", "EUR", "EUR", "risk_neutral",
+                                D0, "ACT/365", path_ids)
+    source_marks = TradeMarkCube(
+        ("swap",), dates,
+        (((100.0, 100.0, 200.0, 200.0, 900.0, 900.0),
+          (100.0, 100.0, 300.0, 300.0, 900.0, 900.0)),),
+        "EUR", "ACT/365", path_ids, identity,
+    )
+    assignments = NettingAssignments(("swap",), ("set",))
+    schedule = MarginEventSchedule(dates, dates[2:5])
+    terms = CsaTerms(settlement_lag_days=1, currency="EUR")
+    rates = (
+        (0.0, 0.0),
+        (0.365, 0.73),
+        (0.73, 0.365),
+        (1.095, 0.365),
+        (2.0, 2.0),
+        (2.0, 2.0),
+    )
+    ledger = PathwiseFixingLedger(
+        index_name="EUR-EONIA", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=dates,
+        fixing_dates=dates, value_dates=dates,
+        maturity_dates=tuple(day + timedelta(days=1) for day in dates),
+        accruals=(1.0 / 360.0,) * len(dates), rates=rates,
+        path_ids=path_ids, identity=identity, source_id="a" * 64,
+    )
+    defaults = CloseoutSchedule((dates[3],), (dates[4],))
+    raw = symmetric_mpor_from_raw_marks(
+        source_marks, assignments, "set", schedule, defaults,
+        MporCloseoutHorizon("1D", 1), terms,
+        expected_identity=identity, initial_vm=100.0, cashflow_mode="BothPay",
+        remuneration_fixings=ledger,
+    )
+
+    settled_at_call = 100.0 * (1.0 + 0.365 / 365.0) * (1.0 + 0.73 / 365.0)
+    transfer_to_settle = 200.0 - settled_at_call
+    expected_path_31 = settled_at_call * (1.0 + 1.095 / 365.0) + transfer_to_settle
+    expected_path_47 = settled_at_call * (1.0 + 0.365 / 365.0) + (300.0 - settled_at_call)
+    np.testing.assert_allclose(raw.frozen_settled_collateral[0],
+                               (expected_path_31, expected_path_47), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(raw.pending_vm[0],
+                               (200.0 - expected_path_31, 300.0 - expected_path_47),
+                               rtol=0, atol=1e-12)
+
+    # A post-default call/mark cannot alter the balance already frozen at default.
+    changed = TradeMarkCube(
+        source_marks.trade_ids, dates,
+        (((100.0, 100.0, 200.0, 200.0, -5000.0, -5000.0),
+          (100.0, 100.0, 300.0, 300.0, 7000.0, 7000.0)),),
+        "EUR", "ACT/365", path_ids, identity,
+    )
+    changed_raw = symmetric_mpor_from_raw_marks(
+        changed, assignments, "set", schedule, defaults,
+        MporCloseoutHorizon("1D", 1), terms,
+        expected_identity=identity, initial_vm=100.0, cashflow_mode="BothPay",
+        remuneration_fixings=ledger,
+    )
+    assert changed_raw.frozen_settled_collateral == raw.frozen_settled_collateral
+
+
+def test_constant_pathwise_fixings_preserve_the_scalar_rate_contract():
+    dates = (D0, DEFAULT, CLOSE)
+    path_ids = (7, 19)
+    identity = ScenarioIdentity("constant-remuneration", "EUR", "EUR", "risk_neutral",
+                                D0, "ACT/365", path_ids)
+    values = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0))
+    terms = CsaTerms(remuneration_rate=0.037, currency="EUR")
+    schedule = MarginEventSchedule(dates, ())
+    scalar = collateral_paths(dates, values, schedule, terms, initial_vm=100.0)
+    ledger = PathwiseFixingLedger(
+        index_name="EUR-EONIA", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=dates,
+        fixing_dates=dates, value_dates=dates,
+        maturity_dates=(DEFAULT, CLOSE, CLOSE + timedelta(days=1)),
+        accruals=(1.0 / 360.0,) * 3, rates=((0.037, 0.037),) * 3,
+        path_ids=path_ids, identity=identity, source_id="b" * 64,
+    )
+    pathwise = collateral_paths(dates, values, schedule, terms, initial_vm=100.0,
+                                remuneration_fixings=ledger)
+    np.testing.assert_allclose(pathwise.settled, scalar.settled, rtol=0, atol=1e-12)
+
+
+def test_fixing_ledger_can_repeat_an_overnight_fixing_across_weekend_updates():
+    dates = tuple(D0 + timedelta(days=offset) for offset in range(4))
+    identity = ScenarioIdentity("weekend-fixing", "EUR", "EUR", "risk_neutral",
+                                D0, "ACT/365", (5,))
+    ledger = PathwiseFixingLedger(
+        index_name="EUR-EONIA", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=dates,
+        fixing_dates=(dates[0], dates[3], dates[3], dates[3]),
+        value_dates=(dates[0], dates[3], dates[3], dates[3]),
+        maturity_dates=(dates[1], dates[3] + timedelta(days=1),
+                        dates[3] + timedelta(days=1), dates[3] + timedelta(days=1)),
+        accruals=(1.0 / 360.0,) * 4,
+        rates=((0.01,), (0.02,), (0.021,), (0.022,)),
+        path_ids=(5,), identity=identity, source_id="c" * 64,
+    )
+    assert ledger.fixing_dates[1:] == (dates[3], dates[3], dates[3])
+
+
+def test_pathwise_remuneration_uses_explicit_non_eur_currency_and_index():
+    dates = (D0, D0 + timedelta(days=1))
+    identity = ScenarioIdentity("usd-remuneration", "USD", "USD", "risk_neutral",
+                                D0, "ACT/365", (13,))
+    ledger = PathwiseFixingLedger(
+        index_name="USD-SOFR", currency="USD", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/USD/SOFR", update_dates=dates,
+        fixing_dates=dates, value_dates=dates,
+        maturity_dates=(dates[1], dates[1] + timedelta(days=1)),
+        accruals=(1.0 / 360.0, 1.0 / 360.0), rates=((0.04,), (0.05,)),
+        path_ids=identity.path_ids, identity=identity, source_id="e" * 64,
+    )
+    state = collateral_paths(
+        dates, ((0.0,), (0.0,)), MarginEventSchedule(dates, ()),
+        CsaTerms(currency="USD"), initial_vm=100.0, remuneration_fixings=ledger,
+    )
+    assert state.settled[-1] == pytest.approx((100.0 * (1.0 + 0.05 / 365.0),))
 
 
 def test_deflated_symmetric_bridge_divides_default_exposure_once_by_default_numeraire():

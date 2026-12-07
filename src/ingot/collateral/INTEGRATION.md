@@ -46,8 +46,9 @@ is anchored at `default + MPOR`; pending VM settlement is anchored at
 settlement lag, so `to_kernel_terms()` requires that convention explicitly and
 never maps `MarginPeriodOfRisk` to it. A synthetic regression uses a 7-day
 transfer lag and a 14-day closeout horizon.
-`to_kernel_terms()` only collapses terms supported by the current scalar
-ledger and requires the caller to provide an explicit flat remuneration rate.
+`to_kernel_terms()` retains the scalar-rate API and requires an explicit flat
+fallback rate. A separate typed `PathwiseFixingLedger` supplies a configured
+index and pathwise rates when scenario-index observations are available.
 
 The request resolves `calculationType=Symmetric`; absent `MporMode` is recorded
 as the source default `ActualDate`, and absent `MporCashFlowMode` resolves to
@@ -63,11 +64,13 @@ Source lineage binds the consumer's `../nocollateral/cube.csv.gz` and
 artifacts, and records source asof, currency, portfolio/configuration hashes,
 grid (`290,2W`), sequence, seed and sample count. Its named readiness checks
 remain unavailable until upstream evidence verifies cube and scenario bytes,
-run identity/path order, daily expanded marks, pathwise EONIA, t0 netting marks,
-the netting-set horizon, and per-trade default NPVs required by marginal
-allocation. `require_source_prerequisites()` reports these exact missing
-items. This parser reads input XML only; it does not read generated or
-historical cubes and does not launch ORE.
+run identity/path order, daily expanded marks, t0 netting marks, the netting-set
+horizon, and per-trade default NPVs required by marginal allocation. The
+source-bounded predecessor adapter can build a pathwise index-fixing diagnostic
+from INGOT LGM paths, but that does not verify the configured ORE output
+artifacts. `require_source_prerequisites()` reports those exact missing items.
+This parser reads input XML only; it does not read generated or historical
+cubes and does not launch ORE.
 
 INGOT's existing MinimalSetup netting reader is limited to one inactive CSA
 with zero MPOR, so it does not cover this active two-netting-set contract.
@@ -155,17 +158,16 @@ The source simulation grid is every two weeks, while calls are daily. Pinned
 scenario dates: it selects the next scenario point, uses the first scenario
 point before the first point, and holds the last value after the final point.
 It applies this to netting values and the supplied collateral-index data. The
-collateral adapter must reproduce that source rule on a daily call schedule;
-the exact-grid kernel itself must continue to reject missing dates rather than
-inventing interpolation.
+typed fixing ledger and collateral kernel implement the next-update rule for
+pathwise rates; the exact raw-mark grid continues to reject missing dates.
 
 `CollateralAccount::updateAccountBalance()` compounds the annualized index
 rate daily as `(1 + (index_rate - spread) / 365) ** calendar_days`. The kernel
-now matches the zero-spread, flat-rate factor. A source adapter still needs
-pathwise EONIA rates on each interval and separate receive/pay spreads. Its
-input must retain the rate date, path order, currency, and rate source identity.
-It must not substitute one effective annual yield for the sampled index
-fixings.
+supports typed pathwise index fixings and compounds each calendar day; scalar
+callers retain the flat-rate API. Receive/pay spreads are subtracted according
+to the settled-balance sign. The pathwise input retains index, update/fixing
+dates, path order, currency, scenario identity, and source fingerprint. The
+selected original CSA has zero spreads.
 
 The consumer leaves `MporCashFlowMode` unspecified. Pinned `PostProcess`
 resolves that to `BothPay` for ActualDate mode. ORE therefore treats cashflows
@@ -209,11 +211,10 @@ the native report precision.
 
 ## Kernel exclusions
 
-The current scalar `CsaTerms` represents equal pay/receive MTA and one
-same-currency rate with zero spread. The original example happens to have
-equal MTAs in both directions and zero spreads. The symmetric kernel supports
-the `BothPay` branch, but binding the consumer's resolved mode, daily pathwise
-EONIA, direction-specific spreads, daily source call-date generation, source
-cube interpolation, account closure, XVA/report generation and marginal
-allocation remain integration work. Initial margin, independent amounts,
-haircuts and cross-currency collateral also remain outside this kernel.
+`CsaTerms` represents equal pay/receive MTA and either the legacy scalar rate
+or a separately supplied pathwise fixing ledger. The original example has
+equal MTAs and zero spreads. The source-bounded predecessor diagnostic now
+binds `BothPay` and daily EONIA remuneration. Source cube/report parity,
+XVA/report generation and marginal allocation remain integration work.
+Initial margin, independent amounts, haircuts and cross-currency collateral
+also remain outside this kernel.

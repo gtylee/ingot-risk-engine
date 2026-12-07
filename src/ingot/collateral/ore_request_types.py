@@ -147,21 +147,20 @@ class NettingSetTerms:
         flat_remuneration_rate: float,
         transfer_settlement_lag_days: int,
     ) -> CsaTerms:
-        """Adapt only terms representable by the current scalar VM kernel.
+        """Adapt only terms representable by the current same-currency VM kernel.
 
-        The caller must provide an explicit flat effective collateral rate.
-        Parsed `EUR-EONIA` does not itself provide pathwise remuneration values.
+        The caller must provide an explicit flat fallback rate. Receive/pay
+        remuneration spreads are retained and applied against balances by sign.
+        Parsed source index names do not themselves provide pathwise fixings.
         The source netting XML has no transfer-settlement-lag field, so callers
         must supply that separate convention explicitly; `MarginPeriodOfRisk`
         determines only the default-to-closeout horizon.
         """
         if not self.active or not self.bilateral:
             raise _UnsupportedOreCollateralRequest("only active bilateral CSA terms are supported")
-        if (self.minimum_transfer_amount_pay != self.minimum_transfer_amount_receive
-                or self.remuneration_spread_pay != 0.0
-                or self.remuneration_spread_receive != 0.0):
+        if self.minimum_transfer_amount_pay != self.minimum_transfer_amount_receive:
             raise _UnsupportedOreCollateralRequest(
-                f"netting set {self.netting_set_id} has directional MTA or spread terms not represented by CsaTerms")
+                f"netting set {self.netting_set_id} has directional MTA terms not represented by CsaTerms")
         if self.independent_amount_held != 0.0:
             raise _UnsupportedOreCollateralRequest(
                 f"netting set {self.netting_set_id} has a non-zero independent amount")
@@ -182,6 +181,8 @@ class NettingSetTerms:
             settlement_lag_days=transfer_settlement_lag_days,
             remuneration_rate=float(flat_remuneration_rate),
             currency=self.currency,
+            remuneration_spread_pay=self.remuneration_spread_pay,
+            remuneration_spread_receive=self.remuneration_spread_receive,
         )
 
 

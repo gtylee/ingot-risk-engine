@@ -1,11 +1,11 @@
-from datetime import date
+from datetime import date, timedelta
 import math
 
 import pytest
 
 from ingot.collateral import (CsaTerms, MarginEventSchedule, CloseoutSchedule,
                              GapCashflowPaths, target_collateral, collateral_paths,
-                             collateralized_closeout_paths)
+                             collateralized_closeout_paths, PathwiseFixingLedger)
 from ingot.scenario_identity import ScenarioIdentity
 
 D = lambda n: date(2025, 1, n)
@@ -108,6 +108,77 @@ def test_frozen_balance_accrues_to_closeout_and_gap_uses_closeout_value():
     accrued = 100 * (1 + .365 / 365)
     assert out.frozen_collateral[0] == pytest.approx((accrued,))
     assert out.raw_exposure[0] == pytest.approx((125 - accrued,))
+
+
+def test_pathwise_index_fixings_continue_accruing_frozen_balance_to_closeout():
+    dates = (D(1), D(2), D(3), D(4))
+    schedule = MarginEventSchedule(dates, (D(2),))
+    csa = CsaTerms(settlement_lag_days=1, currency="EUR")
+    closeout = CloseoutSchedule((D(3),), (D(4),))
+    identity = scenario_identity(D(1))
+    rates = ((0.0,), (0.0,), (0.0,), (1.46,))
+    fixings = PathwiseFixingLedger(
+        index_name="EUR-EONIA", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=dates,
+        fixing_dates=dates, value_dates=dates,
+        maturity_dates=(D(2), D(3), D(4), D(5)), accruals=(1 / 360,) * 4,
+        rates=rates, path_ids=identity.path_ids, identity=identity, source_id="d" * 64,
+    )
+    gap = gap_paths(closeout.default_dates, closeout.closeout_dates, ((5,),), identity)
+    result = collateralized_closeout_paths(
+        dates, ((0,), (100,), (100,), (120,)), schedule, closeout, csa,
+        gap_cashflows=gap, identity=identity, netting_set="ns-test",
+        initial_vm=100.0, remuneration_fixings=fixings,
+    )
+    # The default-date account was frozen at 100, then one day's closeout
+    # accrual uses the pathwise fixing at the closeout date.
+    frozen = 100.0 * (1.0 + 1.46 / 365.0)
+    assert result.frozen_collateral[0] == pytest.approx((frozen,))
+    assert result.raw_exposure[0] == pytest.approx((125.0 - frozen,))
+
+
+def test_off_grid_pathwise_settlement_flips_balance_and_selects_spread_by_sign():
+    dates = tuple(date(2025, 1, 1) + timedelta(days=offset) for offset in range(6))
+    identity = scenario_identity(dates[0])
+    ledger = PathwiseFixingLedger(
+        index_name="EUR-EONIA", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=(dates[0], dates[4]),
+        fixing_dates=(dates[0], dates[4]), value_dates=(dates[0], dates[4]),
+        maturity_dates=(dates[1], dates[5]), accruals=(1 / 360, 1 / 360),
+        rates=((0.0,), (0.365,)), path_ids=identity.path_ids,
+        identity=identity, source_id="f" * 64,
+    )
+    terms = CsaTerms(
+        settlement_lag_days=2, remuneration_spread_receive=0.01,
+        remuneration_spread_pay=0.02, currency="EUR",
+    )
+    schedule = MarginEventSchedule(dates, (dates[1],))
+    values = ((0.0,), (-50.0,), (-50.0,), (-50.0,), (-50.0,), (-50.0,))
+    result = collateral_paths(
+        dates, values, schedule, terms, initial_vm=50.0,
+        remuneration_fixings=ledger,
+    )
+
+    receive_factor = 1.0 + (0.365 - 0.01) / 365.0
+    pay_factor = 1.0 + (0.365 - 0.02) / 365.0
+    due_transfer = -50.0 - 50.0 * receive_factor
+    after_settlement = 50.0 * receive_factor**3 + due_transfer
+    assert ledger.rates_for_event(dates[1]) == (0.365,)  # off-grid selects next source row
+    assert result.settled[2][0] > 0.0
+    assert result.settled[3][0] == pytest.approx(after_settlement)
+    assert result.settled[3][0] < 0.0  # transfer flips received collateral to posted
+    assert result.settled[5][0] == pytest.approx(after_settlement * pay_factor**2)
+
+    # The flat-rate API remains equivalent when the fixing path is constant.
+    scalar = collateral_paths(
+        dates, values, schedule,
+        CsaTerms(settlement_lag_days=2, remuneration_rate=0.365,
+                 remuneration_spread_receive=0.01, remuneration_spread_pay=0.02,
+                 currency="EUR"),
+        initial_vm=50.0,
+    )
+    for scalar_row, pathwise_row in zip(scalar.settled, result.settled):
+        assert scalar_row == pytest.approx(pathwise_row)
 
 
 def test_hypothetical_defaults_preserve_earlier_survival_calls():

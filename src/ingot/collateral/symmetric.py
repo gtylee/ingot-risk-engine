@@ -15,6 +15,7 @@ from .closeout_types import CloseoutSchedule
 from .gap_types import GapCashflowPaths
 from .margin import collateral_paths
 from .margin_types import CsaTerms, MarginEventSchedule
+from .remuneration import PathwiseFixingLedger
 from .symmetric_types import (DeflatedSymmetricMporPaths, MporCloseoutHorizon,
                               RawSymmetricMporPaths)
 
@@ -32,6 +33,7 @@ def symmetric_mpor_from_raw_marks(
     initial_vm: float,
     cashflow_mode: str,
     gap_cashflows: GapCashflowPaths | None = None,
+    remuneration_fixings: PathwiseFixingLedger | None = None,
 ) -> RawSymmetricMporPaths:
     """Build raw exposure at each default date using ORE's symmetric convention.
 
@@ -58,6 +60,12 @@ def symmetric_mpor_from_raw_marks(
         raise TypeError("initial_vm must be an explicit finite currency amount")
     if marks.identity != expected_identity:
         raise ValueError("raw marks must match the expected scenario identity")
+    if remuneration_fixings is not None and (
+            not isinstance(remuneration_fixings, PathwiseFixingLedger)
+            or remuneration_fixings.identity != expected_identity
+            or remuneration_fixings.path_ids != marks.path_ids
+            or remuneration_fixings.currency != terms.currency):
+        raise ValueError("pathwise fixing ledger must match the collateral scenario, paths and currency")
     if (closeout_schedule.default_dates[0] < expected_identity.clock_reference_date
             or margin_schedule.dates[0] != expected_identity.clock_reference_date):
         raise ValueError("symmetric-MPOR schedules must start from the scenario reference date")
@@ -96,7 +104,8 @@ def symmetric_mpor_from_raw_marks(
     # Calls continue through the default date. Their newly scheduled transfer
     # is still pending there and is retained separately from settled balance.
     states = collateral_paths(dates, values, margin_schedule, terms,
-                              initial_vm=float(initial_vm))
+                              initial_vm=float(initial_vm),
+                              remuneration_fixings=remuneration_fixings)
     default_indices = tuple(index[day] for day in closeout_schedule.default_dates)
     raw_exposure = tuple(
         tuple(values[di][path] - states.settled[di][path]
@@ -182,11 +191,13 @@ def deflated_symmetric_mpor_from_raw_marks(
     initial_vm: float,
     cashflow_mode: str,
     gap_cashflows: GapCashflowPaths | None = None,
+    remuneration_fixings: PathwiseFixingLedger | None = None,
 ) -> DeflatedSymmetricMporPaths:
     """Compose raw symmetric-MPOR collateralization with one default-date deflation."""
     raw = symmetric_mpor_from_raw_marks(
         marks, assignments, netting_set, margin_schedule, closeout_schedule,
         closeout_horizon, terms, expected_identity=expected_identity, initial_vm=initial_vm,
         cashflow_mode=cashflow_mode, gap_cashflows=gap_cashflows,
+        remuneration_fixings=remuneration_fixings,
     )
     return deflate_symmetric_mpor_paths(raw, numeraires)

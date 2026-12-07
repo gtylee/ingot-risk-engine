@@ -371,6 +371,29 @@ def test_synthetic_alternate_netting_xml_preserves_directional_terms_and_fails_k
     )
 
 
+def test_source_receive_and_pay_spreads_reach_sign_aware_kernel_terms(tmp_path):
+    alternate = tmp_path / "spread_terms"
+    shutil.copytree(FIXTURE_ROOT, alternate)
+    netting_path = alternate / "netting_mpor.xml"
+    root = ET.parse(netting_path).getroot()
+    cpty_b = next(node for node in root.findall("./NettingSet")
+                  if node.findtext("./NettingSetId") == "CPTY_B")
+    details = cpty_b.find("./CSADetails")
+    details.find("./MinimumTransferAmountPay").text = "4000000"
+    details.find("./MinimumTransferAmountReceive").text = "4000000"
+    details.find("./CollateralCompoundingSpreadReceive").text = "0.01"
+    details.find("./CollateralCompoundingSpreadPay").text = "0.02"
+    ET.ElementTree(root).write(netting_path, encoding="utf-8", xml_declaration=True)
+
+    source_terms = resolve(alternate).netting_set("CPTY_B")
+    kernel_terms = source_terms.to_kernel_terms(
+        flat_remuneration_rate=0.05, transfer_settlement_lag_days=1,
+    )
+    assert kernel_terms.remuneration_rate == 0.05
+    assert kernel_terms.remuneration_spread_receive == 0.01
+    assert kernel_terms.remuneration_spread_pay == 0.02
+
+
 def test_lineage_mismatch_and_non_bothpay_override_fail_closed(tmp_path):
     alternate = tmp_path / "bad_consumer"
     shutil.copytree(FIXTURE_ROOT, alternate)

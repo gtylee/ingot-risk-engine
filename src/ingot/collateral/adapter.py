@@ -14,6 +14,7 @@ from .closeout import collateralized_closeout_paths
 from .margin import collateral_paths
 from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
                     CollateralStatePaths, CollateralizedCloseoutPaths)
+from .remuneration import PathwiseFixingLedger
 
 
 def _raw_netting_values(marks: TradeMarkCube, assignments: NettingAssignments,
@@ -58,10 +59,18 @@ def collateral_paths_from_raw_marks(
     *,
     expected_identity: ScenarioIdentity,
     initial_vm: float = 0.0,
+    remuneration_fixings: PathwiseFixingLedger | None = None,
 ) -> CollateralStatePaths:
     """Aggregate one netting set of identified raw trade marks, then run VM."""
     values = _raw_netting_values(marks, assignments, netting_set, schedule, terms, expected_identity)
-    result = collateral_paths(marks.dates, values, schedule, terms, initial_vm=initial_vm)
+    if remuneration_fixings is not None and (
+            not isinstance(remuneration_fixings, PathwiseFixingLedger)
+            or remuneration_fixings.identity != expected_identity
+            or remuneration_fixings.path_ids != marks.path_ids
+            or remuneration_fixings.currency != terms.currency):
+        raise ValueError("pathwise fixing ledger must match the collateral scenario, paths and currency")
+    result = collateral_paths(marks.dates, values, schedule, terms, initial_vm=initial_vm,
+                              remuneration_fixings=remuneration_fixings)
     return replace(result, identity=expected_identity)
 
 
@@ -76,6 +85,7 @@ def collateralized_closeout_from_raw_marks(
     *,
     expected_identity: ScenarioIdentity,
     initial_vm: float = 0.0,
+    remuneration_fixings: PathwiseFixingLedger | None = None,
 ) -> CollateralizedCloseoutPaths:
     """Net one set of raw marks, validate its gap inputs, then run closeout.
 
@@ -89,5 +99,6 @@ def collateralized_closeout_from_raw_marks(
     result = collateralized_closeout_paths(marks.dates, values, margin_schedule,
                                             closeout_schedule, terms, gap_cashflows=gap_cashflows,
                                             identity=expected_identity, netting_set=netting_set,
-                                            initial_vm=initial_vm)
+                                            initial_vm=initial_vm,
+                                            remuneration_fixings=remuneration_fixings)
     return replace(result, identity=expected_identity)

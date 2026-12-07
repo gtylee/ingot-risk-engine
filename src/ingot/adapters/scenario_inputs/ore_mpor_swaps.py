@@ -298,8 +298,8 @@ def build_ore_mpor_predecessor_cubes(
     """Price all selected original swaps and build raw/deflated source-grid cubes.
 
     The daily view follows pinned ``CollatExposureHelper`` flat-forward
-    expansion. The existing scalar CSA ledger remains gated on pathwise
-    EUR-EONIA remuneration, which its current contract cannot represent.
+    expansion. A separate typed pathwise fixing ledger supplies selected CSA
+    index rates to the collateral kernel.
     """
     if not isinstance(run, OreMporPredecessorRun):
         raise TypeError("source-calibrated ORE MPOR predecessor run is required")

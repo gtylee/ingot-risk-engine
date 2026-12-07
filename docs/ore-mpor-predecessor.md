@@ -35,8 +35,26 @@ discount-factor/cashflow valuation within `1e-8` currency units. One observed
 run produced raw t0 marks of approximately `-1,743,092.4006` for `Swap_1`,
 `1,682,932.8396` for `Swap_3`, and `1,317,437.1857` for `Swap_2`.
 
-The existing symmetric MPOR kernel cannot yet be used as a source-faithful
-consumer for this CSA. The source selects pathwise `EUR-EONIA` remuneration,
-while that kernel accepts one flat scalar rate. The adapter reports this
-specific mismatch instead of substituting zero or an average rate. It produces
-the raw and deflated cubes needed for the next pathwise-index ledger slice.
+`build_ore_mpor_remuneration_fixing_ledger()` resolves the active CSA's
+configured overnight index and selected projection curve. It uses source
+history when an observation exists and otherwise projects the as-of/future
+overnight fixing from the conditional LGM market at each model update date.
+The typed fixing ledger carries update and fixing dates, index accrual periods,
+path order, scenario identity, and source/curve fingerprint. The collateral
+kernel applies the pinned next-update flat-forward rule between model dates
+and daily compounds the pathwise rate using ORE's `/365` account convention.
+
+The original predecessor diagnostic now runs the symmetric MPOR ledger using
+the configured `EUR-EONIA` pathwise rates and daily projected swap marks. This
+is an INGOT-generated model diagnostic, not proof of native ORE pathwise-rate
+or XVA parity: no native output is consumed or compared. Receive/pay
+remuneration spreads are applied by settled-balance sign; the selected source
+CSA has zero spreads. Scalar callers retain the explicit flat-rate API.
+
+Pinned ORE source `bf423b2bfe863914618ff8062a28c58038a0d0ab` obtains the CSA
+series from configured `IndexFixing` scenario data in `NettedExposureCalculator`,
+populated from the configured index fixing in `ScenarioSimMarket`. Its
+collateral helper selects the next grid value off-grid, then accrues to
+settlements and margin dates using the calendar-day `/365` formula.
+`CollateralAccount` selects receive or pay spread from the balance sign. The
+zero-spread daily diagnostic follows those source rules.
