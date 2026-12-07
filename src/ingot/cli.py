@@ -150,7 +150,7 @@ def _error(message: str) -> int:
 
 
 def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
-    """Resolve the complete ordinary output inventory before valuation."""
+    """Resolve and validate ordinary report destinations before publication."""
     ore_xml = Path(ore_xml).resolve()
     root = ET.parse(ore_xml).getroot()
     setup_blocks = root.findall("./Setup")
@@ -172,7 +172,15 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
     if request is not None and output_dir != request.output_root:
         raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
 
-    if request is not None:
+    if dispatch.capability == "curvebuilding_discount_ratio":
+        from ingot.adapters.curvebuilding_discountratio_cli import available_report_contents
+
+        if dispatch.prepared_result is None:
+            raise ValueError("DiscountRatio dispatch did not prepare a source-bound result")
+        report_names = tuple(
+            filename for filename, _ in available_report_contents(dispatch.prepared_result)
+        )
+    elif request is not None:
         report_names = _minimal_setup_report_names(request)
     else:
         report_names = _ordinary_report_names(root)
@@ -250,6 +258,27 @@ def _ordinary_run(ore_xml: Path) -> int:
             raise ValueError(dispatch.error or "invalid supported ORE request")
         configuration = _plan_ordinary_publication(ore_xml, dispatch)
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
+            if dispatch.capability == "curvebuilding_discount_ratio":
+                from ingot.adapters.curvebuilding_discountratio_cli import (
+                    run_discountratio_reports,
+                )
+
+                manifest = run_discountratio_reports(
+                    dispatch.prepared_result, configuration.output_dir)
+                if manifest.get("ordinary_request_complete") is True:
+                    message = "Computed requested deterministic analytics."
+                    _write_cli_log(ore_xml, status="complete", message=message,
+                                   configuration=configuration)
+                    print(f"INGOT priced requested deterministic analytics; wrote outputs to "
+                          f"{manifest.get('output_path', 'configured outputPath')}.")
+                    return 0
+                unavailable = manifest.get("unavailable_report_details", ())
+                remaining = "; ".join(f"{name}: {reason}" for name, reason in unavailable)
+                message = f"Original request remains incomplete ({remaining})."
+                _write_cli_log(ore_xml, status="incomplete", message=message,
+                               configuration=configuration)
+                return _error(f"INGOT computed available raw reports; {message}")
+
             from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
 
             manifest = run_original_minimal_setup_cli(ore_xml, request=dispatch.request)

@@ -25,7 +25,7 @@ ORIGINAL_ENTRYPOINTS = (
 )
 
 
-def test_original_eleven_entrypoints_dispatch_only_minimal_setup_to_bounded_capability():
+def test_original_eleven_entrypoints_dispatch_source_bounded_capabilities():
     for relative in ORIGINAL_ENTRYPOINTS:
         entrypoint = ORE_ROOT / relative
         assert entrypoint.is_file(), f"missing original ORE entrypoint {relative}"
@@ -34,6 +34,10 @@ def test_original_eleven_entrypoints_dispatch_only_minimal_setup_to_bounded_capa
         if relative == "Examples/MinimalSetup/Input/ore.xml":
             assert decision.status is EngineCapabilityStatus.RESOLVED
             assert decision.request is not None
+        elif relative == "Examples/CurveBuilding/Input/ore_discountratio_eur.xml":
+            assert decision.status is EngineCapabilityStatus.RESOLVED
+            assert decision.capability == "curvebuilding_discount_ratio"
+            assert decision.prepared_result is not None
         else:
             assert decision.status is EngineCapabilityStatus.NOT_APPLICABLE, relative
             assert decision.request is None
