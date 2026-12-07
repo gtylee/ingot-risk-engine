@@ -3,8 +3,10 @@ from datetime import date
 import QuantLib as ql
 import pytest
 
+from ingot.market_builders import resettable_cross_currency as resettable_module
 from ingot.market_builders.resettable_cross_currency import (
     ResettableBasisQuote,
+    bootstrap_resettable_cross_currency_basis_curve,
     resettable_cross_currency_basis_cashflows,
     value_resettable_cross_currency_basis,
 )
@@ -100,6 +102,58 @@ def test_resettable_fx_orientation_must_match_leg_currencies():
             reference_index=reference_index, reset_index=reset_index,
             source_discount=source, target_discount=target,
         )
+
+
+def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch):
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.JointCalendar(
+        ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom(),
+        ql.JoinHolidays,
+    )
+    start = calendar.advance(asof, 2, ql.Days)
+    reference = ql.Euribor(ql.Period(3, ql.Months), ql.YieldTermStructureHandle(source))
+    reset = ql.USDLibor(ql.Period(3, ql.Months), ql.YieldTermStructureHandle(target))
+    quotes = []
+    for years in (2, 3):
+        maturity = start + ql.Period(years, ql.Years)
+        valuation = value_resettable_cross_currency_basis(
+            source_currency="EUR", target_currency="USD",
+            fx_source_currency="EUR", fx_target_currency="USD",
+            spot_conversion=1.2, reset_reference_date=start,
+            start_date=start, maturity_date=maturity, settlement_days=2,
+            calendar=calendar, fx_calendar=calendar,
+            roll=ql.ModifiedFollowing, coupon_tenor=ql.Period(3, ql.Months),
+            reference_index=reference, reset_index=reset,
+            source_discount=source, target_discount=target,
+        )
+        quotes.append(ResettableBasisQuote(f"{years}Y", f"{years}Y", valuation.fair_spread))
+
+    prepared = []
+    original = resettable_module.prepare_resettable_schedule
+
+    def count_preparation(*args, **kwargs):
+        prepared.append((args[0], args[1]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(resettable_module, "prepare_resettable_schedule", count_preparation)
+    base_node = calendar.advance(asof, ql.Period(6, ql.Months), ql.ModifiedFollowing)
+    curve, evidence = bootstrap_resettable_cross_currency_basis_curve(
+        asof=asof, base_dates=(asof, base_node),
+        base_discounts=(1.0, source.discount(base_node)), quotes=tuple(quotes),
+        source_currency="EUR", target_currency="USD",
+        fx_source_currency="EUR", fx_target_currency="USD",
+        spot_conversion=1.2, reset_reference_date=start, settlement_days=2,
+        calendar=calendar, fx_calendar=calendar, roll=ql.ModifiedFollowing,
+        coupon_tenor=ql.Period(3, ql.Months), reference_index=reference,
+        reset_index=reset, fixed_source_discount=source, fixed_target_discount=target,
+        calibrate_currency="EUR", day_counter=ql.Actual365Fixed(),
+    )
+
+    assert len(prepared) == len(quotes) == 2
+    assert len(evidence) == 2
+    assert max(abs(row.residual) for row in evidence) < 1e-10
+    assert curve.referenceDate() == asof
 
 
 def test_resettable_helper_cashflow_kernel_accepts_configured_gbp_usd_roles():
