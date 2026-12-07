@@ -1,10 +1,12 @@
 """Raw source CCS valuation diagnostics without native output replay."""
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 import pytest
 import QuantLib as ql
 
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
 
 
@@ -78,6 +80,40 @@ def test_at_par_coupon_and_corrected_source_valuations(diagnostic):
         "XCCY_Swap_EUR_USD": -20_880_020.288262807,
         "XCCY_Swap_EUR_USD_RESET": -19_582_998.606429365,
     }, abs=1e-6)
+
+
+def test_diagnostic_reuses_selected_usd6m_object_and_rejects_alternate_role(monkeypatch):
+    if not ENTRY.is_file():
+        pytest.skip("pinned raw Exposure entrypoint unavailable")
+    market = assemble_exposure_market(ENTRY)
+    import ingot.adapters.scenario_inputs.exposure_ccs_diagnostic as diagnostic_module
+
+    def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError("CCS pricing rebuilt a supplied source market")
+
+    monkeypatch.setattr(diagnostic_module, "assemble_exposure_market", unexpected_rebuild)
+    result = price_original_exposure_ccs(ENTRY, market=market)
+    assert result.source_sha256["USD6M_quote_keys"] == market.curve_quote_key_sha256["USD6M"]
+    assert market.roles["pricing"].index_curves["USD-LIBOR-6M"] is (
+        market.usd6m_projection_closure.usd6m)
+
+    pricing = market.roles["pricing"]
+    selector = pricing.selector
+    objects = dict(selector.objects)
+    index_mapping = objects["IndexForwardingCurves"]
+    selected = dict(index_mapping.values)
+    selected["USD-LIBOR-6M"] = "Yield/USD/USD3M"
+    objects["IndexForwardingCurves"] = replace(index_mapping, values=selected)
+    alternate_selector = replace(selector, objects=objects)
+    alternate_indexes = dict(pricing.index_curves)
+    alternate_indexes["USD-LIBOR-6M"] = market.available_curves["Yield/USD/USD3M"]
+    alternate_pricing = replace(pricing, selector=alternate_selector,
+                                index_curves=alternate_indexes)
+    alternate_roles = dict(market.roles)
+    alternate_roles["pricing"] = alternate_pricing
+    alternate_market = replace(market, roles=alternate_roles)
+    with pytest.raises(ValueError, match="USD6M source does not match selected projection role"):
+        price_original_exposure_ccs(ENTRY, market=alternate_market)
 
 
 def test_global_coupon_mode_restored():

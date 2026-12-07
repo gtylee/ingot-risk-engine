@@ -135,13 +135,27 @@ def test_changed_engine_source_is_outside_pinned_diagnostic_scope(tmp_path):
 
 
 @pytest.mark.skipif(not (INPUT / "ore_ccs.xml").is_file(), reason="pinned ORE source unavailable")
-def test_ccs_requires_fx_spot_and_unbuilt_usd6m_projection():
+def test_ccs_binds_configured_usd6m_projection_and_dependencies():
     result = assemble_exposure_market(INPUT / "ore_ccs.xml")
     pricing = result.roles["pricing"]
     assert pricing.fx_spots["EURUSD"] > 0
     assert pricing.index_curves["EUR-EURIBOR-3M"] is not None
     assert pricing.index_curves["EUR-EURIBOR-6M"] is not None
-    assert "pricing:IndexForwardingCurves:USD-LIBOR-6M:Yield/USD/USD6M" in pricing.missing
+    assert pricing.missing == ()
+    closure = result.usd6m_projection_closure
+    assert closure is not None
+    assert pricing.selector.objects["IndexForwardingCurves"].values[
+        "USD-LIBOR-6M"] == "Yield/USD/USD6M"
+    assert pricing.index_curves["USD-LIBOR-6M"] is result.available_curves["Yield/USD/USD6M"]
+    assert closure.usd1d is result.available_curves["Yield/USD/USD1D"]
+    assert closure.usd3m is result.available_curves["Yield/USD/USD3M"]
+    assert result.curve_quote_key_sha256["USD6M"] == closure.quote_key_sha256
+    assert pricing.discount_curves["USD"] is result.available_curves["Yield/USD/USD-IN-EUR"]
+    assert pricing.discount_curves["USD"] is not closure.usd1d
+    stale_quote_keys = dict(result.curve_quote_key_sha256)
+    stale_quote_keys["USD6M"] = "0" * 64
+    with pytest.raises(ValueError, match="USD6M closure, selected dependencies and provenance differ"):
+        replace(result, curve_quote_key_sha256=stale_quote_keys)
 
 
 @pytest.mark.skipif(not (INPUT / "ore_swaption.xml").is_file(), reason="pinned ORE source unavailable")

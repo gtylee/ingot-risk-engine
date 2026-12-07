@@ -10,8 +10,6 @@ import QuantLib as ql
 
 from ingot.curve_views import ContinuousCurveView
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources
-from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.adapters.scenario_inputs.exposure_ccs_path_pricing import price_exposure_ccs_paths
@@ -54,12 +52,8 @@ def setup():
     if not ENTRY.is_file() or not ORE.exists():
         pytest.skip("pinned raw Exposure CCS inputs unavailable")
     market = assemble_exposure_market(ENTRY)
-    shared = (ENTRY.parent / "../../Input").resolve()
     book = compile_exposure_ccs(_raw("Examples/Exposure/Input/portfolio_ccs.xml"),
                                 _raw("Examples/Input/conventions.xml"))
-    usd6 = build_exposure_usd6m_closure(ExposureUsdSources(
-        shared / "curveconfig.xml", shared / "conventions.xml",
-        shared / "market_20160205.txt", ASOF))
 
     def view(name, curve):
         def discount(t):
@@ -74,9 +68,8 @@ def setup():
               for ccy, curve in pricing.discount_curves.items()}
     projections = {name: view(f"projection:{name}", curve)
                    for name, curve in pricing.index_curves.items()}
-    projections["USD-LIBOR-6M"] = view("projection:USD-LIBOR-6M", usd6.usd6m)
     spot = pricing.local_to_eur("USD")
-    deterministic = price_original_exposure_ccs(ENTRY)
+    deterministic = price_original_exposure_ccs(ENTRY, market=market)
     return book, curves, projections, market, spot, deterministic
 
 
@@ -133,12 +126,21 @@ def test_zero_vol_limit_matches_independent_deterministic_ccs(zero_vol_path_valu
     assert paths.identity.measure == DOMESTIC_BANK_ACCOUNT
 
 
-def test_deterministic_report_population_reuses_bound_path_marks(setup):
+def test_deterministic_report_population_reuses_bound_path_marks(setup, monkeypatch):
     book, curves, projections, market, spot, _ = setup
     models, paths = _paths(setup, alpha=0.004, fx_vol=0.04, count=2)
     values = _price_ccs(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
-    population = build_original_exposure_ccs_reports(ENTRY, path_values=values)
+    import ingot.adapters.report_inputs.exposure_ccs_report as report_module
+    price = report_module.price_original_exposure_ccs
+
+    def require_shared_market(entrypoint, *, market=None):
+        assert market is setup[3]
+        return price(entrypoint, market=market)
+
+    monkeypatch.setattr(report_module, "price_original_exposure_ccs", require_shared_market)
+    population = build_original_exposure_ccs_reports(
+        ENTRY, path_values=values, market=market)
     assert population.path_values is values
     assert population.path_values.marks_eur["XCCY_Swap_EUR_USD_RESET"] is (
         values.marks_eur["XCCY_Swap_EUR_USD_RESET"])
@@ -266,7 +268,7 @@ def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
     source_hashes = dict(market.source_sha256)
     source_hashes["fixingDataFile"] = "0" * 64
     unbound_fixing_source = replace(market, source_sha256=source_hashes)
-    with pytest.raises(ExposureCCSPathError, match="historical fixings differ"):
+    with pytest.raises(ExposureCCSPathError, match="source market is stale"):
         _price_ccs(book, paths, models, curves, projections,
                                  initial_fx_spot=spot, source_market=unbound_fixing_source)
     context_fixings = ExposureScenarioContext(

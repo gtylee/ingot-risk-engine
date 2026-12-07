@@ -16,8 +16,7 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources
-from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.cashflows.amounts import discounted_cashflow_value, signed_coupon_amount
 
@@ -151,28 +150,32 @@ def _reset_source_fx(fixing_day: date, asof: date, spot_usd_per_eur: float,
     return 1.0 / eur_per_usd
 
 
-def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
+def price_original_exposure_ccs(
+    ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
+) -> ExposureCCSDiagnostic:
     """Value original CCS cashflows; return diagnostic, never analytic acceptance."""
-    market = assemble_exposure_market(ore_xml)
+    entrypoint = Path(ore_xml).resolve()
+    market = market or assemble_exposure_market(entrypoint)
+    if not isinstance(market, ExposureMarketAssembly) or market.entrypoint != entrypoint:
+        raise ExposureCCSPricingError("resolved Exposure CCS market identity differs")
+    market.assert_sources_unchanged()
     if market.entrypoint.stem != "ore_ccs":
         raise ExposureCCSPricingError("only original Exposure CCS entrypoint is supported")
     pricing = market.roles["pricing"]
-    expected_missing = ("pricing:IndexForwardingCurves:USD-LIBOR-6M:Yield/USD/USD6M",)
-    if pricing.missing != expected_missing:
+    if pricing.missing:
         raise ExposureCCSPricingError(f"unexpected selected market dependencies {pricing.missing}")
     paths = market.entrypoint.parent
     shared = (paths / "../../Input").resolve()
     portfolio = (paths / "portfolio_ccs.xml").read_bytes()
     conventions = (shared / "conventions.xml").read_bytes()
     book = compile_exposure_ccs(portfolio, conventions)
-    usd6 = build_exposure_usd6m_closure(ExposureUsdSources(
-        shared / "curveconfig.xml", shared / "conventions.xml",
-        shared / "market_20160205.txt", market.asof))
     usd_selector = pricing.selector.objects["IndexForwardingCurves"].values.get("USD-LIBOR-6M")
-    if usd_selector != "Yield/USD/USD6M" or usd6.asof != market.asof:
+    usd6 = market.usd6m_projection_closure
+    if (usd_selector != "Yield/USD/USD6M" or usd6 is None
+            or usd6.asof != market.asof
+            or pricing.index_curves.get("USD-LIBOR-6M") is not usd6.usd6m):
         raise ExposureCCSPricingError("USD6M source does not match selected projection role")
     projections = dict(pricing.index_curves)
-    projections["USD-LIBOR-6M"] = usd6.usd6m
     fixings_path = shared / "fixings_20160205.txt"
     fixings = _fixings(fixings_path, market.asof)
     eur_discount = pricing.discount_curves["EUR"]
@@ -244,6 +247,6 @@ def price_original_exposure_ccs(ore_xml: Path) -> ExposureCCSDiagnostic:
     hashes = dict(market.source_sha256)
     hashes.update({"portfolio_ccs.xml": book.source_sha256,
                    "fixings_20160205.txt": sha256(fixings_path.read_bytes()).hexdigest(),
-                   "USD6M_quote_keys": usd6.quote_key_sha256})
+                   "USD6M_quote_keys": market.curve_quote_key_sha256["USD6M"]})
     return ExposureCCSDiagnostic(tuple(rows), totals, hashes,
                                  max(residuals, default=0.0))

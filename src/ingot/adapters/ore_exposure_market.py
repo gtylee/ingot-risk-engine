@@ -30,6 +30,7 @@ from ingot.adapters.market_inputs.exposure_fx_vol import (ExposureFxVolSources,
                               build_exposure_eurusd_fx_vol)
 from ingot.adapters.ore_exposure_eur6m import build_exposure_eur6m_closure
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
+from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.adapters.market_inputs.exposure_usd_in_eur import ExposureUsdInEurSources, build_exposure_usd_in_eur_closure
 from ingot.adapters.ore_exposure_market_types import (
     ExposureMarketAssembly, ExposureMarketAssemblyError, ExposureRoleMarket,
@@ -179,6 +180,29 @@ def assemble_exposure_market(
     }
     quote_key_digests = {"USD-IN-EUR": cross.quote_key_sha256,
                          "USD1D/USD3M": usd.quote_key_sha256}
+    usd6m_projection_closure = None
+    usd6m_reference = "Yield/USD/USD6M"
+    usd6m_selected = any(
+        role.objects["IndexForwardingCurves"].values.get(index) == usd6m_reference
+        for role in roles.values() for index in required_indexes
+    )
+    if usd6m_selected:
+        if (type(usd.usd3m) is not type(cross.usd3m)
+                or tuple(usd.usd3m.nodes()) != tuple(cross.usd3m.nodes())):
+            raise ExposureMarketAssemblyError(
+                "USD3M dependency differs between selected USD curve closures")
+        usd6m_projection_closure = build_exposure_usd6m_closure(
+            ExposureUsdSources(*sources), base=usd, usd3m=cross.usd3m)
+        source_hashes = dict(usd6m_projection_closure.source_sha256)
+        expected_hashes = dict(usd.source_sha256)
+        if source_hashes != expected_hashes:
+            raise ExposureMarketAssemblyError("USD6M and selected USD curve sources differ")
+        if (usd6m_projection_closure.usd1d is not usd.usd1d
+                or usd6m_projection_closure.usd3m is not cross.usd3m):
+            raise ExposureMarketAssemblyError(
+                "USD6M recipe did not retain its selected USD1D and USD3M dependencies")
+        available[usd6m_reference] = usd6m_projection_closure.usd6m
+        quote_key_digests["USD6M"] = usd6m_projection_closure.quote_key_sha256
     if "EUR-EURIBOR-6M" in required_indexes:
         eur6m = build_exposure_eur6m_closure(
             *sources[:3], paths["marketConfigFile"], asof, roles["pricing"])
@@ -279,7 +303,8 @@ def assemble_exposure_market(
         available_fx_volatilities=volatilities,
         source_sha256=digests, curve_quote_key_sha256=quote_key_digests,
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
-        cubic_optionlet_diagnostic=cubic_optionlets)
+        cubic_optionlet_diagnostic=cubic_optionlets,
+        usd6m_projection_closure=usd6m_projection_closure)
     assembly.assert_sources_unchanged()
     return assembly
 

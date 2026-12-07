@@ -72,6 +72,29 @@ def test_basis_implied_spread_repriced_from_frozen_curve(closure):
         else: ql.IborCoupon.createIndexedCoupons()
 
 
+def test_usd6m_recipe_reuses_selected_usd1d_and_usd3m_closure(monkeypatch):
+    if not SOURCES.curveconfig.exists():
+        pytest.skip('pinned Exposure source snapshot unavailable')
+    base = build_exposure_usd_closure(SOURCES)
+    import ingot.adapters.market_inputs.exposure_usd6m as usd6m_module
+
+    def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError('USD6M recipe rebuilt an already resolved USD dependency')
+
+    monkeypatch.setattr(usd6m_module, 'build_exposure_usd_closure', unexpected_rebuild)
+    reused = usd6m_module.build_exposure_usd6m_closure(
+        SOURCES, base=base, usd3m=base.usd3m)
+    assert reused.usd1d is base.usd1d
+    assert reused.usd3m is base.usd3m
+    with pytest.raises(ExposureUsd6mSourceError, match='selected USD3M dependency differs'):
+        usd6m_module.build_exposure_usd6m_closure(
+            SOURCES, base=base, usd3m=base.usd1d)
+    stale_hashes = tuple((name, '0' * 64) for name, _ in base.source_sha256)
+    with pytest.raises(ExposureUsd6mSourceError, match='shared USD dependency closure differs'):
+        usd6m_module.build_exposure_usd6m_closure(
+            SOURCES, base=replace(base, source_sha256=stale_hashes))
+
+
 def test_source_pin_and_date_fail_closed(tmp_path):
     if not SOURCES.curveconfig.exists():
         pytest.skip('pinned Exposure source snapshot unavailable')

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdSources,
+from ingot.adapters.market_inputs.exposure_usd import (ExposureUsdClosure, ExposureUsdSources,
     build_exposure_usd_closure, _PINNED_SHA256, _period, _date)
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
@@ -108,10 +108,27 @@ def _curve(days: list[ql.Date], dfs: list[float]) -> ql.YieldTermStructure:
     return DiscountCurveNodes.from_quantlib(days, dfs).to_quantlib(ql.Actual365Fixed())
 
 
-def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mClosure:
+def build_exposure_usd6m_closure(
+    sources: ExposureUsdSources, *, base: ExposureUsdClosure | None = None,
+    usd3m: ql.YieldTermStructure | None = None,
+) -> ExposureUsd6mClosure:
     """Bootstrap the source-selected USD6M deposit/FRA/basis recipe."""
     spec, quotes = _validate(sources)
-    base = build_exposure_usd_closure(sources)
+    if base is None:
+        base = build_exposure_usd_closure(sources)
+    else:
+        expected_hashes = {
+            name: sha256(getattr(sources, name).read_bytes()).hexdigest()
+            for name in ("curveconfig", "conventions", "market")
+        }
+        if (base.asof != sources.asof or dict(base.source_sha256) != expected_hashes
+                or base.usd1d.referenceDate() != ql.Date.from_date(sources.asof)
+                or base.usd3m.referenceDate() != ql.Date.from_date(sources.asof)):
+            raise ExposureUsd6mSourceError("shared USD dependency closure differs from selected sources")
+    selected_usd3m = base.usd3m if usd3m is None else usd3m
+    if (type(selected_usd3m) is not type(base.usd3m)
+            or tuple(selected_usd3m.nodes()) != tuple(base.usd3m.nodes())):
+        raise ExposureUsd6mSourceError("selected USD3M dependency differs from the configured base curve")
     segments = {segment.segment_type: segment for segment in spec.helper_segments}
     basis_segment = segments["Tenor Basis Swap"]
     terms = basis_segment.tenor_basis
@@ -153,7 +170,7 @@ def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mCl
             # QuantExt helper may choose a later latest-relevant-date pillar;
             # native off-pillar curve equality is not asserted here.
             maturity = fair_tenor_basis_quote(
-                tenor, _curve(dates, dfs), base.usd3m, base.usd1d, asof,
+                tenor, _curve(dates, dfs), selected_usd3m, base.usd1d, asof,
                 terms, spec.index_overrides)[0]
             if maturity <= dates[-1]:
                 raise ExposureUsd6mSourceError('basis pillar dates do not increase')
@@ -161,7 +178,7 @@ def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mCl
             def fair(log_df: float) -> float:
                 return fair_tenor_basis_quote(
                     tenor, _curve(dates + [maturity], dfs + [exp(log_df)]),
-                    base.usd3m, base.usd1d, asof, terms,
+                    selected_usd3m, base.usd1d, asof, terms,
                     spec.index_overrides)[1]
             try:
                 solved, _ = solve_bisection(
@@ -183,7 +200,7 @@ def build_exposure_usd6m_closure(sources: ExposureUsdSources) -> ExposureUsd6mCl
         hashes = tuple((role,sha256(getattr(sources,role).read_bytes()).hexdigest())
                        for role in ('curveconfig','conventions','market'))
         key_hash = sha256('\n'.join(x.key for x in pillars).encode()).hexdigest()
-        return ExposureUsd6mClosure(sources.asof,curve,base.usd1d,base.usd3m,
+        return ExposureUsd6mClosure(sources.asof,curve,base.usd1d,selected_usd3m,
                                     tuple(pillars),hashes,key_hash)
     finally:
         settings.evaluationDate = old_date

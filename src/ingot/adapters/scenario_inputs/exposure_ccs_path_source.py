@@ -11,10 +11,10 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_exposure_market_types import (
+    ExposureMarketAssembly, ExposureMarketAssemblyError,
+)
 from ingot.adapters.ore_exposure_market import _PINNED_FIXINGS_SHA256
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources
-from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.domestic_transition import DomesticGaussianSpec
 from ingot.simulation.lgm import DiscountCurve, parameter_fingerprint
@@ -135,9 +135,20 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
             or source_market.source_sha256.get("portfolioFile") != book.source_sha256
             or source_market.source_sha256.get("conventionsFile") != book.fx_convention_sha256):
         raise ExposureCCSPathError("pinned raw Exposure CCS market inputs are required")
-    expected_missing = ("pricing:IndexForwardingCurves:USD-LIBOR-6M:Yield/USD/USD6M",)
-    if source_market.roles["pricing"].missing != expected_missing:
-        raise ExposureCCSPathError("Exposure CCS selected pricing dependencies differ")
+    try:
+        source_market.assert_sources_unchanged()
+    except ExposureMarketAssemblyError as exc:
+        raise ExposureCCSPathError("Exposure CCS source market is stale") from exc
+    pricing = source_market.roles["pricing"]
+    usd6m = source_market.usd6m_projection_closure
+    selector = pricing.selector.objects["IndexForwardingCurves"].values.get("USD-LIBOR-6M")
+    if (pricing.missing or selector != "Yield/USD/USD6M" or usd6m is None
+            or source_market.available_curves.get(selector) is not usd6m.usd6m
+            or pricing.index_curves.get("USD-LIBOR-6M") is not usd6m.usd6m
+            or usd6m.usd1d is not source_market.available_curves.get("Yield/USD/USD1D")
+            or usd6m.usd3m is not source_market.available_curves.get("Yield/USD/USD3M")
+            or source_market.curve_quote_key_sha256.get("USD6M") != usd6m.quote_key_sha256):
+        raise ExposureCCSPathError("Exposure CCS selected USD6M projection dependencies differ")
     observed_fixings, fixing_source_sha256, _ = _source_fixings(source_market)
     if (paths.model_spec_fingerprint != model_spec_fingerprint(models)
             or paths.model_fingerprints != tuple(parameter_fingerprint(models.ir_params[c])
@@ -165,13 +176,8 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
                               source_market.roles["pricing"].local_to_eur("USD"),
                               rtol=0, atol=1e-12)):
         raise ExposureCCSPathError("path FX must be EUR per USD and match the declared source spot")
-    source_discounts = source_market.roles["pricing"].discount_curves
-    projection_source = dict(source_market.roles["pricing"].index_curves)
-    input_dir = (source_market.entrypoint.parent / "../../Input").resolve()
-    usd6 = build_exposure_usd6m_closure(ExposureUsdSources(
-        input_dir / "curveconfig.xml", input_dir / "conventions.xml",
-        input_dir / "market_20160205.txt", source_market.asof))
-    projection_source["USD-LIBOR-6M"] = usd6.usd6m
+    source_discounts = pricing.discount_curves
+    projection_source = dict(pricing.index_curves)
     fx_calendar = ql.JointCalendar(ql.TARGET(),
         ql.UnitedStates(ql.UnitedStates.Settlement), ql.UnitedKingdom())
     projection_dates = set(dates)

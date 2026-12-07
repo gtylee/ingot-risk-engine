@@ -12,6 +12,7 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
+from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure
 from ingot.adapters.ore_exposure_source import ExposureSimulationSource
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets
 from ingot.market_types import ResolvedMarketRole
@@ -70,6 +71,7 @@ class ExposureMarketAssembly:
     product_types: tuple[str, ...]
     curve_report_blockers: tuple[str, ...]
     cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
+    usd6m_projection_closure: ExposureUsd6mClosure | None = None
 
     def __post_init__(self) -> None:
         required_files = {
@@ -89,6 +91,22 @@ class ExposureMarketAssembly:
                for reference, value in spots.items()):
             raise ValueError("Exposure FX spot references and values must be valid")
         fx_volatilities = dict(self.available_fx_volatilities)
+        usd6m = self.usd6m_projection_closure
+        if usd6m is None:
+            if "Yield/USD/USD6M" in available or "USD6M" in self.curve_quote_key_sha256:
+                raise ValueError("USD6M curve and provenance must be bound together")
+        else:
+            expected_usd6m_sources = {
+                "curveconfig": self.source_sha256.get("curveConfigFile"),
+                "conventions": self.source_sha256.get("conventionsFile"),
+                "market": self.source_sha256.get("marketDataFile"),
+            }
+            if (usd6m.asof != self.asof or dict(usd6m.source_sha256) != expected_usd6m_sources
+                    or available.get("Yield/USD/USD6M") is not usd6m.usd6m
+                    or available.get("Yield/USD/USD1D") is not usd6m.usd1d
+                    or available.get("Yield/USD/USD3M") is not usd6m.usd3m
+                    or self.curve_quote_key_sha256.get("USD6M") != usd6m.quote_key_sha256):
+                raise ValueError("USD6M closure, selected dependencies and provenance differ")
         for role in self.roles.values():
             for section, bound in (("DiscountingCurves", role.discount_curves),
                                    ("IndexForwardingCurves", role.index_curves)):

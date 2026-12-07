@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Mapping
 import xml.etree.ElementTree as ET
 import QuantLib as ql
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import (
     CCSValuedFlow,
     ExposureCCSDiagnostic,
@@ -34,6 +35,7 @@ from ingot.adapters.report_inputs.exposure_ccs_types import ExposureCCSReportErr
 
 def build_original_exposure_ccs_reports(
     ore_xml: Path, *, path_values: ExposureCCSPathValues | None = None,
+    market: ExposureMarketAssembly | None = None,
 ) -> ExposureCCSReportPopulation:
     """Compute reports and optionally retain already-computed CCS path marks."""
     entrypoint = Path(ore_xml).resolve()
@@ -51,7 +53,7 @@ def build_original_exposure_ccs_reports(
 
     # Validate the configured report capability before running the valuation.
     try:
-        diagnostic = price_original_exposure_ccs(entrypoint)
+        diagnostic = price_original_exposure_ccs(entrypoint, market=market)
     except Exception as exc:
         raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
 
