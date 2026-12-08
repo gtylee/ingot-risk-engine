@@ -21,9 +21,10 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
     assert len(result.dates) == 82
     assert set(result.exercises) == {"EuropeanSwaptionPhysical", "EuropeanSwaptionPhysicalPremium",
                                     "Swaption", "CallableSwap", "BermudanSwaptionPhysical",
-                                    "EuropeanSwaptionCash", "EuropeanSwaptionCashPremium"}
+                                    "EuropeanSwaptionCash", "EuropeanSwaptionCashPremium",
+                                    "BermudanSwaptionCash"}
     assert set(result.marks) == set(result.exercises) | {"ForwardSwap", "Swap", "ShortSwap"}
-    assert set(result.excluded) == {"BermudanSwaptionCash", "AmericanSwaptionCash", "AmericanSwaptionPhysical"}
+    assert set(result.excluded) == {"AmericanSwaptionCash", "AmericanSwaptionPhysical"}
     assert result.complete_netting_sets == ("CPTY_B",)
     for exercise in result.exercises.values():
         assert exercise.effective_dates == tuple(
@@ -37,6 +38,18 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
     bermudan = result.exercises["BermudanSwaptionPhysical"]
     if paths == 128:
         assert set(bermudan.exercise_event_by_path) == {-1,0,1,2,3,4}
+    cash_bermudan = result.exercises["BermudanSwaptionCash"]
+    assert cash_bermudan.exercise_event_by_path == bermudan.exercise_event_by_path
+    assert cash_bermudan.effective_dates == bermudan.effective_dates
+    for path, event in enumerate(cash_bermudan.exercise_event_by_path):
+        if event < 0:
+            np.testing.assert_allclose(cash_bermudan.marks[:,path], bermudan.marks[:,path], atol=1.e-7)
+        else:
+            row = bisect_left(result.dates, cash_bermudan.notice_dates[event])
+            np.testing.assert_allclose(cash_bermudan.marks[:row,path], bermudan.marks[:row,path], atol=1.e-7)
+            assert np.all(cash_bermudan.marks[row:,path] == 0)
+    assert result.maturity_by_trade["BermudanSwaptionCash"] == cash_bermudan.notice_dates[-1]
+    assert result.marks["BermudanSwaptionCash"][0,0] == pytest.approx(1156405.375, abs=.15)
     calibration = result.bermudan_calibrations["BermudanSwaptionPhysical"]
     assert len(calibration.instruments) == 5
     assert len(calibration.fit.alpha_values) == 5
@@ -109,3 +122,22 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
             scoped_xva = next(row for row in xva_rows if row["#TradeId"] == tid)
             for field in ("CVA","BaselEPE","BaselEEPE"):
                 assert float(scoped_xva[field]) == pytest.approx(float(native_xva[field]), abs=.011)
+
+        # Numeric LGM Bermudan continuation is an explicitly approximate
+        # reconstruction, so compare exercise-state identity and economic
+        # materiality rather than representing the residual as bitwise parity.
+        tid = "BermudanSwaptionCash"
+        oracle = {(int(row["DateIndex"]), int(row["Sample"])): row
+                  for row in raw if row["#Id"] == tid}
+        assert len(oracle) == 81*paths+1
+        native = np.array([[float(oracle[i,j+1]["Value"]) for j in range(paths)]
+                           for i in range(1,82)])
+        actual = result.deflated_marks[tid][1:]
+        np.testing.assert_equal(native == 0, actual == 0)
+        relative_rmse = np.sqrt(np.mean((actual-native)**2)/np.mean(native**2))
+        assert relative_rmse < 2e-4
+        native_xva = next(row for row in csv.DictReader(
+            Path(native_path).with_name("xva.csv").read_text().splitlines())
+            if row["#TradeId"] == tid)
+        scoped_xva = next(row for row in xva_rows if row["#TradeId"] == tid)
+        assert float(scoped_xva["CVA"]) == pytest.approx(float(native_xva["CVA"]), rel=5e-4)

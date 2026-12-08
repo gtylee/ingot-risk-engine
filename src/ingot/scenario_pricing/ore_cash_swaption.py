@@ -1,4 +1,4 @@
-"""Cash-settled European swaption values on an ORE observation grid.
+"""Immediate cash-settled swaption values on an ORE observation grid.
 
 Par-yield cash settlement uses the effective forward and fixed-leg day count
 to construct a separate annuity. Cash delivery does not leave a residual swap.
@@ -91,31 +91,40 @@ def cash_european_continuation(
     return normal_option_continuation(underlying_marks, physical, normal_stddev) * ratio
 
 
-def apply_cash_observation_exercise(*, dates: Sequence[date], notice: date,
-                                    payment_date: date, continuation: np.ndarray,
-                                    residual_marks: np.ndarray, long: bool) -> ObservationExerciseMarks:
-    """Report native immediate-cash exercise on the same observation policy.
+def apply_cash_observation_exercise(*, dates: Sequence[date], notices: Sequence[date],
+                                    payment_dates: Sequence[date], continuation: np.ndarray,
+                                    residual_marks: Sequence[np.ndarray], long: bool) -> ObservationExerciseMarks:
+    """Report native immediate cash exercise on the observation grid.
 
-    ORE maps notice to lower_bound(grid), tests the residual holder NPV, but
-    once the same-date payment has occurred reports zero option exposure.
-    No cash settlement payment is fabricated from the next-grid residual.
+    ORE maps each notice to lower_bound(grid), tests the residual holder NPV
+    against live continuation, and reports zero option exposure once the
+    same-date payment has occurred. Subsequent notices are no longer active
+    for exercised paths. No settlement payment is fabricated from a next-grid
+    residual mark or a cached previous-observation value.
     """
-    dates = tuple(dates)
-    if payment_date != notice:
+    dates, notices = tuple(dates), tuple(notices)
+    if tuple(payment_dates) != notices:
         raise ValueError("cash observation exercise only represents immediate settlement")
     values = np.array(continuation, dtype=float, copy=True)
-    residual = np.asarray(residual_marks, dtype=float)
+    residual = tuple(np.asarray(value, dtype=float) for value in residual_marks)
     if (values.ndim != 2 or values.shape[0] != len(dates) or not values.shape[1]
-            or residual.shape != values.shape or not np.isfinite(residual).all()
+            or len(residual) != len(notices)
+            or any(value.shape != values.shape or not np.isfinite(value).all() for value in residual)
             or not np.isfinite(values).all() or np.any(values < 0)
             or type(long) is not bool):
         raise ValueError("cash exercise requires aligned nonnegative option and signed residual marks")
-    row = effective_exercise_rows(dates, (notice,))[0]
+    rows = effective_exercise_rows(dates, notices)
+    if rows[-1] is not None and np.any(values[rows[-1]:] != 0):
+        raise ValueError("cash option continuation must be zero after its last notice")
     selected = np.full(values.shape[1], -1, dtype=int)
-    if row is not None:
-        selected[(residual[row] > 0) & (residual[row] > values[row])] = 0
-        values[row:] = 0
+    for event, row in enumerate(rows):
+        if row is None:
+            continue
+        intrinsic = residual[event][row]
+        decision = (selected < 0) & (intrinsic > 0) & (intrinsic > values[row])
+        selected[decision] = event
+        values[row:, decision] = 0
     values *= 1.0 if long else -1.0
     values.setflags(write=False)
-    return ObservationExerciseMarks(dates, (notice,), (dates[row] if row is not None else None,),
+    return ObservationExerciseMarks(dates, notices, tuple(dates[row] if row is not None else None for row in rows),
                                     tuple(int(v) for v in selected), values)

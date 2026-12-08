@@ -56,6 +56,9 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
     output["observation_exercise_coverage.json"] = json.dumps({
         "scope": run.scope,
         "complete_portfolio": not run.excluded,
+        "coverage_meaning": "priced source coverage, not independent numerical acceptance",
+        "strict_parity_claim": False,
+        "trade_specific_bermudan_models": sorted(run.bermudan_calibrations),
         "included_trades": sorted(trade_to_net),
         "excluded_trades": dict(run.excluded),
         "complete_netting_sets": sorted(complete),

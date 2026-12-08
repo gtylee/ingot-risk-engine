@@ -51,8 +51,8 @@ def test_wrong_premium_currency_is_rejected():
 
 
 def _cash_contract(trade):
-    from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_cash_european_swaption_trade
-    return resolve_ore_cash_european_swaption_trade(trade, asof=ASOF,
+    from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_cash_exercise_trade
+    return resolve_ore_cash_exercise_trade(trade, asof=ASOF,
         calendar_resolver=lambda _: ql.TARGET(),
         day_counter_resolver=day_counter, index_resolver=make_index)
 
@@ -72,7 +72,7 @@ def test_cash_european_source_defaults_and_premium_and_explicit_collateralized_p
 
 
 @pytest.mark.parametrize("field,value,error", [
-    ("Style", "Bermudan", "European"),
+    ("Style", "American", "American exercise requires"),
     ("NoticePeriod", "2D", "immediate exercise settlement"),
     ("MidCouponExercise", "true", "broken coupons"),
     ("PremiumPayDate", "2026-03-02", "premium after"),
@@ -87,4 +87,24 @@ def test_cash_european_source_rejects_unrepresented_settlement(field,value,error
         node = ET.SubElement(option, field)
     node.text = value
     with pytest.raises(ValueError, match=error):
+        _cash_contract(trade)
+
+
+def test_cash_bermudan_resolves_same_immediate_notices_as_physical_and_rejects_delayed_premium():
+    trade = ET.parse(FIXTURE).getroot().find("./Trade[@id='BermudanSwaptionCash']")
+    case = _cash_contract(trade)
+    assert case.terms.style.value == "Bermudan"
+    assert len(case.terms.notice_dates) == 5
+    assert case.terms.notice_dates == case.terms.option_payment_dates
+    option = trade.find(".//OptionData")
+    for field,value in (("PremiumAmount","1000"),("PremiumCurrency","EUR"),
+                        ("PremiumPayDate","2026-03-01")):
+        ET.SubElement(option,field).text = value
+    with pytest.raises(ValueError, match="premium after"):
+        _cash_contract(trade)
+
+
+def test_valid_american_cash_terms_are_outside_european_bermudan_slice():
+    trade = ET.parse(FIXTURE).getroot().find("./Trade[@id='AmericanSwaptionCash']")
+    with pytest.raises(ValueError, match="European/Bermudan"):
         _cash_contract(trade)

@@ -89,13 +89,30 @@ def test_cash_exercise_at_first_observation_is_not_physical_residual(long):
     notice = date(2026, 5, 2)
     continuation = np.array([[30, 20], [25, 18], [0, 0], [0, 0]])
     residual = np.array([[10, -20], [15, -10], [100, -200], [55, -50]])
-    result = apply_cash_observation_exercise(dates=dates, notice=notice, payment_date=notice,
-        continuation=continuation, residual_marks=residual, long=long)
+    result = apply_cash_observation_exercise(dates=dates, notices=(notice,), payment_dates=(notice,),
+        continuation=continuation, residual_marks=(residual,), long=long)
     assert result.effective_dates == (dates[2],)
     assert result.exercise_event_by_path == (0, -1)
     np.testing.assert_equal(result.marks[:2], continuation[:2] * (1 if long else -1))
     np.testing.assert_equal(result.marks[2:], 0)
     assert not result.marks.flags.writeable
+    invalid = continuation.copy()
+    invalid[-1] = 1.
+    with pytest.raises(ValueError, match="zero after its last notice"):
+        apply_cash_observation_exercise(dates=dates, notices=(notice,), payment_dates=(notice,),
+            continuation=invalid, residual_marks=(residual,), long=long)
     with pytest.raises(ValueError, match="immediate settlement"):
-        apply_cash_observation_exercise(dates=dates, notice=notice, payment_date=dates[-1],
-            continuation=continuation, residual_marks=residual, long=long)
+        apply_cash_observation_exercise(dates=dates, notices=(notice,), payment_dates=(dates[-1],),
+            continuation=continuation, residual_marks=(residual,), long=long)
+
+def test_bermudan_cash_stops_only_exercised_paths_at_first_successful_notice():
+    dates = _ConditionalDiscountMarket.dates
+    notices = (date(2026, 3, 2), date(2026, 5, 2))
+    continuation = np.array([[30, 20, 25], [25, 18, 15], [0, 0, 0], [0, 0, 0]])
+    residual = np.array([[10, -20, 0], [30, 10, -12], [100, 30, -5], [55, 50, 50]])
+    result = apply_cash_observation_exercise(
+        dates=dates, notices=notices, payment_dates=notices,
+        continuation=continuation, residual_marks=(residual, residual), long=True)
+    assert result.effective_dates == (dates[1], dates[2])
+    assert result.exercise_event_by_path == (0, 1, -1)
+    np.testing.assert_equal(result.marks, [[30,20,25],[0,18,15],[0,0,0],[0,0,0]])

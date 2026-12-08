@@ -21,7 +21,7 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_physical_exercise import (
-    resolve_ore_cash_european_swaption_trade, resolve_ore_physical_exercise_trade,
+    resolve_ore_cash_exercise_trade, resolve_ore_physical_exercise_trade,
 )
 from ingot.adapters.scenario_inputs.exposure_exercise_source import _source_credit
 from ingot.adapters.scenario_inputs.bermudan_trade_calibration import TradeBermudanCalibration, fit_trade_bermudan
@@ -100,7 +100,7 @@ def _volatility_inputs(assembly, currency):
 
 
 def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int | None = None) -> ObservationExerciseExposure:
-    """Reprice represented physical and immediate-European-cash exercise at native observations."""
+    """Reprice represented physical and immediate-cash exercise at native observations."""
     run = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     assembly, market = run.assembly, run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
@@ -158,7 +158,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 live[tid] = compile(u, tid, payer=u.payer)
             else:
                 settlement = (trade.findtext("./SwaptionData/OptionData/Settlement") or "Cash").strip()
-                resolver_fn = (resolve_ore_cash_european_swaption_trade
+                resolver_fn = (resolve_ore_cash_exercise_trade
                     if kind == "Swaption" and settlement in {"Cash", "C"}
                     else resolve_ore_physical_exercise_trade)
                 item = resolver_fn(trade, asof=asof, **resolver)
@@ -211,6 +211,9 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
             notices = item.terms.notice_dates
             flows = flow_map[key]
             if item.terms.style == ExerciseStyle.BERMUDAN:
+                # ORE NumericLgmMultiLegOptionEngine uses the same residual
+                # swap continuation for cash and physical settlement. Delivery
+                # semantics diverge only in OptionWrapper after exercise.
                 fit = fit_trade_bermudan(assembly, market, item,
                                          max(flow.pay_date for flow in flows))
                 trade_models[tid] = fit
@@ -237,9 +240,10 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                     continuation = normal_option_continuation(underlying_marks[key], annuity, vol)
                 continuation[np.asarray([day >= notice for day in dates])] = 0
             if item.terms.settlement == ExerciseSettlement.CASH:
-                result = apply_cash_observation_exercise(dates=dates, notice=notices[0],
-                            payment_date=item.terms.option_payment_dates[0], continuation=continuation,
-                            residual_marks=underlying_marks[residuals[0]], long=item.long)
+                result = apply_cash_observation_exercise(dates=dates, notices=notices,
+                            payment_dates=item.terms.option_payment_dates, continuation=continuation,
+                            residual_marks=tuple(underlying_marks[residual] for residual in residuals),
+                            long=item.long)
             else:
                 result = apply_observation_exercise(dates=dates, notices=notices, continuation=continuation,
                              residual_marks=tuple(underlying_marks[residual] for residual in residuals), long=item.long)
