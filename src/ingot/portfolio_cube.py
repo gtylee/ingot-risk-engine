@@ -130,14 +130,12 @@ class PortfolioValuationCube:
             return discounted
         if view != "ordinary_overlay":
             raise ValueError("deflated view must be simulation or ordinary_overlay")
-        raw = self.marks.marks.array
-        values = tuple(
-            tuple(
-                (self.ordinary_t0[t], *(
-                    float(value) + self.ordinary_t0[t] - float(raw[t, p, 0])
-                    for value in path[1:]))
-                for p, path in enumerate(trade))
-            for t, trade in enumerate(discounted.values.array))
+        # Preserve the original add-then-subtract rounding (not a
+        # precomputed correction) and set ordinary t0 separately.
+        ordinary = np.asarray(self.ordinary_t0, dtype=float)[:, None, None]
+        values = discounted.values.array + ordinary
+        values -= self.marks.marks.array[:, :, :1]
+        values[:, :, 0] = ordinary[:, :, 0]
         return DiscountedMarkCube(discounted.trade_ids, discounted.dates, values,
                                   discounted.currency, discounted.clock_id,
                                   discounted.path_ids, discounted.identity)

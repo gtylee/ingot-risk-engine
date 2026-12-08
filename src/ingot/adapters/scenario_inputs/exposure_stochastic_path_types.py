@@ -69,7 +69,7 @@ class ExposureStochasticPathValues:
     def trade_mark_cube(self) -> TradeMarkCube:
         """Return the source-ordered marks in canonical trade/path/date order."""
         return TradeMarkCube(self.trade_ids, self.dates,
-            tuple(tuple(map(tuple, self.marks_eur[trade].T)) for trade in self.trade_ids),
+            np.stack([self.marks_eur[trade].T for trade in self.trade_ids]),
             "EUR", self.identity.day_counter, self.identity.path_ids, self.identity)
 
     def deflated_gain(self, trade_id: str, paths: DomesticGaussianPaths) -> np.ndarray:

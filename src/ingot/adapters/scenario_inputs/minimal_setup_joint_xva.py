@@ -325,8 +325,7 @@ def run_minimal_setup_joint_xva(
     ids, dates, identity = paths.identity.path_ids, paths.grid.calendar_dates, paths.identity
     mark_cube = TradeMarkCube(
         (contract.trade_id,), dates,
-        (tuple(tuple(float(value) for value in marks[:, path])
-               for path in range(path_count)),),
+        marks.T[None, :, :],
         "EUR", paths.grid.model_clock, ids, identity)
     cube = PortfolioValuationCube(
         mark_cube, NettingAssignments((contract.trade_id,), ("CPTY_A",)),

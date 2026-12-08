@@ -63,7 +63,7 @@ def bind_stochastic_fx_exposure_credit(
         raise ValueError("credit provenance must explicitly identify its source kind")
     values = scenario.values
     marks = TradeMarkCube((scenario.trade.trade_id,), dates,
-                          (tuple(tuple(float(x) for x in path) for path in values.marks.T),),
+                          values.marks.T[None, :, :],
                           "USD", identity.day_counter, identity.path_ids, identity)
     bank_account = np.exp(scenario.paths.log_domestic_account)
     numeraires = numeraire_paths_from_date_path(dates, bank_account,

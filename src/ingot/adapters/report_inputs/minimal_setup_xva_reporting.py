@@ -169,15 +169,10 @@ def _cube_at_ore_precision(
         raise TypeError("ORE cube precision must be an explicit boolean")
     if use_double_precision_cubes:
         return cube
-    values = tuple(
-        tuple(
-            tuple(value if date_index == 0 else float(np.float32(value))
-                  for date_index, value in enumerate(path))
-            for path in trade
-        )
-        for trade in cube.values
-    )
-    if any(not math.isfinite(value) for trade in values for path in trade for value in path):
+    values = cube.values.array.copy()
+    with np.errstate(over="ignore", invalid="ignore"):
+        values[:, :, 1:] = values[:, :, 1:].astype(np.float32)
+    if not np.isfinite(values).all():
         raise ValueError("float-backed ORE cube conversion produced a non-finite mark")
     return DiscountedMarkCube(
         cube.trade_ids, cube.dates, values, cube.currency, cube.clock_id,

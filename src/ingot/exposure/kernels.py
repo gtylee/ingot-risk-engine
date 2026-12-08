@@ -103,10 +103,13 @@ class NumerairePaths:
 def numeraire_paths_from_date_path(dates: Sequence[date], values: Sequence[Sequence[float]],
                                   *, clock_id: str, identity: ScenarioIdentity) -> NumerairePaths:
     """Adapt simulator layout [date, path] to the canonical [path, date] layout."""
-    rows = tuple(tuple(row) for row in values)
-    if len(rows) != len(dates) or not rows or any(len(row) != len(identity.path_ids) for row in rows):
+    try:
+        rows = np.asanyarray(values)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("simulator numeraire input must have [date, path] dimensions") from exc
+    if rows.shape != (len(dates), len(identity.path_ids)):
         raise ValueError("simulator numeraire input must have [date, path] dimensions")
-    return NumerairePaths(tuple(dates), tuple(zip(*rows)), clock_id, identity.path_ids, identity)
+    return NumerairePaths(tuple(dates), rows.T, clock_id, identity.path_ids, identity)
 
 
 def numeraire_paths_from_scenario(paths, currency: str) -> NumerairePaths:
@@ -268,16 +271,19 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
     Full identity, ordered paths, date grid, clock and measure currency must
     agree. Collateral calculations use the raw input type instead.
     """
+    if not isinstance(cube, TradeMarkCube) or not isinstance(numeraires, NumerairePaths):
+        raise TypeError("deflation requires raw TradeMarkCube and NumerairePaths")
     if cube.dates != numeraires.dates or cube.clock_id != numeraires.clock_id:
         raise ValueError("mark and numeraire date/clock grids must match")
     if cube.identity != numeraires.identity:
         raise ValueError("mark and numeraire path identities must match in order")
     if cube.currency.upper() != numeraires.identity.measure_currency:
         raise ValueError("mark currency must match scenario measure currency")
-    raw, num = cube.marks.array, numeraires.values.array
-    return DiscountedMarkCube(cube.trade_ids, cube.dates, tuple(
-        tuple(tuple(float(v) / float(num[p, d]) for d, v in enumerate(path))
-              for p, path in enumerate(trade)) for trade in raw),
+    # Each mark is divided once in float64 on aligned axes. The immutable
+    # output constructor rejects overflow/nonfinite results, as before.
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        values = np.divide(cube.marks.array, numeraires.values.array[None, :, :])
+    return DiscountedMarkCube(cube.trade_ids, cube.dates, values,
         cube.currency, cube.clock_id, cube.path_ids, cube.identity)
 
 
@@ -299,7 +305,12 @@ def _aggregate_profile_values(
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
         epe, ene, pfe = [], [], []
         for d in range(ndates):
-            marks = [sum(float(values[i, p, d]) for i in inds) for p in range(npaths)]
+            # Materialize only this netting/date slice as Python floats.
+            # This preserves the former scalar sum order (including CPython's
+            # compensation) without repeated NumPy-scalar conversion or a
+            # second full boxed cube.
+            rows = values[inds, :, d].tolist()
+            marks = [sum(row[p] for row in rows) for p in range(npaths)]
             epe.append(sum(max(v, 0.0) for v in marks) / npaths)
             ene.append(sum(max(-v, 0.0) for v in marks) / npaths)
             idx = int(math.floor(quantile * (npaths - 1) + 0.5))

@@ -216,7 +216,7 @@ def run_native_scenario(request: AnalyticsRequest,
     marks = price_lgm_swap_path_marks(_bindings(request, flows, market))
     assignments = _netting(request)
     raw = TradeMarkCube(assignments.trade_ids, marks.dates,
-                        tuple(marks.marks[trade].T for trade in assignments.trade_ids),
+                        np.stack([marks.marks[trade].T for trade in assignments.trade_ids]),
                         paths.base_currency, paths.grid.model_clock, paths.path_ids, paths.identity)
     deflated = deflate_marks(raw, numeraire_paths_from_scenario(paths, paths.measure_currency))
     quantile = request.scenario.pfe_quantile

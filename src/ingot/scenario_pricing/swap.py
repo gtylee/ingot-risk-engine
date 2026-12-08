@@ -180,7 +180,7 @@ def to_trade_mark_cube(result: SwapPathValues, trade_id: str,
     mark_currency = result.identity.base_currency if currency is None else currency.upper()
     if mark_currency != result.identity.base_currency:
         raise ValueError("path marks must be in scenario base currency")
-    return TradeMarkCube((trade_id,), result.dates, (tuple(map(tuple, result.values.T)),),
+    return TradeMarkCube((trade_id,), result.dates, result.values.T[None, :, :],
                          mark_currency, result.identity.day_counter,
                          result.identity.path_ids, result.identity)
 

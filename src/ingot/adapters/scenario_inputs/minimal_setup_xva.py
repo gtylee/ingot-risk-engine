@@ -222,7 +222,7 @@ def run_minimal_setup_swap_xva(
     values = price_minimal_setup_swap_paths(contract, actual, paths, eur_params)
     ids = paths.identity.path_ids
     marks = TradeMarkCube((contract.trade_id,), grid_dates,
-                          (tuple(tuple(float(x) for x in row) for row in values.marks_eur.T),),
+                          values.marks_eur.T[None, :, :],
                           "EUR", "ACT/365F", ids, paths.identity)
     assignments = NettingAssignments((contract.trade_id,), ("CPTY_A",))
     payments = tuple(sorted(zip(contract.rows, values.paid_coupons),

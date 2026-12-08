@@ -93,9 +93,8 @@ def _mark_cube(trade_ids, dates, mark_paths, identity) -> TradeMarkCube:
         array = np.asarray(mark_paths[trade_id], dtype=float)
         if array.shape != (len(dates), npath) or not np.isfinite(array).all():
             raise ValueError(f"{trade_id} raw source marks must have finite [date,path] axes")
-        cube.append(tuple(tuple(float(array[row, path]) for row in range(len(dates)))
-                           for path in range(npath)))
-    return TradeMarkCube(ids, tuple(dates), tuple(cube), identity.base_currency,
+        cube.append(array.T)
+    return TradeMarkCube(ids, tuple(dates), np.stack(cube), identity.base_currency,
                          identity.day_counter, identity.path_ids, identity)
 
 

@@ -32,12 +32,7 @@ def _cube_layout(
     if tuple(marks.marks) != ids or marks.identity != identity:
         raise ValueError("priced swap set or path identity differs from source portfolio")
     # Convert [date,path] into the exposure contract's [trade,path,date] axes.
-    values = tuple(
-        tuple(tuple(float(marks.marks[trade.trade_id][date_index, path_index])
-                    for date_index in range(len(marks.dates)))
-              for path_index in range(len(identity.path_ids)))
-        for trade in trades
-    )
+    values = np.stack([marks.marks[trade.trade_id].T for trade in trades])
     return TradeMarkCube(ids, marks.dates, values, identity.base_currency,
                          identity.day_counter, identity.path_ids, identity)
 
@@ -45,16 +40,13 @@ def _cube_layout(
 def _discounted_cube(raw: TradeMarkCube, market: LgmScenarioMarket) -> DiscountedMarkCube:
     values = []
     for trade in raw.marks:
-        by_date = tuple(
-            market.deflate(np.asarray([trade[path][date_index]
-                                       for path in range(len(raw.path_ids))]), day)
+        by_date = np.stack([
+            market.deflate(trade[:, date_index], day)
             for date_index, day in enumerate(raw.dates)
-        )
-        values.append(tuple(tuple(float(by_date[date_index][path])
-                                  for date_index in range(len(raw.dates)))
-                            for path in range(len(raw.path_ids))))
+        ])
+        values.append(by_date.T)
     return DiscountedMarkCube(
-        raw.trade_ids, raw.dates, tuple(values), raw.currency, raw.clock_id,
+        raw.trade_ids, raw.dates, np.stack(values), raw.currency, raw.clock_id,
         raw.path_ids, raw.identity,
     )
 
@@ -80,14 +72,12 @@ def _daily_projection(
         deflated_grid = np.asarray(deflated.values[trade_index], dtype=float).T
         projected_deflated = _flat_forward_daily(deflated_grid, grid_dates, daily_dates)
         projected_raw = projected_deflated * numeraire_daily
-        discounted_daily.append(tuple(tuple(float(x) for x in path)
-                                      for path in projected_deflated.T))
-        raw_daily.append(tuple(tuple(float(x) for x in path)
-                               for path in projected_raw.T))
-    raw_cube = TradeMarkCube(raw.trade_ids, daily_dates, tuple(raw_daily), raw.currency,
+        discounted_daily.append(projected_deflated.T)
+        raw_daily.append(projected_raw.T)
+    raw_cube = TradeMarkCube(raw.trade_ids, daily_dates, np.stack(raw_daily), raw.currency,
                              raw.clock_id, raw.path_ids, raw.identity)
     deflated_cube = DiscountedMarkCube(
-        raw.trade_ids, daily_dates, tuple(discounted_daily), raw.currency,
+        raw.trade_ids, daily_dates, np.stack(discounted_daily), raw.currency,
         raw.clock_id, raw.path_ids, raw.identity,
     )
     daily_numeraires = numeraire_paths_from_date_path(

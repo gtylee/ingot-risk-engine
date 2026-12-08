@@ -162,7 +162,7 @@ def run_minimal_setup_ore_compatibility(native_input: Path, pinned_input: Path,
         credit_market.cpty_recovery,credit_market.bank_recovery,"ACT/ACT-ISDA",
         "pinned MinimalSetup source CPTY_A/BANK survival on ORE observation dates")
     cube=TradeMarkCube((contract.trade_id,),dates,
-        (tuple(tuple(float(v) for v in marks[:,p]) for p in range(path_count)),),
+        marks.T[None, :, :],
         "EUR","ACT/ACT-ISDA",stream.path_ids,identity)
     numeraires=numeraire_paths_from_date_path(dates,nums,
         clock_id="ACT/ACT-ISDA",identity=identity)

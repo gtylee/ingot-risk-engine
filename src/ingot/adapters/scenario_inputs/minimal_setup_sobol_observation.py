@@ -243,7 +243,7 @@ def run_minimal_setup_sobol_observation(native_input: Path, pythonore_input: Pat
         credit_market.cpty_recovery,credit_market.bank_recovery,"ACT/360",
         "pinned MinimalSetup CPTY_A/BANK; observation endpoint default approximation")
     cube=TradeMarkCube((contract.trade_id,),dates,
-        (tuple(tuple(float(v) for v in marks[:,p]) for p in range(path_count)),),
+        marks.T[None, :, :],
         "EUR","ACT/360",paths.path_ids,identity)
     profiles=aggregate_exposures(deflate_marks(cube,numeraire_paths_from_scenario(paths,"EUR")),
         NettingAssignments((contract.trade_id,),("CPTY_A",)))["CPTY_A"]

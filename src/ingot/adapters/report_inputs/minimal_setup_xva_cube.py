@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 import math
+
+import numpy as np
 from typing import TYPE_CHECKING
 from ingot.exposure.kernels import (DiscountedMarkCube, NettingAssignments,
                                     aggregate_exposures, numeraire_paths_from_date_path)
@@ -64,10 +66,8 @@ def _source_discounted_cube(run: "MinimalSetupSwapXvaDiagnostic",
     # Re-enter the path-result's own binding check. The saved cube and values
     # must also agree byte-for-byte with the source pricing result.
     values.deflated_gain(paths)
-    for path_index, path in enumerate(portfolio.marks.marks[0]):
-        for date_index, mark in enumerate(path):
-            if mark != float(values.marks_eur[date_index, path_index]):
-                raise ValueError("MinimalSetup path marks were altered after source pricing")
+    if not np.array_equal(portfolio.marks.marks[0], values.marks_eur.T):
+        raise ValueError("MinimalSetup path marks were altered after source pricing")
     if (not math.isclose(values.ordinary_t0, portfolio.ordinary_t0[0],
                          rel_tol=0.0, abs_tol=1e-10)
             or any(path[0] != portfolio.marks.marks[0][0][0]
@@ -81,10 +81,10 @@ def _source_discounted_cube(run: "MinimalSetupSwapXvaDiagnostic",
             or paths.identity.measure_currency != "EUR"):
         raise ValueError("MinimalSetup path clock or EUR measure differs from its source run")
 
-    full_numeraire_date_path = tuple(
-        tuple(math.exp(float(paths.log_domestic_account[di, pi]))
-              for pi in range(len(paths.identity.path_ids)))
-        for di in range(len(grid_dates)))
+    full_numeraire_date_path = np.fromiter(
+        (math.exp(float(value)) for value in paths.log_domestic_account.flat),
+        dtype=float, count=paths.log_domestic_account.size,
+    ).reshape(paths.log_domestic_account.shape)
     full_numeraires = numeraire_paths_from_date_path(
         grid_dates, full_numeraire_date_path, clock_id=paths.grid.model_clock,
         identity=paths.identity)
@@ -103,11 +103,7 @@ def _source_discounted_cube(run: "MinimalSetupSwapXvaDiagnostic",
 
     report_dates = (ASOF, *run.observation_dates)
     positions = tuple(grid_dates.index(day) for day in report_dates)
-    selected_values = (tuple(
-        tuple(tuple(all_dates_discounted.values[0][path_index][index]
-                    for index in positions)
-              for path_index in range(len(paths.identity.path_ids)))
-    ),)
+    selected_values = all_dates_discounted.values.array[:, :, positions]
     return DiscountedMarkCube((source.trade_id,), report_dates, selected_values,
                               "EUR", paths.grid.model_clock, paths.identity.path_ids,
                               paths.identity)

@@ -167,8 +167,7 @@ def build_endpoint_xva_report(
 
     cube = TradeMarkCube(
         ids, dates,
-        tuple(tuple(tuple(float(x) for x in row) for row in marks_by_trade[trade].T)
-              for trade in ids),
+        np.stack([marks_by_trade[trade].T for trade in ids]),
         identity.base_currency, identity.day_counter, identity.path_ids, identity,
     )
     raw_profile = aggregate_raw_exposures(
@@ -176,9 +175,7 @@ def build_endpoint_xva_report(
     credit_indices = tuple(indices[day] for day in credit.dates)
     credit_cube = TradeMarkCube(
         ids, credit.dates,
-        tuple(tuple(tuple(float(marks_by_trade[trade][i, path])
-                          for i in credit_indices)
-                    for path in range(len(identity.path_ids))) for trade in ids),
+        np.stack([marks_by_trade[trade][list(credit_indices)].T for trade in ids]),
         identity.base_currency, identity.day_counter, identity.path_ids, identity,
     )
     account = np.exp(paths.log_domestic_account[list(credit_indices)])

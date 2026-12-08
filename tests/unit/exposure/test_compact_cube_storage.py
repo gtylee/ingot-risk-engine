@@ -105,3 +105,54 @@ def test_numeraires_and_deflation_keep_identity_and_double_arithmetic():
         replace(numeraires, values=((1., 0., 1.), (1., 1., 1.), (1., 1., 1.)))
     with pytest.raises(ValueError, match="normalized"):
         replace(numeraires, values=((.8, 1., 1.), (1., 1., 1.), (1., 1., 1.)))
+
+
+def test_compact_aggregation_preserves_scalar_reduction_and_pfe_exactly():
+    from math import floor
+    from ingot.exposure import NettingAssignments, aggregate_raw_exposures
+
+    # Adversarial cancellation, large offsets, subnormal and signed zero
+    # alongside differently ordered paths. Keep the exact original Python
+    # scalar algorithm, including changes to sum across Python versions.
+    ids = ("large", "tiny", "offset", "hedge")
+    values = np.array([
+        [[1e16, -1e16, 3.], [2e16, 1., -0.], [1e16, 1e16, 1e-300]],
+        [[1., -1., -3.], [2., -2., +0.], [3., 2., -1e-300]],
+        [[-1e16, 1e16, -0.], [-2e16, 1., -0.], [-1e16, -1e16, +0.]],
+        [[-4., 8., 0.], [-3., -5., -0.], [9., 0., 1e-300]],
+    ])
+    cube = TradeMarkCube(ids, DATES, values, "EUR", "ACT/365F", PATHS, IDENTITY)
+    labels = ("ns", "ns", "ns", "other")
+    assignments = NettingAssignments(ids, labels)
+    boxed = values.tolist()
+    for q in (0., .5, .95, 1.):
+        actual = aggregate_raw_exposures(cube, assignments, quantile=q)
+        for net in ("ns", "other"):
+            inds = [i for i, label in enumerate(labels) if label == net]
+            marks = [[sum(boxed[i][p][d] for i in inds) for p in range(len(PATHS))]
+                     for d in range(len(DATES))]
+            expected = (
+                tuple(sum(max(v, 0.) for v in row) / len(PATHS) for row in marks),
+                tuple(sum(max(-v, 0.) for v in row) / len(PATHS) for row in marks),
+                tuple(max(sorted(row)[floor(q*(len(PATHS)-1)+.5)], 0.) for row in marks),
+            )
+            for field, wanted in zip(("epe", "ene", "pfe"), expected, strict=True):
+                assert tuple(v.hex() for v in getattr(actual[net], field)) == tuple(
+                    v.hex() for v in wanted)
+
+
+def test_native_precision_boundary_keeps_distinct_t0_and_future_storage():
+    from ingot.adapters.report_inputs.minimal_setup_xva_reporting import _cube_at_ore_precision
+    from ingot.adapters.scenario_inputs.exposure_swap_mark_run import store_native_swap_cube
+
+    values = np.broadcast_to(np.array([1.123456789, -.123456789, .987654321]), SHAPE)
+    cube = DiscountedMarkCube(IDS, DATES, values, "EUR", "ACT/365F", PATHS, IDENTITY)
+    expected = values.astype(np.float32).astype(np.float64)
+    swapped = store_native_swap_cube(cube)
+    minimal = _cube_at_ore_precision(cube, use_double_precision_cubes=False)
+    np.testing.assert_array_equal(swapped.values, expected)
+    expected[:, :, 0] = values[:, :, 0]
+    np.testing.assert_array_equal(minimal.values, expected)
+    assert _cube_at_ore_precision(cube, use_double_precision_cubes=True) is cube
+    with pytest.raises(TypeError, match="raw TradeMarkCube"):
+        deflate_marks(cube, NumerairePaths(DATES, np.ones((3,3)), "ACT/365F", PATHS, IDENTITY))
