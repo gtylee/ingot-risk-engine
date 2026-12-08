@@ -10,6 +10,7 @@ adjustment that the ordinary discounting engine does not apply.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from contextlib import contextmanager
 from datetime import date
 from math import isfinite
 from types import MappingProxyType
@@ -21,7 +22,7 @@ from ingot.curve_views import curve_fingerprint
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
 from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
-from ingot.scenario_pricing.lgm_conditional_bonds import RowBondCache
+from ingot.scenario_pricing.lgm_conditional_bonds import RowBondCache, RowVectorCache
 from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F, DiscountCurve, parameter_fingerprint
@@ -68,6 +69,7 @@ class LgmScenarioMarket:
     _clock: LgmMarketClock = field(init=False, repr=False, compare=False)
     _moving_curve: MovingLgmCurveGrid = field(init=False, repr=False, compare=False)
     _row_bonds: RowBondCache = field(init=False, repr=False, compare=False)
+    _row_vectors: RowVectorCache = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         paths, spec = self.paths, self.spec
@@ -146,6 +148,7 @@ class LgmScenarioMarket:
                            MappingProxyType(conditional_projections))
         object.__setattr__(self, "_clock", LgmMarketClock(paths, spec))
         object.__setattr__(self, "_row_bonds", RowBondCache())
+        object.__setattr__(self, "_row_vectors", RowVectorCache())
         object.__setattr__(self, "_moving_curve", MovingLgmCurveGrid(
             paths, spec, self.discount_curves, self.projection_curves,
             self.conditional_discount_curves, self.conditional_projection_curves,
@@ -176,9 +179,11 @@ class LgmScenarioMarket:
                      maturity_date: date) -> tuple[int, float, float]:
         return self._clock.coordinates(currency, valuation_date, maturity_date)
 
+    @contextmanager
     def reuse_bonds_by_row(self):
         """Bounded exact-date bond reuse for one source-bound pricing session."""
-        return self._row_bonds.session()
+        with self._row_bonds.session(), self._row_vectors.session():
+            yield
 
     def conditional_bond(self, currency: str, valuation_date: date,
                          maturity_date: date, *, curve: DiscountCurve | None = None) -> np.ndarray:
@@ -198,6 +203,10 @@ class LgmScenarioMarket:
     def forward_rate(self, index: str, valuation_date: date, value_date: date,
                      maturity_date: date, accrual: float) -> np.ndarray:
         """Project a simple named-index fixing from the moved ORE curve."""
+        return self._row_vectors.vector(valuation_date, ("forward", index, value_date, maturity_date, accrual),
+            lambda: self._forward_rate(index, valuation_date, value_date, maturity_date, accrual))
+
+    def _forward_rate(self, index, valuation_date, value_date, maturity_date, accrual):
         binding = self.projection_curves.get(index)
         if binding is None:
             raise ValueError(f"no selected LGM projection curve for index {index}")
@@ -217,10 +226,14 @@ class LgmScenarioMarket:
                 value_date: date) -> np.ndarray:
         """Return quote units per base unit from the exact path date."""
         base, quote = base_currency.upper(), quote_currency.upper()
+        return self._row_vectors.vector(value_date, ("spot", base, quote),
+            lambda: self._fx_spot(base, quote, value_date))
+
+    def _fx_spot(self, base, quote, value_date):
         if base == quote:
             raise ValueError("FX spot requires distinct currencies")
         try:
-            row = self.paths.grid.calendar_dates.index(value_date)
+            row = self._clock.row(value_date)
         except ValueError as exc:
             raise ValueError("FX spot date must be on the exact scenario grid") from exc
         for factor in self.spec.fx_factors:
@@ -289,8 +302,7 @@ class LgmScenarioMarket:
         code = currency.upper()
         if code not in self.spec.currencies:
             raise ValueError(f"no configured LGM rate factor for {code}")
-        if valuation_date not in self.paths.grid.calendar_dates:
-            raise ValueError("valuation date is not on the exact LGM scenario grid")
+        self._clock.row(valuation_date)
         local = np.asarray(amount, dtype=float)
         if local.ndim == 0:
             local = np.full(len(self.paths.path_ids), float(local))
@@ -301,9 +313,9 @@ class LgmScenarioMarket:
             result.setflags(write=False)
             return result
         discount = self.conditional_bond(code, valuation_date, payment_date)
-        conversion = (np.ones(len(self.paths.path_ids)) if code == self.measure_currency else
-                      self.fx_spot(code, self.measure_currency, valuation_date))
-        result = local * discount * conversion
+        result = local * discount
+        if code != self.measure_currency:
+            result = result * self.fx_spot(code, self.measure_currency, valuation_date)
         if not np.isfinite(result).all():
             raise ValueError("raw conditional cashflow marks must be finite")
         result.setflags(write=False)
@@ -313,7 +325,7 @@ class LgmScenarioMarket:
                 valuation_date: date) -> np.ndarray:
         """Divide a raw mark by the bound native LGM numeraire exactly once."""
         try:
-            row = self.paths.grid.calendar_dates.index(valuation_date)
+            row = self._clock.row(valuation_date)
         except ValueError as exc:
             raise ValueError("numeraire date must be on the exact scenario grid") from exc
         mark = np.asarray(raw_measure_currency_mark, dtype=float)

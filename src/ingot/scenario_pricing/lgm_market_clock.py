@@ -21,6 +21,13 @@ class LgmMarketClock:
     def process_clock(self) -> str:
         return self.paths.grid.model_clock
 
+    def row(self, value_date: date) -> int:
+        """Exact indexed scenario row; never interpolate."""
+        try:
+            return self._rows[value_date]
+        except KeyError as exc:
+            raise ValueError("valuation date is not on the exact LGM scenario grid") from exc
+
     def process_time(self, value_date: date) -> float:
         """Return the exact native process coordinate for a grid date."""
         try:

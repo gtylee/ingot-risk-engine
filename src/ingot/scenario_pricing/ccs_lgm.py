@@ -97,7 +97,11 @@ def _reset_notional(reset: ResetNotional | None, currency: str,
     if currency == reset.foreign_currency:
         return np.full(count, reset.foreign_amount)
     quote = _reset_quote(reset, value_date, bindings, pseudo_fx)
-    return np.asarray([reset.amount(float(value)) for value in quote], dtype=float)
+    if not np.isfinite(quote).all() or np.any(quote <= 0):
+        raise ValueError("FX fixing must be finite and positive")
+    if reset.fx_base_currency == reset.domestic_currency:
+        return reset.foreign_amount / quote
+    return reset.foreign_amount * quote
 
 
 def _coupon_rate(coupon: CCSCoupon, value_date: date,

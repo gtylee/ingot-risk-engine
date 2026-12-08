@@ -116,3 +116,51 @@ class RowBondCache:
         self._entries[key] = (curve, payload)
         self._bytes += len(payload)
         return np.frombuffer(payload, dtype=np.float64)
+
+
+class RowVectorCache:
+    """Opt-in exact-date forward and FX vector memoization, bounded to one row."""
+
+    def __init__(self) -> None:
+        self._depth = 0
+        self._date = None
+        self._entries = OrderedDict()
+        self._bytes = 0
+
+    def _clear(self):
+        self._date = None
+        self._entries.clear()
+        self._bytes = 0
+
+    @contextmanager
+    def session(self):
+        if not self._depth:
+            self._clear()
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            if not self._depth:
+                self._clear()
+
+    def vector(self, value_date, key, compute):
+        if not self._depth:
+            return compute()
+        if value_date != self._date:
+            self._clear()
+            self._date = value_date
+        cached = self._entries.get(key)
+        if cached is not None:
+            self._entries.move_to_end(key)
+            return np.frombuffer(cached, dtype=np.float64)
+        value = compute()
+        if value.nbytes > _ROW_BOND_CACHE_MAX_BYTES:
+            return value
+        while self._entries and self._bytes + value.nbytes > _ROW_BOND_CACHE_MAX_BYTES:
+            _, old = self._entries.popitem(last=False)
+            self._bytes -= len(old)
+        payload = value.tobytes()
+        self._entries[key] = payload
+        self._bytes += len(payload)
+        return np.frombuffer(payload, dtype=np.float64)

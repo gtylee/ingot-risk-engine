@@ -649,3 +649,41 @@ def test_cached_bond_metadata_is_not_shared_across_calls():
         assert np.shares_memory(recovered, exposed)
         with pytest.raises(ValueError):
             recovered.setflags(write=True)
+
+
+def test_forward_and_fx_row_reuse_is_exact_bound_and_metadata_safe(monkeypatch):
+    market, _, _ = _market()
+    valuation, maturity = DATES[1], DATES[3]
+    args = ("USD-LIBOR-3M", valuation, DATES[2], maturity, .25)
+    forward = market.forward_rate(*args)
+    spot = market.fx_spot("USD", "EUR", valuation)
+    reverse = market.fx_spot("EUR", "USD", valuation)
+    calls = []
+    cls = type(market)
+    for name in ("_forward_rate", "_fx_spot"):
+        original = getattr(cls, name)
+        def observe(self, *args, _original=original, _name=name):
+            calls.append(_name)
+            return _original(self, *args)
+        monkeypatch.setattr(cls, name, observe)
+    with market.reuse_bonds_by_row():
+        exposed = market.forward_rate(*args)
+        first_spot = market.fx_spot("USD", "EUR", valuation)
+        exposed.shape = (1, len(market.paths.path_ids))
+        exposed.dtype = np.uint8
+        again = market.forward_rate(*args)
+        np.testing.assert_array_equal(again, forward)
+        np.testing.assert_array_equal(first_spot, spot)
+        assert np.shares_memory(again, exposed)
+        assert np.shares_memory(first_spot, market.fx_spot("USD", "EUR", valuation))
+        with pytest.raises(ValueError):
+            again.setflags(write=True)
+        np.testing.assert_array_equal(market.fx_spot("EUR", "USD", valuation), reverse)
+        assert calls == ["_forward_rate", "_fx_spot", "_fx_spot"]
+        different = market.forward_rate(*args[:-1], .5)
+        np.testing.assert_array_equal(different, forward / 2.)
+        market.fx_spot("USD", "EUR", DATES[2])
+        assert market._row_vectors._date == DATES[2]
+        np.testing.assert_array_equal(market.forward_rate(*args), forward)
+        assert calls.count("_forward_rate") == 3
+    assert not market._row_vectors._entries and market._row_vectors._bytes == 0

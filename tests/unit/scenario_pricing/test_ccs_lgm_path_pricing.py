@@ -441,3 +441,22 @@ def test_source_ccs_asof_rate_and_fx_fixing_forecast_then_update_not_freeze():
                               price_ccs_lgm_marks(projected).marks["CCS-ANALYTIC"][0])
     np.testing.assert_array_equal(price_ccs_lgm_marks(observed).marks["CCS-ANALYTIC"][1:],
                                   price_ccs_lgm_marks(projected).marks["CCS-ANALYTIC"][1:])
+
+
+def test_vector_fx_reset_preserves_scalar_orientation_and_rejects_bad_quotes(monkeypatch):
+    from ingot.scenario_pricing import ccs_lgm
+    from types import SimpleNamespace
+    market = _market()
+    reset = _book().contracts[0].coupons[0].reset_notional
+    bindings = SimpleNamespace(market=market)
+    count = len(market.paths.path_ids)
+    quote = np.linspace(.8, 1.4, count)
+    monkeypatch.setattr(ccs_lgm, "_reset_quote", lambda *args: quote)
+    for oriented in (reset, replace(reset, fx_base_currency="USD", fx_quote_currency="EUR")):
+        actual = ccs_lgm._reset_notional(oriented, "EUR", DATES[1], None, bindings, {})
+        expected = np.asarray([oriented.amount(float(x)) for x in quote])
+        np.testing.assert_array_equal(actual, expected)
+    for invalid in (0., -1., np.nan, np.inf):
+        quote[0] = invalid
+        with pytest.raises(ValueError, match="finite and positive"):
+            ccs_lgm._reset_notional(reset, "EUR", DATES[1], None, bindings, {})
