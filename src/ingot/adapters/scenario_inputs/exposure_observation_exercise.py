@@ -22,6 +22,8 @@ from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_physical_exercise_trade
 from ingot.adapters.scenario_inputs.exposure_exercise_source import _source_credit
+from ingot.adapters.scenario_inputs.bermudan_trade_calibration import TradeBermudanCalibration, fit_trade_bermudan
+from ingot.scenario_pricing.lgm_bermudan_convolution import native_bermudan_continuation
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
 from ingot.adapters.scenario_inputs.exposure_product_closeout import _mark_cube
 from ingot.conventions.daycounts import day_counter
@@ -50,7 +52,8 @@ class ObservationExerciseExposure:
     excluded: Mapping[str, str]
     numeraires: NumerairePaths
     source_sha256: Mapping[str, str]
-    scope: str = "native_observation_physical_european_and_linear_marks"
+    bermudan_calibrations: Mapping[str, TradeBermudanCalibration]
+    scope: str = "native_observation_physical_exercise_and_linear_marks"
 
 
 def _qdate(day):
@@ -83,7 +86,7 @@ def _volatility_inputs(assembly, currency):
 
 
 def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int | None = None) -> ObservationExerciseExposure:
-    """Reprice supported physical European exercise through native grid observations."""
+    """Reprice supported physical European/Bermudan exercise at native grid observations."""
     run = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     assembly, market = run.assembly, run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
@@ -129,31 +132,37 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 live[tid] = compile(u, tid, payer=u.payer)
             else:
                 item = resolve_ore_physical_exercise_trade(trade, asof=asof, **resolver)
-                if item.terms.style != ExerciseStyle.EUROPEAN or len(item.terms.notice_dates) != 1:
-                    raise ValueError("Bermudan continuation engine not represented in native observation lane")
+                if item.terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
+                    raise ValueError("native observation lane requires physical European or Bermudan")
                 if item.terms.exercise_fees:
                     raise ValueError("fee/penalty delivery not represented by native observation wrapper")
+                if item.terms.notice_period.unit != "D":
+                    raise ValueError("native observation exercise requires explicit day-based notice lag")
                 u = item.underlying
                 payer = option_underlying_payer(u.payer, long=item.long,
                     reverse_legs_for_long=u.reverse_option_legs_for_long)
-                notice = item.terms.notice_dates[0]
-                key = compile(u, tid+"/option", payer=payer, cutoff=notice)
-                residual = compile(u, tid+"/residual", payer=payer, cutoff=notice, previous=True)
-                options[tid] = (item, key, residual)
+                notices = item.terms.notice_dates
+                is_bermudan = item.terms.style == ExerciseStyle.BERMUDAN
+                key = compile(u, tid+"/option", payer=payer,
+                              cutoff=None if is_bermudan else notices[0])
+                residuals = tuple(compile(u, tid+f"/residual/{event}", payer=payer,
+                                          cutoff=notice, previous=True)
+                                  for event, notice in enumerate(notices))
+                options[tid] = (item, key, residuals)
                 if item.callable_swap:
                     live[tid] = compile(u, tid, payer=u.payer)
             assignments[tid] = ns
         except ValueError as exc:
             exclusions[tid] = str(exc)
             live.pop(tid,None); options.pop(tid,None)
-            for key in (tid, tid+"/option",tid+"/residual"):
+            for key in (tid, tid+"/option", *(key for key in flow_map if key.startswith(tid+"/residual/"))):
                 flow_map.pop(key,None); fixing_days.pop((key,1),None)
     if not options:
         raise ValueError("no supported physical European exercise source trades")
     # Report identities are contract IDs; internal synthetic residual IDs
     # must be distinct from all source trade IDs.
-    if any(key in all_assignments for tid, (_, option, residual) in options.items()
-           for key in (option, residual)):
+    if any(key in all_assignments for tid, (_, option, residuals) in options.items()
+           for key in (option, *residuals)):
         raise ValueError("internal observation residual identity collides with source trade ID")
     all_flows = tuple(flow for flows in flow_map.values() for flow in flows)
     live_indices = {flow.index for flow in all_flows if flow.index and flow.pay_date > asof}
@@ -163,25 +172,34 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
         fixing_days_by_leg={key:fixing_days[key] for key in active_legs},
         observed_fixings={key:value for key,value in fixings.items() if key[1] <= asof})
     underlying_marks = price_lgm_swap_path_marks(bound).marks
-    exercises, marks = {}, {}
+    exercises, marks, trade_models = {}, {}, {}
     count = len(market.paths.path_ids)
     for tid in assignments:
         value = np.zeros((len(dates), count), dtype=float)
         if tid in live:
             value += underlying_marks[live[tid]]
         if tid in options:
-            item, key, residual = options[tid]
-            notice = item.terms.notice_dates[0]
+            item, key, residuals = options[tid]
+            notices = item.terms.notice_dates
             flows = flow_map[key]
-            length, _ = _year_month_length(_qdate(min(flow.accrual_start for flow in flows)),
-                                           _qdate(max(flow.accrual_end for flow in flows)))
-            annuity = fixed_annuity_paths(flows, market, until=notice)
-            vol = tuple(rolled_normal_stddev(vol_surface, valuation=day, expiry=notice,
-                        swap_length=length, decay_mode=decay) for day in dates)
-            continuation = normal_option_continuation(underlying_marks[key], annuity, vol)
-            continuation[np.asarray([day >= notice for day in dates])] = 0
-            result = apply_observation_exercise(dates=dates, notices=(notice,), continuation=continuation,
-                         residual_marks=(underlying_marks[residual],), long=item.long)
+            if item.terms.style == ExerciseStyle.BERMUDAN:
+                fit = fit_trade_bermudan(assembly, market, item,
+                                         max(flow.pay_date for flow in flows))
+                trade_models[tid] = fit
+                continuation = native_bermudan_continuation(bindings=bound, trade_id=key,
+                    notices=notices, solver=fit.solver, model_clock=fit.clock,
+                    notice_days=item.terms.notice_period.length)
+            else:
+                notice = notices[0]
+                length, _ = _year_month_length(_qdate(min(flow.accrual_start for flow in flows)),
+                                               _qdate(max(flow.pay_date for flow in flows)))
+                annuity = fixed_annuity_paths(flows, market, until=notice)
+                vol = tuple(rolled_normal_stddev(vol_surface, valuation=day, expiry=notice,
+                            swap_length=length, decay_mode=decay) for day in dates)
+                continuation = normal_option_continuation(underlying_marks[key], annuity, vol)
+                continuation[np.asarray([day >= notice for day in dates])] = 0
+            result = apply_observation_exercise(dates=dates, notices=notices, continuation=continuation,
+                         residual_marks=tuple(underlying_marks[residual] for residual in residuals), long=item.long)
             exercises[tid] = result
             value += result.marks
             if item.premium_date is not None:
@@ -206,4 +224,4 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     complete = tuple(ns for ns in raw_profiles if all(tid in assignments for tid, assigned in all_assignments.items() if assigned == ns))
     hashes = dict(assembly.source_sha256) | dict(run.calibrated_run.generated_paths.source_sha256) | {"csaFile":csa_hash}
     return ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
-        MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes))
+        MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models))

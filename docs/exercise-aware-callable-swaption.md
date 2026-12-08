@@ -250,12 +250,13 @@ and callable swap exercise on all 128 paths at the applicable effective
 observation. The comparison is rounding-level economic evidence for
 these seven trades, not a strict gate for the complete original portfolio.
 
-The native Bermudan continuation requires the separate trade-specific
+At the preceding European-only checkpoint, the native Bermudan continuation
+required a separate trade-specific
 `LGMGridSwaptionEngineBuilder` model (coterminal ATM bootstrap,
 trade-specific horizon shift, NumericLgmMultiLegOptionEngine convolution
 grid), not the cross-asset path generator's IR alpha schedule. Exact
-native Bermudan continuation is therefore excluded until that model
-and its scenario rolling semantics are demonstrated. Source
+native Bermudan continuation was excluded until that model
+and its scenario rolling semantics could be demonstrated. Source
 `MidCouponExercise` is a broken-coupon proration convention, not
 arbitrary exercise fractions of the outstanding notional; allowing the
 former requires consistent accrual/reference dates, fixing and delivery
@@ -270,3 +271,71 @@ Multiple notices mapping to one observation also reject explicitly.
 To run the native observation-grid raw-input regression:
 `INGOT_EXERCISE_SOURCE=1 pytest tests/integration/test_observation_exercise_exposure.py`.
 No reference output is used by the source route.
+
+### Native physical Bermudan local-model continuation
+
+The observation-grid lane now also compiles the original physical Bermudan
+option and its five separate delivered residual swaps. The local pricing
+engine is distinct from the cross-asset scenario generator:
+
+1. Resolve the selected `BermudanSwaption` Bootstrap/CoterminalATM
+   Hagan-volatility/HullWhite-reversion model and Grid parameters from the
+   pricing-engine configuration. Select the scenario market's long/short
+   swap indices and exact expiry/maturity dates as the native
+   `IrModelBuilder` does. Fit five co-terminal targets on the initial
+   sampled scenario market, including exact-date short final stubs.
+2. The shared proRata reduction now follows QuantExt
+   `AnalyticLgmSwaptionEngine`'s rounded ratio and incomplete final
+   floating-coupon group rather than requiring a rectangular schedule.
+   An unsupported excess coupon group rejects rather than dropping
+   corrections. An independent QL exact-date stub test verifies the
+   mapped floating PV.
+3. Freeze this initial trade-specific alpha grid and apply the source
+   maturity-times-shift-horizon transform. Each observation provides the
+   separate moved pricing discount and named forwarding curves, on which
+   the local pricing model values remaining future contractual notices.
+   The configured triangular Gaussian convolution grid replicates
+   `LgmConvolutionSolver2` weights, interpolation and flat tails;
+   cashflows roll back with the option and the optimal exercise comparison
+   takes place at each notice. The observation wrapper then makes its
+   distinct next-grid physical delivery decision.
+
+A selective fresh native 4-path run of the same input (debug logging enabled)
+reports source local alphas 0.0117041, 0.0137791, 0.0143446, 0.0151430,
+0.0120017 and shift -8.6667. Independent INGOT calibration produces
+0.011704079807, 0.013779117744, 0.014344583199, 0.015142997722,
+0.012001726255; maximum unit-notional premium residual 1.39e-16.
+The five exact native expiry knots use ACT/365F, distinct from the
+cross-asset process clock. No native outputs enter this fit.
+
+The unchanged original 128-path observation benchmark now covers eight
+trades. The physical Bermudan t0 is **EUR 1,156,405.3180**, versus native
+EUR 1,156,405.3750. Across 10,368 future deflated marks, RMSE is
+EUR 110.03 and maximum difference EUR 3,557.45, with correlation
+0.99999999714. Some observations reconcile at float32 rounding, while
+other dates retain a small systematic continuation difference. All five
+exercise events are used (30, 5, 5, 3, 4 paths respectively, 81 lapse).
+This is close economic evidence but not rounding-only full-path parity.
+The preceding seven trade marks and complete CPTY_B CVA are unchanged.
+CPTY_A remains partial because cash-settled and American options are
+excluded. The full source run took about 51 seconds.
+
+The numerical continuation kernel also handles the native
+`CashflowInfo::couponRatio` broken-coupon proration with explicit day
+notice lag and signed dated exercise rebates. A deterministic zero-rate,
+zero-volatility test independently verifies the fraction, the fee's
+reduction of option value and a sufficiently punitive fee causing lapse.
+This proves the option continuation mechanics only. The source wrapper
+still refuses native observation delivery with broken coupons or exercise
+fees: the native delivered residual swap retains whole previous coupons
+and does not carry the fee ledger, so it is not an economically correct
+replacement for the contractual-date path ledger. Arbitrary partial
+notional exercise is not the ORE `MidCouponExercise` feature.
+The existing exact-date whole-coupon fee-aware policy remains available.
+
+After allowing the final helper stub, the original CCS 55 IR / 24 FX
+target regression passed. With 16 prefix paths against the independently
+captured native 243-date states, RMSE remained 5.24e-13 (EUR),
+1.93e-14 (USD), 7.06e-15 (GBP), 1.46e-13 (CHF), 1.55e-13 (JPY);
+maximum state difference 1.11e-12. IR/FX fit residuals remain at
+1.11e-16/4.44e-16, with regular non-stub calibration unaffected.

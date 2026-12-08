@@ -231,8 +231,14 @@ def compile_pro_rata_cashflows(inst: SwaptionInstrument, discount_curve,
         raise ValueError("proRata mapping requires nonempty fixed and floating schedules")
     ratio_real = len(floating) / fixed_count
     ratio = int(ratio_real + 0.5)
-    if ratio < 1 or len(floating) != ratio * fixed_count:
-        raise ValueError("proRata mapping requires a constant integer coupon-frequency ratio")
+    if ratio < 1:
+        raise ValueError("proRata floating payment frequency must be at least fixed frequency")
+    # QuantExt AnalyticLgmSwaptionEngine rounds the ratio and walks only
+    # the available floating coupons, allowing an incomplete final group
+    # on exact-date coterminal calibration helpers. Unrepresented excess
+    # coupons still fail closed rather than losing their spread correction.
+    if len(floating) > ratio * fixed_count:
+        raise ValueError("proRata rounded frequency would leave floating coupons unrepresented")
 
     settlement = _discount(discount_curve, floating[0].accrual_start)
     fixed_dfs = tuple(_discount(discount_curve, day) for day in inst.schedule.payment_dates)
@@ -242,6 +248,8 @@ def compile_pro_rata_cashflows(inst: SwaptionInstrument, discount_curve,
     for j in range(fixed_count):
         previous = current = 0.0
         for rr in range(ratio):
+            if index >= len(floating):
+                break
             coupon = floating[index]
             index += 1
             projected_rate_amount = (

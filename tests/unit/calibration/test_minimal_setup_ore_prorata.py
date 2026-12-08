@@ -216,3 +216,42 @@ def test_wrong_clock_or_mapping_source_fails_closed(actual,tmp_path):
     with pytest.raises(ValueError,match="unsupported ORE LGM setting Reversion/ReversionType"):
         resolve_minimal_setup_lgm_calibration(
             tmp_path,"EUR",actual.discount.source.day_counter)
+
+
+def test_exact_date_coterminal_final_stub_prorata_recovers_ql_floating_pv(actual):
+    from datetime import timedelta
+    from ingot.calibration.lgm.swaption import compile_instrument
+
+    original = ql.Settings.instance().evaluationDate
+    at_par = ql.IborCoupon.usingAtParCoupons()
+    try:
+        ql.Settings.instance().evaluationDate=ql.Date(5,2,2016)
+        ql.IborCoupon.createAtParCoupons()
+        base=actual.basket.instruments[0]
+        # Extend an otherwise regular coterminal swap to a short final stub.
+        index_conventions=ql.Euribor6M()
+        end=index_conventions.fixingCalendar().adjust(
+            ql.Date.from_date(base.quote.swap_end+timedelta(days=9)),
+            index_conventions.businessDayConvention())
+        quote=replace(base.quote, quote_id="exact-date-stub", strike=None,
+                      swap_end=date(end.year(),end.month(),end.dayOfMonth()))
+        inst=compile_instrument(quote,base.asof,actual.discount,base.convention,
+                                projection_curve=actual.projection)
+        cash=compile_pro_rata_cashflows(inst,actual.discount,actual.projection)
+        assert len(inst.floating_schedule)<cash.floating_to_fixed_ratio*len(inst.schedule.payment_dates)
+        source_discount=actual.closure.market.discount_curves["EUR"]
+        source_projection=actual.closure.market.forwarding_curves["EUR-EURIBOR-6M"]
+        index=ql.Euribor6M(ql.YieldTermStructureHandle(source_projection))
+        schedule=ql.Schedule(ql.Date.from_date(quote.swap_start),ql.Date.from_date(quote.swap_end),
+            index.tenor(),index.fixingCalendar(),index.businessDayConvention(),
+            index.businessDayConvention(),ql.DateGeneration.Forward,False)
+        leg=ql.IborLeg([1.],schedule,index,paymentConvention=index.businessDayConvention())
+        ql_pv=sum(c.amount()*source_discount.discount(c.date()) for c in leg)
+        prorata=(cash.settlement_discount-cash.fixed_discounts[-1]
+            +cash.settlement_correction*cash.settlement_discount
+            +sum(s*d for s,d in zip(cash.fixed_amount_corrections,cash.fixed_discounts)))
+        assert prorata==pytest.approx(ql_pv,abs=2e-12)
+    finally:
+        ql.Settings.instance().evaluationDate=original
+        if at_par: ql.IborCoupon.createAtParCoupons()
+        else: ql.IborCoupon.createIndexedCoupons()
