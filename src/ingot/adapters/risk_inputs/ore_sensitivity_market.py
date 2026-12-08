@@ -15,6 +15,9 @@ from ingot.market_types import BuiltMarket
 from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import UnsupportedSensitivityError
+from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
+    OREIndexCurveGrid, _index_curve_grid,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,20 +30,6 @@ class OREDiscountCurveGrid:
     times: tuple[float, ...]
     discounts: tuple[float, ...]
     day_counter: ql.DayCounter
-    allows_extrapolation: bool
-
-
-@dataclass(frozen=True, slots=True)
-class OREIndexCurveGrid:
-    """One configured index's ORE simulation dates and forwarding discounts."""
-
-    index: str
-    tenors: tuple[str, ...]
-    dates: tuple[ql.Date, ...]
-    times: tuple[float, ...]
-    discounts: tuple[float, ...]
-    day_counter: ql.DayCounter
-    fixing_calendar: ql.Calendar
     allows_extrapolation: bool
 
 
@@ -161,24 +150,6 @@ def _curve_grid(market: BuiltMarket, currency: str,
     names = tuple(name for name, _period in tenors)
     return OREDiscountCurveGrid(currency, names, dates, times, discounts, dc,
                                 bool(source.allowsExtrapolation()))
-
-
-def _index_curve_grid(market: BuiltMarket, index: str, source: ql.YieldTermStructure,
-                      fixing_calendar: ql.Calendar,
-                      tenors: tuple[tuple[str, ql.Period], ...]) -> OREIndexCurveGrid:
-    asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
-    dates = tuple(asof + period for _name, period in tenors)
-    dc = source.dayCounter()
-    times = tuple(dc.yearFraction(asof, item) for item in dates)
-    if any(not isfinite(t) or t <= 0 for t in times) or any(
-            later <= earlier for earlier, later in zip(times, times[1:])):
-        raise UnsupportedSensitivityError(f"ORE sensitivity dates do not form a valid {index} curve clock")
-    discounts = tuple(float(source.discount(item)) for item in dates)
-    if any(not isfinite(value) or value <= 0 for value in discounts):
-        raise UnsupportedSensitivityError(f"ORE sensitivity grid has an invalid {index} discount factor")
-    names = tuple(name for name, _period in tenors)
-    return OREIndexCurveGrid(index, names, dates, times, discounts, dc,
-                             fixing_calendar, bool(source.allowsExtrapolation()))
 
 
 def _quantlib_curve(market: BuiltMarket, grid: OREDiscountCurveGrid | OREIndexCurveGrid,
@@ -357,6 +328,7 @@ def bump_ore_fx_spot(state: ORESensitivityMarket, bump: OREFxSpotBump) -> ORESen
     return replace(state, market=replace(state.market, fx_spots_asof=spots))
 
 
-__all__ = ["OREDiscountCurveBump", "OREDiscountCurveGrid", "OREIndexCurveGrid", "OREFxSpotBump",
+__all__ = ["OREDiscountCurveBump", "OREDiscountCurveGrid", "OREFxSpotBump",
            "ORESensitivityMarket", "build_ore_sensitivity_market",
-           "bump_ore_discount_curve", "bump_ore_fx_spot", "ore_discount_zero_rate"]
+           "bump_ore_discount_curve", "bump_ore_fx_spot",
+           "ore_discount_zero_rate"]
