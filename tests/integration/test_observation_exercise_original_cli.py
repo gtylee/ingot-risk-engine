@@ -41,14 +41,22 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
     assert manifest["capability"] == "exposure_observation_exercise"
     assert manifest["error"] is None and not manifest["complete"]
     scope = next(row for row in manifest["artifacts"] if row["name"] == "observation_exercise")
-    assert scope["status"] == "PARTIAL"
-    assert len(scope["included_trades"]) == 11 and len(scope["excluded_trades"]) == 2
-    assert scope["complete_netting_sets"] == ["CPTY_B"]
-    assert scope["omitted_incomplete_netting_sets"] == ["CPTY_A"]
+    assert scope["status"] == "COMPLETE"
+    assert len(scope["included_trades"]) == 13 and not scope["excluded_trades"]
+    assert scope["complete_netting_sets"] == ["CPTY_A", "CPTY_B"]
+    assert not scope["omitted_incomplete_netting_sets"]
+    assert not scope["strict_parity_claim"]
+    simulation_scope = next(row for row in manifest["artifacts"] if row["name"] == "simulation")
+    assert simulation_scope["status"] == "COMPLETE"
     assert scope["path_count"] == 16 and scope["observation_count"] == 82
     assert all(not (output / name).exists() for name in (
-        "npv.csv", "flows.csv", "curves.csv", "cube.csv.gz", "scenariodata.csv.gz",
-        "rawcube.csv", "netcube.csv", "xva.csv", "exposure_nettingset_CPTY_A.csv"))
+        "npv.csv", "flows.csv", "curves.csv", "rawcube_observation_scoped.csv",
+        "netcube_observation_scoped.csv", "xva_observation_scoped.csv"))
+    assert all((output / name).is_file() for name in (
+        "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv", "xva.csv",
+        "exposure_nettingset_CPTY_A.csv", "exposure_nettingset_CPTY_B.csv",
+        "cva_sensitivity_nettingset_CPTY_A.csv", "cva_sensitivity_nettingset_CPTY_B.csv",
+        "colva_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_B.csv"))
     assert all((output / name).is_file() for name in manifest["computed_report_files"])
     assert set(manifest["computed_report_files"]) == {
         path.name for path in output.iterdir()
@@ -58,11 +66,13 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
         with path.open() as stream:
             return {(r["#Id"], r["DateIndex"], r["Sample"]): r for r in csv.DictReader(stream)}
 
-    rows = cube(output / "rawcube_observation_scoped.csv")
-    assert len(rows) == 11 * (81 * 16 + 1)
-    xva = tuple(csv.DictReader((output / "xva_observation_scoped.csv").read_text().splitlines()))
-    assert len(xva) == 12
-    assert not any(not row["#TradeId"] and row["NettingSetId"] == "CPTY_A" for row in xva)
+    rows = cube(output / "rawcube.csv")
+    assert len(rows) == 13 * (81 * 16 + 1)
+    netrows = cube(output / "netcube.csv")
+    assert len(netrows) == 2 * (81 * 16 + 1)
+    xva = tuple(csv.DictReader((output / "xva.csv").read_text().splitlines()))
+    assert len(xva) == 15
+    assert {row["NettingSetId"] for row in xva if not row["#TradeId"]} == {"CPTY_A", "CPTY_B"}
 
     native_path = os.environ.get("INGOT_EXERCISE_CLI_NATIVE_OUTPUT")
     if native_path:
@@ -70,7 +80,7 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
         # completion, never copied into the raw source directory.
         native = Path(native_path)
         reference = cube(native / "rawcube.csv")
-        assert set(rows) <= set(reference)
+        assert set(rows) == set(reference)
         assert all(rows[key]["Date"] == reference[key]["Date"] for key in rows)
         for tid in scope["included_trades"]:
             keys = [key for key in rows if key[0] == tid]

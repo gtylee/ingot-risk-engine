@@ -147,3 +147,96 @@ def test_without_xva_or_with_nonrepresented_product_not_routed(source):
     tree.find("./Trade[@id='unsupported']/TradeType").text = "EquityOption"
     tree.write(portfolio)
     assert select_original_cli_capability(source) is None
+
+
+def _install_complete(monkeypatch):
+    _install_scope(monkeypatch)
+    old_compute = report_cli.build_observation_exercise_exposure
+    old_renderer = report_cli.render_observation_exercise_scoped_reports
+
+    def compute(path):
+        run = old_compute(path)
+        run.excluded = {}
+        run.complete_netting_sets = run.source_netting_sets
+        run.assignments.trade_ids = ("option", "callable", "unsupported")
+        run.source_sha256["csaFile"] = "b" * 64
+        run.stored_discounted_cube = "same complete cube"
+        generated = SimpleNamespace(factor_order=("rates",), full_factor_order=("rates", "extra"))
+        projection = SimpleNamespace(model=SimpleNamespace(process="source process"),
+                                     omitted_factors=("extra",), ignored_inactive_correlations=())
+        calibrated = SimpleNamespace(generated_paths=generated, pricing_market="source market")
+        run.source = SimpleNamespace(calibrated_run=calibrated, projection=projection, assembly="source assembly")
+        return run
+
+    def renderer(run):
+        return {**old_renderer(run),
+                "exposure_trade_unsupported_observation_scoped.csv": "computed exposure",
+                "exposure_nettingset_incomplete_observation_scoped.csv": "now complete set"}
+
+    def simulation(generated, market, cube, assembly, *, process):
+        assert (market, cube, assembly, process) == (
+            "source market", "same complete cube", "source assembly", "source process")
+        return b"computed native cube", b"computed native scenarios"
+
+    def side(assembly, *, netting_sets, dates, expected_netting_sha256):
+        assert assembly == "source assembly"
+        assert expected_netting_sha256 == "b" * 64
+        return {name: "verified inactive report" for net in netting_sets for name in (
+            f"cva_sensitivity_nettingset_{net}.csv", f"colva_nettingset_{net}.csv")}
+
+    monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", compute)
+    monkeypatch.setattr(report_cli, "render_observation_exercise_scoped_reports", renderer)
+    monkeypatch.setattr(report_cli, "render_lgm_simulation_artifacts", simulation)
+    monkeypatch.setattr(report_cli, "build_source_inactive_csa_side_reports", side)
+
+
+def test_complete_observation_portfolio_uses_native_configured_names(source, monkeypatch):
+    _install_complete(monkeypatch)
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert not bundle.complete and bundle.error is None  # deterministic NPV/payment remain blocked
+    assert "trade_marks.csv" in bundle.reports and "net_marks.csv" in bundle.reports
+    assert "paths.csv.gz" in bundle.reports and "factors.csv.gz" in bundle.reports
+    assert "xva.csv" in bundle.reports
+    assert "exposure_trade_unsupported.csv" in bundle.reports
+    assert "colva_nettingset_incomplete.csv" in bundle.reports
+    assert not any("_scoped.csv" in name for name in bundle.reports)
+    status = {row["name"]: row for row in bundle.artifacts}
+    assert status["observation_exercise"]["status"] == "COMPLETE"
+    assert status["simulation"]["status"] == "COMPLETE"
+    assert not status["observation_exercise"]["unavailable_native_outputs"]
+    assert not status["observation_exercise"]["strict_parity_claim"]
+    assert status["npv"]["status"] == "UNSUPPORTED"
+
+
+def test_active_side_analytics_never_fabricate_zero_reports(source, monkeypatch):
+    _install_complete(monkeypatch)
+
+    def active(*args, **kwargs):
+        raise ValueError("active CVA sensitivity unsupported")
+
+    monkeypatch.setattr(report_cli, "build_source_inactive_csa_side_reports", active)
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert not bundle.error and not bundle.complete
+    assert "xva.csv" in bundle.reports and "paths.csv.gz" in bundle.reports
+    assert not any(name.startswith(("colva_", "cva_sensitivity_")) for name in bundle.reports)
+    status = {row["name"]: row for row in bundle.artifacts}
+    assert status["observation_exercise"]["status"] == "PARTIAL"
+    assert "active CVA sensitivity" in str(status["observation_exercise"]["blockers"])
+    assert status["simulation"]["status"] == "COMPLETE"
+
+
+def test_failed_simulation_transport_keeps_computed_xva_outputs(source, monkeypatch):
+    _install_complete(monkeypatch)
+
+    def unsupported(*args, **kwargs):
+        raise ValueError("unsupported source scenario currency")
+
+    monkeypatch.setattr(report_cli, "render_lgm_simulation_artifacts", unsupported)
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert not bundle.error and not bundle.complete
+    assert "xva.csv" in bundle.reports
+    assert "paths.csv.gz" not in bundle.reports and "factors.csv.gz" not in bundle.reports
+    status = {row["name"]: row for row in bundle.artifacts}
+    assert status["observation_exercise"]["status"] == "COMPLETE"
+    assert status["simulation"]["status"] == "UNSUPPORTED"
+    assert "unsupported source scenario currency" in str(status["simulation"]["blockers"])

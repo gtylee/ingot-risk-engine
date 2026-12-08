@@ -339,7 +339,7 @@ def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
     reports, artifacts, requested = build_observation_exercise_cli_artifacts(source)
     complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
     return _bundle("exposure_observation_exercise", source, requested, reports, complete,
-                   "source-configured observation exercise and scoped unilateral CVA", artifacts)
+                   "source-configured observation exercise and unilateral CVA, complete or explicitly scoped", artifacts)
 
 
 def _build_market_risk(source: Path) -> OriginalCliReportBundle:
