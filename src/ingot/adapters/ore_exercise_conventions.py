@@ -1,14 +1,14 @@
-"""Fail-closed source convention boundary for observation exercise pricing.
+"""Source-convention boundary for routes sharing standard QuantLib indices.
 
-The bounded exercise lane currently shares cross-asset calibration, underlying
-cashflow compilation and direct pricing on standard QuantLib index conventions.
-An explicit ORE IborIndex definition could alter any of the selected trade,
-curve-helper, or calibration-index schedules. Until the whole dependency closure
-consumes selected overrides, changing just the trade index is not sufficient.
+An explicit ORE IborIndex or OvernightIndex declaration can change selected
+trade, curve-helper and model-calibration schedules. Reject these declarations
+until the whole selected dependency graph consumes them consistently; changing
+only the trade's index or only the market helper is not sufficient.
 """
 from __future__ import annotations
 
 from hashlib import sha256
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_trade_input import (
@@ -17,38 +17,54 @@ from ingot.adapters.ore_trade_input import (
 from ingot.errors import UnsupportedInputError
 
 
-def _bound_xml(path, expected: str, label: str):
+def _bound_xml(path: Path, expected: str, label: str, lane: str):
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != expected:
-        raise UnsupportedInputError(f"selected exercise {label} source changed")
+        raise UnsupportedInputError(f"selected {lane} {label} source changed")
     return ET.fromstring(raw)
 
 
-def validate_exercise_source_conventions(assembly) -> None:
-    """Reject unrepresented convention changes before computing exercise marks.
+def validate_standard_index_source_files(
+    entrypoint: Path, conventions_file: Path, *, entrypoint_sha256: str,
+    conventions_sha256: str, lane: str,
+) -> None:
+    """Guard a raw source graph before using unoverridden index conventions.
 
-    The restriction deliberately covers all explicit IborIndex declarations in
-    the selected conventions file: curve/helper and swaption-coterminal
-    dependency ownership is not yet closed for such overrides. This is a
-    capability exclusion, not a claim that an arbitrary override affects every
-    trade. Unchanged source defaults remain supported.
+    This restriction deliberately includes every explicit index definition
+    in the selected conventions document, since curve/helper and calibration
+    dependencies can also consume these definitions. Standard defaults remain
+    supported. A guard is not proof every declaration affects every trade.
     """
-    root = _bound_xml(assembly.entrypoint, assembly.source_sha256["oreXml"], "entrypoint")
+    root = _bound_xml(entrypoint, entrypoint_sha256, "entrypoint", lane)
     setup = root.find("./Setup")
     if setup is None:
-        raise UnsupportedInputError("exercise source requires ORE Setup")
+        raise UnsupportedInputError(f"{lane} requires ORE Setup")
     if not _use_at_par_coupons_curves(setup):
-        raise UnsupportedInputError("exercise lane does not represent useAtParCouponsCurves=N")
+        raise UnsupportedInputError(f"{lane} does not represent useAtParCouponsCurves=N")
     if not _use_at_par_coupons_trades(setup):
-        raise UnsupportedInputError("exercise lane does not represent useAtParCouponsTrades=N")
-    conventions = _bound_xml(assembly.source_files["conventionsFile"],
-                             assembly.source_sha256["conventionsFile"], "conventions")
-    if conventions.tag != "Conventions":
-        raise UnsupportedInputError("exercise lane requires a source Conventions root")
-    overrides = conventions.findall("./IborIndex")
-    if overrides:
-        identities = ", ".join((row.findtext("./Id") or "<missing Id>").strip()
-                               for row in overrides)
-        raise UnsupportedInputError(
-            "exercise lane does not yet propagate explicit IborIndex overrides "
-            f"through market helpers, calibration and trade pricing: {identities}")
+        raise UnsupportedInputError(f"{lane} does not represent useAtParCouponsTrades=N")
+    conventions = _bound_xml(conventions_file, conventions_sha256, "conventions", lane)
+    validate_standard_index_declarations(conventions,lane=lane)
+
+
+def validate_standard_index_declarations(conventions_root: ET.Element, *, lane: str) -> None:
+    """Reject explicit named index overrides in an already source-bound conventions root."""
+    if conventions_root.tag != "Conventions":
+        raise UnsupportedInputError(f"{lane} requires a source Conventions root")
+    for tag in ("IborIndex", "OvernightIndex"):
+        overrides = conventions_root.findall(f"./{tag}")
+        if overrides:
+            identities = ", ".join((row.findtext("./Id") or "<missing Id>").strip()
+                                   for row in overrides)
+            raise UnsupportedInputError(
+                f"{lane} does not yet propagate explicit {tag} overrides "
+                f"through market helpers, calibration and trade pricing: {identities}")
+
+
+def validate_standard_index_conventions(assembly, *, lane: str) -> None:
+    """Apply the same source-bound convention guard to a resolved market assembly."""
+    validate_standard_index_source_files(
+        assembly.entrypoint, assembly.source_files["conventionsFile"],
+        entrypoint_sha256=assembly.source_sha256["oreXml"],
+        conventions_sha256=assembly.source_sha256["conventionsFile"], lane=lane,
+    )

@@ -20,7 +20,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
-from ingot.adapters.ore_exercise_conventions import validate_exercise_source_conventions
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     resolve_ore_american_exercise_trade, resolve_ore_cash_exercise_trade,
@@ -223,7 +223,7 @@ def _price_trade(trade, assembly, fixings):
 def build_pricing_market_exercise_reports(assembly) -> PricingMarketExerciseReports:
     """Resolve ordinary pricing-market reports independently of the scenario cube."""
     assembly.assert_sources_unchanged()
-    validate_exercise_source_conventions(assembly)
+    validate_standard_index_conventions(assembly, lane="exercise lane")
     portfolio = assembly.source_files["portfolioFile"].read_bytes()
     fixing_bytes = assembly.source_files["fixingDataFile"].read_bytes()
     if (sha256(portfolio).hexdigest() != assembly.source_sha256["portfolioFile"]
