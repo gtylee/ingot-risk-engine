@@ -1,11 +1,11 @@
 """Bind original linear LGM exposure inputs to the shared native report schema."""
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import ExposureLinearLgmXvaRun
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import require_requested_adjustments_computed
+from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -16,14 +16,12 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
     if not isinstance(run, ExposureLinearLgmXvaRun):
         raise TypeError("resolved original linear LGM XVA run is required")
     require_requested_adjustments_computed(run.requested_adjustments,run.computed_adjustments)
-    trade_to_net = dict(zip(run.assignments.trade_ids, run.assignments.netting_sets))
-    by_net = defaultdict(list)
-    for trade, maturity in run.maturity_by_trade.items():
-        by_net[trade_to_net[trade]].append(maturity)
+    if run.active_exposure_by_netting_set:
+        raise ValueError("native linear XVA reports require inactive CSA; use the scoped active diagnostic")
     funding_fields = set(run.computed_adjustments) - {"CVA", "DVA"}
     native_inputs = NativeInactiveCsaXvaReportInputs(
         run.discounted_cube, run.assignments, run.profiles_by_netting_set, run.profiles_by_trade,
-        {net: max(maturities) for net, maturities in by_net.items()}, run.maturity_by_trade,
+        run.netting_maturities, run.maturity_by_trade,
         run.base_currency_discount_factors, run.base_currency_discount_reference,
         run.credit_by_netting_set, run.computed_adjustments,
         {net: {name: values[name] for name in funding_fields}
@@ -32,3 +30,19 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
          for trade, values in run.funding_by_trade.items()},
     )
     return render_native_inactive_csa_xva_reports(native_inputs)
+
+
+def render_active_linear_csa_diagnostic_reports(run: ExposureLinearLgmXvaRun) -> Mapping[str, str]:
+    """Bind the common active-CSA ledger results to diagnostic reports."""
+    if not isinstance(run, ExposureLinearLgmXvaRun) or not run.active_exposure_by_netting_set:
+        raise ValueError("source-bound active linear CSA exposure required")
+    return render_active_csa_diagnostic_reports(
+        profiles_by_netting_set=run.profiles_by_netting_set,
+        adjustments_by_netting_set=run.adjustments_by_netting_set,
+        netting_maturities=run.netting_maturities,
+        expected_collateral_by_active_netting={net: active.expected_collateral
+            for net, active in run.active_exposure_by_netting_set.items()},
+        discount_factors=run.base_currency_discount_factors,
+        discount_reference=run.base_currency_discount_reference,
+        currency=run.raw_cube.currency,
+    )

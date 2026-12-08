@@ -4,7 +4,8 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun, _RUN_SCOPE
-from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
+from ingot.reports.exposure import rows_from_deflated_profile
+from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
@@ -99,22 +100,13 @@ __all__ = ["render_original_exposure_ccs_native_reports", "render_original_expos
 
 def render_active_ccs_diagnostic_reports(run: ExposureCCSXvaRun) -> Mapping[str, str]:
     """Publish only computed netting results, in explicitly diagnostic filenames."""
-    if not run.active_exposure_by_netting_set:
-        raise ValueError("active CSA results required")
-    reports = {}
-    xva = []
-    for net, profile in run.profiles_by_netting_set.items():
-        active = run.active_exposure_by_netting_set.get(net)
-        rows, basel = rows_from_deflated_profile(profile,
-            discount_factors=run.base_currency_discount_factors,
-            discount_reference=run.base_currency_discount_reference,
-            contract_maturity=run.netting_maturities[net], key=net, netting=True,
-            expected_collateral=(active.expected_collateral if active else
-                (profile.epe[0] - profile.ene[0], *((0.0,) * (len(profile.dates) - 1)))))
-        reports[f"exposure_nettingset_{net}_diagnostic.csv"] = render_netting_exposure(
-            profile.dates[0], profile.dates[-1], profile.currency, rows)
-        fields = {key: None for key in XVA_FIELDS}
-        fields.update(CVA=run.adjustments_by_netting_set[net].cva, BaselEPE=basel[0], BaselEEPE=basel[1])
-        xva.append(XvaRow(None, net, profile.currency, "None", fields))
-    reports["xva_diagnostic.csv"] = render_xva(run.raw_cube.currency, xva)
-    return reports
+    return render_active_csa_diagnostic_reports(
+        profiles_by_netting_set=run.profiles_by_netting_set,
+        adjustments_by_netting_set=run.adjustments_by_netting_set,
+        netting_maturities=run.netting_maturities,
+        expected_collateral_by_active_netting={net: active.expected_collateral
+            for net, active in run.active_exposure_by_netting_set.items()},
+        discount_factors=run.base_currency_discount_factors,
+        discount_reference=run.base_currency_discount_reference,
+        currency=run.raw_cube.currency,
+    )

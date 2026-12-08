@@ -309,7 +309,9 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         reports, artifacts, active = build_heterogeneous_cli_artifacts(source)
         return _bundle("exposure_linear_lgm_original", source, active, reports,
             all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
-            "source-selected heterogeneous portfolio on shared paths and static credit", artifacts)
+            ("mixed active CSA CVA diagnostic"
+             if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
+             "source-selected heterogeneous portfolio on shared paths and static credit"), artifacts)
     elif "forwardrateagreement" in kinds:
         ordinary = _build_fra(source)
     else:
@@ -332,7 +334,9 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
     complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
     return _bundle("exposure_linear_lgm_original", source, ordinary.requested_analytics,
                    reports, complete,
-                   "original raw FX/FRA/capfloor inactive-CSA static credit and named funding",
+                   ("active CSA CVA diagnostic"
+                    if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
+                    "original raw FX/FRA/capfloor inactive-CSA static credit and named funding"),
                    artifacts)
 
 def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:

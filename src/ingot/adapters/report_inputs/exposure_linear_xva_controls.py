@@ -86,7 +86,7 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
     ) if _flag(params,name))
     if unsupported:
         raise UnsupportedInputError("unsupported active source XVA controls: "+", ".join(unsupported))
-    if params.get("mporDays","0") not in {"","0"} or params.get("mporCashFlowMode","None") not in {"","None"}:
+    if params.get("mporDays","0") not in {"","0"} or params.get("mporCashFlowMode","None") not in {"","None","BothPay"}:
         raise UnsupportedInputError("unsupported nonzero or nondefault source XVA MPOR control")
     if any(params.get(name) for name in (
         "deterministicInitialMarginFile","creditMigrationConfig",
@@ -129,4 +129,6 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
         if (len(margin)>1 or any(item.attrib or len(item) for item in margin)
                 or (margin and _flag({"ApplyInitialMargin":margin[0].text or ""},"ApplyInitialMargin"))):
             raise UnsupportedInputError(f"unsupported source ApplyInitialMargin for netting set {net}")
+    if params.get("mporCashFlowMode") == "BothPay" and "true" not in csa.values():
+        raise UnsupportedInputError("nondefault source XVA MPOR control requires active CSA")
     return LinearXvaSourceControls(MappingProxyType(params),path,sha256(raw).hexdigest(),MappingProxyType(csa))

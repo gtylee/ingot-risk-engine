@@ -11,7 +11,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     ExposureLinearLgmXvaRun, build_original_exposure_linear_lgm_xva,
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
-    render_original_exposure_linear_lgm_reports,
+    render_original_exposure_linear_lgm_reports, render_active_linear_csa_diagnostic_reports,
 )
 from ingot.reports.ore_cube import stream_ore_cube_reports
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
@@ -79,23 +79,29 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
 
     raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
     publish("raw_npv_cube", "xva", {raw_name: raw})
-    publish("netting_cube", "xva", {net_name: net})
-
-    publish("static_credit_and_exposure", "xva",
-            render_original_exposure_linear_lgm_reports(run))
-    nets = tuple(sorted(run.profiles_by_netting_set))
-    try:
-        side = build_source_inactive_csa_side_reports(
-            assembly, netting_sets=nets, dates=run.discounted_cube.dates,
-            expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
-    except (ValueError, RuntimeError, ArithmeticError) as exc:
-        block("cva_sensitivity", "xva",
-              tuple(f"cva_sensitivity_nettingset_{name}.csv" for name in nets), str(exc))
-        block("collateral_profile", "xva",
-              tuple(f"colva_nettingset_{name}.csv" for name in nets), str(exc))
+    if run.active_exposure_by_netting_set:
+        publish("active_csa_net_exposure_cva_diagnostic", "xva",
+                render_active_linear_csa_diagnostic_reports(run))
+        block("active_csa_native_xva", "xva", (net_name, "xva.csv"),
+              "active CSA CVA and net exposure computed; native net cube, trade allocation and collateral side reports unresolved")
     else:
-        publish("inactive_cva_sensitivity_and_colva", "xva", side)
-        artifacts[-1]["scope"] = "source-validated inactive analytics and CSA"
+        publish("netting_cube", "xva", {net_name: net})
+
+        publish("static_credit_and_exposure", "xva",
+                render_original_exposure_linear_lgm_reports(run))
+        nets = tuple(sorted(run.profiles_by_netting_set))
+        try:
+            side = build_source_inactive_csa_side_reports(
+                assembly, netting_sets=nets, dates=run.discounted_cube.dates,
+                expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            block("cva_sensitivity", "xva",
+                  tuple(f"cva_sensitivity_nettingset_{name}.csv" for name in nets), str(exc))
+            block("collateral_profile", "xva",
+                  tuple(f"colva_nettingset_{name}.csv" for name in nets), str(exc))
+        else:
+            publish("inactive_cva_sensitivity_and_colva", "xva", side)
+            artifacts[-1]["scope"] = "source-validated inactive analytics and CSA"
     # Explicit provenance, even if the full request is incomplete.
     artifacts.append(_artifact(
         "simulation_scope", "simulation", (), status="COMPLETE", requested=False,
@@ -106,6 +112,8 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
          "excluded_expired_trades": run.excluded_expired_trades,
          "computed_adjustments": run.computed_adjustments,
          "requested_adjustments": run.requested_adjustments,
-         "source_sha256": dict(run.source_sha256)})
+         "source_sha256": dict(run.source_sha256)} |
+         ({"active_csa_diagnostic_netting_sets": tuple(sorted(run.active_exposure_by_netting_set))}
+          if run.active_exposure_by_netting_set else {}))
     assembly.assert_sources_unchanged()
     return reports, tuple(artifacts)

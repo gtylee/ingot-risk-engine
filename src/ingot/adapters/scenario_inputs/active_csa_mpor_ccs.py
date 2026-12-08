@@ -15,6 +15,7 @@ import json
 import xml.etree.ElementTree as ET
 
 from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
 from ingot.collateral.remuneration import PathwiseFixingLedger, CollateralFxPaths
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
     OreSymmetricDefaultExposure, ore_symmetric_default_exposure,
@@ -168,9 +169,20 @@ def _selected_terms(ore_xml: Path, params: dict[str, str], netting_set_id: str) 
     if csa_path.parent != ore_xml.parent.resolve():
         raise UnsupportedInputError("active CSA file must be a regular file beside the selected ORE XML")
     try:
-        source = ET.parse(csa_path).getroot()
-    except (OSError, ET.ParseError) as exc:
+        raw = csa_path.read_bytes()
+    except OSError as exc:
         raise UnsupportedInputError("selected active CSA XML is unreadable") from exc
+    return active_terms_from_source(raw, netting_set_id), sha256(raw).hexdigest()
+
+
+def active_terms_from_source(raw: bytes, netting_set_id: str) -> NettingSetTerms:
+    """Resolve one active legal agreement from captured source bytes."""
+    try:
+        source = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise UnsupportedInputError("selected active CSA XML is unreadable") from exc
+    if source.tag != "NettingSetDefinitions":
+        raise UnsupportedInputError("active CSA XML requires NettingSetDefinitions")
     selected = [node for node in source.findall("./NettingSet")
                 if (node.findtext("./NettingSetId") or "").strip() == netting_set_id]
     if len(selected) != 1:
@@ -184,8 +196,11 @@ def _selected_terms(ore_xml: Path, params: dict[str, str], netting_set_id: str) 
             raise UnsupportedInputError(f"selected active CSA {flag} is unsupported")
     wrapper = ET.Element("NettingSetDefinitions")
     wrapper.append(selected[0])
-    terms, = _parse_netting_sets(wrapper)
-    return terms, sha256(csa_path.read_bytes()).hexdigest()
+    try:
+        terms, = _parse_netting_sets(wrapper)
+    except UnsupportedOreCollateralRequest as exc:
+        raise UnsupportedInputError(str(exc)) from exc
+    return terms
 
 
 def _source_remuneration_ledger(market, terms: NettingSetTerms, *, historical_fixings,
