@@ -11,6 +11,7 @@ import QuantLib as ql
 from ingot.products.ccs import (CCSCoupon, CCSContract, CCSContractBook,
     CCSPrincipalEvent, ResetNotional)
 from ingot.domain.cashflows import CashflowSpec
+from ingot.cashflows.schedules import _calendar
 from ingot.conventions.indices import make_index
 from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import resolve_ore_fx_fixing_conventions
 
@@ -194,10 +195,13 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
             _fields(leg.find("./ScheduleData"), {"Rules"})
             _fields(rules, {"Calendar", "Rule", "StartDate", "EndDate", "Tenor", "Convention",
                             "TermConvention", "FirstDate", "LastDate", "EndOfMonth"})
-            if (_text(rules, "./Calendar") != "TARGET" or
-                    _text(rules, "./Rule") != "Forward" or
+            if (_text(rules, "./Rule") != "Forward" or
                     any(_optional(rules, f"./{field}") for field in ("FirstDate", "LastDate", "EndOfMonth"))):
                 raise UnsupportedCCSContract("unsupported schedule rule or calendar")
+            try:
+                schedule_calendar = _calendar(_text(rules, "./Calendar"))
+            except ValueError as exc:
+                raise UnsupportedCCSContract("unsupported source CCS schedule calendar") from exc
             start, end = _date(_text(rules, "./StartDate")), _date(_text(rules, "./EndDate"))
             tenor = ql.Period(_text(rules, "./Tenor"))
             convention = _convention(_text(rules, "./Convention"))
@@ -205,7 +209,7 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
             payment_convention = _convention(_text(leg, "./PaymentConvention"))
             if _optional(leg, "./PaymentLag") or _optional(leg, "./NotionalPaymentLag") or _optional(leg, "./PaymentCalendar"):
                 raise UnsupportedCCSContract("payment lag/calendar override is unsupported")
-            schedule = list(ql.Schedule(_ql(start), _ql(end), tenor, ql.TARGET(), convention,
+            schedule = list(ql.Schedule(_ql(start), _ql(end), tenor, schedule_calendar, convention,
                                         term_convention, ql.DateGeneration.Forward, False))
             if len(schedule) < 2:
                 raise UnsupportedCCSContract("empty CCS schedule")
@@ -245,7 +249,7 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
                     raise UnsupportedCCSContract("floating fixing lag differs from named index")
             for number, (left, right) in enumerate(zip(schedule, schedule[1:]), 1):
                 accrual_start, accrual_end = _py(left), _py(right)
-                payment = _py(ql.TARGET().advance(right, 0, ql.Days, payment_convention))
+                payment = _py(schedule_calendar.advance(right, 0, ql.Days, payment_convention))
                 fx_reset = None
                 if reset_node is not None and number > 1:
                     assert fx_convention is not None
