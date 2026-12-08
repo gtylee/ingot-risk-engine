@@ -109,3 +109,38 @@ def test_source_file_resolution_requires_the_selected_simulation_file(tmp_path):
     with pytest.raises(ExposureSourceError, match="simulationConfigFile is missing"):
         resolve_exposure_source_files(
             entrypoint, root, read_ore_report_request(root))
+
+
+def test_explicit_simulation_pricing_engines_must_bind_same_supported_source(tmp_path):
+    case_input = tmp_path / "Input"
+    case_input.mkdir()
+    for name in _SETUP_FILES:
+        (case_input / name).write_text("source")
+    (case_input / "simulation.xml").write_bytes(FIXTURE.read_bytes())
+    entrypoint = case_input / "source.xml"
+    root = ET.Element("ORE")
+    setup = ET.SubElement(root, "Setup")
+    ET.SubElement(setup, "Parameter", name="asofDate").text = "2024-02-29"
+    ET.SubElement(setup, "Parameter", name="inputPath").text = "Input"
+    for name in _SETUP_FILES:
+        ET.SubElement(setup, "Parameter", name=name).text = name
+    analytic = ET.SubElement(ET.SubElement(root,"Analytics"), "Analytic", type="simulation")
+    ET.SubElement(analytic, "Parameter", name="active").text = "Y"
+    ET.SubElement(analytic, "Parameter", name="simulationConfigFile").text = "simulation.xml"
+
+    def resolve():
+        return resolve_exposure_source_files(entrypoint, root, read_ore_report_request(root))[1]
+
+    # Native's omitted/empty override falls back to Setup; an explicit
+    # equivalent relative path retains precisely the same source binding.
+    assert resolve()["pricingEnginesFile"] == (case_input / "pricingEnginesFile").resolve()
+    override = ET.SubElement(analytic, "Parameter", name="pricingEnginesFile")
+    override.text = "./pricingEnginesFile"
+    assert resolve()["pricingEnginesFile"] == (case_input / "pricingEnginesFile").resolve()
+    override.text = "missing.xml"
+    with pytest.raises(ExposureSourceError, match="simulation pricingEnginesFile is missing"):
+        resolve()
+    (case_input / "alternate.xml").write_text("different simulation engine")
+    override.text = "alternate.xml"
+    with pytest.raises(ExposureSourceError, match="distinct simulation pricingEnginesFile"):
+        resolve()

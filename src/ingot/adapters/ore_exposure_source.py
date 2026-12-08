@@ -118,6 +118,16 @@ def resolve_exposure_source_files(
         raise ExposureSourceError("simulation analytic must have one valid active flag") from exc
     if not is_active:
         raise ExposureSourceError("exactly one active simulation analytic is required")
+    # Native uses the Setup pricing engine if no simulation override is
+    # specified. The current market/conditional adapters share that engine
+    # contract; a distinct override must never be silently ignored.
+    simulation_engines = analytic.parameter("pricingEnginesFile")
+    if simulation_engines:
+        selected_engines = _configured_file(
+            input_dir, simulation_engines, "simulation pricingEnginesFile")
+        if selected_engines != paths["pricingEnginesFile"]:
+            raise ExposureSourceError(
+                "distinct simulation pricingEnginesFile is unsupported by the shared pricing/valuation source contract")
     simulation_value = analytic.parameter("simulationConfigFile")
     if not simulation_value:
         raise ExposureSourceError("active simulation analytic needs one simulationConfigFile")
