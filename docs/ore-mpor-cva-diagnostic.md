@@ -1,126 +1,123 @@
-# ORE MPOR CVA diagnostic
+# ORE symmetric MPOR: source-bound predecessor and CVA
 
-`build_ore_mpor_predecessor_xva` composes the pinned ExposureWithCollateral
-inputs with the existing LGM swap pricer, source-index collateral ledger,
-collateralized closeout kernel and shared closeout CVA integrator. Its report is
-intentionally a netting-set CVA diagnostic, not an ORE `xva.csv` replacement.
+`build_ore_mpor_predecessor_xva` now implements the **configured native
+Symmetric collateral convention**, not a future-mark closeout approximation.
+This route starts from the producer and consumer XML, builds the source market,
+calibrates and generates INGOT's own scenario paths and trade cube, and applies
+cash VM and counterparty credit integration. No native output is consumed at run
+time. `render_ore_mpor_netting_report` publishes the native netting exposure CSV
+schema. The CVA diagnostic is not yet a complete multi-analytic `xva.csv`.
 
-## Resolved source scope
+## Source and numerical contract
 
-The raw fixture is pinned to PythonORE commit
-`e2dff507ce68d30a8f23aa067f4a7112270bf635` and ORE source commit
-`bf423b2bfe863914618ff8062a28c58038a0d0ab`. The selected run specifies 1,000
-Sobol Brownian bridge paths, seed 42, 290 two-week steps, EUR as model and
-reporting currency, and five rate plus four FX factors. It does not configure
-equity or commodity processes. If either family is added, the predecessor
-builder rejects the input before projecting an incomplete market; this
-IR/FX-only diagnostic does not claim full ORE factor coverage or path parity.
+Raw fixture source: PythonORE `e2dff507ce68d30a8f23aa067f4a7112270bf635`,
+ORE `bf423b2bfe863914618ff8062a28c58038a0d0ab`. The selected inputs configure
+1,000 Sobol Brownian bridge paths, seed 42, 290 two-week steps, five rate and four
+FX factors, and the configured reporting currency and named CSA index. The
+market fits 55 IR and 24 FX calibration targets. The two calibration roles
+remain separate from the final simulation role: following the ORE
+`CrossAssetModelBuilder`, the model is relinked before generation, and the
+conditional market is reconstructed on each date's configured tenor grid.
 
-The adapter resolves the netting set's counterparty through the selected
-`pricing` `DefaultCurves` mapping. It reads the named curve definition, CDS
-calendar, quote keys, recovery quote and dated market values from the original
-files. The pinned market maps `CPTY_A` to `Default/USD/CPTY_A_SR_USD`: 11 direct
-hazard quotes from 0Y through 30Y, each 1%, and 40% recovery. The curve is
-built with QuantLib's `HazardRateCurve` (`BackwardFlat`), using the selected
-ACT/365 fixed clock and ORE's default extrapolation setting (enabled in the
-pinned source; an explicit `false` is respected). Its USD label is preserved;
-the selected dimensionless default probabilities are applied to EUR exposure.
+The scoped source netting set's selected `pricing` `DefaultCurves` mapping
+resolves the direct hazard-rate source quotes, recovery, calendar and day-count
+configuration. The pinned fixture selects 1% flat direct hazard (11 quotes),
+40% recovery and ACT/365 fixed; the source adapter uses QuantLib
+`HazardRateCurve` and `BackwardFlat`. The active bilateral same-currency cash CSA
+uses daily calls/posts, 14-day settlement lag, zero thresholds/MTA/spreads and
+pathwise EONIA remuneration. Directional MTA, independent amount, non-daily
+calls, external opening balance, mismatched currency, and genuine future
+closeout modes are rejected by this bounded source route, not approximated.
 
-The selected CSA is active bilateral EUR cash collateral with EUR-EONIA
-remuneration, daily calls and postings, a 14-calendar-day MPOR, zero thresholds,
-zero MTA and zero spreads. The initial VM is derived from the predecessor's
-source-priced opening netting mark. Future EONIA fixings come from the selected
-projection curve on the generated LGM paths. Between model updates, the
-collateral ledger uses the next source update as the flat-interpolation rate and
-applies the pinned ORE daily-compounding rule.
+Pinned native source `NettedExposureCalculator` selects default-date cube
+values for `calculationType=Symmetric`. `CollatExposureHelper` delays the VM
+transfer by MPOR (except `NoLag`, which is a separate convention). Thus
+native `Symmetric` subtracts its lagged settled account from the **stored
+already-deflated default-date NPV**. This historical coordinate convention is
+isolated in `ore_mpor_symmetric`, leaving the general raw-mark economic
+closeout kernel unchanged. It does not value a future default+MPOR mark or
+divide by a numeraire again. Between source observations, daily account calls
+and annualized index rates use the next observed date's values. Accrual and
+settlement precede each new call, pending transfers reduce its shortfall,
+receive/pay spreads follow the signed balance, and the account closes after
+`min(portfolio maturity, last simulated date) + MPOR`. `BothPay` contributes
+zero additional gap-flow amount. All 290 default observations are valid,
+including the terminal date, because this mode does **not** require future
+marks outside the producer horizon. True future-mark closeout is still a
+separate raw closeout method requiring exact future marks and numeraires.
 
-`ActualDate` plus `BothPay` is retained from the source request. Pinned ORE's
-netted exposure code excludes payments inside the gap under `BothPay`, so the
-closeout gap-flow amounts are explicitly zero with that source policy recorded.
-Closeout marks are read at the exact `default + 14 days` date and collateral is
-frozen at default. Every simulation date after as-of is considered as a default
-event; an event is included only when its exact closeout date is present in the
-generated daily mark horizon. The final simulation date is omitted here because
-its 14-day closeout is beyond that horizon. The result and CSV record the
-generated horizon end, last supported closeout date, and each omitted
-default/closeout date pair. The adapter does not extend or extrapolate marks past
-the generated horizon.
+Artifact lineage v2 binds the ordered dates, paths, factor/stream/model/curve
+fingerprints, portfolio/netting bindings and raw source hashes, together with
+canonical big-endian float64 content digests over both raw/deflated cube grids
+and daily numeraires. Construction and consumption recheck the content digest.
+It detects changed numerical arrays even with identical axes/source labels;
+it is not independent evidence of matching ORE.
 
-Each generated cube carries the versioned `ore-mpor-predecessor-cubes-v2`
-lineage. It binds scenario identity and ordered path IDs, exact grid and daily
-date axes, trade/netting assignments, factor and stream order, model/grid/curve
-fingerprints, and the raw source SHA-256 closure. A canonical big-endian float64
-content digest covers the grid and daily raw/deflated marks and daily numeraires;
-the artifact digest includes that numerical digest. Cube construction and
-consumer validation recompute it, rejecting a changed mark array even when all
-source files, labels and axes are unchanged. The consumer also reconstructs the
-source/configuration identity from the selected run. This is an integrity
-checksum, not independent proof that the generated marks match native ORE.
+## Fresh unchanged original input comparison (8 Dec 2026)
 
-The source requests CVA only; DVA and FVA are rejected if enabled. DVA, FVA,
-COLVA, trade marginal allocation, and the full Basel exposure report remain
-outside this diagnostic. Those unsupported analytics are listed in the result
-and CSV rather than implied by the CVA value.
+Both native entrypoints (`Input/ore.xml`, then `Input/ore_mpor.xml`) ran from a
+separate copy of the twelve checked-in raw files. A recursive input diff was
+empty after native execution. The diagnostic build is based on pinned ORE
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`; it contains prior diagnostic
+instrumentation (including a collateral balance print) and completed the
+producer in 43.28s and consumer in 6.64s. Executable SHA-256
+`ae65e8687006bb1e08ceaeaf13d8f925e9a4f4f92b23b5a0a0951574bc7cf8d6`.
+The independently generated INGOT source adapter processed 1,000 paths and
+290 events in 41.4s end to end in the measured run; no native files were read
+until the external comparison.
 
-## Reproduction and evidence
+| Metric | Fresh native comparison |
+|---|---:|
+| CPTY_A CVA | native 14,631.75; INGOT 14,631.745603360385 (same cents) |
+| Stored trade marks | 870,000 future rows, all three trades correlation ~1 |
+| Trade mark MAE | 0.000096, 0.000078, 0.000255; max 1.00 (native float32 rounding) |
+| CSA index rate RMSE | 2.7064e-12 |
+| Numeraire RMSE | 2.4285e-11 |
+| Net cube | RMSE 0.21616; MAE 0.001234; max 116.1006 |
+| EPE / ENE max difference | 0.03027 / 0.11116 |
+| PFE / expected collateral max difference | 0.49807 / 0.11368 |
+| Terminal net cube and collateral | zero, exact |
+| Native netting exposure CSV | 291 rows; exact schema/date/time; Basel columns max 0.01 |
+| Published EPE / ENE / PFE / expected VM max difference | 0.02 / 0.12 / 0.50 / 0.11 |
 
-Use the explicit PythonORE virtual environment and run the focused test:
+The largest net-cube difference is isolated to native sample 0/date 1. Source
+`loadAggregationScenarioData` in `orea/cube/cube_io.cpp` calls `getline` twice
+after the key metadata and drops the first data row (the first EONIA scenario
+fixing). Its resulting zero accrual explains the 116.10 native collateral
+outlier. INGOT intentionally retains the actual source-generated rate instead
+of recreating the loader defect. This is an economic match for this original
+CVA/CSA slice, not bitwise parity or evidence for other MPOR modes.
 
-```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest -q \
-  tests/unit/adapters/scenario_inputs/test_ore_mpor_predecessor.py \
-  -k 'source_hazard_curve or actual_predecessor_cva or unsupported_factor_family'
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest -q \
-  tests/unit/adapters/scenario_inputs/test_ore_mpor_artifact_lineage.py
-```
+Independent native output SHA-256 records:
 
-To reproduce the full predecessor calculation and CVA through the adapter:
+* `nocollateral/rawcube.csv`: `b8bd05b57647eb9e01297b5542e54de33bf3da0ce39502a1ac934b4de1e9cc90`
+* `nocollateral/scenariodata.csv.gz`: `09e561f4f457ee25dd5f2bae15cf73c1ab269a83526a96beb30368a1463233fe`
+* `vm_mpor/netcube.csv`: `91edd34a00a085ce12bc2c850a2fc364b886be6d63a1eedf0344f3aab7301d14`
+* `vm_mpor/exposure_nettingset_CPTY_A.csv`: `f51e0cd560769f6a71c7186b0174124cc9128a18dcf54812cdf8b8829297ab9a`
+* `vm_mpor/xva.csv`: `21f7f415ff029efd9b46be9250329bf193d5e0eb13922c6d5222e90b7b0b4380`
+
+## Reproduction
 
 ```python
 from pathlib import Path
 from ingot.adapters.scenario_inputs.ore_mpor_predecessor import build_ore_mpor_predecessor_run
 from ingot.adapters.scenario_inputs.ore_mpor_swaps import build_ore_mpor_predecessor_cubes
 from ingot.adapters.scenario_inputs.ore_mpor_xva import build_ore_mpor_predecessor_xva
+from ingot.adapters.scenario_inputs.ore_mpor_reports import render_ore_mpor_netting_report
 
 case = Path("tests/fixtures/ore_mpor_predecessor/Examples/ExposureWithCollateral/Input")
 run = build_ore_mpor_predecessor_run(
-    case / "ore_mpor.xml", case / "ore.xml", max_fx_sigma=0.5,
-    path_count=1000, run_id="mpor-xva-1000-20261207",
+    case / "ore_mpor.xml", case / "ore.xml", max_fx_sigma=0.5, path_count=1000,
 )
 cubes = build_ore_mpor_predecessor_cubes(run)
 result = build_ore_mpor_predecessor_xva(run, netting_set_id="CPTY_A", cubes=cubes)
 print(result.adjustment.cva)
+print(render_ore_mpor_netting_report(run, result))
 ```
 
-The resulting `MporCvaDiagnosticRow` is rendered with
-`render_mpor_cva_diagnostic`; it contains the computed CVA, event/path counts,
-factor scope, run/measure/clock and random-stream identity, source/configuration
-and artifact digests, terminal horizon coverage, and unsupported analytics. It
-deliberately has no placeholder FVA, DVA, COLVA or trade allocation values.
-
-On 7 December 2026, the full 1,000-path run produced netting-set CVA
-`EUR 21,848.59637866789` over 289 default events. The 55 IR target maximum
-absolute price residual was `3.5311198409715416e-12`; the 24 FX target maximum
-absolute price residual was `2.220446049250313e-16`. The stream identity was
-`ql-sobol-bridge-steps-joekuo-d7-v1`, seed `42`. The final supported default
-was 5 March 2027 with closeout on 19 March 2027. One terminal two-week default
-interval is omitted because no later scenario mark exists. That omission remains
-explicit in the diagnostic; we do not flat-extrapolate terminal exposure or
-claim full-horizon CVA coverage without matching source/native evidence.
-
-The raw source provenance digest for that run was
-`954c7ec363aa989c971e80babf7f703a9b46dac8356e4d40d0ab0ddeafa18a96`. The full
-file hash mapping is carried by `OreMporPredecessorXva.source_sha256` and can be
-recreated from the checked-in pinned fixture.
-
-The saved historical report at
-`/private/tmp/gordon-csa-paired-20261204-10/Examples/ExposureWithCollateral/Output/closeout_mpor/xva.csv`
-is not a same-input gate. Its matching input copy differs in two of the 12
-selected source files: `ore.xml` requests `NoLag` and uses a different producer
-layout, while `simulation.xml` changes the grid and requests `StickyDate` with a
-closeout lag. The saved report also contains a `GBPUSD_FWD_1Y` row while the
-matching raw portfolio file contains only three swaps, so its output provenance
-is not established by that input copy. Its reported CVA is retained as
-historical context only; no residual against it is accepted. No native
-executable output is read by the adapter, and no new ORE run is part of this
-checkpoint.
+No full `xva.csv` parity or native CLI dispatch is claimed by this adapter.
+DVA, FVA, COLVA, trade marginal allocation, trade Basel exposure and other CSA
+modes remain scoped out; the original native `xva.csv` displays other columns
+although the selected input requests only CVA. The existing narrow typed CVA
+diagnostic lists those unsupported analytics explicitly. Do not fill those
+columns with invented zeros or infer parity from this test.

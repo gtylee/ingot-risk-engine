@@ -144,14 +144,14 @@ def _independent_t0_npv(run, portfolio, bindings):
             rate = portfolio.observed_fixings[(flow.index, flow.fixing_date)]
         else:
             period = bindings.index_periods[(flow.trade_id, flow.leg_no, flow.cashflow_no)]
-            projection = market.projection_curves[flow.index].curve
+            projection = market.conditional_projection_curves[flow.index]
             rate = ((projection.discount_at_date(period.value_date)
                      / projection.discount_at_date(period.maturity_date) - 1.0)
                     / period.accrual)
         amount = flow.notional * flow.accrual * (rate + flow.spread)
         if flow.payer:
             amount = -amount
-        discount = market.discount_curves[flow.currency].curve.discount_at_date(flow.pay_date)
+        discount = market.conditional_discount_curves[flow.currency].discount_at_date(flow.pay_date)
         fx = (1.0 if flow.currency == market.measure_currency else
               market.fx_spot(flow.currency, market.measure_currency, asof)[0])
         result[flow.trade_id] += amount * discount * fx
@@ -347,28 +347,28 @@ def test_actual_predecessor_cva_uses_shared_mpor_ledger_and_narrow_report(
     assert result.path_count == len(run.generated.scenarios.path_ids) == 4
     assert result.stream_algorithm == run.generated.stream_algorithm
     assert result.stream_seed == run.generated.stream_seed == 42
-    assert len(result.adjustment.default_dates) == len(run.generated.scenarios.grid.calendar_dates) - 2
-    assert result.terminal_default_intervals_omitted == 1
-    assert all(close - default == timedelta(days=14) for default, close in zip(
-        result.adjustment.default_dates, result.adjustment.closeout_dates))
+    assert len(result.adjustment.default_dates) == len(run.generated.scenarios.grid.calendar_dates) - 1
+    assert result.terminal_default_intervals_omitted == 0
+    assert result.adjustment.default_dates == result.adjustment.closeout_dates
+    assert result.exposure.convention == "ore_symmetric_lagged_collateral_stored_default_cube"
     assert result.adjustment.currency == "EUR"
     assert result.adjustment.cva >= 0.0
     assert result.adjustment.dva == 0.0  # source request explicitly disables DVA
     assert result.adjustment.credit_provenance.startswith("source-hazard:Default/USD/")
     assert result.adjustment.gap_source_payment_ids == ()
-    assert result.adjustment.gap_accumulation_policy_id == "ore-actual-date-both-pay-zero-gap-v1"
+    assert result.adjustment.gap_accumulation_policy_id == "ore-symmetric-stored-default-both-pay-v1"
     assert result.unsupported_factor_families == ()
     assert "CVA diagnostic" in result.scope
     row = MporCvaDiagnosticRow(
         result.netting_set_id, ASOF, result.currency,
-        result.closeout.identity.run_id, result.closeout.identity.measure,
-        result.closeout.identity.day_counter, result.stream_algorithm,
+        result.exposure.identity.run_id, result.exposure.identity.measure,
+        result.exposure.identity.day_counter, result.stream_algorithm,
         result.stream_seed, result.adjustment.cva,
         result.path_count, len(result.adjustment.default_dates), 14,
         result.factor_order, result.unsupported_factor_families,
         result.source_provenance_sha256, result.artifact_sha256,
         result.configuration_sha256, result.generated_horizon_end,
-        result.last_supported_closeout_date, result.omitted_terminal_events,
+        result.last_supported_valuation_date, result.omitted_terminal_events,
         result.unsupported_analytics, result.scope, result.native_comparison,
     )
     report = render_mpor_cva_diagnostic(row)
@@ -416,3 +416,18 @@ def test_curve_view_applies_source_extrapolation_flag_to_grid_coverage(
     view = _GridCurveView(reference, enabled, run.source, "test-source",
                           model_day_counter=params.model_day_counter)
     assert view.extrapolation_policy.startswith("event-grid-bounded;source-extrapolation-enabled")
+
+
+def test_symmetric_native_netting_report_includes_terminal_valuation(predecessor_run_and_cubes):
+    import csv
+    from io import StringIO
+    from ingot.adapters.scenario_inputs.ore_mpor_reports import render_ore_mpor_netting_report
+    run, cubes = predecessor_run_and_cubes
+    result = build_ore_mpor_predecessor_xva(run, netting_set_id="CPTY_A", cubes=cubes)
+    rows = list(csv.DictReader(StringIO(render_ore_mpor_netting_report(run, result))))
+    assert len(rows) == len(cubes.grid_raw.dates)
+    assert rows[0]["#NettingSet"] == "CPTY_A"
+    assert rows[-1]["Date"] == cubes.grid_raw.dates[-1].isoformat()
+    assert rows[-1]["ExpectedCollateral"] == "0.00"
+    assert rows[-1]["EPE"] == "0.00"
+    assert rows[-1]["ENE"] == "0.00"

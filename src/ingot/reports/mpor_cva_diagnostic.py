@@ -27,7 +27,7 @@ class MporCvaDiagnosticRow:
     artifact_sha256: str
     configuration_sha256: str
     generated_horizon_end: date
-    last_supported_closeout_date: date
+    last_supported_valuation_date: date
     omitted_terminal_events: tuple[tuple[date, date], ...]
     unsupported_analytics: tuple[str, ...]
     scope: str
@@ -65,8 +65,8 @@ def render_mpor_cva_diagnostic(row: MporCvaDiagnosticRow) -> str:
         if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
             raise ValueError(f"MPOR diagnostic requires a lowercase SHA-256 {label} digest")
     if (type(row.generated_horizon_end) is not date
-            or type(row.last_supported_closeout_date) is not date
-            or row.last_supported_closeout_date > row.generated_horizon_end):
+            or type(row.last_supported_valuation_date) is not date
+            or row.last_supported_valuation_date > row.generated_horizon_end):
         raise ValueError("MPOR diagnostic horizon coverage dates are invalid")
     omitted = tuple(row.omitted_terminal_events)
     if any(type(default) is not date or type(closeout) is not date
@@ -84,7 +84,7 @@ def render_mpor_cva_diagnostic(row: MporCvaDiagnosticRow) -> str:
         "StreamAlgorithm", "StreamSeed", "CVA", "PathCount", "DefaultEvents",
         "MporCalendarDays", "FactorOrder", "UnsupportedFactorFamilies",
         "ArtifactSHA256", "ConfigurationSHA256", "GeneratedHorizonEnd",
-        "LastSupportedCloseoutDate", "OmittedTerminalEvents", "UnsupportedAnalytics",
+        "LastSupportedValuationDate", "OmittedTerminalEvents", "UnsupportedAnalytics",
         "SourceProvenanceSHA256", "Scope", "NativeComparison",
     )
     values = (
@@ -94,7 +94,7 @@ def render_mpor_cva_diagnostic(row: MporCvaDiagnosticRow) -> str:
         ";".join(factors),
         ";".join(unsupported) if unsupported else "none",
         row.artifact_sha256, row.configuration_sha256,
-        row.generated_horizon_end.isoformat(), row.last_supported_closeout_date.isoformat(),
+        row.generated_horizon_end.isoformat(), row.last_supported_valuation_date.isoformat(),
         ";".join(f"{default.isoformat()}:{closeout.isoformat()}"
                   for default, closeout in omitted) if omitted else "none",
         ";".join(analytics),

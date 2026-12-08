@@ -36,6 +36,9 @@ from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm_scenario_market
+from ingot.adapters.scenario_inputs.ore_exposure_sim_market_grid import (
+    resolve_ore_exposure_sim_market_grid,
+)
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.ore_exposure_source import (
@@ -205,6 +208,7 @@ def _complete_curve_closure(
 def _selected_scenario_market(
     source: OreExposureModelSource, market: ExposureCcsCalibrationMarket,
     full_hashes: tuple[tuple[str, str], ...], extrapolation_enabled: bool,
+    simulation_file: Path,
 ) -> OreExposureScenarioMarket:
     role_configs = {name: role.selected_configuration for name, role in source.market_roles.items()}
     discount_refs = {
@@ -240,6 +244,10 @@ def _selected_scenario_market(
         {reference: curves[reference] for reference in forward_refs},
         spots, role_configs, provenance,
         dict(full_hashes),
+        resolve_ore_exposure_sim_market_grid(
+            simulation_file.read_bytes(),
+            expected_sha256=dict(source.source_sha256)["simulation_xml"],
+        ),
     )
 
 
@@ -343,19 +351,15 @@ def build_ore_mpor_predecessor_run(
         calibrated_fx_factors=fx_factors,
         calibration_source_sha256=market_hashes,
     )
-    basket_by_currency = {
-        basket.request.currency: basket for basket in ir_inputs.baskets.values()
-    }
-    model_discount_references = tuple(
-        (currency, basket_by_currency[currency].discount_curve_reference)
-        for currency, _reference in source.model_discount_references
-    )
-    source = replace(source, model_discount_references=model_discount_references)
+    # Calibrate on the calibration-role curves, then relink the model
+    # to the selected simulation market before path generation (ORE CAM builder).
+    source = replace(source, model_discount_references=source.scenario_discount_references)
     if source.model.cross_asset.factor_order != calibration_market.requests.factor_order:
         raise UnsupportedInputError("MPOR calibration factors differ from configured source factor order")
     extrapolation_enabled = _extrapolation_policy(source_files["simulationFile"])
     selected_market = _selected_scenario_market(
         source, calibration_market, full_hashes, extrapolation_enabled,
+        source_files["simulationFile"],
     )
     generated = generate_ore_exposure_paths(
         source, selected_market, path_count=path_count, run_id=run_id,

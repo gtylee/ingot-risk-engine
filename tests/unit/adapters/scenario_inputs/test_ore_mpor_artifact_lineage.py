@@ -111,7 +111,7 @@ def test_consumer_rejects_changed_numeric_marks_with_identical_axes(predecessor_
         replace(cubes, daily_raw=altered_raw)
 
 
-def test_terminal_closeout_omission_and_unsupported_analytics_are_reported(
+def test_terminal_symmetric_valuation_and_unsupported_analytics_are_reported(
     predecessor_run_and_cubes,
 ):
     run, cubes = predecessor_run_and_cubes
@@ -119,33 +119,36 @@ def test_terminal_closeout_omission_and_unsupported_analytics_are_reported(
     horizon_end = run.generated.scenarios.grid.calendar_dates[-1]
     terminal_closeout = run.request.netting_set("CPTY_A").closeout_date(horizon_end)
     assert result.generated_horizon_end == horizon_end
-    assert result.last_supported_closeout_date == result.adjustment.closeout_dates[-1]
-    assert result.omitted_terminal_events == ((horizon_end, terminal_closeout),)
-    assert terminal_closeout > horizon_end
-    assert result.terminal_default_intervals_omitted == len(result.omitted_terminal_events) == 1
+    assert result.last_supported_valuation_date == result.adjustment.closeout_dates[-1]
+    assert result.omitted_terminal_events == ()
+    assert terminal_closeout > horizon_end  # no future mark is needed by Symmetric
+    assert result.terminal_default_intervals_omitted == 0
+    assert result.adjustment.default_dates[-1] == horizon_end
+    assert all(value == 0.0 for value in result.exposure.settled_collateral[-1])
     assert result.unsupported_analytics == (
         "DVA", "FVA", "COLVA", "trade marginal allocation",
-        "full Basel exposure report",
+        "trade Basel exposure report",
     )
 
     row = MporCvaDiagnosticRow(
         result.netting_set_id, run.source.asof, result.currency,
-        result.closeout.identity.run_id, result.closeout.identity.measure,
-        result.closeout.identity.day_counter, result.stream_algorithm,
+        result.exposure.identity.run_id, result.exposure.identity.measure,
+        result.exposure.identity.day_counter, result.stream_algorithm,
         result.stream_seed, result.adjustment.cva, result.path_count,
         len(result.adjustment.default_dates),
         run.request.netting_set("CPTY_A").margin_period_days,
         result.factor_order, result.unsupported_factor_families,
         result.source_provenance_sha256, result.artifact_sha256,
         result.configuration_sha256, result.generated_horizon_end,
-        result.last_supported_closeout_date, result.omitted_terminal_events,
+        result.last_supported_valuation_date, result.omitted_terminal_events,
         result.unsupported_analytics, result.scope, result.native_comparison,
     )
     report = render_mpor_cva_diagnostic(row)
     assert "ArtifactSHA256,ConfigurationSHA256,GeneratedHorizonEnd" in report
     assert f"{result.artifact_sha256},{result.configuration_sha256}" in report
-    assert f"{horizon_end.isoformat()}:{terminal_closeout.isoformat()}" in report
-    assert "DVA;FVA;COLVA;trade marginal allocation;full Basel exposure report" in report
+    assert "LastSupportedValuationDate,OmittedTerminalEvents" in report
+    assert f"{horizon_end.isoformat()},{horizon_end.isoformat()},none" in report
+    assert "DVA;FVA;COLVA;trade marginal allocation;trade Basel exposure report" in report
 
 
 def test_cube_schema_rejects_changed_daily_dates_and_path_ids(predecessor_run_and_cubes):
