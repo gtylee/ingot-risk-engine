@@ -13,21 +13,49 @@ from .lgm import LGM1F
 from .sobol_bridge import SobolBridgeStream
 
 
-def _ore_exact_covariance_factor(covariance: np.ndarray) -> np.ndarray:
-    """Return QuantLib's flexible lower Cholesky factor used by pinned ORE.
+# A local covariance error is measured relative to the two marginal
+# variances, with a small global machine-roundoff floor for singular rows.
+# The factor coordinates are never rotated or regularized.
+_COVARIANCE_RECONSTRUCTION_RELATIVE_TOLERANCE = 1e-12
+_COVARIANCE_RECONSTRUCTION_ROUNDOFF = 64.0 * np.finfo(float).eps
 
-    ``CrossAssetStateProcess::ExactDiscretization::diffusion`` calls
-    ``pseudoSqrt(covariance, salvaging)``. The source XML default is
-    ``SalvagingAlgorithm::None``; QuantLib implements that branch with
-    ``CholeskyDecomposition(matrix, true)``. The flexible form preserves
-    zero pivots in positive-semidefinite transitions and keeps the full
-    ordered Brownian coordinate axis.
-    """
-    matrix = np.asarray(covariance, dtype=float)
-    if (matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]
-            or not np.isfinite(matrix).all()
-            or not np.allclose(matrix, matrix.T, atol=1e-13, rtol=1e-13)):
-        raise ValueError("ORE exact covariance factor requires a finite symmetric matrix")
+
+def _factor_reconstructs_covariance(factor: np.ndarray, covariance: np.ndarray) -> bool:
+    """Verify an ordered factor without an absolute volatility-scale cutoff."""
+    if factor.shape != covariance.shape or not np.isfinite(factor).all():
+        return False
+    scale = float(np.max(np.abs(covariance)))
+    if scale == 0.0:
+        return not np.any(factor)
+    # Normalize first to avoid overflow in the product of marginal variances.
+    # A zero/tiny marginal is held to the roundoff floor, not the relative
+    # tolerance of the largest unrelated risk factor in the model.
+    row_std = np.sqrt(np.maximum(np.diag(covariance), 0.0) / scale)
+    tolerance = (_COVARIANCE_RECONSTRUCTION_RELATIVE_TOLERANCE
+                 * np.outer(row_std, row_std) + _COVARIANCE_RECONSTRUCTION_ROUNDOFF)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        residual = np.abs(factor @ factor.T - covariance) / scale
+    return bool(np.isfinite(residual).all() and np.all(residual <= tolerance))
+
+
+def _native_ordered_covariance_factor(covariance: np.ndarray) -> np.ndarray:
+    """Try the pinned QL implementation of ORE's unchanged ordered factor."""
+    import QuantLib as ql
+
+    size = covariance.shape[0]
+    matrix = ql.Matrix(size, size)
+    for i in range(size):
+        for j in range(size):
+            matrix[i][j] = float(covariance[i, j])
+    native = ql.pseudoSqrt(matrix, ql.SalvagingAlgorithm.NoAlgorithm)
+    result = np.array([[native[i][j] for j in range(size)] for i in range(size)], dtype=float)
+    if np.any(np.triu(result, k=1)):
+        raise ValueError("native covariance factor did not preserve ordered lower-triangular coordinates")
+    return result
+
+
+def _python_ordered_covariance_factor(matrix: np.ndarray) -> np.ndarray:
+    """The original flexible ordered arithmetic, unchanged for valid factors."""
     size = matrix.shape[0]
     factor = np.zeros((size, size), dtype=float)
     zero_tolerance = (42.0 * np.finfo(float).eps) ** 2
@@ -43,6 +71,47 @@ def _ore_exact_covariance_factor(covariance: np.ndarray) -> np.ndarray:
             else:
                 factor[j, i] = value / factor[i, i]
     return factor
+
+
+def _ore_exact_covariance_factor(covariance: np.ndarray) -> np.ndarray:
+    """Return QuantLib's flexible lower Cholesky factor used by pinned ORE.
+
+    ``CrossAssetStateProcess::ExactDiscretization::diffusion`` calls
+    ``pseudoSqrt(covariance, salvaging)``. The source XML default is
+    ``SalvagingAlgorithm::None``; QuantLib implements that branch with
+    ``CholeskyDecomposition(matrix, true)``. The flexible form preserves
+    zero pivots in positive-semidefinite transitions and keeps the full
+    ordered Brownian coordinate axis. Near-singular roundoff can make a
+    nominally flexible factor materially inconsistent with its input. Keep
+    the historical arithmetic exactly if it reconstructs the covariance;
+    otherwise try the actual native ordered factor and verify it as well.
+    Fail closed if neither works, rather than change the configured model.
+    """
+    matrix = np.asarray(covariance, dtype=float)
+    if (matrix.ndim != 2 or not matrix.shape[0] or matrix.shape[0] != matrix.shape[1]
+            or not np.isfinite(matrix).all()
+            or not np.allclose(matrix, matrix.T, atol=1e-13, rtol=1e-13)):
+        raise ValueError("ORE exact covariance factor requires a finite symmetric matrix")
+    factor = _python_ordered_covariance_factor(matrix)
+    if _factor_reconstructs_covariance(factor, matrix):
+        return factor
+    # Only the exceptional, invalid reconstruction enters QuantLib. Keep
+    # the same full Brownian order and no salvaging/jitter. QL can also fail
+    # on numerically degenerate inputs, so it is a verified fallback, not
+    # an unconditional replacement of the configured native algorithm.
+    try:
+        native = _native_ordered_covariance_factor(matrix)
+    except (RuntimeError, ValueError) as exc:
+        raise ValueError(
+            "ORE ordered covariance reconstruction failed for singular or ill-conditioned covariance; "
+            "native ordered fallback rejected the matrix"
+        ) from exc
+    if not _factor_reconstructs_covariance(native, matrix):
+        raise ValueError(
+            "ORE ordered covariance reconstruction failed for singular or ill-conditioned covariance; "
+            "native ordered fallback also does not reconstruct the requested covariance"
+        )
+    return native
 
 
 @dataclass(frozen=True, slots=True)

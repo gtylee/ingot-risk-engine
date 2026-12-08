@@ -3,7 +3,9 @@
 Baseline: `5dbffe66170efa75c1b4b5455bdfb500b280a613`. This is a numerical
 stress lane, not a MarketRisk or complete native ORE gate. Existing raw fixture
 contracts, configured paths, deterministic references and independent analytical
-moment calculations are retained. No production valuation code was changed.
+moment calculations are retained. The initial audit made no valuation code
+changes; the ordered-covariance remediation below preserves existing valid
+native coordinates and prevents invalid factors from entering the simulator.
 
 ## Reproduce
 
@@ -12,9 +14,11 @@ PYTHONPATH=src python -m pytest -q tests/unit/test_numerical_edge_stress.py
 PYTHONPATH=src python scripts/validate_numerical_edges.py --sweep --output numerical-edge-receipt.json
 ```
 
-The ordinary unit module contains 112 passing tests. The separate audit exits
-1 for a numerical failure. It intentionally remains outside the unit suite
-until the defects are remedied; there is no numerical xfail waiver.
+The original ordinary unit module contains 112 passing tests, plus nine
+ordered-factor regression tests in
+`tests/unit/simulation/test_ordered_covariance_guard.py`. The separate audit
+exits 1 for a numerical failure; the singular covariance audit distinguishes
+expected fail-closed rejections from bad or unexpectedly rejected factors.
 
 ## Results
 
@@ -26,7 +30,7 @@ until the defects are remedied; there is no numerical xfail waiver.
 | Covariance under singular/near-singular 3-factor rates/FX | 90 cases (zero or tiny rate/FX vol, high or signed-singular correlations, one-day to 20y intervals), analytic degree-two independent quadrature at zero kappa; ordered factor reconstruction. | Pass |
 | No volatility and negative-rate FX carry | 17 paths, two currencies, exact rank-one correlation, all zero vol. Every path follows deterministic carry; inconsistent/non-PSD model correlation rejected. | Pass |
 | Near-offset net and global PFE | 17 paths, ±100m original double marks; independent scalar expected raw and individually rounded native float32 profiles, all four quantile levels. A 1-unit residual deliberately disappears at native storage precision. | Pass; rounding is native behavior |
-| Nine-factor ordered covariance factor | See below. | **Open P1** on singular/extremely near-singular source models |
+| Nine-factor ordered covariance factor | Original failure and validated fallback/rejection below. | **P1 remediated**; no fabricated risk |
 | Deep OTM Bachelier unit payoff | See below. | **Open P2** on tail sign and precision |
 
 The tested negative-rate source variant's ordinary swap PV is approximately
@@ -79,20 +83,44 @@ The native comparison is to the pinned QuantLib factorization exposed by the
 Python package, using INGOT's already-calculated covariance, **not** a fresh
 ORE XML end-to-end simulation.
 
-**Suggested parity-aware remedy:** verify the flexible factor whenever it is
-constructed, with scale-relative reconstruction tolerance and a small
-machine-roundoff floor for near-zero rows. Leave the existing passed native
-ordered arithmetic unchanged. If the factor fails, try pinned QuantLib's
-actual `pseudoSqrt(NoAlgorithm)` on the identical matrix and accept only if
-its reconstruction passes; both use the same ordered coordinate convention.
-If it also fails, reject with a clear, source-specific singular covariance
-error rather than silently simulating a different model. Spectral rotation,
-pivot-order changes or diagonal jitter would change Sobol path identity and
-must not be substituted inside the claimed native route. An explicitly
-labelled alternative stable factorization can be considered separately if
-economic-only (rather than native path) parity is required. Add exact
-monthly reproducer, preserved existing ordinary path hashes, and explicit
-fallback/rejection regressions before merging.
+**Implemented parity-aware remedy:** each flexible factor must reconstruct
+its input. With `scale = max(abs(Q))`, the normalized error per `(i,j)` is
+bounded by `1e-12 * sqrt(max(Qii,0)/scale) * sqrt(max(Qjj,0)/scale) + 64 eps`.
+This checks small marginal variances without introducing an absolute
+volatility cutoff. A valid original factor is returned unchanged, preserving
+its ordered coordinates. Otherwise try pinned QuantLib's actual
+`pseudoSqrt(NoAlgorithm)` on the identical matrix and accept only a verified
+lower-triangular result. If that fails or does not reconstruct, report an
+explicit singular/ill-conditioned covariance error before returning any paths.
+No diagonal jitter, covariance repair, pivot-order change or spectral rotation.
+
+The original signed-rank-one monthly failure now reconstructs GBP/CHF
+variance `0.0033333194521773454` through the actual native ordered fallback.
+The longer irreducible five/20-year cases explicitly reject, and the valid
+one-year original factor remains unchanged rather than unconditionally
+substituting the broken native factor. The full pre/post sweep confirms:
+
+| Correlation diagonal perturbation | Original factor preserved | Verified native fallback | Explicit irreducible rejection | Bad returned factors |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 539 | 7 | 54 | 0 |
+| 1e-14 | 582 | 0 | 18 | 0 |
+| 1e-10 | 600 | 0 | 0 | 0 |
+| 1e-6 | 600 | 0 | 0 | 0 |
+| 1e-3 | 600 | 0 | 0 | 0 |
+| **Total** | **2,921** | **7** | **72** | **0** |
+
+The stricter marginal-aware guard appropriately rejects some inputs that
+passed the old global-only `1e-12` check. Every rejected case in this sweep
+failed both ordered reconstruction paths; there were no unexpected rejections
+or changes to a previously valid factor's coordinates. In all 1,800 controls
+with diagonal perturbation at least `1e-10`, original ordered factors remain
+bitwise unchanged. Accepted factors have maximum global relative residual
+below `8.9e-13`. Nine dedicated tests verify actual monthly path generation,
+near-singular controls, zero-vol factors, marginal-aware error detection and
+fallback failure/indefinite-input rejection. The focused combined suite
+(141 tests) also preserves the existing pinned ORE exact stream receipts.
+The deliberately degenerate rows are diagnostic, rather than a new native
+end-to-end source-acceptance claim.
 
 ## P2: Bachelier deep OTM cancellation
 

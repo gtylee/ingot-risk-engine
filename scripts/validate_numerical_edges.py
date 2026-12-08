@@ -20,7 +20,10 @@ import QuantLib as ql
 from ingot.curve_views import ContinuousCurveView
 from ingot.products.capfloor import bachelier_optionlet_unit_value
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor, cross_asset_transition
-from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
+from ingot.simulation.cross_asset_paths import (
+    _factor_reconstructs_covariance, _native_ordered_covariance_factor,
+    _ore_exact_covariance_factor, _python_ordered_covariance_factor,
+)
 from ingot.simulation.lgm import LGMParams
 
 
@@ -70,17 +73,26 @@ def _factor_case(label, alpha, sigma, kappa, signs, start, end, noise):
         native_error = _relative_error(native,covariance)
         native_variance = native@native.T
         native_rejection = None
+    original = _python_ordered_covariance_factor(covariance)
+    original_valid = _factor_reconstructs_covariance(original,covariance)
+    native_valid = native_variance is not None and _factor_reconstructs_covariance(native,covariance)
     try:
         ingot = _ore_exact_covariance_factor(covariance)
     except ValueError as exc:
-        return dict(label=label, noise=noise, start=start,end=end,status="REJECTED",
-                    error=str(exc),ql_relative_error=native_error,ql_rejection=native_rejection)
+        expected = (noise <= 1e-14 and not original_valid and not native_valid
+                    and "ORE ordered covariance reconstruction failed" in str(exc))
+        return dict(label=label, noise=noise, start=start,end=end,
+                    status="REJECTED" if expected else "FAIL", error=str(exc),
+                    ql_relative_error=native_error,ql_rejection=native_rejection)
     reconstructed = ingot@ingot.T
     expected_diag = np.diag(covariance)
     relative = _relative_error(ingot,covariance)
     worst = int(np.argmax(abs(np.diag(reconstructed)-expected_diag)))
+    expected_factor = original if original_valid else native if native_valid else None
+    preserved = expected_factor is not None and np.array_equal(ingot,expected_factor)
     return dict(label=label,noise=noise,start=start,end=end,
-        status="PASS" if relative<=COV_TOL else "FAIL", ingot_relative_error=relative,
+        status="PASS" if relative<=COV_TOL and preserved else "FAIL", ingot_relative_error=relative,
+        factor_route="original" if original_valid else "verified_native_fallback",
         ql_relative_error=native_error, ql_rejection=native_rejection, covariance_min_eigenvalue=float(np.linalg.eigvalsh(covariance)[0]),
         covariance_scale=float(np.max(abs(covariance))), worst_diagonal=worst,
         expected_variance=float(expected_diag[worst]), ingot_variance=float(reconstructed[worst,worst]),
@@ -121,7 +133,9 @@ def _sweep():
     noises = (0.,1e-14,1e-10,1e-6,1e-3)
     intervals = ((0.,1/365),(0.,1/12),(5.,5+1/12),(20.,20+1/12),(0.,1.))
     statistics = {e: dict(cases=0, ingot_failures=0, native_failed_among_ingot_failures=0,
-                          rejected=0, max_relative_error=0., worst_case=None) for e in noises}
+                          accepted_original=0, accepted_native_fallback=0,
+                          rejected=0, unexpected_rejections=0, coordinate_changes=0,
+                          max_relative_error=0., worst_case=None) for e in noises}
     for trial in range(120):
         rank=int(rng.choice([1,2,3])); basis=rng.standard_normal((9,rank))
         basis/=np.linalg.norm(basis,axis=1,keepdims=True)
@@ -135,11 +149,30 @@ def _sweep():
             for start,end in intervals:
                 stat["cases"]+=1
                 cov=np.array(cross_asset_transition(model,start,end).covariance)
+                initial = _python_ordered_covariance_factor(cov)
+                initial_valid = _factor_reconstructs_covariance(initial,cov)
+                native = None
+                if not initial_valid:
+                    try:
+                        native = _native_ordered_covariance_factor(cov)
+                    except (RuntimeError,ValueError):
+                        pass
+                    if native is not None and not _factor_reconstructs_covariance(native,cov):
+                        native = None
                 try:
-                    error=_relative_error(_ore_exact_covariance_factor(cov),cov)
-                except ValueError:
-                    stat["rejected"]+=1
+                    result = _ore_exact_covariance_factor(cov)
+                except ValueError as exc:
+                    if (noise <= 1e-14 and not initial_valid and native is None
+                            and "ORE ordered covariance reconstruction failed" in str(exc)):
+                        stat["rejected"]+=1
+                    else:
+                        stat["unexpected_rejections"]+=1
                     continue
+                expected = initial if initial_valid else native
+                if expected is None or not np.array_equal(result,expected):
+                    stat["coordinate_changes"]+=1
+                stat["accepted_original" if initial_valid else "accepted_native_fallback"]+=1
+                error=_relative_error(result,cov)
                 if error>stat["max_relative_error"]:
                     stat["max_relative_error"]=error
                     stat["worst_case"]=dict(trial=trial,rank=rank,start=start,end=end,
@@ -170,7 +203,8 @@ def main():
     print(output,end="")
     failures=any(r["status"]=="FAIL" for k in ("factors","optionlet_tails") for r in receipt[k])
     if args.sweep:
-        failures=failures or any(r["ingot_failures"] for r in receipt["sweep"].values())
+        failures=failures or any(r["ingot_failures"] or r["unexpected_rejections"]
+                                 or r["coordinate_changes"] for r in receipt["sweep"].values())
     return int(failures)
 
 
