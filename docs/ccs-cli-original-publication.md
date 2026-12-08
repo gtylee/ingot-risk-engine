@@ -63,3 +63,22 @@ contract or pricing classification.
 This is scoped economic/rounded report reconciliation. It is neither a
 claim of byte-identical cube files nor complete original-entrypoint parity.
 No fresh native execution or runtime oracle input is required.
+
+## Reusable native inactive-CSA output contract
+
+The source adapter binds a `NativeInactiveCsaXvaReportInputs` from
+`ingot.reports.native_exposure_xva`. It contains the once-deflated stored
+trade cube, exact netting assignments, typed per-trade and per-netting
+exposure profiles, independently resolved maturities, discount factors
+and provenance, and selected credit inputs for each netting set.
+`render_native_inactive_csa_xva_reports` produces the same wire files
+irrespective of trade type.
+
+The effective active adjustment set includes any computed amounts
+produced due to the source's own obligor or funding-curve configuration,
+even if the nominal analytic XML flag is disabled. Credit adjustments
+can be calculated from the typed credit curves and stored EPE/ENE;
+every effective funding adjustment must be explicitly supplied for
+each applicable trade and netting set. Missing active funding numbers
+are rejected, not silently published as zero. This bounded renderer
+supports inactive CSA, zero MPOR and allocation method None only.

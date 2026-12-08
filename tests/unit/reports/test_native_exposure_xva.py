@@ -1,0 +1,97 @@
+"""Native inactive-CSA wire output is independent of instrument/currency type."""
+import csv
+from dataclasses import replace
+from datetime import date
+from io import StringIO
+
+import pytest
+
+from ingot.exposure.kernels import (
+    CreditInputs, DiscountedMarkCube, NettingAssignments, aggregate_exposures,
+)
+from ingot.reports.native_exposure_xva import (
+    NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
+)
+from ingot.scenario_identity import ScenarioIdentity
+
+
+def _inputs():
+    dates = (date(2025, 1, 1), date(2025, 7, 1), date(2026, 1, 1))
+    identity = ScenarioIdentity("native-profile", "GBP", "GBP", "LGM",
+                                dates[0], "ACT/365F", (0, 1))
+    # Nonalphabetic storage order ensures the native report groups/sorts IDs.
+    ids = ("Z", "A", "B")
+    cube = DiscountedMarkCube(
+        ids, dates, (
+            ((100., 120., 10.), (100., -40., -10.)),
+            ((10., 100., 0.), (10., -10., 0.)),
+            ((-30., 20., 5.), (-30., -30., -5.)),
+        ), "GBP", identity.day_counter, identity.path_ids, identity,
+    )
+    assignments = NettingAssignments(ids, ("N2", "N1", "N2"))
+    credit_a = CreditInputs(dates, (1., .98, .95), (1., .99, .97), .4, .5,
+                            identity.day_counter, "credit alpha")
+    credit_b = CreditInputs(dates, (1., .97, .93), (1., .99, .96), .4, .5,
+                            identity.day_counter, "credit beta")
+    return NativeInactiveCsaXvaReportInputs(
+        discounted_cube=cube, assignments=assignments,
+        profiles_by_netting_set=aggregate_exposures(cube, assignments),
+        profiles_by_trade=aggregate_exposures(cube, NettingAssignments(ids, ids)),
+        netting_maturities={"N1": dates[1], "N2": dates[2]},
+        trade_maturities={"Z": dates[2], "A": dates[1], "B": dates[2]},
+        discount_factors=(1.0, 0.99, 0.98),
+        discount_reference="source GBP discount",
+        credit_by_netting_set={"N1": credit_a, "N2": credit_b},
+    )
+
+
+def _rows(text):
+    return list(csv.DictReader(StringIO(text)))
+
+
+def test_native_xva_groups_multiple_sets_and_respects_independent_maturities():
+    reports = render_native_inactive_csa_xva_reports(_inputs())
+    rows = _rows(reports["xva.csv"])
+    assert [(r["#TradeId"], r["NettingSetId"]) for r in rows] == [
+        ("", "N1"), ("A", "N1"), ("", "N2"), ("B", "N2"), ("Z", "N2")]
+    assert all(r["DVA"] == "0.00" for r in rows)
+    assert all(r["FBA"] == "0.00" for r in rows)
+    assert rows[0]["AllocatedCVA"] == rows[0]["CVA"]
+    assert rows[1]["AllocatedCVA"] == "0.00"
+    a, z = (_rows(reports[f"exposure_trade_{key}.csv"]) for key in ("A", "Z"))
+    assert float(a[-1]["TimeWeightedBaselEPE"]) == 0.0  # earlier contract maturity
+    assert float(z[-1]["TimeWeightedBaselEPE"]) > 0.0
+    assert all(row["AllocatedEPE"] == "0" for row in z)
+    n2 = _rows(reports["exposure_nettingset_N2.csv"])
+    assert [float(row["ExpectedCollateral"]) for row in n2] == [70., 0., 0.]
+
+
+def test_active_computed_funding_is_not_silently_zeroed():
+    inputs = _inputs()
+    active = ("CVA", "DVA", "FBA", "FCAexOwnSP")
+    nets = {key: {"FBA": 4.5, "FCAexOwnSP": 7.25}
+            for key in inputs.profiles_by_netting_set}
+    trades = {key: {"FBA": 1.25, "FCAexOwnSP": 2.5}
+              for key in inputs.profiles_by_trade}
+    inputs = replace(inputs, active_adjustments=active,
+                     computed_adjustments_by_netting_set=nets,
+                     computed_adjustments_by_trade=trades)
+    rows = _rows(render_native_inactive_csa_xva_reports(inputs)["xva.csv"])
+    assert rows[0]["FBA"] == "4.50"
+    assert rows[1]["FBA"] == "1.25"
+    assert rows[1]["FCAexOwnSP"] == "2.50"
+    assert float(rows[0]["DVA"]) > 0.0
+    with pytest.raises(ValueError, match="missing or invalid computed"):
+        replace(inputs, computed_adjustments_by_trade={})
+    with pytest.raises(ValueError, match="missing or invalid computed"):
+        replace(inputs, active_adjustments=("CVA",))
+
+
+def test_native_report_rejects_incompatible_credit_or_maturities():
+    inputs = _inputs()
+    with pytest.raises(ValueError, match="credit inputs"):
+        replace(inputs, credit_by_netting_set={})
+    with pytest.raises(ValueError, match="trade identities"):
+        replace(inputs, trade_maturities={})
+    with pytest.raises(ValueError, match="unsupported or duplicated"):
+        replace(inputs, active_adjustments=("CVA", "COLVA"))

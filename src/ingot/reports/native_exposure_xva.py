@@ -1,0 +1,190 @@
+"""ORE exposure/XVA report construction for explicitly inactive CSA netting sets.
+
+The adapters own source/configuration validation and the economic inputs. This
+module only consumes typed, once-deflated profiles, stored cube values, credit
+curves, independently resolved trade/netting maturities and any additional
+computed adjustments required by the source.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from datetime import date
+from math import isfinite
+from types import MappingProxyType
+from typing import Mapping
+
+import numpy as np
+
+from ingot.exposure.kernels import (
+    CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments,
+    compute_cva_dva,
+)
+from ingot.reports.exposure import (
+    rows_from_deflated_profile, render_netting_exposure, render_trade_exposure,
+)
+from ingot.reports.xva import TRADE_ABSENT, XVA_FIELDS, XvaRow, render_xva
+
+
+_CREDIT_FIELDS = frozenset(("CVA", "DVA"))
+# Funding amounts can be source-computed even when nominal XML flags are off.
+# The adapter must pass the effective active set and the actual computed values.
+_SUPPORTED_ADJUSTMENTS = _CREDIT_FIELDS | frozenset((
+    "FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP",
+))
+
+
+def _freeze_map(values):
+    return MappingProxyType(dict(values))
+
+
+@dataclass(frozen=True, slots=True)
+class NativeInactiveCsaXvaReportInputs:
+    """Complete native-format inputs for no collateral, MPOR or allocation.
+
+    The active adjustments are the effective source calculation set, not merely
+    nominal XML flags. For CVA/DVA, we can compute the native credit integration
+    from the float-stored exposure profile and supplied credit curves. Funding
+    and any explicitly supplied numeric adjustments must come from the caller's
+    calculation (not inferred from missing output). Inactive report fields are
+    zero as in the native no-allocation output; collateral/KVA stay absent for
+    trades.
+    """
+
+    discounted_cube: DiscountedMarkCube
+    assignments: NettingAssignments
+    profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
+    profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
+    netting_maturities: Mapping[str, date]
+    trade_maturities: Mapping[str, date]
+    discount_factors: tuple[float, ...]
+    discount_reference: str
+    credit_by_netting_set: Mapping[str, CreditInputs]
+    active_adjustments: tuple[str, ...] = ("CVA",)
+    computed_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    computed_adjustments_by_trade: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        cube = self.discounted_cube
+        if (not isinstance(cube, DiscountedMarkCube)
+                or not isinstance(self.assignments, NettingAssignments)
+                or cube.trade_ids != self.assignments.trade_ids):
+            raise ValueError("native XVA requires stored trade cube and matching netting assignments")
+        marks = np.asarray(cube.values, dtype=float)
+        if (not np.array_equal(marks, marks.astype(np.float32))
+                or not np.all(marks[:, :, 0] == marks[:, :1, 0])):
+            raise ValueError("native XVA requires stored float32 cube with path-independent t0")
+        sets = set(self.assignments.netting_sets)
+        trades = set(cube.trade_ids)
+        for label, expected, profiles, maturities in (
+            ("netting", sets, self.profiles_by_netting_set, self.netting_maturities),
+            ("trade", trades, self.profiles_by_trade, self.trade_maturities),
+        ):
+            if set(profiles) != expected or set(maturities) != expected:
+                raise ValueError(f"native XVA {label} identities must match the stored cube")
+            for key, profile in profiles.items():
+                if (not isinstance(profile, DeflatedExposureProfiles)
+                        or profile.identity != cube.identity or profile.dates != cube.dates):
+                    raise ValueError(f"native XVA {label} profile {key!r} does not match the cube identity")
+            if any(not isinstance(v, date) or v < cube.dates[0] for v in maturities.values()):
+                raise ValueError(f"native XVA {label} maturities must be resolved calendar dates")
+        factors = tuple(float(x) for x in self.discount_factors)
+        if (not self.discount_reference or len(factors) != len(cube.dates)
+                or any(not isfinite(x) or x <= 0 for x in factors)):
+            raise ValueError("native XVA discount factors must cover each date")
+        active = tuple(self.active_adjustments)
+        if not active or len(set(active)) != len(active) or set(active) - _SUPPORTED_ADJUSTMENTS:
+            raise ValueError("unsupported or duplicated native inactive-CSA adjustments")
+        if set(self.credit_by_netting_set) != sets or any(
+            not isinstance(credit, CreditInputs) or credit.dates != cube.dates
+            or credit.clock_id != cube.clock_id for credit in self.credit_by_netting_set.values()
+        ):
+            raise ValueError("native XVA credit inputs must match each netting set and cube dates")
+        for label, expected, computed in (
+            ("netting", sets, self.computed_adjustments_by_netting_set),
+            ("trade", trades, self.computed_adjustments_by_trade),
+        ):
+            if set(computed) - expected:
+                raise ValueError(f"native XVA computed {label} adjustments have unknown identities")
+            for key in expected:
+                values = dict(computed.get(key, {}))
+                if (set(values) - set(active)
+                        or set(active) - _CREDIT_FIELDS - set(values)
+                        or any(isinstance(v, bool) or not isfinite(v) for v in values.values())):
+                    raise ValueError(f"missing or invalid computed {label} adjustments for {key!r}")
+        for attr in ("profiles_by_netting_set", "profiles_by_trade", "netting_maturities",
+                     "trade_maturities", "credit_by_netting_set"):
+            object.__setattr__(self, attr, _freeze_map(getattr(self, attr)))
+        for attr in ("computed_adjustments_by_netting_set", "computed_adjustments_by_trade"):
+            object.__setattr__(self, attr, _freeze_map(
+                {k: _freeze_map(v) for k, v in getattr(self, attr).items()}))
+        object.__setattr__(self, "discount_factors", factors)
+        object.__setattr__(self, "active_adjustments", active)
+
+
+def _published_profile(profile: DeflatedExposureProfiles) -> DeflatedExposureProfiles:
+    # ORE stores EPE/ENE in float exposure cubes, but calculates PFE and
+    # time-weighted Basel metrics from independently accumulated doubles.
+    return replace(profile, epe=tuple(float(np.float32(v)) for v in profile.epe),
+                   ene=tuple(float(np.float32(v)) for v in profile.ene))
+
+
+def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInputs) -> Mapping[str, str]:
+    """Render native exposure and XVA CSV, grouped by source netting and trade."""
+    if not isinstance(inputs, NativeInactiveCsaXvaReportInputs):
+        raise TypeError("typed native inactive-CSA XVA inputs required")
+    cube, assignments = inputs.discounted_cube, inputs.assignments
+    dates, currency = cube.dates, cube.currency
+    asof, horizon = dates[0], dates[-1]
+    output = {}
+    xva_rows = []
+    trade_to_net = dict(zip(assignments.trade_ids, assignments.netting_sets, strict=True))
+
+    def rows_and_xva(key, net, profile, maturity, *, netting):
+        # Native raw netting report retains the initial net mark as t0 expected
+        # collateral; all future collateral is zero for the inactive CSA route.
+        t0 = sum(float(cube.values[i][0][0])
+                 for i, value in enumerate(assignments.netting_sets) if value == net)
+        rows, basel = rows_from_deflated_profile(
+            profile, discount_factors=inputs.discount_factors,
+            discount_reference=inputs.discount_reference,
+            contract_maturity=maturity, key=key, netting=netting,
+            expected_collateral=(t0, *((0.0,) * (len(dates) - 1))) if netting else None,
+        )
+        published = _published_profile(profile)
+        rendered_rows = tuple(replace(
+            row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i],
+                             **({} if netting else {"AllocatedEPE": 0.0, "AllocatedENE": 0.0})))
+            for i, row in enumerate(rows))
+        credit = compute_cva_dva(published, inputs.credit_by_netting_set[net])
+        values = {field: (None if not netting and field in TRADE_ABSENT else 0.0)
+                  for field in XVA_FIELDS}
+        if "CVA" in inputs.active_adjustments:
+            values["CVA"] = credit.cva
+        if "DVA" in inputs.active_adjustments:
+            values["DVA"] = credit.dva
+        supplied = (inputs.computed_adjustments_by_netting_set if netting
+                    else inputs.computed_adjustments_by_trade)
+        values.update(supplied.get(key, {}))
+        values.update(AllocatedCVA=values["CVA"] if netting else 0.0,
+                      AllocatedDVA=values["DVA"] if netting else 0.0,
+                      BaselEPE=basel[0], BaselEEPE=basel[1])
+        xva_rows.append(XvaRow(None if netting else key, net, currency, "None", values))
+        return rendered_rows
+
+    # Native ReportWriter::writeXVA iterates ordered netting sets and then the
+    # ordered portfolio map. Every trade immediately follows its own net row.
+    for net in sorted(inputs.profiles_by_netting_set):
+        rows = rows_and_xva(net, net, inputs.profiles_by_netting_set[net],
+                            inputs.netting_maturities[net], netting=True)
+        output[f"exposure_nettingset_{net}.csv"] = render_netting_exposure(
+            asof, horizon, currency, rows)
+        for trade in sorted(key for key in cube.trade_ids if trade_to_net[key] == net):
+            rows = rows_and_xva(trade, net, inputs.profiles_by_trade[trade],
+                                inputs.trade_maturities[trade], netting=False)
+            output[f"exposure_trade_{trade}.csv"] = render_trade_exposure(
+                asof, horizon, currency, rows)
+    output["xva.csv"] = render_xva(currency, xva_rows)
+    return _freeze_map(output)
+
+
+__all__ = ["NativeInactiveCsaXvaReportInputs", "render_native_inactive_csa_xva_reports"]
