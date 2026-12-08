@@ -70,7 +70,7 @@ class RowBondCache:
     def __init__(self) -> None:
         self._depth = 0
         self._date: date | None = None
-        self._entries: OrderedDict[tuple[str, date, int], tuple[object, np.ndarray]] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, date, int], tuple[object, bytes]] = OrderedDict()
         self._bytes = 0
 
     def _clear(self) -> None:
@@ -102,14 +102,17 @@ class RowBondCache:
         cached = self._entries.get(key)
         if cached is not None:
             self._entries.move_to_end(key)
-            return cached[1]
+            return np.frombuffer(cached[1], dtype=np.float64)
         value = price_conditional_bond(market, currency, valuation_date, maturity_date, curve=curve)
         if value.nbytes > _ROW_BOND_CACHE_MAX_BYTES:
             return value
         while self._entries and self._bytes + value.nbytes > _ROW_BOND_CACHE_MAX_BYTES:
             _, (_, old) = self._entries.popitem(last=False)
-            self._bytes -= old.nbytes
-        frozen = np.frombuffer(value.tobytes(), dtype=value.dtype).reshape(value.shape)
-        self._entries[key] = (curve, frozen)
-        self._bytes += frozen.nbytes
-        return frozen
+            self._bytes -= len(old)
+        # Retain bytes, not even ndarray metadata. A read-only ndarray's
+        # shape/dtype can still be changed by the caller. Return a fresh view
+        # over immutable bytes on insertion and every hit, without copying data.
+        payload = value.tobytes()
+        self._entries[key] = (curve, payload)
+        self._bytes += len(payload)
+        return np.frombuffer(payload, dtype=np.float64)

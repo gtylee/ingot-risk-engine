@@ -591,8 +591,10 @@ def test_bond_reuse_session_compares_exact_roles_and_dates_without_aliasing(monk
         second = market.conditional_bond("USD", valuation, maturity, curve=projection)
         np.testing.assert_array_equal(first, expected_discount)
         np.testing.assert_array_equal(second, expected_projection)
-        assert market.conditional_bond("USD", valuation, maturity) is first
-        assert market.conditional_bond("USD", valuation, maturity, curve=projection) is second
+        first_hit = market.conditional_bond("USD", valuation, maturity)
+        second_hit = market.conditional_bond("USD", valuation, maturity, curve=projection)
+        assert first_hit is not first and np.shares_memory(first_hit, first)
+        assert second_hit is not second and np.shares_memory(second_hit, second)
         assert len(calls) == 2
         with pytest.raises(ValueError):
             first.setflags(write=True)
@@ -630,3 +632,20 @@ def test_bond_reuse_session_bounds_storage_and_clears_on_exception(monkeypatch):
     with market.reuse_bonds_by_row():
         np.testing.assert_array_equal(market.conditional_bond("USD", DATES[1], DATES[3]), first)
         assert not market._row_bonds._entries
+
+
+def test_cached_bond_metadata_is_not_shared_across_calls():
+    market, _, _ = _market()
+    valuation, maturity = DATES[1], DATES[3]
+    expected = market.conditional_bond("USD", valuation, maturity)
+    with market.reuse_bonds_by_row():
+        exposed = market.conditional_bond("USD", valuation, maturity)
+        # Read-only prevents data writes but NumPy allows metadata mutation.
+        exposed.shape = (1, len(market.paths.path_ids))
+        exposed.dtype = np.uint8
+        recovered = market.conditional_bond("USD", valuation, maturity)
+        assert recovered.shape == expected.shape and recovered.dtype == expected.dtype
+        np.testing.assert_array_equal(recovered, expected)
+        assert np.shares_memory(recovered, exposed)
+        with pytest.raises(ValueError):
+            recovered.setflags(write=True)
