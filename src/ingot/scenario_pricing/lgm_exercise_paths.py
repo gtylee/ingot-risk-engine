@@ -9,7 +9,6 @@ LGM numeraire. This is a product kernel, not an XVA or native-parity adapter.
 from __future__ import annotations
 
 from datetime import date, datetime
-from hashlib import sha256
 from math import isfinite
 from typing import Callable, Mapping
 
@@ -26,6 +25,9 @@ from ingot.products.swap_leg_builder import (
 )
 from ingot.scenario_pricing.lgm_exercise_path_types import LgmExercisePathValues
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_pricing.lgm_exercise_policy import (
+    apply_exercise_policy, path_digest, validate_training_market,
+)
 
 
 def _pydate(value: ql.Date) -> date:
@@ -38,65 +40,6 @@ def _date(value: date) -> ql.Date:
     return ql.Date(value.day, value.month, value.year)
 
 
-def _conditional_fit(state: np.ndarray, values: np.ndarray, target: np.ndarray) -> np.ndarray:
-    """Estimate E[values|state] with a rank-aware low-order polynomial."""
-    state = np.asarray(state, dtype=float)
-    values = np.asarray(values, dtype=float)
-    target = np.asarray(target, dtype=float)
-    if (state.ndim != 1 or values.shape != state.shape or target.ndim != 1
-            or not np.isfinite(state).all() or not np.isfinite(values).all()
-            or not np.isfinite(target).all()):
-        raise ValueError("LGM continuation regression requires finite state vectors")
-    center = float(np.mean(state))
-    scale = float(np.std(state))
-    if scale <= 1e-14:
-        return np.full(target.shape, float(np.mean(values)))
-    x = (state - center) / scale
-    unique = len(np.unique(np.round(x, 12)))
-    degree = min(2, unique - 1, max(0, (len(x) - 1) // 2))
-    design = np.polynomial.polynomial.polyvander(x, degree)
-    coefficients, *_ = np.linalg.lstsq(design, values, rcond=None)
-    result = np.polynomial.polynomial.polyval((target - center) / scale, coefficients)
-    if not np.isfinite(result).all():
-        raise ValueError("LGM continuation regression produced nonfinite values")
-    return result
-
-
-def _exercise_decisions(immediate: np.ndarray, continuation: np.ndarray) -> np.ndarray:
-    """Exercise only for strictly positive signed intrinsic value.
-
-    Least-squares continuation can be negative between sparse paths although
-    all future option values are nonnegative. That regression artifact must
-    never turn a zero-payoff, out-of-the-money notice into exercise.
-    """
-    immediate = np.asarray(immediate, dtype=float)
-    continuation = np.asarray(continuation, dtype=float)
-    if (immediate.ndim != 1 or continuation.shape != immediate.shape
-            or not np.isfinite(immediate).all() or not np.isfinite(continuation).all()
-            or np.any(immediate < 0)):
-        raise ValueError("exercise policy needs finite nonnegative intrinsic and continuation vectors")
-    return (immediate > 0.0) & (immediate > continuation)
-
-
-def _path_digest(market: LgmScenarioMarket) -> str:
-    digest = sha256()
-    for currency in market.spec.currencies:
-        for name, values in (("rate", market.paths.rate_states[currency]),
-                             ("numeraire", market.paths.numeraires[currency])):
-            array = np.ascontiguousarray(values, dtype=np.float64)
-            digest.update(currency.encode("ascii"))
-            digest.update(name.encode("ascii"))
-            digest.update(repr(array.shape).encode("ascii"))
-            digest.update(array.tobytes())
-    for pair, values in market.paths.fx_spots.items():
-        array = np.ascontiguousarray(values, dtype=np.float64)
-        digest.update(pair.encode("ascii"))
-        digest.update(b"fx")
-        digest.update(repr(array.shape).encode("ascii"))
-        digest.update(array.tobytes())
-    return digest.hexdigest()
-
-
 def price_lgm_exercise_paths(
     underlying: BermudanUnderlying,
     terms: ExerciseLifecycleTerms,
@@ -107,6 +50,7 @@ def price_lgm_exercise_paths(
     projection_index: str,
     calendar_resolver: Callable[[str], ql.Calendar],
     historical_fixings: Mapping[date, float] | None = None,
+    training_market: LgmScenarioMarket | None = None,
 ) -> LgmExercisePathValues:
     """Value one full-physical-exercise swaption on an existing LGM path set.
 
@@ -114,6 +58,8 @@ def price_lgm_exercise_paths(
     fixing date, must be an exact grid date. One explicitly named same-currency
     projection curve is used. Unsupported exercise terms and currencies fail
     closed instead of silently becoming a deterministic or converted mark.
+    Independent training paths can be supplied; otherwise results explicitly
+    carry the in-sample (diagnostic) policy designation.
     """
     if (not isinstance(underlying, BermudanUnderlying)
             or not isinstance(market, LgmScenarioMarket)
@@ -191,111 +137,95 @@ def price_lgm_exercise_paths(
             raise ValueError(f"historical Ibor fixing required for {fixing}")
 
     periods = []
-    realized_rates = []
     for i, fixing in enumerate(fixing_dates):
-        if i not in relevant_coupons:
+        if i not in relevant_coupons or fixing <= asof:
             periods.append(None)
-            realized_rates.append(np.zeros(len(market.paths.path_ids)))
-            continue
-        if fixing <= asof:
-            periods.append(None)
-            realized_rates.append(np.full(len(market.paths.path_ids), fixings.get(fixing, 0.0)))
             continue
         q_fix = _date(fixing)
         value_date = index.valueDate(q_fix)
         maturity = index.maturityDate(value_date)
         accrual = float(index.dayCounter().yearFraction(value_date, maturity))
-        py_value, py_maturity = _pydate(value_date), _pydate(maturity)
         if not accrual > 0:
             raise ValueError("named Ibor fixing period must have positive accrual")
-        periods.append((py_value, py_maturity, accrual))
-        realized_rates.append(market.forward_rate(
-            projection_index, fixing, py_value, py_maturity, accrual))
+        periods.append((_pydate(value_date), _pydate(maturity), accrual))
 
     count = len(market.paths.path_ids)
-    event_intrinsic = []
     event_rows = tuple(date_index[day] for day in notices)
     option_payer = option_underlying_payer(
         underlying.payer, long=long,
         reverse_legs_for_long=underlying.reverse_option_legs_for_long)
     fixed_sign, float_sign = ((-1.0, 1.0) if option_payer else (1.0, -1.0))
 
-    def floating_rate(coupon: int, valuation: date) -> np.ndarray:
-        fixing = fixing_dates[coupon]
-        if fixing <= asof or fixing <= valuation:
-            return realized_rates[coupon]
-        value_date, maturity, accrual = periods[coupon]
-        if value_date < valuation:
-            raise ValueError("future fixing has a value date before valuation; fixing bridge is unsupported")
-        return market.forward_rate(projection_index, valuation, value_date, maturity, accrual)
+    def market_cashflows(view):
+        path_count = len(view.paths.path_ids)
+        realized_rates = []
+        for i, fixing in enumerate(fixing_dates):
+            if i not in relevant_coupons:
+                realized_rates.append(np.zeros(path_count))
+            elif fixing <= asof:
+                realized_rates.append(np.full(path_count, fixings[fixing]))
+            else:
+                realized_rates.append(view.forward_rate(projection_index, fixing, *periods[i]))
 
-    def swap_mark(valuation: date, cutoff: date) -> np.ndarray:
-        mark = np.zeros(count, dtype=float)
-        for i, nominal in enumerate(underlying.fixed_notionals):
-            start, end = fixed[i], fixed[i + 1]
-            if start < _date(cutoff):
-                continue
-            payment_date = fixed_pay_dates[i]
-            if payment_date <= valuation:
-                continue
-            amount = nominal * fixed_rates[i] * fixed_coupons[i].accrualPeriod() * fixed_sign
-            mark += market.cashflow_mark(currency, amount, valuation, payment_date)
-        for i, nominal in enumerate(underlying.floating_notionals):
-            start, end = floating[i], floating[i + 1]
-            if start < _date(cutoff):
-                continue
-            payment_date = pay_dates[i]
-            if payment_date <= valuation:
-                continue
-            rate = floating_rate(i, valuation)
-            accrual = floating_coupons[i].accrualPeriod()
-            amount = nominal * accrual * (gearings[i] * rate + spreads[i]) * float_sign
-            mark += market.cashflow_mark(currency, amount, valuation, payment_date)
-        return mark
+        def floating_rate(coupon: int, valuation: date) -> np.ndarray:
+            fixing = fixing_dates[coupon]
+            if fixing <= asof or fixing <= valuation:
+                return realized_rates[coupon]
+            value_date, maturity, accrual = periods[coupon]
+            if value_date < valuation:
+                raise ValueError("future fixing has a value date before valuation; fixing bridge is unsupported")
+            return view.forward_rate(projection_index, valuation, value_date, maturity, accrual)
 
-    for event, notice in enumerate(notices):
-        underlying_value = swap_mark(notice, notice)
-        if fee_dates:
-            pay = fee_dates[event]
-            fee_value = (rebates[event] if pay == notice else
-                         rebates[event] * market.conditional_bond(currency, notice, pay))
-            underlying_value = underlying_value + fee_value
-        # The holder may decline exercise; a short's counterparty follows the
-        # same contractual optimal exercise policy.
-        event_intrinsic.append(np.maximum(underlying_value, 0.0))
+        def swap_mark(valuation: date, cutoff: date) -> np.ndarray:
+            mark = np.zeros(path_count, dtype=float)
+            for i, nominal in enumerate(underlying.fixed_notionals):
+                if fixed[i] < _date(cutoff) or fixed_pay_dates[i] <= valuation:
+                    continue
+                amount = nominal * fixed_rates[i] * fixed_coupons[i].accrualPeriod() * fixed_sign
+                mark += view.cashflow_mark(currency, amount, valuation, fixed_pay_dates[i])
+            for i, nominal in enumerate(underlying.floating_notionals):
+                if floating[i] < _date(cutoff) or pay_dates[i] <= valuation:
+                    continue
+                rate = floating_rate(i, valuation)
+                accrual = floating_coupons[i].accrualPeriod()
+                amount = nominal * accrual * (gearings[i] * rate + spreads[i]) * float_sign
+                mark += view.cashflow_mark(currency, amount, valuation, pay_dates[i])
+            return mark
 
-    # Backward least-squares recursion at notices. The event values are
-    # deflated to the same LGM measure before comparing exercise and hold.
+        intrinsic = []
+        for event, notice in enumerate(notices):
+            underlying_value = swap_mark(notice, notice)
+            if fee_dates:
+                pay = fee_dates[event]
+                fee_value = (rebates[event] if pay == notice else
+                             rebates[event] * view.conditional_bond(currency, notice, pay))
+                underlying_value = underlying_value + fee_value
+            intrinsic.append(np.maximum(underlying_value, 0.0) / view.paths.numeraires[currency][event_rows[event]])
+        return swap_mark, realized_rates, np.asarray(intrinsic)
+
+    swap_mark, realized_rates, intrinsic = market_cashflows(market)
+    training = market if training_market is None else training_market
+    if training_market is not None:
+        # The bounded one-state regression cannot condition a pre-notice mark
+        # on a path-dependent fixing already set for a retained coupon. Such
+        # exercise windows need a fixing-state augmentation, not a silent
+        # approximation. Known historical fixings remain deterministic inputs.
+        if any(asof < fixing_dates[i] < notice and floating[i] >= _date(notice)
+               for notice in notices for i in relevant_coupons):
+            raise ValueError("independent one-state exercise policy cannot condition on pre-notice realized fixings")
+        validate_training_market(training, market, currency, projection_index)
+        _, _, training_intrinsic = market_cashflows(training)
+    else:
+        training_intrinsic = intrinsic
+    deflated, exercised, stopping_payoffs = apply_exercise_policy(
+        training.paths.rate_states[currency], training_intrinsic,
+        market.paths.rate_states[currency], intrinsic, event_rows,
+    )
     grid_count = len(dates)
-    event_values = np.zeros((len(notices), count), dtype=float)
-    decisions = [np.zeros(count, dtype=bool) for _ in notices]
-    domestic_state = market.paths.rate_states[currency]
     numeraires = market.paths.numeraires[currency]
-    for event in range(len(notices) - 1, -1, -1):
-        row = event_rows[event]
-        continuation = (np.zeros(count) if event == len(notices) - 1 else
-                        _conditional_fit(domestic_state[row], event_values[event + 1],
-                                         domestic_state[row]))
-        immediate = event_intrinsic[event] / numeraires[row]
-        decisions[event] = _exercise_decisions(immediate, continuation)
-        event_values[event] = np.where(decisions[event], immediate, continuation)
-    deflated = np.zeros((grid_count, count), dtype=float)
-    for row in range(grid_count):
-        if row > event_rows[-1]:
-            continue
-        event = int(np.searchsorted(event_rows, row, side="left"))
-        if row == event_rows[event]:
-            deflated[row] = event_values[event]
-        else:
-            deflated[row] = _conditional_fit(domestic_state[row], event_values[event],
-                                             domestic_state[row])
     position = 1.0 if long else -1.0
     raw = position * deflated * numeraires
 
-    exercised = np.full(count, -1, dtype=int)
-    for event, selected in enumerate(decisions):
-        newly = (exercised < 0) & selected
-        exercised[newly] = event
     paid = np.zeros((grid_count, count), dtype=float)
     paid_coupons = np.zeros((grid_count, count), dtype=float)
     obligations = np.zeros((grid_count, count), dtype=float)
@@ -354,7 +284,9 @@ def price_lgm_exercise_paths(
         market.paths.curve_fingerprints[market.discount_curves[currency].reference],
         market.paths.curve_fingerprints[binding.reference],
         tuple(market.paths.model_fingerprints.items()),
-        market.paths.model_spec_fingerprint, _path_digest(market),
+        market.paths.model_spec_fingerprint, path_digest(market),
+        position * stopping_payoffs, training.paths.identity, path_digest(training),
+        training_market is not None,
     )
 
 
