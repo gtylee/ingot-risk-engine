@@ -14,6 +14,8 @@ from ingot.conventions.indices import make_index
 from ingot.market_types import BuiltMarket
 from ingot.risk_factors import QuoteKey
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
+from ingot.sensitivity.types import UnsupportedSensitivityError
+from ingot.adapters.risk_inputs.ore_market_risk_pricing import _simulation_market_fingerprint
 
 
 def _market(asof: date) -> BuiltMarket:
@@ -48,7 +50,8 @@ def _simulation_xml(path: Path) -> Path:
 def test_simmarket_dates_are_unadjusted_and_curve_clocks_are_currency_specific(tmp_path):
     asof = date(2024, 2, 29)
     state = build_ore_sensitivity_market(
-        _simulation_xml(tmp_path / "simulation.xml"), _market(asof), curve_coupon_mode=True)
+        _simulation_xml(tmp_path / "simulation.xml"), _market(asof), curve_coupon_mode=True,
+        required_index_names=())
 
     eur, usd = state.curve_grids["EUR"], state.curve_grids["USD"]
     month = eur.tenors.index("1M")
@@ -67,7 +70,8 @@ def test_simmarket_dates_are_unadjusted_and_curve_clocks_are_currency_specific(t
 def test_ore_zero_rate_shift_uses_configured_triangular_profile_and_fx_only_moves_spot(tmp_path):
     asof = date(2024, 2, 29)
     state = build_ore_sensitivity_market(
-        _simulation_xml(tmp_path / "simulation.xml"), _market(asof), curve_coupon_mode=True)
+        _simulation_xml(tmp_path / "simulation.xml"), _market(asof), curve_coupon_mode=True,
+        required_index_names=())
     grid = state.curve_grids["USD"]
     bumped = bump_ore_discount_curve(
         state,
@@ -121,7 +125,7 @@ def test_index_curve_grid_uses_asof_clock_and_restores_quantlib_context(tmp_path
     try:
         state = build_ore_sensitivity_market(
             _simulation_xml(tmp_path / "simulation.xml"), original,
-            curve_coupon_mode=True)
+            curve_coupon_mode=True, required_index_names=("USD-LIBOR-3M",))
         grid = state.index_curve_grids["USD-LIBOR-3M"]
         assert isinstance(grid, OREIndexCurveGrid)
         month = grid.tenors.index("1M")
@@ -141,3 +145,60 @@ def test_index_curve_grid_uses_asof_clock_and_restores_quantlib_context(tmp_path
             ql.IborCoupon.createIndexedCoupons()
     assert settings.evaluationDate == previous_date
     assert ql.IborCoupon.usingAtParCoupons() == previous_coupon_mode
+
+
+def test_required_projection_dependency_fails_closed_when_simulation_index_is_missing(tmp_path):
+    asof = date(2024, 2, 29)
+    source = _market(asof)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    projection = ql.DiscountCurve(
+        [ql_asof, ql_asof + ql.Period("30Y")], (1.0, 0.75),
+        ql.Actual365Fixed(), ql.TARGET())
+    projection.enableExtrapolation()
+    source = replace(source, forwarding_curves={"USD-LIBOR-3M": projection})
+    simulation = _simulation_xml(tmp_path / "simulation.xml")
+
+    with pytest.raises(UnsupportedSensitivityError, match="absent from ORE simulation indices"):
+        build_ore_sensitivity_market(
+            simulation, source, curve_coupon_mode=True,
+            required_index_names=("EUR-EURIBOR-6M",))
+
+
+def test_required_projection_dependency_fails_closed_when_source_curve_is_missing(tmp_path):
+    simulation = _simulation_xml(tmp_path / "simulation.xml")
+    with pytest.raises(UnsupportedSensitivityError, match="no resolved source curve"):
+        build_ore_sensitivity_market(
+            simulation, _market(date(2024, 2, 29)), curve_coupon_mode=True,
+            required_index_names=("USD-LIBOR-3M",))
+
+
+def test_simulation_market_fingerprint_tracks_xml_and_resolved_index_grids(tmp_path):
+    asof = date(2024, 2, 29)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    projection = ql.DiscountCurve(
+        [ql_asof, ql_asof + ql.Period("30Y")], (1.0, 0.75),
+        ql.Actual365Fixed(), ql.TARGET())
+    projection.enableExtrapolation()
+    source = replace(_market(asof), forwarding_curves={"USD-LIBOR-3M": projection})
+    simulation = _simulation_xml(tmp_path / "simulation.xml")
+    first = build_ore_sensitivity_market(
+        simulation, source, curve_coupon_mode=True,
+        required_index_names=("USD-LIBOR-3M",))
+    original = _simulation_market_fingerprint(simulation, first)
+
+    changed_curve = ql.DiscountCurve(
+        [ql_asof, ql_asof + ql.Period("30Y")], (1.0, 0.65),
+        ql.Actual365Fixed(), ql.TARGET())
+    changed_curve.enableExtrapolation()
+    changed_market = replace(source, forwarding_curves={"USD-LIBOR-3M": changed_curve})
+    changed_state = build_ore_sensitivity_market(
+        simulation, changed_market, curve_coupon_mode=True,
+        required_index_names=("USD-LIBOR-3M",))
+    assert _simulation_market_fingerprint(simulation, changed_state) != original
+
+    simulation.write_text(simulation.read_text(encoding="utf-8").replace(
+        "15Y", "16Y"), encoding="utf-8")
+    changed_xml_state = build_ore_sensitivity_market(
+        simulation, source, curve_coupon_mode=True,
+        required_index_names=("USD-LIBOR-3M",))
+    assert _simulation_market_fingerprint(simulation, changed_xml_state) != original

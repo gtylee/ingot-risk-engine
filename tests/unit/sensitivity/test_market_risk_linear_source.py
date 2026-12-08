@@ -8,6 +8,7 @@ import pytest
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+from ingot.adapters.risk_inputs.ore_market_risk_pricing import _selected_projection_dependencies
 from ingot.adapters.risk_inputs.ore_sensitivity_market import build_ore_sensitivity_market
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
@@ -79,9 +80,13 @@ def test_original_market_risk_swaps_reconcile_to_smrc_on_configured_curve_roles(
     assert result.npvs["SWAP_EUR_12Y"] - sensitivity_bases["SWAP_EUR_12Y"] == pytest.approx(
         16100.67901675772, abs=0.01)
 
+    required_indices = _selected_projection_dependencies(
+        request, ("SWAP_EUR", "SWAP_EUR_12Y"))
+    assert required_indices == ("EUR-EURIBOR-6M",)
     sensitivity_market = build_ore_sensitivity_market(
         PINNED.parent / "simulation.xml", market,
-        curve_coupon_mode=_coupon_policy(PINNED, "useAtParCouponsCurves"))
+        curve_coupon_mode=_coupon_policy(PINNED, "useAtParCouponsCurves"),
+        required_index_names=required_indices)
     assert tuple(sensitivity_market.index_curve_grids) == ("EUR-EURIBOR-6M",)
     assert sensitivity_market.index_curve_grids["EUR-EURIBOR-6M"].tenors[-1] == "30Y"
     with coupon_mode(_coupon_policy(PINNED, "useAtParCouponsTrades")):

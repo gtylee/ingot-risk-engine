@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -17,7 +18,7 @@ from ingot.adapters.risk_inputs.ore_sensitivity_market import (
     build_ore_sensitivity_market, bump_ore_discount_curve, bump_ore_fx_spot,
     ore_discount_zero_rate,
 )
-from ingot.domain import FXForward, RunRequest
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.pricing import price
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
@@ -44,6 +45,46 @@ class MarketRiskNodeRepricing:
     curve_evidence: CrossCurrencyMarketEvidence
     fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
     sensitivity_market: ORESensitivityMarket
+
+
+def _selected_projection_dependencies(request: RunRequest,
+                                      trade_ids: Sequence[str]) -> tuple[str, ...]:
+    selected_ids = set(trade_ids)
+    trades = {trade.trade_id: trade for trade in request.portfolio
+              if trade.trade_id in selected_ids}
+    missing = selected_ids.difference(trades)
+    if missing:
+        raise UnsupportedSensitivityError(
+            f"selected MarketRisk trade {sorted(missing)[0]!r} is absent from the request")
+    indices = set()
+    for trade in trades.values():
+        if isinstance(trade, Swap):
+            indices.update(leg.index for leg in trade.legs
+                           if leg.leg_type == "float" and leg.index)
+        elif isinstance(trade, CapFloorTrade):
+            indices.add(trade.index)
+    return tuple(sorted(indices))
+
+
+def _simulation_market_fingerprint(simulation_market_file: Path,
+                                   state: ORESensitivityMarket) -> str:
+    """Identify the simulation XML and the exact resolved grids used to value."""
+    try:
+        xml_hash = sha256(Path(simulation_market_file).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise UnsupportedSensitivityError("ORE simulation-market fingerprint cannot be read") from exc
+    discount_grids = tuple(
+        (name, grid.tenors, tuple(day.ISO() for day in grid.dates), grid.times,
+         grid.discounts, grid.day_counter.name(), grid.allows_extrapolation)
+        for name, grid in sorted(state.curve_grids.items())
+    )
+    index_grids = tuple(
+        (name, grid.tenors, tuple(day.ISO() for day in grid.dates), grid.times,
+         grid.discounts, grid.day_counter.name(), grid.fixing_calendar.name(),
+         grid.allows_extrapolation)
+        for name, grid in sorted(state.index_curve_grids.items())
+    )
+    return stable_digest((xml_hash, state.extrapolation, discount_grids, index_grids))
 
 
 def reprice_market_risk_cross_currency_scope(
@@ -77,7 +118,8 @@ def reprice_market_risk_cross_currency_scope(
             path, request, specs)
     sensitivity_market = build_ore_sensitivity_market(
         simulation_market_file, base_market.market,
-        curve_coupon_mode=curves_at_par)
+        curve_coupon_mode=curves_at_par,
+        required_index_names=_selected_projection_dependencies(request, selected_trades))
     raw_quotes = dict(base_market.risk_snapshot.quote_values)
     cashflow_specs = compile_cashflow_specs(
         request, index_overrides=base_market.market.index_overrides)
@@ -173,7 +215,8 @@ def reprice_market_risk_simulation_nodes(
         base_market = build_market_risk_cross_currency_market(path, request, fx_specs)
     sensitivity_market = build_ore_sensitivity_market(
         simulation_market_file, base_market.market,
-        curve_coupon_mode=curves_at_par)
+        curve_coupon_mode=curves_at_par,
+        required_index_names=_selected_projection_dependencies(request, selected_trades))
     fx_bindings = dict(base_market.fx_bindings)
     curve_evidence = base_market.evidence
     market_provenance = base_market.market.provenance
@@ -231,7 +274,10 @@ def reprice_market_risk_simulation_nodes(
         return float(sum(result.npvs[item] for item in selected_trades))
 
     base_npv = value_market(sensitivity_market.market)
+    simulation_fingerprint = _simulation_market_fingerprint(
+        simulation_market_file, sensitivity_market)
     base_fingerprint = stable_digest((source_hashes, curve_evidence.curve_id,
+                                      simulation_fingerprint,
                                       tuple(sorted((key.kind, key.qualifier, value)
                                                    for key, value in base_values.items()))))
 

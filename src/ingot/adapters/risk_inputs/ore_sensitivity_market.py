@@ -203,7 +203,8 @@ def ore_discount_zero_rate(state: ORESensitivityMarket, currency: str, tenor: st
 
 def build_ore_sensitivity_market(simulation_xml: Path,
                                  source_market: BuiltMarket, *,
-                                 curve_coupon_mode: bool) -> ORESensitivityMarket:
+                                 curve_coupon_mode: bool,
+                                 required_index_names: Sequence[str]) -> ORESensitivityMarket:
     """Resample selected pricing curves on ORE's configured simulation grid.
 
     ORE's ScenarioSimMarket uses unadjusted ``asof + tenor`` dates, computes
@@ -215,6 +216,12 @@ def build_ore_sensitivity_market(simulation_xml: Path,
     """
     if not isinstance(curve_coupon_mode, bool):
         raise UnsupportedSensitivityError("ORE sensitivity market needs an explicit curve coupon policy")
+    if isinstance(required_index_names, (str, bytes)):
+        raise UnsupportedSensitivityError("selected trade projection dependencies must be a sequence")
+    required = tuple(required_index_names)
+    if (any(not isinstance(name, str) or not name.strip() for name in required)
+            or len(required) != len(set(required))):
+        raise UnsupportedSensitivityError("selected trade projection dependencies are invalid")
     settings = ql.Settings.instance()
     previous_evaluation_date = settings.evaluationDate
     asof = ql.Date(source_market.asof.day, source_market.asof.month, source_market.asof.year)
@@ -222,6 +229,10 @@ def build_ore_sensitivity_market(simulation_xml: Path,
         settings.evaluationDate = asof
         with coupon_mode(curve_coupon_mode):
             by_curve, defaults, extrapolation, configured_indices = _settings(Path(simulation_xml))
+            missing_config = set(required).difference(configured_indices)
+            if missing_config:
+                raise UnsupportedSensitivityError(
+                    f"selected trade projection {sorted(missing_config)[0]!r} is absent from ORE simulation indices")
             grids: dict[str, OREDiscountCurveGrid] = {}
             curves = {}
             for currency in source_market.discount_curves:
@@ -238,6 +249,9 @@ def build_ore_sensitivity_market(simulation_xml: Path,
             for index_name in configured_indices:
                 source = source_market.forwarding_curves.get(index_name)
                 if source is None:
+                    if index_name in required:
+                        raise UnsupportedSensitivityError(
+                            f"selected trade projection {index_name!r} has no resolved source curve")
                     continue
                 tenors = by_curve.get(index_name, defaults)
                 if not tenors:
@@ -256,6 +270,10 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                 index_grids[index_name] = grid
                 forwarding_curves[index_name] = _quantlib_curve(
                     source_market, grid, grid.discounts, grid.fixing_calendar)
+            missing_grids = set(required).difference(index_grids)
+            if missing_grids:
+                raise UnsupportedSensitivityError(
+                    f"selected trade projection {sorted(missing_grids)[0]!r} has no resolved simulation grid")
             market = replace(source_market, discount_curves=curves,
                              forwarding_curves=forwarding_curves)
             return ORESensitivityMarket(market, grids, index_grids, extrapolation)

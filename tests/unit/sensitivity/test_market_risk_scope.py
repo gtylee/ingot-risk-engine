@@ -7,6 +7,7 @@ import pytest
 
 from ingot.adapters.ore_market_snapshot import _selected_mappings
 from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
+from ingot.adapters.risk_inputs.ore_market_risk_pricing import _selected_projection_dependencies
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.market_risk_scope import (build_market_risk_fx_scope,
                                                           reprice_market_risk_fx_scope,
@@ -74,6 +75,7 @@ def test_original_market_risk_typed_scope_is_explicit_and_source_bound():
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE source checkout unavailable")
 def test_selected_fx_dependencies_ignore_unneeded_market_indices_and_accept_alternate_ids(tmp_path):
     scope = build_market_risk_fx_scope(PINNED)
+    assert _selected_projection_dependencies(scope.request, scope.selected_trade_ids) == ()
     factor_keys = tuple(shift.key for shift in scope.sensitivity.shifts)
     role, discounts, forwards, spots = _selected_mappings(
         scope.request, risk_factor_keys=factor_keys)
