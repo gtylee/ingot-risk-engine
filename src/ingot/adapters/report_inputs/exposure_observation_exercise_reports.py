@@ -58,7 +58,7 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
         "complete_portfolio": not run.excluded,
         "coverage_meaning": "priced source coverage, not independent numerical acceptance",
         "strict_parity_claim": False,
-        "trade_specific_bermudan_models": sorted(run.bermudan_calibrations),
+        "trade_specific_coterminal_models": sorted(run.option_calibrations),
         "included_trades": sorted(trade_to_net),
         "excluded_trades": dict(run.excluded),
         "complete_netting_sets": sorted(complete),

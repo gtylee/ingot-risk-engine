@@ -14,6 +14,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
+from ingot.scenario_pricing.lgm_fd import LgmFDSolver
 from ingot.scenario_pricing.exercise_coupon_fraction import coupon_fraction
 from ingot.scenario_pricing.lgm_swap_paths import LgmSwapPathBindings, _index_period
 
@@ -25,17 +26,23 @@ def _curve_discount(times, log_nodes, maturity):
     return np.exp((1-weight)*log_nodes[:, index] + weight*log_nodes[:, index+1])
 
 
-def native_bermudan_continuation(*, bindings: LgmSwapPathBindings, trade_id: str,
-        notices: Sequence[date], solver: LgmConvolution, model_clock: ql.DayCounter,
+def native_lgm_option_continuation(*, bindings: LgmSwapPathBindings, trade_id: str,
+        notices: Sequence[date], solver: LgmConvolution | LgmFDSolver, model_clock: ql.DayCounter,
         notice_days: int=0, mid_coupon: bool=False, notice_calendar: ql.Calendar | None=None,
-        notice_convention=ql.Unadjusted, rebates: Sequence[tuple[date,float]]=()) -> np.ndarray:
-    """Calculate unsigned holder continuation via adapted native rollback.
+        notice_convention=ql.Unadjusted, rebates: Sequence[tuple[date,float]]=(),
+        american_steps_per_year: int | None=None) -> np.ndarray:
+    """Calculate unsigned holder continuation via native Bermudan or American rollback.
 
-    Mid-coupon eligibility and coupon proration follow the ORE rule. Rebates
+    American FD uses a floating numeric exercise grid and broken-coupon ratios;
+    Bermudan convolution uses contractual notice dates. Rebates
     are separately dated, signed amounts paid upon a selected exercise. This
     function values the option contract only, not its physical delivered leg
     or its cashflow ledger.
     """
+    american = american_steps_per_year is not None
+    if american and (type(american_steps_per_year) is not int or american_steps_per_year <= 0
+            or not isinstance(solver,LgmFDSolver) or len(notices)!=2 or rebates or notice_days):
+        raise ValueError("American FD rollback needs two endpoints, positive grid, zero lag and no fees")
     market = bindings.market
     dates = market.paths.grid.calendar_dates
     asof, currency = dates[0], market.measure_currency
@@ -76,12 +83,21 @@ def native_bermudan_continuation(*, bindings: LgmSwapPathBindings, trade_id: str
     def q(d): return ql.Date.from_date(d)
 
     for row, valuation in enumerate(dates):
-        events = tuple((i,d) for i,d in enumerate(notices) if d>valuation)
-        if not events:
+        if valuation >= notices[-1]:
             continue
         qv=q(valuation)
         def time(day):
             return float(model_clock.yearFraction(qv,q(day)))
+        if american:
+            # Native NumericLgmMultiLegOptionEngine builds a dense numeric
+            # grid on the remaining interval, not contractual calendar dates.
+            first,last=max(0.,time(notices[0])),time(notices[-1])
+            steps=max(1,int((last-first)*american_steps_per_year))
+            events=tuple((i,float(t)) for i,t in enumerate(np.linspace(first,last,steps+1)))
+        else:
+            events=tuple((i,time(d)) for i,d in enumerate(notices) if d>valuation)
+        if not events:
+            continue
         # ORE local LGM functions query curves by numeric time on the LGM
         # parameterisation clock; the curve node clocks remain separately bound.
         def curve_view(curve, source):
@@ -99,7 +115,9 @@ def native_bermudan_continuation(*, bindings: LgmSwapPathBindings, trade_id: str
         limit = {}
         for i,f in active.items():
             cutoff = f.accrual_start
-            if mid_coupon:
+            if american:
+                cutoff = f.accrual_end
+            elif mid_coupon:
                 qcut=notice_calendar.advance(q(f.accrual_end),-notice_days,ql.Days,notice_convention)
                 cutoff=date(qcut.year(),qcut.month(),qcut.dayOfMonth())
             limit[i]=time(cutoff)
@@ -107,8 +125,7 @@ def native_bermudan_continuation(*, bindings: LgmSwapPathBindings, trade_id: str
         option=np.zeros_like(underlying)
         cached={}
         completed=set()
-        for pos,(event,day) in enumerate(reversed(events)):
-            t=time(day)
+        for pos,(event,t) in enumerate(reversed(events)):
             state=solver.state(t)
             provisional=np.zeros_like(underlying)
             for i,f in active.items():
@@ -157,10 +174,15 @@ def native_bermudan_continuation(*, bindings: LgmSwapPathBindings, trade_id: str
                 rebate=amount*reduced(t,time(pay),state,disc)
             option=np.maximum(option,underlying+provisional+rebate)
             remaining=len(events)-pos-1
-            earlier=time(events[remaining-1][1]) if remaining else 0.
-            matrix=solver.rollback_matrix(t,earlier).T
-            option=option @ matrix
-            underlying=underlying @ matrix
-            cached={key:value @ matrix for key,value in cached.items()}
+            earlier=events[remaining-1][1] if remaining else 0.
+            if t>earlier:
+                matrix=solver.rollback_matrix(t,earlier).T
+                option=option @ matrix
+                underlying=underlying @ matrix
+                cached={key:value @ matrix for key,value in cached.items()}
+                if american and earlier==0.:
+                    option=solver.collapse(option)
+                    underlying=solver.collapse(underlying)
+                    cached={key:solver.collapse(value) for key,value in cached.items()}
         result[row]=option[:,0]
     return result

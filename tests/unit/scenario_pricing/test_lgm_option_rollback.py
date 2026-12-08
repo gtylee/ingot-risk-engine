@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from ingot.domain.cashflows import CashflowSpec
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
-from ingot.scenario_pricing.lgm_bermudan_convolution import native_bermudan_continuation
+from ingot.scenario_pricing.lgm_option_rollback import native_lgm_option_continuation
 from ingot.scenario_pricing.exercise_coupon_fraction import coupon_fraction
 from ingot.simulation.lgm import LGM1F, LGMParams
 
@@ -79,14 +79,14 @@ def test_broken_coupon_and_signed_penalty_numeric_engine_against_cash_payoff():
     solver=LgmConvolution(model,3.,10,3.,10)
     args=dict(bindings=bindings,trade_id="option",notices=(notice1,notice2),solver=solver,
               model_clock=clock,mid_coupon=True,notice_calendar=ql.NullCalendar())
-    result=native_bermudan_continuation(**args,rebates=((notice1,-10.),(notice2,-40.)))
+    result=native_lgm_option_continuation(**args,rebates=((notice1,-10.),(notice2,-40.)))
     first=(365-100)/(365-50)*100.-10.
     second=(365-250)/(365-50)*100.-40.
     np.testing.assert_allclose(result[0],max(0.,first,second),rtol=0,atol=1e-12)
     np.testing.assert_allclose(result[1],max(0.,second),rtol=0,atol=1e-12)
     np.testing.assert_array_equal(result[2:],0.)
     # A sufficiently punitive termination fee eliminates exercise value.
-    np.testing.assert_array_equal(native_bermudan_continuation(**args,
+    np.testing.assert_array_equal(native_lgm_option_continuation(**args,
         rebates=((notice1,-1000.),(notice2,-1000.))),0.)
 
 

@@ -108,3 +108,24 @@ def test_valid_american_cash_terms_are_outside_european_bermudan_slice():
     trade = ET.parse(FIXTURE).getroot().find("./Trade[@id='AmericanSwaptionCash']")
     with pytest.raises(ValueError, match="European/Bermudan"):
         _cash_contract(trade)
+
+
+def test_american_endpoints_and_native_settlement_conventions():
+    from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_american_exercise_trade
+
+    root = ET.parse(FIXTURE).getroot()
+    for settlement in ("Cash", "Physical"):
+        trade = root.find(f"./Trade[@id='AmericanSwaption{settlement}']")
+        contract = resolve_ore_american_exercise_trade(trade, asof=ASOF,
+            calendar_resolver=lambda _: ql.TARGET(), day_counter_resolver=day_counter,
+            index_resolver=make_index)
+        assert contract.terms.notice_dates == (date(2026, 2, 25), date(2030, 2, 25))
+        assert contract.terms.mid_coupon_exercise
+        assert contract.terms.settlement.value == settlement
+        assert contract.terms.option_payment_dates == contract.terms.notice_dates
+        assert not contract.callable_swap
+        ET.SubElement(trade.find(".//OptionData"), "NoticePeriod").text = "2D"
+        with pytest.raises(ValueError, match="zero notice"):
+            resolve_ore_american_exercise_trade(trade, asof=ASOF,
+                calendar_resolver=lambda _: ql.TARGET(), day_counter_resolver=day_counter,
+                index_resolver=make_index)

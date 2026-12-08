@@ -20,13 +20,16 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
+from ingot.adapters.scenario_inputs.american_trade_calibration import fit_trade_american
 from ingot.adapters.product_inputs.ore_physical_exercise import (
-    resolve_ore_cash_exercise_trade, resolve_ore_physical_exercise_trade,
+    resolve_ore_american_exercise_trade, resolve_ore_cash_exercise_trade, resolve_ore_physical_exercise_trade,
 )
 from ingot.adapters.scenario_inputs.exposure_exercise_source import _source_credit
-from ingot.adapters.scenario_inputs.bermudan_trade_calibration import TradeBermudanCalibration, fit_trade_bermudan
-from ingot.scenario_pricing.lgm_bermudan_convolution import native_bermudan_continuation
-from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
+from ingot.adapters.scenario_inputs.trade_coterminal_calibration import TradeCoterminalCalibration, fit_trade_bermudan
+from ingot.scenario_pricing.lgm_option_rollback import native_lgm_option_continuation
+from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
+    ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
+)
 from ingot.adapters.scenario_inputs.exposure_product_closeout import _mark_cube
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import make_index
@@ -57,7 +60,7 @@ class ObservationExerciseExposure:
     excluded: Mapping[str, str]
     numeraires: NumerairePaths
     source_sha256: Mapping[str, str]
-    bermudan_calibrations: Mapping[str, TradeBermudanCalibration]
+    option_calibrations: Mapping[str, TradeCoterminalCalibration]
     assignments: NettingAssignments
     source_netting_sets: tuple[str, ...]
     stored_discounted_cube: DiscountedMarkCube
@@ -67,6 +70,7 @@ class ObservationExerciseExposure:
     maturity_by_trade: Mapping[str, date]
     discount_factors: tuple[float, ...]
     discount_reference: str
+    source: ExposureLinearCalibratedRun
     scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 
@@ -158,11 +162,12 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 live[tid] = compile(u, tid, payer=u.payer)
             else:
                 settlement = (trade.findtext("./SwaptionData/OptionData/Settlement") or "Cash").strip()
-                resolver_fn = (resolve_ore_cash_exercise_trade
+                american = kind == "Swaption" and (trade.findtext("./SwaptionData/OptionData/Style") or "").strip() == "American"
+                resolver_fn = (resolve_ore_american_exercise_trade if american else resolve_ore_cash_exercise_trade
                     if kind == "Swaption" and settlement in {"Cash", "C"}
                     else resolve_ore_physical_exercise_trade)
                 item = resolver_fn(trade, asof=asof, **resolver)
-                if item.terms.mid_coupon_exercise or item.terms.exercise_fees:
+                if (item.terms.mid_coupon_exercise and not american) or item.terms.exercise_fees:
                     raise ValueError("broken-coupon/fee delivery not represented by native observation wrapper; use contractual-date route")
                 if item.terms.notice_period.unit != "D":
                     raise ValueError("native observation exercise requires explicit day-based notice lag")
@@ -170,9 +175,9 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 payer = option_underlying_payer(u.payer, long=item.long,
                     reverse_legs_for_long=u.reverse_option_legs_for_long)
                 notices = item.terms.notice_dates
-                is_bermudan = item.terms.style == ExerciseStyle.BERMUDAN
+                numerical = item.terms.style in {ExerciseStyle.BERMUDAN, ExerciseStyle.AMERICAN}
                 key = compile(u, tid+"/option", payer=payer,
-                              cutoff=None if is_bermudan else notices[0])
+                              cutoff=None if numerical else notices[0])
                 residuals = tuple(compile(u, tid+f"/residual/{event}", payer=payer,
                                           cutoff=notice, previous=True)
                                   for event, notice in enumerate(notices))
@@ -210,14 +215,19 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
             item, key, residuals = options[tid]
             notices = item.terms.notice_dates
             flows = flow_map[key]
-            if item.terms.style == ExerciseStyle.BERMUDAN:
+            if item.terms.style == ExerciseStyle.AMERICAN:
+                fit, steps = fit_trade_american(assembly, market, item, max(flow.pay_date for flow in flows))
+                trade_models[tid] = fit
+                continuation = native_lgm_option_continuation(bindings=bound, trade_id=key,
+                    notices=notices, solver=fit.solver, model_clock=fit.clock, american_steps_per_year=steps)
+            elif item.terms.style == ExerciseStyle.BERMUDAN:
                 # ORE NumericLgmMultiLegOptionEngine uses the same residual
                 # swap continuation for cash and physical settlement. Delivery
                 # semantics diverge only in OptionWrapper after exercise.
                 fit = fit_trade_bermudan(assembly, market, item,
                                          max(flow.pay_date for flow in flows))
                 trade_models[tid] = fit
-                continuation = native_bermudan_continuation(bindings=bound, trade_id=key,
+                continuation = native_lgm_option_continuation(bindings=bound, trade_id=key,
                     notices=notices, solver=fit.solver, model_clock=fit.clock,
                     notice_days=item.terms.notice_period.length)
             else:
@@ -300,4 +310,4 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     return ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
         MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models),
         assoc, tuple(dict.fromkeys(all_assignments.values())), stored, MappingProxyType(stored_trade_profiles), MappingProxyType(stored_net_profiles),
-        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref)
+        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run)

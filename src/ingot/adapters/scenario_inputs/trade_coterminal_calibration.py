@@ -1,4 +1,4 @@
-"""Resolve the native co-terminal ATM trade model independently of path alphas."""
+"""Resolve source co-terminal ATM trade models independently of path alphas."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -20,12 +20,13 @@ from ingot.conventions.indices import make_index
 from ingot.ore_definitions._xml_common import parse_period
 from ingot.products.multileg_swaption import _year_month_length
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
+from ingot.scenario_pricing.lgm_fd import LgmFDSolver
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 
 @dataclass(frozen=True, slots=True)
-class TradeBermudanCalibration:
-    solver: LgmConvolution
+class TradeCoterminalCalibration:
+    solver: LgmConvolution | LgmFDSolver
     fit: ProRataFitResult
     instruments: tuple
     discount_reference: str
@@ -34,7 +35,7 @@ class TradeBermudanCalibration:
     shift_horizon: float
 
 
-def _parameters(selected, index, currency):
+def _engine_parameters(selected, index, currency):
     def parameters(tag):
         result = {}
         priorities = {None: 0, "": 0, currency: 1, index: 2}
@@ -48,19 +49,22 @@ def _parameters(selected, index, currency):
             if name not in result or priority > result[name][0]:
                 result[name] = (priority, (node.text or "").strip())
         return {name: value for name, (_, value) in result.items()}
-    model, grid = parameters("ModelParameters"), parameters("EngineParameters")
+    return parameters("ModelParameters"), parameters("EngineParameters")
+
+
+def _parameters(selected, index, currency, *, engine="Grid"):
+    model, grid = _engine_parameters(selected, index, currency)
     expected = {"Calibration": "Bootstrap", "CalibrationStrategy": "CoterminalATM",
                 "ReversionType": "HullWhite", "VolatilityType": "Hagan",
                 "FloatSpreadMapping": "proRata"}
     model.setdefault("FloatSpreadMapping", "proRata")
-    if (selected.findtext("Model") != "LGM" or selected.findtext("Engine") != "Grid"
+    if (selected.findtext("Model") != "LGM" or selected.findtext("Engine") != engine
             or any(model.get(k) != v for k, v in expected.items())):
-        raise ValueError("native Bermudan lane supports configured coterminal ATM Hagan/HullWhite LGM grid")
-    return (float(model["Reversion"]), float(model.get("ShiftHorizon", ".5")),
-            float(grid["sx"]), int(grid["nx"]), float(grid["sy"]), int(grid["ny"]))
+        raise ValueError("native numerical lane supports configured coterminal ATM Hagan/HullWhite LGM")
+    return model, grid
 
 
-def fit_trade_bermudan(assembly, market, item, maturity: date) -> TradeBermudanCalibration:
+def fit_trade_bermudan(assembly, market, item, maturity: date) -> TradeCoterminalCalibration:
     """Use exact contractual expiry/end dates and the selected sampled market.
 
     The native simulation builds its pricing portfolio on ScenarioSimMarket and
@@ -68,13 +72,25 @@ def fit_trade_bermudan(assembly, market, item, maturity: date) -> TradeBermudanC
     is not a substitute for its trade-specific covariance.
     """
     currency, notices = item.underlying.currency, item.terms.notice_dates
-    asof = assembly.asof
-    qasof = ql.Date.from_date(asof)
     tree = ET.parse(assembly.source_files["pricingEnginesFile"]).getroot()
     product = tree.find("./Product[@type='BermudanSwaption']")
     if product is None:
         raise ValueError("configured BermudanSwaption engine is missing")
-    kappa, horizon_ratio, sx, nx, sy, ny = _parameters(product, item.underlying.projection_index_id, currency)
+    model, grid = _parameters(product, item.underlying.projection_index_id, currency)
+    return fit_trade_coterminal(assembly, market, item, maturity, notices,
+        kappa=float(model["Reversion"]), horizon_ratio=float(model.get("ShiftHorizon",".5")),
+        solver_factory=lambda lgm, max_time: LgmConvolution(lgm, float(grid["sx"]), int(grid["nx"]),
+            float(grid["sy"]), int(grid["ny"])))
+
+
+def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
+                         kappa: float, horizon_ratio: float, solver_factory) -> TradeCoterminalCalibration:
+    """Shared source-selected co-terminal calibration, with explicit exercise basket and solver."""
+    currency = item.underlying.currency
+    asof = assembly.asof
+    qasof = ql.Date.from_date(asof)
+    if not notices or any(d <= asof for d in notices):
+        raise ValueError("trade calibration requires future co-terminal expiries")
     if kappa < 0 or horizon_ratio < 0 or not all(isfinite(v) for v in (kappa,horizon_ratio)):
         raise ValueError("invalid native trade-specific LGM model parameters")
     role = assembly.roles["simulation"].selector
@@ -155,5 +171,6 @@ def fit_trade_bermudan(assembly, market, item, maturity: date) -> TradeBermudanC
                           asof, discount.day_counter, "source-trade-coterminal-atm")
     shift = -LGM1F(unshifted).H(horizon)
     params = replace(unshifted, shift=shift)
-    return TradeBermudanCalibration(LgmConvolution(LGM1F(params), sx, nx, sy, ny), fitted,
+    max_time = clock.yearFraction(qasof, qend)
+    return TradeCoterminalCalibration(solver_factory(LGM1F(params), max_time), fitted,
                                     tuple(instruments), long_reference, tuple(references), clock, horizon)

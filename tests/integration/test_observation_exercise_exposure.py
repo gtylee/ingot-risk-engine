@@ -22,10 +22,10 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
     assert set(result.exercises) == {"EuropeanSwaptionPhysical", "EuropeanSwaptionPhysicalPremium",
                                     "Swaption", "CallableSwap", "BermudanSwaptionPhysical",
                                     "EuropeanSwaptionCash", "EuropeanSwaptionCashPremium",
-                                    "BermudanSwaptionCash"}
+                                    "BermudanSwaptionCash", "AmericanSwaptionCash", "AmericanSwaptionPhysical"}
     assert set(result.marks) == set(result.exercises) | {"ForwardSwap", "Swap", "ShortSwap"}
-    assert set(result.excluded) == {"AmericanSwaptionCash", "AmericanSwaptionPhysical"}
-    assert result.complete_netting_sets == ("CPTY_B",)
+    assert not result.excluded
+    assert set(result.complete_netting_sets) == {"CPTY_A", "CPTY_B"}
     for exercise in result.exercises.values():
         assert exercise.effective_dates == tuple(
             result.dates[bisect_left(result.dates, notice)] for notice in exercise.notice_dates)
@@ -50,7 +50,18 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
             assert np.all(cash_bermudan.marks[row:,path] == 0)
     assert result.maturity_by_trade["BermudanSwaptionCash"] == cash_bermudan.notice_dates[-1]
     assert result.marks["BermudanSwaptionCash"][0,0] == pytest.approx(1156405.375, abs=.15)
-    calibration = result.bermudan_calibrations["BermudanSwaptionPhysical"]
+    american = result.exercises["AmericanSwaptionPhysical"]
+    cash_american = result.exercises["AmericanSwaptionCash"]
+    assert american.exercise_event_by_path == cash_american.exercise_event_by_path
+    assert len(american.notice_dates) == 2
+    for path, event in enumerate(cash_american.exercise_event_by_path):
+        if event >= 0:
+            row = bisect_left(result.dates, cash_american.notice_dates[event])
+            assert np.all(cash_american.marks[row:,path] == 0)
+            np.testing.assert_allclose(cash_american.marks[:row,path], american.marks[:row,path], atol=1e-7)
+    assert result.marks["AmericanSwaptionCash"][0,0] == pytest.approx(1168420., rel=0, abs=.05)
+    assert len(result.option_calibrations["AmericanSwaptionPhysical"].instruments) == 16
+    calibration = result.option_calibrations["BermudanSwaptionPhysical"]
     assert len(calibration.instruments) == 5
     assert len(calibration.fit.alpha_values) == 5
     assert max(abs(v) for v in calibration.fit.price_residuals) < 1e-12
@@ -69,12 +80,13 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
     )
     reports = render_observation_exercise_scoped_reports(result)
     coverage = json.loads(reports["observation_exercise_coverage.json"])
-    assert not coverage["complete_portfolio"]
-    assert coverage["omitted_incomplete_netting_sets"] == ["CPTY_A"]
-    assert "exposure_nettingset_CPTY_A_observation_scoped.csv" not in reports
+    assert coverage["complete_portfolio"]
+    assert not coverage["strict_parity_claim"]
+    assert coverage["omitted_incomplete_netting_sets"] == []
+    assert "exposure_nettingset_CPTY_A_observation_scoped.csv" in reports
     assert "exposure_nettingset_CPTY_B_observation_scoped.csv" in reports
     xva_rows = tuple(csv.DictReader(reports["xva_observation_scoped.csv"].splitlines()))
-    assert not any(not row["#TradeId"] and row["NettingSetId"] == "CPTY_A" for row in xva_rows)
+    assert any(not row["#TradeId"] and row["NettingSetId"] == "CPTY_A" for row in xva_rows)
     for tid, t0 in (("EuropeanSwaptionCash", 1054075.625),
                     ("EuropeanSwaptionCashPremium", 7691.8286)):
         marks = result.marks[tid]

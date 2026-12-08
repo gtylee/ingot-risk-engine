@@ -403,3 +403,46 @@ an absolute EUR 0.0454 difference within native float32 rounding.
 This is a source-based option-pricing comparison; it does not assert
 that native's post-exercise observation wrapper carries the same
 prorated physical and penalty ledger as the contractual-date route.
+
+### Native American numerical interval and two-endpoint observation delivery
+
+The original American fixed/Ibor swaption source uses `LGM/FD` and
+`CoterminalATM`: the source `ReferenceCalibrationGrid` is filtered to
+`[first exercise, last exercise)`, and each expiry is calibrated to its
+co-terminal swaption. This is independent of the path generator's LGM
+calibration. The configured Douglas finite-difference solver uses a
+fixed quantile mesh, interval-average Gaussian variance and native
+zero-boundary second-derivative coefficients. Its final initial-state
+value uses QuantLib monotonic cubic natural interpolation at zero.
+
+The dense numerical exercise times are generated from the remaining
+interval and configured `ExerciseTimeStepsPerYear`, rather than
+rounding them to calendar dates. American exercise permits broken
+coupon periods; each coupon uses the native clipped remaining-time
+ratio. This is a valuation convention, not a claim that the observation
+wrapper can exercise intra-observation. At the time of writing, ORE
+`swaption.cpp` installs a **BermudanOptionWrapper with the original
+two American endpoints**, even though its option is numerically priced
+over the dense interval. INGOT reproduces that source policy: on each
+endpoint's effective observation compare the retained previous-coupon
+residual swap against continuation, with the physical delivery retained
+after exercise or immediate cash delivery reducing exposure to zero.
+Native ParYieldCurve settlement for non-European swaptions is itself
+approximated by CollateralizedCashPrice, as noted in the native log.
+
+A fresh native 16-path isolated original American cash/physical pair
+on all 82 source dates gave a native simulated t0 of 1,168,420 (float32)
+versus INGOT 1,168,419.988. Across both cubes the maximum absolute
+difference was 676.36 on a 6.59m absolute exposure scale, RMSE 84.44,
+relative RMSE 8.21e-5 cash and 7.62e-5 physical. Combined CVA
+146,847.917 versus native 146,845.68, a 0.00152% difference, DVA zero.
+Only economic agreement is established: this is not rounding-only
+path parity. The deterministic pricing market's separate native
+NPV 1,168,645.987626 is not used as a simulated t0 control.
+
+Scope excludes prior exercise history, non-zero notice lag, fees,
+non-immediate cash settlement, partial notional, nonstandard or non-fixed/Ibor
+legs, and unrepresented calibration engines. No native files are read
+at runtime. The opt-in test
+`INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_american_exposure.py -q`
+copies original inputs to two independent scratch trees.
