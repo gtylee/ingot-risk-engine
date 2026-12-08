@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.products.ccs import CCSContractBook, CCSCoupon
 from ingot.scenario_pricing.ccs_lgm_types import (
     CouponKey, FixingKey, LgmCCSFXBackfill, LgmCCSFXResetPeriod,
@@ -157,13 +158,10 @@ def _coupon_index_period(index: ql.IborIndex, coupon: CCSCoupon) -> LgmCCSIndexP
     fixing = _qdate(coupon.fixing_date)
     if not index.isValidFixingDate(fixing):
         raise ValueError(f"contractual fixing date is invalid for {index.name()}: {fixing}")
-    value = index.valueDate(fixing)
-    calendar = index.fixingCalendar()
-    next_fixing = calendar.advance(
-        _qdate(coupon.accrual_end), -index.fixingDays(), ql.Days)
-    maturity = calendar.advance(next_fixing, index.fixingDays(), ql.Days)
-    maturity = max(maturity, value + 1)
-    accrual = float(index.dayCounter().yearFraction(value, maturity))
+    value, maturity, accrual = ql_ibor_coupon_projection_period(
+        index, fixing, _qdate(coupon.accrual_end),
+        fixing_days=index.fixingDays(), at_par=True,
+    )
     return LgmCCSIndexPeriod(_pydate(value), _pydate(maturity), accrual)
 
 

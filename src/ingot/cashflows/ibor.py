@@ -29,6 +29,33 @@ def _day_count(name: str) -> ql.DayCounter:
     raise ValueError(f"unsupported coupon day count {name!r}")
 
 
+def ql_ibor_coupon_projection_period(index: ql.IborIndex, fixing_date: ql.Date,
+                                     accrual_end: ql.Date, *, fixing_days: int,
+                                     at_par: bool, in_arrears: bool = False
+                                     ) -> tuple[ql.Date, ql.Date, float]:
+    """Resolve QuantLib IborCouponPricer forecast dates, not bare index fixing dates.
+
+    QuantLib's coupon pricer advances the fixing on its fixing calendar.
+    Some indices' standalone valueDate() additionally adjusts to a joint
+    currency calendar; that is correct for index fixings but not coupon
+    forecasts. At-par coupons instead forecast to the next coupon's
+    fixing-calendar value date and use the resulting accrual fraction.
+    """
+    if not index.isValidFixingDate(fixing_date) or fixing_days < 0:
+        raise ValueError("coupon requires a valid index fixing date and lag")
+    calendar = index.fixingCalendar()
+    value = calendar.advance(fixing_date, index.fixingDays(), ql.Days)
+    if at_par and not in_arrears:
+        next_fixing = calendar.advance(accrual_end, -fixing_days, ql.Days)
+        end = max(calendar.advance(next_fixing, index.fixingDays(), ql.Days), value + 1)
+    else:
+        end = index.maturityDate(value)
+    accrual = float(index.dayCounter().yearFraction(value, end))
+    if not isfinite(accrual) or accrual <= 0:
+        raise ValueError("coupon projection period must have positive accrual")
+    return value, end, accrual
+
+
 @dataclass(frozen=True, slots=True)
 class IborCoupon:
     """Typed bridge from CashflowSpec to later market or scenario orchestration."""
@@ -102,4 +129,5 @@ def signed_coupon_amount(coupon: IborCoupon, fixing: float) -> float:
                                  fixing + spec.spread, spec.payer)
 
 
-__all__ = ["IborCoupon", "compile_ibor_coupon", "raw_fixing", "signed_coupon_amount"]
+__all__ = ["IborCoupon", "compile_ibor_coupon", "raw_fixing",
+           "signed_coupon_amount", "ql_ibor_coupon_projection_period"]

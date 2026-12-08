@@ -17,12 +17,15 @@ the exact source period date for the helper and sigma bucket, while querying the
 calendar-adjusted volatility surface at that exact date. The source-basket test
 checks all selected FX expiries against `as-of + configured period`.
 
-Pinned ORE's exposure calculator aggregates raw cube NPVs. The report adapter
-now computes raw-currency EPE, ENE and PFE after the same future-date float32
-cube storage and before any numeraire division; t0 remains binary64. Basel
-metrics then apply the selected deterministic discount factors to raw EPE.
-Numeraire-deflated marks remain a distinct closeout diagnostic and are not used
-for the reported exposure profiles.
+Pinned ORE's exposure calculator aggregates the values stored in its
+`NPVCube`. Despite the report filename `rawcube.csv`, those stored values are
+NPV times FX divided by the numeraire, as established in the latest comparison
+below. The report adapter now aggregates the explicitly numeraire-deflated,
+float32-stored cube; the pre-deflation valuation marks remain separate. Both
+future dates and t0 use the native cube's float32 storage precision. Basel
+metrics divide the deflated EPE by the selected deterministic discount
+factor. Earlier raw-mark comparisons in this document are superseded by the
+source-confirmed deflated-cube comparison.
 
 The model has two source-selected curve roles. Pinned ORE builds the LGM
 calibration baskets from `lgmcalibration`, then `CrossAssetModelBuilder` does
@@ -66,7 +69,8 @@ IDs 0 through 999. The exact-expiry correction uses the source's unadjusted
 `as-of + option period` date; it fixes a real source convention mismatch but
 does not explain the remaining path divergence.
 
-Raw profile reports are compared on the same metric basis. After applying the
+The earlier raw profile report comparison incorrectly treated ORE's stored
+deflated cube as raw pre-deflation marks. After applying the
 simulation-role relink and ScenarioSimMarket tenor reconstruction, maximum
 absolute differences from the fresh native published trade profiles across
 the 243 dates are:
@@ -280,7 +284,8 @@ generator and state transition therefore reproduce the saved native state
 under the raw-input calibration to numerical precision. The state capture was
 read from its existing temporary file; no native run or rebuild was performed.
 
-As a separate same-path check, the 1,000-path INGOT zero-MPOR diagnostic took
+As a separate historical same-path check (before correcting the cube units),
+the 1,000-path INGOT zero-MPOR diagnostic took
 `33.1s` and its 242,000 future raw-cube rows per trade were compared to the
 saved native raw cube (sample numbers 1–1000 map to INGOT path IDs 0–999).
 Material cube residuals remain:
@@ -292,9 +297,92 @@ Material cube residuals remain:
 | `XCCY_Swap_EUR_USD_RESET` | 242,000 | EUR 0.733m | EUR 18.008m | 0.9948 |
 
 The maximum ordinary-pricing versus INGOT cube time-zero difference in this
-run was EUR 19,733.18. These cube numbers are diagnostic against the already
-saved native output, not a new ORE run or an acceptance claim. The calibration
-and domestic-state gate is now supported by the raw-input/source-mapped fit;
-the scenario-date conditional curve mapping and pathwise pricing/cube gaps
-remain material and continue to block CCS XVA parity. The full-suite tests were
-not run for this bounded calibration change.
+run was EUR 19,733.18, reflecting the distinct market recipes. The comparison
+above used inconsistent units; the material residuals are not evidence of a
+valuation discrepancy. The calibration/domestic-state result remains valid.
+
+## CCS conditional path and native cube reconciliation
+
+The pinned ORE source makes four distinctions that remove the remaining
+same-path differences:
+
+* `NPVCalculator::npv` divides the converted trade NPV by the numeraire
+  (`OREAnalytics/orea/engine/valuationcalculator.cpp:72-79`);
+  `xvaanalytic.cpp:1216` publishes this stored cube directly as
+  `rawcube.csv`. `CubeInterpretation::getDefaultNpv` and
+  `ExposureCalculator::build` use these deflated values directly.
+  `InMemoryCubeOpt<T>::setT0` and `set` have the same storage type.
+* The native model's numeraire and FX transition carry use discounts queried
+  by **numeric process time**, not the DateGrid calendar date. The process
+  clock and initial term structure day counter may differ.
+* `CrossAssetModelScenarioGenerator::nextPath` moves model discount curves
+  by numeric process time and corrected index projection curves by date,
+  sampling each at current scenario date plus tenor. Both model and
+  projection term structures are evaluated at numeric times.
+  `ScenarioSimMarket::addYieldCurve` and its index-curve branch create
+  interpolation time vectors **once at initial as-of** from the configured
+  tenor and source curve day counter. Later scenarios move the reference date
+  and quotes, not the time vectors (`InterpolatedDiscountCurve2`).
+  The implementation retains separate state/curve-role cache identities
+  even when a discount and projection role share their source curve object.
+* QuantLib's `IborCouponPricer::initializeCachedData`
+  (`QuantLib/ql/cashflows/couponpricer.cpp:58-86`) advances the coupon forecast
+  start on the **fixing calendar**, which can differ from the standalone
+  index's `valueDate()` (e.g. US holidays on USD LIBOR's joint calendar).
+  At-par projection ends on the next coupon's fixing-calendar value date;
+  the spanning fraction is not simply presumed equal to contractual accrual.
+  The model calibration and conditional coupon valuation now use these
+  resolved periods, while FixingManager's stand-alone index backfill
+  intentionally retains standalone index value/maturity dates.
+
+All 55 raw-input IR and 24 dependent FX calibration targets were rebuilt.
+Independent QuantLib 1.44 SwaptionHelper comparisons now reproduce the
+original USD basket forward and market premium; the prior helper errors in
+three USD targets accounted for its latent state residual. Against the
+already-saved native full-state and scenario-data captures (243 dates and
+1,000 path IDs), the corrected INGOT run gives:
+
+| Coordinate | RMSE | Maximum absolute difference |
+| --- | ---: | ---: |
+| EUR LGM state | 4.30e-13 | 1.97e-12 |
+| USD LGM state | 2.30e-14 | 1.18e-13 |
+| GBP LGM state | 9.95e-15 | 5.49e-14 |
+| CHF LGM state | 1.68e-13 | 7.06e-13 |
+| JPY LGM state | 1.64e-13 | 6.28e-13 |
+| USD/EUR FX spot | 2.86e-12 | 8.21e-11 |
+| Domestic numeraire | 1.06e-11 | 3.81e-10 |
+| EUR-EONIA scenario fixing | 3.07e-13 | 1.68e-12 |
+| EUR-EURIBOR-3M scenario fixing | 3.07e-13 | 1.67e-12 |
+| USD-LIBOR-3M scenario fixing | 1.55e-14 | 8.09e-14 |
+
+Only the USD/EUR FX spot is present in the saved native scenario-data file;
+other FX factors were generated and calibrated but cannot be directly
+compared from this artifact. The full 726,000 future stored mark comparisons
+against the saved native `rawcube.csv` now show:
+
+| Trade | RMSE (EUR) | Max abs (EUR) | Float32-exact values / 242,000 |
+| --- | ---: | ---: | ---: |
+| CCSwap | 0.00242 | 0.50 | 241,918 |
+| XCCY_Swap_EUR_USD | 0.01327 | 4.00 | 241,975 |
+| XCCY_Swap_EUR_USD_RESET | 0.00458 | 2.00 | 241,992 |
+
+All three t0 marks cast to exactly the published native float32 values.
+The remaining differences are almost entirely IEEE float32 rounding in
+large marks or the four-decimal CSV serialization. Beyond a float32 ULP
+and the CSV's 0.00005 rounding band, only two, one, and zero future rows
+remain, respectively (small cancellation-level differences). The
+maximum absolute differences in EPE/ENE/PFE across all dates are
+0.525/0.626/0.500 EUR, 0.742/0.986/0.500 EUR, and 0.488/0.960/0.500 EUR
+for the three trades; netting set maxima are 0.481/1.886/0.005 EUR.
+The original source-requested net CVA computed from independently built
+credit curves is **EUR 210,959.656896**, matching native EUR 210,959.66
+to its reporting precision. DVA is not requested by this source and
+remains a separately labelled diagnostic (EUR 3,283,230.286484), not a
+comparison to native's unrequested zero DVA.
+
+The same unchanged raw XML ran through `build_original_exposure_ccs_xva`
+in 35.4 seconds. The diagnostic report renderer executed successfully.
+No native run/rebuild or calibration to native output was performed.
+This closes the economic numerical CCS zero-MPOR comparison for the
+original source but is not a claim of strict CSV equality, full CLI
+publication, or XVA coverage beyond this source contract.

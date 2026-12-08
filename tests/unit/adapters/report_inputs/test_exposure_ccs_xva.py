@@ -4,11 +4,12 @@ from math import fsum
 import numpy as np
 import pytest
 
-from ingot.adapters.report_inputs.exposure_ccs_xva import _deflated_closeout
+from ingot.adapters.report_inputs.exposure_ccs_xva import _deflated_closeout, _native_cube_storage
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import default_increments
 from ingot.exposure.closeout import DefaultProbabilityIncrements, integrate_closeout_credit
 from ingot.exposure.kernels import (
     DeflatedExposureProfiles, DiscountedMarkCube, NumerairePaths, TradeMarkCube,
+    NettingAssignments, aggregate_exposures, deflate_marks,
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.reports.exposure import rows_from_deflated_profile
@@ -70,6 +71,25 @@ def test_zero_mpor_closeout_reuses_one_time_deflated_net_cube():
     assert adjustment.dva == pytest.approx(expected_dva, abs=1e-12)
     assert adjustment.cva == pytest.approx(5.999999914169312, abs=1e-12)
     assert adjustment.dva == pytest.approx(2.26875, abs=1e-12)
+
+
+def test_native_exposure_cube_is_deflated_before_float32_storage_including_t0():
+    dates = (date(2020, 1, 1), date(2020, 7, 1))
+    identity = _identity(dates)
+    raw = TradeMarkCube(
+        ("A",), dates, (((10.123456789, 21.987654321),
+                         (10.123456789, -31.87654321)),),
+        "EUR", identity.day_counter, identity.path_ids, identity,
+    )
+    numeraires = NumerairePaths(dates, ((1.0, 1.25), (1.0, 0.8)),
+                                identity.day_counter, identity.path_ids, identity)
+    stored = _native_cube_storage(deflate_marks(raw, numeraires))
+    expected = np.asarray(raw.marks) / np.asarray(numeraires.values)
+    np.testing.assert_array_equal(stored.values, expected.astype(np.float32))
+    assert stored.values[0][0][0] != raw.marks[0][0][0]
+    profile = aggregate_exposures(stored, NettingAssignments(("A",), ("N",)))["N"]
+    assert profile.epe[1] == float(np.float32(21.987654321 / 1.25)) / 2
+    assert profile.ene[1] == float(np.float32(31.87654321 / 0.8)) / 2
 
 
 def test_credit_survival_is_sampled_on_calendar_dates_and_keeps_increment_axis():

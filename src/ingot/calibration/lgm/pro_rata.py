@@ -246,7 +246,8 @@ def compile_pro_rata_cashflows(inst: SwaptionInstrument, discount_curve,
             index += 1
             projected_rate_amount = (
                 _discount(projection_curve, coupon.value_date)
-                / _discount(projection_curve, coupon.accrual_end) - 1.0)
+                / _discount(projection_curve, coupon.projection_maturity_date) - 1.0
+            ) * (coupon.coupon_accrual / coupon.projection_accrual)
             amount = projected_rate_amount + coupon.spread * coupon.coupon_accrual
             flat = (_discount(discount_curve, coupon.accrual_start)
                     / _discount(discount_curve, coupon.accrual_end) - 1.0)

@@ -9,6 +9,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 
 from ingot.adapters.model_inputs.minimal_setup import (
     MinimalSetupRunModelContext, resolve_minimal_setup_lgm_calibration,
@@ -208,13 +209,17 @@ def build_minimal_gbp_swaption_basket(
             for coupon in floating:
                 coupon_index = coupon.index()
                 fixing = coupon.fixingDate()
-                value_date = coupon_index.valueDate(fixing)
+                value_date, projection_end, projection_accrual = ql_ibor_coupon_projection_period(
+                    coupon_index, fixing, coupon.accrualEndDate(),
+                    fixing_days=coupon.fixingDays(), at_par=True,
+                )
                 maturity = coupon_index.maturityDate(value_date)
                 float_schedule.append(FloatingCoupon(
                     pydate(coupon.accrualStartDate()), pydate(coupon.accrualEndDate()),
                     pydate(fixing), pydate(value_date), pydate(maturity),
                     pydate(coupon.date()), float(coupon.accrualPeriod()),
-                    float(coupon_index.dayCounter().yearFraction(value_date, maturity))))
+                    float(coupon_index.dayCounter().yearFraction(value_date, maturity)),
+                    pydate(projection_end), projection_accrual))
             configured_swap_index = "GBP-CMS-1Y" if short else "GBP-CMS-30Y"
             configured_ibor_index = "GBP-LIBOR-3M" if short else "GBP-LIBOR-6M"
             convention = SwaptionConvention(profile=SwaptionModelProfile(
@@ -234,7 +239,8 @@ def build_minimal_gbp_swaption_basket(
             curve_dates = tuple(sorted({asof_date, expiry, quote.swap_start, quote.swap_end,
                 *(c.payment_date for c in float_schedule),
                 *(d for c in float_schedule for d in (c.fixing_date, c.value_date,
-                                                       c.index_maturity_date, c.accrual_end)),
+                                                       c.index_maturity_date,
+                                                       c.projection_maturity_date, c.accrual_end)),
                 *fixed_schedule.payment_dates}))
             instruments.append(SwaptionInstrument(quote, asof_date, convention,
                 source_curve_digest(discount_view), curve_dates,

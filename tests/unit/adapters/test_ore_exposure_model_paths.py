@@ -140,9 +140,11 @@ def test_grid_curve_view_uses_only_explicit_source_extrapolation_beyond_curve_ho
     view = _GridCurveView(reference, short_curve, source, market.object_provenance[reference])
     last_time = source.grid.model_times[-1]
     last_date = source.grid.calendar_dates[-1]
-    expected = short_curve.discount(ql.Date(last_date.day, last_date.month, last_date.year), True)
+    expected = short_curve.discount(last_time, True)
     assert "event-grid-uses-source-extrapolation" in view.extrapolation_policy
     assert view.discount(last_time) == pytest.approx(expected, abs=1e-14)
+    assert view.discount_at_date(last_date) == pytest.approx(
+        short_curve.discount(ql.Date.from_date(last_date), True), abs=1e-14)
     with pytest.raises(ValueError, match="configured ORE event dates"):
         view.discount(last_time - 1e-6)
 

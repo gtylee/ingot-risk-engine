@@ -140,11 +140,14 @@ class FloatingCoupon:
     payment_date: date
     coupon_accrual: float
     index_accrual: float
+    projection_maturity_date: date
+    projection_accrual: float
     spread: float = 0.0
 
     def __post_init__(self):
         if not (self.accrual_start<self.accrual_end and self.fixing_date<=self.value_date<self.index_maturity_date): raise ValueError("invalid floating coupon dates")
-        if any(not isfinite(x) for x in (self.coupon_accrual,self.index_accrual,self.spread)) or min(self.coupon_accrual,self.index_accrual)<=0: raise ValueError("invalid floating coupon accruals or spread")
+        if self.projection_maturity_date <= self.value_date: raise ValueError("invalid floating coupon projection dates")
+        if any(not isfinite(x) for x in (self.coupon_accrual,self.index_accrual,self.projection_accrual,self.spread)) or min(self.coupon_accrual,self.index_accrual,self.projection_accrual)<=0: raise ValueError("invalid floating coupon accruals or spread")
 
 
 @dataclass(frozen=True, slots=True)

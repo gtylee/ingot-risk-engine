@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun, _RUN_SCOPE
-from ingot.reports.exposure import rows_from_raw_profile
+from ingot.reports.exposure import rows_from_deflated_profile
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
 from ingot.reports.xva import XVA_FIELDS, XvaRow
 
@@ -15,7 +15,7 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
         raise TypeError("source-bound CCS zero-MPOR XVA result is required")
     profile = run.profiles_by_netting_set[run.netting_set]
     asof = profile.dates[0]
-    net_rows, basel = rows_from_raw_profile(
+    net_rows, basel = rows_from_deflated_profile(
         profile, discount_factors=run.base_currency_discount_factors,
         discount_reference=run.base_currency_discount_reference,
         contract_maturity=run.portfolio_maturity, key=run.netting_set,
@@ -23,7 +23,7 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
     )
     trade_rows = {}
     for trade_id, trade_profile in run.profiles_by_trade.items():
-        rows, _ = rows_from_raw_profile(
+        rows, _ = rows_from_deflated_profile(
             trade_profile, discount_factors=run.base_currency_discount_factors,
             discount_reference=run.base_currency_discount_reference,
             contract_maturity=run.portfolio_maturity, key=trade_id, netting=False,

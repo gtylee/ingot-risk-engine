@@ -8,6 +8,7 @@ from typing import Protocol
 
 import numpy as np
 from ingot.curve_views import curve_fingerprint
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.scenario_identity import canonical_day_counter
 
 from ingot.calibration.lgm.types import (
@@ -152,11 +153,16 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     for cashflow in float_leg:
         coupon=ql.as_floating_rate_coupon(cashflow)
         fixing=pydate(coupon.fixingDate())
-        value_date=pydate(index.valueDate(coupon.fixingDate()))
-        index_maturity=pydate(index.maturityDate(index.valueDate(coupon.fixingDate())))
+        value, projected_end, projection_accrual = ql_ibor_coupon_projection_period(
+            index, coupon.fixingDate(), coupon.accrualEndDate(),
+            fixing_days=coupon.fixingDays(),
+            at_par=convention.coupon_projection == "at_par",
+        )
+        value_date=pydate(value)
+        index_maturity=pydate(index.maturityDate(value))
         if fixing<quote.expiry: raise ValueError("swaption exercise follows a floating reset and would require fixing history")
-        index_accrual=float(index.dayCounter().yearFraction(index.valueDate(coupon.fixingDate()),index.maturityDate(index.valueDate(coupon.fixingDate()))))
-        floating.append(FloatingCoupon(pydate(coupon.accrualStartDate()),pydate(coupon.accrualEndDate()),fixing,value_date,index_maturity,pydate(cashflow.date()),float(coupon.accrualPeriod()),index_accrual))
+        index_accrual=float(index.dayCounter().yearFraction(value,index.maturityDate(value)))
+        floating.append(FloatingCoupon(pydate(coupon.accrualStartDate()),pydate(coupon.accrualEndDate()),fixing,value_date,index_maturity,pydate(cashflow.date()),float(coupon.accrualPeriod()),index_accrual,pydate(projected_end),projection_accrual))
     if not floating: raise ValueError("resolved floating schedule is empty")
     float_pv=0.0
     projected_float_pv=0.0
@@ -168,7 +174,7 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
         p_maturity=_discount_date(curve,coupon.index_maturity_date)
         projection=projection_curve or curve
         p_projected_value=_discount_date(projection,coupon.value_date)
-        p_projected_maturity=_discount_date(projection,coupon.index_maturity_date)
+        p_projected_maturity=_discount_date(projection,coupon.projection_maturity_date)
         p_coupon_end=_discount_date(curve,coupon.accrual_end)
         p_payment=_discount_date(curve,coupon.payment_date)
         if any(not isfinite(x) or x<=0 for x in (p_value,p_maturity,p_coupon_end,p_payment)):
@@ -177,9 +183,7 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
         # par rate. Keep the index's own value/maturity projection separately
         # for conditional LGM coupon cashflows (including adjusted stubs).
         contract_fwd=(p_value/p_coupon_end-1.0)/coupon.coupon_accrual
-        index_fwd=(p_projected_value/p_projected_maturity-1.0)/coupon.index_accrual
-        if convention.coupon_projection == "at_par":
-            index_fwd=(p_projected_value/_discount_date(projection,coupon.accrual_end)-1.0)/coupon.coupon_accrual
+        index_fwd=(p_projected_value/p_projected_maturity-1.0)/coupon.projection_accrual
         float_pv += (contract_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
         projected_float_pv += (index_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
     forward=(projected_float_pv if projection_curve is not None else float_pv)/annuity
@@ -194,7 +198,7 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     quote_basis = 360.0 if quote.volatility_day_counter == "ACT/360" else 365.0
     quote_expiry_time = (quote.expiry-volatility_reference_date).days/quote_basis
     target = bachelier_price(forward, quote.strike, quote.normal_volatility, quote_expiry_time, annuity, quote.payer)
-    float_dates={d for c in floating for d in (c.fixing_date,c.value_date,c.index_maturity_date,c.payment_date,c.accrual_start,c.accrual_end)}
+    float_dates={d for c in floating for d in (c.fixing_date,c.value_date,c.index_maturity_date,c.projection_maturity_date,c.payment_date,c.accrual_start,c.accrual_end)}
     curve_dates=tuple(sorted({asof,quote.expiry,quote.swap_start,quote.swap_end,*pays,*float_dates}))
     curve_discounts=tuple(_discount_date(curve,d) for d in curve_dates)
     projection_discounts=tuple(_discount_date(projection_curve,d) for d in curve_dates) if projection_curve is not None else ()
