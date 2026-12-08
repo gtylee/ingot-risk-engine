@@ -1,0 +1,174 @@
+"""Original terms cap/floor risk on the shared aligned simulation market."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+from math import fsum, sqrt
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import QuantLib as ql
+
+from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.risk_inputs.market_risk_scope import _parameters, _safe_input_file
+from ingot.adapters.risk_inputs.market_risk_source_identity import assert_market_risk_sources_unchanged
+from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
+from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import (
+    MarketRiskRatesFxValuation, MarketRiskRatesFxTrade, reprice_market_risk_rates_fx_scope,
+)
+from ingot.adapters.risk_inputs.rates_fx_extension_state import AlignedRiskStates, par_risk_trade
+from ingot.adapters.risk_inputs.market_risk_capfloor_volatility import OptionletRiskSurface, build_market_risk_optionlet_surface
+from ingot.capfloor.contracts import CapFloorContract, CapFloorOptionlet
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+from ingot.conventions.indices import make_index
+from ingot.domain import CapFloorTrade
+from ingot.market.contracts import compile_capfloor_contracts
+from ingot.market.fx import fx_spot_conversion_factor
+from ingot.market_graph.cache import stable_digest
+from ingot.risk_factors import RiskFactorKey
+from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
+from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+
+
+@dataclass(frozen=True,slots=True)
+class MarketRiskCapFloorValuation:
+    aligned: MarketRiskRatesFxValuation
+    trades: tuple[MarketRiskRatesFxTrade,...]
+    surfaces: tuple[OptionletRiskSurface,...]
+    shifts: tuple[ResolvedShift,...]
+    base_nodes: Mapping[RiskFactorKey,float]
+    source_sha256: tuple[tuple[str,str],...]
+    par_complete: bool = False
+
+    @property
+    def reported_shift_overrides(self):
+        return MappingProxyType({key:value for v in self.surfaces for key,value in v.reported_shift_overrides.items()})
+
+    @property
+    def reported_base_overrides(self):
+        return MappingProxyType({key:value for v in self.surfaces for key,value in v.reported_base_overrides.items()})
+
+
+@dataclass(frozen=True,slots=True)
+class _Coupon:
+    row: CapFloorOptionlet
+    fixing: ql.Date
+    payment: ql.Date
+    forward_start: ql.Date
+    forward_end: ql.Date
+    index_accrual: float
+
+
+def _read_contracts(aligned,trade_ids):
+    scope=aligned.scope
+    setup=_parameters(ET.parse(scope.entrypoint).getroot().find("./Setup"),"Setup")
+    portfolio=_safe_input_file(scope.request.input_dir,setup["portfolioFile"],"selected portfolio")
+    engine=_safe_input_file(scope.request.input_dir,setup["pricingEnginesFile"],"selected pricing engines")
+    controls=dict(scope.sensitivity_controls)
+    if _safe_input_file(scope.request.input_dir,controls.get("pricingEnginesFile",setup["pricingEnginesFile"]),"sensitivity engines")!=engine:
+        raise UnsupportedSensitivityError("cap/floor pricing and sensitivity engines differ")
+    rows=ET.parse(engine).getroot().findall("./Product[@type='CapFloor']")
+    if (len(rows)!=1 or rows[0].findtext("Model")!="IborCapModel" or rows[0].findtext("Engine")!="IborCapEngine"
+            or rows[0].findall("./ModelParameters/Parameter") or any(n.get("name")!="SensitivityTemplate" for n in rows[0].findall("./EngineParameters/Parameter"))):
+        raise UnsupportedSensitivityError("cap/floor risk requires IborCapModel/IborCapEngine")
+    source=ET.parse(portfolio).getroot()
+    ids=tuple(n.get("id") for n in source.findall("./Trade") if n.findtext("TradeType")=="CapFloor")
+    if (not ids or not all(ids) or len(ids)!=len(set(ids)) or trade_ids is not None and
+            (not set(trade_ids)<=set(ids) or len(trade_ids)!=len(set(trade_ids)))):
+        raise UnsupportedSensitivityError("cap/floor trade IDs must be unique and source-selected")
+    selected=_parse_portfolio(portfolio,trade_ids=ids if trade_ids is None else trade_ids)
+    if not all(isinstance(t,CapFloorTrade) for t in selected):
+        raise UnsupportedSensitivityError("only source caps/floors can enter this risk scope")
+    contracts=compile_capfloor_contracts(scope.request.context,selected,index_overrides=aligned.market.market.index_overrides)
+    hashes=tuple((str(p),sha256(p.read_bytes()).hexdigest()) for p in (portfolio,engine))
+    return contracts,hashes
+
+
+def _prepare(contract,market,at_par):
+    index=make_index(contract.index,override=market.index_overrides.get(contract.index))
+    coupons=[]
+    for row in contract.optionlets:
+        if row.pay_date<=market.asof: continue
+        fixing=ql.Date.from_date(row.fixing_date)
+        start,end,accrual=ql_ibor_coupon_projection_period(index,fixing,ql.Date.from_date(row.coupon_end),
+            fixing_days=contract.fixing_days,at_par=at_par)
+        coupons.append(_Coupon(row,fixing,ql.Date.from_date(row.pay_date),start,end,accrual))
+    return tuple(coupons)
+
+
+def _value(contract,coupons,market,surface,vols):
+    projection=market.forwarding_curves[contract.index]
+    discount=market.discount_curves[contract.currency]
+    values=[]
+    for coupon in coupons:
+        row=coupon.row
+        if row.fixing_date<=market.asof:
+            fixing=market.fixings.get((contract.index,row.fixing_date))
+            if fixing is None:
+                if row.fixing_date<market.asof:
+                    raise UnsupportedSensitivityError(f"missing source cap/floor fixing {contract.index} {row.fixing_date}")
+                fixing=(projection.discount(coupon.forward_start)/projection.discount(coupon.forward_end)-1.)/coupon.index_accrual
+            stddev=0.
+        else:
+            fixing=(projection.discount(coupon.forward_start)/projection.discount(coupon.forward_end)-1.)/coupon.index_accrual
+            t=surface.source_grid.day_counter.yearFraction(surface.source_grid.asof,coupon.fixing)
+            stddev=surface.volatility(coupon.fixing,(row.strike-row.spread)/row.gearing,vols)*sqrt(t)
+        cp=ql.Option.Call if (contract.option_type=="cap")==(row.gearing>0) else ql.Option.Put
+        payoff=ql.bachelierBlackFormula(cp,(row.strike-row.spread)/row.gearing,fixing,stddev)
+        values.append(contract.position*row.notional*row.coupon_accrual*abs(row.gearing)*payoff*discount.discount(coupon.payment))
+    return fsum(values)*fx_spot_conversion_factor(market.fx_spots_asof,contract.currency,market.base_currency)
+
+
+def reprice_market_risk_capfloor(ore_xml:Path,*,aligned:MarketRiskRatesFxValuation|None=None,
+                                 trade_ids:tuple[str,...]|None=None)->MarketRiskCapFloorValuation:
+    """Reprice configured source cap/floor raw risk; par-vol conversion separate."""
+    entrypoint=Path(ore_xml).resolve()
+    if aligned is None:
+        aligned=reprice_market_risk_rates_fx_scope(entrypoint)
+    if not isinstance(aligned,MarketRiskRatesFxValuation) or aligned.scope.entrypoint!=entrypoint:
+        raise UnsupportedSensitivityError("cap/floor extension needs same source entrypoint")
+    assert_market_risk_sources_unchanged(aligned)
+    scope=aligned.scope; market=aligned.market.market
+    contracts,hashes=_read_contracts(aligned,trade_ids)
+    if any(t.index not in market.forwarding_curves or t.currency not in market.discount_curves for t in contracts):
+        raise UnsupportedSensitivityError("aligned market omits required cap/floor curve roles")
+    for pair in ET.parse(scope.sensitivity_file).getroot().findall("./CrossGammaFilter/Pair"):
+        if any(part.strip().startswith("OptionletVolatility") for part in (pair.text or "").split(",")):
+            raise UnsupportedSensitivityError("optionlet volatility cross gamma filter unsupported")
+    source=build_market_risk_cross_currency_market(entrypoint,scope.request,scope.sensitivity.shifts)
+    vols={}
+    for t in contracts:
+        if t.currency in vols and vols[t.currency].index_name!=t.index:
+            raise UnsupportedSensitivityError("multiple optionlet projection roles per currency unsupported")
+        if t.currency not in vols:
+            vols[t.currency]=build_market_risk_optionlet_surface(scope,source,t.currency,t.index)
+    all_shifts=tuple(scope.sensitivity.shifts)+tuple(s for v in vols.values() for s in v.shifts)
+    all_nodes={**aligned.base_nodes,**{key:value for v in vols.values() for key,value in v.base_nodes.items()}}
+    results=[]; at_par=_coupon_policy(entrypoint,"useAtParCouponsTrades")
+    for contract in contracts:
+        surface=vols[contract.currency]
+        coupons=_prepare(contract,market,at_par)
+        needed=tuple(s.key for s in scope.sensitivity.shifts if
+            s.key.kind=="FX_SPOT" or s.key.kind=="DISCOUNT_CURVE" and s.key.qualifier==contract.currency
+            or s.key.kind=="INDEX_CURVE" and s.key.qualifier==contract.index)
+        states=AlignedRiskStates(aligned,needed)
+        values={}; vol_cache={}
+        def evaluate(nodes):
+            vol_coord=tuple(nodes[s.key] for s in surface.shifts)
+            coord=states.coordinates(nodes),vol_coord
+            identity=stable_digest((states.identity,contract.trade_id,hashes,coord))
+            if coord in values: return ScenarioValuation(values[coord],identity,reused=1)
+            if vol_coord not in vol_cache: vol_cache[vol_coord]=surface.scenario_vols(nodes)
+            value=_value(contract,coupons,states.state(nodes).market,surface,vol_cache[vol_coord])
+            values[coord]=value
+            return ScenarioValuation(value,identity,rebuilt=1)
+        raw=reprice_factor_sensitivities(shifts=all_shifts,base_values=all_nodes,evaluate=evaluate,
+            compute_gamma=scope.sensitivity.compute_gamma,cross_pairs=scope.sensitivity.cross_pairs)
+        results.append(par_risk_trade(aligned,contract.trade_id,contract.currency,raw))
+    assert_market_risk_sources_unchanged(aligned)
+    if any(sha256(Path(path).read_bytes()).hexdigest()!=digest for path,digest in hashes):
+        raise UnsupportedSensitivityError("cap/floor legal or engine sources changed during repricing")
+    return MarketRiskCapFloorValuation(aligned,tuple(results),tuple(vols.values()),all_shifts,MappingProxyType(all_nodes),hashes)

@@ -95,7 +95,8 @@ def reprice_factor_sensitivities(*, shifts: Sequence[ResolvedShift],
     for shift in specs:
         source_supported = isinstance(shift.source_key, QuoteKey) or (
             shift.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE", "FX_VOLATILITY",
-                               "EQUITY_VOLATILITY", "SURVIVAL_PROBABILITY"}
+                               "EQUITY_VOLATILITY", "SURVIVAL_PROBABILITY",
+                               "OPTIONLET_VOLATILITY", "SWAPTION_VOLATILITY"}
             and isinstance(shift.source_key, BuiltNodeKey))
         if (shift.key not in base or not source_supported
                 or shift.kind not in {"absolute", "relative"}
