@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_leg, source_fixings
+from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_leg
 from ingot.errors import UnsupportedInputError
 
 
@@ -65,14 +65,21 @@ def test_averaged_overnight_leg_uses_source_calendar_and_day_count():
         resolve_overnight_leg(leg)
 
 
-def test_source_fixings_restrict_to_selected_index_and_reject_conflict(tmp_path):
+def test_exposure_fixings_reject_conflicting_source_observations(tmp_path):
+    from types import SimpleNamespace
+    from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
+    ore=tmp_path/"ore.xml"
+    ore.write_text("<ORE><Setup><Parameter name='implyTodaysFixings'>Y</Parameter></Setup></ORE>")
     path=tmp_path/"fixings.txt"
-    path.write_text("2016-02-05 GBP-SONIA 0.005\n2016-02-06 GBP-SONIA 0.007\n"
-                    "2016-02-05 EUR-EONIA 0.003\n")
-    assert source_fixings(path,date(2016,2,5),{"GBP-SONIA"})=={("GBP-SONIA",date(2016,2,5)):.005}
-    path.write_text(path.read_text()+"2016-02-05 GBP-SONIA 0.006\n")
-    with pytest.raises(UnsupportedInputError,match="conflicting"):
-        source_fixings(path,date(2016,2,5),{"GBP-SONIA"})
+    path.write_text("2016-02-04 GBP-SONIA 0.005\n2016-02-06 GBP-SONIA 0.007\n"
+                    "2016-02-04 EUR-EONIA 0.003\n")
+    assembly=SimpleNamespace(asof=date(2016,2,5),entrypoint=ore,source_files={"fixingDataFile":path},
+                            assert_sources_unchanged=lambda:None)
+    assert load_exposure_fixings(assembly)=={("GBP-SONIA",date(2016,2,4)):.005,
+                                             ("EUR-EONIA",date(2016,2,4)):.003}
+    path.write_text(path.read_text()+"2016-02-04 GBP-SONIA 0.006\n")
+    with pytest.raises(ValueError,match="duplicate"):
+        load_exposure_fixings(assembly)
 
 
 @pytest.fixture

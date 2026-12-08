@@ -5,7 +5,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
-from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
@@ -230,24 +229,3 @@ def resolve_overnight_swap(trade: ET.Element):
     if len({leg.currency for leg in legs})!=1:
         raise UnsupportedInputError("overnight swap must be same-currency; use CCS adapter for cross-currency")
     return legs
-
-
-
-def source_fixings(path: Path, asof: date, index_names) -> dict[tuple[str,date],float]:
-    """Bind selected index histories once; reject conflicting or invalid source fixings."""
-    names=set(index_names)
-    result={}
-    for line in path.read_text().splitlines():
-        fields=line.partition("#")[0].split()
-        if len(fields)!=3 or fields[1] not in names:
-            continue
-        raw_day,name,raw_value=fields
-        day=_date_ore(raw_day,"fixing date")
-        if day>asof:
-            continue
-        value=float(raw_value)
-        key=(name,day)
-        if not isfinite(value) or (key in result and result[key]!=value):
-            raise UnsupportedInputError("invalid or conflicting source fixing history")
-        result[key]=value
-    return result

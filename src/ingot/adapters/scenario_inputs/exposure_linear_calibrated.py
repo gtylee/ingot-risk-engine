@@ -17,6 +17,7 @@ from ingot.adapters.model_inputs.rates_fx_marginal import (
     RatesFxMarginal, resolve_rates_fx_marginal,
 )
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
@@ -61,13 +62,13 @@ def build_exposure_linear_calibrated_run(
     if {"Swaption", "CallableSwap"} & set(assembly.product_types):
         validate_standard_index_conventions(assembly, lane="exercise lane")
     elif "ForwardRateAgreement" in assembly.product_types:
-        validate_standard_index_conventions(assembly, lane="FRA/averaged overnight lane")
+        validate_standard_index_conventions(assembly, lane="FRA/overnight lane")
+        load_exposure_fixings(assembly)
     elif set(assembly.product_types) == {"CapFloor", "Swap"}:
         validate_standard_index_conventions(assembly, lane="mixed cap/floor and term IRS lane")
         # A loaded today fixing can change raw calibration helper prices,
         # rather than simply the downstream trade's payoff.
-        from ingot.adapters.product_inputs.exposure_capfloor_terms import load_mixed_exposure_fixings
-        load_mixed_exposure_fixings(assembly)
+        load_exposure_fixings(assembly)
     files = assembly.source_files
     projection = resolve_rates_fx_marginal(files["simulationFile"].read_bytes())
     calibration = build_exposure_ccs_calibration_market(

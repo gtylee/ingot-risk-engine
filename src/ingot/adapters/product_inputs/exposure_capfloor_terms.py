@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_trade_input import _parse_capfloor_components
 from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio, compile_ore_term_swap_portfolio
 from ingot.conventions.indices import make_index, resolve_index
@@ -42,39 +42,6 @@ class MixedCapFloorPortfolio:
                 or set(self.trade_ids) != set(cap_ids) | set(swap_ids)):
             raise UnsupportedInputError("mixed cap/floor and IRS partitions must cover each source trade once")
         object.__setattr__(self,"observed_fixings",MappingProxyType(dict(self.observed_fixings)))
-
-
-def load_mixed_exposure_fixings(assembly) -> dict[tuple[str,date],float]:
-    """Apply the pinned native CSVLoader's source observation cutoff.
-
-    With implyTodaysFixings=Y, the loader ignores a raw as-of date observation
-    rather than loading it into today's index history. A loaded as-of fixing
-    under N can affect yield and volatility bootstrap helpers, not just the
-    payoff or scenario backfill. The mixed market's selected helper graph is
-    not yet fixing-aware, so reject that configuration before calibration.
-    Likewise an explicit cutoff can pre-load additional observations. Earlier
-    observations are always retained.
-    """
-    assembly.assert_sources_unchanged()
-    setup = ET.fromstring(assembly.entrypoint.read_bytes()).find("Setup")
-    flags = setup.findall("./Parameter[@name='implyTodaysFixings']")
-    cutoff = setup.findall("./Parameter[@name='fixingCutOffDate']")
-    if len(flags)>1 or len(cutoff)>1 or any((row.text or "").strip() for row in cutoff):
-        raise UnsupportedInputError("mixed exposure has unsupported fixing cutoff or ambiguous loader flags")
-    flag = (flags[0].text or "").strip() if flags else "N"
-    true_values = {"Y", "YES", "TRUE", "True", "true", "1"}
-    false_values = {"N", "NO", "FALSE", "False", "false", "0"}
-    if flag not in true_values | false_values:
-        raise UnsupportedInputError("unsupported implyTodaysFixings setting")
-    observed = parse_global_fixings(assembly.source_files["fixingDataFile"].read_text())
-    loaded_today = tuple(sorted(name for name, day in observed if day == assembly.asof))
-    if flag in false_values and loaded_today:
-        raise UnsupportedInputError(
-            "mixed exposure with loaded as-of fixings requires fixing-aware calibration; "
-            "implyTodaysFixings=N is unsupported when today's raw observations are present")
-    result = {key:value for key,value in observed.items() if key[1] < assembly.asof}
-    assembly.assert_sources_unchanged()
-    return result
 
 
 def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
@@ -152,7 +119,7 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
     if (swaps.conventions_sha256 != assembly.source_sha256["conventionsFile"]
             or any(assembly.source_sha256.get(key) != value for key, value in swaps.source_sha256)):
         raise UnsupportedInputError("mixed source swap identity changed")
-    observed = load_mixed_exposure_fixings(assembly)
+    observed = load_exposure_fixings(assembly)
     swaps = replace(swaps, observed_fixings={key: value for key,value in swaps.observed_fixings.items()
                                              if key in observed})
     assembly.assert_sources_unchanged()

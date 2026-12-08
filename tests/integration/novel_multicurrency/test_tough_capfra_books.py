@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from xml.etree import ElementTree as ET
 import csv
 import gzip
 import json
@@ -21,8 +22,16 @@ DATES=82
 DENSE=(DATES-1)*SAMPLES+1
 
 
-def _pair(source,tmp_path,kind,*,stretch=False):
+def _pair(source,tmp_path,kind,*,stretch=False, raw_asof_fixing=None):
     a,trades=stage_capfra(source,tmp_path/"ingot",kind,stretch=stretch,samples=SAMPLES)
+    if raw_asof_fixing is not None:
+        ore=a/"Input/ore.xml"
+        root=ET.parse(ore)
+        root.find("./Setup/Parameter[@name='implyTodaysFixings']").text="Y"
+        fixing_path=(ore.parent/root.findtext("./Setup/Parameter[@name='fixingDataFile']")).resolve()
+        with fixing_path.open("a") as stream:
+            stream.write("\n"+raw_asof_fixing+"\n")
+        root.write(ore)
     shutil.copytree(tmp_path/"ingot",tmp_path/"native")
     b=tmp_path/"native/Examples/Case"
     hashes=_raw_hashes(a)
@@ -157,4 +166,12 @@ def test_tough_native_compounded_overnight_book(original_sources,tmp_path):
     a,b,run,trades=_pair(original_sources,tmp_path,"fra",stretch=True)
     assert run.returncode==0,run.stdout+run.stderr
     assert len(trades)==13
+    assert _common_parity(a,b,trades)==176
+
+
+
+def test_compounded_source_loader_ignores_raw_today_when_configured(original_sources,tmp_path):
+    a,b,run,trades=_pair(original_sources,tmp_path,"fra",stretch=True,
+                         raw_asof_fixing="20160205 USD-FedFunds .04")
+    assert run.returncode==0,run.stdout+run.stderr
     assert _common_parity(a,b,trades)==176

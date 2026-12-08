@@ -107,7 +107,7 @@ def test_asof_fixing_policy_distinguishes_loaded_t0_and_scenario_backfill():
 
 @pytest.mark.parametrize("flag,include_today", [("Y",False),("N",True),("true",False),("false",True)])
 def test_mixed_source_loader_filters_todays_fixings_according_to_config(tmp_path,flag,include_today):
-    from ingot.adapters.product_inputs.exposure_capfloor_terms import load_mixed_exposure_fixings
+    from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
     ore=tmp_path/"ore.xml"
     ore.write_text(f'<ORE><Setup><Parameter name="implyTodaysFixings">{flag}</Parameter></Setup></ORE>')
     fix=tmp_path/"fixings.txt"
@@ -118,13 +118,13 @@ def test_mixed_source_loader_filters_todays_fixings_according_to_config(tmp_path
     expected={("USD-LIBOR-3M",date(2016,2,4)):.007}
     if include_today:
         with pytest.raises(UnsupportedInputError,match="fixing-aware calibration"):
-            load_mixed_exposure_fixings(assembly)
+            load_exposure_fixings(assembly)
         # N remains valid without an observed as-of fixing.
         fix.write_text("2016-02-04 USD-LIBOR-3M .007\n")
-    assert load_mixed_exposure_fixings(assembly)==expected
+    assert load_exposure_fixings(assembly)==expected
     ore.write_text('<ORE><Setup><Parameter name="fixingCutOffDate">2016-02-08</Parameter></Setup></ORE>')
     with pytest.raises(UnsupportedInputError,match="fixing cutoff"):
-        load_mixed_exposure_fixings(assembly)
+        load_exposure_fixings(assembly)
 
 
 def test_source_collar_components_retain_shared_terms_and_distinct_strike_roles():

@@ -149,3 +149,14 @@ averaged coupon values with distinct coupon and index accrual clocks.
 Final mandatory compounded integration: 1 passed in 20.90s (INGOT
 15.377s / native 4.310s). Focused source, scenario and report regression:
 46 tests passed. Architecture findings: zero.
+
+The common cap/floor and FRA/overnight source-fixing loader now enforces the
+same native CSVLoader cutoff before calibration and at ordinary/path pricing.
+With implyTodaysFixings=Y, raw as-of observations are ignored; N with a
+loaded as-of observation or an explicit fixing cutoff remains unsupported
+until calibration helper fixing history is fully represented. A fresh
+compounded book with an appended, deliberately extreme 0.04 as-of
+FedFunds observation and Y still reconciles all 13 trades, 176 flows,
+16 XVA rows and complete cubes against independent native ORE. Both that
+mutated book and unchanged compound fixture passed (2 native tests, 41.30s).
+46 focused regression/guard tests passed; architecture findings zero.

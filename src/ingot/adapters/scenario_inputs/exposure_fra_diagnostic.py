@@ -14,7 +14,8 @@ import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
-from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap, source_fixings
+from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
@@ -246,7 +247,8 @@ def price_exposure_fra_overnight_portfolio(ore_xml: Path, *, simulation_market_t
     base = market.report_request.base_currency
     root = ET.fromstring(market.source_files["portfolioFile"].read_bytes())
     trades = root.findall("./Trade")
-    history=source_fixings(market.source_files["fixingDataFile"],market.asof,pricing.index_curves)
+    history = {key:value for key, value in load_exposure_fixings(market).items()
+               if key[0] in pricing.index_curves}
     old_date = ql.Settings.instance().evaluationDate
     ql.Settings.instance().evaluationDate = _qd(market.asof)
     try:

@@ -7,7 +7,8 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
-from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap, source_fixings
+from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import ExposureLinearCalibratedRun
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.conventions.indices import make_index
@@ -38,7 +39,8 @@ def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun):
                  if node.findtext("TradeType")=="ForwardRateAgreement"}
     swap_terms = {key:resolve_overnight_swap(node) for key,node in trades.items()
                   if node.findtext("TradeType")=="Swap"}
-    bound_history = source_fixings(assembly.source_files["fixingDataFile"],assembly.asof,market.projection_curves)
+    bound_history = {key:value for key,value in load_exposure_fixings(assembly).items()
+                     if key[0] in market.projection_curves}
     history = {}
     for (name,day),value in bound_history.items():
         history.setdefault(name,{})[day]=value
