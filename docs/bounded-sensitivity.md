@@ -92,9 +92,11 @@ one source FX forward. Its ORE simulation-market risk set contains the 16
 configured EUR discount nodes, the 16 configured USD discount nodes, and its
 `USDEUR` spot dependency. GBP discount and spot nodes, index nodes, other risk
 families, other trades and ORE report files remain outside this scoped result.
-All 23 other source trades fail the current typed request path on unsupported
-product terms or trade types. The selected request uses the common parser,
-cashflow and pricing interfaces.
+The remaining 23 trades stay outside this scope. Two vanilla swaps parse as
+typed input, but their common-kernel base NPVs do not yet match saved ORE
+evidence; the other 21 fail the current typed request path on unsupported
+product terms or trade types. The selected FX-forward request uses the common
+parser, cashflow and pricing interfaces.
 `FXFWD`'s `SensitivityTemplate` engine parameter is accepted as metadata;
 duplicate unrelated pricing-engine product entries do not block the selected
 trade.
@@ -196,6 +198,31 @@ discount rows use the generic 1bp forward shifts seen in the saved sensitivity
 file. No partial report is emitted as if it fulfilled the active ORE
 analytics. The curve recipe resolves configured curve IDs and currencies; it
 has no MarketRisk-specific currency defaults.
+
+## Linear swap extension status
+
+The raw adapter can now parse the source's `SWAP_EUR` and `SWAP_EUR_12Y` as
+typed vanilla swaps, preserve their separate payment-date conventions, and
+build the selected `EUR1D` discount and `EUR6M` projection curves through the
+common market builder. This source path also skips unselected raw quote rows
+before duplicate checks, ignores configured helper sections with no quotes,
+reads ORE's ISO-form fixing dates, and builds curve dependencies in order. A
+focused input test verifies distinct configured discount and index roles. This
+is assembly coverage only; it does not add swap rows to the MarketRisk report.
+
+The common raw valuation does not yet reproduce the saved ORE swap bases. At
+the pinned as-of date, it gives approximately 0.00 EUR for `SWAP_EUR` versus
+-331.49 EUR saved, and 180,822.14 EUR for `SWAP_EUR_12Y` versus 164,721.46 EUR
+saved. The residuals are +331.49 EUR and +16,100.68 EUR. Regridding only the
+discount curve while leaving projection unchanged moves the 20Y swap to
+-57,446.71 EUR. That confirms the FX-only simulation-market adapter is
+insufficient for floating-rate trades: the selected projection curve needs its
+own ORE grid, zero-rate reconstruction and bump semantics before swap
+sensitivities can be reported. The configured par instruments also need their
+source-bound OIS, IRS, FXF and cross-currency basis builders wired into the
+existing Jacobian/conversion kernels. Zero-node sensitivity and par-node
+sensitivity remain separate; neither swap sensitivity nor par/Jacobian output
+is claimed by this checkpoint.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

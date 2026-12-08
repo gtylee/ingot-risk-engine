@@ -24,7 +24,7 @@ def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar
                            ql.DateGeneration.Forward, False)
     dates = [_pydate(d) for d in schedule]
     periods = []
-    payment_convention = _bday(leg.convention)
+    payment_convention = _bday(leg.payment_convention or leg.convention)
     for start, end in zip(dates, dates[1:]):
         pay = _pydate(calendar.adjust(_date(end), payment_convention))
         periods.append((start, end, pay))

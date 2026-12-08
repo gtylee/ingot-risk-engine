@@ -29,6 +29,15 @@ def test_reads_raw_fixings_into_date_keyed_values(tmp_path: Path) -> None:
     assert parsed.source_sha256 == sha256(source.read_bytes()).hexdigest()
 
 
+def test_accepts_ore_iso_fixing_dates(tmp_path: Path) -> None:
+    source = tmp_path / "fixings.txt"
+    source.write_text("2016-02-05 EUR-EURIBOR-6M 0.000246\n", encoding="utf-8")
+
+    parsed = read_selected_fixings(_request(source))
+
+    assert dict(parsed.fixings) == {("EUR-EURIBOR-6M", date(2016, 2, 5)): 0.000246}
+
+
 def test_omitted_fixing_file_has_no_values_or_source_hash() -> None:
     parsed = read_selected_fixings(_request(None))
     assert dict(parsed.fixings) == {}

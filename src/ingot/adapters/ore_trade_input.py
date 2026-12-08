@@ -72,8 +72,6 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
     term_convention = _single_text(schedule, "./TermConvention", "schedule term convention")
     day_count = _single_text(node, "./DayCounter", "day counter")
     payment_convention = _single_text(node, "./PaymentConvention", "payment convention")
-    if payment_convention.upper() != convention.upper():
-        raise UnsupportedInputError("separate payment-date convention is not represented in the MVP domain model")
 
     if kind == "fixed":
         rates = node.findall("./FixedLegData/Rates/Rate")
@@ -102,7 +100,8 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
     return SwapLeg(payer, currency, notional, "fixed" if kind == "fixed" else "float",
                    start, end, tenor, calendar, convention, term_convention,
                    day_count, fixed_rate=rate, index=index, spread=spread,
-                   fixing_days=fixing_days, fixing_days_explicit=fixing_days_explicit)
+                   fixing_days=fixing_days, fixing_days_explicit=fixing_days_explicit,
+                   payment_convention=payment_convention)
 
 def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFloorTrade:
     data = trade.find("./CapFloorData")

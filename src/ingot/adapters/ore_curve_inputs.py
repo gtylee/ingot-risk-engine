@@ -204,6 +204,10 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     basis_leg_tenors)
                 quote_specs.append(resolved_quote)
                 segment_quote_specs.append(resolved_quote)
+            if not segment_quote_specs:
+                # ORE curve files may retain a helper segment with only XML
+                # comments while its market quotes are intentionally disabled.
+                continue
             if segment_type == "Deposit":
                 terms = _deposit_convention(conventions, convention_id)
                 if terms.index_based:

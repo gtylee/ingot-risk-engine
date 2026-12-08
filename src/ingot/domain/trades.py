@@ -32,6 +32,7 @@ class SwapLeg:
     spread: float = 0.0
     fixing_days: int = 2
     fixing_days_explicit: bool = True
+    payment_convention: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.payer, bool):
@@ -53,6 +54,9 @@ class SwapLeg:
             raise ValueError("end must be after start")
         for name in ("tenor", "calendar", "convention", "term_convention", "day_count"):
             object.__setattr__(self, name, _text(getattr(self, name), name))
+        payment_convention = self.convention if self.payment_convention is None else self.payment_convention
+        object.__setattr__(self, "payment_convention",
+                           _text(payment_convention, "payment_convention"))
         if self.fixed_rate is not None:
             _finite(self.fixed_rate, "fixed_rate")
         if kind == "fixed" and self.fixed_rate is None:

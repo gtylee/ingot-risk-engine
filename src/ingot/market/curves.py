@@ -50,12 +50,15 @@ def _term_index(index_name: str, tenor: str | None,
 
 
 def _make_helper_curve(asof: date, spec: SelectedCurveSpec,
-                       quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
+                       quote_values: Mapping[str, float], *,
+                       dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None
+                       ) -> ql.YieldTermStructure:
     settings = ql.Settings.instance()
     previous_evaluation_date = settings.evaluationDate
     settings.evaluationDate = _date(asof)
     try:
-        return _build_helper_curve(asof, spec, quote_values)
+        return _build_helper_curve(asof, spec, quote_values,
+                                   dependency_curves=dependency_curves)
     finally:
         settings.evaluationDate = previous_evaluation_date
 
@@ -299,10 +302,13 @@ def build_helper_curve_with_evidence(
 
 
 def _make_curve(asof: date, spec: SelectedCurveSpec,
-                quote_values: Mapping[str, float]) -> ql.YieldTermStructure:
+                quote_values: Mapping[str, float], *,
+                dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None
+                ) -> ql.YieldTermStructure:
     """Build a curve from its selected immutable ORE configuration snapshot."""
     if spec.zero_convention is None:
-        return _make_helper_curve(asof, spec, quote_values)
+        return _make_helper_curve(asof, spec, quote_values,
+                                  dependency_curves=dependency_curves)
     return build_direct_zero_curve(asof, spec, quote_values)
 
 

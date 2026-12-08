@@ -58,7 +58,8 @@ def read_selected_fixings(request: RunRequest) -> SelectedFixingSource:
         if len(fields) != 3:
             raise UnsupportedInputError(f"invalid fixing record on line {line_no}")
         try:
-            fixing_date = datetime.strptime(fields[0], "%Y%m%d").date()
+            date_format = "%Y-%m-%d" if "-" in fields[0] else "%Y%m%d"
+            fixing_date = datetime.strptime(fields[0], date_format).date()
             value = float(fields[2])
         except ValueError as exc:
             raise UnsupportedInputError(

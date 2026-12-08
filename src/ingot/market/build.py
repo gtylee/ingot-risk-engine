@@ -47,9 +47,27 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         if (reference != f"Yield/{currency}/{curve_id}"
                 or snapshot.curve_specs[curve_id].currency != currency):
             raise UnsupportedInputError("index forwarding curve binding changed after selection")
-    curves = {curve_id: _make_curve(snapshot.asof, snapshot.curve_specs[curve_id],
-                                    snapshot.quote_values)
-              for curve_id in curve_ids}
+    curves: dict[str, ql.YieldTermStructure] = {}
+    pending = set(curve_ids)
+    while pending:
+        ready = []
+        for curve_id in sorted(pending):
+            dependency = snapshot.curve_specs[curve_id].discount_curve_id
+            if dependency is None or dependency == curve_id or dependency in curves:
+                ready.append(curve_id)
+            elif dependency not in curve_ids:
+                raise UnsupportedInputError(
+                    f"curve {curve_id!r} requires unselected discount dependency {dependency!r}")
+        if not ready:
+            raise UnsupportedInputError("selected curve dependency graph is cyclic or incomplete")
+        for curve_id in ready:
+            dependency = snapshot.curve_specs[curve_id].discount_curve_id
+            dependencies = ({dependency: curves[dependency]}
+                            if dependency is not None and dependency != curve_id else None)
+            curves[curve_id] = _make_curve(
+                snapshot.asof, snapshot.curve_specs[curve_id], snapshot.quote_values,
+                dependency_curves=dependencies)
+            pending.remove(curve_id)
     discounts: dict[str, ql.YieldTermStructure] = {}
     forwards: dict[str, ql.YieldTermStructure] = {}
     curve_config_digest = snapshot.source_sha256.get("curve_config_file")

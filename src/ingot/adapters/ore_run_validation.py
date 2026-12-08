@@ -125,7 +125,7 @@ def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: se
         engine_parameters = product.find("EngineParameters")
         if engine_parameters is not None and (
                 list(engine_parameters) or (engine_parameters.text or "").strip()):
-            if kind != "FxForward" or len(engine_parameters) != 1:
+            if kind not in {"FxForward", "Swap"} or len(engine_parameters) != 1:
                 raise UnsupportedRunConfiguration(f"unrepresented {kind} engine parameters")
             parameter = engine_parameters[0]
             if (parameter.tag != "Parameter" or set(parameter.attrib) != {"name"}

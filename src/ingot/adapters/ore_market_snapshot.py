@@ -141,6 +141,29 @@ def load_market_snapshot(request: RunRequest, *,
             raise UnsupportedInputError(
                 f"selected index reference for {index_name} resolves to curve {curve_id} "
                 f"configured for {curve_specs[curve_id].currency}")
+    required_pairs = set()
+    for trade in request.portfolio:
+        if isinstance(trade, FXForward):
+            for currency in (trade.bought_currency, trade.sold_currency):
+                if currency != request.context.base_currency:
+                    required_pairs.add((request.context.base_currency, currency))
+                    required_pairs.add((currency, request.context.base_currency))
+    for key in risk_factor_keys or ():
+        if key.kind == "FX_SPOT":
+            pair = key.qualifier.split("/")
+            if len(pair) == 2:
+                required_pairs.add((pair[0], pair[1]))
+    required_quote_ids = {
+        quote_spec.quote_id
+        for curve_spec in curve_specs.values()
+        for quote_spec in curve_spec.quote_specs
+    }
+    for pair in required_pairs:
+        reference = spot_refs.get(pair)
+        if reference:
+            parts = reference.split("/")
+            if len(parts) == 3:
+                required_quote_ids.add(f"FX/RATE/{parts[1]}/{parts[2]}")
     for curve_id, curve_spec in curve_specs.items():
         for quote_spec in curve_spec.quote_specs:
             if quote_spec.segment_type.lower() != "zero":
@@ -160,6 +183,8 @@ def load_market_snapshot(request: RunRequest, *,
         if len(fields) != 3:
             raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
         qdate, qid, value_text = fields
+        if qid not in required_quote_ids:
+            continue
         try:
             qdate_obj = datetime.strptime(qdate, "%Y%m%d").date()
         except ValueError as exc:
@@ -195,13 +220,6 @@ def load_market_snapshot(request: RunRequest, *,
             entries.append((qid, raw[qid]))
         parsed_curves[curve] = tuple(entries)
     spots: dict[tuple[str, str], float] = {}
-    required_pairs = set()
-    for trade in request.portfolio:
-        if isinstance(trade, FXForward):
-            for currency in (trade.bought_currency, trade.sold_currency):
-                if currency != request.context.base_currency:
-                    required_pairs.add((request.context.base_currency, currency))
-                    required_pairs.add((currency, request.context.base_currency))
     for pair, reference in spot_refs.items():
         if pair not in required_pairs:
             continue
