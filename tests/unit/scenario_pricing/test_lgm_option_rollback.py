@@ -115,3 +115,25 @@ def test_direct_pricing_curves_zero_vol_payoff():
     assert price_lgm_option_on_curves(**args) == pytest.approx(100.,abs=1e-10)
     with pytest.raises(ValueError, match="future notices"):
         price_lgm_option_on_curves(**{**args,"notices":(asof,)})
+
+
+def test_direct_pricing_curves_broken_coupon_and_delayed_penalty():
+    from ingot.scenario_pricing.lgm_option_rollback import price_lgm_option_on_curves
+    asof=date(2030,1,2)
+    start=asof+timedelta(days=50);notice=asof+timedelta(days=100)
+    end=asof+timedelta(days=365);fee_date=notice+timedelta(days=10)
+    clock=ql.Actual365Fixed()
+    curve=ql.FlatForward(ql.Date.from_date(asof),0.,clock)
+    index=ql.GBPLibor(ql.Period("3M"),ql.YieldTermStructureHandle(curve))
+    fixed=CashflowSpec("option",0,0,end,start,end,1.,1000.,False,"GBP",fixed_rate=.1)
+    floating=CashflowSpec("option",1,0,end,start,end,1.,1000.,True,"GBP",index="GBP-LIBOR-3M",
+        fixing_date=_date(index.fixingDate(ql.Date.from_date(start))))
+    solver=LgmConvolution(LGM1F(LGMParams.constant(0.,.03)),3.,10,3.,10)
+    args=dict(asof=asof,flows=(fixed,floating),index=index,discount_curve=curve,
+        projection_curve=curve,observed_fixings={},notices=(notice,),solver=solver,model_clock=clock,
+        mid_coupon=True,notice_calendar=ql.NullCalendar(),notice_days=2)
+    expected=100*(265/315-2*365/365.25/315)-10
+    assert price_lgm_option_on_curves(**args,rebates=((fee_date,-10.),))==pytest.approx(expected,abs=1e-9)
+    assert price_lgm_option_on_curves(**args,rebates=((fee_date,-1000.),))==0
+    with pytest.raises(ValueError,match="invalid numerical swaption notice or rebate"):
+        price_lgm_option_on_curves(**args,rebates=((notice-timedelta(days=1),-10.),))

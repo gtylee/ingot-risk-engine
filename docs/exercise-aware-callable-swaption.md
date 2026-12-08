@@ -262,10 +262,11 @@ arbitrary exercise fractions of the outstanding notional; allowing the
 former requires consistent accrual/reference dates, fixing and delivery
 semantics. Source exercise rebates enter the numerical continuation
 engine while the native physical wrapper's residual swap excludes them.
-The native observation API rejects exercise penalties and mid-coupon
-exercise rather than silently losing their economic effects; the
-independent exact-date policy above still handles its validated whole-coupon
-fee-bearing scope. Cash and American options remain excluded.
+At this checkpoint the native observation API rejected exercise penalties
+and mid-coupon exercise rather than silently losing their economic effects;
+the independent exact-date policy above handled its validated whole-coupon
+fee-bearing scope. Later sections describe the separately validated native
+compatibility path and cash/American extensions.
 Multiple notices mapping to one observation also reject explicitly.
 
 To run the native observation-grid raw-input regression:
@@ -325,11 +326,12 @@ The numerical continuation kernel also handles the native
 notice lag and signed dated exercise rebates. A deterministic zero-rate,
 zero-volatility test independently verifies the fraction, the fee's
 reduction of option value and a sufficiently punitive fee causing lapse.
-This proves the option continuation mechanics only. The source wrapper
-still refuses native observation delivery with broken coupons or exercise
-fees: the native delivered residual swap retains whole previous coupons
-and does not carry the fee ledger, so it is not an economically correct
-replacement for the contractual-date path ledger. Arbitrary partial
+This checkpoint proved the option continuation mechanics only. The native
+source wrapper initially refused observation delivery with broken coupons or
+exercise fees: the native delivered residual swap retains whole previous
+coupons and does not carry the fee ledger, so it is not an economic
+replacement for the contractual-date path ledger. The later native
+compatibility section documents explicit support for that source behaviour. Arbitrary partial
 notional exercise is not the ORE `MidCouponExercise` feature.
 The existing exact-date whole-coupon fee-aware policy remains available.
 
@@ -446,3 +448,52 @@ legs, and unrepresented calibration engines. No native files are read
 at runtime. The opt-in test
 `INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_american_exposure.py -q`
 copies original inputs to two independent scratch trees.
+
+### Native physical Bermudan compatibility with source fees and broken coupons
+
+The ordinary pricing and observation-grid source adapters now share the
+resolved physical Bermudan rollback terms: signed absolute or dated
+percentage penalties, their independent payment dates, business-day notice
+lag and `MidCouponExercise`. This is source compatibility with ORE's
+`NumericLgmMultiLegOptionEngine`, `Swaption::buildUnderlyingSwaps` and
+`BermudanOptionWrapper`, including the callable option-leg direction.
+Before exercise, the numerical option rollback prorates the broken coupon
+and takes the discounted dated rebate into account. After an effective
+observation, the native wrapper delivers the separate notice-date residual
+swap, retaining whole previous coupons without a pending exercise fee
+ledger. The coverage report identifies any trades using that wrapper and
+reports selected exercise events and lapses. This deliberately reproduces
+the native observation-model convention, **not** the distinct
+contractual-date economic ledger of the earlier section, which explicitly
+settles each signed fee and prorated coupon.
+
+A fresh raw-input-only comparison (8 paths, unchanged 81-date observation
+schedule, seed 271) used two original-source-derived trades. The long
+physical Bermudan had five 15 April exercise dates, two TARGET business-day
+notices, mid-coupon exercise and a EUR 50,000 fee due three business days
+after exercise; the long callable had the same dates and a 0.2% fee reducing
+to 0.1% from 2028. Native and INGOT independently read identical raw source
+trees; neither source tree changed and no native output was provided to
+INGOT. Both completed the requested NPV, cashflow, simulation and XVA
+reports. Results:
+
+| Measure | Comparison |
+|---|---|
+| Ordinary NPV | Byte-identical, EUR 1,118,078.187500 and EUR 1,146,199.585213 |
+| Cashflows | All 98 keys and non-PV fields exact; max PV difference EUR 2e-9 |
+| Deflated cube | All 1,298 keys; t0 exactly equal at float32 precision |
+| Physical option cube | Relative RMS 7.04e-5; max absolute mark difference EUR 277.63 |
+| Callable cube | Relative RMS 1.45e-4; max absolute mark difference EUR 884.23 |
+| Net CVA | EUR 119,566.59 versus native EUR 119,568.59 (−0.00167%) |
+| DVA | Zero in both |
+
+The physical option exercised on one path at the first notice, with seven
+lapses; the callable exercised on seven paths across four notices (counts
+3, 1, 2, 0, 1; one lapse). The comparison is economic agreement, **not**
+rounding-only stochastic parity. The additional source terms are scoped to
+physical Bermudans (including the embedded long callable exercise option)
+and supported fixed/Ibor schedules. Arbitrary fractions of notional, prior
+exercise history, cash or American fee/broken-coupon extensions remain
+outside this lane. The regression is opt-in:
+
+`INGOT_NATIVE_ORACLE=1 pytest tests/integration/novel_multicurrency/test_exercise_fee_book.py -q`

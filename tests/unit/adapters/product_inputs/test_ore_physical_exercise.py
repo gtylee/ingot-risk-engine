@@ -129,3 +129,26 @@ def test_american_endpoints_and_native_settlement_conventions():
             resolve_ore_american_exercise_trade(trade, asof=ASOF,
                 calendar_resolver=lambda _: ql.TARGET(), day_counter_resolver=day_counter,
                 index_resolver=make_index)
+
+
+def test_native_bermudan_rebate_mapping_uses_source_dated_percentage_and_notice_calendar():
+    from ingot.adapters.product_inputs.ore_bermudan_observation_terms import native_bermudan_rollback_terms
+    trade=ET.parse(FIXTURE).getroot().find("./Trade[@id='BermudanSwaptionPhysical']")
+    option=trade.find("./SwaptionData/OptionData")
+    for row in option.findall("./ExerciseDates/ExerciseDate"):
+        row.text=row.text[:4]+"-04-15"
+    for field,value in (("MidCouponExercise","true"),("NoticePeriod","2D"),("NoticeCalendar","TARGET"),
+                        ("NoticeConvention","MF"),("ExerciseFeeSettlementPeriod","3D"),
+                        ("ExerciseFeeSettlementCalendar","TARGET"),("ExerciseFeeSettlementConvention","MF")):
+        ET.SubElement(option,field).text=value
+    fees=ET.SubElement(option,"ExerciseFees")
+    ET.SubElement(fees,"ExerciseFee",type="Percentage").text="0.002"
+    ET.SubElement(fees,"ExerciseFee",type="Percentage",startDate="2028-01-01").text="0.001"
+    item=resolve_ore_physical_exercise_trade(trade,asof=ASOF,calendar_resolver=lambda _:ql.TARGET(),
+        day_counter_resolver=day_counter,index_resolver=make_index)
+    terms=native_bermudan_rollback_terms(item,calendar_resolver=lambda _:ql.TARGET())
+    assert terms["notice_days"]==2 and terms["mid_coupon"]
+    assert item.terms.notice_dates[0]==date(2026,4,13)
+    assert tuple(day for day,_ in terms["rebates"])==item.terms.fee_payment_dates
+    assert tuple(amount for _,amount in terms["rebates"])==(-20000.,-20000.,-10000.,-10000.,-10000.)
+    assert terms["rebates"][0][0]==date(2026,4,20)

@@ -20,6 +20,9 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
+from ingot.adapters.product_inputs.ore_bermudan_observation_terms import (
+    native_observation_rollback_terms, native_wrapper_has_noncontractual_delivery,
+)
 from ingot.adapters.scenario_inputs.american_trade_calibration import fit_trade_american
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     resolve_ore_american_exercise_trade, resolve_ore_cash_exercise_trade, resolve_ore_physical_exercise_trade,
@@ -74,6 +77,7 @@ class ObservationExerciseExposure:
     discount_reference: str
     source: ExposureLinearCalibratedRun
     csa_source: ExerciseCsaSource
+    native_wrapper_noncontractual_trades: tuple[str,...] = ()
     scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 
@@ -167,8 +171,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                     if kind == "Swaption" and settlement in {"Cash", "C"}
                     else resolve_ore_physical_exercise_trade)
                 item = resolver_fn(trade, asof=asof, **resolver)
-                if (item.terms.mid_coupon_exercise and not american) or item.terms.exercise_fees:
-                    raise ValueError("broken-coupon/fee delivery not represented by native observation wrapper; use contractual-date route")
+                native_observation_rollback_terms(item, calendar_resolver=_calendar)
                 if item.terms.notice_period.unit != "D":
                     raise ValueError("native observation exercise requires explicit day-based notice lag")
                 u = item.underlying
@@ -229,7 +232,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 trade_models[tid] = fit
                 continuation = native_lgm_option_continuation(bindings=bound, trade_id=key,
                     notices=notices, solver=fit.solver, model_clock=fit.clock,
-                    notice_days=item.terms.notice_period.length)
+                    **native_observation_rollback_terms(item, calendar_resolver=_calendar))
             else:
                 notice = notices[0]
                 cash_settlement = item.terms.settlement == ExerciseSettlement.CASH
@@ -309,7 +312,12 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     hashes = dict(assembly.source_sha256) | dict(run.calibrated_run.generated_paths.source_sha256) | {"csaFile":csa.sha256}
     assembly.assert_sources_unchanged()
     csa.assert_unchanged()
+    native_wrapper_noncontractual = tuple(sorted(
+        tid for tid,(item,_,_) in options.items()
+        if tid in assignments and native_wrapper_has_noncontractual_delivery(item)
+    ))
     return ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
         MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models),
         assoc, tuple(dict.fromkeys(all_assignments.values())), stored, MappingProxyType(stored_trade_profiles), MappingProxyType(stored_net_profiles),
-        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run, csa)
+        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run, csa,
+        native_wrapper_noncontractual_trades=native_wrapper_noncontractual)

@@ -65,6 +65,19 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
         "omitted_incomplete_netting_sets": sorted(set(run.source_netting_sets) - complete),
         "computed_adjustments": ["CVA"],
         "cash_settlement_policy": "ex-payment observation marks; no intervening payment ledger",
+        "native_wrapper_noncontractual_trades": run.native_wrapper_noncontractual_trades,
+        "native_wrapper_exercise_counts": {
+            tid: {"by_notice": {
+                day.isoformat(): run.exercises[tid].exercise_event_by_path.count(i)
+                for i,day in enumerate(run.exercises[tid].notice_dates)},
+                "not_exercised": run.exercises[tid].exercise_event_by_path.count(-1)}
+            for tid in run.native_wrapper_noncontractual_trades
+        },
+        "native_wrapper_delivery_note": (
+            "Native observation compatibility only: option continuation includes source broken-coupon "
+            "proration and dated fees. Native OptionWrapper then retains a whole-coupon residual swap "
+            "without the conditional fee ledger. This is not the distinct contractual-date economic ledger."
+            if run.native_wrapper_noncontractual_trades else None),
         "source_sha256": dict(run.source_sha256),
     }, indent=2, sort_keys=True) + "\n"
     return MappingProxyType(output)

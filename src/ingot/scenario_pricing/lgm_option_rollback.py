@@ -212,13 +212,15 @@ def native_lgm_option_continuation(*, bindings: LgmSwapPathBindings, trade_id: s
 def price_lgm_option_on_curves(*, asof: date, flows, index: ql.IborIndex,
         discount_curve: ql.YieldTermStructure, projection_curve: ql.YieldTermStructure,
         observed_fixings, notices: Sequence[date], solver: LgmConvolution | LgmFDSolver,
-        model_clock: ql.DayCounter, american_steps_per_year: int | None = None) -> float:
+        model_clock: ql.DayCounter, american_steps_per_year: int | None = None,
+        notice_days: int = 0, mid_coupon: bool = False, notice_calendar: ql.Calendar | None = None,
+        notice_convention=ql.Unadjusted, rebates: Sequence[tuple[date,float]] = ()) -> float:
     """Price a source numerical swaption directly on the selected pricing curves.
 
     The engine shares the native local rollback with the scenario route but
     never samples today's-market curves on a simulation tenor grid.
     """
-    flows, notices = tuple(flows), tuple(notices)
+    flows, notices, rebates = tuple(flows), tuple(notices), tuple(rebates)
     qasof = ql.Date.from_date(asof)
     if (not flows or not notices or notices[0] <= asof
             or any(a >= b for a,b in zip(notices,notices[1:]))
@@ -226,8 +228,13 @@ def price_lgm_option_on_curves(*, asof: date, flows, index: ql.IborIndex,
             or len({flow.currency for flow in flows}) != 1
             or len({flow.index for flow in flows if flow.index is not None}) != 1):
         raise ValueError("direct numerical swaption requires same-currency priced source curves and future notices")
+    if (type(notice_days) is not int or notice_days < 0
+            or (mid_coupon and notice_calendar is None)
+            or (rebates and len(rebates) != len(notices))
+            or any(day < notice or not isfinite(amount) for notice,(day,amount) in zip(notices,rebates))):
+        raise ValueError("invalid numerical swaption notice or rebate terms")
     if american_steps_per_year is not None and (
-            len(notices) != 2 or type(american_steps_per_year) is not int
+            notice_days or rebates or mid_coupon or len(notices) != 2 or type(american_steps_per_year) is not int
             or american_steps_per_year <= 0 or not isinstance(solver, LgmFDSolver)):
         raise ValueError("direct American FD pricing requires interval and configured step rate")
     periods = {f.cashflow_no: _index_period(index, f.fixing_date) for f in flows if f.index is not None}
@@ -243,6 +250,6 @@ def price_lgm_option_on_curves(*, asof: date, flows, index: ql.IborIndex,
         solver=solver, model_clock=model_clock, paths=1,
         disc=lambda t: np.asarray([discount_curve.discount(t)]),
         proj=lambda t: np.asarray([projection_curve.discount(t)]),
-        known_rate=known_rate, notice_days=0, mid_coupon=False,
-        notice_calendar=None, notice_convention=ql.Unadjusted, rebates=(),
+        known_rate=known_rate, notice_days=notice_days, mid_coupon=mid_coupon,
+        notice_calendar=notice_calendar, notice_convention=notice_convention, rebates=rebates,
         american_steps_per_year=american_steps_per_year)[0])

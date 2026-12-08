@@ -22,6 +22,7 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
+from ingot.adapters.product_inputs.ore_bermudan_observation_terms import native_observation_rollback_terms
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     resolve_ore_american_exercise_trade, resolve_ore_cash_exercise_trade,
     resolve_ore_physical_exercise_trade,
@@ -86,9 +87,7 @@ def _option_terms(trade, asof, resolver):
                resolve_ore_cash_exercise_trade if trade.findtext("TradeType") == "Swaption"
                and settle in {"Cash","C"} else resolve_ore_physical_exercise_trade)
     item = resolve(trade, asof=asof, **resolver)
-    if (item.terms.exercise_fees or item.terms.notice_period.length != 0
-            or (item.terms.mid_coupon_exercise and item.terms.style != ExerciseStyle.AMERICAN)):
-        raise ValueError("pricing-market exercise lane requires no fee/notice lag or unsupported partial coupon")
+    native_observation_rollback_terms(item, calendar_resolver=_calendar)
     return item
 
 
@@ -193,9 +192,11 @@ def _price_trade(trade, assembly, fixings):
                     steps = None
                 else:
                     raise ValueError("unsupported numerical exercise style")
+                rollback_terms = native_observation_rollback_terms(item, calendar_resolver=_calendar)
                 npv += position * price_lgm_option_on_curves(asof=asof,flows=flows,index=index,
                     discount_curve=discount,projection_curve=projection,observed_fixings=fixings,
-                    notices=notices,solver=fit.solver,model_clock=fit.clock,american_steps_per_year=steps)
+                    notices=notices,solver=fit.solver,model_clock=fit.clock,american_steps_per_year=steps,
+                    **rollback_terms)
             if not item.callable_swap:
                 rows = exercise_coupon_rows(trade_id=tid,trade_type=kind,leg_order=order,
                     swap=option_swap,payer=payer,position=position,asof=asof,currency=currency,
