@@ -26,7 +26,7 @@ from ingot.market.native_scenario_curves import NativeScenarioCurve, process_tim
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.scenario_pricing.lgm_swap_paths import (
-    IndexPeriod, IndexBackfill, LgmSwapPathBindings, price_lgm_swap_path_marks,
+    AsOfFixingTreatment, IndexPeriod, IndexBackfill, LgmSwapPathBindings, price_lgm_swap_path_marks,
 )
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
@@ -165,7 +165,8 @@ def _bindings(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
             # Shared swap kernel's update record also supports exact-event
             # fixings: the update and forecast occur on the fixing date itself.
             backfills[key] = IndexBackfill(fixing, fixing, period)
-    return LgmSwapPathBindings(market, flows, indices, leg_days, observed, periods, backfills)
+    return LgmSwapPathBindings(market, flows, indices, leg_days, observed, periods, backfills,
+                               AsOfFixingTreatment.RESOLVED_AT_T0)
 
 
 def _netting(request: AnalyticsRequest) -> NettingAssignments:

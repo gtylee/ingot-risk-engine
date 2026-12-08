@@ -333,3 +333,31 @@ def test_same_day_irs_fixing_forecasts_at_t0_and_backfills_first_update():
     marked = price_lgm_swap_path_marks(observed).marks["LocalIRS"]
     np.testing.assert_allclose(marked[0],market.cashflow_mark("USD",.5e6*(.05-.03),ASOF,end))
     np.testing.assert_array_equal(marked[1:],marks[1:])
+
+
+def test_resolved_api_t0_fixing_is_not_overwritten_by_ore_update():
+    from dataclasses import replace
+    from ingot.domain.cashflows import CashflowSpec
+    from ingot.scenario_pricing.lgm_swap_paths import (
+        AsOfFixingTreatment, build_lgm_swap_path_bindings, price_lgm_swap_path_marks,
+    )
+
+    market = _market()
+    name = "USD-LIBOR-3M"
+    index = ql.IborIndex("TestIndex", ql.Period("3M"), 2, ql.USDCurrency(),
+                         ql.NullCalendar(), ql.ModifiedFollowing, False, ql.Actual360())
+    start, end = ASOF+timedelta(days=2), DATES[3]
+    fixed = CashflowSpec("LocalIRS",0,1,end,start,end,.5,1e6,True,"USD",fixed_rate=.03)
+    floating = CashflowSpec("LocalIRS",1,1,end,start,end,.5,1e6,False,"USD",
+                            index=name,fixing_date=ASOF)
+    source = build_lgm_swap_path_bindings((fixed,floating),market,
+        ibor_indices={name:index}, fixing_days_by_leg={("LocalIRS",1):2},
+        observed_fixings={(name,ASOF):.05})
+    api = replace(source, index_periods={}, index_backfills={},
+                  asof_fixing_treatment=AsOfFixingTreatment.RESOLVED_AT_T0)
+    actual = price_lgm_swap_path_marks(api).marks["LocalIRS"]
+    for row, day in enumerate(DATES[:-1]):
+        np.testing.assert_allclose(actual[row],
+            market.cashflow_mark("USD",.5e6*(.05-.03),day,end))
+    with pytest.raises(ValueError, match="missing historical swap fixing"):
+        replace(api, observed_fixings={})

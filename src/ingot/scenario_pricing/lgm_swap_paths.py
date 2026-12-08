@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
+from enum import Enum
 from math import isfinite
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -18,6 +19,13 @@ from ingot.scenario_identity import ScenarioIdentity
 
 CashflowKey = tuple[str, int, int]
 FixingKey = tuple[str, date]
+
+
+class AsOfFixingTreatment(Enum):
+    """Distinguish explicit API t0 fixing resolution from ORE monthly updates."""
+
+    RESOLVED_AT_T0 = "resolved_at_t0"
+    ORE_UPDATE_INTERVAL = "ore_update_interval"
 
 
 def _qdate(value: date) -> ql.Date:
@@ -58,6 +66,7 @@ class LgmSwapPathBindings:
     observed_fixings: Mapping[FixingKey, float]
     index_periods: Mapping[CashflowKey, IndexPeriod]
     index_backfills: Mapping[CashflowKey, IndexBackfill]
+    asof_fixing_treatment: AsOfFixingTreatment
 
     def __post_init__(self) -> None:
         flows = tuple(self.cashflows)
@@ -86,12 +95,16 @@ class LgmSwapPathBindings:
         if (set(fixing_days) != required_legs
                 or any(type(value) is not int or value < 0 for value in fixing_days.values())):
             raise ValueError("fixing-day settings must exactly cover floating swap legs")
+        if not isinstance(self.asof_fixing_treatment, AsOfFixingTreatment):
+            raise ValueError("explicit as-of fixing treatment is required")
+        resolved_t0 = self.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
         observed = {key: float(value) for key, value in self.observed_fixings.items()}
         if any(not isfinite(value) for value in observed.values()):
             raise ValueError("historical swap fixings must be finite")
         for flow in flows:
             if (flow.index is not None and flow.pay_date > asof
-                    and flow.fixing_date is not None and flow.fixing_date < asof
+                    and flow.fixing_date is not None
+                    and (flow.fixing_date < asof or resolved_t0 and flow.fixing_date == asof)
                     and (flow.index, flow.fixing_date) not in observed):
                 raise ValueError(f"missing historical swap fixing: {(flow.index, flow.fixing_date)}")
         periods = dict(self.index_periods)
@@ -99,7 +112,8 @@ class LgmSwapPathBindings:
         expected_periods = {
             (flow.trade_id, flow.leg_no, flow.cashflow_no) for flow in flows
             if flow.index is not None and flow.pay_date > asof
-            and flow.fixing_date is not None and flow.fixing_date >= asof
+            and flow.fixing_date is not None
+            and (flow.fixing_date > asof or not resolved_t0 and flow.fixing_date == asof)
         }
         if set(periods) != expected_periods or not set(backfills) <= expected_periods:
             raise ValueError("swap index periods or pseudo-fixing backfills do not match the coupons")
@@ -215,6 +229,7 @@ def build_lgm_swap_path_bindings(
                                            _index_period(index, forecast_date))
     return LgmSwapPathBindings(
         market, flows, indices, fixing_days, observed_fixings, periods, backfills,
+        AsOfFixingTreatment.ORE_UPDATE_INTERVAL,
     )
 
 
@@ -250,9 +265,11 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
                     rate = flow.fixed_rate
                 else:
                     assert flow.index is not None and flow.fixing_date is not None
-                    if (flow.fixing_date < asof or
-                            (flow.fixing_date == asof == valuation_date
-                             and (flow.index, flow.fixing_date) in bindings.observed_fixings)):
+                    resolved_today = (flow.fixing_date == asof
+                        and (bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+                             or valuation_date == asof and
+                                (flow.index, flow.fixing_date) in bindings.observed_fixings))
+                    if flow.fixing_date < asof or resolved_today:
                         rate = bindings.observed_fixings[(flow.index, flow.fixing_date)]
                     elif flow.fixing_date < valuation_date:
                         try:
@@ -275,6 +292,6 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
 
 
 __all__ = [
-    "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
+    "AsOfFixingTreatment", "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
     "build_lgm_swap_path_bindings", "price_lgm_swap_path_marks",
 ]
