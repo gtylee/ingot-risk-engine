@@ -9,7 +9,9 @@ from typing import Mapping, Protocol
 import numpy as np
 import QuantLib as ql
 
-from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
+from ingot.market_builders.scenario_curve_grid import (
+    MovingDiscountGeometry, PreparedMovingDiscounts, ScenarioCurveGrid,
+)
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F
 from ingot.simulation.paths import ScenarioPaths
@@ -50,7 +52,11 @@ class MovingLgmCurveGrid:
         self.conditional_discount_curves = conditional_discount_curves
         self.conditional_projection_curves = conditional_projection_curves
         self.grid = grid
-        self._cache: OrderedDict[tuple[str, int, int, bool], np.ndarray] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, int, int, bool], tuple[np.ndarray, PreparedMovingDiscounts]] = OrderedDict()
+        # Deterministic tenor dates are shared across currency/curve roles;
+        # geometry is separate per source curve because its clock may differ.
+        self._tenor_dates: dict[int, tuple[date, ...]] = {}
+        self._interpolation_geometry: dict[int, MovingDiscountGeometry] = {}
 
     def _binding(self, currency: str, curve: object | None) -> _CurveBinding:
         code = currency.upper()
@@ -84,7 +90,7 @@ class MovingLgmCurveGrid:
         return result
 
     def _nodes(self, binding: _CurveBinding, row: int, valuation_date: date,
-               time: float) -> np.ndarray:
+               time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
         grid = self.grid
         if grid is None:
             raise ValueError("moving curve nodes require a configured scenario grid")
@@ -119,7 +125,11 @@ class MovingLgmCurveGrid:
         p0_t = self._source_discount(source_term, curve_time)
         h_t, zeta_t = model.H(curve_time), model.zeta(curve_time)
         nodes = [np.ones(len(self.paths.path_ids), dtype=float)]
-        for maturity_date in grid.node_dates(valuation_date)[1:]:
+        tenor_dates = self._tenor_dates.get(row)
+        if tenor_dates is None:
+            tenor_dates = grid.node_dates(valuation_date)
+            self._tenor_dates[row] = tenor_dates
+        for maturity_date in tenor_dates[1:]:
             q_maturity = ql.Date(
                 maturity_date.day, maturity_date.month, maturity_date.year)
             maturity = curve_time + generator_clock.yearFraction(q_valuation, q_maturity)
@@ -134,18 +144,30 @@ class MovingLgmCurveGrid:
         values = grid.apply_moving_discount_floor(np.column_stack(nodes))
         if not np.isfinite(values).all() or np.any(values <= 0.0):
             raise ValueError(f"moving scenario curve has invalid tenor discounts: {binding.reference}")
-        self._cache[key] = values
+        # The interpolation clock is the target curve's own day counter,
+        # not the generator clock used to create its moving node quotes.
+        curve_key = id(binding.curve)
+        geometry = self._interpolation_geometry.get(curve_key)
+        if geometry is None:
+            target = getattr(binding.curve, "term_structure", None)
+            if target is None:
+                raise ValueError(f"selected curve lacks its source term structure: {binding.reference}")
+            geometry = grid.moving_geometry(self.paths.identity.clock_reference_date,
+                                            target.dayCounter())
+            self._interpolation_geometry[curve_key] = geometry
+        entry = values, geometry.prepare(values)
+        self._cache[key] = entry
         self._cache.move_to_end(key)
         if len(self._cache) > _CACHE_CAPACITY:
             self._cache.popitem(last=False)
-        return values
+        return entry
 
     def nodes(self, currency: str, row: int, valuation_date: date, time: float,
               *, curve: object | None = None) -> np.ndarray:
         if self.grid is None:
             raise ValueError("scenario-date curve nodes require a configured ScenarioSimMarket grid")
         binding = self._binding(currency, curve)
-        return self._nodes(binding, row, valuation_date, time)
+        return self._nodes(binding, row, valuation_date, time)[0]
 
     def discount(self, currency: str, row: int, time: float,
                  valuation_date: date, maturity_date: date,
@@ -157,12 +179,9 @@ class MovingLgmCurveGrid:
         source = getattr(binding.curve, "term_structure", None)
         if source is None:
             raise ValueError(f"selected curve lacks its source term structure: {binding.reference}")
-        return grid.interpolate_moving_discounts(
-            valuation_date, maturity_date,
-            self._nodes(binding, row, valuation_date, time),
-            source.dayCounter(), asof=self.paths.identity.clock_reference_date,
-            allow_extrapolation=bool(source.allowsExtrapolation()),
-        )
+        _, prepared = self._nodes(binding, row, valuation_date, time)
+        return prepared.discount(valuation_date, maturity_date,
+                                 allow_extrapolation=bool(source.allowsExtrapolation()))
 
 
 __all__ = ["MovingLgmCurveGrid"]

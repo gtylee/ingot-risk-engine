@@ -496,3 +496,27 @@ def test_native_ore_lgm_path_adapter_binds_to_conditional_market_views():
     assert np.isfinite(bond).all() and np.all(bond > 0)
     assert market.process_time(value_date) == source.grid.model_times[1]
     assert market.deflate(bond, value_date).shape == (4,)
+
+
+def test_moving_curve_cache_reuses_validated_geometry_and_is_scoped_to_market(monkeypatch):
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                            sha256(b"cache-reuse-test").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    calls = []
+    original = ScenarioCurveGrid.node_dates
+    def count_dates(self, day):
+        calls.append(day)
+        return original(self, day)
+    monkeypatch.setattr(ScenarioCurveGrid, "node_dates", count_dates)
+    row, maturity = DATES[2], DATES[3]
+    want = market.conditional_bond("EUR", row, maturity)
+    first = len(calls)
+    for _ in range(3):
+        np.testing.assert_array_equal(market.conditional_bond("EUR", row, maturity), want)
+    assert first == 2 and len(calls) == first  # one moving axis, one as-of axis
+    market.conditional_bond("USD", row, maturity)
+    assert len(calls) == first + 1  # same moving tenor dates, separate curve day counter
+    other, _, _ = _market_with_moving_grid(grid)
+    before = len(calls)
+    np.testing.assert_array_equal(other.conditional_bond("EUR", row, maturity), want)
+    assert len(calls) == before + 2  # no cross-market QL state/cache reuse

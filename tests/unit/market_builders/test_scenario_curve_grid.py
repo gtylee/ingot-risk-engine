@@ -114,3 +114,36 @@ def test_moving_nodes_apply_the_pinned_ore_discount_floor_before_reconstruction(
     assert not floored.flags.writeable
     with pytest.raises(ValueError, match="finite non-negative"):
         grid.apply_moving_discount_floor(np.array([[1.0, -1e-8]]))
+
+
+@pytest.mark.parametrize("day_counter", [ql.Actual360(), ql.Actual365Fixed(), ql.ActualActual(ql.ActualActual.ISDA)])
+def test_prepared_moving_geometry_matches_scalar_formula_and_owns_log_nodes(day_counter):
+    source = _xml(tenors="3M,6M,1Y")
+    grid = resolve_ore_exposure_sim_market_grid(source, expected_sha256=sha256(source).hexdigest())
+    asof = date(2016, 2, 29)
+    dates = tuple(ql.Date.from_date(day) for day in grid.node_dates(asof))
+    times = np.array([float(day_counter.yearFraction(dates[0], day)) for day in dates])
+    matrix = np.array([[1.0, 0.995, 0.98, 0.94], [1.0, 1.01, 0.95, 1e-5]])
+    geometry = grid.moving_geometry(asof, day_counter)
+    prepared = geometry.prepare(matrix)
+    assert not geometry.times.flags.writeable and not prepared.log_discounts.flags.writeable
+    expected_nodes = matrix.copy()
+    matrix[:, 1:] = 0.123  # prepared logs must not alias caller's node quotes
+    for val, maturity in ((date(2016, 3, 31), date(2016, 7, 1)),
+                          (date(2017, 2, 28), date(2018, 12, 31)),
+                          (asof, asof)):
+        t = float(day_counter.yearFraction(ql.Date.from_date(val), ql.Date.from_date(maturity)))
+        right = min(len(times)-1, int(np.searchsorted(times,t,side="right")))
+        left = right-1
+        weight = (t-times[left])/(times[right]-times[left])
+        logs = np.log(expected_nodes)
+        want = np.exp(logs[:, left]+weight*(logs[:,right]-logs[:,left]))
+        got = prepared.discount(val, maturity, allow_extrapolation=True)
+        np.testing.assert_array_equal(got, want)
+        assert not got.flags.writeable
+    with pytest.raises(ValueError, match="beyond its configured tenor horizon"):
+        prepared.discount(asof, date(2021,1,1), allow_extrapolation=False)
+    with pytest.raises(ValueError, match="must not precede"):
+        prepared.discount(asof, date(2015,1,1), allow_extrapolation=True)
+    with pytest.raises(ValueError, match="positive path-by-tenor"):
+        geometry.prepare(np.array([[1., 0.2, 0., 0.4]]))

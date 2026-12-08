@@ -14,6 +14,8 @@ class LgmMarketClock:
     def __init__(self, paths: ScenarioPaths, spec: CrossAssetLgmSpec) -> None:
         self.paths = paths
         self.spec = spec
+        self._rows = {day: row for row, day in enumerate(paths.grid.calendar_dates)}
+        self._params = dict(spec.rate_params)
 
     @property
     def process_clock(self) -> str:
@@ -23,8 +25,8 @@ class LgmMarketClock:
         """Return the exact native process coordinate for a grid date."""
         try:
             return self.paths.grid.model_times[
-                self.paths.grid.calendar_dates.index(value_date)]
-        except ValueError as exc:
+                self._rows[value_date]]
+        except KeyError as exc:
             raise ValueError(
                 f"valuation date is not on the exact LGM scenario grid: {value_date}") from exc
 
@@ -32,7 +34,7 @@ class LgmMarketClock:
         """Return a separate parameter/model-clock year fraction for diagnostics."""
         code = currency.upper()
         try:
-            params = dict(self.spec.rate_params)[code]
+            params = self._params[code]
         except KeyError as exc:
             raise ValueError(f"no configured LGM model for {code}") from exc
         if value_date < params.model_reference_date:
@@ -51,17 +53,16 @@ class LgmMarketClock:
         code = currency.upper()
         if code not in self.spec.currencies:
             raise ValueError(f"no LGM rate factor for {code}")
-        dates = self.paths.grid.calendar_dates
         try:
-            row = dates.index(valuation_date)
-        except ValueError as exc:
+            row = self._rows[valuation_date]
+        except KeyError as exc:
             raise ValueError(
                 "conditional valuation date must be on the exact scenario grid") from exc
         if maturity_date < valuation_date:
             raise ValueError("conditional maturity must not precede valuation date")
         time = self.paths.grid.model_times[row]
-        if maturity_date in dates:
-            maturity = self.paths.grid.model_times[dates.index(maturity_date)]
+        if maturity_date in self._rows:
+            maturity = self.paths.grid.model_times[self._rows[maturity_date]]
         else:
             maturity = time + year_fraction(
                 self.process_clock, valuation_date, maturity_date)
