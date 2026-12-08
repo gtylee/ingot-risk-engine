@@ -7,6 +7,7 @@ from math import isfinite
 
 import QuantLib as ql
 
+from ingot.conventions.calendars import resolve_calendar
 from ingot.conventions.daycounts import year_fraction
 from ingot.conventions.indices import IndexDates, resolve_index_dates
 
@@ -22,34 +23,10 @@ def _pydate(value: ql.Date) -> date:
 
 
 def _calendar(name: str) -> ql.Calendar:
-    table = {
-        "TARGET": ql.TARGET, "TGT": ql.TARGET, "EUTA": ql.TARGET, "EUR": ql.TARGET,
-        "UK": ql.UnitedKingdom, "GBLO": ql.UnitedKingdom, "GBP": ql.UnitedKingdom,
-        "UNITEDKINGDOM": ql.UnitedKingdom,
-        "US": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "USNY": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "UNITEDSTATES": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "US-FED": lambda: ql.UnitedStates(ql.UnitedStates.FederalReserve),
-        "US-GOV": lambda: ql.UnitedStates(ql.UnitedStates.GovernmentBond),
-        "US-SOFR": lambda: ql.UnitedStates(ql.UnitedStates.SOFR),
-        "CHF": ql.Switzerland, "ZUB": ql.Switzerland,
-        "JPY": ql.Japan, "JP": ql.Japan,
-        "RUB": ql.Russia, "SS": ql.Sweden,
-        "ZAR": ql.SouthAfrica,  # ORE calendarparser.cpp's named currency-code alias
-    }
-    if not isinstance(name, str) or not name.strip():
+    calendar = resolve_calendar(name)
+    if calendar is None:
         raise ValueError(f"unsupported calendar {name!r}")
-    key = name.strip().upper()
-    if key in table:
-        return table[key]()
-
-    # Pinned ORE splits comma/joint-calendar syntax, discards the join token,
-    # then constructs QuantLib::JointCalendar with its JoinHolidays default.
-    parts = [part.strip() for part in key.replace("(", ",").replace(")", ",").split(",")]
-    calendars = [part for part in parts if part and part not in {"JOINHOLIDAYS", "JOINBUSINESSDAYS"}]
-    if len(calendars) < 2:
-        raise ValueError(f"unsupported calendar {name!r}")
-    return ql.JointCalendar([_calendar(part) for part in calendars])
+    return calendar
 
 
 def _convention(name: str) -> int:

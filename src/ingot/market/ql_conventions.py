@@ -7,7 +7,7 @@ import re
 
 import QuantLib as ql
 
-from ingot.conventions.calendars import resolve_simple_calendar
+from ingot.conventions.calendars import resolve_calendar
 from ingot.domain import FXForward, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_identity import canonical_day_counter
@@ -68,31 +68,16 @@ def _period(text: str) -> ql.Period:
 
 
 def _calendar(name: str) -> ql.Calendar:
-    normalized = name.strip().upper().replace(" ", "")
-    if normalized == "TARGET":
-        return ql.TARGET()
-    if normalized in {"US", "UNITEDSTATES", "UNITED STATES"}:
-        return ql.UnitedStates(ql.UnitedStates.Settlement)
-    if normalized in {"UK", "UNITEDKINGDOM"}:
-        return ql.UnitedKingdom()
-    simple = resolve_simple_calendar(name)
-    if simple is not None:
-        return simple
-    raise UnsupportedInputError(
-        f"unsupported calendar {name!r}; supported calendars are TARGET, US, UK, WeekendsOnly, and NullCalendar")
+    calendar = resolve_calendar(name)
+    if calendar is None:
+        raise UnsupportedInputError(f"unsupported calendar {name!r}")
+    return calendar
 
 
 def _source_calendar(name: str | None, *, fallback: ql.Calendar | None = None) -> ql.Calendar | None:
     if not name or not name.strip():
         return fallback
-    names = tuple(item.strip() for item in name.split(",") if item.strip())
-    if not names:
-        return fallback
-    calendars = [_calendar(item) for item in names]
-    result = calendars[0]
-    for calendar in calendars[1:]:
-        result = ql.JointCalendar(result, calendar, ql.JoinHolidays)
-    return result
+    return _calendar(name)
 
 
 def _bday(name: str) -> int:

@@ -73,3 +73,30 @@ As soon as a stretched source succeeds, it must satisfy full keyed report parity
 Reproduce: `INGOT_NATIVE_ORACLE=1 pytest -q tests/integration/novel_multicurrency/test_tough_capfra_books.py`
 with pinned native ORE source/executable available. No core changes in this
 first-pass validation commit.
+
+## Shared convention follow-up
+
+Both first-pass convention gaps are closed without editing either source
+book. The common calendar resolver now owns the previously supported
+regional names, including native JP/JPY/Japan/JPTO/JPN, and source-selected
+joint-calendar holiday semantics. Market, cashflow and cap/floor callers
+resolve the explicit source calendar rather than infer it from trade
+currency. Cap/floor consumes the common day-counter resolver for its existing
+Actual/360 and Actual/365(Fixed) clock families; unknown names and other
+unvalidated day-counter families still fail closed. Native amended/custom
+calendars are not implied supported by this change.
+
+Fresh independent native runs on both unmodified source variants:
+
+| Explicit source variant | INGOT/native wall time | Flows | Raw/net marks | XVA |
+|---|---|---:|---:|---|
+| JP payment, A365 coupon | 16.063s / 6.270s | 335 | 145,166 / 31,107 | 17 exact |
+| TARGET payment, A365 coupon | 15.888s / 6.250s | 335 | 145,166 / 31,107 | 17 exact |
+
+Both passed the same full keyed report comparison as the first-pass book,
+including all 14 NPVs, 51,840 scenario cells, all net/trade exposure dates
+and sparse cube values. Maximum raw/net cube residual 0.125/0.125 remains
+native float32 rounding, not a fitted adjustment. The two alias tests now
+require complete success rather than allow an expected rejection. Focused
+unit regression: 175 passed; architecture findings: zero. The mixed collar
+and compounded overnight shapes remain explicit source capability boundaries.

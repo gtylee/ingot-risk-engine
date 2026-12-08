@@ -13,12 +13,15 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar a
 from ingot.adapters.ore_fx_conventions import _calendar as fx_calendar, resolve_fx_value_date
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.capfloor.conventions import _calendar as capfloor_calendar
+from ingot.cashflows.schedules import _calendar as schedule_calendar
+from ingot.conventions.calendars import resolve_calendar
 from ingot.conventions.indices import IndexOverrideSpec, _override_calendar, resolve_index_dates
 from ingot.market.build import build_market_from_snapshot
 from ingot.market.ql_conventions import _calendar as market_calendar, _source_calendar
 
 
-@pytest.mark.parametrize("resolver", [market_calendar, fx_calendar, _override_calendar, surface_calendar])
+@pytest.mark.parametrize("resolver", [market_calendar, fx_calendar, _override_calendar, surface_calendar, schedule_calendar, capfloor_calendar])
 @pytest.mark.parametrize("token,expected", [
     ("WeekendsOnly", ql.Date(8, 12, 2026)),
     ("weekends only", ql.Date(8, 12, 2026)),
@@ -32,7 +35,7 @@ def test_all_resolvers_distinguish_weekend_and_null_calendars(resolver, token, e
     assert resolver(token).advance(friday, 2, ql.Days, ql.Following) == expected
 
 
-@pytest.mark.parametrize("resolver", [market_calendar, fx_calendar, _override_calendar, surface_calendar])
+@pytest.mark.parametrize("resolver", [market_calendar, fx_calendar, _override_calendar, surface_calendar, schedule_calendar, capfloor_calendar])
 def test_unknown_simple_calendar_remains_fail_closed(resolver):
     with pytest.raises(ValueError, match="unsupported.*calendar"):
         resolver("UNKNOWN_SOURCE_CALENDAR")
@@ -78,3 +81,30 @@ def test_ordinary_fx_source_spot_roll_and_value_dates_skip_weekends(tmp_path):
         erroneous = spot * quote.discount(sunday) / base.discount(sunday)
         assert market.fx_spots_asof[pair] == pytest.approx(expected, abs=1e-14, rel=0.)
         assert abs(expected - erroneous) > 1e-10
+
+
+
+@pytest.mark.parametrize("resolver", [resolve_calendar, schedule_calendar, market_calendar, capfloor_calendar])
+@pytest.mark.parametrize("alias", ["JP", "JPY", "JPTO", "JPN", "Japan"])
+def test_shared_japanese_calendar_aliases_preserve_holidays(resolver, alias):
+    expected = ql.Japan()
+    actual = resolver(alias)
+    d = ql.Date(9, ql.February, 2024)
+    # National Foundation Day is observed Monday, not a TARGET holiday.
+    assert actual.name() == expected.name()
+    assert actual.advance(d, 1, ql.Days) == expected.advance(d, 1, ql.Days)
+    assert actual.advance(d, 1, ql.Days) == ql.Date(13, ql.February, 2024)
+
+
+@pytest.mark.parametrize("resolver", [_source_calendar, schedule_calendar, market_calendar, capfloor_calendar])
+def test_shared_joint_calendar_keeps_selected_holidays(resolver):
+    expected = ql.JointCalendar([ql.Japan(), ql.TARGET()], ql.JoinHolidays)
+    actual = resolver("JoinBusinessDays(JP,TARGET)")
+    assert actual.name() == expected.name()
+    assert not actual.isBusinessDay(ql.Date(12, ql.February, 2024))
+
+
+def test_shared_calendar_rejects_unknown_and_does_not_infer_currency():
+    assert resolve_calendar("") is None
+    assert resolve_calendar("JP,INVALID") is None
+    assert resolve_calendar("NOT_A_CALENDAR") is None

@@ -2,6 +2,8 @@
 from __future__ import annotations
 from datetime import date, datetime
 import QuantLib as ql
+from ingot.conventions.calendars import resolve_calendar
+from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
 
 
@@ -26,12 +28,10 @@ def _period(text: str) -> ql.Period:
 
 
 def _calendar(name: str) -> ql.Calendar:
-    key = name.strip().upper()
-    if key == "TARGET":
-        return ql.TARGET()
-    if key in {"UK", "UNITEDKINGDOM"}:
-        return ql.UnitedKingdom()
-    raise UnsupportedInputError(f"unsupported cap/floor calendar {name!r}")
+    calendar = resolve_calendar(name)
+    if calendar is None:
+        raise UnsupportedInputError(f"unsupported cap/floor calendar {name!r}")
+    return calendar
 
 
 def _convention(name: str) -> int:
@@ -45,9 +45,12 @@ def _convention(name: str) -> int:
 
 
 def _day_counter(name: str) -> ql.DayCounter:
-    key = name.strip().upper().replace(" ", "")
-    if key in {"A365F", "ACT/365F", "ACTUAL/365(FIXED)"}:
-        return ql.Actual365Fixed()
-    if key in {"A360", "ACT/360", "ACTUAL/360"}:
-        return ql.Actual360()
+    # Resolve aliases once at the common source-convention boundary. The
+    # optionlet implementation remains restricted to its two proven clocks.
+    try:
+        counter = day_counter(name)
+    except ValueError as exc:
+        raise UnsupportedInputError(f"unsupported cap/floor day counter {name!r}") from exc
+    if counter in (ql.Actual360(), ql.Actual365Fixed()):
+        return counter
     raise UnsupportedInputError(f"unsupported cap/floor day counter {name!r}")

@@ -135,9 +135,16 @@ def test_tough_three_optionlet_surfaces_five_irs_currencies(original_sources,tmp
     assert _common_parity(a,b,trades)==335
 
 
+@pytest.mark.parametrize("stretch", ["calendar", "daycount"])
+def test_tough_native_calendar_and_daycount_aliases(original_sources,tmp_path,stretch):
+    """Native-valid JP/A365 source aliases must now price without editing inputs."""
+    a,b,run,trades=_pair(original_sources,tmp_path,"capfloor",stretch=stretch)
+    assert run.returncode==0,run.stdout+run.stderr
+    assert len(trades)==14
+    assert _common_parity(a,b,trades)==335
+
+
 @pytest.mark.parametrize("kind,stretch,reason",[
-    ("capfloor","calendar","unsupported calendar 'JP'"),
-    ("capfloor","daycount","unsupported cap/floor day counter 'A365'"),
     ("capfloor","collar","a cap/floor trade must contain exactly one cap or floor strike"),
     ("fra",True,"floating leg must explicitly select averaged overnight"),
 ])

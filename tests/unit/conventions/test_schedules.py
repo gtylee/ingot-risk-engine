@@ -134,3 +134,19 @@ def test_daycount_aliases_and_unsupported_material_inputs():
         compile_schedule(terms(), dated_notionals={date(2025, 3, 1): 2_000_000})
     with pytest.raises(ValueError, match="unsupported calendar"):
         terms(calendar="NO_SUCH_CALENDAR")
+
+
+
+@pytest.mark.parametrize("alias", ["A365", "A365F", "ACT/365", "ACT/365F", "Actual/365 (Fixed)"])
+def test_capfloor_shared_actual365fixed_aliases(alias):
+    from ingot.capfloor.conventions import _day_counter
+    expected = ql.Actual365Fixed()
+    actual = _day_counter(alias)
+    assert actual == expected
+    assert actual.yearFraction(ql.Date(1, 1, 2024), ql.Date(1, 1, 2025)) == 366 / 365
+
+
+def test_capfloor_other_daycounter_families_remain_fail_closed():
+    from ingot.capfloor.conventions import _day_counter
+    with pytest.raises(ValueError, match="unsupported cap/floor day counter"):
+        _day_counter("30/360")
