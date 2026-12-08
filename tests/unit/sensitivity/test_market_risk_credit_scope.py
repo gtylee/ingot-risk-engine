@@ -66,3 +66,33 @@ def test_average_hazard_curve_is_loglinear_not_probability_linear():
     assert curve.survivalProbability(dates[1])==pytest.approx(exp(-.01))
     assert curve.survivalProbability(dates[2])==pytest.approx(exp(-.04))
     assert curve.survivalProbability(1.5)==pytest.approx(exp(-.025))
+
+
+def test_source_coupled_credit_par_preserves_discount_and_index_dependencies(entrypoint):
+    from ingot.adapters.risk_inputs.ore_market_risk_credit_par import build_market_risk_credit_par
+
+    from dataclasses import replace
+    from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import reprice_market_risk_rates_fx_scope
+
+    rates=reprice_market_risk_rates_fx_scope(entrypoint)
+    credit=reprice_market_risk_credit_scope(entrypoint)
+    result = build_market_risk_credit_par(entrypoint,rates=rates,credit=credit)
+    assert len(result.raw_keys) == len(result.par_keys) == len(rates.jacobian.raw_keys)+33
+    assert result.condition < 1e4
+    hashes=dict(rates.source_sha256)
+    hashes["portfolio_file"]="0"*64
+    stale=replace(rates,source_sha256=tuple(sorted(hashes.items())))
+    with pytest.raises(UnsupportedInputError,match="rate-source hashes differ"):
+        build_market_risk_credit_par(entrypoint,rates=stale,credit=credit)
+    assert result.maximum_linear_residual < 1e-9
+    assert dict(result.credit_discount_dependencies) == {"CPTY_1":"USD","CPTY_2":"USD","CPTY_3":"USD"}
+    labels = {f"{s.label.ore_type}/{s.label.name}/{s.key.coordinate_value('pillar') or s.key.coordinate_value('tenor')}": s.key
+              for s in result.shifts}
+    for trade, count in (("CDS", 13), ("INDEX_CDS", 72)):
+        assert sum(abs(v) > 1e-6 for v in result.par_delta_pnl[trade].values()) == count
+    index=result.par_delta_pnl["INDEX_CDS"]
+    assert index[labels["SurvivalProbability/CPTY_1/10Y"]] == pytest.approx(88.53, abs=.005)
+    assert index[labels["SurvivalProbability/CPTY_2/12Y"]] == pytest.approx(15.10, abs=.005)
+    assert index[labels["DiscountCurve/USD/10Y"]] == pytest.approx(.21, abs=.005)
+    assert index[labels["IndexCurve/EUR-EURIBOR-3M/10Y"]] == pytest.approx(.20, abs=.005)
+    assert result.par_rates[labels["SurvivalProbability/CPTY_1/10Y"]] == pytest.approx(.006016732735, abs=5e-13)
