@@ -153,3 +153,35 @@ def test_changed_capfloor_strip_role_does_not_publish_unrelated_prices(tmp_path,
     with pytest.raises((UnsupportedInputError,ValueError)):
         run(ore)
     assert not (ore.parent.parent/"Output").exists()
+
+
+def test_configured_bicubic_term_stripping_requires_source_method(tmp_path):
+    ore = _stage(tmp_path)
+    request = read_request(ore)
+    tree = ET.parse(request.curve_config_file)
+    node = tree.getroot().find("./CapFloorVolatilities/CapFloorVolatility")
+    # The pinned ORE default absent InterpolateOn or InterpolationMethod is
+    # TermVolatilities / BicubicSpline, not the synthetic linear branch.
+    for field in ("InterpolateOn", "InterpolationMethod", "TimeInterpolation", "StrikeInterpolation"):
+        node.remove(node.find(field))
+    node.find("Extrapolation").text = "Linear"
+    tree.write(request.curve_config_file)
+    spec = capfloor_calibration_specs(request)["EUR-EURIBOR-6M"]
+    assert spec.interpolate_on == "TermVolatilities"
+    assert spec.at_par_coupons is True
+
+    method = ET.SubElement(node, "InterpolationMethod")
+    method.text = "Bilinear"
+    tree.write(request.curve_config_file)
+    with pytest.raises(UnsupportedInputError, match="bicubic"):
+        capfloor_calibration_specs(request)
+    method.text = "BicubicSpline"
+    node.find("Extrapolation").text = "Flat"
+    tree.write(request.curve_config_file)
+    with pytest.raises(UnsupportedInputError, match="Linear extrapolation"):
+        capfloor_calibration_specs(request)
+    node.find("Extrapolation").text = "Linear"
+    ET.SubElement(node, "StrikeInterpolation").text = "Linear"
+    tree.write(request.curve_config_file)
+    with pytest.raises(UnsupportedInputError, match="explicit optionlet interpolation"):
+        capfloor_calibration_specs(request)

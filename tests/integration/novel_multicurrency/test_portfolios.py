@@ -121,11 +121,31 @@ def test_funding_with_local_irs_hedge(original_sources,tmp_path):
     assert _rows(a,"xva.csv",("#TradeId","NettingSetId")) == _rows(b,"xva.csv",("#TradeId","NettingSetId"))
 
 
-def test_capfloor_and_foreign_swap_book(original_sources,tmp_path):
+@pytest.mark.parametrize("base", ("EUR", "GBP"))
+def test_capfloor_and_foreign_swap_book(original_sources,tmp_path,base):
     a,b,run=_pair(tmp_path,original_sources,"risk",_options(original_sources),
-                   base="EUR",analytics=("npv","cashflow"))
-    _assert_named_scope_gap(a,b,run,"cap/floor config must explicitly select OptionletVolatilities")
-    _matching_cells(a,b,"flows.csv",FLOW_KEYS,FLOW_TOL)
+                   base=base,analytics=("npv","cashflow"))
+    assert run.returncode==0,run.stdout+run.stderr
+    _npv_compare(a,b)
+    # Native reports ten decimal places for rates/vols/strikes, whereas the
+    # ordinary report retains significant digits. Sub-micro-unit PV residuals
+    # from the independently stripped cubic surface are explicitly bounded.
+    flows,_=_matching_cells(a,b,"flows.csv",FLOW_KEYS,{**FLOW_TOL,
+        "CapStrike":5.1e-11,"FloorStrike":5.1e-11,
+        "CapVolatility":5.1e-11,"FloorVolatility":5.1e-11,
+        "PresentValue":2e-7,"PresentValue(Base)":2e-7})
+    assert len(flows)==70
+    # An absent today's raw fixing is forecast from the selected forward
+    # curve with zero option time value. Short option notionals are signed.
+    first=flows[("Options-Floor","0","1")]
+    assert first["FlowType"]=="Interest"
+    assert float(first["fixingValue"])==pytest.approx(.000246,abs=5.1e-11)
+    assert first["FloorVolatility"]=="#N/A"
+    assert float(first["Notional"])==-1_850_000
+    if base=="GBP":
+        assert float(first["FXRate(Local-Base)"])!=1.0
+        assert float(first["PresentValue(Base)"])==pytest.approx(
+            float(first["PresentValue"])*float(first["FXRate(Local-Base)"]),abs=1e-8)
 
 
 def test_short_dated_fra_and_usd_ois_two_nettings(original_sources,tmp_path):

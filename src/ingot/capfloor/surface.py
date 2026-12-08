@@ -22,6 +22,7 @@ class NormalOptionletSurface:
     term_quote_ids: tuple[tuple[tuple[float, str], ...], ...]
     provenance: str
     _adapter: object
+    day_counter: str = "A365F"
 
     def __post_init__(self) -> None:
         if not isinstance(self.index, str) or not self.index.strip():

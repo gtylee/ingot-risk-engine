@@ -4,7 +4,10 @@ from math import erf, exp, isfinite, pi, sqrt
 import QuantLib as ql
 from ingot.errors import UnsupportedInputError
 from ingot.domain import ValuationContext
-from .conventions import _qldate
+from ingot.market.fx import fx_spot_conversion_factor
+from .conventions import _qldate, _day_counter
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+from ingot.conventions.indices import make_index
 from .contracts import CapFloorContract, CapFloorOptionletValue, CapFloorValuation
 from .surface import CapFloorMarket
 
@@ -21,7 +24,7 @@ def _normal_option_rate(forward: float, strike: float, stddev: float, is_call: b
 
 
 def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContract, built_market: object,
-                            capfloor_market: CapFloorMarket) -> CapFloorValuation:
+                            capfloor_market: CapFloorMarket, *, source_coupon_mode: bool | None = None) -> CapFloorValuation:
     """Price optionlets and sum signed, discounted coupon contributions.
 
     ``position`` controls long/short and cap/floor controls call/put payoff.
@@ -37,25 +40,28 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
     except KeyError as exc:
         raise UnsupportedInputError(f"missing built curve for cap/floor {contract.trade_id}") from exc
     surface = capfloor_market.surface(contract.index)
-    base = context.base_currency
-    if contract.currency == base:
-        fx = 1.0
-    else:
-        spots = built_market.fx_spots_asof
-        if (contract.currency, base) in spots:
-            fx = float(spots[(contract.currency, base)])
-        elif (base, contract.currency) in spots:
-            fx = 1.0 / float(spots[(base, contract.currency)])
-        else:
-            raise UnsupportedInputError(f"missing as-of FX spot {contract.currency}/{base}")
+    try:
+        fx = fx_spot_conversion_factor(built_market.fx_spots_asof, contract.currency,
+                                       context.base_currency)
+    except ValueError as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     rows: list[CapFloorOptionletValue] = []
     npv = 0.0
     call = contract.option_type == "cap"
     fixings = built_market.fixings
+    if source_coupon_mode is not None and type(source_coupon_mode) is not bool:
+        raise ValueError("source_coupon_mode must be bool or None")
+    index = (make_index(contract.index, tenor=contract.index_period, override=contract.index_override)
+             if source_coupon_mode is not None else None)
     for optionlet_no, row in enumerate(contract.optionlets, start=1):
         fixing_value = row.fixing_value
-        if row.fixing_date <= context.asof:
-            market_fixing = fixings.get((contract.index, row.fixing_date))
+        market_fixing = fixings.get((contract.index, row.fixing_date))
+        # ORE coupons forecast today's missing fixing, with no time value.
+        # Keep the standalone strict-fixing contract unless the caller
+        # explicitly requests the source ORE coupon projection policy.
+        today_project = (source_coupon_mode is not None and row.fixing_date == context.asof
+                         and market_fixing is None)
+        if row.fixing_date <= context.asof and not today_project:
             if market_fixing is None:
                 raise UnsupportedInputError(f"missing fixing for {contract.index} on or before valuation date {row.fixing_date}")
             if not isfinite(float(market_fixing)):
@@ -69,14 +75,20 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
             raise UnsupportedInputError(f"future fixing value is not permitted for {contract.index} on {row.fixing_date}")
         else:
             start, end = _qldate(row.coupon_start), _qldate(row.coupon_end)
-            fwd = (float(forward_curve.discount(start)) / float(forward_curve.discount(end)) - 1.0) / row.index_accrual
+            index_accrual = row.index_accrual
+            if index is not None:
+                start, end, index_accrual = ql_ibor_coupon_projection_period(
+                    index, _qldate(row.fixing_date), end, fixing_days=contract.fixing_days,
+                    at_par=source_coupon_mode)
+            fwd = (float(forward_curve.discount(start)) / float(forward_curve.discount(end)) - 1.0) / index_accrual
             # ORE's cashflow report records the projected fixing as fixingValue.
             fixing_value = fwd
             effective_strike = (row.strike - row.spread) / row.gearing
-            vol = surface.volatility(row.fixing_date, effective_strike)
+            vol = 0.0 if today_project else surface.volatility(row.fixing_date, effective_strike)
         strike = (row.strike - row.spread) / row.gearing
         is_call = call if row.gearing > 0 else not call
-        stddev = vol * sqrt(max(0.0, (row.fixing_date - context.asof).days / 365.0))
+        stddev = vol * sqrt(max(0.0, _day_counter(surface.day_counter).yearFraction(
+            _qldate(context.asof), _qldate(row.fixing_date))))
         option_rate = abs(row.gearing) * float(ql.bachelierBlackFormula(
             ql.Option.Call if is_call else ql.Option.Put, strike, fwd, stddev))
         amount = contract.position * row.notional * row.coupon_accrual * option_rate
@@ -96,11 +108,11 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
             notional=row.notional, strike=row.strike, fixing_value=fixing_value,
         ))
         npv += pv
-    return CapFloorValuation(contract.trade_id, contract.currency, npv, npv * fx, tuple(rows))
+    return CapFloorValuation(contract.trade_id, contract.currency, npv, npv * fx, tuple(rows), fx)
 
 
 def price_capfloor(context: ValuationContext, contract: CapFloorContract, built_market: object,
-                   capfloor_market: CapFloorMarket) -> CapFloorValuation:
+                   capfloor_market: CapFloorMarket, *, source_coupon_mode: bool | None = None) -> CapFloorValuation:
     """Price without file access, restoring QuantLib's global date afterward."""
     if context.asof != built_market.asof:
         raise ValueError("valuation context and built market as-of dates differ")
@@ -108,6 +120,7 @@ def price_capfloor(context: ValuationContext, contract: CapFloorContract, built_
     old_evaluation_date = settings.evaluationDate
     settings.evaluationDate = _qldate(context.asof)
     try:
-        return _price_capfloor_at_asof(context, contract, built_market, capfloor_market)
+        return _price_capfloor_at_asof(context, contract, built_market, capfloor_market,
+                                        source_coupon_mode=source_coupon_mode)
     finally:
         settings.evaluationDate = old_evaluation_date

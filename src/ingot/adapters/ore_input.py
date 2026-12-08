@@ -11,7 +11,7 @@ from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_market_selection import resolve_pricing_configuration
 from .ore_fx_conventions import resolve_fx_trade_settlements
-from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades
+from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades, _use_at_par_coupons_curves
 from .ore_xml import _active, _date_ore, _param, _resolve, _xml
 
 
@@ -115,14 +115,6 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         if (len(base_currency) != 3 or not base_currency.isascii()
                 or not base_currency.isalpha()):
             raise ValueError(f"invalid NPV baseCurrency {base_currency!r}")
-    mismatched_capfloors = sorted(trade.currency for trade in portfolio
-        if isinstance(trade, CapFloorTrade) and trade.currency != base_currency)
-    if mismatched_capfloors:
-        raise UnsupportedInputError(
-            f"cap/floor currency {mismatched_capfloors[0]} differs from configured base "
-            f"{base_currency}; non-base cap/floor reports are not yet supported"
-        )
-
     markets = root.find("./Markets")
     if markets is None:
         raise ValueError("ORE input is missing Markets configuration")
@@ -140,4 +132,5 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                       market_data, fixing_data, curve_config, conventions,
                       market_config, market_configuration, reports,
                       imply_today_text == "Y", fx_settlement_dates,
-                      use_at_par_coupons_trades=use_at_par_coupons_trades)
+                      use_at_par_coupons_trades=use_at_par_coupons_trades,
+                      use_at_par_coupons_curves=_use_at_par_coupons_curves(setup))

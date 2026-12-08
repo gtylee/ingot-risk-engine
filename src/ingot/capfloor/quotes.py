@@ -24,6 +24,7 @@ class CapFloorCalibrationSpec:
     include_atm: bool = False
     quote_currency: str | None = None
     stripping_discount_reference: str | None = None
+    at_par_coupons: bool = True
 
     def __post_init__(self) -> None:
         for name in ("index", "curve_id", "rate_period", "calendar", "business_day_convention", "day_counter"):
@@ -52,8 +53,12 @@ class CapFloorCalibrationSpec:
             raise UnsupportedInputError("only configured cap/floor term volatilities are supported")
         if self.volatility_type.strip().lower() != "normal":
             raise UnsupportedInputError("only normal cap/floor volatility is supported")
-        if self.interpolate_on.strip().lower() not in {"optionletvolatilities", "optionlet"}:
-            raise UnsupportedInputError("cap/floor volatilities must interpolate on optionlet volatilities")
+        if self.interpolate_on.strip().lower() not in {"optionletvolatilities", "optionlet", "termvolatilities"}:
+            raise UnsupportedInputError("unsupported cap/floor volatility interpolation input")
+        if type(self.at_par_coupons) is not bool:
+            raise ValueError("cap/floor curve coupon mode must be bool")
+        if self.settlement_days != 0:
+            raise UnsupportedInputError("only zero-settlement-day cap/floor stripping is supported")
 
 
 def decode_normal_capfloor_quote(quote_id: str, *, currency: str, index: str,

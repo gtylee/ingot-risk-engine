@@ -107,24 +107,46 @@ def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibra
         day_counter = (node.findtext("./DayCounter") or "").strip()
         include_atm = _include_atm(node)
         period = index.rsplit("-", 1)[-1]
-        interpolate_on = (node.findtext("./InterpolateOn") or "TermVolatilities").strip()
-        time_interpolation = (node.findtext("./TimeInterpolation") or "LinearFlat").strip()
-        strike_interpolation = (node.findtext("./StrikeInterpolation") or "LinearFlat").strip()
-        if interpolate_on.lower() not in {"optionletvolatilities", "optionlet"}:
-            raise UnsupportedInputError("cap/floor config must explicitly select OptionletVolatilities")
-        if (time_interpolation.lower() not in {"linear", "linearflat"}
-                or strike_interpolation.lower() not in {"linear", "linearflat"}):
-            raise UnsupportedInputError(
-                "only linear cap/floor optionlet time/strike interpolation is supported")
+        def setting(name: str, default: str) -> str:
+            nodes = node.findall(name)
+            if not nodes:
+                return default
+            if (len(nodes) != 1 or not (nodes[0].text or "").strip()
+                    or nodes[0].attrib or len(nodes[0])):
+                raise UnsupportedInputError(f"empty or ambiguous cap/floor {name}")
+            return nodes[0].text.strip()
+
+        interpolate_on = setting("InterpolateOn", "TermVolatilities")
+        time_interpolation = setting("TimeInterpolation", "LinearFlat")
+        strike_interpolation = setting("StrikeInterpolation", "LinearFlat")
+        if interpolate_on.lower() == "termvolatilities":
+            # ORE's default term-volatility branch uses a bicubic term surface
+            # followed by Cubic/Cubic stripped optionlet interpolation when
+            # Extrapolation=Linear. Do not silently substitute the explicitly
+            # configured linear optionlet branch or its flat continuation.
+            method = setting("InterpolationMethod", "BicubicSpline")
+            extrapolation = setting("Extrapolation", "None")
+            if method != "BicubicSpline" or extrapolation != "Linear":
+                raise UnsupportedInputError("only normal bicubic cap/floor term vols with Linear extrapolation are supported")
+            if node.find("TimeInterpolation") is not None or node.find("StrikeInterpolation") is not None:
+                raise UnsupportedInputError("explicit optionlet interpolation settings in term-vol config are unsupported")
+        elif interpolate_on.lower() in {"optionletvolatilities", "optionlet"}:
+            if (time_interpolation.lower() not in {"linear", "linearflat"}
+                    or strike_interpolation.lower() not in {"linear", "linearflat"}):
+                raise UnsupportedInputError(
+                    "only linear cap/floor optionlet time/strike interpolation is supported")
+        else:
+            raise UnsupportedInputError("unsupported cap/floor volatility InterpolateOn")
         if volatility_type.lower() != "normal":
             raise UnsupportedInputError("only normal cap/floor volatility is supported")
         result[index] = CapFloorCalibrationSpec(
             index, curve_id, period, calendar, bdc, day_counter,
             input_type="TermVolatilities", volatility_type=volatility_type,
             interpolate_on=interpolate_on, include_atm=include_atm,
-            settlement_days=int((node.findtext("./SettlementDays") or "0").strip()),
+            settlement_days=int(setting("SettlementDays", "0")),
             quote_currency=_quote_currency(node,index,currency),
             stripping_discount_reference=stripping_ref,
+            at_par_coupons=request.use_at_par_coupons_curves,
         )
     return result
 

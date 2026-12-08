@@ -12,7 +12,7 @@ from math import isfinite, sqrt
 
 import QuantLib as ql
 
-from ingot.capfloor.stripping import _native_helper
+from ingot.capfloor.helpers import _native_helper
 from ingot.errors import UnsupportedInputError
 
 

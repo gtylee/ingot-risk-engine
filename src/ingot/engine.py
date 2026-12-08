@@ -203,23 +203,18 @@ def run(ore_xml: Path):
         capfloor_market = CapFloorMarket(surfaces, provenance)
         contracts = compile_capfloor_contracts(
             request.context, capfloor_trades, index_overrides=snapshot.index_overrides)
-        capfloor_values = tuple(price_capfloor(request.context, contract, built_market, capfloor_market)
+        capfloor_values = tuple(price_capfloor(request.context, contract, built_market, capfloor_market,
+                                                source_coupon_mode=request.use_at_par_coupons_trades)
                                 for contract in contracts)
 
     npvs = dict(linear_result.npvs)
     valuations = list(linear_result.valuations)
     for trade, value in zip(capfloor_trades, capfloor_values):
         npvs[trade.trade_id] = value.npv_base
-        notional_fx = 1.0 if trade.currency == request.context.base_currency else built_market.fx_spots_asof.get((trade.currency, request.context.base_currency))
-        if notional_fx is None:
-            inverse = built_market.fx_spots_asof.get((request.context.base_currency, trade.currency))
-            notional_fx = (1.0 / inverse) if inverse is not None else None
-        if notional_fx is None:
-            raise ValueError(f"missing as-of FX spot {trade.currency}/{request.context.base_currency}")
         contract = next(c for c in contracts if c.trade_id == trade.trade_id)
         valuations.append(TradeValuation(
             trade.trade_id, value.npv_local, value.currency, value.npv_base,
-            trade.notional, trade.currency, trade.notional * notional_fx,
+            trade.notional, trade.currency, trade.notional * value.fx_to_base,
             max(row.pay_date for row in contract.optionlets),
         ))
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,

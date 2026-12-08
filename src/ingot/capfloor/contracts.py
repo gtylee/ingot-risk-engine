@@ -120,3 +120,4 @@ class CapFloorValuation:
     npv_local: float
     npv_base: float
     optionlets: tuple[CapFloorOptionletValue, ...]
+    fx_to_base: float

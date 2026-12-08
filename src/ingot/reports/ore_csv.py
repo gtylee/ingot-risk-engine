@@ -84,7 +84,6 @@ def _render_flows(result: PricingResult) -> str:
             fixing_date = optionlet.fixing_date
             projected = fixing_date > result.context.asof
             is_cap = trade.option_type == "cap"
-            same_currency = trade.currency == result.context.base_currency
             rows.append(OreCashflowReportRow(
                 trade_id=trade.trade_id, trade_type="CapFloor",
                 cashflow_no=optionlet.optionlet_no, leg_no=0,
@@ -94,11 +93,11 @@ def _render_flows(result: PricingResult) -> str:
                 coupon=optionlet.option_rate, accrual=optionlet.coupon_accrual,
                 accrual_start=optionlet.coupon_start, accrual_end=optionlet.coupon_end,
                 accrued_amount=0.0, fixing_date=fixing_date,
-                fixing_value=optionlet.fixing_value, notional=optionlet.notional,
+                fixing_value=optionlet.fixing_value, notional=optionlet.position * optionlet.notional,
                 discount_factor=optionlet.discount_factor,
                 present_value=optionlet.present_value,
-                fx_rate_local_to_base=1.0 if same_currency else None,
-                present_value_base=optionlet.present_value if same_currency else None,
+                fx_rate_local_to_base=valuation.fx_to_base,
+                present_value_base=optionlet.present_value * valuation.fx_to_base,
                 base_currency=result.context.base_currency,
                 floor_strike=optionlet.strike if not is_cap else None,
                 cap_strike=optionlet.strike if is_cap else None,
