@@ -218,3 +218,46 @@ def test_source_adapter_maps_factor_permutation_and_rejects_missing_config(tmp_p
             model_day_counter="ACT/365F", domestic_curve_digest="b"*64,
             foreign_curve_digest="c"*64,
         )
+
+
+def test_fit_integrals_reuse_is_exact_bounded_and_per_fit(monkeypatch):
+    import importlib
+    from ingot.simulation.domestic_transition import GaussianRateIntegralMemo
+
+    kernel = importlib.import_module("ingot.calibration.minimal_setup.fx_fit")
+    domestic, foreign = rates()
+    # Nonconstant/zero/negative kappa, distinct loading scales and shifts.
+    domestic = replace(domestic, kappa_times=(.6,), kappa_values=(0., -.03),
+                       shift=.17, scaling=1.2)
+    foreign = replace(foreign, kappa_times=(.4, 1.8), kappa_values=(.04, .02, 0.),
+                      shift=-.25, scaling=.7)
+    d, f = curve(.02, "domestic"), curve(.025, "foreign")
+    targets = targets_for(domestic, foreign, d, f)
+    inputs = FxCalibrationInput(ASOF, "ACT/365F", targets, CORRELATION,
+        (("simulation.xml", "b"*64),),
+        (("domestic", source_curve_digest(d)), ("foreign", source_curve_digest(f))))
+
+    def fit():
+        return fit_gaussian_fx_calibration(inputs, domestic, foreign, d, f, max_sigma=.4)
+
+    # The same bootstrap/solver on the exact scalar kernels without memoization.
+    with monkeypatch.context() as patch:
+        patch.setattr(kernel, "GaussianRateIntegralMemo", lambda: None)
+        baseline = fit()
+
+    memos = []
+    def fresh_memo():
+        memo = GaussianRateIntegralMemo()
+        assert memo.d.cache_info().currsize == memo.dd.cache_info().currsize == 0
+        memos.append(memo)
+        return memo
+
+    monkeypatch.setattr(kernel, "GaussianRateIntegralMemo", fresh_memo)
+    assert fit() == baseline
+    assert fit() == baseline
+    assert len(memos) == 2 and memos[0] is not memos[1]
+    for memo in memos:
+        for integral in (memo.d, memo.dd):
+            stats = integral.cache_info()
+            assert 0 < stats.currsize <= stats.maxsize == 16_384
+            assert stats.hits > 10*stats.misses

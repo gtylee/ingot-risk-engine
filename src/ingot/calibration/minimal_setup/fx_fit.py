@@ -10,7 +10,9 @@ import numpy as np
 from ingot.calibration.lgm.swaption import DateDiscountCurve, source_curve_digest
 from ingot.conventions.daycounts import year_fraction
 from ingot.scenario_identity import canonical_day_counter
-from ingot.simulation.domestic_transition import DomesticGaussianSpec, domestic_transition
+from ingot.simulation.domestic_transition import (
+    DomesticGaussianSpec, GaussianRateIntegralMemo, domestic_transition,
+)
 from ingot.simulation.lgm import LGMParams
 
 
@@ -106,11 +108,12 @@ def gaussian_fx_option_price(
     strike: float,
     *,
     call: bool = True,
+    integral_memo: GaussianRateIntegralMemo | None = None,
 ) -> tuple[float, float, float, float]:
     """Return domestic PV, integrated log variance, discount and FX forward."""
     if not all(isfinite(x) and x > 0 for x in (expiry, spot, strike)):
         raise ValueError("positive finite expiry, spot and strike required")
-    moments = domestic_transition(spec, 0., expiry, 0., 0.)
+    moments = domestic_transition(spec, 0., expiry, 0., 0., integral_memo=integral_memo)
     mean = np.asarray(moments.mean)
     cov = np.asarray(moments.covariance)
     discount_weights = np.array((0., 0., -1., 0., 0.))
@@ -162,6 +165,7 @@ def bootstrap_gaussian_fx_sigmas(
     times = tuple(year_fraction(model_day_counter, asof, target.expiry) for target in targets)
     if any(t <= 0 for t in times) or any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("FX target model expiry times must increase")
+    integral_memo = GaussianRateIntegralMemo()
     sigmas: list[float] = []
     for i, target in enumerate(targets):
         def evaluate(value: float) -> float:
@@ -171,6 +175,7 @@ def bootstrap_gaussian_fx_sigmas(
             )
             return gaussian_fx_option_price(
                 spec, times[i], target.spot, target.strike, call=target.call,
+                integral_memo=integral_memo,
             )[0]
 
         lo, hi = 0., max_sigma
@@ -196,7 +201,8 @@ def bootstrap_gaussian_fx_sigmas(
         times[:-1], tuple(sigmas), correlation,
     )
     priced = tuple(
-        gaussian_fx_option_price(spec, time, target.spot, target.strike, call=target.call)
+        gaussian_fx_option_price(spec, time, target.spot, target.strike, call=target.call,
+                                 integral_memo=integral_memo)
         for time, target in zip(times, targets, strict=True)
     )
     if any(not all(isfinite(value) for value in row) for row in priced):

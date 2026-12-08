@@ -155,3 +155,28 @@ def test_zero_volatility_and_singular_rank_without_jitter():
     assert np.allclose(factor@factor.T,one.covariance,atol=1e-15)
     with pytest.raises(ValueError,match="positive semidefinite"):
         psd_factor(np.array(((1.,2.),(2.,1.))))
+
+
+def test_integral_memo_exact_across_parameters_expiries_intervals_and_market_curves():
+    from dataclasses import replace
+    from ingot.simulation.domestic_transition import GaussianRateIntegralMemo
+
+    spec = model()
+    memo = GaussianRateIntegralMemo()
+    # Exercise both unequal innovation end points, FX and correlation changes,
+    # and market/IR changes. The same memo may reuse only unaffected integrals.
+    variants = [
+        spec,
+        replace(spec, domestic=replace(spec.domestic, kappa_values=(.021, .08))),
+        replace(spec, foreign=replace(spec.foreign, shift=.4, scaling=1.1)),
+        replace(spec, fx_values=(.2, .03, .25),
+                correlation=((1.,.1,0.),(.1,1.,.15),(0.,.15,1.))),
+        replace(spec, domestic_curve=curve(.041)),
+    ]
+    for variant in variants:
+        for a, b, c, d in ((.17, .83, .27, 1.65), (.2, 1.2, .12, 1.7),
+                           (0., 1.8, 0., 1.8), (0., .35, .55, .9)):
+            assert innovation_cross_covariance(variant, a, b, c, d, integral_memo=memo) == (
+                innovation_cross_covariance(variant, a, b, c, d))
+        assert domestic_transition(variant, .17, 1.65, .03, -.01, integral_memo=memo) == (
+            domestic_transition(variant, .17, 1.65, .03, -.01))

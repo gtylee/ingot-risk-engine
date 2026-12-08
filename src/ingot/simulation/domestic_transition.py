@@ -7,6 +7,7 @@ currency per unit foreign currency. This module does not generate paths.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import isfinite, log
 
 import numpy as np
@@ -92,15 +93,16 @@ def _check_interval(start: float, end: float) -> None:
         raise ValueError("transition interval must be finite, ordered and non-negative")
 
 
-def _d_integral(params: LGMParams, model: LGM1F, end: float, left: float, width: float) -> float:
+def _d_integral(params: LGMParams, end: float, left: float, width: float) -> float:
+    model = LGM1F(params)
     kappa = piecewise_value(params.kappa_times, params.kappa_values, left)
     initial = model.H(end) - model.H(left)
     return initial * width - loading_derivative(params, left) * primitive_integral(kappa, width)
 
 
-def _dd_integral(first: LGMParams, first_model: LGM1F, first_end: float,
-                 second: LGMParams, second_model: LGM1F, second_end: float,
-                 left: float, width: float) -> float:
+def _dd_integral(first: LGMParams, first_end: float, second: LGMParams,
+                 second_end: float, left: float, width: float) -> float:
+    first_model, second_model = LGM1F(first), LGM1F(second)
     ka = piecewise_value(first.kappa_times, first.kappa_values, left)
     kb = piecewise_value(second.kappa_times, second.kappa_values, left)
     ga = loading_derivative(first, left)
@@ -112,8 +114,27 @@ def _dd_integral(first: LGMParams, first_model: LGM1F, first_end: float,
             + ga * gb * primitive_product_integral(ka, kb, width))
 
 
+class GaussianRateIntegralMemo:
+    """Bounded, explicitly owned reuse of pure LGM loading integrals.
+
+    Cache only scalar analytic integrals keyed by complete immutable LGM
+    parameters and exact segment/expiry coordinates. Neither FX sigmas,
+    mutable market curves, transition moments nor prices enter the cache.
+    A calibration bootstrap owns one memo for that fit; this class has no
+    process-global or cross-market state.
+    """
+
+    __slots__ = ("d", "dd")
+
+    def __init__(self) -> None:
+        self.d = lru_cache(maxsize=16_384)(_d_integral)
+        self.dd = lru_cache(maxsize=16_384)(_dd_integral)
+
+
 def innovation_cross_covariance(spec: DomesticGaussianSpec, first_start: float, first_end: float,
-                                second_start: float, second_end: float) -> tuple[tuple[float, ...], ...]:
+                                second_start: float, second_end: float, *,
+                                integral_memo: GaussianRateIntegralMemo | None = None
+                                ) -> tuple[tuple[float, ...], ...]:
     """Covariance of two interval innovations, integrated on support overlap."""
     _check_interval(first_start, first_end)
     _check_interval(second_start, second_end)
@@ -121,8 +142,9 @@ def innovation_cross_covariance(spec: DomesticGaussianSpec, first_start: float, 
     total = np.zeros((5, 5), dtype=float)
     if right <= left:
         return tuple(map(tuple, total))
-    models = (LGM1F(spec.domestic), LGM1F(spec.foreign))
     params = (spec.domestic, spec.foreign)
+    d_integral = _d_integral if integral_memo is None else integral_memo.d
+    dd_integral = _dd_integral if integral_memo is None else integral_memo.dd
     correlations = np.asarray(spec.correlation)
     drivers = (0, 1, 0, 1, 2)
     ends_a = (None, None, first_end, first_end, None)
@@ -138,20 +160,20 @@ def innovation_cross_covariance(spec: DomesticGaussianSpec, first_start: float, 
                     integral = width
                 elif ends_a[i] is None:
                     driver = drivers[j]
-                    integral = _d_integral(params[driver], models[driver], ends_b[j], l, width)
+                    integral = d_integral(params[driver], ends_b[j], l, width)
                 elif ends_b[j] is None:
                     driver = drivers[i]
-                    integral = _d_integral(params[driver], models[driver], ends_a[i], l, width)
+                    integral = d_integral(params[driver], ends_a[i], l, width)
                 else:
                     di, dj = drivers[i], drivers[j]
-                    integral = _dd_integral(params[di], models[di], ends_a[i],
-                                            params[dj], models[dj], ends_b[j], l, width)
+                    integral = dd_integral(params[di], ends_a[i], params[dj], ends_b[j], l, width)
                 total[i, j] += correlations[drivers[i], drivers[j]] * volatility[i] * volatility[j] * integral
     return tuple(map(tuple, total))
 
 
 def domestic_transition(spec: DomesticGaussianSpec, start: float, end: float,
-                        domestic_state: float, foreign_state: float) -> TransitionMoments:
+                        domestic_state: float, foreign_state: float, *,
+                        integral_memo: GaussianRateIntegralMemo | None = None) -> TransitionMoments:
     """Exact conditional means and covariance under the domestic account."""
     _check_interval(start, end)
     if not isfinite(domestic_state) or not isfinite(foreign_state):
@@ -159,7 +181,8 @@ def domestic_transition(spec: DomesticGaussianSpec, start: float, end: float,
     if end > min(spec.domestic_curve.horizon, spec.foreign_curve.horizon):
         raise ValueError("transition exceeds a source curve horizon")
     models = (LGM1F(spec.domestic), LGM1F(spec.foreign))
-    covariance = np.asarray(innovation_cross_covariance(spec, start, end, start, end))
+    covariance = np.asarray(innovation_cross_covariance(
+        spec, start, end, start, end, integral_memo=integral_memo))
     covariance = (covariance + covariance.T) / 2
     psd_factor(covariance)
     drift_d = drift_f = 0.0
