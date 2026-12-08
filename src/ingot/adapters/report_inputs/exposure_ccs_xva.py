@@ -1,7 +1,7 @@
 """Source-bound swaps on configured CCS paths and zero-MPOR credit exposure."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -17,6 +17,8 @@ from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun,
 )
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (_source_remuneration_ledger, build_active_csa_mpor_netting_result)
+from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, DeflatedExposureProfiles, NettingAssignments,
     TradeMarkCube, XvaResult, aggregate_exposures, compute_cva_dva,
@@ -31,7 +33,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 )
 
 
-_RUN_SCOPE = "source_ccs_lgm_zero_mpor_xva_diagnostic_not_native_parity"
+_RUN_SCOPE = "source_ccs_lgm_cva_diagnostic_not_native_parity"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +61,7 @@ class ExposureCCSXvaRun:
     source_sha256: tuple[tuple[str, str], ...]
     credit_provenance: str
     requested_adjustments: tuple[str, ...]
+    active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
     scope: str = _RUN_SCOPE
 
     def __post_init__(self) -> None:
@@ -127,6 +130,12 @@ class ExposureCCSXvaRun:
                 raise ValueError("CCS netting maturity must follow the assigned trades")
             if self.adjustments_by_netting_set[net] != compute_cva_dva(profiles[net], credit):
                 raise ValueError("CCS credit adjustment differs from its bound profile")
+        if not set(self.active_exposure_by_netting_set) <= set(profiles):
+            raise ValueError("active exposure must belong to a source netting set")
+        for net, active in self.active_exposure_by_netting_set.items():
+            if active.profiles != profiles[net]:
+                raise ValueError("active collateral profile differs from reported exposure")
+        object.__setattr__(self, "active_exposure_by_netting_set", MappingProxyType(dict(self.active_exposure_by_netting_set)))
         for name in ("credit_by_netting_set", "adjustments_by_netting_set", "counterparty_by_netting_set", "netting_maturities"):
             object.__setattr__(self,name,MappingProxyType(dict(getattr(self,name))))
         object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
@@ -146,9 +155,8 @@ def build_original_exposure_ccs_xva(
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
-    This bounded route accepts source-defined inactive CSAs and 0W MPOR. All
-    monthly path marks therefore close at the same exact grid date; no off-grid
-    settlement cashflow enters the closeout interval. It returns a diagnostic,
+    This bounded route accepts inactive CSAs with zero MPOR and scoped active
+    Symmetric stored-default-cube CSA profiles. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity.
     """
     assembly = market or assemble_exposure_market(Path(ore_xml))
@@ -191,6 +199,16 @@ def build_original_exposure_ccs_xva(
                           raw_cube.clock_id, credit_provenance)
         for net, cp in source.counterparty_by_netting_set.items()
     }
+    active_exposures = {}
+    for net, terms in source.active_terms.items():
+        ledger = _source_remuneration_ledger(market_run.pricing_market, terms,
+            fixing_file=assembly.source_files["fixingDataFile"], asof=assembly.asof,
+            source_hashes=tuple(sorted(assembly.source_sha256.items())))
+        maturity = max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
+        active = build_active_csa_mpor_netting_result(stored, assignments, terms, ledger,
+            credit_by_netting[net], maturity=maturity, quantile=quantile).exposure
+        active_exposures[net] = active
+        net_profiles[net] = active.profiles
     adjustment_by_netting = {net: compute_cva_dva(profile, credit_by_netting[net])
                              for net, profile in net_profiles.items()}
     maturities = {net: max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
@@ -244,6 +262,7 @@ def build_original_exposure_ccs_xva(
         source_sha256=tuple(sorted(source_hashes.items())),
         credit_provenance=credit_provenance,
         requested_adjustments=requested,
+        active_exposure_by_netting_set=active_exposures,
     )
 
 

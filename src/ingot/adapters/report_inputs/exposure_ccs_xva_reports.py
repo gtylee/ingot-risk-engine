@@ -4,12 +4,12 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun, _RUN_SCOPE
-from ingot.reports.exposure import rows_from_deflated_profile
+from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
-from ingot.reports.xva import XVA_FIELDS, XvaRow
+from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 
 
 def render_original_exposure_ccs_native_reports(
@@ -17,7 +17,7 @@ def render_original_exposure_ccs_native_reports(
 ) -> Mapping[str, str]:
     """Bind raw source-validated CCS CVA results to generic native reports."""
     if (not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE
-            or run.requested_adjustments != ("CVA",)):
+            or run.requested_adjustments != ("CVA",) or run.active_exposure_by_netting_set):
         raise ValueError("native-compatible CCS reports require source-bound CVA-only results")
     maturities = run.trade_book.maturities
     inputs = NativeInactiveCsaXvaReportInputs(
@@ -38,6 +38,8 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
     """Bind CCS provenance and calculated rows to shared report renderers."""
     if not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE:
         raise TypeError("source-bound CCS zero-MPOR XVA result is required")
+    if run.active_exposure_by_netting_set:
+        return render_active_ccs_diagnostic_reports(run)
     first_profile = next(iter(run.profiles_by_netting_set.values()))
     asof = first_profile.dates[0]
     net_rows, trade_rows, xva_rows = {}, {}, []
@@ -46,7 +48,8 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
             profile, discount_factors=run.base_currency_discount_factors,
             discount_reference=run.base_currency_discount_reference,
             contract_maturity=run.netting_maturities[net], key=net,
-            netting=True, expected_collateral=tuple(0.0 for _ in profile.dates),
+            netting=True, expected_collateral=(run.active_exposure_by_netting_set[net].expected_collateral
+                if net in run.active_exposure_by_netting_set else tuple(0.0 for _ in profile.dates)),
         )
         net_rows[net] = rows
         adjustment = run.adjustments_by_netting_set[net]
@@ -75,8 +78,8 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
         ("Measure", run.raw_cube.identity.measure),
         ("Currency", run.raw_cube.currency),
         ("NettingSets", "|".join(run.profiles_by_netting_set)),
-        ("MPOR", "0W"),
-        ("GapCashflows", "none; zero-MPOR same-date closeout"),
+        ("MPOR", "source Symmetric active CSA" if run.active_exposure_by_netting_set else "0W"),
+        ("GapCashflows", "source Symmetric stored-default cube" if run.active_exposure_by_netting_set else "none; zero-MPOR same-date closeout"),
         ("RequestedAdjustments", "|".join(run.requested_adjustments)),
         ("DVA", "not requested by source XML"),
         ("T0Valuation", "ordinary pricing NPVs and ScenarioSimMarket cube NPVs are separate"),
@@ -93,3 +96,24 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
 
 
 __all__ = ["render_original_exposure_ccs_native_reports", "render_original_exposure_ccs_xva_reports"]
+
+def render_active_ccs_diagnostic_reports(run: ExposureCCSXvaRun) -> Mapping[str, str]:
+    """Publish only computed netting results, in explicitly diagnostic filenames."""
+    if not run.active_exposure_by_netting_set:
+        raise ValueError("active CSA results required")
+    reports = {}
+    xva = []
+    for net, profile in run.profiles_by_netting_set.items():
+        active = run.active_exposure_by_netting_set.get(net)
+        rows, basel = rows_from_deflated_profile(profile,
+            discount_factors=run.base_currency_discount_factors,
+            discount_reference=run.base_currency_discount_reference,
+            contract_maturity=run.netting_maturities[net], key=net, netting=True,
+            expected_collateral=active.expected_collateral if active else (0.0,) * len(profile.dates))
+        reports[f"exposure_nettingset_{net}_diagnostic.csv"] = render_netting_exposure(
+            profile.dates[0], profile.dates[-1], profile.currency, rows)
+        fields = {key: None for key in XVA_FIELDS}
+        fields.update(CVA=run.adjustments_by_netting_set[net].cva, BaselEPE=basel[0], BaselEEPE=basel[1])
+        xva.append(XvaRow(None, net, profile.currency, "None", fields))
+    reports["xva_diagnostic.csv"] = render_xva(run.raw_cube.currency, xva)
+    return reports

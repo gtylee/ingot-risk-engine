@@ -14,6 +14,8 @@ from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_serie
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio, compile_exposure_swap_portfolio
 from ingot.errors import UnsupportedInputError
+from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 
 
@@ -31,17 +33,19 @@ class SourceCCSNettingContract:
     params: Mapping[str, str]
     book: ExposureSwapPortfolio
     counterparty_by_netting_set: Mapping[str, str]
+    active_terms: Mapping[str, NettingSetTerms]
 
     def __post_init__(self):
         mappings = dict(self.counterparty_by_netting_set)
         if set(mappings.items()) != {(net, cp) for cp, net in self.book.bindings.values()}:
             raise UnsupportedInputError("CCS netting assignment must bind each set to one counterparty")
+        object.__setattr__(self, "active_terms", MappingProxyType(dict(self.active_terms)))
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
         object.__setattr__(self, "counterparty_by_netting_set", MappingProxyType(mappings))
 
 
 def source_netting_contract(assembly) -> SourceCCSNettingContract:
-    """Resolve source netting sets and credit identities for inactive zero-MPOR swaps."""
+    """Resolve source netting sets, credit identities and scoped active CSA terms."""
     try:
         root = ET.fromstring(assembly.entrypoint.read_bytes())
         analytic = _one(root, "./Analytics/Analytic[@type='xva']", "xva analytic")
@@ -59,7 +63,7 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
         if (params.get("allocationMethod", "None") != "None"
                 or params.get("dynamicCredit", "N") != "N"
                 or any(params.get(key, "N") != "N" for key in ("dva", "fva", "colva", "mva", "kva"))):
-            raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this zero-MPOR route")
+            raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this CVA-only route")
         names = tuple(name for name in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve")
                       if params.get(name))
         if names:
@@ -89,6 +93,7 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             if not net_id or net_id in netting_sets:
                 raise UnsupportedInputError("CCS netting set IDs must be unique")
             netting_sets[net_id] = node
+        active_terms = {}
         for net, cp in counterparties.items():
             definition = netting_sets.get(net)
             if definition is None:
@@ -101,11 +106,28 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             # stored currency carries no economic meaning for unsecured trades.
             _one(details, "./CSACurrency", "CCS CSA currency")
             mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
-            if (active_csa.casefold() != "false" or mpor != "0W"):
-                raise UnsupportedInputError("CCS XVA route supports only inactive CSA with zero MPOR")
+            if active_csa.casefold() == "true":
+                if params.get("calculationType") != "Symmetric":
+                    raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric")
+                wrapper = ET.Element("NettingSetDefinitions")
+                wrapper.append(definition)
+                terms, = _parse_netting_sets(wrapper)
+                if terms.currency != base or terms.eligible_collateral_currencies != (base,):
+                    raise UnsupportedInputError("active CCS CSA currently requires reporting-currency cash collateral")
+                if terms.independent_amount_held != 0 or terms.call_frequency != "1D" or terms.post_frequency != "1D":
+                    raise UnsupportedInputError("active CCS CSA requires zero independent amount and daily margin")
+                if terms.margin_period_days <= 0 or not terms.bilateral:
+                    raise UnsupportedInputError("active CCS CSA requires bilateral positive MPOR")
+                active_terms[net] = terms
+            elif active_csa.casefold() != "false" or mpor != "0W":
+                raise UnsupportedInputError("inactive CCS CSA requires zero MPOR")
+        if active_terms and (params.get("collateralBalancesFile") or params.get("cvaSensi", "N") != "N"
+                             or params.get("MporMode", "ActualDate") != "ActualDate"
+                             or params.get("MporCashFlowMode", "BothPay") != "BothPay"):
+            raise UnsupportedInputError("unsupported active CSA opening collateral, sensitivity, or MPOR mode")
         if path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
-        return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties)
+        return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties, active_terms)
     except (OSError, ET.ParseError) as exc:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 

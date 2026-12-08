@@ -133,3 +133,24 @@ def _synthetic_result():
     return build_active_csa_mpor_netting_result(
         cube, assignments, terms, ledger, credit, maturity=dates[-1], quantile=0.95,
     )
+
+
+def test_common_active_publication_contains_only_scoped_diagnostic_reports():
+    from ingot.adapters.report_inputs.exposure_ccs_xva_reports import render_active_ccs_diagnostic_reports
+
+    result = _synthetic_result()
+    profile = result.exposure.profiles
+    run = SimpleNamespace(
+        active_exposure_by_netting_set={"CPTY_A": result.exposure},
+        profiles_by_netting_set={"CPTY_A": profile},
+        adjustments_by_netting_set={"CPTY_A": result.adjustments},
+        netting_maturities={"CPTY_A": profile.dates[-1]},
+        base_currency_discount_factors=(1.0,) * len(profile.dates),
+        base_currency_discount_reference="EUR-OIS",
+        raw_cube=SimpleNamespace(currency="EUR"),
+    )
+    reports = render_active_ccs_diagnostic_reports(run)
+    assert set(reports) == {"exposure_nettingset_CPTY_A_diagnostic.csv", "xva_diagnostic.csv"}
+    row = reports["xva_diagnostic.csv"].splitlines()[1]
+    assert row.startswith(f",CPTY_A,{result.adjustments.cva:.2f},#N/A,")
+    assert all("trade_" not in name for name in reports)

@@ -58,7 +58,7 @@ class ActiveCsaMporSourceRun:
     result: ActiveCsaMporNettingResult
     assignments: NettingAssignments
     counterparty: str
-    own_obligor: str
+    own_obligor: str | None
     maturity: date
     source_sha256: tuple[tuple[str, str], ...]
     csa_sha256: str
@@ -66,7 +66,7 @@ class ActiveCsaMporSourceRun:
 
     def __post_init__(self) -> None:
         if (self.result.netting_set_id not in self.assignments.netting_sets
-                or not self.counterparty or not self.own_obligor
+                or not self.counterparty
                 or self.counterparty == self.own_obligor
                 or self.maturity < self.result.exposure.profiles.dates[0]
                 or len(self.csa_sha256) != 64 or not self.credit_provenance
@@ -229,7 +229,7 @@ def _source_remuneration_ledger(market, terms: NettingSetTerms, *, fixing_file: 
 
 def build_active_csa_mpor_source_run(
     ore_xml: Path, assembly, book, market_run, stored: DiscountedMarkCube,
-    *, netting_set_id: str, own_obligor: str = "BANK",
+    *, netting_set_id: str, own_obligor: str | None = None,
 ) -> ActiveCsaMporSourceRun:
     """Bind active CSA terms, index fixings and raw credit to one mixed trade cube."""
     ore_xml = Path(ore_xml).resolve()
@@ -237,7 +237,11 @@ def build_active_csa_mpor_source_run(
         raise UnsupportedInputError("active CSA source, selected market and path cube identities differ")
     _root, params = _ore_params(ore_xml)
     if params.get("dva", "N") == "Y":
-        own_obligor = params.get("dvaName", own_obligor)
+        own_obligor = params.get("dvaName")
+        if not own_obligor:
+            raise UnsupportedInputError("requested DVA requires explicitly named own obligor")
+    else:
+        own_obligor = None
     terms, csa_digest = _selected_terms(ore_xml, params, netting_set_id)
     assignments = NettingAssignments(
         stored.trade_ids, tuple(book.bindings[trade][1] for trade in stored.trade_ids))
