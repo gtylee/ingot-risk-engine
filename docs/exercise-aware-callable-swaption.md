@@ -31,14 +31,27 @@ The adapter and pricing tests are grounded in ORE Engine revision
 - `QuantExt/qle/pricingengines/numericlgmmultilegoptionengine.cpp`, in
   `buildCashflowInfo()`, applies whole-coupon exercise to Bermudan/European
   events when `midCouponExercise` is false, using accrual start dates.
+- `QuantExt/qle/instruments/rebatedexercise.hpp` keeps contractual exercise
+  dates separate from notification dates and supports the ORE settlement
+  period. The standard QuantLib wrapper has only one notice-relative day lag.
+- The event-specific fallback follows
+  `QuantLib/ql/pricingengines/swaption/gaussian1dnonstandardswaptionengine.cpp`
+  for its state-grid recursion and conditional coupon valuation, and
+  `QuantLib/ql/models/shortrate/onefactormodels/gaussian1dmodel.cpp` for the
+  conditional Gaussian grid and cubic interpolation integration. It uses the
+  same 60-year GSR terminal-measure horizon as the existing product engine.
 
-The adapter uses those notice dates and coupon cutoffs. Fees and settlement
-periods pass through the existing QL rebate interface only when its single
-notice-relative lag reproduces every contractual fee date; variable lags
-fail closed. The six-event pinned callable fee fixture has notice-to-payment
-lags `(6, 7, 7, 7, 7, 6)` and remains rejected as a full basket. Its first
-event has a single-event representation and is covered by the focused
-pricing tests.
+The adapter uses those notice dates and coupon cutoffs. A common notice-relative
+fee lag continues through QuantLib's built-in `RebatedExercise` engine. When
+contractual event dates require different lags, `gsr_event_fee_engine.py`
+applies the same Gaussian1d state grid, conditional transition, cubic spline
+interpolation, and backward exercise recursion. At each notice state it adds
+the ORE fee rebate multiplied by the GSR zero-coupon bond to that event's
+actual fee payment date. It does not replace that state-dependent discounting
+with a deterministic date adjustment. The six-event pinned callable fee
+fixture has notice-to-payment lags `(6, 7, 7, 7, 7, 6)` and now uses this
+per-event path. The ordinary single-event case stays on the existing
+QuantLib engine.
 
 ## Evidence and boundary
 
@@ -54,23 +67,33 @@ it is not a whole-portfolio market or report gate.
 
 Notice and fee mapping is tested separately using the pinned six-date input
 `tests/fixtures/ore_pinned_callable_swap_bermudan.xml` (SHA-256
-`0950450fe0b6a14d5c8f8476d42c032ce9e35613f75e61c658543d72c97351d0`), trimmed
-to one event for the exact QL rebate representation. The test checks the
-percentage fee's selected EUR 10m notional, its contractual settlement date,
-its impact on option value, and its unpaid post-exercise cashflow. It does not
-assert native-price parity. No comparable saved native NPV/cashflow row for
-the raw Exposure `CallableSwap` was found; the values in these pricing tests
-use synthetic curves and volatility.
+`0950450fe0b6a14d5c8f8476d42c032ce9e35613f75e61c658543d72c97351d0`). The
+full six-event schedule checks all six notice dates, fee dates, fee amounts,
+and selected notionals, and marks the post-exercise fee for each event. The
+GSR result is checked against an independent deterministic cashflow recursion
+using flat synthetic curves and a near-zero volatility; the per-event fee is
+discounted directly from notice to its contractual payment date. A second
+synthetic test aligns dates so the event-specific path can be compared against
+the standard QuantLib engine; the prices agree within numerical precision.
+No comparable saved native NPV/cashflow row for the raw Exposure `CallableSwap`
+was found; its valuation and the Bermudan checks use synthetic curves and
+volatility, and do not claim native-price parity.
 
 This slice rejects American exercise, cash settlement, partial exercise,
 mid-coupon exercise, custom option payment dates, non-day notice or fee
-settlement periods, and fee schedules whose payment dates cannot be carried
-by the QL rebate interface. Post-exercise marks require explicit historical
-fixings and cover the represented fixed/Ibor coupon obligations; they do not
-replay exercise decisions or unrepresented principal, collateral, or
-contingent cashflows.
+settlement periods, and fee dates that do not match the resolved exercise
+terms. Post-exercise marks require explicit historical fixings and cover the
+represented fixed/Ibor coupon obligations; they do not replay exercise
+decisions or unrepresented principal, collateral, or contingent cashflows.
 
 It does not add simulation, exposure profiles, CVA/DVA/FVA, CSA/MPOR, or a
-whole-portfolio ORE report. No native ORE executable is run by this slice.
-Focused validation uses QuantLib 1.44 and the dedicated product and input
-adapter tests.
+whole-portfolio ORE report. To consume the six-event product in pathwise XVA,
+the simulation layer would need to expose each path's notice-date state,
+value the remaining fixed/Ibor coupons and event-specific fee bond at that
+state, compare exercise against a backward continuation policy, and record an
+explicit exercise outcome per path. After exercise, the pathwise cube would
+replace the option with the signed unpaid swap and fee cashflows on their
+contractual dates. This product slice supplies the deterministic valuation
+semantics only; it does not implement the scenario policy or cube bridge. No
+native ORE executable is run. Focused validation uses QuantLib 1.44 and
+dedicated product and input adapter tests.

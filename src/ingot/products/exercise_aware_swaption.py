@@ -23,6 +23,7 @@ from ingot.products.bermudan_swaption import (
     _schedules,
     price_bermudan_swaption,
 )
+from ingot.products.gsr_event_fee_engine import price_with_event_fee_dates
 
 
 _CONVENTIONS = {
@@ -190,11 +191,21 @@ def price_exercise_aware_swaption(
     """
     spec = _pricing_spec(underlying, terms, long=long,
                          calendar_resolver=calendar_resolver)
-    price = price_bermudan_swaption(
-        spec, asof=asof, discount_curve=discount_curve,
-        forwarding_curve=forwarding_curve, volatility=volatility,
-        reversion=reversion, integration_points=integration_points,
-    )
+    try:
+        price = price_bermudan_swaption(
+            spec, asof=asof, discount_curve=discount_curve,
+            forwarding_curve=forwarding_curve, volatility=volatility,
+            reversion=reversion, integration_points=integration_points,
+        )
+    except ValueError as exc:
+        if str(exc) != "fee settlement dates need different lags from exercise notice dates":
+            raise
+        price = price_with_event_fee_dates(
+            spec, asof=asof, discount_curve=discount_curve,
+            forwarding_curve=forwarding_curve, volatility=volatility,
+            reversion=reversion, fee_payment_dates=terms.fee_payment_dates,
+            integration_points=integration_points,
+        )
     if price.notice_dates != terms.notice_dates:
         raise ValueError("resolved notice dates differ from the GSR pricing schedule")
     if price.rebate_payment_dates != terms.fee_payment_dates:
