@@ -51,6 +51,48 @@ class _GeometryRecorder:
         return self._bond(self.market.discount_curves[currency].reference, valuation, payment)
 
 
+def _resolve_lgm_source(r):
+    """Shared validated native state/physical-curve preparation (transient)."""
+    if not isinstance(r, AnalyticsRequest):
+        raise TypeError("typed native AnalyticsRequest required")
+    if (not r.analytics.simulation or not r.analytics.exposure or not r.analytics.xva
+            or r.analytics.sensitivity or r.analytics.calibration or r.credit is None
+            or r.model is None or r.scenario is None
+            or any(not isinstance(t, Swap) for t in r.portfolio.trades)):
+        raise UnsupportedAnalyticsError("LGM AAD requires native single-currency vanilla swaps with explicit simulation/exposure/XVA")
+    ccy = r.context.base_currency
+    if r.model.currencies != (ccy,) or r.model.fx_factors:
+        raise UnsupportedAnalyticsError("LGM AAD supports one own-currency frozen rate state only")
+    if r.settings.use_at_par_coupons_trades or r.settings.include_settlement_date_flows:
+        raise UnsupportedAnalyticsError("LGM AAD supports indexed term coupons and ex-payment event marks")
+    if any(not isinstance(c, DatedCurve) for c in r.market.curves):
+        raise UnsupportedAnalyticsError("LGM AAD requires explicit dated curves; quote/model recalibration is not part of this slice")
+    flows = _compile(r)
+    live = tuple(f for f in flows if f.pay_date > r.context.asof)
+    if any(f.currency != ccy for f in live):
+        raise UnsupportedAnalyticsError("LGM AAD requires all live coupons in the reporting currency")
+    if not live:
+        raise UnsupportedAnalyticsError("LGM AAD requires live swap payments")
+    if (r.settings.today_fixing == "projected"
+            and any(f.index is not None and f.fixing_date == r.context.asof for f in live)):
+        raise UnsupportedAnalyticsError("LGM AAD requires explicit observed today fixing or strictly future fixing")
+    discount_id = r.market_configuration.discount_curves[ccy]
+    projection_ids = tuple(sorted((index, r.market_configuration.projection_curves[index])
+                        for index in {f.index for f in live if f.index is not None}))
+    bindings = (CurveBinding(ccy,"discount",discount_id), *(
+        CurveBinding(ccy,"projection",ref,index) for index,ref in projection_ids))
+    selection, physical, times, rates = prepare_physical_curves(
+        r.context,r.market,r.market_configuration.configuration_id,bindings,measure="LGM")
+    native_curves = {c.curve_id:c.resolve(r.context.asof) for c in r.market.curves}
+    market = _market(r,flows,native_curves)
+    native_bindings = _bindings(r,flows,market)
+    dates, path_ids = market.paths.grid.calendar_dates, market.paths.path_ids
+    if native_bindings.asof_fixing_treatment is not AsOfFixingTreatment.RESOLVED_AT_T0:
+        raise UnsupportedAnalyticsError("LGM AAD requires exact native event-grid fixing treatment")
+    return (selection, physical, times, rates, market, native_bindings,
+            flows, dates, path_ids, projection_ids, discount_id)
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedLgmXva:
     """Source-derived, immutable, single-currency static-credit LGM risk plan.
@@ -84,40 +126,9 @@ class PreparedLgmXva:
 
     def __post_init__(self):
         r = self.request
-        if not isinstance(r, AnalyticsRequest):
-            raise TypeError("typed native AnalyticsRequest required")
-        if (not r.analytics.simulation or not r.analytics.exposure or not r.analytics.xva
-                or r.analytics.sensitivity or r.analytics.calibration or r.credit is None
-                or r.model is None or r.scenario is None
-                or any(not isinstance(t, Swap) for t in r.portfolio.trades)):
-            raise UnsupportedAnalyticsError("LGM AAD requires native single-currency vanilla swaps with explicit simulation/exposure/XVA")
+        (selection, physical, times, rates, market, native_bindings, flows, dates,
+         path_ids, projection_ids, discount_id) = _resolve_lgm_source(r)
         ccy = r.context.base_currency
-        if r.model.currencies != (ccy,) or r.model.fx_factors:
-            raise UnsupportedAnalyticsError("LGM AAD supports one own-currency frozen rate state only")
-        if r.settings.use_at_par_coupons_trades or r.settings.include_settlement_date_flows:
-            raise UnsupportedAnalyticsError("LGM AAD supports indexed term coupons and ex-payment event marks")
-        if any(not isinstance(c, DatedCurve) for c in r.market.curves):
-            raise UnsupportedAnalyticsError("LGM AAD requires explicit dated curves; quote/model recalibration is not part of this slice")
-        flows = _compile(r)
-        live = tuple(f for f in flows if f.pay_date > r.context.asof)
-        if not live:
-            raise UnsupportedAnalyticsError("LGM AAD requires live swap payments")
-        if (r.settings.today_fixing == "projected"
-                and any(f.index is not None and f.fixing_date == r.context.asof for f in live)):
-            raise UnsupportedAnalyticsError("LGM AAD requires explicit observed today fixing or strictly future fixing")
-        discount_id = r.market_configuration.discount_curves[ccy]
-        projection_ids = tuple(sorted((index, r.market_configuration.projection_curves[index])
-                            for index in {f.index for f in live if f.index is not None}))
-        bindings = (CurveBinding(ccy,"discount",discount_id), *(
-            CurveBinding(ccy,"projection",ref,index) for index,ref in projection_ids))
-        selection, physical, times, rates = prepare_physical_curves(
-            r.context,r.market,r.market_configuration.configuration_id,bindings,measure="LGM")
-        native_curves = {c.curve_id:c.resolve(r.context.asof) for c in r.market.curves}
-        market = _market(r,flows,native_curves)
-        native_bindings = _bindings(r,flows,market)
-        dates, path_ids = market.paths.grid.calendar_dates, market.paths.path_ids
-        if native_bindings.asof_fixing_treatment is not AsOfFixingTreatment.RESOLVED_AT_T0:
-            raise UnsupportedAnalyticsError("LGM AAD requires exact native event-grid fixing treatment")
         record = _GeometryRecorder(market,physical)
         for _ in iter_swap_path_contributions(flows,dates,record,native_bindings.observed_fixings,
                     native_bindings.index_periods,native_bindings.index_backfills,native_bindings.asof_fixing_treatment):

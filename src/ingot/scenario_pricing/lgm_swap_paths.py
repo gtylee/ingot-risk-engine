@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from math import isfinite
 from types import MappingProxyType
-from typing import Mapping, Sequence
+from typing import Mapping, Sequence, NamedTuple
 
 import numpy as np
 import QuantLib as ql
@@ -232,54 +232,98 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
         return _price_lgm_swap_path_marks(bindings)
 
 
-def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
-                                 index_periods, index_backfills, asof_fixing_treatment):
-    """Shared exact fixing/payment selection and coupon contributions.
+class ResolvedForwardSource(NamedTuple):
+    """The actual forecast valuation date and index period, including backfills."""
+    index: str
+    valuation_date: date
+    period: IndexPeriod
 
-    Market supplies forward and cashflow vectors. No array ownership or
-    materialization is assumed, so graph-bearing vectors are valid.
-    """
-    asof = dates[0]
+
+class ResolvedCouponTerm(NamedTuple):
+    """One live coupon on an exact date/trade, in native addition order."""
+    row: int
+    ordinal: int
+    flow: CashflowSpec
+    rate: float | ResolvedForwardSource
+    backfill_key: CashflowKey | None
+
+
+def _backfill_sources(cashflows, index_backfills):
     by_key = {}
     for flow in cashflows:
         by_key.setdefault((flow.trade_id, flow.leg_no, flow.cashflow_no), flow)
-    backfilled = {}
-    for key, update in index_backfills.items():
-        flow = by_key[key]
-        period = update.period
-        backfilled[key] = market.forward_rate(flow.index, update.update_date, period.value_date,
-                                               period.maturity_date, period.accrual)
+    return {
+        key: ResolvedForwardSource(by_key[key].index, update.update_date, update.period)
+        for key, update in index_backfills.items()
+    }
+
+
+def iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
+                             index_backfills, asof_fixing_treatment, *, backfill_sources=None):
+    """Resolve fixing/payment branches without touching any scenario vectors.
+
+    Terms are date-major, then original trade-major and coupon order; the
+    ordinal counts only live coupon contributions for each trade/date.
+    """
+    asof = dates[0]
+    backfill_sources = (_backfill_sources(cashflows, index_backfills)
+                        if backfill_sources is None else backfill_sources)
     by_trade = {}
     for flow in cashflows:
-        by_trade.setdefault(flow.trade_id, []).append(flow)
-    flows = tuple((flow, (flow.trade_id, flow.leg_no, flow.cashflow_no))
-                  for trade_flows in by_trade.values() for flow in trade_flows)
+        by_trade.setdefault(flow.trade_id, []).append(
+            (flow, (flow.trade_id, flow.leg_no, flow.cashflow_no)))
     for row, valuation_date in enumerate(dates):
-        for flow, key in flows:
-            if flow.pay_date <= valuation_date:
-                continue
-            if flow.fixed_rate is not None:
-                rate = flow.fixed_rate
-            else:
-                assert flow.index is not None and flow.fixing_date is not None
-                resolved_today = (flow.fixing_date == asof
-                    and (asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
-                     or valuation_date == asof and (flow.index, flow.fixing_date) in observed_fixings))
-                if flow.fixing_date < asof or resolved_today:
-                    rate = observed_fixings[(flow.index, flow.fixing_date)]
-                elif flow.fixing_date < valuation_date:
-                    try:
-                        rate = backfilled[key]
-                    except KeyError as exc:
-                        raise ValueError(f"missing ORE pseudo-fixing for swap coupon {key}") from exc
+        for trade_flows in by_trade.values():
+            ordinal = 0
+            for flow, key in trade_flows:
+                if flow.pay_date <= valuation_date:
+                    continue
+                backfill_key = None
+                if flow.fixed_rate is not None:
+                    rate = flow.fixed_rate
                 else:
-                    period = index_periods[key]
-                    rate = market.forward_rate(flow.index, valuation_date, period.value_date,
-                                               period.maturity_date, period.accrual)
-            amount = flow.notional * flow.accrual * (rate + flow.spread)
-            if flow.payer:
-                amount = -amount
-            yield flow.trade_id, row, market.cashflow_mark(flow.currency, amount, valuation_date, flow.pay_date)
+                    assert flow.index is not None and flow.fixing_date is not None
+                    resolved_today = (flow.fixing_date == asof
+                        and (asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+                             or valuation_date == asof and (flow.index, flow.fixing_date) in observed_fixings))
+                    if flow.fixing_date < asof or resolved_today:
+                        rate = observed_fixings[(flow.index, flow.fixing_date)]
+                    elif flow.fixing_date < valuation_date:
+                        try:
+                            rate = backfill_sources[key]
+                        except KeyError as exc:
+                            raise ValueError(f"missing ORE pseudo-fixing for swap coupon {key}") from exc
+                        backfill_key = key
+                    else:
+                        rate = ResolvedForwardSource(flow.index, valuation_date, index_periods[key])
+                yield ResolvedCouponTerm(row, ordinal, flow, rate, backfill_key)
+                ordinal += 1
+
+
+def _evaluate_forward(market, source):
+    index, valuation, period = source
+    return market.forward_rate(index, valuation, period.value_date,
+                               period.maturity_date, period.accrual)
+
+
+def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
+                                 index_periods, index_backfills, asof_fixing_treatment):
+    """Shared exact fixing/payment selection and coupon contributions."""
+    sources = _backfill_sources(cashflows, index_backfills)
+    # Preserve the native eager backfill evaluation order and errors.
+    backfilled = {key: _evaluate_forward(market, source) for key, source in sources.items()}
+    for term in iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
+            index_backfills, asof_fixing_treatment, backfill_sources=sources):
+        flow, rate = term.flow, term.rate
+        if term.backfill_key is not None:
+            rate = backfilled[term.backfill_key]
+        elif isinstance(rate, ResolvedForwardSource):
+            rate = _evaluate_forward(market, rate)
+        amount = flow.notional * flow.accrual * (rate + flow.spread)
+        if flow.payer:
+            amount = -amount
+        yield flow.trade_id, term.row, market.cashflow_mark(
+            flow.currency, amount, dates[term.row], flow.pay_date)
 
 
 def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
@@ -298,4 +342,5 @@ def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMark
 __all__ = [
     "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
     "build_lgm_swap_path_bindings", "price_lgm_swap_path_marks",
+    "ResolvedForwardSource", "ResolvedCouponTerm", "iter_resolved_swap_terms",
 ]

@@ -110,6 +110,12 @@ def evaluate_lgm_graph(plan, *, backend: NumericalBackend, zero_rates=None,
         rows[trade][row]=rows[trade][row]+value
     raw=backend.stack(tuple(backend.stack(rows[trade]).T for trade in plan.assignments.trade_ids))
     numeraires=market.numeraires()
+    return complete_lgm_graph(plan,backend,raw,numeraires,start,stop)
+
+
+def complete_lgm_graph(plan,backend,raw,numeraires,start,stop):
+    """Shared graph output/netting/profiles; raw mark producer is replaceable."""
+    n=len(plan.path_ids)
     deflated=raw/numeraires[None,:,:]
     backend.validate(deflated)
     raw_epe,raw_ene,depe,dene,cvas,dvas,net_marks=[],[],[],[],[],[],[]
