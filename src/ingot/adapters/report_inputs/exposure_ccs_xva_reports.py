@@ -80,8 +80,8 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
         ("RequestedAdjustments", "|".join(run.requested_adjustments)),
         ("DVA", "not requested by source XML"),
         ("T0Valuation", "ordinary pricing NPVs and ScenarioSimMarket cube NPVs are separate"),
-        ("T0OrdinaryVsCubeMaxAbsoluteDifferenceEUR",
-         f"{run.max_t0_ordinary_vs_cube_eur:.12g}"),
+        ("T0OrdinaryVsCubeMaxAbsoluteDifferenceBase",
+         f"{run.max_t0_ordinary_vs_cube_base:.12g}"),
         ("CreditProvenance", run.credit_provenance),
         ("NativeComparison", "saved scenario, raw-cube and trade-profile diagnostics; full XVA parity not established"),
     )

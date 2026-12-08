@@ -46,6 +46,8 @@ def build_original_exposure_ccs_reports(
         report_request = _source_analytics(root)
         asof = _source_asof(root)
         market = market or assemble_exposure_market(entrypoint)
+        if market.asof != asof or market.report_request != report_request:
+            raise ExposureCCSReportError("CCS report date or request differs from source market")
         portfolio_xml = market.source_files["portfolioFile"].read_bytes()
         conventions_xml = market.source_files["conventionsFile"].read_bytes()
         book = book or compile_exposure_ccs(portfolio_xml, conventions_xml)
@@ -75,7 +77,7 @@ def build_original_exposure_ccs_reports(
     results = tuple(_additional_results(contract, tuple(flow_by_trade[contract.trade_id]), asof)
                     for contract in book.contracts)
     base_currency = report_request.base_currency
-    if base_currency is None:
+    if base_currency is None or base_currency != diagnostic.base_currency:
         raise ExposureCCSReportError("raw CCS report request must configure NPV baseCurrency")
     cashflows = tuple(row for contract in book.contracts
                       for row in _cashflow_rows(contract, tuple(flow_by_trade[contract.trade_id]),

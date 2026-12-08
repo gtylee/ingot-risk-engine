@@ -39,7 +39,7 @@ class ExposureCCSLgmMarksCheckpoint:
     identity and are carried only as lineage.
     """
 
-    asof_npv_eur: Mapping[str, float]
+    asof_npv_base: Mapping[str, float]
     cashflow_ledger: tuple[CCSValuedFlow, ...]
     identity: ScenarioIdentity
     factor_order: tuple[str, ...]
@@ -50,7 +50,7 @@ class ExposureCCSLgmMarksCheckpoint:
     scope: str = "original_exposure_ccs_lgm_asof_marks_checkpoint_only"
 
     def __post_init__(self) -> None:
-        npvs = dict(self.asof_npv_eur)
+        npvs = dict(self.asof_npv_base)
         factors = tuple(self.factor_order)
         flows = tuple(self.cashflow_ledger)
         hashes = tuple(self.source_sha256)
@@ -66,7 +66,7 @@ class ExposureCCSLgmMarksCheckpoint:
                 or any(len(value) != 64 or any(c not in "0123456789abcdef" for c in value)
                        for _, value in hashes)):
             raise ValueError("CCS LGM checkpoint requires bound as-of marks, flows and source identity")
-        object.__setattr__(self, "asof_npv_eur", MappingProxyType(npvs))
+        object.__setattr__(self, "asof_npv_base", MappingProxyType(npvs))
         object.__setattr__(self, "cashflow_ledger", flows)
         object.__setattr__(self, "factor_order", factors)
         object.__setattr__(self, "source_sha256", hashes)
@@ -137,7 +137,7 @@ def build_original_exposure_ccs_lgm_marks_checkpoint(
         if diagnostic.source_sha256.get(name) != digest:
             raise UnsupportedInputError(f"CCS as-of pricing source differs from selected market {name}")
     return ExposureCCSLgmMarksCheckpoint(
-        diagnostic.npv_eur, diagnostic.flows, paths.identity,
+        diagnostic.npv_base, diagnostic.flows, paths.identity,
         calibrated_paths.factor_order, paths.model_spec_fingerprint,
         tuple(sorted({**diagnostic.source_sha256,
                       **{f"path:{name}": value for name, value in path_hashes.items()}}.items())),

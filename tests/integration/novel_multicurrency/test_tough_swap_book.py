@@ -204,15 +204,18 @@ def test_three_netting_set_mixed_swap_request_matches_native(original_sources, t
     _cube_parity(net,netref,constituent_error=constituent)
 
 
-def test_non_eur_usd_cross_currency_swap_scope_is_explicit(original_sources, tmp_path):
-    # Same four-ccy economic composition but different funding pairs.
-    a, b, run, trades = _paired_book(original_sources, tmp_path, include_non_usd_ccs=True)
-    assert run.returncode == 255
-    manifest = json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
-    assert manifest["complete"] is False
-    assert manifest["error"] == "source CCS valuation failed: bounded CCS pricing supports EUR/USD contracts only"
-    assert not manifest["computed_report_files"]
-    assert not (a/"Output/npv.csv").exists()
-    xva = _rows(b, "xva.csv", ("#TradeId", "NettingSetId"))
-    assert len(xva) == 16 and ("", "CPTY_A") in xva
-    assert all((t.get("id"), "CPTY_A") in xva for t in trades)
+def test_configured_non_eur_usd_cross_currency_swaps_match_native(original_sources,tmp_path):
+    a,b,run,trades=_paired_book(original_sources,tmp_path,include_non_usd_ccs=True)
+    assert run.returncode==0,run.stdout+run.stderr
+    manifest=json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is True
+    _deterministic(a,b,reset_count=1)
+    xva=_rows(a,"xva.csv",("#TradeId","NettingSetId"))
+    assert len(xva)==16 and xva==_rows(b,"xva.csv",("#TradeId","NettingSetId"))
+    assert all((t.get("id"),"CPTY_A") in xva for t in trades)
+    ids={t.get("id"):"CPTY_A" for t in trades}
+    dates=tuple(sorted(k[0] for k in _rows(b,"exposure_nettingset_CPTY_A.csv",("Date",))))
+    raw,native=(_cube(c,"rawcube.csv",ids,dates) for c in (a,b))
+    net,netref=(_cube(c,"netcube.csv",{"CPTY_A":""},dates) for c in (a,b))
+    _cube_parity(raw,native)
+    _cube_parity(net,netref,constituent_error=np.abs(raw-native).sum(axis=0))

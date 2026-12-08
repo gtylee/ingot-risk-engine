@@ -1,4 +1,4 @@
-"""Deterministic pricing diagnostic for the three unchanged Exposure CCS trades.
+"""Deterministic pricing diagnostic for configured cross-currency swaps.
 
 Future FX-linked notionals use the pinned ORE FxIndex settlement-date forward
 formula. This does not model stochastic FX/rate covariance or run requested XVA.
@@ -11,10 +11,12 @@ from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
+from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
@@ -38,8 +40,8 @@ class CCSValuedFlow:
     currency: str
     signed_amount_local: float
     discount_factor: float
-    fx_local_to_eur: float
-    present_value_eur: float
+    fx_local_to_base: float
+    present_value_base: float
     fixing_date: date | None = None
     rate: float | None = None
     source_fx_quote: float | None = None
@@ -48,15 +50,16 @@ class CCSValuedFlow:
 @dataclass(frozen=True)
 class ExposureCCSDiagnostic:
     flows: tuple[CCSValuedFlow, ...]
-    npv_eur: Mapping[str, float]
+    npv_base: Mapping[str, float]
     source_sha256: Mapping[str, str]
     max_forward_rate_residual: float
+    base_currency: str
     unfulfilled_analytics: tuple[str, ...] = (
         "curves", "simulation", "xva", "reset FX/rate covariance and stochastic convexity")
     scope: str = "deterministic_pricing_diagnostic_original_ccs_no_full_analytic_acceptance"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "npv_eur", MappingProxyType(dict(self.npv_eur)))
+        object.__setattr__(self, "npv_base", MappingProxyType(dict(self.npv_base)))
         object.__setattr__(self, "source_sha256", MappingProxyType(dict(self.source_sha256)))
 
 
@@ -101,11 +104,12 @@ def _rate(index_name: str, fixing_day: date, accrual_start: date,
     return float(forward), abs(float(forward - independent))
 
 
-def _reset_source_fx(reset, convention, asof: date, spot_usd_per_eur: float,
-                     eur_discount: ql.YieldTermStructure,
-                     usd_discount: ql.YieldTermStructure,
+def _reset_source_fx(reset, convention, asof: date, pricing,
                      fixings: Mapping[tuple[str, date], float]) -> float:
     fixing_day = reset.fixing_date
+    pair = (reset.fx_base_currency, reset.fx_quote_currency)
+    if pair != (convention.base_currency, convention.quote_currency):
+        raise ExposureCCSPricingError("FX reset orientation differs from selected convention")
     if fixing_day < asof:
         try:
             source = fixings[reset.source_fx_index, fixing_day]
@@ -114,19 +118,20 @@ def _reset_source_fx(reset, convention, asof: date, spot_usd_per_eur: float,
         if source <= 0:
             raise ExposureCCSPricingError("nonpositive historical FX fixing")
         return source
-    # ORE buildFxIndex resolves USD foreign -> EUR domestic, using its USD/EUR
-    # index and cross-currency discount curves. Spot is for the settlement date.
-    calendar = convention.fixing_calendar
-    spot_value = calendar.advance(calendar.adjust(_qd(asof)), convention.settlement_days, ql.Days)
-    fixing_value = calendar.advance(_qd(fixing_day), convention.settlement_days, ql.Days)
-    if fixing_value < spot_value or spot_usd_per_eur <= 0:
+    # FxIndex forecasts an oriented quote at settlement from the selected
+    # discount curves. No assumption about which currency is model domestic.
+    base, quote = pair
+    base_df, quote_df = pricing.discount_curves[base], pricing.discount_curves[quote]
+    spot = pricing.local_to(base, quote)
+    spot_date = _qd(convention.spot_value_date(asof))
+    value_date = _qd(convention.value_date(fixing_day))
+    if value_date < spot_date or spot <= 0:
         raise ExposureCCSPricingError("invalid FX forward value date or spot")
-    eur_per_usd = (1.0 / spot_usd_per_eur
-                   * usd_discount.discount(fixing_value) * eur_discount.discount(spot_value)
-                   / usd_discount.discount(spot_value) / eur_discount.discount(fixing_value))
-    if not isfinite(eur_per_usd) or eur_per_usd <= 0:
+    value = (spot * base_df.discount(value_date) * quote_df.discount(spot_date)
+             / base_df.discount(spot_date) / quote_df.discount(value_date))
+    if not isfinite(value) or value <= 0:
         raise ExposureCCSPricingError("nonpositive projected FX fixing")
-    return 1.0 / eur_per_usd if reset.fx_base_currency == "EUR" else eur_per_usd
+    return value
 
 
 def price_original_exposure_ccs(
@@ -140,9 +145,16 @@ def price_original_exposure_ccs(
         raise ExposureCCSPricingError("resolved Exposure CCS market identity differs")
     market.assert_sources_unchanged()
     validate_standard_index_conventions(market, lane="CCS pricing lane")
-    if set(market.product_types) != {"Swap"} or market.report_request.base_currency != "EUR":
-        raise ExposureCCSPricingError("bounded CCS pricing requires swaps and EUR valuation units")
+    base = market.report_request.base_currency
+    if set(market.product_types) != {"Swap"} or not base:
+        raise ExposureCCSPricingError("CCS pricing requires swaps and selected NPV currency")
     pricing = market.roles["pricing"]
+    # An externally supplied resolved assembly must not silently replace a
+    # chosen projection curve or source role, even by another valid curve.
+    raw_roles = resolve_market_roles(ET.fromstring(entrypoint.read_bytes()),
+                                     market.source_files["marketConfigFile"])
+    if pricing.selector != raw_roles["pricing"]:
+        raise ExposureCCSPricingError("CCS selected pricing role differs from configured raw source")
     if pricing.missing:
         raise ExposureCCSPricingError(f"unexpected selected market dependencies {pricing.missing}")
     portfolio = market.source_files["portfolioFile"].read_bytes()
@@ -155,22 +167,21 @@ def price_original_exposure_ccs(
     if (book.source_sha256 != market.source_sha256["portfolioFile"]
             or book.fx_convention_sha256 != market.source_sha256["conventionsFile"]):
         raise ExposureCCSPricingError("CCS contracts differ from source portfolio identity")
-    if any(set(contract.currencies) != {"EUR", "USD"} for contract in book.contracts):
-        raise ExposureCCSPricingError("bounded CCS pricing supports EUR/USD contracts only")
-    usd_selector = pricing.selector.objects["IndexForwardingCurves"].values.get("USD-LIBOR-6M")
-    usd6 = market.usd6m_projection_closure
-    if (usd_selector != "Yield/USD/USD6M" or usd6 is None
-            or usd6.asof != market.asof
-            or pricing.index_curves.get("USD-LIBOR-6M") is not usd6.usd6m):
-        raise ExposureCCSPricingError("USD6M source does not match selected projection role")
     projections = dict(pricing.index_curves)
-    fixings, fixing_digest, fixings_path = _source_fixings(market, book)
-    fx_indices = {c.reset_notional.source_fx_index for t in book.contracts
-                  for c in t.coupons if c.reset_notional}
+    fixings, fixing_digest, _fixings_path = _source_fixings(market, book)
+    fx_indices = {flow.reset_notional.source_fx_index
+                  for contract in book.contracts
+                  for flow in (*contract.coupons, *contract.principal_events)
+                  if flow.reset_notional}
     fx_conventions = resolve_ore_fx_fixing_conventions(conventions, fx_indices) if fx_indices else {}
-    eur_discount = pricing.discount_curves["EUR"]
-    usd_discount = pricing.discount_curves["USD"]
-    spot = pricing.fx_spots["EURUSD"]
+    required_curves = {currency for contract in book.contracts for currency in contract.currencies}
+    required_indices = {coupon.index for contract in book.contracts for coupon in contract.coupons if coupon.index}
+    if not required_curves <= set(pricing.discount_curves) or not required_indices <= set(projections):
+        raise ExposureCCSPricingError("CCS source-selected discount or projection curves are missing")
+    for currency in required_curves:
+        pricing.local_to(currency, base)
+    selected_references = {pricing.selector.objects["DiscountingCurves"].values[c] for c in required_curves}
+    selected_references |= {pricing.selector.objects["IndexForwardingCurves"].values[i] for i in required_indices}
     rows: list[CCSValuedFlow] = []
     residuals: list[float] = []
     previous_date = ql.Settings.instance().evaluationDate
@@ -187,7 +198,7 @@ def price_original_exposure_ccs(
                 if coupon.reset_notional is not None:
                     source_fx = _reset_source_fx(coupon.reset_notional,
                         fx_conventions[coupon.reset_notional.source_fx_index], market.asof,
-                        spot, eur_discount, usd_discount, fixings)
+                        pricing, fixings)
                     notional = coupon.reset_notional.amount(source_fx)
                 assert notional is not None
                 if coupon.index is None:
@@ -201,9 +212,8 @@ def price_original_exposure_ccs(
                     residuals.append(residual)
                     rate = forward + coupon.spread
                 signed = signed_coupon_amount(notional, coupon.accrual, rate, coupon.payer)
-                df = (eur_discount if coupon.currency == "EUR" else usd_discount).discount(
-                    _qd(coupon.payment_date))
-                fx = pricing.local_to_eur(coupon.currency)
+                df = pricing.discount_curves[coupon.currency].discount(_qd(coupon.payment_date))
+                fx = pricing.local_to(coupon.currency, base)
                 pv = discounted_cashflow_value(signed, df, fx)
                 rows.append(CCSValuedFlow(contract.trade_id,
                     f"{contract.trade_id}:{coupon.leg_no}:{coupon.number}:coupon", "coupon",
@@ -216,11 +226,10 @@ def price_original_exposure_ccs(
                 if principal.reset_notional is not None:
                     source_fx = _reset_source_fx(principal.reset_notional,
                         fx_conventions[principal.reset_notional.source_fx_index],
-                        market.asof, spot, eur_discount, usd_discount, fixings)
+                        market.asof, pricing, fixings)
                 signed = principal.signed_amount(source_fx)
-                df = (eur_discount if principal.currency == "EUR" else usd_discount).discount(
-                    _qd(principal.payment_date))
-                fx = pricing.local_to_eur(principal.currency)
+                df = pricing.discount_curves[principal.currency].discount(_qd(principal.payment_date))
+                fx = pricing.local_to(principal.currency, base)
                 rows.append(CCSValuedFlow(contract.trade_id, principal.event_id, "principal",
                     principal.payment_date, principal.currency, signed, df, fx,
                     discounted_cashflow_value(signed, df, fx),
@@ -231,13 +240,17 @@ def price_original_exposure_ccs(
             ql.IborCoupon.createAtParCoupons()
         else:
             ql.IborCoupon.createIndexedCoupons()
-    totals = {contract.trade_id: sum(row.present_value_eur for row in rows
+    totals = {contract.trade_id: sum(row.present_value_base for row in rows
                                      if row.trade_id == contract.trade_id)
               for contract in book.contracts}
     if not all(isfinite(value) for value in totals.values()):
         raise ExposureCCSPricingError("nonfinite CCS result")
     hashes = dict(market.source_sha256)
-    hashes.update({"portfolioFile": book.source_sha256, "fixingDataFile": fixing_digest,
-                   "USD6M_quote_keys": market.curve_quote_key_sha256["USD6M"]})
+    hashes.update({"portfolioFile": book.source_sha256, "fixingDataFile": fixing_digest})
+    for reference in selected_references:
+        digest = market.curve_quote_key_sha256.get(reference.rsplit("/", 1)[-1])
+        if digest:
+            hashes[f"curve_quote_keys:{reference}"] = digest
+    market.assert_sources_unchanged()
     return ExposureCCSDiagnostic(tuple(rows), totals, hashes,
-                                 max(residuals, default=0.0))
+                                 max(residuals, default=0.0), base)

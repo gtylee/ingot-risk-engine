@@ -22,17 +22,17 @@ def diagnostic():
 
 def test_raw_selected_market_and_dated_flow_reconciliation(diagnostic):
     assert len(diagnostic.flows) == 226
-    assert set(diagnostic.npv_eur) == {
+    assert set(diagnostic.npv_base) == {
         "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET"}
     assert all(flow.payment_date > date(2016, 2, 5) for flow in diagnostic.flows)
-    assert all(flow.present_value_eur == pytest.approx(
-        flow.signed_amount_local * flow.discount_factor * flow.fx_local_to_eur)
+    assert all(flow.present_value_base == pytest.approx(
+        flow.signed_amount_local * flow.discount_factor * flow.fx_local_to_base)
         for flow in diagnostic.flows)
-    for trade, total in diagnostic.npv_eur.items():
-        assert total == pytest.approx(sum(flow.present_value_eur for flow in diagnostic.flows
+    for trade, total in diagnostic.npv_base.items():
+        assert total == pytest.approx(sum(flow.present_value_base for flow in diagnostic.flows
                                           if flow.trade_id == trade), abs=1e-8)
     assert diagnostic.max_forward_rate_residual < 1e-12
-    assert "USD6M_quote_keys" in diagnostic.source_sha256
+    assert "curve_quote_keys:Yield/USD/USD6M" in diagnostic.source_sha256
     assert "xva" in diagnostic.unfulfilled_analytics
     assert "diagnostic" in diagnostic.scope
 
@@ -75,7 +75,7 @@ def test_at_par_coupon_and_corrected_source_valuations(diagnostic):
     by_id = {flow.flow_id: flow for flow in diagnostic.flows}
     assert by_id["CCSwap:0:16:coupon"].rate == pytest.approx(
         -0.000367969293829, abs=1e-15)
-    assert diagnostic.npv_eur == pytest.approx({
+    assert diagnostic.npv_base == pytest.approx({
         "CCSwap": -1_066_940.1359572657,
         "XCCY_Swap_EUR_USD": -20_880_020.288262807,
         "XCCY_Swap_EUR_USD_RESET": -19_582_998.606429365,
@@ -93,7 +93,7 @@ def test_diagnostic_reuses_selected_usd6m_object_and_rejects_alternate_role(monk
 
     monkeypatch.setattr(diagnostic_module, "assemble_exposure_market", unexpected_rebuild)
     result = price_original_exposure_ccs(ENTRY, market=market)
-    assert result.source_sha256["USD6M_quote_keys"] == market.curve_quote_key_sha256["USD6M"]
+    assert result.source_sha256["curve_quote_keys:Yield/USD/USD6M"] == market.curve_quote_key_sha256["USD6M"]
     assert market.roles["pricing"].index_curves["USD-LIBOR-6M"] is (
         market.usd6m_projection_closure.usd6m)
 
@@ -112,7 +112,7 @@ def test_diagnostic_reuses_selected_usd6m_object_and_rejects_alternate_role(monk
     alternate_roles = dict(market.roles)
     alternate_roles["pricing"] = alternate_pricing
     alternate_market = replace(market, roles=alternate_roles)
-    with pytest.raises(ValueError, match="USD6M source does not match selected projection role"):
+    with pytest.raises(ValueError, match="CCS selected pricing role differs from configured raw source"):
         price_original_exposure_ccs(ENTRY, market=alternate_market)
 
 
@@ -132,3 +132,29 @@ def test_global_coupon_mode_restored():
             ql.IborCoupon.createAtParCoupons()
         else:
             ql.IborCoupon.createIndexedCoupons()
+
+
+def test_non_reporting_fx_reset_uses_source_oriented_pair_and_settlement_curves():
+    from types import SimpleNamespace
+    from ingot.adapters.ore_exposure_market_types import ExposureRoleMarket
+    from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import _reset_source_fx
+    from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import LgmFXFixingConvention
+    from ingot.products.ccs import ResetNotional
+
+    asof = date(2026,3,2)
+    fixing = date(2026,6,2)
+    base, quote = "GBP","JPY"
+    convention=LgmFXFixingConvention("GBP/JPY",base,quote,ql.WeekendsOnly(),2)
+    curves={base: ql.FlatForward(ql.Date.from_date(asof),.03,ql.Actual365Fixed()),
+            quote: ql.FlatForward(ql.Date.from_date(asof),.01,ql.Actual365Fixed())}
+    # Include unrelated report-currency spots: they must not replace the
+    # configured directly observed fixing quote.
+    pricing=ExposureRoleMarket(SimpleNamespace(),curves,{},
+        {"GBPJPY":195.2,"EURGBP":.9,"EURJPY":175.}, {},())
+    reset=ResetNotional(base,1_000_000,"GBP/JPY","GBP/JPY",fixing,quote,base,quote)
+    # ResetNotional order is contract-specific; the forecast uses the
+    # oriented quote identity and both selected discount curves.
+    spot=ql.Date.from_date(convention.spot_value_date(asof))
+    value=ql.Date.from_date(convention.value_date(fixing))
+    expected=195.2*(curves[base].discount(value)/curves[base].discount(spot))/(curves[quote].discount(value)/curves[quote].discount(spot))
+    assert _reset_source_fx(reset,convention,asof,pricing,{})==pytest.approx(expected,abs=1e-12)

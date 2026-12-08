@@ -330,7 +330,7 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
     checkpoint = build_original_exposure_ccs_lgm_marks_checkpoint(assembly, paths)
     assert checkpoint.identity == scenarios.identity
     assert checkpoint.factor_order == market.requests.factor_order
-    assert set(checkpoint.asof_npv_eur) == {
+    assert set(checkpoint.asof_npv_base) == {
         "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET",
     }
     assert checkpoint.cashflow_ledger
@@ -367,7 +367,7 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
     marks = price_ccs_lgm_marks(bindings)
     assert marks.dates == scenarios.grid.calendar_dates
     assert marks.identity == scenarios.identity
-    assert set(marks.marks) == set(checkpoint.asof_npv_eur)
+    assert set(marks.marks) == set(checkpoint.asof_npv_base)
     assert all(values.shape == (len(scenarios.grid.calendar_dates), 8)
                and np.isfinite(values).all() for values in marks.marks.values())
     assert len(bindings.index_backfills) > 0
@@ -375,11 +375,11 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
     assert dict(marks.source_sha256)["source:fixingDataFile"] == fixing_digest
     t0_differences = {
         trade: float(marks.marks[trade][0, 0] - expected)
-        for trade, expected in checkpoint.asof_npv_eur.items()
+        for trade, expected in checkpoint.asof_npv_base.items()
     }
     assert min(map(abs, t0_differences.values())) > 100.0, t0_differences
     assert run.pricing_market.conditional_curve_grid == selected_market.scenario_curve_grid
-    for trade in checkpoint.asof_npv_eur:
+    for trade in checkpoint.asof_npv_base:
         np.testing.assert_allclose(
             marks.marks[trade][0], marks.marks[trade][0, 0], rtol=0, atol=0.0)
     assert paths.factor_order == market.requests.factor_order

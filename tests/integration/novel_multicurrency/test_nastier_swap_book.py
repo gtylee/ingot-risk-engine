@@ -58,7 +58,7 @@ def _pair(source, tmp, mode):
     return a, b, run
 
 
-def _deterministic(a, b):
+def _deterministic(a, b, *, flow_count=1723):
     npvs, _ = _matching_cells(a, b, "npv.csv", ("#TradeId",),
                              {"NPV": 8.1e-6, "NPV(Base)": 7.1e-6})
     assert len(npvs) == 32
@@ -79,7 +79,7 @@ def _deterministic(a, b):
     }
     known = {(f"Funding-USD-{tid}", "1", cf): bound for (tid, cf), bound in wrapped.items()}
     aa, bb = _rows(a, "flows.csv", FLOW_KEYS), _rows(b, "flows.csv", FLOW_KEYS)
-    assert aa.keys() == bb.keys() and len(aa) == 1723
+    assert aa.keys() == bb.keys() and len(aa) == flow_count
     limits = {**FLOW_TOL, "Amount": .000101, "PresentValue": 1.7e-6,
               "PresentValue(Base)": 1.5e-6, "fixingValue": 1.4e-9}
     residuals = []
@@ -220,37 +220,56 @@ def validate_multiple(a, b):
     assert np.all(ndiff <= nlim) and np.mean(ndiff) < .00024
 
 
-def validate_stretch(a, b, mode):
+def validate_pairs(a, b):
+    """Configured non-USD funding crosses, not a reporting-currency shortcut."""
+    manifest = json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is True
+    npvs = _deterministic(a,b,flow_count=1660)
+    xva = _rows(a,"xva.csv",("#TradeId","NettingSetId"))
+    assert len(xva)==33 and (a/"Output/xva.csv").read_bytes()==(b/"Output/xva.csv").read_bytes()
+    assert float(xva[("","CPTY_A")]["CVA"])==751633.95
+    ids={k[0]:row["NettingSet"] for k,row in npvs.items()}
+    net, ref = _matching_cells(a,b,"exposure_nettingset_CPTY_A.csv",("Date",),
+        {k:.010001 for k in ("EPE","ENE","BaselEE","BaselEEE","ExpectedCollateral",
+        "TimeWeightedBaselEPE","TimeWeightedBaselEEPE")} | {"PFE":.500001})
+    assert len(net)==243
+    # Sole measured half-euro PFE difference is far below one float32 ULP
+    # at its EUR60m magnitude. Do not widen the other date-specific bounds.
+    assert abs(float(net[("2030-08-05",)]["PFE"])-float(ref[("2030-08-05",)]["PFE"])) <= .500001
+    assert all(abs(float(row["PFE"])-float(ref[k]["PFE"])) <= .030001 for k,row in net.items()
+               if k != ("2030-08-05",))
+    dates=tuple(sorted(k[0] for k in net))
+    for tid in ids:
+        rows,_ = _matching_cells(a,b,f"exposure_trade_{tid}.csv",("Date",),
+            {k:1.000001 for k in ("EPE","ENE","PFE","BaselEE","BaselEEE",
+                                 "TimeWeightedBaselEPE","TimeWeightedBaselEEPE")})
+        assert len(rows)==243
+    raw,native=(_cube(c,"rawcube.csv",ids,dates,128) for c in (a,b))
+    stored,ref=(_cube(c,"netcube.csv",{"CPTY_A":""},dates,128) for c in (a,b))
+    assert raw.size==native.size==991264 and stored.size==ref.size==30977
+    diff=np.abs(raw-native)
+    assert np.all(diff<=np.abs(np.spacing(native.astype(np.float32))).astype(float)+.000101)
+    assert np.mean(diff)<.000014
+    ndiff=np.abs(stored-ref)
+    assert np.all(ndiff<=np.abs(np.spacing(ref.astype(np.float32))).astype(float)+.000101+diff.sum(axis=0))
+    assert np.mean(ndiff)<.00028
+
+
+def validate_active_scope(a,b):
     manifest = json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
     assert manifest["complete"] is False
-    npvs = _rows(b, "npv.csv", ("#TradeId",))
-    assert len(npvs) == 32
-    if mode == "pairs":
-        assert manifest["error"] == "source CCS valuation failed: bounded CCS pricing supports EUR/USD contracts only"
-        assert manifest["computed_report_files"] == []
-    else:
-        _deterministic(a, b)
-        reason = "CCS XVA route supports only inactive base-currency CSA with zero MPOR"
-        assert set(manifest["computed_report_files"]) == {"npv.csv", "additional_results.csv", "flows.csv"}
-        for name in ("simulation", "xva"):
-            artifact, = (v for v in manifest["artifacts"] if v["name"] == name)
-            assert artifact["status"] == "UNSUPPORTED" and artifact["blockers"] == [reason]
-    for filename in ("xva.csv", "rawcube.csv", "netcube.csv", "cube.csv.gz"):
+    _deterministic(a,b)
+    reason = "CCS XVA route supports only inactive base-currency CSA with zero MPOR"
+    assert set(manifest["computed_report_files"]) == {"npv.csv","additional_results.csv","flows.csv"}
+    for name in ("simulation","xva"):
+        artifact, = (v for v in manifest["artifacts"] if v["name"]==name)
+        assert artifact["status"]=="UNSUPPORTED" and artifact["blockers"]==[reason]
+    for filename in ("xva.csv","rawcube.csv","netcube.csv","cube.csv.gz"):
         assert not (a/"Output"/filename).exists()
-    xva = _rows(b, "xva.csv", ("#TradeId", "NettingSetId"))
-    expected = {"CPTY_A": 751633.95} if mode == "pairs" else {"CPTY_A": 21128.85}
-    assert len(xva) == 32+len(expected)
-    assert {net: float(row["CVA"]) for (trade, net), row in xva.items() if not trade} == expected
-    ids = {k[0]: v["NettingSet"] for k, v in npvs.items()}
-    assert set(ids.values()) == set(expected)
-    for nid in expected:
-        rows = _rows(b, f"exposure_nettingset_{nid}.csv", ("Date",))
-        assert len(rows) == 243
-        if mode == "active":
-            assert any(float(row["ExpectedCollateral"]) != 0 for row in rows.values())
-    dates = tuple(sorted(k[0] for k in rows))
-    assert _cube(b, "rawcube.csv", ids, dates, 128).size == 991264
-    assert _cube(b, "netcube.csv", {nid: "" for nid in expected}, dates, 128).size == 30977*len(expected)
+    xva = _rows(b,"xva.csv",("#TradeId","NettingSetId"))
+    assert len(xva)==33 and float(xva[("","CPTY_A")]["CVA"])==21128.85
+    rows=_rows(b,"exposure_nettingset_CPTY_A.csv",("Date",))
+    assert len(rows)==243 and any(float(row["ExpectedCollateral"]) != 0 for row in rows.values())
 
 
 def test_large_five_currency_native_cva(original_sources, tmp_path):
@@ -259,11 +278,16 @@ def test_large_five_currency_native_cva(original_sources, tmp_path):
     validate_primary(a, b)
 
 
-@pytest.mark.parametrize("mode", ("pairs", "active"))
-def test_large_native_valid_scope_exclusions(original_sources, tmp_path, mode):
-    a, b, run = _pair(original_sources, tmp_path, mode)
-    assert run.returncode == 255
-    validate_stretch(a, b, mode)
+def test_large_native_valid_active_csa_scope_exclusion(original_sources,tmp_path):
+    a,b,run=_pair(original_sources,tmp_path,"active")
+    assert run.returncode==255
+    validate_active_scope(a,b)
+
+
+def test_large_configured_pairs_native_cva(original_sources,tmp_path):
+    a,b,run=_pair(original_sources,tmp_path,"pairs")
+    assert run.returncode==0,run.stdout+run.stderr
+    validate_pairs(a,b)
 
 
 def test_large_multiple_netting_sets_native_cva(original_sources, tmp_path):

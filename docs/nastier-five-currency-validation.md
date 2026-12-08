@@ -63,7 +63,7 @@ treated as economic cashflow deviations.
 | Stretch | INGOT receipt | Fresh native evidence |
 |---|---|---|
 | Five legal netting agreements across three counterparties | Full deterministic, simulation and XVA manifest complete; all 37 XVA rows byte-identical | Five nets EUR106,605.39 / 381,031.54 / 102,788.62 / 23,038.18 / 0 CVA; complete 991,264 raw and 154,885 net marks |
-| EUR/GBP, EUR/CHF and EUR/JPY funding crosses added | Explicit EUR/USD-only CCS pricing rejection, no false report | All 32 trades priced, net CVA EUR751,633.95; complete 991,264 raw and 30,977 net marks |
+| EUR/GBP, EUR/CHF and EUR/JPY funding crosses added | Complete manifest; all 33 XVA rows and cashflows reconciled | All 32 trades priced, net CVA EUR751,633.95; complete 991,264 raw and 30,977 net marks |
 | Active EUR CSA, thresholds pay/receive EUR1.25m/0.75m, MTA EUR100k/200k, 2W MPOR | Deterministic complete; explicit inactive CSA/zero MPOR bound | Symmetric source-style XVA completes net CVA EUR21,128.85 (standalone CVA sum EUR3,012,970.77; netting + collateral effect), nonzero collateral profiles and full cube |
 
 Native origin of `calculationType=Symmetric` is
@@ -109,5 +109,27 @@ absolute errors EUR0.0000111144 and EUR0.0000481073 respectively.
 All 5 x 243 net and 32 x 243 trade exposure rows and inactive side reports
 are compared. One EPE cell for CPTY_B_ALT on 2023-10-05 differs by 2 cents
 (133,792.88 vs 133,792.86); all other report cells use the prior bounds.
-The separate active-CSA and arbitrary-pair variants remain independent
-scope boundaries until their own validated implementation.
+The active-CSA variant remains a separate capability boundary.
+
+
+## Configured CCS currencies
+
+The same raw source now supports alternate funding currency contracts:
+EUR/GBP, EUR/CHF and EUR/JPY alongside EUR/USD. The deterministic adapter
+uses the actual role's discount curve for each leg, the named projection
+index and explicit source FX quote direction. Reset notionals use the
+selected index's settlement date and two source curve discount ratios,
+independent of the reporting currency. The raw market-selection contract is
+revalidated rather than assuming a single USD projection object or curve ID.
+Result units and source lineages use the selected reporting base throughout.
+
+The 32-trade alternate-pair native comparison reconciles all 32 NPVs, 1,660
+cashflows, 1,004 additional result cells and byte-identical 33-row XVA.csv.
+Net CVA is EUR751,633.95. All 991,264 raw and 30,977 net cube coordinates agree
+within native float32 ULP, CSV rounding and constituent error. Raw maximum
+difference EUR1 (MAE EUR0.0000136693); net maximum difference EUR2
+(MAE EUR0.000277309). One PFE cell on 2030-08-05 differs EUR0.50 on EUR60.15m,
+well below one float32 ULP; the test binds the exception to that one date.
+All other profile cells retain their preceding bounds. These are vanilla
+pair crossings on an existing configured five-currency model, not a claim
+of unvalidated model currencies or unsupported CCS contract terms.

@@ -48,11 +48,8 @@ def _source_analytics(root: ET.Element):
                 or npv.parameter("additionalResultsReportPrecision") != "12"):
             raise ExposureCCSReportError(
                 "raw CCS request must enable NPV additionalResults and cashflow reports")
-        if request.base_currency != "EUR":
-            raise ExposureCCSReportError(
-                f"the pinned Exposure CCS report route supports only EUR base currency, "
-                f"not {request.base_currency!r}"
-            )
+        if not request.base_currency:
+            raise ExposureCCSReportError("CCS report requires selected baseCurrency")
         if (npv.output_file("npv.csv") != "npv.csv"
                 or cashflow.output_file("flows.csv") != "flows.csv"):
             raise ExposureCCSReportError("raw CCS report output names differ from the pinned contract")
@@ -68,8 +65,6 @@ def _source_asof(root: ET.Element) -> date:
         value = date.fromisoformat(nodes[0].text.strip())
     except ValueError as exc:
         raise ExposureCCSReportError("raw CCS as-of date is invalid") from exc
-    if value != date(2016, 2, 5):
-        raise ExposureCCSReportError("only the pinned original Exposure CCS as-of date is supported")
     return value
 
 def _source_day_counters(portfolio_xml: bytes, book: CCSContractBook
@@ -198,11 +193,11 @@ def _additional_results(
             leg_flows[event.leg_no].append(flow)
 
     npv_currency = contract.currencies[0]
-    factors = {flow.fx_local_to_eur for flow in contract_flows if flow.currency == npv_currency}
+    factors = {flow.fx_local_to_base for flow in contract_flows if flow.currency == npv_currency}
     if not factors:
         raise ExposureCCSReportError(f"no computed {npv_currency} flow anchors {contract.trade_id} NPV currency")
-    npv_to_eur = next(iter(factors))
-    if any(not isclose(value, npv_to_eur, rel_tol=1e-12, abs_tol=1e-14) for value in factors):
+    npv_to_base = next(iter(factors))
+    if any(not isclose(value, npv_to_base, rel_tol=1e-12, abs_tol=1e-14) for value in factors):
         raise ExposureCCSReportError("source NPV-currency FX differs across computed cashflows")
 
     fields: dict[str, NativeAdditionalResult] = {}
@@ -249,7 +244,7 @@ def _additional_results(
         # CurrencySwap::legNPV is in the trade's NPV currency; legNPVCCY is local.
         local_pv = sum(flow.signed_amount_local * flow.discount_factor
                        for flow in leg_flows[leg_no])
-        base_pv = sum(flow.present_value_eur for flow in leg_flows[leg_no]) / npv_to_eur
+        base_pv = sum(flow.present_value_base for flow in leg_flows[leg_no]) / npv_to_base
         put(f"legNPV[{label}]", "double", base_pv)
         put(f"legNPVCCY[{label}]", "double", local_pv)
         raw_amount = coupon_flow.signed_amount_local * (-1.0 if coupon.payer else 1.0)

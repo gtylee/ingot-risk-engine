@@ -119,7 +119,7 @@ def zero_vol_path_values(setup):
 def test_zero_vol_limit_matches_independent_deterministic_ccs(zero_vol_path_values):
     setup, paths, values = zero_vol_path_values
     book, curves, projections, market, spot, deterministic = setup
-    for trade, npv in deterministic.npv_eur.items():
+    for trade, npv in deterministic.npv_base.items():
         np.testing.assert_allclose(values.marks_eur[trade][0], npv, rtol=0, atol=2e-6)
         assert np.max(np.abs(values.marks_eur[trade]
                              - values.marks_eur[trade][:, :1])) < 2e-8

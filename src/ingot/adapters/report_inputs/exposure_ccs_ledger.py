@@ -56,8 +56,8 @@ def _cashflow_rows(
         local_pv = flow.signed_amount_local * flow.discount_factor
         accrued = _accrued_amount(coupon, day_counters[(contract.trade_id, coupon.leg_no)],
                                   notional, flow.rate, asof)
-        if (flow.discount_factor <= 0 or flow.fx_local_to_eur <= 0
-                or not isclose(local_pv * flow.fx_local_to_eur, flow.present_value_eur,
+        if (flow.discount_factor <= 0 or flow.fx_local_to_base <= 0
+                or not isclose(local_pv * flow.fx_local_to_base, flow.present_value_base,
                                rel_tol=1e-12, abs_tol=2e-8)):
             raise ExposureCCSReportError("CCS report cashflow value does not reconcile to local and base ledger")
         rows.append(OreCashflowReportRow(
@@ -70,8 +70,8 @@ def _cashflow_rows(
             fixing_date=coupon.fixing_date,
             fixing_value=flow.rate - coupon.spread if coupon.index is not None else None,
             notional=notional, discount_factor=flow.discount_factor,
-            present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_eur,
-            present_value_base=flow.present_value_eur, base_currency=base_currency,
+            present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_base,
+            present_value_base=flow.present_value_base, base_currency=base_currency,
         ))
 
     for event in contract.principal_events:
@@ -83,8 +83,8 @@ def _cashflow_rows(
             continue
         fixing_date, fixing_value = _principal_fixing(event, flow)
         local_pv = flow.signed_amount_local * flow.discount_factor
-        if (flow.discount_factor <= 0 or flow.fx_local_to_eur <= 0
-                or not isclose(local_pv * flow.fx_local_to_eur, flow.present_value_eur,
+        if (flow.discount_factor <= 0 or flow.fx_local_to_base <= 0
+                or not isclose(local_pv * flow.fx_local_to_base, flow.present_value_base,
                                rel_tol=1e-12, abs_tol=2e-8)):
             raise ExposureCCSReportError("CCS principal value does not reconcile to local and base ledger")
         rows.append(OreCashflowReportRow(
@@ -95,8 +95,8 @@ def _cashflow_rows(
             accrual=None, accrual_start=None, accrual_end=None,
             accrued_amount=None, fixing_date=fixing_date, fixing_value=fixing_value,
             notional=None, discount_factor=flow.discount_factor,
-            present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_eur,
-            present_value_base=flow.present_value_eur, base_currency=base_currency,
+            present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_base,
+            present_value_base=flow.present_value_base, base_currency=base_currency,
         ))
 
     # The native report loops the portfolio's ordered trade map, then leg and cashflow.

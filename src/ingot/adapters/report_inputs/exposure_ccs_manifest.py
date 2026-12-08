@@ -55,13 +55,13 @@ def _npv_rows(assembly, book, diagnostic):
         notional = current[0].fixed_notional if current else (
             first.fixed_notional if asof < first.accrual_start else 0.0)
         currency = first.currency
-        fx_values = {flow.fx_local_to_eur for flow in diagnostic.flows
+        fx_values = {flow.fx_local_to_base for flow in diagnostic.flows
                      if flow.trade_id == contract.trade_id and flow.currency == currency}
         if len(fx_values) != 1 or min(fx_values) <= 0:
             raise ValueError("first-leg NPV currency has no unique source FX conversion")
         fx = next(iter(fx_values))
         maturity = max(flow.payment_date for flow in (*contract.coupons, *contract.principal_events))
-        npv_base = diagnostic.npv_eur[contract.trade_id]
+        npv_base = diagnostic.npv_base[contract.trade_id]
         rows.append(OreNpvReportRow(
             contract.trade_id, "Swap", maturity,
             dc.yearFraction(ql.Date.from_date(asof), ql.Date.from_date(maturity)),
@@ -107,7 +107,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
     npvs = (*_npv_rows(assembly, book.cross_currency, population.diagnostic), *local.npv)
     if {row.trade_id for row in npvs} != set(book.trade_ids):
         raise ValueError("ordinary swap pricing did not resolve every portfolio trade")
-    ordinary = {**population.diagnostic.npv_eur, **{row.trade_id: row.npv_base for row in local.npv}}
+    ordinary = {**population.diagnostic.npv_base, **{row.trade_id: row.npv_base for row in local.npv}}
     npv_name = active["npv"].output_file("npv.csv")
     publish("npv", "npv", {npv_name: render_ore_npv_report(
         sorted(npvs, key=lambda row: row.trade_id), number_format=OreNpvNumberFormat.SOURCE_FIXED)})
@@ -149,7 +149,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
             block("simulation", "simulation", (cube_name, scenario_name), str(exc))
             block("xva", "xva", (raw_name, net_name, "xva.csv"), str(exc))
         else:
-            if dict(run.ordinary_pricing_t0_npv_eur) != ordinary:
+            if dict(run.ordinary_pricing_t0_npv_base) != ordinary:
                 raise ValueError("ordinary and scenario pricing source assembly differed")
             try:
                 cube_text, scenario_text = render_lgm_simulation_artifacts(

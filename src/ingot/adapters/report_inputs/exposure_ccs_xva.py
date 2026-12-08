@@ -41,9 +41,9 @@ class ExposureCCSXvaRun:
     entrypoint: Path
     market_run: ExposureCCSLgmRun
     trade_book: ExposureSwapPortfolio
-    ordinary_pricing_t0_npv_eur: Mapping[str, float]
-    scenario_market_cube_t0_npv_eur: Mapping[str, float]
-    max_t0_ordinary_vs_cube_eur: float
+    ordinary_pricing_t0_npv_base: Mapping[str, float]
+    scenario_market_cube_t0_npv_base: Mapping[str, float]
+    max_t0_ordinary_vs_cube_base: float
     raw_marks: ExposureLinearPortfolioMarks
     raw_cube: TradeMarkCube
     discounted_cube: DiscountedMarkCube
@@ -68,15 +68,15 @@ class ExposureCCSXvaRun:
         identity = self.market_run.generated_paths.scenarios.identity
         ids = self.trade_book.trade_ids
         ordinary_t0 = {str(name): float(value)
-                       for name, value in self.ordinary_pricing_t0_npv_eur.items()}
+                       for name, value in self.ordinary_pricing_t0_npv_base.items()}
         cube_t0 = {str(name): float(value)
-                   for name, value in self.scenario_market_cube_t0_npv_eur.items()}
+                   for name, value in self.scenario_market_cube_t0_npv_base.items()}
         if (self.scope != _RUN_SCOPE or not ids or len(set(ids)) != len(ids)
                 or set(ordinary_t0) != set(ids) or set(cube_t0) != set(ids)
                 or not np.isfinite(tuple(ordinary_t0.values())).all()
                 or not np.isfinite(tuple(cube_t0.values())).all()
-                or not np.isfinite(self.max_t0_ordinary_vs_cube_eur)
-                or self.max_t0_ordinary_vs_cube_eur < 0.0
+                or not np.isfinite(self.max_t0_ordinary_vs_cube_base)
+                or self.max_t0_ordinary_vs_cube_base < 0.0
                 or not isinstance(self.raw_marks, ExposureLinearPortfolioMarks)
                 or self.raw_marks.identity != identity
                 or self.raw_marks.model_spec_fingerprint != self.market_run.pricing_market.paths.model_spec_fingerprint
@@ -113,7 +113,7 @@ class ExposureCCSXvaRun:
         if (any(cube_t0[trade] != float(self.raw_cube.marks[index][0][0])
                 for index, trade in enumerate(ids))
                 or max((abs(ordinary_t0[trade] - cube_t0[trade]) for trade in ids),
-                       default=0.0) != self.max_t0_ordinary_vs_cube_eur):
+                       default=0.0) != self.max_t0_ordinary_vs_cube_base):
             raise ValueError("ordinary pricing and scenario-market cube T0 values were conflated")
         discounts = tuple(float(value) for value in self.base_currency_discount_factors)
         if (len(discounts) != len(self.raw_cube.dates)
@@ -133,8 +133,8 @@ class ExposureCCSXvaRun:
         object.__setattr__(self, "profiles_by_netting_set", MappingProxyType(profiles))
         object.__setattr__(self, "profiles_by_trade", MappingProxyType(trade_profiles))
         object.__setattr__(self, "source_sha256", hashes)
-        object.__setattr__(self, "ordinary_pricing_t0_npv_eur", MappingProxyType(ordinary_t0))
-        object.__setattr__(self, "scenario_market_cube_t0_npv_eur", MappingProxyType(cube_t0))
+        object.__setattr__(self, "ordinary_pricing_t0_npv_base", MappingProxyType(ordinary_t0))
+        object.__setattr__(self, "scenario_market_cube_t0_npv_base", MappingProxyType(cube_t0))
         object.__setattr__(self, "requested_adjustments", tuple(self.requested_adjustments))
         object.__setattr__(self, "base_currency_discount_factors", discounts)
 
@@ -162,7 +162,7 @@ def build_original_exposure_ccs_xva(
         raise UnsupportedInputError("CCS XVA reporting currency differs from configured model measure")
     deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly, book=book.cross_currency)
     local_reports = price_local_exposure_swaps(assembly, book.ordinary)
-    ordinary_t0_npvs = {**deterministic.npv_eur, **{r.trade_id: r.npv_base for r in local_reports.npv}}
+    ordinary_t0_npvs = {**deterministic.npv_base, **{r.trade_id: r.npv_base for r in local_reports.npv}}
     if set(ordinary_t0_npvs) != set(raw_cube.trade_ids):
         raise UnsupportedInputError("CCS deterministic and pathwise time-zero trades differ")
     cube_t0_npvs = {
@@ -228,9 +228,9 @@ def build_original_exposure_ccs_xva(
         entrypoint=assembly.entrypoint,
         market_run=market_run,
         trade_book=book,
-        ordinary_pricing_t0_npv_eur=ordinary_t0_npvs,
-        scenario_market_cube_t0_npv_eur=cube_t0_npvs,
-        max_t0_ordinary_vs_cube_eur=max_t0_difference,
+        ordinary_pricing_t0_npv_base=ordinary_t0_npvs,
+        scenario_market_cube_t0_npv_base=cube_t0_npvs,
+        max_t0_ordinary_vs_cube_base=max_t0_difference,
         raw_marks=raw_marks,
         raw_cube=raw_cube,
         discounted_cube=stored,

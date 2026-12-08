@@ -59,7 +59,7 @@ class ExposureCCSReportPopulation:
             raise ExposureCCSReportError("CCS report populations must contain computed rows")
         if self.additional_results_precision != 12:
             raise ExposureCCSReportError("original Exposure CCS additional-results precision must be 12")
-        ids = {trade_id for trade_id in self.diagnostic.npv_eur}
+        ids = {trade_id for trade_id in self.diagnostic.npv_base}
         if ({item.trade_id for item in results} != ids
                 or {item.trade_id for item in cashflows} != ids):
             raise ExposureCCSReportError("CCS report trade membership differs from computed valuation")

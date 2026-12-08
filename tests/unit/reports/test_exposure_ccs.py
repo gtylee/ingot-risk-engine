@@ -25,15 +25,16 @@ ENTRY = Path(
 
 
 @pytest.mark.skipif(not ENTRY.is_file(), reason="pinned raw Exposure CCS entrypoint unavailable")
-def test_alternate_source_report_base_fails_before_ccs_valuation(tmp_path):
+def test_alternate_source_report_base_is_selected_not_hardwired():
+    from ingot.adapters.report_inputs.exposure_ccs_results import _source_analytics
     root = ET.parse(ENTRY).getroot()
     parameter = root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']")
     assert parameter is not None
     parameter.text = "USD"
-    altered = tmp_path / "ore_ccs.xml"
-    ET.ElementTree(root).write(altered, encoding="utf-8", xml_declaration=True)
-    with pytest.raises(ExposureCCSReportError, match="supports only EUR base currency, not 'USD'"):
-        build_original_exposure_ccs_reports(altered)
+    assert _source_analytics(root).base_currency == "USD"
+    parameter.text = ""
+    with pytest.raises(ExposureCCSReportError):
+        _source_analytics(root)
 
 
 @pytest.fixture(scope="module")
@@ -164,11 +165,11 @@ def test_native_additional_results_are_computed_in_source_currency(population):
     for trade_id, result_set in result_sets.items():
         flows = diagnostic_by_trade[trade_id]
         npv_currency = "EUR" if trade_id == "CCSwap" else "USD"
-        npv_to_eur = next(flow.fx_local_to_eur for flow in flows if flow.currency == npv_currency)
+        npv_to_base = next(flow.fx_local_to_base for flow in flows if flow.currency == npv_currency)
         for original_leg in (0, 1):
             leg_flows = [flow for flow in flows if int(flow.flow_id.split(":")[1]) == original_leg]
             expected_local = sum(flow.signed_amount_local * flow.discount_factor for flow in leg_flows)
-            expected_npv_currency = sum(flow.present_value_eur for flow in leg_flows) / npv_to_eur
+            expected_npv_currency = sum(flow.present_value_base for flow in leg_flows) / npv_to_base
             assert result_set.trade_data[f"legNPVCCY[{original_leg + 1}]"].value == pytest.approx(
                 expected_local, abs=2e-8,
             )
