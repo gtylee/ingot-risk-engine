@@ -69,3 +69,44 @@ def test_original_capfloor_raw_risk_native_precision(result):
         factor=next((f.shift for f in trade.repricing.factors if _label(f.shift)==row["Factor_1"]),None)
         if factor and factor.key.kind=="OPTIONLET_VOLATILITY":
             assert result.reported_shift_overrides[factor.key]==pytest.approx(float(row["ShiftSize_1"]),abs=1e-12)
+
+
+def test_source_capfloor_par_vol_block_and_native_trade_deltas(result):
+    from ingot.adapters.risk_inputs.market_risk_capfloor_par import build_market_risk_capfloor_par
+    import numpy as np
+    import hashlib,json
+
+    par=build_market_risk_capfloor_par(result)
+    assert len(par.raw_keys)==len(result.aligned.jacobian.raw_keys)+60
+    assert par.raw_keys==par.par_keys
+    n=len(result.aligned.jacobian.raw_keys)
+    matrix=np.asarray(par.values)
+    assert np.array_equal(matrix[:n,:n],np.asarray(result.aligned.jacobian.values))
+    assert np.array_equal(matrix[n:,:n],np.zeros_like(matrix[n:,:n]))
+    assert par.condition<100.
+    assert par.maximum_linear_residual<1e-8
+    assert dict(par.source_sha256)==dict(result.aligned.source_sha256)
+    labels={s.key:f"{s.label.ore_type}/{s.label.name}/{s.label.index}" for s in par.shifts}
+    native={row["#ParKey"]:float(row["BaseParRate"]) for row in csv.DictReader(REFERENCE.with_name("scenario_par_rates.csv").open())}
+    for key in par.raw_keys[n:]:
+        assert par.par_rates[key]==pytest.approx(native[labels[key]],abs=3.3e-12)
+    # Saved ORE tree lacks the par sensitivity report. This small fixture
+    # is extracted from an independent native source-only selective run.
+    fixture=Path(__file__).resolve().parents[2]/"fixtures/ore_market_risk_capfloor"
+    report=fixture/"native_parsensitivity.csv"
+    provenance=json.loads((fixture/"native_provenance.json").read_text())
+    assert hashlib.sha256(report.read_bytes()).hexdigest()==provenance["selected_fixture_sha256"]
+    trades={t.trade_id:t for t in result.trades}
+    actual={}
+    for tid,values in par.par_delta_pnl.items():
+        raw_labels={f.shift.key:_label(f.shift) for f in trades[tid].repricing.factors}
+        actual.update({(tid,raw_labels[k]):v for k,v in values.items()})
+    rows=list(csv.DictReader(report.open()))
+    assert len(rows)==148
+    keys={(r["#TradeId"],r["Factor_1"]) for r in rows}
+    assert all(abs(actual[k])<.005 for k in set(actual)-keys)
+    for r in rows:
+        key=(r["#TradeId"],r["Factor_1"])
+        value=actual[key]
+        assert value==pytest.approx(float(r["Delta"]),abs=.005001), key
+        assert value*trades[key[0]].base_to_trade==pytest.approx(float(r["Delta(Trade)"]),abs=.005001),key

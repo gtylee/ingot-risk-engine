@@ -34,3 +34,37 @@ native CSV displayed shifts are zero, and others display another node's
 base vol. These report-only overrides are explicit and never alter the
 semantic shift or calculation. Native term-volatility par conversion is
 not asserted by this raw-risk checkpoint.
+
+## Native par term-volatility conversion
+
+Each configured optionlet sensitivity expiry/strike has a native cap or floor
+par helper (`MakeCapFloor`, first caplet excluded). The helper uses the same
+source-aligned simulation discount and projection curves, constructs its
+native (out-of-the-money) instrument type at the base state, and then implies
+flat normal volatilities from the simulated optionlet curve. The native
+NewtonSafe solver uses a 1e-6 volatility accuracy, initial guess 0.01 and
+explicit normal-volatility brackets; we reject an unresolved quote rather
+than silently using the initial guess.
+
+The source-derived block preserves the exact 112×112 aligned rate Jacobian
+and adds 60 term-volatility helper axes. Own-currency discount and projection
+nodes also affect those par cap/floor quotes. Volatility shifts cannot affect
+rate par instruments, and another currency's optionlet surface cannot affect
+a helper. The complete 172×172 system has condition number 99.54 and maximum
+linear solve residual 4.66e-10. It is assembled using source bumps and solved
+without forming an inverse. Against independent native:
+
+- All 60 flat normal par volatility base quotes agree within 3.11e-12.
+- All 148 native par sensitivity rows for the four cap/floor trades match
+  reporting-currency and trade-currency printed cents. The largest difference
+  from the rounded native reporting-currency values is 0.004996.
+- `tests/fixtures/ore_market_risk_capfloor` captures only the 148 selected
+  independent par report rows and their producer/source provenance, because
+  the older saved ORE example does not include a par sensitivity CSV. The
+  fixture is used by tests only; calculation has no access to it.
+
+The raw valuation's `par_complete=False` refers to its own rate-only
+placeholder output. Consumers must call `build_market_risk_capfloor_par` and
+use its coupled block, or merge that block with the other source-identical
+mixed-asset par contributions. Do not publish the raw placeholder as native
+term-volatility par conversion.

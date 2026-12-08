@@ -1,0 +1,26 @@
+{
+  "native_version": "1.8.15.0",
+  "native_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "producer": "independent selected MarketRisk raw source run, 2026-12-08; portfolio filtered to 11 rates/FX products",
+  "entrypoint": "Examples/MarketRisk/Input/ore_sensi.xml",
+  "source_sha256": {
+    "Examples/MarketRisk/Input/ore_sensi.xml": "7212da4215ee52006c6986cc1d4996c04acaf4bcfb057b23a527d4f9839d14a7",
+    "Examples/MarketRisk/Input/portfolio_parsensi.xml": "a2026ac5421c2659b0ff8edb5866f1eff304107f0bc831b5bf3a9e8502072e02",
+    "Examples/MarketRisk/Input/pricingengine.xml": "f3a9b29433252b3f44153f2934a9d42afd075398e5f474aee2cf99c78fb4ac80",
+    "Examples/MarketRisk/Input/sensitivity.xml": "d136854b27cb558a386f3c832ddc45d1ee87cc62d906f8b4466caf2dac0b5dc2",
+    "Examples/MarketRisk/Input/simulation.xml": "2e15dc28445e5b4245c9fa5bb91738321127b15187e8ba2ab36ab223db99d134",
+    "Examples/MarketRisk/Input/todaysmarket.xml": "8ce08214d2a41852cde547832fa80929d7bfb52baab2bd484c9066991a398660",
+    "Examples/Input/calendaradjustment.xml": "8d5c294b08b95f3c0e43fbcd887b34bcb27da31006f6e4d79a7e27d21913ea5c",
+    "Examples/Input/conventions.xml": "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef",
+    "Examples/Input/currencies.xml": "7faf3f5a7a812133acf95c5c24a926c81f87684ab8c49223a9f59673fdfa548e",
+    "Examples/Input/curveconfig.xml": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f",
+    "Examples/Input/pricingengine.xml": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
+    "Examples/Input/todaysmarket.xml": "efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433",
+    "Examples/Input/market_20160205.txt": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
+    "Examples/Input/fixings_20160205.txt": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7"
+  },
+  "complete_report_sha256": "74cfac04c21d5962339e7eecf1b5e0298c4e3c43b8e49df5b71629849ee00a5d",
+  "selected_fixture_sha256": "1cfcc039ffa108a6cb6dde1e987dd6ea8c34885703595c27baa4659195d312a0",
+  "trade_count": 4,
+  "report_rows": 148
+}
