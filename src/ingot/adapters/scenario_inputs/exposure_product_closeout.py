@@ -131,8 +131,8 @@ def ccs_closeout_inputs(
     if any(row.trade_id not in trade_id_set for row in values.ledger):
         raise ValueError("CCS paid flow references an unpriced source trade")
     source_hashes = dict(values.source_sha256)
-    if (source_hashes.get("portfolio_ccs.xml") != book.source_sha256
-            or source_hashes.get("fx_conventions.xml") != book.fx_convention_sha256):
+    if (source_hashes.get("portfolioFile") != book.source_sha256
+            or source_hashes.get("conventionsFile") != book.fx_convention_sha256):
         raise ValueError("CCS marks are not bound to the selected source contract book")
     if (values.identity.measure != DOMESTIC_BANK_ACCOUNT
             or values.identity.base_currency != values.identity.measure_currency

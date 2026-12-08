@@ -47,7 +47,7 @@ def _source_values():
         (("EUR-EURIBOR-3M", "eur3m"), ("EUR-EURIBOR-6M", "eur6m"),
          ("USD-LIBOR-6M", "usd6m")),
         "c" * 64, np.ones((3, 2)),
-        (("fx_conventions.xml", "b" * 64), ("portfolio_ccs.xml", "a" * 64)))
+        (("conventionsFile", "b" * 64), ("portfolioFile", "a" * 64)))
     return book, values
 
 
