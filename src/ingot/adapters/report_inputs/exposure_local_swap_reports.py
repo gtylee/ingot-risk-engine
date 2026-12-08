@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio
 from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
@@ -98,6 +99,7 @@ def price_local_exposure_swaps(assembly, portfolio: OreTermSwapPortfolio | None)
     if (portfolio.conventions_sha256 != assembly.source_sha256["conventionsFile"]
             or any(value != assembly.source_sha256.get(key) for key, value in portfolio.source_sha256)):
         raise UnsupportedInputError("same-currency swap book changed source identity")
+    history = load_exposure_fixings(assembly)
     role = assembly.roles["pricing"]
     asof, base = assembly.asof, assembly.report_request.base_currency
     rows, npv, additional = [], [], []
@@ -110,8 +112,8 @@ def price_local_exposure_swaps(assembly, portfolio: OreTermSwapPortfolio | None)
             curve = role.discount_curves[f.currency]
             fixing = None
             if f.index is not None:
-                if f.fixing_date < asof or (f.index, f.fixing_date) in portfolio.observed_fixings and f.fixing_date == asof:
-                    fixing = portfolio.observed_fixings[f.index, f.fixing_date]
+                if f.fixing_date < asof:
+                    fixing = history[f.index, f.fixing_date]
                 else:
                     projection = role.index_curves[f.index]
                     period = _coupon_period(portfolio.ibor_indices[f.index], f,

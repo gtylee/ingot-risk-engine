@@ -7,6 +7,7 @@ from typing import Mapping
 
 import numpy as np
 
+from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 from ingot.products.ccs import CCSContract, CCSCoupon, CCSPrincipalEvent, ResetNotional
 from .ccs_lgm_types import (
     CouponKey, FixingKey, LgmCCSCashflowPathLedger, LgmCCSPathBindings,
@@ -57,7 +58,9 @@ def _reset_quote(reset: ResetNotional, value_date: date,
     fixing = reset.fixing_date
     key = reset.source_fx_index, fixing
     count = len(bindings.market.paths.path_ids)
-    if fixing <= asof:
+    if fixing < asof or (fixing == asof and (
+            bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+            or (value_date == asof and key in bindings.observed_fx_fixings))):
         try:
             return np.full(count, bindings.observed_fx_fixings[key])
         except KeyError as exc:
@@ -107,7 +110,9 @@ def _coupon_rate(coupon: CCSCoupon, value_date: date,
         raise ValueError("CCS coupon must be fixed-rate or have a selected index fixing")
     key = _coupon_key(coupon)
     asof = bindings.market.paths.identity.clock_reference_date
-    if coupon.fixing_date <= asof:
+    if coupon.fixing_date < asof or (coupon.fixing_date == asof and (
+            bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+            or (value_date == asof and (coupon.index,asof) in bindings.observed_fixings))):
         try:
             return np.full(count, bindings.observed_fixings[coupon.index, coupon.fixing_date])
         except KeyError as exc:

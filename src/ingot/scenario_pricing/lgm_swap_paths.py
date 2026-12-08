@@ -4,13 +4,14 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
-from enum import Enum
 from math import isfinite
 from types import MappingProxyType
 from typing import Mapping, Sequence
 
 import numpy as np
 import QuantLib as ql
+
+from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 
 from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 
@@ -22,12 +23,6 @@ from ingot.scenario_identity import ScenarioIdentity
 CashflowKey = tuple[str, int, int]
 FixingKey = tuple[str, date]
 
-
-class AsOfFixingTreatment(Enum):
-    """Distinguish explicit API t0 fixing resolution from ORE monthly updates."""
-
-    RESOLVED_AT_T0 = "resolved_at_t0"
-    ORE_UPDATE_INTERVAL = "ore_update_interval"
 
 
 def _qdate(value: date) -> ql.Date:
@@ -290,6 +285,6 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
 
 
 __all__ = [
-    "AsOfFixingTreatment", "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
+    "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
     "build_lgm_swap_path_bindings", "price_lgm_swap_path_marks",
 ]

@@ -13,6 +13,7 @@ import numpy as np
 from ingot.products.ccs import CCSContractBook
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 
 
 CouponKey = tuple[str, int, int]
@@ -130,6 +131,7 @@ class LgmCCSPathBindings:
     index_backfills: Mapping[CouponKey, LgmCCSIndexBackfill] = field(default_factory=dict)
     fx_reset_backfills: Mapping[FixingKey, LgmCCSFXBackfill] = field(default_factory=dict)
     source_sha256: tuple[tuple[str, str], ...] = ()
+    asof_fixing_treatment: AsOfFixingTreatment = AsOfFixingTreatment.RESOLVED_AT_T0
 
     def __post_init__(self) -> None:
         periods = dict(self.index_periods)
@@ -142,11 +144,16 @@ class LgmCCSPathBindings:
         dates = self.market.paths.grid.calendar_dates
         asof = dates[0]
         last = dates[-1]
+        if not isinstance(self.asof_fixing_treatment, AsOfFixingTreatment):
+            raise ValueError("explicit CCS as-of fixing treatment is required")
+        update_asof = self.asof_fixing_treatment is AsOfFixingTreatment.ORE_UPDATE_INTERVAL
+        def unresolved(day):
+            return day > asof or (update_asof and day == asof)
         active_indices = {
             (coupon.trade_id, coupon.leg_no, coupon.number)
             for contract in self.book.contracts for coupon in contract.coupons
             if coupon.payment_date > asof and coupon.index is not None
-            and coupon.fixing_date is not None and coupon.fixing_date > asof
+            and coupon.fixing_date is not None and unresolved(coupon.fixing_date)
         }
         trade_ids = tuple(contract.trade_id for contract in self.book.contracts)
         if (not trade_ids or len(trade_ids) != len(set(trade_ids))
@@ -156,7 +163,7 @@ class LgmCCSPathBindings:
             (coupon.trade_id, coupon.leg_no, coupon.number)
             for contract in self.book.contracts for coupon in contract.coupons
             if coupon.payment_date > asof and coupon.index is not None
-            and coupon.fixing_date is not None and asof < coupon.fixing_date < last
+            and coupon.fixing_date is not None and unresolved(coupon.fixing_date) and coupon.fixing_date < last
         }
         if set(index_backfills) != required_index_backfills:
             raise ValueError("ORE index backfills must resolve every fixing before the grid horizon")
@@ -169,7 +176,7 @@ class LgmCCSPathBindings:
                 expected = bisect_right(dates, coupon.fixing_date)
                 if (expected >= len(dates) or dates[expected] != backfill.update_date):
                     raise ValueError("ORE index backfill must use the first scenario date after fixing")
-        active_resets = {key for key in source_fx_fixing_pairs(self.book, asof) if key[1] > asof}
+        active_resets = {key for key in source_fx_fixing_pairs(self.book, asof) if unresolved(key[1])}
         if set(reset_periods) != active_resets:
             raise ValueError("FX reset periods must resolve every active future reset exactly")
         for key, period in reset_periods.items():
@@ -179,7 +186,7 @@ class LgmCCSPathBindings:
                     and tuple(valuation for valuation, _value in period.spot_value_dates)
                     != tuple(day for day in dates if day <= period.fixing_date)):
                 raise ValueError("FX spot settlement dates must cover the exact pre-fixing path grid")
-        required_fx_backfills = {key for key in active_resets if asof < key[1] < last}
+        required_fx_backfills = {key for key in active_resets if key[1] < last}
         if set(fx_backfills) != required_fx_backfills:
             raise ValueError("ORE FX backfills must resolve every reset before the grid horizon")
         for key, backfill in fx_backfills.items():
@@ -203,7 +210,7 @@ class LgmCCSPathBindings:
                     continue
                 if coupon.index not in self.market.projection_curves:
                     raise ValueError(f"no selected LGM projection curve for {coupon.index}")
-                if coupon.fixing_date is not None and coupon.fixing_date > asof:
+                if coupon.fixing_date is not None and unresolved(coupon.fixing_date):
                     if periods[(coupon.trade_id, coupon.leg_no, coupon.number)].accrual <= 0:
                         raise ValueError("LGM CCS projection accrual must be positive")
         object.__setattr__(self, "index_periods", MappingProxyType(periods))

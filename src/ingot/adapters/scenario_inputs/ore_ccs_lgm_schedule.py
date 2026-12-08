@@ -17,6 +17,7 @@ from ingot.scenario_pricing.ccs_lgm_types import (
     LgmCCSIndexBackfill, LgmCCSIndexPeriod, LgmCCSPathBindings, source_fx_fixing_pairs,
 )
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 
 
 def _qdate(value: date) -> ql.Date:
@@ -183,6 +184,7 @@ def build_lgm_ccs_path_bindings(
     observed_fixings: Mapping[FixingKey, float],
     observed_fx_fixings: Mapping[FixingKey, float],
     source_sha256: tuple[tuple[str, str], ...] = (),
+    asof_fixing_treatment: AsOfFixingTreatment = AsOfFixingTreatment.RESOLVED_AT_T0,
 ) -> LgmCCSPathBindings:
     """Bind contractual periods and FixingManager backfills without new path dates.
 
@@ -192,10 +194,15 @@ def build_lgm_ccs_path_bindings(
     """
     dates = market.paths.grid.calendar_dates
     asof, horizon = dates[0], dates[-1]
+    if not isinstance(asof_fixing_treatment, AsOfFixingTreatment):
+        raise ValueError("explicit CCS as-of fixing treatment is required")
+    update_asof = asof_fixing_treatment is AsOfFixingTreatment.ORE_UPDATE_INTERVAL
+    def unresolved(day):
+        return day > asof or (update_asof and day == asof)
     active = tuple(
         coupon for contract in book.contracts for coupon in contract.coupons
         if coupon.payment_date > asof and coupon.index is not None
-        and coupon.fixing_date is not None and coupon.fixing_date > asof
+        and coupon.fixing_date is not None and unresolved(coupon.fixing_date)
     )
     required_indices = {coupon.index for coupon in active}
     indices = dict(ibor_indices)
@@ -203,7 +210,7 @@ def build_lgm_ccs_path_bindings(
             or any(not isinstance(index, ql.IborIndex) for index in indices.values())):
         raise ValueError("resolved Ibor indices must exactly cover active CCS fixing names")
     reset_pairs = {key: pair for key, pair in source_fx_fixing_pairs(book, asof).items()
-                   if key[1] > asof}
+                   if unresolved(key[1])}
     required_fx_indices = {name for name, _day in reset_pairs}
     conventions = dict(fx_conventions)
     if (set(conventions) != required_fx_indices
@@ -245,7 +252,7 @@ def build_lgm_ccs_path_bindings(
             raise ValueError(f"nonfinite historical fixing for {name}")
     return LgmCCSPathBindings(
         book, market, periods, observed_fixings, observed_fx_fixings,
-        reset_periods, backfills, fx_backfills, source_sha256,
+        reset_periods, backfills, fx_backfills, source_sha256, asof_fixing_treatment,
     )
 
 

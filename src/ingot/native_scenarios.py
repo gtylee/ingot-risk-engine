@@ -25,8 +25,9 @@ from ingot.exposure import (
 from ingot.market.native_scenario_curves import NativeScenarioCurve, process_time
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
+from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 from ingot.scenario_pricing.lgm_swap_paths import (
-    AsOfFixingTreatment, IndexPeriod, IndexBackfill, LgmSwapPathBindings, price_lgm_swap_path_marks,
+    IndexPeriod, IndexBackfill, LgmSwapPathBindings, price_lgm_swap_path_marks,
 )
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths

@@ -339,8 +339,9 @@ def test_same_day_irs_fixing_forecasts_at_t0_and_backfills_first_update():
 def test_resolved_api_t0_fixing_is_not_overwritten_by_ore_update():
     from dataclasses import replace
     from ingot.domain.cashflows import CashflowSpec
+    from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
     from ingot.scenario_pricing.lgm_swap_paths import (
-        AsOfFixingTreatment, build_lgm_swap_path_bindings, price_lgm_swap_path_marks,
+        build_lgm_swap_path_bindings, price_lgm_swap_path_marks,
     )
 
     market = _market()
@@ -411,3 +412,32 @@ def test_shared_fx_fixing_keeps_each_trade_reset_principal_and_coupon_amount():
     # Direct typed bindings must not bypass the source-index validation.
     with pytest.raises(ValueError, match="conflicting quote orientations"):
         replace(combined, book=replace(both, contracts=(first, bad)))
+
+
+def test_source_ccs_asof_rate_and_fx_fixing_forecast_then_update_not_freeze():
+    from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
+    from ingot.scenario_pricing.ccs_lgm import _backfilled_rates,_backfilled_fx,_coupon_rate,_reset_quote
+    market=_market()
+    original=_book()
+    contract=original.contracts[0]
+    fixed,float_coupon=contract.coupons
+    reset=replace(fixed.reset_notional,fixing_date=ASOF)
+    fixed=replace(fixed,reset_notional=reset)
+    float_coupon=replace(float_coupon,fixing_date=ASOF)
+    book=replace(original,contracts=(replace(contract,coupons=(fixed,float_coupon)),))
+    index=ql.IborIndex("USD-test",ql.Period("3M"),2,ql.USDCurrency(),
+                       ql.NullCalendar(),ql.ModifiedFollowing,False,ql.Actual360())
+    convention=LgmFXFixingConvention("EUR/USD","EUR","USD",ql.NullCalendar(),2)
+    kwargs=dict(ibor_indices={"USD-LIBOR-3M":index},fx_conventions={"EUR/USD":convention},
+                asof_fixing_treatment=AsOfFixingTreatment.ORE_UPDATE_INTERVAL)
+    observed=build_lgm_ccs_path_bindings(book,market,**kwargs,
+        observed_fixings={("USD-LIBOR-3M",ASOF):.99},observed_fx_fixings={("EUR/USD",ASOF):1.9})
+    projected=build_lgm_ccs_path_bindings(book,market,**kwargs,observed_fixings={},observed_fx_fixings={})
+    assert next(iter(observed.index_backfills.values())).update_date==DATES[1]
+    assert next(iter(observed.fx_reset_backfills.values())).update_date==DATES[1]
+    np.testing.assert_array_equal(_coupon_rate(float_coupon,ASOF,observed,_backfilled_rates(observed)),[.99,.99])
+    np.testing.assert_array_equal(_reset_quote(reset,ASOF,observed,_backfilled_fx(observed)),[1.9,1.9])
+    assert not np.array_equal(price_ccs_lgm_marks(observed).marks["CCS-ANALYTIC"][0],
+                              price_ccs_lgm_marks(projected).marks["CCS-ANALYTIC"][0])
+    np.testing.assert_array_equal(price_ccs_lgm_marks(observed).marks["CCS-ANALYTIC"][1:],
+                                  price_ccs_lgm_marks(projected).marks["CCS-ANALYTIC"][1:])

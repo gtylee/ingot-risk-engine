@@ -133,3 +133,23 @@ well below one float32 ULP; the test binds the exception to that one date.
 All other profile cells retain their preceding bounds. These are vanilla
 pair crossings on an existing configured five-currency model, not a claim
 of unvalidated model currencies or unsupported CCS contract terms.
+
+## Explicit native source boundaries
+
+The inactive CCS XVA adapter is CVA-only. Native ORE can compute own-credit
+DVA and funding adjustments merely from configured names, even if the
+nominal analytic flags are N. Mutated raw native cases with
+`dvaName=BANK` and the named borrowing/lending curves each produce nonzero
+adjustments. INGOT now rejects these names explicitly instead of claiming
+CVA-only parity with an incomplete XVA report.
+
+All CCS and same-currency swap marks consume the shared native CSV fixing
+cutoff. Implied-today Y ignores a raw valuation-date observation, N with an
+actual valuation-date observation or a specified cutoff is rejected until
+all calibration helpers bind those fixings. Earlier historical observations
+are retained. The raw Y mutation matches ordinary and XVA reports against
+an independent fresh native run; the valid native N mutation is explicitly
+unsupported with no published XVA. A typed synthetic rate/FX reset test
+also checks that ORE-style fixing updates do not freeze an as-of observation
+after the first scenario date. Explicitly resolved API as-of policy remains
+unchanged.

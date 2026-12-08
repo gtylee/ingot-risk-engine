@@ -12,6 +12,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
     build_exposure_ccs_ir_calibration_inputs, fit_exposure_ccs_ir_basket,
 )
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import generate_exposure_ccs_calibrated_run
 from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks, portfolio_raw_cube
 from ingot.errors import UnsupportedInputError
@@ -26,6 +27,7 @@ def store_native_swap_cube(discounted_cube):
 def build_calibrated_swap_marks(assembly, book):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
     assembly.assert_sources_unchanged()
+    load_exposure_fixings(assembly)
     ccs_market = assembly.ccs_calibration_market
     if ccs_market is None:
         raise UnsupportedInputError("selected CCS source has no calibrated market closure")

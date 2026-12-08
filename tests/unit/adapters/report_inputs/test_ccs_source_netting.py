@@ -57,3 +57,17 @@ def test_source_rejects_missing_net_definition(source):
     book.bindings["d"] = ("counterparty-x", "not-defined")
     with pytest.raises(UnsupportedInputError, match="netting set is not defined"):
         adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("name,value",[("dvaName","own-name"),("fvaBorrowingCurve","borrow"),
+                                      ("fvaLendingCurve","lend")])
+def test_named_native_adjustments_fail_closed_even_with_disabled_flags(source,name,value):
+    assembly, _, _ = source
+    root=ET.parse(assembly.entrypoint)
+    analytic=root.getroot().find("./Analytics/Analytic")
+    ET.SubElement(analytic,"Parameter",name="dva").text="N"
+    ET.SubElement(analytic,"Parameter",name="fva").text="N"
+    ET.SubElement(analytic,"Parameter",name=name).text=value
+    root.write(assembly.entrypoint)
+    with pytest.raises(UnsupportedInputError,match=f"name-driven adjustments: {name}"):
+        adapter.source_netting_contract(assembly)

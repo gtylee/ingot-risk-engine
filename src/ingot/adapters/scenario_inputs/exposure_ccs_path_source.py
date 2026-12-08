@@ -11,6 +11,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_exposure_market_types import (
     ExposureMarketAssembly, ExposureMarketAssemblyError,
 )
@@ -72,23 +73,9 @@ def _source_fixings(source_market: ExposureMarketAssembly, book: CCSContractBook
         raise ExposureCCSPathError("selected historical fixing source changed after assembly")
     selected = {coupon.index for contract in book.contracts for coupon in contract.coupons
                 if coupon.index}
-    selected.update(coupon.reset_notional.source_fx_index for contract in book.contracts
-                    for coupon in contract.coupons if coupon.reset_notional)
-    result = {}
-    for line in raw.decode("utf-8").splitlines():
-        fields = line.split()
-        if len(fields) < 2 or fields[1] not in selected:
-            continue
-        if len(fields) != 3:
-            raise ExposureCCSPathError("malformed selected historical fixing")
-        try:
-            key = (fields[1], date.fromisoformat(fields[0]))
-            value = float(fields[2])
-        except ValueError as exc:
-            raise ExposureCCSPathError("malformed selected historical fixing") from exc
-        if key in result or key[1] > source_market.asof or not isfinite(value):
-            raise ExposureCCSPathError(f"duplicate, future or invalid raw fixing {key}")
-        result[key] = value
+    selected.update(flow.reset_notional.source_fx_index for contract in book.contracts
+                    for flow in (*contract.coupons, *contract.principal_events) if flow.reset_notional)
+    result = {key:value for key,value in load_exposure_fixings(source_market).items() if key[0] in selected}
     return result, digest, path
 
 def _build_spec(models: MultiCcyLgmParams,

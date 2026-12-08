@@ -179,17 +179,15 @@ def build_original_exposure_ccs_xva(
     trade_profiles = aggregate_exposures(stored, NettingAssignments(book.trade_ids, book.trade_ids),
                                          quantile=quantile)
     credit_dates = raw_cube.dates
-    own = xva_params.get("dvaName", "")
+    # Source binder rejects explicit own/funding names until their
+    # native name-driven adjustment calculations are implemented.
     obligors = set(source.counterparty_by_netting_set.values())
-    if own:
-        obligors.add(own)
     survival, recoveries, credit_refs, credit_provenance = build_selected_ccs_credit(
         assembly, tuple(sorted(obligors)), credit_dates)
-    own_ref = credit_refs.get(own)
     credit_by_netting = {
         net: CreditInputs(credit_dates, survival[credit_refs[cp]],
-                          survival[own_ref] if own_ref else (1.0,) * len(credit_dates),
-                          recoveries[credit_refs[cp]], recoveries[own_ref] if own_ref else 0.0,
+                          (1.0,) * len(credit_dates),
+                          recoveries[credit_refs[cp]], 0.0,
                           raw_cube.clock_id, credit_provenance)
         for net, cp in source.counterparty_by_netting_set.items()
     }

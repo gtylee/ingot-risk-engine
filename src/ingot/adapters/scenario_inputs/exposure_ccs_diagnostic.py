@@ -96,11 +96,13 @@ def _rate(index_name: str, fixing_day: date, accrual_start: date,
     ql.setCouponPricer(ql.Leg([coupon]), ql.BlackIborCouponPricer())
     if _pd(coupon.fixingDate()) != fixing_day:
         raise ExposureCCSPricingError("source coupon fixing date differs from at-par construction")
-    forward = float(coupon.indexFixing())
+    # The source loader has excluded observed as-of values (or failed closed).
+    # Forecast today's fixing directly from its at-par curve period, rather
+    # than accidentally consuming unrelated process-global QL history.
+    independent = (projection.discount(value) / projection.discount(projection_end) - 1.0) / tau
+    forward = float(independent if fixing_day == asof else coupon.indexFixing())
     if not isfinite(forward):
         raise ExposureCCSPricingError("nonfinite projected fixing")
-    # Check QuantLib's named-index forecast against direct source DF algebra.
-    independent = (projection.discount(value) / projection.discount(projection_end) - 1.0) / tau
     return float(forward), abs(float(forward - independent))
 
 

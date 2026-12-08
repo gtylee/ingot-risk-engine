@@ -60,6 +60,11 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                 or params.get("dynamicCredit", "N") != "N"
                 or any(params.get(key, "N") != "N" for key in ("dva", "fva", "colva", "mva", "kva"))):
             raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this zero-MPOR route")
+        names = tuple(name for name in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve")
+                      if params.get(name))
+        if names:
+            raise UnsupportedInputError("CCS CVA-only route does not represent native name-driven adjustments: "
+                                        + ", ".join(names))
         filename = params.get("csaFile")
         if not filename or Path(filename).name != filename:
             raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
@@ -88,8 +93,6 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             definition = netting_sets.get(net)
             if definition is None:
                 raise UnsupportedInputError("CCS portfolio netting set is not defined by source CSA file")
-            if cp == params.get("dvaName"):
-                raise UnsupportedInputError("source counterparty cannot also be the configured own obligor")
             details = _one(definition, "./CSADetails", "CCS CSA details")
             active_csa = (_one(definition, "./ActiveCSAFlag", "CCS CSA active flag").text or "").strip()
             csa_currency = (_one(details, "./CSACurrency", "CCS CSA currency").text or "").strip()
