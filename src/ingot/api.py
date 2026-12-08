@@ -1,35 +1,24 @@
 """Native Python entrypoint for typed, in-memory portfolio analytics."""
 from __future__ import annotations
 
+from dataclasses import replace
 from math import isfinite
 
 from ingot.cashflows.ore_swap import SwapLegInput, evaluate_ore_swap_leg
-from ingot.cashflows.schedules import ScheduleTerms
+from ingot.cashflows.native_swaps import native_swap_schedule
 from ingot.domain.analytics import (
     AnalyticsRequest, AnalyticsResult, MarketResult, NativeCashflowValuation,
     NativePricingResult, NativeTradeValuation,
 )
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
+from ingot.market.native_recipes import resolve_native_curves
+from ingot.native_scenarios import run_native_scenario
+from ingot.native_risk import run_native_sensitivity
 
 
-def _schedule(leg) -> ScheduleTerms:
-    return ScheduleTerms(
-        start=leg.start, end=leg.end, tenor=leg.tenor, calendar=leg.calendar,
-        convention=leg.convention, term_convention=leg.term_convention,
-        rule=leg.schedule_rule, end_of_month=leg.end_of_month,
-        payment_lag=leg.payment_lag, payment_calendar=leg.payment_calendar,
-        payment_convention=leg.payment_convention or leg.convention,
-        coupon_day_count=leg.day_count, notional=leg.notional, payer=leg.payer,
-        fixed_rate=leg.fixed_rate if leg.leg_type == "fixed" else None,
-        index_name=leg.index if leg.leg_type == "float" else None,
-        spread=leg.spread,
-        fixing_days=leg.fixing_days if leg.fixing_days_explicit else None,
-        first_date=leg.first_date, next_to_last_date=leg.next_to_last_date,
-    )
 
-
-def _market_result(request: AnalyticsRequest, curves) -> MarketResult:
+def _market_result(request: AnalyticsRequest, curves, built, calibrations) -> MarketResult:
     identities = tuple(sorted(
         (curve_id, curve.source_identity) for curve_id, curve in curves.items()
     ))
@@ -37,32 +26,10 @@ def _market_result(request: AnalyticsRequest, curves) -> MarketResult:
                         identities,
                         tuple(sorted(request.market_configuration.discount_curves.items())),
                         tuple(sorted(request.market_configuration.projection_curves.items())),
-                        request.market.provenance)
+                        request.market.provenance, tuple(built.values()), calibrations)
 
 
-def run(request: AnalyticsRequest) -> AnalyticsResult:
-    """Price fixed, named term-IBOR and overnight legs from typed Python inputs.
-
-    Scenario analytics are explicit request options and fail closed until their
-    shared orchestration contracts are integrated.
-    """
-    if not isinstance(request, AnalyticsRequest):
-        raise TypeError("run requires an AnalyticsRequest")
-    if request.analytics.advanced:
-        raise UnsupportedAnalyticsError(
-            "native analytics not yet available: " + ", ".join(request.analytics.advanced))
-    unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
-                        if not isinstance(trade, Swap))
-    if unsupported:
-        raise UnsupportedAnalyticsError(
-            "native deterministic pricing currently supports swaps only: "
-            + ", ".join(unsupported))
-
-    curves = {curve.curve_id: curve.resolve(request.context.asof)
-              for curve in request.market.curves}
-    market_result = _market_result(request, curves)
-    if not request.analytics.pricing:
-        return AnalyticsResult(None, market_result)
+def _price(request: AnalyticsRequest, curves, *, cashflows_requested: bool) -> NativePricingResult:
     fixing_history = {
         key: value for key, value in request.market.fixings.items()
         if request.settings.today_fixing == "historical" or key[1] < request.context.asof
@@ -82,7 +49,7 @@ def run(request: AnalyticsRequest) -> AnalyticsResult:
                     projections[index] = curves[projection_id]
             except KeyError as exc:
                 raise ValueError(f"missing explicit market binding for swap leg: {exc.args[0]}") from exc
-            typed_leg = SwapLegInput(trade.trade_id, leg_no + 1, leg.currency, _schedule(leg))
+            typed_leg = SwapLegInput(trade.trade_id, leg_no + 1, leg.currency, native_swap_schedule(leg))
             values = evaluate_ore_swap_leg(
                 typed_leg, asof=request.context.asof,
                 global_fixings=fixing_history, discount_curve=discount,
@@ -103,17 +70,60 @@ def run(request: AnalyticsRequest) -> AnalyticsResult:
                     value.forward_source_identity,
                 )
                 trade_rows.append(row)
-                if request.analytics.cashflows:
+                if cashflows_requested:
                     cashflows.append(row)
         npv = sum(row.signed_npv for row in trade_rows)
         if not isfinite(npv):
             raise ValueError(f"non-finite portfolio valuation for {trade.trade_id!r}")
         trade_results.append(NativeTradeValuation(
             trade.trade_id, request.context.base_currency, npv))
-    return AnalyticsResult(
-        NativePricingResult(request.context, tuple(trade_results), tuple(cashflows)),
-        market_result,
-    )
+    return NativePricingResult(request.context, tuple(trade_results), tuple(cashflows))
+
+
+def run(request: AnalyticsRequest) -> AnalyticsResult:
+    """Run requested typed pricing, exact-event LGM exposure/XVA and NPV risk.
+
+    Curve quote recipes bootstrap once in the base market. Risk reprices
+    against each independently rebuilt shifted market. Scenario dependencies
+    (paths and, for XVA, exposure) are returned with their explicit identity.
+    """
+    if not isinstance(request, AnalyticsRequest):
+        raise TypeError("run requires an AnalyticsRequest")
+    analytics = request.analytics
+    if analytics.calibration:
+        raise UnsupportedAnalyticsError("native LGM calibration requests are not yet available")
+    scenario_requested = analytics.simulation or analytics.exposure or analytics.xva
+    if scenario_requested and (request.model is None or request.scenario is None):
+        raise UnsupportedAnalyticsError("simulation requires explicit native model and scenario configuration")
+    if analytics.xva and request.credit is None:
+        raise UnsupportedAnalyticsError("XVA requires explicit static netting-set credit configuration")
+    if analytics.sensitivity and request.risk is None:
+        raise UnsupportedAnalyticsError("sensitivity requires explicit native factor shifts")
+    unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
+                        if not isinstance(trade, Swap))
+    if unsupported:
+        raise UnsupportedAnalyticsError(
+            "native analytics currently support swaps only: " + ", ".join(unsupported))
+
+    built, calibrations = resolve_native_curves(request.market)
+    curves = {curve_id: curve.resolve(request.context.asof) for curve_id, curve in built.items()}
+    market_result = _market_result(request, curves, built, calibrations)
+    pricing = (_price(request, curves, cashflows_requested=analytics.cashflows)
+               if analytics.pricing or analytics.sensitivity else None)
+    paths, exposure, xva = (run_native_scenario(request, curves)
+                             if scenario_requested else (None, None, None))
+    sensitivity = None
+    if analytics.sensitivity:
+        def price_market(market):
+            shifted = replace(request, market=market)
+            resolved, _ = resolve_native_curves(market)
+            inputs = {key: curve.resolve(request.context.asof) for key, curve in resolved.items()}
+            return sum(_price(shifted, inputs, cashflows_requested=False).npvs.values())
+
+        sensitivity = run_native_sensitivity(
+            request, base_npv=sum(pricing.npvs.values()), price_market=price_market)
+    return AnalyticsResult(pricing if analytics.pricing else None, market_result,
+                           paths, exposure, xva, sensitivity)
 
 
 __all__ = ["run"]

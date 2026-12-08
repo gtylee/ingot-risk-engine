@@ -1,41 +1,130 @@
-# Native Python pricing
+# Native Python pricing and analytics
 
-INGOT exposes a native, in-memory pricing entrypoint. Callers provide
-contractual terms, curve nodes, fixing history, and explicit discount and
-projection role bindings as typed Python values.
+INGOT exposes a native, in-memory pricing and analytics entrypoint. Callers
+provide typed portfolio contracts, market inputs, fixing history, selected
+market bindings and optional scenario, credit and risk configuration. The
+request/result boundary contains no QuantLib handles and requires neither
+XML/CSV files nor an output directory.
 
-The initial native valuation lane prices portfolios of fixed and registered
-term-IBOR or overnight-index swaps. It supports USD and GBP through the
-registered index and calendar conventions. Overnight coupons use the selected
-named-index forwarding curve even when it differs from the discount curve;
-forecast and discount source identities are retained independently. Each swap's legs must be in the reporting currency for
-this initial deterministic lane. SwapLeg includes explicit schedule direction,
-stub dates, end-of-month rule, payment lag and payment calendar.
+## Market and portfolio
 
-The returned AnalyticsResult contains NativePricingResult trade NPVs and
-cashflows plus selected market curve identities and role bindings. It contains
-no QuantLib handles and requires no output directory. Set
-AnalyticsSelection(cashflows=False) to return only trade valuations. Scenario,
-calibration, exposure, XVA, and sensitivity options are represented in the
-request and raise UnsupportedAnalyticsError until their shared orchestration
-is integrated. ModelConfiguration stores ordered, explicit LGM rate and FX
-factors, correlation, measure, clock, and model discount curve bindings for
-that later scenario lane. The model parameter clock and reference date must
-match the explicitly selected model curve. The process clock can differ
-(for example ACT/ACT ISDA versus ACT/365F on the model curve); both clocks
-require a supported numerical day-count convention. This validates request
-identity only, without claiming native simulation or XVA support.
+Use `MarketInputs` with:
 
-Run the complete example from the repository root:
+- `DatedCurve`: explicit dated discount factors, source clock, log-linear
+  discount interpolation and extrapolation policy.
+- `NativeCurveRecipe`: typed `DepositQuote` and `SwapRateQuote` inputs
+  (decimal rates) with explicit tenors, settlement calendars, business-day and
+  accrual conventions. Native recipes bootstrap log-linear discount nodes
+  using the shared rate-helper builder. Vanilla swap helpers use the QuantLib
+  spot-start, backward schedule convention and explicitly configured coupon
+  projection and EOM policy. Set `discount_curve_id` for a separate selected
+  discount curve when building a term-index projection curve. Recipes may be
+  supplied in any order; the dependencies are resolved before pricing.
 
-    python examples/native_python_pricing.py
+`MarketConfiguration` selects discount curves by currency and projection
+curves by registered named index. `MarketResult.built_curves` and
+`curve_calibrations` retain the actual resulting dated curves, source identities,
+helper input/implied quotes and residuals. Missing or cyclic dependencies,
+unresolved index conventions and duplicate helper pillars fail closed.
+Source quote identity and discount dependency identity are hashed into each
+built curve. Quote bootstraps and deterministic coupons restore the caller's
+QuantLib settings and do not read arbitrary global fixing history.
 
-The curves in that example are explicitly supplied sample nodes, not market
-data. The public DatedCurve contract accepts dated discount factors now.
-It uses LogLinearDiscount interpolation and requires the caller to select
-extrapolation behavior.
-Quote-driven native recipes should be added when their instrument conventions
-can be supplied independently of ORE selectors; ORE-shaped recipes currently
-remain in the XML adapter.
+The deterministic lane prices fixed and registered term-IBOR or overnight
+swaps. All legs must be in the reporting currency. Overnight coupons use
+their explicitly selected named-index forwarding curve, including when it
+differs from the discount curve. Each swap leg has explicit schedule rule,
+stub dates, EOM, payment lag, calendar and day-count terms. `NativePricingResult`
+contains trade NPVs and optional cashflows retaining separate projection and
+discount curve identities.
 
-Runnable example: examples/native_python_pricing.py.
+## Single-currency LGM scenario and credit
+
+`ModelConfiguration` binds explicit LGM parameters and the selected model
+discount curve. `NativeScenarioConfiguration` specifies observation dates
+starting at as-of, path count, Sobol seed and PFE quantile. The supported native
+scenario lane prices fixed and named term-IBOR **indexed** coupons (not
+at-par coupons or overnight path accruals). All legs must use the reporting
+currency. The model discount curve must be the selected pricing discount
+curve; projections may use distinct curves.
+
+The exact-event grid is the union of the caller's ordered observations and
+future contractual fixing/payment dates; the caller's horizon must include
+every future payment. The date-to-process coordinate is explicit
+(ACT/360, ACT/365F or ACT/ACT ISDA); exact source dated discount values are
+preserved independently of the curve clock. LGM dynamics use the supplied
+numerical process coordinate, as in the existing LGM process; model parameter
+metadata separately retains the source curve clock. The current lane takes
+caller-specified parameters, not an unverified externally calibrated fit.
+The QL Steps JoeKuoD7 Sobol bridge is deterministic; its seed is retained in
+the path identity but changing the seed does not necessarily produce an
+independent randomized Sobol sample. No ORE pseudo-fixing interpolation is
+used: a floating coupon's fixing is realized at its actual contractual
+fixing date.
+
+`NativeExposureResult` contains raw and once-deflated trade mark cubes
+([trade, path, date]), exact path identity, netting assignments and raw and
+deflated EPE/ENE/PFE profiles by netting set. Netting is done on each path
+**before** taking positive/negative parts. Payment-date marks are ex-payment.
+
+`NativeCreditConfiguration` specifies one exact counterparty/own static
+credit pair per portfolio netting set, with typed hazard or survival nodes
+and recoveries. Credit survival is sampled on the effective scenario dates,
+retaining the credit curves' own dated clocks. CVA/DVA integrate deflated
+exposure against right-endpoint survival decrements with no second discount.
+The effective grid and integration rule remain explicit. This is a bounded
+uncollateralized static model, not CSA/MPOR, dynamic credit or funding XVA.
+
+## Rate sensitivity
+
+`NativeSensitivityConfiguration` selects semantic `ShiftSpec` factors.
+`native_zero_node_factor(curve_id, date)` identifies a continuously
+compounded zero rate at a supplied non-as-of `DatedCurve` knot;
+`native_quote_factor(curve_id, quote_id)` identifies an observed decimal
+rate in a curve recipe. Only selected portfolio curve identities and their
+recipe dependencies may be bumped. Quote bumps rebuild dependent recipes,
+while zero-node bumps reconstruct dated discount nodes. Each shifted market
+is separately repriced using the shared finite-difference kernel; output
+contains delta, gamma, cross gamma and scenario valuations. This is
+deterministic portfolio NPV risk, not XVA Greeks or model recalibration.
+
+`AnalyticsSelection` determines requested outputs. XVA implicitly computes
+and returns the simulation and exposure dependencies. Sensitivity computes
+the base pricing internally even when pricing output was not requested. All
+selected analytics must be supported; no partial result is published on
+failure.
+
+## Run the examples
+
+```bash
+python examples/native_python_pricing.py
+python examples/native_python_xva.py
+```
+
+Both use explicitly constructed sample inputs, not market data. The XVA
+example uses different discount/projection clocks, GBP rate quotes, seeded
+LGM paths, explicit credit curves and rebootstrap-based quote sensitivities.
+
+Validation includes independent QuantLib swap and helper instruments,
+zero-volatility pathwise cashflow discounting and static credit integration,
+nonzero stochastic paths, exact bilateral netting of equal and opposite
+trades, quote/node bump repricing, and fixing history isolation.
+
+## Ordinary ORE convergence boundary
+
+`ingot.adapters.native_request.native_swap_request_from_ore` translates a
+resolved ordinary ORE request, market snapshot and built market into a
+native pricing request. It accepts only single-currency swaps with the
+registered index conventions and exact log-linear discount nodes, and
+checks the actual selected role/source provenance before translating.
+The typed native price and cashflow PVs agree with the equivalent ordinary
+ORE input fixture; the existing ordinary ORE engine/report route has not yet
+been switched. There is no hidden fallback from an unsupported conversion.
+
+## Scope still to integrate
+
+Native swaption-model calibration, multi-currency stochastic paths, FX,
+cap/floor, exercise, collateral/MPOR, funding, broader quote recipes (OIS,
+FRA/futures, basis, etc.), XVA sensitivity and ordinary ORE adapter
+convergence remain separate work. Unsupported request combinations fail
+closed; existing source-bounded ORE routes are unchanged.

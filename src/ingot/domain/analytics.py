@@ -9,7 +9,15 @@ from typing import Mapping
 
 from ingot.domain.context import ValuationContext
 from ingot.domain.trades import (CapFloorTrade, FXForward, Swap, Trade)
-from ingot.market.native_inputs import MarketConfiguration, MarketInputs
+from ingot.market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
+from ingot.market.native_recipe_types import NativeCurveCalibration
+from ingot.domain.native_analytics import (
+    NativeScenarioConfiguration, NativeCreditConfiguration, NativeSensitivityConfiguration,
+    NativeExposureResult, NativeXvaResult,
+)
+from ingot.risk_factors import RiskFactorKey
+from ingot.sensitivity.arithmetic import SensitivityResult
+from ingot.simulation.paths import ScenarioPaths
 from ingot.domain.validation import _text
 from ingot.conventions.daycounts import day_counter
 from ingot.scenario_identity import canonical_day_counter
@@ -50,7 +58,7 @@ class Portfolio:
 
 @dataclass(frozen=True, slots=True)
 class ModelConfiguration:
-    """Explicit ordered rate/FX factors for a later simulation request."""
+    """Explicit ordered rate/FX model factors and curve/clock bindings."""
 
     rate_parameters: Mapping[str, LGMParams]
     model_discount_curves: Mapping[str, str]
@@ -132,6 +140,9 @@ class AnalyticsRequest:
     settings: ValuationSettings = ValuationSettings()
     model: ModelConfiguration | None = None
     analytics: AnalyticsSelection = AnalyticsSelection()
+    scenario: NativeScenarioConfiguration | None = None
+    credit: NativeCreditConfiguration | None = None
+    risk: NativeSensitivityConfiguration | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -148,6 +159,13 @@ class AnalyticsRequest:
             raise TypeError("model must be a typed ModelConfiguration")
         if not isinstance(self.analytics, AnalyticsSelection):
             raise TypeError("typed AnalyticsSelection required")
+        for name, cls in (
+            ("scenario", NativeScenarioConfiguration), ("credit", NativeCreditConfiguration),
+            ("risk", NativeSensitivityConfiguration),
+        ):
+            item = getattr(self, name)
+            if item is not None and not isinstance(item, cls):
+                raise TypeError(f"{name} requires a typed {cls.__name__}")
         if self.context.asof != self.market.asof:
             raise ValueError("valuation context and market dates differ")
         for trade in self.portfolio.trades:
@@ -183,7 +201,8 @@ class AnalyticsRequest:
                 # The raw curve is already checked by MarketInputs, but
                 # resolving it also verifies the selected curve is bound to
                 # the model reference date and has a numerical source identity.
-                curve.resolve(parameters.model_reference_date)
+                if isinstance(curve, DatedCurve):
+                    curve.resolve(parameters.model_reference_date)
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,18 +297,36 @@ class MarketResult:
     discount_roles: tuple[tuple[str, str], ...]
     projection_roles: tuple[tuple[str, str], ...]
     provenance: str
+    built_curves: tuple[DatedCurve, ...] = ()
+    curve_calibrations: tuple[NativeCurveCalibration, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "configuration_id", _text(self.configuration_id, "configuration_id"))
         object.__setattr__(self, "provenance", _text(self.provenance, "market provenance"))
         for name in ("curve_identities", "discount_roles", "projection_roles"):
             object.__setattr__(self, name, tuple(tuple(item) for item in getattr(self, name)))
+        for name in ("built_curves", "curve_calibrations"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
+        identities = dict(self.curve_identities)
+        if (self.built_curves and
+                (any(not isinstance(curve, DatedCurve) for curve in self.built_curves)
+                 or len(self.built_curves) != len(identities)
+                 or set(identities) != {curve.curve_id for curve in self.built_curves})):
+            raise ValueError("native built curve identities must agree")
+        if any(not isinstance(item, NativeCurveCalibration)
+               or identities.get(item.curve_id) != item.source_identity
+               for item in self.curve_calibrations):
+            raise ValueError("native curve calibration evidence differs from the resolved market")
 
 
 @dataclass(frozen=True, slots=True)
 class AnalyticsResult:
     pricing: NativePricingResult | None
     market: MarketResult
+    simulation: ScenarioPaths | None = None
+    exposure: NativeExposureResult | None = None
+    xva: NativeXvaResult | None = None
+    sensitivity: SensitivityResult[RiskFactorKey] | None = None
 
 
 __all__ = ["AnalyticsRequest", "AnalyticsSelection", "AnalyticsResult", "MarketResult",

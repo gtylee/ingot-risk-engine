@@ -11,6 +11,7 @@ from typing import Mapping
 
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.domain.validation import _currency, _text
+from ingot.market.native_recipe_types import NativeCurveRecipe
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,7 @@ class DatedCurve:
     day_count: str = "ACT/365F"
     interpolation: str = "LogLinearDiscount"
     extrapolate: bool = False
+    provenance: str = "explicit-dated-nodes"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "curve_id", _text(self.curve_id, "curve_id"))
@@ -49,12 +51,13 @@ class DatedCurve:
         if rows[0][1] != 1.0:
             raise ValueError("first curve knot must have discount factor 1")
         object.__setattr__(self, "knots", rows)
+        object.__setattr__(self, "provenance", _text(self.provenance, "curve provenance"))
 
     def resolve(self, asof: date) -> DatedDiscountCurveInput:
         if self.knots[0][0] != asof:
             raise ValueError(f"curve {self.curve_id!r} must start on valuation date")
         payload = (self.curve_id, self.currency, self.day_count, self.interpolation,
-                   self.extrapolate,
+                   self.extrapolate, self.provenance,
                    tuple((day.isoformat(), df) for day, df in self.knots))
         identity = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
         return DatedDiscountCurveInput(asof, self.curve_id, identity, self.day_count,
@@ -66,7 +69,7 @@ class MarketInputs:
     """In-memory curves and historical fixings supplied directly by a caller."""
 
     asof: date
-    curves: tuple[DatedCurve, ...]
+    curves: tuple[DatedCurve | NativeCurveRecipe, ...]
     fixings: Mapping[tuple[str, date], float]
     provenance: str
 
@@ -74,11 +77,11 @@ class MarketInputs:
         if type(self.asof) is not date:
             raise ValueError("market asof must be a calendar date")
         curves = tuple(self.curves)
-        if not curves or any(not isinstance(curve, DatedCurve) for curve in curves):
-            raise ValueError("market requires typed dated curves")
+        if not curves or any(not isinstance(curve, (DatedCurve, NativeCurveRecipe)) for curve in curves):
+            raise ValueError("market requires typed dated curves or quote-driven recipes")
         if len({curve.curve_id for curve in curves}) != len(curves):
             raise ValueError("market curve IDs must be unique")
-        if any(curve.knots[0][0] != self.asof for curve in curves):
+        if any(curve.knots[0][0] != self.asof for curve in curves if isinstance(curve, DatedCurve)):
             raise ValueError("all market curves must start on market asof")
         fixings: dict[tuple[str, date], float] = {}
         for (index, fixing_date), value in self.fixings.items():
