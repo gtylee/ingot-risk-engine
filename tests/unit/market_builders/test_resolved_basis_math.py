@@ -88,6 +88,15 @@ def test_prepared_tenor_basis_relinks_trial_and_preserves_quote_order():
             assert result == quote
             results.append(result)
         assert results[0] == results[-1] and len(set(results)) == 3
+        ql.Settings.instance().evaluationDate = asof + 1
+        with pytest.raises(ValueError, match="QuantLib valuation scope changed"):
+            prepared.implied_quote(trials[0])
+        ql.Settings.instance().evaluationDate = asof
+        ql.IborCoupon.createIndexedCoupons()
+        with pytest.raises(ValueError, match="QuantLib valuation scope changed"):
+            prepared.implied_quote(trials[0])
+        ql.IborCoupon.createAtParCoupons()
+        assert prepared.implied_quote(trials[0]) == results[0]
 
 
 def test_prepared_resettable_basis_matches_direct_resolved_kernel():
@@ -124,3 +133,12 @@ def test_prepared_resettable_basis_matches_direct_resolved_kernel():
             assert quote == expected
             quotes.append(quote)
         assert len(set(quotes)) == 3
+        ql.Settings.instance().evaluationDate = asof + 1
+        with pytest.raises(ValueError, match="QuantLib valuation scope changed"):
+            prepared.implied_quote(curve(.012), 1.35)
+        ql.Settings.instance().evaluationDate = asof
+        ql.IborCoupon.createIndexedCoupons()
+        with pytest.raises(ValueError, match="QuantLib valuation scope changed"):
+            prepared.implied_quote(curve(.012), 1.35)
+        ql.IborCoupon.createAtParCoupons()
+        assert prepared.implied_quote(curve(.012), 1.35) == quotes[0]

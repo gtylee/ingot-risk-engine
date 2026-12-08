@@ -31,12 +31,16 @@ class PreparedResettableBasisQuote:
     the exact per-coupon arithmetic of the shared fair-spread kernel.
     """
     asof: ql.Date
+    _at_par_coupons: bool
     reset_reference: ql.Date
     reference_start_discount: float
     reference_end_discount: float
     coupons: tuple[_PreparedCoupon, ...]
 
     def implied_quote(self, trial_discount: ql.YieldTermStructure, spot_conversion: float) -> float:
+        if (ql.Settings.instance().evaluationDate != self.asof
+                or ql.IborCoupon.usingAtParCoupons() != self._at_par_coupons):
+            raise ValueError("prepared resettable-basis QuantLib valuation scope changed")
         if trial_discount.referenceDate() != self.asof:
             raise ValueError("resettable basis trial and prepared reference dates differ")
         D = trial_discount.discount
@@ -63,6 +67,10 @@ def prepare_resettable_basis_quote(
     if (len(reference_coupons) != len(reset_coupons) or not reference_coupons
             or settlement_days < 0):
         raise ValueError("resettable basis legs require matching coupons and valid settlement")
+    asof = reference_discount.referenceDate()
+    if ql.Settings.instance().evaluationDate != asof:
+        raise ValueError("prepared resettable-basis QuantLib valuation date differs from as-of")
+    at_par = ql.IborCoupon.usingAtParCoupons()
     E = reference_discount.discount
     anchor = float(E(reset_reference))
     rows = []
@@ -79,6 +87,6 @@ def prepare_resettable_basis_quote(
         if not all(isfinite(value) for value in (row.reference_amount, row.reset_amount)):
             raise ValueError("resettable basis projected coupon amounts are invalid")
         rows.append(row)
-    return PreparedResettableBasisQuote(reference_discount.referenceDate(), reset_reference,
+    return PreparedResettableBasisQuote(asof, at_par, reset_reference,
         float(E(reference_coupons[0].accrualStartDate())),
         float(E(reference_coupons[-1].accrualEndDate())), tuple(rows))

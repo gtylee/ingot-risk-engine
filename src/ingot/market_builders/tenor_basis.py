@@ -110,12 +110,16 @@ class PreparedTenorBasisQuote:
     """
     maturity: ql.Date
     asof: ql.Date
+    _at_par_coupons: bool
     _pay_handle: ql.RelinkableYieldTermStructureHandle
     _pay_leg: tuple
     _pay_discounts: tuple[float, ...]
     _receive: tuple[CompoundedBasisCoupon, ...]
 
     def implied_quote(self, projection_pay: ql.YieldTermStructure) -> float:
+        if (ql.Settings.instance().evaluationDate != self.asof
+                or ql.IborCoupon.usingAtParCoupons() != self._at_par_coupons):
+            raise ValueError("prepared tenor-basis QuantLib valuation scope changed")
         if projection_pay.referenceDate() != self.asof:
             raise ValueError("tenor-basis trial curve differs from prepared as-of date")
         self._pay_handle.linkTo(projection_pay)
@@ -131,10 +135,13 @@ def prepare_tenor_basis_quote(
     index_overrides: Mapping[str, IndexOverrideSpec],
 ) -> PreparedTenorBasisQuote:
     """Resolve immutable schedule and receive-side values once per root solve."""
+    if ql.Settings.instance().evaluationDate != asof:
+        raise ValueError("prepared tenor-basis QuantLib valuation date differs from as-of")
+    at_par = ql.IborCoupon.usingAtParCoupons()
     handle = ql.RelinkableYieldTermStructureHandle(projection_pay)
     maturity, pay_leg, payments, receive, _ = _resolved_tenor_basis(
         tenor, handle, projection_receive, discount, asof, terms, index_overrides)
-    return PreparedTenorBasisQuote(maturity, asof, handle, tuple(pay_leg),
+    return PreparedTenorBasisQuote(maturity, asof, at_par, handle, tuple(pay_leg),
         tuple(row.discount_factor for row in payments), tuple(receive))
 
 
