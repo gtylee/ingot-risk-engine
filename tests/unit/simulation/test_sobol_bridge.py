@@ -91,3 +91,50 @@ def test_unsupported_settings_and_distinct_process_roles_fail_closed():
         replace(_stream(), factor_order=("IR:EUR", "IR:EUR"))
     with pytest.raises(ValueError, match="path chunk"):
         _stream().draws(4, 1)
+
+
+@pytest.mark.parametrize("steps,retained,full,paths,seed", [
+    (1, 1, 1, 8, 0),
+    (7, 3, 3, 19, 42),
+    (13, 3, 5, 23, 17),
+    (23, 5, 9, 31, 2027),
+    (242, 9, 9, 17, 147),
+    (7, 3, 4, 12, 2**32 - 1),
+])
+def test_whole_sequence_transport_exact_native_order_prefix_and_path_windows(
+    steps, retained, full, paths, seed,
+):
+    labels = tuple(f"factor:{i}" for i in range(full))
+    # Deliberately non-uniform process times. ORE's SobolBrownianGenerator
+    # uses the number of time steps for its bridge, regardless of grid
+    # spacing; the original grid still participates in stream identity.
+    times = tuple(float(i*i) / 365. for i in range(steps + 1))
+    stream = SobolBridgeStream(seed, times, labels[:retained], tuple(range(paths)),
+                               "lgm", full_factor_order=labels)
+
+    # Independent pinned native per-step QL reference, before dropping any
+    # trailing factors. Comparing float64 bits enforces signed-zero equality.
+    native = ql.SobolBrownianGenerator(
+        full, steps, ql.SobolBrownianGenerator.Steps, seed, ql.SobolRsg.JoeKuoD7)
+    vector = ql.DoubleVector(full)
+    expected = np.empty((steps, retained, paths), dtype=np.float64)
+    for p in range(paths):
+        native.nextPath()
+        for step in range(steps):
+            native.nextStep(vector)
+            expected[step, :, p] = list(vector)[:retained]
+    actual = stream.draws()
+    assert actual.dtype == np.float64 and actual.shape == expected.shape
+    assert actual.flags.c_contiguous and not actual.flags.writeable
+    assert stream.algorithm == "ql-sobol-bridge-steps-joekuo-d7-v1"
+    np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+
+    # Check both explicit windows and the default tail width. In particular
+    # a nonzero start must replay the same initial Sobol sequence, not reseed.
+    for start, count in ((0, 1), (1, 2), (paths - 3, 3)):
+        window = stream.draws(start, count)
+        assert not window.flags.writeable and window.flags.c_contiguous
+        np.testing.assert_array_equal(window.view(np.uint64),
+                                      expected[:, :, start:start+count].view(np.uint64))
+    np.testing.assert_array_equal(stream.draws(paths - 2).view(np.uint64),
+                                  expected[:, :, -2:].view(np.uint64))

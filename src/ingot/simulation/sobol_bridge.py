@@ -67,17 +67,28 @@ class SobolBridgeStream:
             raise ValueError("requested Sobol path chunk is outside the stream")
         steps, factors = len(self.model_times) - 1, len(self.full_factor_order)
         retained = len(self.factor_order)
-        generator = ql.SobolBrownianGenerator(
-            factors, steps, ql.SobolBrownianGenerator.Steps,
-            self.seed, ql.SobolRsg.JoeKuoD7,
+        # These are the same native operations as SobolBrownianGenerator:
+        # its Gaussian sequence generator is SobolRsg + InverseCumulativeNormal,
+        # and Steps ordering bridges factor i from raw indices i::factors.
+        # QL's bridge is constructed from the number of steps, not the model
+        # times. Use the full source dimension even for a retained prefix.
+        # Asking QL for the whole Gaussian sequence avoids crossing the
+        # Python/SWIG boundary once per step and boxing each DoubleVector.
+        generator = ql.InvCumulativeSobolGaussianRsg(
+            ql.SobolRsg(factors * steps, self.seed, ql.SobolRsg.JoeKuoD7),
+            ql.InverseCumulativeNormal(),
         )
-        vector = ql.DoubleVector(factors)
+        bridge = ql.BrownianBridge(steps)
         result = np.empty((steps, retained, path_count), dtype=np.float64)
         for path in range(path_start + path_count):
-            generator.nextPath()
-            for step in range(steps):
-                generator.nextStep(vector)
-                if path >= path_start:
-                    result[step, :, path - path_start] = list(vector)[:retained]
+            sample = generator.nextSequence()
+            if path < path_start:
+                # Replay the identical source index; discarded paths do not
+                # need a Brownian transform (it has no random state).
+                continue
+            sequence = sample.value()
+            for factor in range(retained):
+                result[:, factor, path - path_start] = bridge.transform(
+                    sequence[factor::factors])
         result.setflags(write=False)
         return result
