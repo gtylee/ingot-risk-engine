@@ -25,9 +25,9 @@ ORIGINAL_ENTRYPOINTS = (
 )
 ORIGINAL_REPORT_CAPABILITIES = {
     "Examples/Exposure/Input/ore_ccs.xml": "exposure_ccs_original",
-    "Examples/Exposure/Input/ore_fx.xml": "exposure_fx_deterministic",
-    "Examples/Exposure/Input/ore_fra.xml": "exposure_fra_deterministic",
-    "Examples/Exposure/Input/ore_capfloor.xml": "exposure_capfloor_deterministic",
+    "Examples/Exposure/Input/ore_fx.xml": "exposure_linear_lgm_original",
+    "Examples/Exposure/Input/ore_fra.xml": "exposure_linear_lgm_original",
+    "Examples/Exposure/Input/ore_capfloor.xml": "exposure_linear_lgm_original",
     "Examples/MarketRisk/Input/ore_sensi.xml": "market_risk_sensitivity",
 }
 

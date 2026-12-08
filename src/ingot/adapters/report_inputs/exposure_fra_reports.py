@@ -121,7 +121,20 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, Ore
         base_npv = local_npv * row.fx_local_to_eur
         if abs(base_npv - row.present_value_eur) > 1e-7:
             raise ExposureFraReportError("cashflow local/base present value does not reconcile")
-        projected = row.fixing_date is not None and row.fixing_date > asof
+        report_fixing = row.fixing_date
+        if kind == "Floating":
+            # AverageONIndexedCoupon::fixingDate() publishes the final daily
+            # fixing, not the first accrued observation. Source pricing still
+            # retains the full daily sequence and first fixing internally.
+            from ingot.conventions.indices import make_index
+            index = make_index(item["leg_indices"][row.leg_number])
+            calendar = index.fixingCalendar()
+            end = ql.Date.from_date(row.accrual_end)
+            last_value = calendar.advance(end, -1, ql.Days, ql.Preceding)
+            fixing = calendar.advance(last_value, -item["fixing_lags"][row.leg_number],
+                                      ql.Days, ql.Preceding)
+            report_fixing = date(fixing.year(), fixing.month(), fixing.dayOfMonth())
+        projected = report_fixing is not None and report_fixing > asof
         report_rows.append(OreCashflowReportRow(
             trade_id=row.trade_id, trade_type=str(item["trade_type"]),
             cashflow_no=counters[key], leg_no=row.leg_number,
@@ -130,7 +143,7 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, Ore
             amount=row.amount_local, currency=row.currency, coupon=coupon,
             accrual=accrual, accrual_start=row.accrual_start,
             accrual_end=row.accrual_end, accrued_amount=0.0,
-            fixing_date=row.fixing_date, fixing_value=fixing_value,
+            fixing_date=report_fixing, fixing_value=fixing_value,
             notional=notional, discount_factor=row.discount_factor,
             present_value=local_npv, fx_rate_local_to_base=row.fx_local_to_eur,
             present_value_base=base_npv, base_currency=base_currency,

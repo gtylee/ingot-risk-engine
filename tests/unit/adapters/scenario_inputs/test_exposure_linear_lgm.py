@@ -90,9 +90,8 @@ def test_original_rates_fx_calibrates_and_integrates_static_credit(case, trade_c
         assert run.computed_adjustments == ("CVA",)
         assert all(value["FBA"] == 0 for value in run.funding_by_netting_set.values())
     reports = render_original_exposure_linear_lgm_reports(run)
-    assert "xva_diagnostic.csv" in reports
+    assert "xva.csv" in reports
     assert all(f"exposure_trade_{key}.csv" in reports for key in run.raw_cube.trade_ids)
-    assert "FullSobolFactorOrder" in reports["run_status.csv"]
     if case == "fx":
         assert len(run.excluded_expired_trades) == 2
     else:

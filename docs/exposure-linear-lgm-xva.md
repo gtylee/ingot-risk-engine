@@ -57,8 +57,8 @@ Results expose the typed raw and float32-stored deflated cubes, netting and
 trade exposure profiles, CVA/DVA and all six FBA/FCA funding variants, and
 source and path identities. Netting is applied before positive/negative exposure.
 The source inactive CSA permits uncollateralized endpoint valuation only;
-active CSA, MPOR closeout, other mixed-asset products, and side/cube-report
-publication are not supported by this route. The two original FX trades that
+active CSA, MPOR closeout, other mixed-asset products and CVA sensitivity/
+COLVA side-report publication are not supported by this route. The two original FX trades that
 mature on the reference date are excluded from the source cube as in ORE.
 Native's static credit and funding calculators use the explicit own-default
 and funding names even when the corresponding FRA analytic flags are N.
@@ -93,5 +93,39 @@ differences are at the whole-unit reporting/FloatNPVCube precision
 (max 0.67 EUR); netting profile differences max 0.20 EUR on multimillion
 notionals. All reported time axes and time-weighted Basel columns match the
 tested comparison. The status is economic agreement for this specific
-static-credit exposure scope, not a claim of full CLI/side-report or
-mixed-asset parity.
+static-credit exposure scope, not a claim of full side-report or mixed-asset parity.
+
+## Ordinary CLI publication
+
+The unchanged original XMLs now select the common linear LGM route. It
+publishes native-shaped ordinary NPV and cashflow files, requested additional
+results, compressed sparse simulation cube and aggregation scenario data,
+raw and netting cubes, exposure profiles, and native `xva.csv`. Expired FX
+trades are excluded from all live ordinary and simulation reports. The
+FX NPV and expected-flow metadata follows the source notional/settlement
+contract, and averaged overnight cashflows publish the final daily fixing
+date in the native projected-interest row.
+
+The three original raw-only CLI runs still return incomplete status with
+`ingot_original_report_manifest.json`: the full requested curves and
+today's-market calibration reports, CVA sensitivity and COLVA side reports
+remain outstanding. The manifest records the retained and full factor
+orders, omitted trailing states, excluded expired trades, source digests and
+explicit effective adjustment set. Only computed files are published.
+
+Fresh CLI comparison used a second isolated raw-only source copy, with the
+native baseline outside that workspace. All 10 original NPV rows are
+byte-identical; FX 4 cashflow rows and 69 additional-result rows have exact
+keys/types/order and numeric residual below 1e-9. Cap/floor 129 cashflow rows
+and 1,624 additional-result rows have exact keys/types/order; max PV residual
+below 4e-8, max additional-result numeric residual 5.01e-5. FRA 61 cashflow
+rows have exact keys/types/order and max PV residual below 3e-8. All three
+raw and net cube report coordinate orders match native; maximum FX net
+cube absolute residual 0.125 at float32 rounding scale. All 405,000
+aggregation-data rows per case match source coordinate order; maximum FX
+spot and numeraire residuals below 6.1e-11 and 2.63e-10. All sparse cube
+metadata headers match; nonzero-row omissions/additions differ only for
+numerical zero-scale marks (FX <1.6e-10; cap/floor <1.5e-43). The native
+local build emitted plain text in `.gz` paths; INGOT intentionally transports
+the same native text schema in gzip compression. All printed core XVA
+rows match exactly except FRA funding one cent.

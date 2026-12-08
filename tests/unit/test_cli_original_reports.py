@@ -56,22 +56,59 @@ def _assert_partial_cli(ore_xml: Path, expected_files: tuple[str, ...], capsys) 
 def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "additional_results.csv", "ingot_original_report_manifest.json",
+        "npv.csv", "additional_results.csv", "flows.csv",
+        "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
+        "exposure_nettingset_CPTY_A.csv", "exposure_trade_FXFWD_EURUSD_10Y.csv",
+        "exposure_trade_FX_CALL_OPTION_EURUSD_10Y.csv",
+        "exposure_trade_FX_PUT_OPTION_EURUSD_10Y.csv", "xva.csv",
+        "ingot_original_report_manifest.json",
     ), capsys)
+    import csv
+    output = ore_xml.parent.parent / "Output/fx"
+    with (output / "npv.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 3 and all("MATURING" not in row["#TradeId"] for row in rows)
+    assert rows[1]["NotionalCurrency"] == "USD"
+    with (output / "flows.csv").open() as stream:
+        flows = list(csv.DictReader(stream))
+    assert [row["FlowType"] for row in flows] == ["Notional", "Notional", "ExpectedFlow", "ExpectedFlow"]
+    assert len(list(csv.DictReader((output/"additional_results.csv").open()))) == 69
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    scope = next(row for row in manifest["artifacts"] if row["name"] == "simulation_scope")
+    assert len(scope["factor_order"]) == 9 and len(scope["full_sobol_factor_order"]) == 12
+    assert len(scope["excluded_expired_trades"]) == 2
 
 
 def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fra.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "flows.csv", "ingot_original_report_manifest.json",
+        "npv.csv", "flows.csv", "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
+        "exposure_nettingset_CPTY_A.csv", "exposure_trade_averageOIS.csv",
+        "exposure_trade_averageOIS1.csv", "exposure_trade_averageOIS2.csv",
+        "exposure_trade_fra1.csv", "xva.csv", "ingot_original_report_manifest.json",
     ), capsys)
+    import csv
+    output = ore_xml.parent.parent / "Output/fra"
+    with (output / "xva.csv").open() as stream:
+        net = next(csv.DictReader(stream))
+    assert float(net["CVA"]) == pytest.approx(69358.25, abs=0.01)
+    assert float(net["DVA"]) == pytest.approx(167799.42, abs=0.01)
+    assert float(net["FBA"]) == pytest.approx(81687.52, abs=0.01)
+    assert float(net["FCA"]) == pytest.approx(-11196.78, abs=0.01)
+    with (output / "flows.csv").open() as stream:
+        first = next(csv.DictReader(stream))
+    assert first["FlowType"] == "InterestProjected"
+    assert first["fixingDate"] == "2016-05-04"
 
 
 def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
     _assert_partial_cli(ore_xml, (
         "npv.csv", "additional_results.csv", "flows.csv",
-        "ingot_original_report_manifest.json",
+        "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
+        "exposure_nettingset_CPTY_A.csv", "exposure_trade_collar_02.csv",
+        "exposure_nettingset_CPTY_B.csv", "exposure_trade_cap_01.csv",
+        "exposure_trade_floor_01.csv", "xva.csv", "ingot_original_report_manifest.json",
     ), capsys)
 
 
@@ -90,13 +127,13 @@ def test_raw_market_risk_publishes_sensitivity_and_scope_coverage(tmp_path, caps
 
 def test_capability_selection_uses_active_analytics_and_product_types(tmp_path):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
-    assert select_original_cli_capability(ore_xml) == "exposure_fx_deterministic"
+    assert select_original_cli_capability(ore_xml) == "exposure_linear_lgm_original"
 
     root = ET.parse(ore_xml).getroot()
     root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='outputFileName']").text = "price-renamed.csv"
     root.find("./Setup/Parameter[@name='outputPath']").text = "PublishedElsewhere"
     ET.ElementTree(root).write(ore_xml, encoding="utf-8", xml_declaration=True)
-    assert select_original_cli_capability(ore_xml) == "exposure_fx_deterministic"
+    assert select_original_cli_capability(ore_xml) == "exposure_linear_lgm_original"
 
 
 def test_generic_swap_request_does_not_select_original_product_route():

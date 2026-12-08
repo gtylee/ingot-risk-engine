@@ -13,7 +13,7 @@ from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.adapters.report_inputs.exposure_ccs_report import (
     build_original_exposure_ccs_reports, render_original_exposure_ccs_reports,
 )
-from ingot.adapters.report_inputs.exposure_ccs_simulation_reports import render_ccs_simulation_artifacts
+from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import render_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import render_original_exposure_ccs_native_reports
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
@@ -140,7 +140,9 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
             if dict(run.ordinary_pricing_t0_npv_eur) != dict(population.diagnostic.npv_eur):
                 raise ValueError("ordinary and scenario pricing source assembly differed")
             try:
-                cube_text, scenario_text = render_ccs_simulation_artifacts(run, assembly)
+                cube_text, scenario_text = render_lgm_simulation_artifacts(
+                    run.market_run.generated_paths, run.market_run.pricing_market,
+                    run.discounted_cube, assembly)
             except (ValueError, RuntimeError, ArithmeticError) as exc:
                 block("simulation", "simulation", (cube_name, scenario_name), str(exc))
             else:

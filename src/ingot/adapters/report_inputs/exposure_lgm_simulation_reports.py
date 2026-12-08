@@ -1,4 +1,4 @@
-"""Bind source-configured scenario metadata and aggregation data for CCS."""
+"""Bind source-configured LGM scenario metadata and aggregation reports."""
 from __future__ import annotations
 
 from datetime import date
@@ -11,7 +11,9 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
-from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun
+from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
+from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.conventions.indices import make_index
 from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_tokens, _day_counter
 from ingot.reports.minimal_setup_simulation import (
@@ -20,8 +22,7 @@ from ingot.reports.minimal_setup_simulation import (
 from ingot.reports.ore_cube import render_ore_serialized_cube
 
 
-def _generator_xml(raw: bytes) -> str:
-    process = parse_ore_simulation_model(raw).process
+def _generator_xml(raw: bytes, process) -> str:
     aliases = _calendar_name_from_ore_tokens(process.calendar)
     if aliases is None:
         raise ValueError("unresolved source process calendar")
@@ -57,8 +58,7 @@ def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 
-def _aggregation_values(run: ExposureCCSXvaRun, raw: bytes) -> AggregationScenarioReportValues:
-    market = run.market_run.pricing_market
+def _aggregation_values(market, raw: bytes) -> AggregationScenarioReportValues:
     paths = market.paths
     dates = paths.grid.calendar_dates[1:]
     root = ET.fromstring(raw)
@@ -92,15 +92,33 @@ def _aggregation_values(run: ExposureCCSXvaRun, raw: bytes) -> AggregationScenar
         dates, paths.path_ids, tuple(keys), tuple(values.items()))
 
 
-def render_ccs_simulation_artifacts(run: ExposureCCSXvaRun,
-                                    assembly: ExposureMarketAssembly) -> tuple[bytes, bytes]:
-    """Serialize the validated path identity and selected source aggregation data."""
+def render_lgm_simulation_artifacts(
+    generated: OreExposureGeneratedPaths,
+    market: LgmScenarioMarket,
+    cube: DiscountedMarkCube,
+    assembly: ExposureMarketAssembly,
+    *, process=None,
+) -> tuple[bytes, bytes]:
+    """Bind source-selected LGM paths and serialize their native depth-one cube.
+
+    A source-validated marginal supplies its resolved process metadata, since
+    the strict ordinary model parser rejects active trailing asset factors.
+    In either case raw source hashes and path identities must match.
+    """
     raw = assembly.source_files["simulationFile"].read_bytes()
     digest = sha256(raw).hexdigest()
-    if (run.entrypoint != assembly.entrypoint
-            or assembly.simulation_source.source_sha256 != digest
-            or dict(run.market_run.generated_paths.source_sha256).get("simulation_xml") != digest):
-        raise ValueError("scenario artifact source lineage differs from computed CCS path run")
-    cube = render_ore_serialized_cube(run.discounted_cube, scenario_generator_xml=_generator_xml(raw))
-    aggregation = render_aggregation_scenario_data_report(_aggregation_values(run, raw))
-    return gzip.compress(cube.encode("utf-8"), compresslevel=1, mtime=0), aggregation
+    paths = market.paths
+    if (assembly.simulation_source.source_sha256 != digest
+            or dict(generated.source_sha256).get("simulation_xml") != digest
+            or generated.scenarios is not paths):
+        raise ValueError("scenario artifacts differ from computed source LGM run")
+    if process is None:
+        process = parse_ore_simulation_model(raw).process
+    if (cube.identity != paths.identity or cube.dates != paths.grid.calendar_dates
+            or len(cube.path_ids) != process.samples or cube.path_ids != paths.path_ids
+            or process.seed != generated.stream_seed
+            or process.day_counter != paths.grid.model_clock):
+        raise ValueError("source LGM simulation reports require the complete configured sample axis")
+    text = render_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
+    aggregation = render_aggregation_scenario_data_report(_aggregation_values(market, raw))
+    return gzip.compress(text.encode("utf-8"), compresslevel=1, mtime=0), aggregation

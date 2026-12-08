@@ -139,14 +139,17 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
     if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
+    linear_lgm = {"npv", "simulation", "xva"} <= analytics
     if ("fxoption" in product_kinds and product_kinds.issubset({"fxoption", "fxforward"})
             and "npv" in analytics):
-        return "exposure_fx_deterministic"
+        return "exposure_linear_lgm_original" if linear_lgm else "exposure_fx_deterministic"
     if (trade_types.count("forwardrateagreement") == 1
             and product_kinds.issubset({"forwardrateagreement", "swap"})
             and len(trade_types) <= 4 and "npv" in analytics):
-        return "exposure_fra_deterministic"
+        return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
     if product_kinds == {"capfloor"} and "npv" in analytics:
+        if linear_lgm:
+            return "exposure_linear_lgm_original"
         if analytics.intersection({"curves", "simulation", "xva"}):
             return "exposure_capfloor_deterministic"
         root = ET.parse(source).getroot()
@@ -188,7 +191,7 @@ def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
     )
 
 
-def _build_fx(source: Path) -> OriginalCliReportBundle:
+def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBundle:
     from dataclasses import replace
 
     from ingot.adapters.ore_exposure_market import assemble_exposure_market
@@ -246,6 +249,25 @@ def _build_fx(source: Path) -> OriginalCliReportBundle:
     manifest = build_original_exposure_fx_deterministic_manifest(
         source, assembly=assembly, forward_population=forwards,
         option_population=options)
+    if native_live:
+        from ingot.adapters.report_inputs.exposure_fx_native_ordinary import build_native_fx_ordinary_reports
+
+        reports, flows, live = build_native_fx_ordinary_reports(
+            manifest, config, request, forwards.market, files["pricingEnginesFile"])
+        artifacts = [_artifact_row(item) for item in manifest.artifacts]
+        for row in artifacts:
+            if row["name"] == "npv":
+                row["row_count"] = len(live)
+            elif row["name"] == "additional_results" and row["requested"]:
+                row["row_count"] = len(reports["additional_results.csv"].splitlines()) - 1
+            elif row["analytic"] == "cashflow" and row["requested"]:
+                filename, = row["output_files"]
+                reports[filename] = flows
+                row.update(status="COMPLETE", blockers=(),
+                           row_count=len(flows.splitlines())-1)
+        return _bundle("exposure_fx_deterministic", source,
+                       manifest.requested_analytics, reports, False,
+                       "native-live original FX ordinary reports", artifacts)
     return _bundle("exposure_fx_deterministic", source,
                    manifest.requested_analytics, manifest.reports,
                    manifest.requested_artifacts_complete, manifest.scope,
@@ -292,6 +314,40 @@ def _build_ccs(source: Path) -> OriginalCliReportBundle:
                    manifest.scope, manifest.artifacts)
 
 
+
+def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
+    from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
+
+    kinds = set(_portfolio_types(source, ET.parse(source).getroot()))
+    if "fxoption" in kinds:
+        ordinary = _build_fx(source, native_live=True)
+    elif kinds == {"capfloor"}:
+        ordinary = _build_capfloor(source)
+    elif "forwardrateagreement" in kinds:
+        ordinary = _build_fra(source)
+    else:
+        raise ValueError("unsupported original linear LGM product set")
+    reports = dict(ordinary.reports)
+    artifacts = [dict(row) for row in ordinary.artifacts
+                 if row["analytic"] not in {"simulation", "xva"}]
+    try:
+        computed, path_artifacts = build_linear_cli_path_artifacts(source)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        for analytic in ("simulation", "xva"):
+            artifacts.append({"name": analytic, "analytic": analytic,
+                "requested": True, "status": "UNSUPPORTED",
+                "output_files": (), "row_count": None, "blockers": (str(exc),)})
+    else:
+        if set(reports) & set(computed):
+            raise ValueError("native linear and ordinary report filenames collide")
+        reports.update(computed)
+        artifacts.extend(path_artifacts)
+    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    return _bundle("exposure_linear_lgm_original", source, ordinary.requested_analytics,
+                   reports, complete,
+                   "original raw FX/FRA/capfloor inactive-CSA static credit and named funding",
+                   artifacts)
+
 def _build_market_risk(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.market_risk_sensitivity import (
         build_market_risk_sensitivity_report,
@@ -329,6 +385,7 @@ def build_original_cli_reports(
         "exposure_capfloor_deterministic": _build_capfloor,
         "market_risk_sensitivity": _build_market_risk,
         "exposure_ccs_original": _build_ccs,
+        "exposure_linear_lgm_original": _build_linear_lgm,
     }
     try:
         return builders[capability](source)

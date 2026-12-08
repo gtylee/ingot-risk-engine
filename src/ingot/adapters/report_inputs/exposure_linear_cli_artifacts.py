@@ -1,0 +1,102 @@
+"""Publish actual computed linear LGM source reports and mark remaining gaps."""
+from __future__ import annotations
+
+from hashlib import sha256
+from pathlib import Path
+
+from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import (
+    render_lgm_simulation_artifacts,
+)
+from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
+    build_original_exposure_linear_lgm_xva,
+)
+from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
+    render_original_exposure_linear_lgm_reports,
+)
+from ingot.reports.ore_cube import render_ore_cube_reports
+
+
+def _artifact(name, analytic, files=(), *, status="COMPLETE", blockers=(), requested=True):
+    return {"name": name, "analytic": analytic, "requested": requested,
+            "status": status, "output_files": tuple(files),
+            "row_count": None, "blockers": tuple(blockers)}
+
+
+def _safe(value: str | None, fallback: str) -> str:
+    value = value or fallback
+    if Path(value).name != value or Path(value).is_absolute() or value in {".", ".."}:
+        raise ValueError(f"unsafe configured report filename {value!r}")
+    return value
+
+
+def build_linear_cli_path_artifacts(source: Path):
+    """Return native report contents plus complete and explicitly blocked artifacts.
+
+    All valuation runs before report serialization. The native schemas and
+    configured filenames are shared with CCS; only the source adapter differs.
+    """
+    run = build_original_exposure_linear_lgm_xva(source)
+    assembly = run.source.assembly
+    active = assembly.report_request.active_by_name
+    sim, xva = active["simulation"], active["xva"]
+    cube_name = _safe(sim.parameter("cubeFile"), "cube.csv.gz")
+    scenario_name = _safe(sim.parameter("aggregationScenarioDataFileName"), "scenariodata.csv.gz")
+    raw_name = _safe(xva.parameter("rawCubeOutputFile"), "rawcube.csv")
+    net_name = _safe(xva.parameter("netCubeOutputFile"), "netcube.csv")
+    if (xva.parameter("cubeFile") != cube_name or xva.parameter("scenarioFile") != scenario_name):
+        raise ValueError("configured simulation and XVA cube or scenario filename differs")
+    raw_source = assembly.source_files["simulationFile"].read_bytes()
+    digest = sha256(raw_source).hexdigest()
+    generated = run.source.calibrated_run.generated_paths
+    if (dict(generated.source_sha256).get("simulation_xml") != digest
+            or digest != assembly.simulation_source.source_sha256):
+        raise ValueError("computed linear paths differ from the source simulation bytes")
+    reports = {}
+    artifacts = []
+
+    def publish(name, analytic, values):
+        if set(values) & set(reports):
+            raise ValueError("configured report filenames collide")
+        reports.update(values)
+        artifacts.append(_artifact(name, analytic, tuple(values)))
+
+    def block(name, analytic, files, reason):
+        artifacts.append(_artifact(name, analytic, files, status="UNSUPPORTED", blockers=(reason,)))
+
+    try:
+        cube, scenario = render_lgm_simulation_artifacts(
+            generated, run.source.calibrated_run.pricing_market, run.discounted_cube,
+            assembly, process=run.source.projection.model.process)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        block("simulation", "simulation", (cube_name, scenario_name), str(exc))
+    else:
+        publish("scenario_cube", "simulation", {cube_name: cube})
+        publish("aggregation_scenario_data", "simulation", {scenario_name: scenario})
+
+    raw, net = render_ore_cube_reports(run.discounted_cube, run.assignments)
+    publish("raw_npv_cube", "xva", {raw_name: raw})
+    publish("netting_cube", "xva", {net_name: net})
+
+    publish("static_credit_and_exposure", "xva",
+            render_original_exposure_linear_lgm_reports(run))
+    # Side reports are genuinely present in the pinned native run even when
+    # the core static credit route is enabled; never counterfeit empty output.
+    nets = sorted(run.profiles_by_netting_set)
+    block("cva_sensitivity", "xva",
+          tuple(f"cva_sensitivity_nettingset_{name}.csv" for name in nets),
+          "native CVA-sensitivity side report is not implemented")
+    block("collateral_profile", "xva",
+          tuple(f"colva_nettingset_{name}.csv" for name in nets),
+          "native collateral-profile report schema is not implemented")
+    # Explicit provenance, even if the full request is incomplete.
+    artifacts.append(_artifact(
+        "simulation_scope", "simulation", (), status="COMPLETE", requested=False,
+    ) | {"factor_order": generated.factor_order,
+         "full_sobol_factor_order": generated.full_factor_order,
+         "omitted_trailing_factors": run.source.projection.omitted_factors,
+         "ignored_inactive_correlations": run.source.projection.ignored_inactive_correlations,
+         "excluded_expired_trades": run.excluded_expired_trades,
+         "computed_adjustments": run.computed_adjustments,
+         "requested_adjustments": run.requested_adjustments,
+         "source_sha256": dict(run.source_sha256)})
+    return reports, tuple(artifacts)

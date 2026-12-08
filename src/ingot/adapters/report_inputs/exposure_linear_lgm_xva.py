@@ -48,6 +48,7 @@ class ExposureLinearLgmXvaRun:
     funding_by_netting_set: Mapping[str, Mapping[str, float]]
     funding_by_trade: Mapping[str, Mapping[str, float]]
     assignments: NettingAssignments
+    credit_by_netting_set: Mapping[str, CreditInputs]
     maturity_by_trade: Mapping[str, date]
     excluded_expired_trades: tuple[str, ...]
     base_currency_discount_factors: tuple[float, ...]
@@ -64,6 +65,7 @@ class ExposureLinearLgmXvaRun:
                 or self.raw_cube.trade_ids != self.discounted_cube.trade_ids
                 or self.assignments.trade_ids != self.raw_cube.trade_ids
                 or set(self.maturity_by_trade) != set(self.raw_cube.trade_ids)
+                or set(self.credit_by_netting_set) != set(self.assignments.netting_sets)
                 or set(self.profiles_by_trade) != set(self.raw_cube.trade_ids)
                 or set(self.adjustments_by_trade) != set(self.raw_cube.trade_ids)
                 or set(self.profiles_by_netting_set) != set(self.assignments.netting_sets)
@@ -72,7 +74,7 @@ class ExposureLinearLgmXvaRun:
                 or set(self.funding_by_trade) != set(self.raw_cube.trade_ids)
                 or len(self.base_currency_discount_factors) != len(self.raw_cube.dates)):
             raise ValueError("linear XVA run does not share source identity or axes")
-        for name in ("maturity_by_trade", "profiles_by_netting_set", "profiles_by_trade",
+        for name in ("maturity_by_trade", "credit_by_netting_set", "profiles_by_netting_set", "profiles_by_trade",
                      "adjustments_by_netting_set", "adjustments_by_trade"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
         for name in ("funding_by_trade", "funding_by_netting_set"):
@@ -151,7 +153,7 @@ def build_original_exposure_linear_lgm_xva(
     if (marks.identity != paths.identity or marks.model_spec_fingerprint != paths.model_spec_fingerprint
             or set(marks) != set(bindings) or any(np.any(marks[key]) for key in expired)):
         raise UnsupportedInputError("source conditional values do not cover exactly the live trades")
-    ids = tuple(key for key in bindings if key not in expired)
+    ids = tuple(sorted(key for key in bindings if key not in expired))
     dates = paths.grid.calendar_dates
     raw_cube = TradeMarkCube(
         ids, dates, np.stack([marks[key].T for key in ids]),
@@ -172,25 +174,25 @@ def build_original_exposure_linear_lgm_xva(
     survival, recovery, references, credit_digest = build_selected_ccs_credit(
         assembly, obligors, dates)
 
-    def adjustment(profile, counterparty: str):
+    def credit_input(counterparty: str):
         reference = references[counterparty]
         own_reference = references.get(own)
-        credit = CreditInputs(
+        return CreditInputs(
             dates, survival[reference],
             survival[own_reference] if own_reference else (1.0,) * len(dates),
             recovery[reference], recovery[own_reference] if own_reference else 0.0,
             paths.grid.model_clock, credit_digest,
         )
-        return compute_cva_dva(profile, credit)
 
-    net_xva = {net: adjustment(profile, counterparties[net])
+    credit_by_net = {net: credit_input(counterparties[net]) for net in net_profiles}
+    net_xva = {net: compute_cva_dva(profile, credit_by_net[net])
                for net, profile in net_profiles.items()}
-    trade_xva = {key: adjustment(profile, bindings[key][1])
+    trade_xva = {key: compute_cva_dva(profile, credit_by_net[bindings[key][0]])
                  for key, profile in trade_profiles.items()}
     requested = tuple(name.upper() for name in ("cva", "dva", "fva", "colva", "mva", "kva")
                       if params.get(name) == "Y")
     computed = ("CVA", "DVA") if own else ("CVA",)
-    unsupported = ["native cube publication, CVA sensitivity, COLVA"]
+    unsupported = ["CVA sensitivity side report", "COLVA side report"]
     views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
     numeraires = paths.numeraires[paths.measure_currency].T
 
@@ -226,6 +228,6 @@ def build_original_exposure_linear_lgm_xva(
     hashes.update({"nettingFile": csa_digest, "creditSelection": credit_digest})
     return ExposureLinearLgmXvaRun(
         source, raw_cube, stored, net_profiles, trade_profiles,
-        net_xva, trade_xva, net_funding, trade_funding, assignments,
+        net_xva, trade_xva, net_funding, trade_funding, assignments, credit_by_net,
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest)
