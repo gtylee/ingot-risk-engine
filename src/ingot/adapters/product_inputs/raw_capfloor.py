@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.ore_exposure_source import require_static_simulation_volatility
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import make_index
 from ingot.products.capfloor import CapFloorContract
@@ -93,10 +94,13 @@ def read_capfloor_vol_decay(case: RawUsdCapFloorCase) -> tuple[Path, str]:
     if simulation_path.parent != ore_path.parent.resolve() or not simulation_path.is_file():
         raise ValueError("selected simulation config must resolve within the raw Input directory")
     simulation = ET.parse(simulation_path).getroot()
-    vol_groups = simulation.findall(".//CapFloorVolatilities")
-    if len(vol_groups) != 1:
+    market = simulation.find("./Market")
+    if market is None:
+        raise ValueError("Simulation/Market is required for cap/floor volatility")
+    vol_group = require_static_simulation_volatility(market, "CapFloorVolatilities")
+    if vol_group is None:
         raise ValueError("one cap/floor volatility simulation config is required")
-    decay_nodes = vol_groups[0].findall("./ReactionToTimeDecay")
+    decay_nodes = vol_group.findall("./ReactionToTimeDecay")
     if len(decay_nodes) != 1 or not (decay_nodes[0].text or "").strip():
         raise ValueError("one explicit cap/floor ReactionToTimeDecay is required")
     return simulation_path, (decay_nodes[0].text or "").strip()

@@ -16,7 +16,10 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.model_inputs.cross_asset import (
     OreSimulationModelInput, parse_ore_simulation_model,
 )
-from ingot.adapters.ore_exposure_source import classify_unsupported_factor_families
+from ingot.adapters.ore_exposure_source import (
+    ExposureSourceError, classify_unsupported_factor_families,
+    require_static_simulation_volatility,
+)
 from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
@@ -189,6 +192,14 @@ def load_ore_exposure_model(
     calendar_path = _configured_path(input_dir, calendar_value) if calendar_value else None
     asof = parse_source_date(_parameter(setup, "asofDate"), "asof")
     raw_simulation = simulation_path.read_bytes()
+    simulation_market = ET.fromstring(raw_simulation).find("./Market")
+    if simulation_market is None:
+        raise UnsupportedInputError("Simulation/Market is required for curve and FX role resolution")
+    try:
+        require_static_simulation_volatility(simulation_market, "FxVolatilities")
+        require_static_simulation_volatility(simulation_market, "CapFloorVolatilities")
+    except ExposureSourceError as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     unsupported = classify_unsupported_factor_families(raw_simulation)
     if unsupported and not rates_fx_marginal:
         raise UnsupportedInputError(
@@ -205,9 +216,6 @@ def load_ore_exposure_model(
         raise UnsupportedInputError("Exposure path generation supports SobolBrownianBridge Steps JoeKuoD7")
     if process.samples > 2**32 - 1:
         raise UnsupportedInputError("ORE Sobol sample count exceeds the supported stream range")
-    simulation_market = ET.fromstring(raw_simulation).find("./Market")
-    if simulation_market is None:
-        raise UnsupportedInputError("Simulation/Market is required for curve and FX role resolution")
     base_currency = _text(simulation_market, "./BaseCurrency", "Simulation/Market/BaseCurrency").upper()
     market_currencies = tuple((item.text or "").strip().upper()
                               for item in simulation_market.findall("./Currencies/Currency"))

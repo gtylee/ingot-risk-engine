@@ -249,6 +249,40 @@ def _rates_fx_factor_order(root: ET.Element) -> tuple[tuple[str, ...], tuple[str
             tuple(f"FX:{currency}{domestic}" for currency in foreign))
 
 
+def require_static_simulation_volatility(
+    market: ET.Element, family: str,
+) -> ET.Element | None:
+    """Resolve one volatility group, rejecting unsupported simulated surfaces.
+
+    ORE ScenarioSimMarketParameters::fromXML sets both FX and optionlet
+    volatility simulation to false before reading an optional Simulate child.
+    A missing child (or absent family) therefore means deterministic rolling;
+    true selects a different scenario market and cannot be silently treated
+    as ConstantVariance source-volatility decay.
+    """
+    if market.tag != "Market" or family not in {"FxVolatilities", "CapFloorVolatilities"}:
+        raise ExposureSourceError("an FX or cap/floor Simulation/Market volatility group is required")
+    groups = market.findall(f"./{family}")
+    if len(groups) > 1:
+        raise ExposureSourceError(f"simulation XML has multiple {family} groups")
+    if not groups:
+        return None
+    group = groups[0]
+    flags = group.findall("./Simulate")
+    if len(flags) > 1 or (flags and len(flags[0])):
+        raise ExposureSourceError(f"simulation {family}/Simulate is ambiguous or malformed")
+    if flags:
+        value = (flags[0].text or "").strip()
+        # Spellings from OREData's parseBool, not arbitrary truthiness.
+        if value in {"Y", "YES", "TRUE", "True", "true", "1"}:
+            raise ExposureSourceError(
+                f"simulation {family}/Simulate=true is unsupported: "
+                "stochastic volatility surfaces are not implemented")
+        if value not in {"N", "NO", "FALSE", "False", "false", "0"}:
+            raise ExposureSourceError(f"invalid simulation {family}/Simulate flag: {value!r}")
+    return group
+
+
 def inspect_exposure_simulation_source(path: Path) -> ExposureSimulationSource:
     try:
         raw = path.read_bytes()
@@ -267,12 +301,13 @@ def inspect_exposure_simulation_source(path: Path) -> ExposureSimulationSource:
     extrapolation = (configuration[0].findtext("Extrapolation") or "").strip()
     if not tenors or len(tenors) != len(set(tenors)) or not interpolation or not extrapolation:
         raise ExposureSourceError("simulation YieldCurves recipe is incomplete or ambiguous")
-    fx_groups = root.findall(".//FxVolatilities")
+    market = root.find("./Market")
+    assert market is not None  # _rates_fx_factor_order validated the market.
+    fx_group = require_static_simulation_volatility(market, "FxVolatilities")
+    require_static_simulation_volatility(market, "CapFloorVolatilities")
     fx_vol_decay = None
-    if fx_groups:
-        if len(fx_groups) != 1:
-            raise ExposureSourceError("simulation XML has multiple FxVolatilities groups")
-        decay = fx_groups[0].findall("./ReactionToTimeDecay")
+    if fx_group is not None:
+        decay = fx_group.findall("./ReactionToTimeDecay")
         if len(decay) != 1 or not (decay[0].text or "").strip():
             raise ExposureSourceError("simulation FX volatility decay is missing or ambiguous")
         fx_vol_decay = (decay[0].text or "").strip()
@@ -305,4 +340,5 @@ def inspect_exposure_simulation_source(path: Path) -> ExposureSimulationSource:
 __all__ = [
     "ExposureSimulationSource", "ExposureSourceError", "inspect_exposure_simulation_source",
     "resolve_exposure_source_files", "classify_unsupported_factor_families",
+    "require_static_simulation_volatility",
 ]
