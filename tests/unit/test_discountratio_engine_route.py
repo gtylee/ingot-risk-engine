@@ -203,11 +203,32 @@ def test_engine_run_publishes_the_resolved_ratio_result(tmp_path, monkeypatch):
             == manifest["ordinary_request_complete"])
 
 
-def test_non_ratio_curves_entrypoint_does_not_enter_discount_ratio_dispatch():
+def test_non_ratio_curves_entrypoint_does_not_enter_discount_ratio_dispatch(monkeypatch):
     other = _EXAMPLES / "CurveBuilding/Input/ore_consistency_ois.xml"
     if not other.is_file():
         pytest.skip("pinned consistency OIS input is unavailable")
 
-    decision = dispatch_ore_capability(other)
+    from ingot.adapters.discount_ratio_profile import discount_ratio_profile_matches
+    from ingot.adapters.original_cli_reports import select_original_cli_capability
 
-    assert decision.status is EngineCapabilityStatus.NOT_APPLICABLE
+    # Ownership only: the non-ratio request has its own configured scope.
+    # Actual 37-column publication and partial portfolio status are verified
+    # separately by tests/integration/test_native_curvebuilding_curves.py;
+    # this negative dispatch check need not repeat the whole portfolio build.
+    assert not discount_ratio_profile_matches(other)
+    assert select_original_cli_capability(other) == "curvebuilding_scoped_reports"
+
+    calls = []
+    prepared = object()
+
+    def scoped_builder(path, capability):
+        calls.append((path, capability))
+        return prepared
+
+    monkeypatch.setattr("ingot.adapters.original_cli_reports.build_original_cli_reports",
+                        scoped_builder)
+    decision = dispatch_ore_capability(other)
+    assert decision.status is EngineCapabilityStatus.RESOLVED
+    assert decision.capability == "original_cli_reports"
+    assert decision.prepared_result is prepared
+    assert calls == [(other, "curvebuilding_scoped_reports")]

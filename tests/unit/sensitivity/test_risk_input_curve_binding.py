@@ -8,6 +8,7 @@ from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
 from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.errors import UnsupportedInputError
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
 from ingot.pricing import price
@@ -114,9 +115,18 @@ def _market_rate_case(tmp_path):
         "</TodaysMarket>", '<IndexForwardingCurves id="default"><Index name="GBP-SONIA">'
         "Yield/GBP/GBP1D</Index></IndexForwardingCurves></TodaysMarket>"), encoding="utf-8")
     request = read_request(ore)
-    snapshot = load_market_snapshot(request)
-    quote_id = next(qid for qid, _ in snapshot.curve_quotes["GBP1D"] if qid.endswith("/1Y"))
     key = RiskFactorKey("INDEX_CURVE", "GBP-SONIA", {"tenor": "1Y"})
+    pricing = load_market_snapshot(request)
+    # The ordinary FX portfolio uses GBP1D for discounting but does not use
+    # an index. Its complete resolved role still advertises the SONIA alias.
+    assert "GBP-SONIA" not in pricing.index_forward_curves
+    selected = pricing.selected_market_role.objects["IndexForwardingCurves"]
+    assert selected.values["GBP-SONIA"] == "Yield/GBP/GBP1D"
+    assert selected.source_ids["GBP-SONIA"] == "default"
+    snapshot = load_market_snapshot(request, risk_factor_keys=(key,))
+    assert snapshot.selected_market_role == pricing.selected_market_role
+    assert dict(snapshot.curve_quotes) == dict(pricing.curve_quotes)
+    quote_id = next(qid for qid, _ in snapshot.curve_quotes["GBP1D"] if qid.endswith("/1Y"))
     xml = '''<SensitivityAnalysis><IndexCurves><IndexCurve index="GBP-SONIA">
       <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Forward</ShiftScheme>
       <ShiftTenors>1Y</ShiftTenors></IndexCurve></IndexCurves></SensitivityAnalysis>'''
@@ -173,8 +183,73 @@ def test_named_index_market_rate_rebuild_uses_selected_configured_curve(tmp_path
     factor = result.result.factors[0]
     assert factor.shift.currency == "GBP"
     assert factor.delta_pnl == pytest.approx(
-        _independent_price(ore, quote_id, base + factor.actual_shift, selected)
-        - _independent_price(ore, quote_id, base, selected), abs=1e-8)
+        _independent_price(ore, quote_id, base + factor.actual_shift, selected, snapshot)
+        - _independent_price(ore, quote_id, base, selected, snapshot), abs=1e-8)
+
+
+def test_requested_independent_index_curve_is_materialized_without_activating_unused_role(tmp_path):
+    """Source inventory survives pricing scope; explicit risk adds a true extra curve."""
+    from xml.etree import ElementTree as ET
+
+    ore, _, _, key, _ = _market_rate_case(tmp_path)
+    curve_config = ore.parent / "curveconfig.xml"
+    tree = ET.parse(curve_config)
+    curve_nodes = tree.getroot().find("YieldCurves")
+    quote_id = "ZERO/RATE/GBP/GBP_PROJ_ALT/A365/1Y"
+    curve_nodes.append(ET.fromstring(f"""
+      <YieldCurve><CurveId>GBP_PROJ_ALT</CurveId><CurveDescription>Distinct projection</CurveDescription>
+        <Currency>GBP</Currency><DiscountCurve/><Segments><Direct><Type>Zero</Type>
+        <Quotes><Quote>{quote_id}</Quote></Quotes>
+        <Conventions>GBP-ZERO-CONVENTIONS-TENOR-BASED</Conventions>
+        </Direct></Segments><InterpolationVariable>Discount</InterpolationVariable>
+        <InterpolationMethod>LogLinear</InterpolationMethod><YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      </YieldCurve>"""))
+    tree.write(curve_config)
+    market_config = ore.parent / "todaysmarket.xml"
+    tree = ET.parse(market_config)
+    mappings = tree.getroot().find("IndexForwardingCurves")
+    mappings.find("Index[@name='GBP-SONIA']").text = "Yield/GBP/GBP_PROJ_ALT"
+    # Unrequested separate role entry must not force an unsupported curve
+    # recipe or an unused quote into either the ordinary or scoped risk view.
+    ET.SubElement(mappings, "Index", name="GBP-LIBOR-3M").text = "Yield/GBP/UNUSED_MISSING_CURVE"
+    tree.write(market_config)
+    request = read_request(ore)
+    with request.market_data_file.open("a") as stream:
+        stream.write(f"\n20160205 {quote_id} 0.04\n")
+    pricing = load_market_snapshot(request)
+    inventory = pricing.selected_market_role.objects["IndexForwardingCurves"].values
+    assert inventory["GBP-SONIA"] == "Yield/GBP/GBP_PROJ_ALT"
+    assert inventory["GBP-LIBOR-3M"] == "Yield/GBP/UNUSED_MISSING_CURVE"
+    assert not pricing.index_forward_curves
+    assert "GBP_PROJ_ALT" not in pricing.curve_specs and quote_id not in pricing.quote_values
+    risk = load_market_snapshot(request, risk_factor_keys=(key,))
+    assert dict(risk.index_forward_curves) == {"GBP-SONIA": "GBP_PROJ_ALT"}
+    assert set(risk.curve_specs) == {*pricing.curve_specs, "GBP_PROJ_ALT"}
+    assert risk.quote_values[quote_id] == 0.04
+    assert risk.selected_market_role == pricing.selected_market_role
+    missing = RiskFactorKey("INDEX_CURVE", "GBP-LIBOR-3M", {"tenor": "1Y"})
+    with pytest.raises(UnsupportedInputError, match="selected yield curve definition"):
+        load_market_snapshot(request, risk_factor_keys=(key, missing))
+    market = build_market_from_snapshot(request, risk)
+    assert set(market.forwarding_curves) == {"GBP-SONIA"}
+    assert market.provenance["forward:GBP-SONIA"]["curve_id"] == "GBP_PROJ_ALT"
+    # The FX-only portfolio is independent of this genuinely distinct
+    # index curve; the selected risk row is computed (zero), not omitted.
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "market_rate", "decimal", "GBP", "interest_rate", QuoteKey(quote_id)),),
+        (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("IndexCurve", "GBP-SONIA", 0), key),)),))
+    definitions = parse_sensitivity_xml("""<SensitivityAnalysis><IndexCurves>
+        <IndexCurve index="GBP-SONIA"><ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+        <ShiftScheme>Forward</ShiftScheme><ShiftTenors>1Y</ShiftTenors></IndexCurve>
+        </IndexCurves></SensitivityAnalysis>""")
+    shifts = resolve_sensitivity(definitions, registry, "raw-v1").shifts
+    result = reprice_raw_request(ore, shifts=shifts, registry=registry,
+                                 layout_version="raw-v1", compute_gamma=False,
+                                 trade_ids=("FX_GBP_USD_1Y",))
+    assert len(result.result.factors) == 1
+    factor = result.result.factors[0]
+    assert factor.shift.source_key == QuoteKey(quote_id)
+    assert factor.delta_pnl == pytest.approx(0, abs=1e-10)
 
 
 def test_market_rate_source_rejects_index_curve_currency_mismatch(tmp_path):

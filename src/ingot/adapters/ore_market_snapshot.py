@@ -118,8 +118,13 @@ def load_market_snapshot(request: RunRequest, *,
     """Read only the selected configuration's raw quotes, mappings and fixings.
 
     The snapshot is the immutable boundary between source files and curve
-    construction. Quotes for unrelated configurations are not silently mixed
-    into the selected market.
+    construction. The complete resolved configuration and per-key fallback
+    provenance remain in ``selected_market_role``; materialized discount,
+    projection and spot mappings contain only portfolio dependencies and
+    explicitly supplied risk factor dependencies. A configured, unrequested
+    alias is therefore discoverable in the role but is not a built curve.
+    Quotes for unrelated configurations are not silently mixed into the
+    selected market.
     """
     pricing, discounts, forwards, spot_refs = _selected_mappings(
         request, risk_factor_keys=risk_factor_keys)
