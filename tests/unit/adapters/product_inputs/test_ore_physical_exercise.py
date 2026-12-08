@@ -48,3 +48,43 @@ def test_wrong_premium_currency_is_rejected():
         resolve_ore_physical_exercise_trade(trade, asof=ASOF,
             calendar_resolver=lambda _: ql.TARGET(), day_counter_resolver=day_counter,
             index_resolver=make_index)
+
+
+def _cash_contract(trade):
+    from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_cash_european_swaption_trade
+    return resolve_ore_cash_european_swaption_trade(trade, asof=ASOF,
+        calendar_resolver=lambda _: ql.TARGET(),
+        day_counter_resolver=day_counter, index_resolver=make_index)
+
+
+def test_cash_european_source_defaults_and_premium_and_explicit_collateralized_price():
+    root = ET.parse(FIXTURE).getroot()
+    trade = root.find("./Trade[@id='EuropeanSwaptionCashPremium']")
+    contract = _cash_contract(trade)
+    assert contract.terms.settlement_method.value == "ParYieldCurve"
+    assert contract.signed_premium == -1_090_000
+    assert contract.terms.notice_dates == contract.terms.option_payment_dates == (date(2026, 3, 1),)
+    ET.SubElement(trade.find(".//OptionData"), "SettlementMethod").text = "CollateralizedCashPrice"
+    assert _cash_contract(trade).terms.settlement_method.value == "CollateralizedCashPrice"
+    trade.find(".//LongShort").text = "Short"
+    reversed_contract = _cash_contract(trade)
+    assert not reversed_contract.long and reversed_contract.signed_premium == 1_090_000
+
+
+@pytest.mark.parametrize("field,value,error", [
+    ("Style", "Bermudan", "European"),
+    ("NoticePeriod", "2D", "immediate exercise settlement"),
+    ("MidCouponExercise", "true", "broken coupons"),
+    ("PremiumPayDate", "2026-03-02", "premium after"),
+    ("PayOffAtExpiry", "true", "expiry-following"),
+    ("SettlementMethod", "PhysicalOTC", "settlement method"),
+])
+def test_cash_european_source_rejects_unrepresented_settlement(field,value,error):
+    trade = ET.parse(FIXTURE).getroot().find("./Trade[@id='EuropeanSwaptionCashPremium']")
+    option = trade.find(".//OptionData")
+    node = option.find(field)
+    if node is None:
+        node = ET.SubElement(option, field)
+    node.text = value
+    with pytest.raises(ValueError, match=error):
+        _cash_contract(trade)

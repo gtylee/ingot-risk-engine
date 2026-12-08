@@ -1,4 +1,4 @@
-"""Source-configured ORE observation-grid physical exercise diagnostics.
+"""Source-configured ORE observation-grid exercise diagnostics.
 
 This route retains the native ordered stream and implements next-observation
 exercise with native fixing backfills and scenario normal volatility decay.
@@ -6,7 +6,7 @@ The exact contractual-date independent policy remains separately available.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -20,7 +20,9 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
-from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_physical_exercise_trade
+from ingot.adapters.product_inputs.ore_physical_exercise import (
+    resolve_ore_cash_european_swaption_trade, resolve_ore_physical_exercise_trade,
+)
 from ingot.adapters.scenario_inputs.exposure_exercise_source import _source_credit
 from ingot.adapters.scenario_inputs.bermudan_trade_calibration import TradeBermudanCalibration, fit_trade_bermudan
 from ingot.scenario_pricing.lgm_bermudan_convolution import native_bermudan_continuation
@@ -28,12 +30,15 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_expo
 from ingot.adapters.scenario_inputs.exposure_product_closeout import _mark_cube
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import make_index
-from ingot.exposure import (CreditInputs, ExposureProfiles, NettingAssignments, NumerairePaths,
+from ingot.exposure import (CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, ExposureProfiles, NettingAssignments, NumerairePaths,
     XvaResult, aggregate_exposures, aggregate_raw_exposures, compute_cva_dva, deflate_marks,
     numeraire_paths_from_date_path)
-from ingot.lifecycle.exercise import ExerciseStyle
+from ingot.lifecycle.exercise import ExerciseSettlement, ExerciseStyle, SettlementMethod
 from ingot.products.multileg_swaption import _year_month_length
 from ingot.products.swap_leg_builder import option_underlying_payer
+from ingot.scenario_pricing.ore_cash_swaption import (
+    apply_cash_observation_exercise, cash_european_continuation, cash_par_yield_annuity_paths,
+)
 from ingot.scenario_pricing.lgm_swap_paths import build_lgm_swap_path_bindings, price_lgm_swap_path_marks
 from ingot.scenario_pricing.ore_observation_exercise import (ObservationExerciseMarks,
     apply_observation_exercise, compile_observation_swap_flows, fixed_annuity_paths,
@@ -53,7 +58,16 @@ class ObservationExerciseExposure:
     numeraires: NumerairePaths
     source_sha256: Mapping[str, str]
     bermudan_calibrations: Mapping[str, TradeBermudanCalibration]
-    scope: str = "native_observation_physical_exercise_and_linear_marks"
+    assignments: NettingAssignments
+    source_netting_sets: tuple[str, ...]
+    stored_discounted_cube: DiscountedMarkCube
+    profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
+    profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
+    credit_by_netting_set: Mapping[str, CreditInputs]
+    maturity_by_trade: Mapping[str, date]
+    discount_factors: tuple[float, ...]
+    discount_reference: str
+    scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 
 def _qdate(day):
@@ -86,7 +100,7 @@ def _volatility_inputs(assembly, currency):
 
 
 def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int | None = None) -> ObservationExerciseExposure:
-    """Reprice supported physical European/Bermudan exercise at native grid observations."""
+    """Reprice represented physical and immediate-European-cash exercise at native observations."""
     run = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     assembly, market = run.assembly, run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
@@ -99,6 +113,18 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     root = ET.fromstring(raw)
     if root.tag != "Portfolio":
         raise ValueError("observation exercise source requires Portfolio")
+    xva = ET.parse(assembly.entrypoint).getroot().find("./Analytics/Analytic[@type='xva']")
+    if xva is None:
+        raise ValueError("observation exposure requires selected XVA source")
+    xva_nodes = xva.findall("Parameter")
+    xva_params = {node.get("name"): (node.text or "").strip() for node in xva_nodes}
+    if (len(xva_params) != len(xva_nodes) or xva_params.get("baseCurrency") != currency
+            or xva_params.get("allocationMethod", "None") != "None"
+            or any(xva_params.get(key) for key in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve"))
+            or any(xva_params.get(key, "N") != "N" for key in
+                   ("dva", "fva", "colva", "mva", "kva", "dynamicCredit"))):
+        raise ValueError("observation exercise report supports only unallocated unilateral CVA")
+    quantile = float(xva_params.get("quantile", "0.95"))
     vol_surface, decay = _volatility_inputs(assembly, currency)
     fixings = parse_global_fixings(files["fixingDataFile"].read_text())
     resolver = dict(calendar_resolver=_calendar, day_counter_resolver=day_counter, index_resolver=make_index)
@@ -131,9 +157,11 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 u = resolve_fixed_ibor_underlying(data, **resolver)
                 live[tid] = compile(u, tid, payer=u.payer)
             else:
-                item = resolve_ore_physical_exercise_trade(trade, asof=asof, **resolver)
-                if item.terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
-                    raise ValueError("native observation lane requires physical European or Bermudan")
+                settlement = (trade.findtext("./SwaptionData/OptionData/Settlement") or "Cash").strip()
+                resolver_fn = (resolve_ore_cash_european_swaption_trade
+                    if kind == "Swaption" and settlement in {"Cash", "C"}
+                    else resolve_ore_physical_exercise_trade)
+                item = resolver_fn(trade, asof=asof, **resolver)
                 if item.terms.mid_coupon_exercise or item.terms.exercise_fees:
                     raise ValueError("broken-coupon/fee delivery not represented by native observation wrapper; use contractual-date route")
                 if item.terms.notice_period.unit != "D":
@@ -158,7 +186,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
             for key in (tid, tid+"/option", *(key for key in flow_map if key.startswith(tid+"/residual/"))):
                 flow_map.pop(key,None); fixing_days.pop((key,1),None)
     if not options:
-        raise ValueError("no supported physical European exercise source trades")
+        raise ValueError("no supported observation exercise source trades")
     # Report identities are contract IDs; internal synthetic residual IDs
     # must be distinct from all source trade IDs.
     if any(key in all_assignments for tid, (_, option, residuals) in options.items()
@@ -191,15 +219,30 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                     notice_days=item.terms.notice_period.length)
             else:
                 notice = notices[0]
+                cash_settlement = item.terms.settlement == ExerciseSettlement.CASH
+                length_end = max(flow.accrual_end if cash_settlement else flow.pay_date for flow in flows)
                 length, _ = _year_month_length(_qdate(min(flow.accrual_start for flow in flows)),
-                                               _qdate(max(flow.pay_date for flow in flows)))
+                                               _qdate(length_end))
                 annuity = fixed_annuity_paths(flows, market, until=notice)
                 vol = tuple(rolled_normal_stddev(vol_surface, valuation=day, expiry=notice,
                             swap_length=length, decay_mode=decay) for day in dates)
-                continuation = normal_option_continuation(underlying_marks[key], annuity, vol)
+                if cash_settlement:
+                    cash_annuity = (cash_par_yield_annuity_paths(flows, market,
+                                      fixed_day_counter=item.underlying.fixed_day_counter,
+                                      underlying_marks=underlying_marks[key], physical_annuity=annuity,
+                                      until=notice)
+                        if item.terms.settlement_method == SettlementMethod.PAR_YIELD_CURVE else annuity)
+                    continuation = cash_european_continuation(underlying_marks[key], annuity, cash_annuity, vol)
+                else:
+                    continuation = normal_option_continuation(underlying_marks[key], annuity, vol)
                 continuation[np.asarray([day >= notice for day in dates])] = 0
-            result = apply_observation_exercise(dates=dates, notices=notices, continuation=continuation,
-                         residual_marks=tuple(underlying_marks[residual] for residual in residuals), long=item.long)
+            if item.terms.settlement == ExerciseSettlement.CASH:
+                result = apply_cash_observation_exercise(dates=dates, notice=notices[0],
+                            payment_date=item.terms.option_payment_dates[0], continuation=continuation,
+                            residual_marks=underlying_marks[residuals[0]], long=item.long)
+            else:
+                result = apply_observation_exercise(dates=dates, notices=notices, continuation=continuation,
+                             residual_marks=tuple(underlying_marks[residual] for residual in residuals), long=item.long)
             exercises[tid] = result
             value += result.marks
             if item.premium_date is not None:
@@ -209,19 +252,48 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
         value.setflags(write=False)
         marks[tid] = value
     identity = market.paths.identity
-    ids = tuple(assignments)
+    ids = tuple(sorted(assignments))
     raw_cube = _mark_cube(ids, dates, marks, identity)
-    assoc = NettingAssignments(ids, tuple(assignments.values()))
+    assoc = NettingAssignments(ids, tuple(assignments[tid] for tid in ids))
     numeraire = numeraire_paths_from_date_path(dates, market.paths.numeraires[currency],
         clock_id=identity.day_counter, identity=identity)
-    raw_profiles = aggregate_raw_exposures(raw_cube, assoc)
+    raw_profiles = aggregate_raw_exposures(raw_cube, assoc, quantile=quantile)
     deflated = {tid: marks[tid] / market.paths.numeraires[currency] for tid in marks}
     for value in deflated.values(): value.setflags(write=False)
-    profile = aggregate_exposures(deflate_marks(raw_cube,numeraire), assoc)
+    discounted_cube = deflate_marks(raw_cube, numeraire)
+    profile = aggregate_exposures(discounted_cube, assoc, quantile=quantile)
     credit, csa_hash = _source_credit(assembly, ore_xml, set(assignments.values()), counterparties, dates)
-    adjustments = {ns:compute_cva_dva(item,CreditInputs(dates,survival,(1.,)*len(dates),curve.recovery,
-        1.,identity.day_counter,curve.source_digest)) for ns,item in profile.items() for curve,survival in (credit[ns],)}
+    credits = {ns: CreditInputs(dates,survival,(1.,)*len(dates),curve.recovery,
+        1.,identity.day_counter,curve.source_digest) for ns,(curve,survival) in credit.items()}
+    adjustments = {ns:compute_cva_dva(item, credits[ns]) for ns,item in profile.items()}
+    stored = replace(discounted_cube, values=np.asarray(discounted_cube.values, dtype=np.float32))
+    stored_trade_profiles = aggregate_exposures(stored, NettingAssignments(ids, ids), quantile=quantile)
+    stored_net_profiles = aggregate_exposures(stored, assoc, quantile=quantile)
+    maturities = {}
+    for tid in assignments:
+        if tid in live:
+            maturities[tid] = max(flow.pay_date for flow in flow_map[live[tid]])
+        if tid in options:
+            item, key, residuals = options[tid]
+            if item.terms.settlement == ExerciseSettlement.CASH:
+                maturity = item.terms.option_payment_dates[-1]
+            else:
+                maturity = max(flow.pay_date for residual in residuals for flow in flow_map[residual])
+            maturities[tid] = max(maturity, maturities.get(tid, asof), item.premium_date or asof)
+    price_selector = assembly.roles["pricing"].selector
+    sim_selector = assembly.roles["simulation"].selector
+    discount_ref = price_selector.objects["DiscountingCurves"].values.get(currency)
+    if discount_ref != sim_selector.objects["DiscountingCurves"].values.get(currency):
+        raise ValueError("observation report requires shared pricing/simulation discount curve")
+    curve = assembly.available_curves.get(discount_ref)
+    if curve is None:
+        curve = assembly.ccs_calibration_market.curve_objects.get(discount_ref)
+    if curve is None:
+        raise ValueError("selected report discount curve was not assembled")
+    factors = tuple(float(curve.discount(_qdate(day))) for day in dates)
     complete = tuple(ns for ns in raw_profiles if all(tid in assignments for tid, assigned in all_assignments.items() if assigned == ns))
     hashes = dict(assembly.source_sha256) | dict(run.calibrated_run.generated_paths.source_sha256) | {"csaFile":csa_hash}
     return ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
-        MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models))
+        MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models),
+        assoc, tuple(dict.fromkeys(all_assignments.values())), stored, MappingProxyType(stored_trade_profiles), MappingProxyType(stored_net_profiles),
+        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref)

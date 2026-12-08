@@ -1,4 +1,6 @@
 """Opt-in source-grid European and callable exercise diagnostic."""
+import csv
+import json
 import os
 from bisect import bisect_left
 from datetime import date
@@ -14,25 +16,27 @@ from ingot.adapters.scenario_inputs.exposure_observation_exercise import build_o
                     reason="set INGOT_EXERCISE_SOURCE=1 to run original source-calibrated exercise diagnostic")
 def test_original_observation_grid_physical_european_bermudan_and_cva():
     ore = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home()/"Documents/Engine/Examples"))
-    result = build_observation_exercise_exposure(ore/"Exposure/Input/ore_swaption.xml", path_count=128)
+    paths = int(os.environ.get("INGOT_EXERCISE_PATHS", "128"))
+    result = build_observation_exercise_exposure(ore/"Exposure/Input/ore_swaption.xml", path_count=paths)
     assert len(result.dates) == 82
     assert set(result.exercises) == {"EuropeanSwaptionPhysical", "EuropeanSwaptionPhysicalPremium",
-                                    "Swaption", "CallableSwap", "BermudanSwaptionPhysical"}
+                                    "Swaption", "CallableSwap", "BermudanSwaptionPhysical",
+                                    "EuropeanSwaptionCash", "EuropeanSwaptionCashPremium"}
     assert set(result.marks) == set(result.exercises) | {"ForwardSwap", "Swap", "ShortSwap"}
-    assert set(result.excluded) == {"EuropeanSwaptionCash", "EuropeanSwaptionCashPremium",
-        "BermudanSwaptionCash", "AmericanSwaptionCash", "AmericanSwaptionPhysical"}
+    assert set(result.excluded) == {"BermudanSwaptionCash", "AmericanSwaptionCash", "AmericanSwaptionPhysical"}
     assert result.complete_netting_sets == ("CPTY_B",)
     for exercise in result.exercises.values():
         assert exercise.effective_dates == tuple(
             result.dates[bisect_left(result.dates, notice)] for notice in exercise.notice_dates)
-        assert len(exercise.exercise_event_by_path) == 128
-        assert exercise.marks.shape == (82, 128)
+        assert len(exercise.exercise_event_by_path) == paths
+        assert exercise.marks.shape == (82, paths)
     np.testing.assert_allclose(result.marks["CallableSwap"],
                                result.marks["Swap"] + result.marks["Swaption"], atol=1e-7, rtol=0)
     assert result.exercises["EuropeanSwaptionPhysical"].effective_dates == (date(2026, 5, 5),)
     assert set(result.exercises["EuropeanSwaptionPhysical"].exercise_event_by_path) == {-1, 0}
     bermudan = result.exercises["BermudanSwaptionPhysical"]
-    assert set(bermudan.exercise_event_by_path) == {-1,0,1,2,3,4}
+    if paths == 128:
+        assert set(bermudan.exercise_event_by_path) == {-1,0,1,2,3,4}
     calibration = result.bermudan_calibrations["BermudanSwaptionPhysical"]
     assert len(calibration.instruments) == 5
     assert len(calibration.fit.alpha_values) == 5
@@ -40,7 +44,68 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
     assert calibration.fit.model_clock == "ACT/365F"
     assert calibration.solver.model.params.shift == pytest.approx(-8.66670279327, abs=1e-10)
     assert result.marks["BermudanSwaptionPhysical"][0,0] == pytest.approx(1156405.375, abs=.15)
-    assert result.adjustments["CPTY_B"].cva == pytest.approx(6149.52515, abs=.02)
+    if paths == 128:
+        assert result.adjustments["CPTY_B"].cva == pytest.approx(6149.52515, abs=.02)
     assert result.adjustments["CPTY_B"].dva == 0
     assert result.numeraires.dates == result.dates
     assert "native_observation" in result.scope
+
+
+    from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
+        render_observation_exercise_scoped_reports,
+    )
+    reports = render_observation_exercise_scoped_reports(result)
+    coverage = json.loads(reports["observation_exercise_coverage.json"])
+    assert not coverage["complete_portfolio"]
+    assert coverage["omitted_incomplete_netting_sets"] == ["CPTY_A"]
+    assert "exposure_nettingset_CPTY_A_observation_scoped.csv" not in reports
+    assert "exposure_nettingset_CPTY_B_observation_scoped.csv" in reports
+    xva_rows = tuple(csv.DictReader(reports["xva_observation_scoped.csv"].splitlines()))
+    assert not any(not row["#TradeId"] and row["NettingSetId"] == "CPTY_A" for row in xva_rows)
+    for tid, t0 in (("EuropeanSwaptionCash", 1054075.625),
+                    ("EuropeanSwaptionCashPremium", 7691.8286)):
+        marks = result.marks[tid]
+        exercise = result.exercises[tid]
+        assert marks[0,0] == pytest.approx(t0, abs=.05)
+        settlement_row = bisect_left(result.dates, exercise.notice_dates[0])
+        assert np.all(marks[settlement_row:] == 0)
+        assert result.maturity_by_trade[tid] == exercise.notice_dates[0]
+        assert f"exposure_trade_{tid}_observation_scoped.csv" in reports
+
+    native_path = os.environ.get("INGOT_EXERCISE_NATIVE_RAWCUBE")
+    if native_path:
+        # Independent oracle comparison only after the source run and report
+        # publication are complete; native outputs are never model inputs.
+        raw = tuple(csv.DictReader(Path(native_path).read_text().splitlines()))
+        for tid in ("EuropeanSwaptionCash", "EuropeanSwaptionCashPremium"):
+            oracle = {(int(row["DateIndex"]), int(row["Sample"])): row for row in raw if row["#Id"] == tid}
+            actual = result.deflated_marks[tid]
+            assert len(oracle) == 81*paths+1
+            for i in range(82):
+                for j in range(paths if i else 1):
+                    expected = oracle[i, j+1 if i else 0]
+                    assert expected["Date"] == result.dates[i].isoformat()
+                    # Native stores float32; require economic cent-per-mark
+                    # tolerance relative to stored precision, not byte identity.
+                    native = float(expected["Value"])
+                    assert actual[i,j] == pytest.approx(native, rel=8e-8, abs=.025)
+            # Native's CSV prints exposure to whole units and Basel time
+            # averages to cents, after float32 cube storage.
+            native_rows = list(csv.DictReader(Path(native_path).with_name(
+                f"exposure_trade_{tid}.csv").read_text().splitlines()))
+            scoped_rows = list(csv.DictReader(reports[
+                f"exposure_trade_{tid}_observation_scoped.csv"].splitlines()))
+            assert len(native_rows) == len(scoped_rows) == 82
+            for native_row, actual_row in zip(native_rows, scoped_rows, strict=True):
+                for field in ("#TradeId", "Date", "Time"):
+                    assert native_row[field] == actual_row[field]
+                for field in ("EPE","ENE","PFE","BaselEE","BaselEEE"):
+                    assert float(actual_row[field]) == pytest.approx(float(native_row[field]), abs=1.)
+                for field in ("TimeWeightedBaselEPE", "TimeWeightedBaselEEPE"):
+                    assert float(actual_row[field]) == pytest.approx(float(native_row[field]), abs=.011)
+            native_xva = next(row for row in csv.DictReader(
+                Path(native_path).with_name("xva.csv").read_text().splitlines())
+                if row["#TradeId"] == tid)
+            scoped_xva = next(row for row in xva_rows if row["#TradeId"] == tid)
+            for field in ("CVA","BaselEPE","BaselEEPE"):
+                assert float(scoped_xva[field]) == pytest.approx(float(native_xva[field]), abs=.011)

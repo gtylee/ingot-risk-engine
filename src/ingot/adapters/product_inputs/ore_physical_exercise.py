@@ -1,4 +1,4 @@
-"""Resolve ordinary and callable ORE physical exercise contracts and premiums."""
+"""Resolve ORE observation-grid exercise contracts and premiums."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,7 +16,7 @@ from ingot.products.bermudan_swaption import BermudanUnderlying
 
 
 @dataclass(frozen=True, slots=True)
-class PhysicalExerciseContract:
+class ObservationExerciseContract:
     trade_id: str
     counterparty: str
     netting_set: str
@@ -28,13 +28,23 @@ class PhysicalExerciseContract:
     signed_premium: float = 0.0
 
 
-def resolve_ore_physical_exercise_trade(
+@dataclass(frozen=True, slots=True)
+class PhysicalExerciseContract(ObservationExerciseContract):
+    """Physical delivery of the residual swap."""
+
+
+@dataclass(frozen=True, slots=True)
+class CashEuropeanExerciseContract(ObservationExerciseContract):
+    """European cash settlement on the contractual exercise date."""
+
+
+def _resolve_ore_exercise_trade(
     trade: ET.Element, *, asof: date,
     calendar_resolver: Callable[[str], ql.Calendar],
     day_counter_resolver: Callable[[str], ql.DayCounter],
     index_resolver: Callable[[str], ql.IborIndex],
-) -> PhysicalExerciseContract:
-    """Resolve only represented full-physical European/Bermudan source trades."""
+    contract_type: type[PhysicalExerciseContract] | type[CashEuropeanExerciseContract],
+) -> ObservationExerciseContract:
     trade_id = trade.get("id", "").strip()
     netting_set = (trade.findtext("./Envelope/NettingSetId") or "").strip()
     cp = (trade.findtext("./Envelope/CounterParty") or "").strip()
@@ -53,10 +63,19 @@ def resolve_ore_physical_exercise_trade(
         if len(option.findall(field)) > 1:
             raise ValueError(f"exercise option repeats {field}")
     terms = resolve_ore_exercise_terms(option, asof=asof, calendar_resolver=calendar_resolver)
-    if terms.settlement != ExerciseSettlement.PHYSICAL or terms.settlement_method != SettlementMethod.PHYSICAL_OTC:
-        raise ValueError("only physical OTC exercise is supported")
-    if terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
-        raise ValueError("American/non-European/Bermudan exercise is outside this source slice")
+    if contract_type is PhysicalExerciseContract:
+        if terms.settlement != ExerciseSettlement.PHYSICAL or terms.settlement_method != SettlementMethod.PHYSICAL_OTC:
+            raise ValueError("only physical OTC exercise is supported")
+        if terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
+            raise ValueError("American/non-European/Bermudan exercise is outside this source slice")
+    else:
+        if (kind != "Swaption" or terms.style != ExerciseStyle.EUROPEAN
+                or terms.settlement != ExerciseSettlement.CASH):
+            raise ValueError("only cash-settled European swaptions are supported by this source slice")
+        if (terms.notice_dates != terms.exercise_dates
+                or terms.option_payment_dates != terms.exercise_dates
+                or terms.mid_coupon_exercise or terms.exercise_fees):
+            raise ValueError("cash delivery requires immediate exercise settlement and no broken coupons or fees")
     if terms.automatic_exercise or terms.payoff_at_expiry:
         raise ValueError("automatic or expiry-following exercise is unsupported")
     if terms.notice_dates[0] <= asof:
@@ -78,5 +97,31 @@ def resolve_ore_physical_exercise_trade(
             raise ValueError("exercise premium must be finite nonnegative in underlying currency")
     else:
         paydate, signed = None, 0.0
-    return PhysicalExerciseContract(trade_id, cp, netting_set, underlying, terms,
-                                    long_short == "Long", kind == "CallableSwap", paydate, signed)
+    if contract_type is CashEuropeanExerciseContract and paydate is not None and paydate > terms.exercise_dates[0]:
+        raise ValueError("premium after cash exercise settlement is unsupported")
+    return contract_type(trade_id, cp, netting_set, underlying, terms,
+                         long_short == "Long", kind == "CallableSwap", paydate, signed)
+
+
+def resolve_ore_physical_exercise_trade(
+    trade: ET.Element, *, asof: date,
+    calendar_resolver: Callable[[str], ql.Calendar],
+    day_counter_resolver: Callable[[str], ql.DayCounter],
+    index_resolver: Callable[[str], ql.IborIndex],
+) -> PhysicalExerciseContract:
+    """Resolve only represented full-physical European/Bermudan source trades."""
+    return _resolve_ore_exercise_trade(trade, asof=asof, calendar_resolver=calendar_resolver,
+        day_counter_resolver=day_counter_resolver, index_resolver=index_resolver,
+        contract_type=PhysicalExerciseContract)
+
+
+def resolve_ore_cash_european_swaption_trade(
+    trade: ET.Element, *, asof: date,
+    calendar_resolver: Callable[[str], ql.Calendar],
+    day_counter_resolver: Callable[[str], ql.DayCounter],
+    index_resolver: Callable[[str], ql.IborIndex],
+) -> CashEuropeanExerciseContract:
+    """Resolve an immediate-cash European option, not a deferred settlement ledger."""
+    return _resolve_ore_exercise_trade(trade, asof=asof, calendar_resolver=calendar_resolver,
+        day_counter_resolver=day_counter_resolver, index_resolver=index_resolver,
+        contract_type=CashEuropeanExerciseContract)
