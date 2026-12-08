@@ -42,7 +42,7 @@ def _named_calendar(name: str) -> ql.Calendar | None:
         "CHF": ql.Switzerland, "ZUB": ql.Switzerland,
         "JPY": ql.Japan, "JP": ql.Japan, "JAPAN": ql.Japan,
         "JPTO": ql.Japan, "JPN": ql.Japan,
-        "RUB": ql.Russia, "SS": ql.Sweden,
+        "RUB": ql.Russia, "SS": ql.Sweden, "SEK": ql.Sweden,
         "ZAR": ql.SouthAfrica,
     }
     key = name.strip().upper().replace(" ", "")

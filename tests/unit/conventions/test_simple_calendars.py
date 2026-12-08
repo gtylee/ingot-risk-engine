@@ -108,3 +108,17 @@ def test_shared_calendar_rejects_unknown_and_does_not_infer_currency():
     assert resolve_calendar("") is None
     assert resolve_calendar("JP,INVALID") is None
     assert resolve_calendar("NOT_A_CALENDAR") is None
+
+
+def test_fx_settlement_uses_shared_explicit_eur_and_zub_aliases():
+    from ingot.market_types import FXSpotConventionSpec
+    # Swiss national holiday August 1 (not a TARGET holiday): two settlement
+    # business days from Wed Jul 31 are Fri Aug 2 and Mon Aug 5.
+    spec = FXSpotConventionSpec("EUR-CHF", ("EUR", "CHF"), 2, "EUR,ZUB", 10000.)
+    assert resolve_fx_value_date(date(2024, 7, 31), spec) == date(2024, 8, 5)
+    assert fx_calendar("EUR").name() == ql.TARGET().name()
+    assert fx_calendar("ZUB").name() == ql.Switzerland().name()
+    assert fx_calendar("SEK").name() == ql.Sweden().name()
+    assert fx_calendar("").name() == ql.NullCalendar().name()
+    with pytest.raises(ValueError, match="unsupported FX advance calendar"):
+        fx_calendar("EUR,NOT_A_CALENDAR")

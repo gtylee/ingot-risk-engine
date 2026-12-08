@@ -501,3 +501,52 @@ def test_fx_convention_pair_fallback_uses_ore_ordered_identifier(tmp_path: Path)
     selected = resolve_fx_spot_convention(path, ("EUR", "USD"))
     assert selected.identifier == "A-PAIR"
     assert selected.spot_days == 1
+
+
+@pytest.mark.parametrize("tenor", ("2W", "3W"))
+def test_chf_libor_short_week_deposit_uses_named_quantlib_index(tmp_path, tenor):
+    # The pinned ORE CHF6M recipe asks for both 2W and 3W deposits.
+    qid = f"MM/RATE/CHF/2D/{tenor}"
+    index = make_index("CHF-LIBOR", tenor=tenor)
+    expected = ql.CHFLibor(ql.Period(tenor))
+    assert index.currency().code() == "CHF"
+    assert index.tenor() == expected.tenor()
+    assert index.fixingDays() == expected.fixingDays()
+    day = ql.Date(3, 2, 2025)
+    assert index.maturityDate(index.valueDate(day)) == expected.maturityDate(expected.valueDate(day))
+    spec = _resolved_curve_spec(tmp_path, _curve_node("Deposit", "CHF-D", (qid,)),
+        "<Conventions><Deposit><Id>CHF-D</Id><IndexBased>true</IndexBased>"
+        "<Index>CHF-LIBOR</Index></Deposit></Conventions>")
+    curve = _make_helper_curve(date(2025, 2, 3), spec, {qid: .0125})
+    assert curve.discount(curve.maxDate()) > 0.
+
+
+def test_empty_standard_swap_discount_resolves_native_self_curve(tmp_path):
+    # Native YieldCurve::build sets an empty handle for either an empty
+    # DiscountCurve or an explicit same-ID reference. No external curve may
+    # be invented when the projection is explicitly different.
+    quotes = ("IR_SWAP/RATE/SEK/2D/6M/2Y",
+              "IR_SWAP/RATE/SEK/2D/6M/5Y")
+    node = _curve_node("Swap", "SWEDISH-SWAP", quotes)
+    discount = ET.SubElement(node, "DiscountCurve")
+    projection = ET.SubElement(node.find("./Segments/Simple"), "ProjectionCurve")
+    projection.text = "TEST"
+    conventions = """<Conventions><Swap><Id>SWEDISH-SWAP</Id>
+      <FixedCalendar>SS</FixedCalendar><FixedFrequency>Annual</FixedFrequency>
+      <FixedConvention>MF</FixedConvention><FixedDayCounter>30/360</FixedDayCounter>
+      <Index>SEK-STIBOR-6M</Index></Swap></Conventions>"""
+    empty = _resolved_curve_spec(tmp_path, node, conventions)
+    assert empty.discount_curve_id == "TEST"
+    discount.text = "TEST"
+    explicit = _resolved_curve_spec(tmp_path, node, conventions)
+    assert empty == explicit
+    values = dict(zip(quotes, (.024, .026)))
+    a, b = (_make_helper_curve(date(2025, 2, 3), spec, values)
+            for spec in (empty, explicit))
+    assert a.discount(a.maxDate()) == b.discount(b.maxDate())
+    discount.text = ""
+    projection.text = "OTHER"
+    wrong = _resolved_curve_spec(tmp_path, node, conventions)
+    assert wrong.discount_curve_id is None
+    with pytest.raises(UnsupportedInputError, match="no resolved discount dependency"):
+        _make_helper_curve(date(2025, 2, 3), wrong, values)

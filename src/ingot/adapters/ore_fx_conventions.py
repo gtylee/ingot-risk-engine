@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.conventions.calendars import resolve_simple_calendar
+from ingot.conventions.calendars import resolve_calendar
 from ingot.domain import FXForward, Trade
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import FXSpotConventionSpec
@@ -65,24 +65,10 @@ def resolve_fx_spot_convention(path: Path, pair: tuple[str, str]) -> FXSpotConve
 def _calendar(name: str) -> ql.Calendar:
     if not name:
         return ql.NullCalendar()
-    calendars = []
-    for raw in name.split(","):
-        key = raw.strip().upper().replace(" ", "")
-        simple = resolve_simple_calendar(raw)
-        if simple is not None:
-            calendars.append(simple)
-        elif key == "TARGET":
-            calendars.append(ql.TARGET())
-        elif key in {"UK", "UNITEDKINGDOM"}:
-            calendars.append(ql.UnitedKingdom())
-        elif key in {"US", "US-SET"}:
-            calendars.append(ql.UnitedStates(ql.UnitedStates.Settlement))
-        else:
-            raise UnsupportedInputError(f"unsupported FX advance calendar {raw.strip()!r}")
-    result = calendars[0]
-    for calendar in calendars[1:]:
-        result = ql.JointCalendar(result, calendar, ql.JoinHolidays)
-    return result
+    calendar = resolve_calendar(name)
+    if calendar is None:
+        raise UnsupportedInputError(f"unsupported FX advance calendar {name!r}")
+    return calendar
 
 
 def resolve_fx_value_date(maturity: date, convention: FXSpotConventionSpec) -> date:

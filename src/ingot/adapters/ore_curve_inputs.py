@@ -308,6 +308,17 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     f"selected curve {curve_id!r} has unsupported segment {segment_type!r}")
         if not quote_specs:
             raise UnsupportedInputError(f"selected curve {curve_id!r} has no supported quotes")
+        # ORE YieldCurve treats an empty discount ID exactly like its own
+        # curve ID (yieldcurve.cpp), i.e. self discounting for standard
+        # single-curve swap helpers. Resolve that source semantics here;
+        # an explicitly different projection is not silently re-bound.
+        discount_id = (node.findtext("./DiscountCurve") or "").strip() or None
+        swap_segments = tuple(segment for segment in helper_segments
+                              if segment.segment_type == "Swap")
+        if (discount_id is None and swap_segments
+                and all(segment.projection_curve in {None, curve_id}
+                        for segment in swap_segments)):
+            discount_id = curve_id
         selected[curve_id] = SelectedCurveSpec(
             curve_id, currency,
             (node.findtext("./InterpolationVariable") or "Discount").strip(),
@@ -316,8 +327,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
             _source_bool(node, "Extrapolation", True, f"curve {curve_id}"),
             (node.findtext("./ExtrapolationMethod") or "ContinuousForward").strip(),
             tuple(quote_specs), zero_convention, index_overrides,
-            tuple(helper_segments),
-            (node.findtext("./DiscountCurve") or "").strip() or None)
+            tuple(helper_segments), discount_id)
     missing = selected_curve_ids - selected.keys()
     if missing:
         raise UnsupportedInputError(f"selected yield curve definition(s) missing: {sorted(missing)}")

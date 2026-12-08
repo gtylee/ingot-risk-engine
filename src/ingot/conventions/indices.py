@@ -72,7 +72,7 @@ _TERM_TENORS = {
     "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "GBP-LIBOR": frozenset({"1W", "2W", "1M", "2M", "3M", "6M", "9M", "12M"}),
     "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
-    "CHF-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "CHF-LIBOR": frozenset({"1W", "2W", "3W", "1M", "2M", "3M", "6M", "12M"}),
     "JPY-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "SEK-STIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "RUB-MOSPRIME": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
