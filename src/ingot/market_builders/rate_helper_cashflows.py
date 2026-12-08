@@ -48,8 +48,8 @@ class RateHelperCashflow:
                     self.accrual_end_date, self.accrued_amount, self.notional)))
                 or (self.flow_type == "Notional" and any(value is not None for value in (
                     self.coupon, self.accrual, self.accrual_start_date,
-                    self.accrual_end_date, self.accrued_amount, self.fixing_date,
-                    self.fixing_value, self.notional)))):
+                    self.accrual_end_date, self.accrued_amount, self.notional)))
+                or ((self.fixing_date is None) != (self.fixing_value is None))):
             raise ValueError("raw rate-helper cashflow is incomplete")
         for value in (self.pay_date, self.accrual_start_date,
                       self.accrual_end_date, self.fixing_date):
@@ -189,10 +189,17 @@ def rate_helper_cashflows(
             raise ValueError(f"{quote_key} deposit helper has no resolved index")
         start = helper.earliestDate()
         end = helper.maturityDate()
-        index = index_hint.clone(ql.YieldTermStructureHandle(curve))
-        coupon = ql.IborCoupon(end, 1.0, start, end, index.fixingDays(), index)
-        ql.setCouponPricer([coupon], ql.BlackIborCouponPricer())
-        coupon_flow(0, 1, coupon, 1.0)
+        # ORE reports the DepositRateHelper's own synthetic IborCoupon,
+        # whose settlement days come from the quote rather than the market
+        # index. Its fixing is as-of and its rate is the helper implied quote.
+        # Reconstruct that coupon without looking up unrelated history.
+        accrual = float(index_hint.dayCounter().yearFraction(start, end))
+        rate = float(helper.impliedQuote())
+        rows.append(RateHelperCashflow(
+            0, 1, _as_date(end), currency, rate * accrual * 1_000_000.0,
+            discount_factor(end), "Interest", rate, accrual,
+            _as_date(start), _as_date(end), 0.0, _as_date(asof), rate, 1_000_000.0,
+        ))
         notional_flow(0, 2, end, 1.0)
         notional_flow(0, 3, asof, -1.0)
     elif helper_type == "FRA":

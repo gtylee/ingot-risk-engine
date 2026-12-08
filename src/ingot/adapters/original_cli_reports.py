@@ -414,7 +414,10 @@ def build_original_cli_reports(
         "exposure_mpor_consumer": _build_mpor,
     }
     try:
-        return builders[capability](source)
+        bundle = builders[capability](source)
+        from ingot.adapters.report_inputs.source_calibration_publication import attach_source_calibration_reports
+
+        return attach_source_calibration_reports(bundle) if capability.startswith("exposure_") else bundle
     except Exception as exc:
         root = ET.parse(source).getroot()
         requested = _active_analytics(root)

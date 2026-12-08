@@ -185,6 +185,11 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     coverage = inspect_curvebuilding_curves_report(ENTRYPOINT)
     scoped = build_curvebuilding_scoped_reports(result, coverage)
     assert set(scoped.reports) == {"npv.csv", "flows.csv", "curves.csv"}
+    assert set(scoped.diagnostic_reports) == {
+        "todaysmarketcalibration_rates_scoped.csv",
+        "todaysmarketcalibration_cashflows_rates_scoped.csv",
+        "todaysmarketcalibration_coverage.json",
+    }
     assert scoped.reports["npv.csv"] == result.npv_excerpt
     assert scoped.data_rows["npv.csv"] == 278
     flow_rows = list(csv.DictReader(scoped.reports["flows.csv"].splitlines()))

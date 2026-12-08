@@ -16,6 +16,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.cross_currency_helper_cashflows import fx_forward_helper_cashflows
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 
 
 def _required_curve(
@@ -63,6 +65,8 @@ def _source_curve(
     day_counter: ql.DayCounter, extrapolate: bool, quote_values: Mapping[str, float],
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    cashflows: list[RateHelperCashflowGroup] | None = None,
+    curve_id: str | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...], CcsFxSpot, ET.Element]:
     convention = _convention(conventions, "FX", _one(segment, "Conventions"))
     source = _one(convention, "SourceCurrency").upper()
@@ -125,6 +129,14 @@ def _source_curve(
             date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
             implied, implied - quote,
         ))
+        if cashflows is not None:
+            by_currency = {currency: curve, known_currency: known_curve}
+            cashflows.append(fx_forward_helper_cashflows(
+                curve_id, quote_id, helper, asof=ql.Date.from_date(asof),
+                source_currency=source, target_currency=target, spot=spot.value,
+                source_discount_curve=by_currency[source],
+                target_discount_curve=by_currency[target],
+            ))
     if any(abs(pillar.residual) > 1e-8 for pillar in pillars):
         raise ArithmeticError("selected FX-forward curve failed source quote repricing")
     nodes = DiscountCurveNodes.from_quantlib(

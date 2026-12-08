@@ -5,7 +5,7 @@ It records every requested but unavailable source row or auxiliary report.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from math import isclose
 from pathlib import Path
@@ -47,6 +47,7 @@ class CurveBuildingScopedReports:
     deferred_trade_ids: tuple[str, ...]
     duplicate_trade_row_ids: tuple[str, ...]
     unsupported_curve_columns: tuple[str, ...]
+    diagnostic_reports: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         hashes = tuple(self.source_sha256)
@@ -54,6 +55,7 @@ class CurveBuildingScopedReports:
         reports = dict(self.reports)
         counts = dict(self.data_rows)
         unavailable = dict(self.unavailable_reports)
+        diagnostics = dict(self.diagnostic_reports)
         if (not self.case_id or not hashes
                 or len({name for name, _ in hashes}) != len(hashes)
                 or any(not name or len(value) != 64
@@ -63,6 +65,9 @@ class CurveBuildingScopedReports:
                 or set(reports) & set(unavailable)
                 or set(reports) | set(unavailable) != set(requested)
                 or set(counts) != set(reports)
+                or set(diagnostics) & set(requested)
+                or any(Path(name).name != name or not content.endswith("\n")
+                       for name, content in diagnostics.items())
                 or any(not name or Path(name).name != name for name in requested)
                 or any(not isinstance(content, str) or not content.endswith("\n")
                        for content in reports.values())
@@ -77,6 +82,7 @@ class CurveBuildingScopedReports:
         object.__setattr__(self, "reports", MappingProxyType(reports))
         object.__setattr__(self, "data_rows", MappingProxyType(counts))
         object.__setattr__(self, "unavailable_reports", MappingProxyType(unavailable))
+        object.__setattr__(self, "diagnostic_reports", MappingProxyType(diagnostics))
         object.__setattr__(self, "deferred_trade_ids", tuple(self.deferred_trade_ids))
         object.__setattr__(self, "duplicate_trade_row_ids", tuple(self.duplicate_trade_row_ids))
         object.__setattr__(self, "unsupported_curve_columns", tuple(self.unsupported_curve_columns))
@@ -338,14 +344,34 @@ def build_curvebuilding_scoped_reports(
         unavailable[curves_name] = "no selected curve columns have computed source values"
     requested.append(curves_name)
 
+    diagnostics = {}
     if curves.request.output_todays_market_calibration:
+        from ingot.adapters.report_inputs.source_calibration_reports import (
+            build_requested_source_calibration_reports,
+        )
+        calibration_error = ""
+        try:
+            calibration = build_requested_source_calibration_reports(entrypoint)
+        except (ValueError, RuntimeError, ArithmeticError, OSError, KeyError) as exc:
+            calibration, calibration_error = None, str(exc)
+        if calibration is not None:
+            diagnostics.update(calibration.files)
         reason = curves.market_calibration_blocker or (
             "the raw request enables today's-market calibration, but this adapter has no "
             "complete selected curve calibrationInfo manifest"
         )
+        if calibration_error:
+            reason += ": " + calibration_error
+        elif calibration is not None and not calibration.complete:
+            reason = ("native companion includes market objects outside the scoped rates "
+                      "calibration; see todaysmarketcalibration_coverage.json")
         for name in (MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME):
-            unavailable[name] = reason
             requested.append(name)
+            if name in diagnostics:
+                reports[name] = diagnostics.pop(name)
+                row_counts[name] = len(reports[name].splitlines()) - 1
+            else:
+                unavailable[name] = reason
 
     supported_analytics = {"npv", "cashflow", "curves"}
     for analytic in set(portfolio.active_analytics) - supported_analytics:
@@ -372,6 +398,7 @@ def build_curvebuilding_scoped_reports(
         deferred_trade_ids=deferred,
         duplicate_trade_row_ids=duplicates,
         unsupported_curve_columns=unsupported_columns,
+        diagnostic_reports=diagnostics,
     )
 
 

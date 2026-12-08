@@ -8,14 +8,16 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _convention, _curve_calendar, _curve_reference, _deposit_helper, _one, _term_index,
+    _convention, _curve_calendar, _curve_reference, _deposit_helper, _deposit_index_and_terms, _one, _term_index,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _day_counter, _period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.cross_currency_basis import solve_monotone_discount_pillar
 from ingot.market_builders.helper_curve import HelperPillar
-from ingot.market_builders.vanilla_swap import par_swap_rate, swap_pillar_date
+from ingot.market_builders.vanilla_swap import par_swap_rate, swap_pillar_date, resolved_vanilla_swap
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup, rate_helper_cashflows
+from ingot.market_builders.calibrated_coupon_ledgers import coupon_helper_legs_cashflows
 
 
 def _required_curve(
@@ -58,6 +60,7 @@ def build_ccs_tenor_basis_two_curve(
     quote_values: Mapping[str, float], currency: str, curve_id: str,
     asof: date, day_counter: ql.DayCounter, extrapolate: bool,
     available_curves: Mapping[str, ql.YieldTermStructure],
+    cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Build configured deposit nodes followed by long/short par-swap spread nodes."""
     segments = curve_node.findall("./Segments/*")
@@ -144,6 +147,12 @@ def build_ccs_tenor_basis_two_curve(
             date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
             implied, implied - quote,
         ))
+        if cashflows is not None:
+            index, _, _ = _deposit_index_and_terms(
+                deposit_segment, conventions, quote_id, quote, forwarding)
+            cashflows.append(rate_helper_cashflows(
+                curve_id, quote_id, quote, helper, index, asof=ql_asof,
+                curve=curve, discount_curve=curve, base_currency=currency))
     if any(abs(pillar.residual) > 1e-8 for pillar in pillars):
         raise ArithmeticError("selected tenor-basis-two deposit quotes failed repricing")
     nodes = DiscountCurveNodes.from_quantlib(
@@ -234,6 +243,28 @@ def build_ccs_tenor_basis_two_curve(
             date(pillar_date.year(), pillar_date.month(), pillar_date.dayOfMonth()),
             implied, residual,
         ))
+        if cashflows is not None:
+            long_index = _term_index(long_name, ql.YieldTermStructureHandle(
+                long_projection if long_given else curve))
+            short_index = _term_index(short_name, ql.YieldTermStructureHandle(
+                short_projection if short_given else curve))
+            long_swap = resolved_vanilla_swap(
+                asof=ql_asof, tenor=swap_tenor, calendar=calendar,
+                index=long_index, discount=discount_curve,
+                fixed_frequency=long_frequency, fixed_convention=long_bdc,
+                fixed_day_counter=long_day_counter,
+                fixed_rate=quote if long_minus_short else 0.)
+            short_swap = resolved_vanilla_swap(
+                asof=ql_asof, tenor=swap_tenor, calendar=calendar,
+                index=short_index, discount=discount_curve,
+                fixed_frequency=short_frequency, fixed_convention=short_bdc,
+                fixed_day_counter=short_day_counter,
+                fixed_rate=0. if long_minus_short else quote)
+            cashflows.append(coupon_helper_legs_cashflows(
+                curve_id, "Tenor Basis Two Swaps", quote_id, pillar_date.to_date(),
+                asof=ql_asof, currency=currency, discount=discount_curve,
+                signed_legs=((1., long_swap.fixedLeg()), (-1., long_swap.floatingLeg()),
+                             (-1., short_swap.fixedLeg()), (1., short_swap.floatingLeg()))))
     return curve, tuple(pillars)
 
 

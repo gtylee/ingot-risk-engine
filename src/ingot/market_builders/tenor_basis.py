@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Mapping
+from math import prod
 
 import QuantLib as ql
 
@@ -13,9 +14,11 @@ from ingot.market_builders.basis_cashflows import (
 )
 from ingot.market.ql_conventions import _period
 from ingot.market_types import ResolvedTenorBasisConventionSpec
+from ingot.market_builders.calibrated_coupon_ledgers import coupon_helper_legs_cashflows
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflow, RateHelperCashflowGroup
 
 
-def fair_tenor_basis_quote(
+def _resolved_tenor_basis(
     tenor: ql.Period,
     projection_pay: ql.YieldTermStructure,
     projection_receive: ql.YieldTermStructure,
@@ -23,8 +26,8 @@ def fair_tenor_basis_quote(
     asof: ql.Date,
     terms: ResolvedTenorBasisConventionSpec,
     index_overrides: Mapping[str, IndexOverrideSpec],
-) -> tuple[ql.Date, float]:
-    """Return maturity and fair spread for configured compounded receive leg.
+):
+    """Resolve both configured compounded receive and term pay legs.
 
     This supports the explicitly resolved ORE convention subset where the
     spread is on the receive leg, is outside the compounded floating product,
@@ -74,6 +77,7 @@ def fair_tenor_basis_quote(
                            float(discount.discount(cf.date())))
         for cf in pay_leg)
     receive_coupons = []
+    receive_dates = []
     for i in range(len(receive_schedule) - 1):
         start, end = receive_schedule[i], receive_schedule[i + 1]
         subperiods = ql.Schedule(
@@ -87,11 +91,59 @@ def fair_tenor_basis_quote(
             rates.append(float(receive_index.fixing(fixing_date)))
             accruals.append(float(
                 receive_index.dayCounter().yearFraction(period_start, period_end)))
+        receive_dates.append((start, end, fixing_date))
         receive_coupons.append(CompoundedBasisCoupon(
             tuple(rates), tuple(accruals), float(discount.discount(end)),
             float(receive_index.dayCounter().yearFraction(start, end))))
-    spread = fair_compounded_basis_spread(pay_cashflows, receive_coupons)
-    return pay_schedule[-1], spread
+    return pay_schedule[-1], pay_leg, pay_cashflows, receive_coupons, receive_dates
 
 
-__all__ = ["fair_tenor_basis_quote"]
+def fair_tenor_basis_quote(
+    tenor: ql.Period, projection_pay: ql.YieldTermStructure,
+    projection_receive: ql.YieldTermStructure, discount: ql.YieldTermStructure,
+    asof: ql.Date, terms: ResolvedTenorBasisConventionSpec,
+    index_overrides: Mapping[str, IndexOverrideSpec],
+) -> tuple[ql.Date, float]:
+    """Return maturity and fair spread for configured compounded receive leg."""
+    maturity, _, payments, receive, _ = _resolved_tenor_basis(
+        tenor, projection_pay, projection_receive, discount, asof, terms, index_overrides)
+    return maturity, fair_compounded_basis_spread(payments, receive)
+
+
+def tenor_basis_helper_cashflows(
+    curve_id: str, quote_key: str, quote: float, tenor: ql.Period,
+    projection_pay: ql.YieldTermStructure, projection_receive: ql.YieldTermStructure,
+    discount: ql.YieldTermStructure, asof: ql.Date,
+    terms: ResolvedTenorBasisConventionSpec,
+    index_overrides: Mapping[str, IndexOverrideSpec],
+) -> RateHelperCashflowGroup:
+    """Snapshot the calibrated instrument's actual compounded receive coupons.
+
+    Native ORE reports the last underlying fixing date, aggregate compounded
+    fixing rate, and the separately added spread for its subperiod coupon.
+    """
+    maturity, pay_leg, _, receive, dates = _resolved_tenor_basis(
+        tenor, projection_pay, projection_receive, discount, asof, terms, index_overrides)
+    currency = resolve_index(terms.pay_index).currency
+    rows = []
+    for number, (coupon, (start, end, fixing)) in enumerate(zip(receive, dates), 1):
+        accrual = coupon.spread_accrual_fraction
+        index_rate = (prod(1. + r * a for r, a in zip(
+            coupon.observation_rates, coupon.accrual_fractions)) - 1.) / accrual
+        rate = index_rate + quote
+        rows.append(RateHelperCashflow(
+            0, number, end.to_date(), currency, rate * accrual * 1e6,
+            coupon.discount_factor, "InterestProjected" if fixing > asof else "Interest",
+            rate, accrual, start.to_date(), end.to_date(), 0.,
+            fixing.to_date(), index_rate, 1e6))
+    # The generic coupon ledger provides the native actual paid term leg.
+    pay = coupon_helper_legs_cashflows(
+        curve_id, "Tenor Basis Swap", quote_key, maturity.to_date(), asof=asof,
+        currency=currency, discount=discount, signed_legs=((-1., pay_leg),))
+    from dataclasses import replace
+    rows.extend(replace(row, leg_no=1) for row in pay.cashflows)
+    return RateHelperCashflowGroup(curve_id, "Tenor Basis Swap", currency,
+                                  ((currency, 1.),), quote_key, maturity.to_date(), tuple(rows))
+
+
+__all__ = ["fair_tenor_basis_quote", "tenor_basis_helper_cashflows"]

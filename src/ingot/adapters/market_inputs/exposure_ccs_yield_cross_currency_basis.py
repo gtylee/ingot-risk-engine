@@ -18,6 +18,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.calibrated_cross_currency_ledgers import basis_legs_cashflows
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.market_builders.cross_currency_basis import (
     fair_cross_currency_basis_spread, solve_monotone_discount_pillar,
 )
@@ -30,6 +32,7 @@ def _basis_quote_curve(
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot], spot: CcsFxSpot,
     fx_convention: ET.Element,
+    cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     convention = _convention(conventions, "CrossCurrencyBasis", _one(segment, "Conventions"))
     if _bool(convention, "IsResettable", default=False):
@@ -178,6 +181,14 @@ def _basis_quote_curve(
             date(pillar_date.year(), pillar_date.month(), pillar_date.dayOfMonth()),
             implied, residual,
         ))
+        if cashflows is not None:
+            discounts = {currency: curve, foreign_currency: known_discount}
+            cashflows.append(basis_legs_cashflows(
+                curve_id, quote_id, pillar_date.to_date(), asof=ql_asof,
+                source_currency=source_currency, target_currency=target_currency,
+                spot=spot.value, settlement=fx_settlement_date, curves=discounts,
+                legs={flat_currency: tuple(flat_leg), spread_currency: tuple(spread_leg)},
+            ))
     return curve, tuple(pillars)
 
 

@@ -17,6 +17,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
+from ingot.market_builders.calibrated_coupon_ledgers import coupon_helper_legs_cashflows
 
 
 def _source_fixings(path: Path, index_name: str, asof: date) -> tuple[tuple[ql.Date, ...], tuple[float, ...]]:
@@ -76,6 +78,7 @@ def build_ccs_bma_basis_curve(
     asof: date, day_counter: ql.DayCounter, extrapolate: bool,
     available_curves: Mapping[str, ql.YieldTermStructure],
     fixings_file: Path,
+    cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Build BMA ratios when QL's source-default helper contract is sufficient."""
     segments = curve_node.findall("./Segments/*")
@@ -167,6 +170,13 @@ def build_ccs_bma_basis_curve(
                 date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
                 implied, implied - quote,
             ))
+            if cashflows is not None:
+                swap = helper.swap()
+                cashflows.append(coupon_helper_legs_cashflows(
+                    curve_id, "SIFMA Swap", quote_id, maturity.to_date(),
+                    asof=ql_asof, currency=currency, discount=discount_curve,
+                    signed_legs=((1., swap.liborLeg()), (-1., swap.bmaLeg())),
+                    bma_leg=(1, bma), gearing_override=(0, quote)))
         if any(abs(pillar.residual) > 1e-8 for pillar in pillars):
             raise ArithmeticError("selected BMA curve failed quote repricing")
         nodes = DiscountCurveNodes.from_quantlib(

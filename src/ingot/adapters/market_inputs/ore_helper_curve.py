@@ -18,6 +18,8 @@ from ingot.market.curves import build_helper_curve_with_evidence
 from ingot.market.ql_conventions import _day_counter
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.market_types import SelectedCurveSpec
 
 
@@ -29,6 +31,7 @@ class OreHelperCurveClosure:
     curve: ql.YieldTermStructure
     pillars: tuple[HelperPillar, ...]
     source_sha256: tuple[tuple[str, str], ...]
+    cashflows: tuple[RateHelperCashflowGroup, ...] = ()
 
 
 def build_ore_helper_curve(
@@ -36,6 +39,7 @@ def build_ore_helper_curve(
     conventions_file: Path, market_file: Path,
     dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None,
     segment_types: Sequence[str] | None = None,
+    capture_cashflows: bool = False,
 ) -> OreHelperCurveClosure:
     """Resolve one role-selected curve and build its configured helper segments.
 
@@ -126,6 +130,14 @@ def build_ore_helper_curve(
     missing = {key for key, item in requested.items() if key not in quotes and not item.optional}
     if missing:
         raise UnsupportedInputError(f"missing selected ORE helper quote(s): {sorted(missing)}")
+    if capture_cashflows:
+        closure = build_helper_curve_with_cashflows(
+            asof, build_spec, quotes, dependency_curves=dependencies)
+        return OreHelperCurveClosure(
+            spec, closure.curve, closure.pillars,
+            tuple((name, source.sha256) for name, source in sources.items()),
+            closure.cashflows,
+        )
     curve, pillars = build_helper_curve_with_evidence(
         asof, build_spec, quotes, dependency_curves=dependencies)
     settings = ql.Settings.instance()

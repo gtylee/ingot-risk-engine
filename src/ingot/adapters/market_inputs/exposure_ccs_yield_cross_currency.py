@@ -17,6 +17,7 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import (
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 
 
 def build_ccs_cross_currency_curve(
@@ -24,6 +25,7 @@ def build_ccs_cross_currency_curve(
     currency: str, curve_id: str, asof: date, day_counter: ql.DayCounter,
     extrapolate: bool, available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     segments = curve_node.findall("./Segments/*")
     if not segments or any(segment.tag != "CrossCurrency" for segment in segments):
@@ -42,6 +44,7 @@ def build_ccs_cross_currency_curve(
                 segment=segment, conventions=conventions, currency=currency, asof=asof,
                 day_counter=day_counter, extrapolate=extrapolate, quote_values=quote_values,
                 available_curves=available_curves, selected_spots=selected_spots,
+                cashflows=cashflows, curve_id=curve_id,
             )
             all_pillars.extend(pillars)
         elif segment_type == "Cross Currency Basis Swap":
@@ -56,7 +59,7 @@ def build_ccs_cross_currency_curve(
                 curve_id=curve_id, asof=asof, day_counter=day_counter,
                 extrapolate=extrapolate, quote_values=quote_values, curve=curve,
                 available_curves=available_curves, selected_spots=selected_spots,
-                spot=selected_spot, fx_convention=fx_convention,
+                spot=selected_spot, fx_convention=fx_convention, cashflows=cashflows,
             )
             all_pillars.extend(pillars)
         else:

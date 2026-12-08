@@ -99,7 +99,7 @@ def _build(
         if dependencies[spec.discount_curve_id].referenceDate() != _date(asof):
             raise ValueError(f"{spec.curve_id} discount curve has a different as-of date")
     allowed_dependencies = ({spec.discount_curve_id}
-                            if has_swap and spec.discount_curve_id != spec.curve_id else set())
+                            if spec.discount_curve_id and spec.discount_curve_id != spec.curve_id else set())
     if set(dependencies) - allowed_dependencies:
         raise ValueError(f"{spec.curve_id} received an unselected curve dependency")
 
@@ -239,9 +239,7 @@ def _build(
 
     pillars: list[HelperPillar] = []
     cashflow_groups: list[RateHelperCashflowGroup] = []
-    discount_curve = (dependencies[spec.discount_curve_id]
-                      if spec.discount_curve_id and spec.discount_curve_id != spec.curve_id
-                      else curve)
+    discount_curve = dependencies.get(spec.discount_curve_id, curve)
     for quote_key, quote, helper, index_hint in helpers:
         implied = float(helper.impliedQuote())
         residual = implied - quote

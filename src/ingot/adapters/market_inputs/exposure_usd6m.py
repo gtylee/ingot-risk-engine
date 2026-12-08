@@ -25,7 +25,8 @@ from ingot.conventions.indices import resolve_index
 from ingot.market_types import SelectedCurveSpec
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.root_finding import solve_bisection
-from ingot.market_builders.tenor_basis import fair_tenor_basis_quote
+from ingot.market_builders.tenor_basis import fair_tenor_basis_quote, tenor_basis_helper_cashflows
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 
 
 class ExposureUsd6mSourceError(ValueError):
@@ -52,6 +53,7 @@ class ExposureUsd6mClosure:
     source_sha256: tuple[tuple[str, str], ...]
     quote_key_sha256: str
     scope: str = 'pinned_raw_USD6M_projection_helper_diagnostic'
+    cashflows: tuple[RateHelperCashflowGroup, ...] = ()
 
 
 def _validate(sources: ExposureUsdSources) -> tuple[SelectedCurveSpec, dict[str, float]]:
@@ -112,6 +114,7 @@ def _curve(days: list[ql.Date], dfs: list[float]) -> ql.YieldTermStructure:
 def build_exposure_usd6m_closure(
     sources: ExposureUsdSources, *, base: ExposureUsdClosure | None = None,
     usd3m: ql.YieldTermStructure | None = None,
+    capture_cashflows: bool = False,
 ) -> ExposureUsd6mClosure:
     """Bootstrap the source-selected USD6M deposit/FRA/basis recipe."""
     spec, quotes = _validate(sources)
@@ -160,7 +163,7 @@ def build_exposure_usd6m_closure(
             curve_config_file=sources.curveconfig,
             conventions_file=sources.conventions, market_file=sources.market,
             dependency_curves={spec.discount_curve_id: base.usd1d},
-            segment_types=("Deposit", "FRA"))
+            segment_types=("Deposit", "FRA"), capture_cashflows=capture_cashflows)
         dates = list(short.curve.dates())
         dfs = [float(short.curve.discount(day)) for day in dates]
         short_segment_by_quote = {
@@ -210,8 +213,15 @@ def build_exposure_usd6m_closure(
         hashes = tuple((role,sha256(getattr(sources,role).read_bytes()).hexdigest())
                        for role in ('curveconfig','conventions','market'))
         key_hash = sha256('\n'.join(x.key for x in pillars).encode()).hexdigest()
+        cashflows = short.cashflows
+        if capture_cashflows:
+            cashflows += tuple(tenor_basis_helper_cashflows(
+                spec.curve_id, key, quotes[key],
+                _period(next(item.tenor for item in spec.quote_specs if item.quote_id == key)),
+                curve, selected_usd3m, base.usd1d, asof, terms,
+                spec.index_overrides) for key in basis_segment.quote_ids)
         return ExposureUsd6mClosure(sources.asof,curve,base.usd1d,selected_usd3m,
-                                    tuple(pillars),hashes,key_hash)
+                                    tuple(pillars),hashes,key_hash,cashflows=cashflows)
     finally:
         settings.evaluationDate = old_date
         if old_at_par:

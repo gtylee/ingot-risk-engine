@@ -143,10 +143,10 @@ def _curve_reference(currency: str, curve_id: str) -> str:
     return f"Yield/{currency.upper()}/{curve_id}"
 
 
-def _deposit_helper(
+def _deposit_index_and_terms(
     segment: ET.Element, conventions: ET.Element, quote_id: str, value: float,
     forwarding: ql.YieldTermStructureHandle,
-) -> ql.RateHelper:
+) -> tuple[ql.IborIndex, str, int]:
     convention = _convention(conventions, "Deposit", _one(segment, "Conventions"))
     if (_one(convention, "IndexBased").casefold() not in {"true", "yes", "1", "y"}
             or not quote_id.startswith("MM/RATE/")):
@@ -160,6 +160,15 @@ def _deposit_helper(
         index = _overnight_index(index_name, forwarding)
     else:
         index = _term_index(index_name, forwarding, tenor)
+    return index, tenor, start_days
+
+
+def _deposit_helper(
+    segment: ET.Element, conventions: ET.Element, quote_id: str, value: float,
+    forwarding: ql.YieldTermStructureHandle,
+) -> ql.RateHelper:
+    index, tenor, start_days = _deposit_index_and_terms(
+        segment, conventions, quote_id, value, forwarding)
     return ql.DepositRateHelper(
         value, _period(tenor), start_days, index.fixingCalendar(),
         index.businessDayConvention(), index.endOfMonth(), index.dayCounter(),

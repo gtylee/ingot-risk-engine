@@ -13,7 +13,8 @@ import QuantLib as ql
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _day_counter
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _basis_helper, _curve_reference, _deposit_helper, _fra_helper, _ois_helper,
+    _basis_helper, _curve_reference, _deposit_helper, _deposit_index_and_terms, _fra_helper, _ois_helper,
+    _convention, _one, _term_index,
     _swap_helper, source_curve_ql_state,
 )
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
@@ -28,12 +29,14 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_bma import (
 )
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup, rate_helper_cashflows
 
 
 @dataclass(frozen=True, slots=True)
 class CcsYieldRecipe:
     curve: ql.YieldTermStructure
     pillars: tuple[HelperPillar, ...]
+    cashflows: tuple[RateHelperCashflowGroup, ...] = ()
 
 
 def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str]) -> dict[str, float]:
@@ -69,6 +72,7 @@ def _build_ccs_source_yield_curve_impl(
     fixings_file: Path | None,
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    capture_cashflows: bool = False,
 ) -> CcsYieldRecipe:
     """Build supported selected raw Deposit/OIS/FRA/Swap/TenorBasis curves.
 
@@ -141,13 +145,14 @@ def _build_ccs_source_yield_curve_impl(
         extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
         if extrapolation not in {"true", "yes", "1", "y", "false", "no", "0", "n"}:
             raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
+        cashflows = [] if capture_cashflows else None
         curve, pillars = build_ccs_tenor_basis_two_curve(
             curve_node=curve_node, conventions=conventions, quote_values=quote_values,
             currency=currency, curve_id=curve_id, asof=asof,
             day_counter=day_counter, extrapolate=extrapolation in {"true", "yes", "1", "y"},
-            available_curves=available_curves,
+            available_curves=available_curves, cashflows=cashflows,
         )
-        return CcsYieldRecipe(curve, pillars)
+        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
     if "BMA Basis Swap" in segment_types:
         if segment_types != {"BMA Basis Swap"}:
             raise UnsupportedInputError("BMA selected curve cannot mix helper segment types")
@@ -159,13 +164,15 @@ def _build_ccs_source_yield_curve_impl(
         extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
         if extrapolation not in {"true", "yes", "1", "y", "false", "no", "0", "n"}:
             raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
+        cashflows = [] if capture_cashflows else None
         curve, pillars = build_ccs_bma_basis_curve(
             curve_node=curve_node, conventions=conventions, quote_values=quote_values,
             currency=currency, curve_id=curve_id, asof=asof,
             day_counter=day_counter, extrapolate=extrapolation in {"true", "yes", "1", "y"},
             available_curves=available_curves, fixings_file=fixings_file,
+            cashflows=cashflows,
         )
-        return CcsYieldRecipe(curve, pillars)
+        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
 
     if any(segment.tag == "CrossCurrency" for segment in segments):
         day_counter = _day_counter(
@@ -173,13 +180,15 @@ def _build_ccs_source_yield_curve_impl(
         extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
         if extrapolation not in {"true", "yes", "1", "y", "false", "no", "0", "n"}:
             raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
+        cashflows = [] if capture_cashflows else None
         curve, pillars = build_ccs_cross_currency_curve(
             curve_node=curve_node, conventions=conventions, quote_values=quote_values,
             currency=currency, curve_id=curve_id, asof=asof, day_counter=day_counter,
             extrapolate=extrapolation in {"true", "yes", "1", "y"},
             available_curves=available_curves, selected_spots=selected_spots,
+            cashflows=cashflows,
         )
-        return CcsYieldRecipe(curve, pillars)
+        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
 
     discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
     discount_curve = None
@@ -195,7 +204,7 @@ def _build_ccs_source_yield_curve_impl(
     settings.evaluationDate = ql.Date.from_date(asof)
     try:
         forward = ql.RelinkableYieldTermStructureHandle()
-        helpers: list[tuple[str, float, ql.RateHelper]] = []
+        helpers: list[tuple[str, float, ql.RateHelper, ql.IborIndex | None]] = []
         for segment in segments:
             segment_type = (segment.findtext("./Type") or "").strip()
             for quote_node in segment.findall("./Quotes/Quote"):
@@ -203,12 +212,20 @@ def _build_ccs_source_yield_curve_impl(
                 if quote_id not in quote_values:
                     continue
                 value = quote_values[quote_id]
+                index_hint = None
                 if segment_type == "Deposit":
                     helper = _deposit_helper(segment, conventions, quote_id, value, forward)
+                    if capture_cashflows:
+                        index_hint, _, _ = _deposit_index_and_terms(
+                            segment, conventions, quote_id, value, forward)
                 elif segment_type == "OIS":
                     helper = _ois_helper(segment, conventions, quote_id, value, forward)
                 elif segment_type == "FRA":
                     helper = _fra_helper(segment, conventions, quote_id, value, forward)
+                    if capture_cashflows:
+                        index_hint = _term_index(_one(
+                            _convention(conventions, "FRA", _one(segment, "Conventions")), "Index"),
+                            forward)
                 elif segment_type == "Swap":
                     if discount_curve is None:
                         if discount_id == curve_id:
@@ -226,13 +243,13 @@ def _build_ccs_source_yield_curve_impl(
                         segment, conventions, quote_id, value, curve_id, currency,
                         forward, available_curves, discount_curve,
                     )
-                helpers.append((quote_id, value, helper))
+                helpers.append((quote_id, value, helper, index_hint))
         if not helpers:
             raise UnsupportedInputError(f"selected curve {curve_id!r} has no available helper quotes")
         day_counter = _day_counter(
             (curve_node.findtext("./YieldCurveDayCounter") or "A365").strip())
         curve = ql.PiecewiseLogLinearDiscount(
-            ql.Date.from_date(asof), [helper for _, _, helper in helpers], day_counter)
+            ql.Date.from_date(asof), [helper for _, _, helper, _ in helpers], day_counter)
         extrapolate = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
         if extrapolate in {"true", "yes", "1", "y"}:
             curve.enableExtrapolation()
@@ -241,7 +258,8 @@ def _build_ccs_source_yield_curve_impl(
         forward.linkTo(curve)
         curve.discount(curve.maxDate())
         pillars = []
-        for quote_id, value, helper in helpers:
+        cashflows = []
+        for quote_id, value, helper, index_hint in helpers:
             implied = float(helper.impliedQuote())
             maturity = helper.latestDate()
             pillars.append(HelperPillar(
@@ -249,6 +267,15 @@ def _build_ccs_source_yield_curve_impl(
                 date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
                 implied, implied - value,
             ))
+            if capture_cashflows:
+                snapshot = rate_helper_cashflows(
+                    curve_id, quote_id, value, helper, index_hint,
+                    asof=ql.Date.from_date(asof), curve=curve,
+                    discount_curve=selected_discount if discount_id and discount_id != curve_id else curve,
+                    base_currency=currency,
+                )
+                if snapshot is not None:
+                    cashflows.append(snapshot)
         if any(abs(pillar.residual) > 1e-8 for pillar in pillars):
             raise ArithmeticError(f"selected CCS curve {curve_id!r} failed quote repricing")
         nodes = DiscountCurveNodes.from_quantlib(
@@ -257,7 +284,7 @@ def _build_ccs_source_yield_curve_impl(
         )
         return CcsYieldRecipe(
             nodes.to_quantlib(day_counter, extrapolate=extrapolate in {"true", "yes", "1", "y"}),
-            tuple(pillars),
+            tuple(pillars), tuple(cashflows),
         )
     finally:
         settings.evaluationDate = previous_date
@@ -269,6 +296,7 @@ def build_ccs_source_yield_curve(
     fixings_file: Path | None = None,
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot] | None = None,
+    capture_cashflows: bool = False,
 ) -> CcsYieldRecipe:
     with source_curve_ql_state(asof, at_par_coupons=True):
         return _build_ccs_source_yield_curve_impl(
@@ -276,7 +304,7 @@ def build_ccs_source_yield_curve(
             conventions_file=conventions_file, market_file=market_file,
             fixings_file=fixings_file,
             available_curves=available_curves,
-            selected_spots=selected_spots or {},
+            selected_spots=selected_spots or {}, capture_cashflows=capture_cashflows,
         )
 
 
