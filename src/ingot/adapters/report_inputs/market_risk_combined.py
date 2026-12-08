@@ -46,6 +46,7 @@ _FAMILY_LABELS = {
     "FxVolatilities": "FXVolatility", "SwaptionVolatilities": "SwaptionVolatility",
     "CapFloorVolatilities": "OptionletVolatility", "EquitySpots": "EquitySpot",
     "EquityVolatilities": "EquityVolatility", "CreditCurves": "SurvivalProbability",
+    "ZeroInflationIndexCurves": "ZeroInflationCurve", "YYInflationIndexCurves": "YoYInflationCurve",
 }
 
 

@@ -84,3 +84,37 @@ def test_credit_cross_scenario_uses_source_proven_missing_projection_not_fitted(
     with pytest.raises(UnsupportedSensitivityError, match="nondependency"):
         complete_credit_cross_scenarios(_result(projection), "GBP", axes,
             ((discount.key, projection.key),), compute_gamma=True)
+
+
+def test_inflation_extension_joins_only_source_named_new_helper_columns():
+    from ingot.adapters.risk_inputs.market_risk_combined_inflation import merge_source_inflation_par_matrix
+    from ingot.adapters.risk_inputs.market_risk_combined_types import CombinedParBlockEvidence,CombinedParMatrix
+    import numpy as np
+
+    rate=_shift();projection=_shift("INDEX_CURVE","GBP-LIBOR-3M","index-curve/gbp3m/GBP-LIBOR-3M/1Y")
+    axes={}
+    for shift in (rate,projection):
+        merge_risk_axes(axes,scope="source",role=_role(),repricing=_result(shift),base_nodes={shift.key:.02})
+    r,p=rate.key,projection.key
+    base=CombinedParMatrix((r,),(r,),((1.,),),{r:.02},(rate,),
+                           (CombinedParBlockEvidence("rate",(r,),"explicit source discount helper"),))
+    dep=(SimpleNamespace(par_keys=(r,),raw_keys=(r,),proof="source single curve"),
+         SimpleNamespace(par_keys=(p,),raw_keys=(r,p),proof="source discount plus projection"))
+    local=SimpleNamespace(raw_keys=(r,p),par_keys=(r,p),values=((1.,.1),(0.,.9)),
+        par_rates={r:.02,p:.03},shifts=(rate,projection),dependencies=dep)
+    inflation=SimpleNamespace(source_sha256={"source":"digest"},par=local)
+    merged=merge_source_inflation_par_matrix(base,inflation,axes,inflation.source_sha256)
+    assert np.array_equal(merged.values,np.array(((1.,.1),(0.,.9))))
+    assert len(merged.blocks)==1 and set(merged.blocks[0].keys)=={r,p}
+    # Compatible labels do not justify substituting a different actual
+    # quote/Jacobian or introducing a raw dependency in an established helper.
+    local.values=((1.001,.1),(0.,.9))
+    with pytest.raises(UnsupportedSensitivityError,match="overlap"):
+        merge_source_inflation_par_matrix(base,inflation,axes,inflation.source_sha256)
+    local.values=((1.,.1),(.01,.9))
+    with pytest.raises(UnsupportedSensitivityError,match="independence"):
+        merge_source_inflation_par_matrix(base,inflation,axes,inflation.source_sha256)
+    local.values=((1.,.1),(0.,.9))
+    local.dependencies=(dep[0],SimpleNamespace(par_keys=(p,),raw_keys=(p,),proof="discount absent"))
+    with pytest.raises(UnsupportedSensitivityError,match="unproved"):
+        merge_source_inflation_par_matrix(base,inflation,axes,inflation.source_sha256)

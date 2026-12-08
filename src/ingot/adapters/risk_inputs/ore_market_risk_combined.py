@@ -17,6 +17,10 @@ from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk
 from ingot.adapters.risk_inputs.market_risk_scope import _parameters, _safe_input_file
 from ingot.adapters.risk_inputs.market_risk_combined_axes import merge_risk_axes, assemble_source_par_matrix
 from ingot.adapters.risk_inputs.market_risk_combined_credit import complete_credit_cross_scenarios
+from ingot.adapters.risk_inputs.market_risk_combined_inflation import (
+    merge_source_inflation_par_matrix, verify_common_par_trade_equations,
+)
+from ingot.adapters.risk_inputs.ore_market_risk_inflation import reprice_market_risk_inflation_scope
 from ingot.adapters.risk_inputs.market_risk_combined_types import (
     CombinedRiskAxis, CombinedParMatrix, CombinedRiskTrade,
 )
@@ -206,6 +210,23 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
         credit_par = None
 
     par_matrix = assemble_source_par_matrix(rate, credit_par, equity, axes, capfloor_par=cap_par)
+    has_inflation = any(row.findtext("TradeType")=="Swap" and
+        any(leg.findtext("LegType") in {"CPI","YY"} for leg in row.findall("./SwapData/LegData"))
+        for row in ET.parse(portfolio).getroot().findall("./Trade"))
+    if has_inflation:
+        inflation = reprice_market_risk_inflation_scope(entrypoint)
+        if dict(inflation.source_sha256) != dict(source):
+            raise UnsupportedSensitivityError("inflation source hashes differ from common rate axes")
+        assert_market_risk_source_subset(rate, tuple((str(path), source[name])
+            for name,path in inflation.state.source_paths.items()))
+        for trade in inflation.trades:
+            merge_risk_axes(axes, scope="inflation_swap", role=role,
+                            repricing=trade.repricing, base_nodes=trade.base_nodes)
+            trades.append(CombinedRiskTrade("inflation_swap", trade.trade_id, trade.trade_currency,
+                trade.base_to_trade, trade.repricing, trade.par_delta_pnl, trade.par_shifts,
+                trade.computed_raw_keys, trade.source_invariant_keys))
+        par_matrix = merge_source_inflation_par_matrix(par_matrix, inflation, axes, source)
+    verify_common_par_trade_equations(par_matrix, tuple(trades))
     selected = {trade.trade_id for trade in trades}
     if len(selected) != len(trades) or not selected <= {trade for trade, _ in audit.portfolio_trade_types}:
         raise UnsupportedSensitivityError("combined risk contains duplicate or unbound source trade IDs")

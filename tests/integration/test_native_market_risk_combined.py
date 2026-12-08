@@ -22,7 +22,7 @@ _COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 _TRADES = ("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y",
            "FX_CALL_OPTION", "FX_PUT_OPTION", "EquityOption1", "EquityOption2", "CDS", "INDEX_CDS",
            "CC_SWAP_EUR_USD", "CC_SWAP_EUR_USD_RESET", "SWAP_1M_OIS_EUR", "SWAP_1M_OIS_EUR_OISLEGBPS",
-           "CAP_EUR", "FLOOR_EUR", "CAP_USD", "FLOOR_USD", "SWAPTION")
+           "CAP_EUR", "FLOOR_EUR", "CAP_USD", "FLOOR_USD", "SWAPTION", "CPI_Swap", "YearOnYear_Swap")
 _REPORT_TOLERANCE = 0.005001  # native default precision is two decimals
 _PUBLICATION_THRESHOLD = 1e-6
 
@@ -93,9 +93,9 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     valuation = reprice_combined_market_risk_scope(ingot_case / "Input/ore_sensi.xml")
     reports = build_combined_market_risk_reports(valuation)
     assert set(t.trade_id for t in valuation.trades) == set(_TRADES)
-    assert len(valuation.source_trades) == 24 and len(valuation.excluded_trades) == 5
-    assert len(valuation.axes) == 281 and len(valuation.par_matrix.raw_keys) == 237
-    assert [len(block.keys) for block in valuation.par_matrix.blocks] == [221, 16]
+    assert len(valuation.source_trades) == 24 and len(valuation.excluded_trades) == 3
+    assert len(valuation.axes) == 321 and len(valuation.par_matrix.raw_keys) == 277
+    assert [len(block.keys) for block in valuation.par_matrix.blocks] == [233, 32, 12]
     assert len(valuation.source_sha256) == 10
     assert "simulation market omits index USD-SIFMA" in dict(valuation.excluded_trades)["SWAP_SIFMA"]
     for trade in valuation.trades:
@@ -108,7 +108,7 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     # ordering are exact at native report precision. The only changes to the native raw copy were
     # selected portfolio IDs and disabling unrelated curves reporting.
     for filename, count in (
-        ("sensitivity.csv", 784), ("parsensitivity.csv", 618),
+        ("sensitivity.csv", 879), ("parsensitivity.csv", 667),
     ):
         candidate = list(csv.DictReader(StringIO(reports.files[filename])))
         native = _rows(output / filename)
@@ -119,7 +119,7 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     # multi-million NPVs; all scenario IDs and other fields remain exact.
     scenarios = list(csv.DictReader(StringIO(reports.files["scenario.csv"])))
     native_scenarios = _rows(output / "scenario.csv")
-    assert len(scenarios) == len(native_scenarios) == 14239
+    assert len(scenarios) == len(native_scenarios) == 15473
     differences = [(a, b) for a, b in zip(scenarios, native_scenarios, strict=True) if a != b]
     assert len(differences) <= 2
     for actual, expected in differences:
@@ -129,7 +129,7 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
 
     native = {r["#Key"]: r for r in _rows(output / "sensitivity_config.csv")}
     selected = list(csv.DictReader(StringIO(reports.files["sensitivity_config.csv"])))
-    assert len(native) == 436 and len(selected) == 281
+    assert len(native) == 436 and len(selected) == 321
     assert all(r == native[r["#Key"]] for r in selected)
     # Source native FX option display sentinel must never change actual
     # simulation volatility node values or finite-difference shifts.
@@ -142,7 +142,7 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     # preserve exact economic rows and bound its numerical matrix residuals.
     actual_par = list(csv.DictReader(StringIO(reports.files["scenario_par_rates.csv"])))
     native_par = _rows(output / "scenario_par_rates.csv")
-    assert len(actual_par) == len(native_par) == 237
+    assert len(actual_par) == len(native_par) == 277
     for actual, expected in zip(actual_par, native_par, strict=True):
         assert actual["#ParKey"] == expected["#ParKey"]
         for col in ("BaseParRate", "ScenarioParRate"):

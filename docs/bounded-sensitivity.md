@@ -465,3 +465,38 @@ CLI invokes this consolidated pipeline and writes all seven native risk
 reports, the explicit scope/coverage receipt and original generation manifest.
 The CLI correctly returns incomplete while requested ordinary NPV/cashflow/
 curves artifacts or portfolio types remain beyond the implemented scope.
+
+### Consolidated original CPI and YY inflation swaps
+
+The named inflation helper source closure introduces the GBP six-month
+projection, zero-coupon inflation and year-on-year inflation axes. Every
+shared nominal source factor/base value/shift and existing par helper column
+must reconcile with the rate/equity matrices. The new inflation columns use
+only the explicit helper dependencies from the source inflation adapter;
+zero-coupon inflation maturity discount cancels, while YY helpers depend on
+the selected nominal discount curve. The existing blocks are joined only
+where these dependency sets connect them. Every local trade par contribution
+is checked against the enlarged full matrix in shift-adjusted P&L units and
+normwise backward error, rather than presumed correct after consolidation.
+
+A fresh selected native 21-trade run completed in 4.23s. The combined
+original input (24 source trades, no runtime native output) produced:
+
+| Report | Comparison |
+|---|---|
+| sensitivity.csv | all 879 rows/columns/ordering identical |
+| parsensitivity.csv | all 667 rows/columns/ordering identical |
+| scenario.csv | all 15,473 keys/order; 15,471 exact rows, two earlier CCS cent differences |
+| sensitivity_config.csv | all 321 selected source rows identical (115 other native axes outside scope) |
+| scenario_par_rates.csv | 277 axes, max cap quote difference 3.11e-12 |
+| jacobi.csv | max 9.43e-8; sparse omission/extra values ≤3.4e-11 |
+| jacobi_inverse.csv | max 4.94e-7; missing sparse values ≤3e-12 |
+
+The coherent 277-axis par matrix consists of 233 coupled common rates,
+credit, cap-volatility and YY axes; 32 coupled independent nominal discount
+and projection axes for the second nominal market; and 12 independent zero
+inflation axes. No economic report discrepancies arise from the matrix
+rounding residual. The three remaining trade exclusions are the source
+synthetic credit tranche, index CDS option and SIFMA swap lacking a simulated
+index. Ordinary requested NPV/cashflow/curve publication remains explicitly
+partial rather than inferred from simulated sensitivity base NPVs.
