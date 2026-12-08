@@ -19,6 +19,10 @@ TRADE_FIELDS = ("EPE", "ENE", "AllocatedEPE", "AllocatedENE", "PFE", "BaselEE", 
 NET_FIELDS = ("EPE", "ENE", "PFE", "ExpectedCollateral", "BaselEE", "BaselEEE",
               "TimeWeightedBaselEPE", "TimeWeightedBaselEEPE")
 
+# ExposureCalculator and ReportWriter use this convention independently of
+# the simulation/model clock that identifies the input exposure paths.
+_REPORT_CLOCK = "ACT/ACT(ISDA)"
+
 
 @dataclass(frozen=True, slots=True)
 class ExposureRow:
@@ -81,7 +85,12 @@ def _rows_from_profile(
     netting: bool,
     expected_collateral: Sequence[float] | None = None,
 ) -> tuple[tuple[ExposureRow, ...], tuple[float, float]]:
-    """Build ORE exposure rows and its one-year Basel profile from typed values."""
+    """Build ORE exposure rows and maturity-bounded one-year Basel summary.
+
+    All report times and integration weights use Actual/Actual (ISDA), even
+    when the scenario model clock differs. The scalar summary retains the
+    last eligible future observation, not a zero post-maturity report row.
+    """
     dates = profile.dates
     if (not dates or dates[0] > contract_maturity
             or len(discount_factors) != len(dates)
@@ -94,9 +103,9 @@ def _rows_from_profile(
     asof = dates[0]
     try:
         times = tuple(0.0 if value == asof else year_fraction(
-            profile.clock_id, asof, value) for value in dates)
+            _REPORT_CLOCK, asof, value) for value in dates)
     except ValueError as exc:
-        raise UnsupportedInputError(f"unsupported exposure clock {profile.clock_id!r}") from exc
+        raise UnsupportedInputError("invalid Actual/Actual (ISDA) exposure report grid") from exc
     if times[0] != 0.0:
         raise UnsupportedInputError("exposure grid must start at t0")
     ql_asof = ql.Date(asof.day, asof.month, asof.year)
@@ -105,6 +114,9 @@ def _rows_from_profile(
     cutoff_date = date(cutoff.year(), cutoff.month(), cutoff.dayOfMonth())
     rows: list[ExposureRow] = []
     running_epe = running_eepe = running_max = 0.0
+    # ORE initializes scalar Basel summaries to zero if no future observation
+    # is on or before both the contract maturity and reporting cutoff.
+    summary = (0.0, 0.0)
     for index, observation_date in enumerate(dates):
         discount = float(discount_factors[index])
         if not isfinite(discount) or discount <= 0.0:
@@ -119,6 +131,8 @@ def _rows_from_profile(
             running_eepe += running_max * dt
             time_epe = running_epe / times[index]
             time_eepe = running_eepe / times[index]
+            if observation_date <= cutoff_date:
+                summary = (time_epe, time_eepe)
         else:
             time_epe = time_eepe = 0.0
         if netting:
@@ -136,12 +150,7 @@ def _rows_from_profile(
                 "TimeWeightedBaselEPE": time_epe, "TimeWeightedBaselEEPE": time_eepe,
             }
         rows.append(ExposureRow(key, observation_date, times[index], profile.currency, values))
-    eligible = [index for index, observation_date in enumerate(dates)
-                if observation_date <= cutoff_date]
-    if not eligible:
-        raise UnsupportedInputError("exposure grid has no one-year Basel horizon observation")
-    horizon = rows[eligible[-1]].values
-    return tuple(rows), (horizon["TimeWeightedBaselEPE"], horizon["TimeWeightedBaselEEPE"])
+    return tuple(rows), summary
 
 
 def rows_from_raw_profile(

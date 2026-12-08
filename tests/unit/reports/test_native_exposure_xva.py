@@ -60,6 +60,11 @@ def test_native_xva_groups_multiple_sets_and_respects_independent_maturities():
     assert rows[1]["AllocatedCVA"] == "0.00"
     a, z = (_rows(reports[f"exposure_trade_{key}.csv"]) for key in ("A", "Z"))
     assert float(a[-1]["TimeWeightedBaselEPE"]) == 0.0  # earlier contract maturity
+    assert float(a[1]["TimeWeightedBaselEPE"]) == pytest.approx(50/0.99, abs=.005)
+    # Both trade and netting-level xva.csv rows retain the actual maturity
+    # average, not the zero exposure report row after the contract matured.
+    assert float(rows[0]["BaselEPE"]) == float(rows[1]["BaselEPE"]) == float(a[1]["TimeWeightedBaselEPE"])
+    assert float(rows[0]["BaselEEPE"]) == float(rows[1]["BaselEEPE"]) == float(a[1]["TimeWeightedBaselEEPE"])
     assert float(z[-1]["TimeWeightedBaselEPE"]) > 0.0
     assert all(row["AllocatedEPE"] == "0" for row in z)
     n2 = _rows(reports["exposure_nettingset_N2.csv"])
