@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ingot.adapters.scenario_inputs.ore_mpor_predecessor import OreMporPredecessorRun
-from ingot.adapters.scenario_inputs.ore_mpor_swaps import OreMporSwapPortfolio
+from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio
 from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.lgm_swap_paths import _coupon_period
@@ -11,7 +11,7 @@ from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_or
 from ingot.reports.ore_csv_schema import _maturity_time
 
 
-def render_mpor_ordinary_reports(run: OreMporPredecessorRun, portfolio: OreMporSwapPortfolio,
+def render_mpor_ordinary_reports(run: OreMporPredecessorRun, portfolio: OreTermSwapPortfolio,
                                  *, npv_filename: str, flow_filename: str) -> dict[str,str]:
     """Render ordinary pricing NPV and future coupon flows using raw role curves."""
     if npv_filename.casefold() == flow_filename.casefold():

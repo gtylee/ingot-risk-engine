@@ -296,3 +296,40 @@ def test_ore_fx_fixing_convention_resolves_configured_calendar_and_spot_days():
     unsupported = raw.replace(b"<SpotRelative>true</SpotRelative>", b"")
     with pytest.raises(ValueError, match="unsupported ORE FX"):
         resolve_ore_fx_fixing_conventions(unsupported, {"FX-A-B"})
+
+
+def test_same_day_irs_fixing_forecasts_at_t0_and_backfills_first_update():
+    from ingot.domain.cashflows import CashflowSpec
+    from ingot.scenario_pricing.lgm_swap_paths import (
+        build_lgm_swap_path_bindings, price_lgm_swap_path_marks,
+    )
+
+    market = _market()
+    name = "USD-LIBOR-3M"
+    index = ql.IborIndex("TestIndex", ql.Period("3M"), 2, ql.USDCurrency(),
+                         ql.NullCalendar(), ql.ModifiedFollowing, False, ql.Actual360())
+    start, end = ASOF+timedelta(days=2), DATES[3]
+    fixed = CashflowSpec("LocalIRS",0,1,end,start,end,.5,1e6,True,"USD",fixed_rate=.03)
+    floating = CashflowSpec("LocalIRS",1,1,end,start,end,.5,1e6,False,"USD",
+                            index=name,fixing_date=ASOF)
+    kwargs = dict(ibor_indices={name:index}, fixing_days_by_leg={("LocalIRS",1):2})
+    bindings = build_lgm_swap_path_bindings((fixed,floating),market,observed_fixings={},**kwargs)
+    assert bindings.index_backfills[("LocalIRS",1,1)].update_date == DATES[1]
+    marks = price_lgm_swap_path_marks(bindings).marks["LocalIRS"]
+    period = bindings.index_periods[("LocalIRS",1,1)]
+    today = market.forward_rate(name,ASOF,period.value_date,period.maturity_date,period.accrual)
+    update = bindings.index_backfills[("LocalIRS",1,1)].period
+    first = market.forward_rate(name,DATES[1],update.value_date,update.maturity_date,update.accrual)
+    np.testing.assert_allclose(marks[0],market.cashflow_mark("USD",.5e6*(today-.03),ASOF,end))
+    for row in (1,2):
+        np.testing.assert_allclose(marks[row],
+            market.cashflow_mark("USD",.5e6*(first-.03),DATES[row],end))
+    assert not np.allclose(marks[1],market.cashflow_mark("USD",.5e6*(today-.03),DATES[1],end))
+
+    # An observed today's fixing is used at t0, but native FixingManager
+    # overwrites it with the first update for the subsequent scenario rows.
+    observed = build_lgm_swap_path_bindings((fixed,floating),market,
+        observed_fixings={(name,ASOF):.05},**kwargs)
+    marked = price_lgm_swap_path_marks(observed).marks["LocalIRS"]
+    np.testing.assert_allclose(marked[0],market.cashflow_mark("USD",.5e6*(.05-.03),ASOF,end))
+    np.testing.assert_array_equal(marked[1:],marks[1:])

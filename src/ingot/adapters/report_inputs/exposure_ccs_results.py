@@ -80,7 +80,7 @@ def _source_day_counters(portfolio_xml: bytes, book: CCSContractBook
         raise ExposureCCSReportError("pinned CCS portfolio XML is invalid") from exc
     counters: dict[tuple[str, int], ql.DayCounter] = {}
     contracts = {contract.trade_id: contract for contract in book.contracts}
-    source_trades = root.findall("./Trade")
+    source_trades = [node for node in root.findall("./Trade") if node.get("id") in contracts]
     if tuple(node.get("id", "") for node in source_trades) != tuple(contracts):
         raise ExposureCCSReportError("source CCS trade order or membership changed")
     for trade_node in source_trades:

@@ -22,14 +22,9 @@ def render_original_exposure_ccs_native_reports(
             or not isinstance(credit, CreditInputs)
             or credit.provenance != run.credit_provenance):
         raise ValueError("native-compatible CCS reports require source-bound CVA-only results")
-    contracts = run.trade_book.contracts
     assignments = NettingAssignments(run.discounted_cube.trade_ids,
-                                    tuple(contract.netting_set for contract in contracts))
-    maturities = {
-        contract.trade_id: max(flow.payment_date for flow in
-                               (*contract.coupons, *contract.principal_events))
-        for contract in contracts
-    }
+        tuple(run.trade_book.bindings[trade][1] for trade in run.discounted_cube.trade_ids))
+    maturities = run.trade_book.maturities
     inputs = NativeInactiveCsaXvaReportInputs(
         discounted_cube=run.discounted_cube, assignments=assignments,
         profiles_by_netting_set=run.profiles_by_netting_set,

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
-from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+from ingot.adapters.scenario_inputs.exposure_swap_portfolio import compile_exposure_swap_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 
@@ -48,22 +48,8 @@ def source_netting_contract(assembly):
         if path.parent != assembly.entrypoint.parent:
             raise UnsupportedInputError("CCS netting source must resolve beside its entrypoint")
         netting_root = ET.fromstring(path.read_bytes())
-        book = compile_exposure_ccs(
-            assembly.source_files["portfolioFile"].read_bytes(),
-            assembly.source_files["conventionsFile"].read_bytes(),
-        )
-        portfolio_root = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
-        trade_bindings = {}
-        for trade in portfolio_root.findall("./Trade"):
-            trade_id = trade.attrib.get("id", "")
-            cp = (trade.findtext("./Envelope/CounterParty") or "").strip()
-            net = (trade.findtext("./Envelope/NettingSetId") or "").strip()
-            if not trade_id or not cp or not net or trade_id in trade_bindings:
-                raise UnsupportedInputError("CCS trade requires unique id, counterparty and netting set")
-            trade_bindings[trade_id] = (cp, net)
-        if set(trade_bindings) != {item.trade_id for item in book.contracts}:
-            raise UnsupportedInputError("CCS netting bindings differ from the source contract book")
-        used = set(trade_bindings.values())
+        book = compile_exposure_swap_portfolio(assembly)
+        used = set(book.bindings.values())
         netting_sets = {}
         for node in netting_root.findall("./NettingSet"):
             net_id = (node.findtext("./NettingSetId") or "").strip()

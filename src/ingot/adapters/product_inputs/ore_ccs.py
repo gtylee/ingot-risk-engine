@@ -95,13 +95,23 @@ def _index(name: str) -> ql.IborIndex:
         raise UnsupportedCCSContract("overnight CCS accrual is unsupported")
     return index
 
-def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSContractBook:
+def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
+                         trade_ids: tuple[str, ...] | None = None) -> CCSContractBook:
     """Compile source CCS swaps with explicit supported schedules and reset terms."""
     convention_sha = sha256(conventions_xml).hexdigest()
     root = ET.fromstring(portfolio_xml)
     if root.tag != "Portfolio":
         raise UnsupportedCCSContract("Portfolio root required")
     _fields(root, {"Trade"}, repeated={"Trade"})
+    if trade_ids is not None:
+        source_ids = tuple(trade.get("id", "") for trade in root.findall("Trade"))
+        if (not trade_ids or len(set(source_ids)) != len(source_ids)
+                or len(set(trade_ids)) != len(trade_ids)
+                or not set(trade_ids) <= set(source_ids)):
+            raise UnsupportedCCSContract("selected CCS identities differ from source portfolio")
+        for trade in tuple(root):
+            if trade.get("id") not in trade_ids:
+                root.remove(trade)
     containers = {"Portfolio", "Trade", "Envelope", "AdditionalFields", "SwapData",
                   "LegData", "Notionals", "Exchanges", "FXReset", "FixedLegData",
                   "FloatingLegData", "Rates", "Spreads", "ScheduleData", "Rules"}

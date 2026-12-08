@@ -16,7 +16,8 @@ from ingot.adapters.scenario_inputs.ore_mpor_cli_source import (
     resolve_mpor_cli_pair, verify_mpor_predecessor_receipt, _params,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_predecessor import build_ore_mpor_predecessor_run
-from ingot.adapters.scenario_inputs.ore_mpor_swaps import build_ore_mpor_predecessor_cubes, _compile_source_portfolio
+from ingot.adapters.scenario_inputs.ore_mpor_swaps import build_ore_mpor_predecessor_cubes
+from ingot.adapters.product_inputs.ore_term_swaps import compile_ore_term_swap_portfolio
 from ingot.adapters.scenario_inputs.ore_mpor_stored_flows import stored_swap_flows
 from ingot.adapters.scenario_inputs.ore_mpor_ordinary import render_mpor_ordinary_reports
 from ingot.adapters.scenario_inputs.ore_mpor_native_xva import render_mpor_native_xva
@@ -78,7 +79,8 @@ def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
     if receipt is not None and (receipt['lineage_sha256']!=cubes.lineage.artifact_sha256
             or receipt['source_sha256']!=dict(cubes.source_sha256)):
         raise UnsupportedInputError('MPOR predecessor source or numerical lineage changed; run producer again')
-    portfolio=_compile_source_portfolio(run.source_files['portfolioFile'],run.source_files['fixingDataFile'],run.source.asof)
+    portfolio=compile_ore_term_swap_portfolio(run.source_files['portfolioFile'],run.source_files['fixingDataFile'],run.source.asof,
+        ignore_source_break_actions=True)
     order=sorted(range(len(cubes.grid_deflated.trade_ids)),key=lambda i:cubes.grid_deflated.trade_ids[i])
     ids=tuple(cubes.grid_deflated.trade_ids[i] for i in order)
     stored=replace(cubes.grid_deflated,trade_ids=ids,

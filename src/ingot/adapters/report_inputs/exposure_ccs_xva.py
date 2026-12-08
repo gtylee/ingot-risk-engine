@@ -1,4 +1,4 @@
-"""Source-bound 1,000-path CCS exposure and zero-MPOR credit diagnostic."""
+"""Source-bound swaps on configured CCS paths and zero-MPOR credit exposure."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -23,11 +23,6 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
 )
-from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _source_fixings
-from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import (
-    build_lgm_ccs_path_bindings, resolve_ore_fx_fixing_conventions,
-)
-from ingot.adapters.product_inputs.ore_ccs import _index
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.closeout import (
     CloseoutCreditAdjustment, DeflatedCloseoutPaths, integrate_closeout_credit,
@@ -37,10 +32,11 @@ from ingot.exposure.kernels import (
     TradeMarkCube, aggregate_exposures, deflate_marks,
     numeraire_paths_from_scenario,
 )
-from ingot.products.ccs import CCSContractBook
+from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio
+from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
+from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
+from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks, portfolio_raw_cube
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
-from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_marks
-from ingot.scenario_pricing.ccs_lgm_types import LgmCCSPathMarks
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     build_selected_ccs_credit, default_increments, source_netting_contract,
 )
@@ -51,15 +47,15 @@ _RUN_SCOPE = "source_ccs_lgm_zero_mpor_xva_diagnostic_not_native_parity"
 
 @dataclass(frozen=True, slots=True)
 class ExposureCCSXvaRun:
-    """Configured CCS paths, raw/deflated cubes and shared exposure/credit results."""
+    """Configured CCS/local swap paths with shared raw/deflated exposure and credit results."""
 
     entrypoint: Path
     market_run: ExposureCCSLgmRun
-    trade_book: CCSContractBook
+    trade_book: ExposureSwapPortfolio
     ordinary_pricing_t0_npv_eur: Mapping[str, float]
     scenario_market_cube_t0_npv_eur: Mapping[str, float]
     max_t0_ordinary_vs_cube_eur: float
-    raw_marks: LgmCCSPathMarks
+    raw_marks: ExposureLinearPortfolioMarks
     raw_cube: TradeMarkCube
     discounted_cube: DiscountedMarkCube
     profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
@@ -79,7 +75,7 @@ class ExposureCCSXvaRun:
         trade_profiles = dict(self.profiles_by_trade)
         hashes = tuple(sorted(tuple(item) for item in self.source_sha256))
         identity = self.market_run.generated_paths.scenarios.identity
-        ids = tuple(contract.trade_id for contract in self.trade_book.contracts)
+        ids = self.trade_book.trade_ids
         ordinary_t0 = {str(name): float(value)
                        for name, value in self.ordinary_pricing_t0_npv_eur.items()}
         cube_t0 = {str(name): float(value)
@@ -90,10 +86,12 @@ class ExposureCCSXvaRun:
                 or not np.isfinite(tuple(cube_t0.values())).all()
                 or not np.isfinite(self.max_t0_ordinary_vs_cube_eur)
                 or self.max_t0_ordinary_vs_cube_eur < 0.0
-                or not isinstance(self.raw_marks, LgmCCSPathMarks)
+                or not isinstance(self.raw_marks, ExposureLinearPortfolioMarks)
                 or self.raw_marks.identity != identity
+                or self.raw_marks.model_spec_fingerprint != self.market_run.pricing_market.paths.model_spec_fingerprint
+                or dict(self.raw_marks.maturity_by_trade) != dict(self.trade_book.maturities)
                 or self.raw_marks.dates != self.raw_cube.dates
-                or set(self.raw_marks.marks) != set(ids)
+                or set(self.raw_marks) != set(ids)
                 or self.raw_cube.trade_ids != ids
                 or self.discounted_cube.trade_ids != ids
                 or self.raw_cube.dates != self.discounted_cube.dates
@@ -136,41 +134,6 @@ class ExposureCCSXvaRun:
         object.__setattr__(self, "base_currency_discount_factors", discounts)
 
 
-def _source_indices(book: CCSContractBook, asof: date):
-    return {coupon.index for contract in book.contracts for coupon in contract.coupons
-            if coupon.index is not None and coupon.fixing_date is not None
-            and coupon.fixing_date > asof and coupon.payment_date > asof}
-
-
-def _build_ccs_bindings(assembly, market_run: ExposureCCSLgmRun, book: CCSContractBook):
-    raw_fixings, _digest, _path = _source_fixings(assembly, book)
-    indices = _source_indices(book, assembly.asof)
-    fx_indices = {coupon.reset_notional.source_fx_index for contract in book.contracts
-                  for coupon in contract.coupons if coupon.reset_notional}
-    return build_lgm_ccs_path_bindings(
-        book, market_run.pricing_market,
-        ibor_indices={name: _index(name) for name in indices},
-        fx_conventions=resolve_ore_fx_fixing_conventions(
-            assembly.source_files["conventionsFile"].read_bytes(), fx_indices) if fx_indices else {},
-        observed_fixings={key: value for key, value in raw_fixings.items()
-                          if key[0] not in fx_indices},
-        observed_fx_fixings={key: value for key, value in raw_fixings.items()
-                             if key[0] in fx_indices},
-        source_sha256=tuple(sorted(assembly.source_sha256.items())),
-    )
-
-
-def _raw_cube(raw_marks, book: CCSContractBook) -> TradeMarkCube:
-    ids = tuple(contract.trade_id for contract in book.contracts)
-    npaths = len(raw_marks.identity.path_ids)
-    values = tuple(
-        tuple(tuple(float(raw_marks.marks[trade][d, p]) for d in range(len(raw_marks.dates)))
-              for p in range(npaths))
-        for trade in ids
-    )
-    return TradeMarkCube(ids, raw_marks.dates, values, raw_marks.measure_currency,
-                         raw_marks.identity.day_counter, raw_marks.identity.path_ids,
-                         raw_marks.identity)
 
 
 def _deflated_closeout(stored: DiscountedMarkCube, netting_set: str,
@@ -255,15 +218,15 @@ def build_original_exposure_ccs_xva(
             or scenarios.grid.calendar_dates[0] != assembly.asof
             or scenarios.measure != "LGM"):
         raise UnsupportedInputError("generated CCS paths differ from the configured ORE path identity")
-    bindings = _build_ccs_bindings(assembly, market_run, book)
-    raw_marks = price_ccs_lgm_marks(bindings)
-    raw_cube = _raw_cube(raw_marks, book)
+    raw_marks = price_portfolio_marks(assembly, market_run, book)
+    raw_cube = portfolio_raw_cube(raw_marks, book)
     for index, _trade in enumerate(raw_cube.trade_ids):
         t0 = np.asarray(raw_cube.marks[index], dtype=float)[:, 0]
         if not np.allclose(t0, t0[0], rtol=0.0, atol=1e-8):
             raise UnsupportedInputError("CCS time-zero NPV must be path-independent")
-    deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly)
-    ordinary_t0_npvs = dict(deterministic.npv_eur)
+    deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly, book=book.cross_currency)
+    local_reports = price_local_exposure_swaps(assembly, book.ordinary)
+    ordinary_t0_npvs = {**deterministic.npv_eur, **{r.trade_id: r.npv_base for r in local_reports.npv}}
     if set(ordinary_t0_npvs) != set(raw_cube.trade_ids):
         raise UnsupportedInputError("CCS deterministic and pathwise time-zero trades differ")
     cube_t0_npvs = {
@@ -276,9 +239,9 @@ def build_original_exposure_ccs_xva(
     )
     numeraires = numeraire_paths_from_scenario(scenarios, "EUR")
     discounted_cube = deflate_marks(raw_cube, numeraires)
-    direct_deflation = raw_marks.deflated(market_run.pricing_market)
-    for trade, values in direct_deflation.items():
-        observed = np.asarray(values, dtype=float)
+    for trade, values in raw_marks.items():
+        observed = np.vstack([market_run.pricing_market.deflate(values[row], day)
+                              for row, day in enumerate(raw_marks.dates)])
         cube_values = np.asarray(discounted_cube.values[raw_cube.trade_ids.index(trade)], dtype=float).T
         if not np.array_equal(observed, cube_values):
             raise UnsupportedInputError("generic exposure deflation differs from the bound native LGM numeraire")
@@ -287,18 +250,16 @@ def build_original_exposure_ccs_xva(
     # ExposureCalculator reads its default values directly.
     stored = _native_cube_storage(discounted_cube)
     assignments = NettingAssignments(
-        tuple(contract.trade_id for contract in book.contracts),
-        tuple(netting_set for _contract in book.contracts),
+        book.trade_ids, tuple(netting_set for _ in book.trade_ids),
     )
     net_profiles = aggregate_exposures(stored, assignments, quantile=0.95)
     trade_assignments = NettingAssignments(
-        tuple(contract.trade_id for contract in book.contracts),
-        tuple(f"Trade:{contract.trade_id}" for contract in book.contracts),
+        book.trade_ids, tuple(f"Trade:{trade_id}" for trade_id in book.trade_ids),
     )
     trade_groups = aggregate_exposures(stored, trade_assignments, quantile=0.95)
     trade_profiles = {
-        contract.trade_id: trade_groups[f"Trade:{contract.trade_id}"]
-        for contract in book.contracts
+        trade_id: trade_groups[f"Trade:{trade_id}"]
+        for trade_id in book.trade_ids
     }
 
     credit_dates = raw_cube.dates
@@ -338,8 +299,7 @@ def build_original_exposure_ccs_xva(
     ) if enabled)
     if requested != ("CVA",):
         raise UnsupportedInputError("this CCS report route expects only source-requested CVA")
-    maturity = max(flow.payment_date for contract in book.contracts
-                   for flow in (*contract.coupons, *contract.principal_events))
+    maturity = max(book.maturities.values())
     pricing_role, simulation_role = assembly.roles["pricing"], assembly.roles["simulation"]
     price_reference = pricing_role.selector.objects["DiscountingCurves"].values.get("EUR")
     simulation_reference = simulation_role.selector.objects["DiscountingCurves"].values.get("EUR")

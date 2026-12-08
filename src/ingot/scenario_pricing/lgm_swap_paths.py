@@ -91,7 +91,7 @@ class LgmSwapPathBindings:
             raise ValueError("historical swap fixings must be finite")
         for flow in flows:
             if (flow.index is not None and flow.pay_date > asof
-                    and flow.fixing_date is not None and flow.fixing_date <= asof
+                    and flow.fixing_date is not None and flow.fixing_date < asof
                     and (flow.index, flow.fixing_date) not in observed):
                 raise ValueError(f"missing historical swap fixing: {(flow.index, flow.fixing_date)}")
         periods = dict(self.index_periods)
@@ -99,7 +99,7 @@ class LgmSwapPathBindings:
         expected_periods = {
             (flow.trade_id, flow.leg_no, flow.cashflow_no) for flow in flows
             if flow.index is not None and flow.pay_date > asof
-            and flow.fixing_date is not None and flow.fixing_date > asof
+            and flow.fixing_date is not None and flow.fixing_date >= asof
         }
         if set(periods) != expected_periods or not set(backfills) <= expected_periods:
             raise ValueError("swap index periods or pseudo-fixing backfills do not match the coupons")
@@ -180,7 +180,12 @@ def build_lgm_swap_path_bindings(
     fixing_days_by_leg: Mapping[tuple[str, int], int],
     observed_fixings: Mapping[FixingKey, float],
 ) -> LgmSwapPathBindings:
-    """Bind selected fixings and the pinned ORE next-grid-update backfill rule."""
+    """Bind selected fixings and the pinned ORE next-grid-update backfill rule.
+
+    Native FixingManager applies fixings on [previous date, current date),
+    including today's fixing on the first update. At t0 use a loaded today's
+    fixing if present; otherwise forecast it on the t0 scenario market.
+    """
     flows = tuple(cashflows)
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("source-configured LgmScenarioMarket is required")
@@ -191,7 +196,7 @@ def build_lgm_swap_path_bindings(
     backfills: dict[CashflowKey, IndexBackfill] = {}
     for flow in flows:
         if (flow.index is None or flow.pay_date <= asof or flow.fixing_date is None
-                or flow.fixing_date <= asof):
+                or flow.fixing_date < asof):
             continue
         try:
             index = indices[flow.index]
@@ -245,7 +250,9 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
                     rate = flow.fixed_rate
                 else:
                     assert flow.index is not None and flow.fixing_date is not None
-                    if flow.fixing_date <= asof:
+                    if (flow.fixing_date < asof or
+                            (flow.fixing_date == asof == valuation_date
+                             and (flow.index, flow.fixing_date) in bindings.observed_fixings)):
                         rate = bindings.observed_fixings[(flow.index, flow.fixing_date)]
                     elif flow.fixing_date < valuation_date:
                         try:

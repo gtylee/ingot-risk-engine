@@ -37,6 +37,7 @@ from ingot.adapters.report_inputs.exposure_ccs_types import ExposureCCSReportErr
 def build_original_exposure_ccs_reports(
     ore_xml: Path, *, path_values: ExposureCCSPathValues | None = None,
     market: ExposureMarketAssembly | None = None,
+    book: CCSContractBook | None = None,
 ) -> ExposureCCSReportPopulation:
     """Compute reports and optionally retain already-computed CCS path marks."""
     entrypoint = Path(ore_xml).resolve()
@@ -47,7 +48,7 @@ def build_original_exposure_ccs_reports(
         market = market or assemble_exposure_market(entrypoint)
         portfolio_xml = market.source_files["portfolioFile"].read_bytes()
         conventions_xml = market.source_files["conventionsFile"].read_bytes()
-        book = compile_exposure_ccs(portfolio_xml, conventions_xml)
+        book = book or compile_exposure_ccs(portfolio_xml, conventions_xml)
     except OSError as exc:
         raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
     except (ET.ParseError, UnsupportedCCSContract) as exc:
@@ -55,7 +56,7 @@ def build_original_exposure_ccs_reports(
 
     # Validate the configured report capability before running the valuation.
     try:
-        diagnostic = price_original_exposure_ccs(entrypoint, market=market)
+        diagnostic = price_original_exposure_ccs(entrypoint, market=market, book=book)
     except Exception as exc:
         raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
 

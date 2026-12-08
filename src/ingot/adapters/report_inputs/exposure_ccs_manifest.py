@@ -9,9 +9,12 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+from ingot.adapters.scenario_inputs.exposure_swap_portfolio import compile_exposure_swap_portfolio
+from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
+from ingot.reports.additional_result_serialization import render_native_additional_results
+from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.adapters.report_inputs.exposure_ccs_report import (
-    build_original_exposure_ccs_reports, render_original_exposure_ccs_reports,
+    build_original_exposure_ccs_reports,
 )
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import render_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
@@ -32,7 +35,7 @@ class CcsCliManifest:
     reports: Mapping[str, str | bytes]
     artifacts: tuple[Mapping[str, object], ...]
     requested_artifacts_complete: bool
-    scope: str = "original source-bound inactive-CSA CCS deterministic, simulation and CVA reports"
+    scope: str = "original source-bound inactive-CSA swap portfolio deterministic, simulation and CVA reports"
 
 
 def _npv_rows(assembly, book, diagnostic):
@@ -100,17 +103,22 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
     def block(name, analytic, files, reason):
         artifacts.append(_artifact(name, analytic, files, status="UNSUPPORTED", blockers=(reason,)))
 
-    book = compile_exposure_ccs(assembly.source_files["portfolioFile"].read_bytes(),
-                                assembly.source_files["conventionsFile"].read_bytes())
-    population = build_original_exposure_ccs_reports(source, market=assembly)
-    deterministic = render_original_exposure_ccs_reports(population)
+    book = compile_exposure_swap_portfolio(assembly)
+    population = build_original_exposure_ccs_reports(source, market=assembly, book=book.cross_currency)
+    local = price_local_exposure_swaps(assembly, book.ordinary)
+    npvs = (*_npv_rows(assembly, book.cross_currency, population.diagnostic), *local.npv)
+    if {row.trade_id for row in npvs} != set(book.trade_ids):
+        raise ValueError("ordinary swap pricing did not resolve every portfolio trade")
+    ordinary = {**population.diagnostic.npv_eur, **{row.trade_id: row.npv_base for row in local.npv}}
     npv_name = active["npv"].output_file("npv.csv")
     publish("npv", "npv", {npv_name: render_ore_npv_report(
-        _npv_rows(assembly, book, population.diagnostic), number_format=OreNpvNumberFormat.SOURCE_FIXED)})
-    publish("additional_results", "npv", {
-        "additional_results.csv": deterministic["additional_results.csv"]})
-    publish("cashflows", "cashflow", {
-        active["cashflow"].output_file("flows.csv"): deterministic["flows.csv"]})
+        sorted(npvs, key=lambda row: row.trade_id), number_format=OreNpvNumberFormat.SOURCE_FIXED)})
+    publish("additional_results", "npv", {"additional_results.csv": render_native_additional_results(
+        (*population.additional_results, *local.additional_results), precision=population.additional_results_precision)})
+    publish("cashflows", "cashflow", {active["cashflow"].output_file("flows.csv"):
+        render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows),
+            key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no)),
+            number_format=OreCashflowNumberFormat.SOURCE_FIXED)})
 
     if "curves" in active:
         coverage = inspect_original_curves_report(assembly)
@@ -143,7 +151,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
             block("simulation", "simulation", (cube_name, scenario_name), str(exc))
             block("xva", "xva", (raw_name, net_name, "xva.csv"), str(exc))
         else:
-            if dict(run.ordinary_pricing_t0_npv_eur) != dict(population.diagnostic.npv_eur):
+            if dict(run.ordinary_pricing_t0_npv_eur) != ordinary:
                 raise ValueError("ordinary and scenario pricing source assembly differed")
             try:
                 cube_text, scenario_text = render_lgm_simulation_artifacts(
@@ -164,7 +172,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
             credit = CreditInputs(run.discounted_cube.dates, survival[cp], survival[own],
                                   recoveries[cp], recoveries[own], run.discounted_cube.clock_id, provenance)
             assignments = NettingAssignments(run.discounted_cube.trade_ids,
-                                             tuple(contract.netting_set for contract in book.contracts))
+                                             tuple(book.bindings[trade][1] for trade in run.discounted_cube.trade_ids))
             raw_text, net_text = render_ore_cube_reports(run.discounted_cube, assignments)
             publish("raw_npv_cube", "xva", {raw_name: raw_text})
             publish("netting_cube", "xva", {net_name: net_text})

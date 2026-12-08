@@ -17,6 +17,7 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+from ingot.products.ccs import CCSContractBook
 from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _source_fixings
 from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import resolve_ore_fx_fixing_conventions
 from ingot.conventions.indices import make_index
@@ -129,6 +130,7 @@ def _reset_source_fx(reset, convention, asof: date, spot_usd_per_eur: float,
 
 def price_original_exposure_ccs(
     ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
+    book: CCSContractBook | None = None,
 ) -> ExposureCCSDiagnostic:
     """Value original CCS cashflows; return diagnostic, never analytic acceptance."""
     entrypoint = Path(ore_xml).resolve()
@@ -143,7 +145,14 @@ def price_original_exposure_ccs(
         raise ExposureCCSPricingError(f"unexpected selected market dependencies {pricing.missing}")
     portfolio = market.source_files["portfolioFile"].read_bytes()
     conventions = market.source_files["conventionsFile"].read_bytes()
-    book = compile_exposure_ccs(portfolio, conventions)
+    selected = tuple(contract.trade_id for contract in book.contracts) if book is not None else None
+    compiled = compile_exposure_ccs(portfolio, conventions, trade_ids=selected)
+    if book is not None and book != compiled:
+        raise ExposureCCSPricingError("provided CCS contracts differ from raw source compilation")
+    book = compiled
+    if (book.source_sha256 != market.source_sha256["portfolioFile"]
+            or book.fx_convention_sha256 != market.source_sha256["conventionsFile"]):
+        raise ExposureCCSPricingError("CCS contracts differ from source portfolio identity")
     if any(set(contract.currencies) != {"EUR", "USD"} for contract in book.contracts):
         raise ExposureCCSPricingError("bounded CCS pricing supports EUR/USD contracts only")
     usd_selector = pricing.selector.objects["IndexForwardingCurves"].values.get("USD-LIBOR-6M")

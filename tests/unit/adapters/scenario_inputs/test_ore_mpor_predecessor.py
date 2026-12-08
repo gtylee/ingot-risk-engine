@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ingot.adapters.product_inputs.ore_term_swaps import compile_ore_term_swap_portfolio
+
 from datetime import date, timedelta
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +16,6 @@ from ingot.adapters.scenario_inputs.ore_mpor_predecessor import (
     _ConfiguredYieldCurve, _extrapolation_policy, build_ore_mpor_predecessor_run,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_swaps import (
-    _compile_source_portfolio,
     require_scalar_mpor_ledger_compatible,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import (
@@ -88,8 +89,9 @@ def test_source_swap_compile_keeps_gbp_first_stub_and_eur_thirty_360(
     predecessor_run_and_cubes,
 ):
     run, _cubes = predecessor_run_and_cubes
-    portfolio = _compile_source_portfolio(
+    portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        ignore_source_break_actions=True,
     )
     gbp_first = next(flow for flow in portfolio.cashflows
                      if flow.trade_id == "Swap_1" and flow.leg_no == 0
@@ -112,8 +114,9 @@ def test_source_pseudo_fixings_use_first_event_after_contractual_fixing(
     predecessor_run_and_cubes,
 ):
     run, _cubes = predecessor_run_and_cubes
-    portfolio = _compile_source_portfolio(
+    portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        ignore_source_break_actions=True,
     )
     bindings = build_lgm_swap_path_bindings(
         portfolio.cashflows, run.pricing_market,
@@ -162,8 +165,9 @@ def test_raw_and_deflated_swap_cubes_match_independent_t0_cashflow_valuation(
     predecessor_run_and_cubes,
 ):
     run, cubes = predecessor_run_and_cubes
-    portfolio = _compile_source_portfolio(
+    portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        ignore_source_break_actions=True,
     )
     bindings = build_lgm_swap_path_bindings(
         portfolio.cashflows, run.pricing_market,
@@ -441,8 +445,9 @@ def test_raw_source_ordinary_report_and_stored_flow_contract(predecessor_run_and
     from ingot.adapters.scenario_inputs.ore_mpor_stored_flows import stored_swap_flows
 
     run, cubes = predecessor_run_and_cubes
-    portfolio = _compile_source_portfolio(
+    portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        ignore_source_break_actions=True,
     )
     reports = render_mpor_ordinary_reports(run, portfolio, npv_filename="npv.csv",
                                            flow_filename="flows.csv")

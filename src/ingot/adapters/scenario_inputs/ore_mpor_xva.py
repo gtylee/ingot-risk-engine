@@ -1,6 +1,8 @@
 """Source-bound Symmetric MPOR collateral and CVA over the predecessor portfolio."""
 from __future__ import annotations
 
+from ingot.adapters.product_inputs.ore_term_swaps import compile_ore_term_swap_portfolio
+
 from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
@@ -11,7 +13,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_remuneration import (
     build_ore_mpor_remuneration_fixing_ledger,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_swaps import (
-    build_ore_mpor_predecessor_cubes, _compile_source_portfolio,
+    build_ore_mpor_predecessor_cubes,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
     OreSymmetricDefaultExposure, ore_symmetric_default_exposure,
@@ -134,8 +136,9 @@ def build_ore_mpor_predecessor_xva(
     if netting_set_id not in assignments.netting_sets:
         raise UnsupportedInputError(f"source portfolio has no trades assigned to {netting_set_id!r}")
     selected = {trade for trade, net in curves.assignments if net == netting_set_id}
-    portfolio = _compile_source_portfolio(run.source_files["portfolioFile"],
-                                          run.source_files["fixingDataFile"], run.source.asof)
+    portfolio = compile_ore_term_swap_portfolio(run.source_files["portfolioFile"],
+                                          run.source_files["fixingDataFile"], run.source.asof,
+                                         ignore_source_break_actions=True)
     maturity = max(flow.pay_date for flow in portfolio.cashflows if flow.trade_id in selected)
     remuneration = build_ore_mpor_remuneration_fixing_ledger(run, netting_set_id=netting_set_id)
     exposure = ore_symmetric_default_exposure(

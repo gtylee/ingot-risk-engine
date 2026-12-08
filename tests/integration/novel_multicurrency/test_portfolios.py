@@ -116,9 +116,36 @@ def test_funding_with_local_irs_hedge(original_sources,tmp_path):
     eur.set("id","Funding-EUR-Hedge")
     a,b,run=_pair(tmp_path,original_sources,"ccs",(*_funding(original_sources),eur),
         analytics=("npv","cashflow","simulation","xva"),seed=137)
-    _assert_named_scope_gap(a,b,run,"only initial/final source principal exchanges are supported")
-    # Once supported, require complete exposure and XVA as well, not just NPV.
-    assert _rows(a,"xva.csv",("#TradeId","NettingSetId")) == _rows(b,"xva.csv",("#TradeId","NettingSetId"))
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _rows(a,"npv.csv",("#TradeId",)) == _rows(b,"npv.csv",("#TradeId",))
+    flows,_ = _matching_cells(a,b,"flows.csv",FLOW_KEYS,{**FLOW_TOL,"fixingValue":1.4e-9,
+        "PresentValue":1.8e-7,"PresentValue(Base)":1.6e-7})
+    assert len(flows) == 76
+    hedge_flows = [row for row in flows.values() if row["#TradeId"] == "Funding-EUR-Hedge"]
+    assert len(hedge_flows) == 18
+    assert all(row["FlowType"] != "Notional" for row in hedge_flows)
+    additional,_ = _matching_cells(a,b,"additional_results.csv",("#TradeId","ResultId"),
+                                   {"ResultValue":5e-7})
+    assert len(additional) == 95
+    for filename,count,tol in (("rawcube.csv",46467,.004001),("netcube.csv",15489,.015601)):
+        actual,_ = _matching_cells(a,b,filename,("#Id","DateIndex","Sample","Depth"),{"Value":tol})
+        assert len(actual) == count
+    # Every local hedge path exposure equals the native row, and all mixed
+    # netting/CCS exposures reconcile at native float storage precision.
+    assert _rows(a,"exposure_trade_Funding-EUR-Hedge.csv",("Date",)) == _rows(
+        b,"exposure_trade_Funding-EUR-Hedge.csv",("Date",))
+    for filename in ("exposure_nettingset_CPTY_A.csv","exposure_trade_Funding-Reset.csv",
+                     "exposure_trade_Funding-NonReset.csv"):
+        tol = 1.000001 if "trade" in filename else .010001
+        rows,_ = _matching_cells(a,b,filename,("Date",),{key:tol for key in (
+            "ENE","EPE","PFE","ExpectedCollateral","TimeWeightedBaselEPE","TimeWeightedBaselEEPE")})
+        assert len(rows) == 243
+    xva = _rows(a,"xva.csv",("#TradeId","NettingSetId"))
+    assert xva == _rows(b,"xva.csv",("#TradeId","NettingSetId"))
+    assert xva[("","CPTY_A")]["CVA"] == "15158.42"
+    assert xva[("Funding-EUR-Hedge","CPTY_A")]["CVA"] == "2723.94"
+    assert json.loads((a/"Output/ingot_original_report_manifest.json").read_text())["complete"]
+
 
 
 @pytest.mark.parametrize("base", ("EUR", "GBP"))
