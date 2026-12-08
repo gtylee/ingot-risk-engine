@@ -180,3 +180,24 @@ def test_zero_node_log_interpolation_respects_asof_exact_and_extrapolation():
               LogDiscountPoint(1, 2, 0.5), LogDiscountPoint(1, 2, 2.0))
     values = interpolate_discounts(logs, points, backend)
     assert values == pytest.approx(np.exp([0.0, -0.02, 0.0, 0.06]), abs=1e-15)
+
+
+def test_distinct_scalar_leaf_objects_must_not_alias_storage():
+    pytest.importorskip("torch")
+    from ingot.domain.risk_objective import RiskAxis, RiskObjective
+    from ingot.numerical.differentiate import differentiate_scalar
+    from ingot.risk_factors.types import BuiltNodeKey, RiskFactorDefinition, RiskFactorKey
+    backend = NumericalBackend.torch("cpu")
+    axis = RiskAxis(tuple(
+        RiskFactorDefinition(RiskFactorKey("ZERO_RATE", "curve", {"pillar": pillar}),
+                             "continuous_zero_rate", "decimal_rate", "USD", "built_curve_node",
+                             BuiltNodeKey(f"curve/{pillar}"))
+        for pillar in ("1Y", "2Y")))
+    objective = RiskObjective("npv", "currency_amount", "deterministic_present_value",
+                              "frozen_market", "pathwise", "USD")
+    x = backend.array(0.03, requires_grad=True)
+    alias = x.detach().requires_grad_()
+    assert alias is not x and alias.is_leaf and alias.data_ptr() == x.data_ptr()
+    with pytest.raises(BackendContractError, match="alias storage"):
+        differentiate_scalar(x * 2 + alias * 3, (x, alias), objective=objective,
+                             axis=axis, backend=backend)

@@ -65,7 +65,7 @@ class ValuationIR:
         roles = tuple((b.currency, b.role, b.index) for b in bindings)
         if len(roles) != len(set(roles)):
             raise ValueError("valuation IR has duplicate named curve-role bindings")
-        sources = tuple(self.curve_sources)
+        sources = tuple((key, digest) for key, digest in self.curve_sources)
         source_ids = tuple(key for key, _ in sources)
         if (len(source_ids) != len(set(source_ids)) or set(source_ids) != {b.curve_id for b in bindings}
                 or any(not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)

@@ -110,6 +110,23 @@ def test_shared_numpy_npv_matches_native_ql_on_stub_history_and_negative_rates(c
     assert any(f.fixing_source == "projected" for f in plan.cashflows)
     assert all(type(f.payment_date) is date for f in plan.cashflows)
     assert any(f.known_signed_amount < 0 for f in plan.cashflows if f.fixing_source == "historical")
+    # Preserve actual independently resolved coupon periods for audit, not
+    # merely interpolation coordinates or assumed index tenor on stubs.
+    for flow in plan.cashflows:
+        assert flow.accrual_start < flow.accrual_end <= flow.payment_date
+        assert flow.coupon_accrual > 0
+        if flow.fixing_source == "historical":
+            assert flow.observed_fixing == -0.003
+        if flow.fixing_source == "projected":
+            assert flow.fixing_date <= flow.index_value_date < flow.index_maturity_date
+            import QuantLib as ql
+            from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+            from ingot.conventions.indices import make_index
+            v, m, a = ql_ibor_coupon_projection_period(
+                make_index(flow.projection_index), ql.Date.from_date(flow.fixing_date),
+                ql.Date.from_date(flow.accrual_end), fixing_days=2, at_par=at_par)
+            assert (flow.index_value_date, flow.index_maturity_date, flow.index_accrual) == (
+                v.to_date(), m.to_date(), a)
 
 
 @pytest.mark.parametrize(("currency", "at_par"), [("USD", True), ("GBP", False)])
@@ -287,3 +304,57 @@ def test_empty_live_portfolio_aad_is_connected_zero():
     result = differentiate_swap_npv(plan)
     assert result.npvs == (0.0,)
     assert result.delta_per_bp == (0.0,) * len(plan.risk_axis.keys)
+
+
+def test_resolved_plan_rejects_same_curve_wrong_dates_and_source_node_mutations():
+    from ingot.numerical.log_discount import LogDiscountPoint
+    plan = prepare_swap_npv(_request("USD"))
+    discount = plan.physical_curves[0]
+    projection = plan.physical_curves[1]
+    # Same-curve points are not sufficient: dates and interpolation weights
+    # must match the actual payment and index dates.
+    coupon = next(f for f in plan.cashflows if f.discount_point != LogDiscountPoint(1, 1, 0.0))
+    wrong = replace(coupon, discount_point=LogDiscountPoint(1, 1, 0.0))
+    with pytest.raises(ValueError, match="payment date interpolation"):
+        replace(plan, cashflows=tuple(wrong if f is coupon else f for f in plan.cashflows))
+    projected = next(f for f in plan.cashflows if f.fixing_source == "projected")
+    wrong_end = LogDiscountPoint(projection.positions[-1], projection.positions[-1], 0.0)
+    assert projected.forward_end != wrong_end
+    wrong = replace(projected, forward_end=wrong_end)
+    with pytest.raises(ValueError, match="named index period"):
+        replace(plan, cashflows=tuple(wrong if f is projected else f for f in plan.cashflows))
+
+    # Source identity protects base rates, curve dates and extrapolation.
+    with pytest.raises(ValueError, match="source-bound"):
+        replace(plan, zero_rates=(plan.zero_rates[0] + .01, *plan.zero_rates[1:]))
+    with pytest.raises(ValueError, match="source identity"):
+        replace(plan, physical_curves=(replace(discount, extrapolate=True), projection))
+    # Explicit graph inputs may still bump a frozen plan; this returns a
+    # graph value, not a falsely source-bound new base valuation.
+    bumped = NumericalBackend.numpy().array((plan.zero_rates[0] + .01, *plan.zero_rates[1:]))
+    assert not np.array_equal(evaluate_swap_npv(plan, backend=NumericalBackend.numpy(),
+                                                 zero_rates=bumped), _numpy_npvs(plan))
+
+
+def test_native_key_factories_have_one_canonical_owner():
+    from ingot import native_quote_factor, native_zero_node_factor
+    from ingot.risk_factors.native_keys import (
+        native_quote_factor as quote, native_zero_node_factor as zero,
+    )
+    assert native_zero_node_factor is zero
+    assert native_quote_factor is quote
+
+
+def test_curve_source_fingerprint_is_unchanged_and_snapshot_cannot_mutate():
+    plan = prepare_swap_npv(_request("USD"))
+    # Exact hashes established before extracting the pure identity helper.
+    assert plan.selection.curve_sources == (
+        ("disc", "3f724e356401d7108e49eaf95b61e81c35e19f69044687bdfe39151848192391"),
+        ("proj", "4d5f3f447269c55641d6dc94d0d7d0a2773b3638fe61dea19610019c953d6f24"),
+    )
+    physical = plan.physical_curves[0]
+    nested = [list(row) for row in physical.knots]
+    snapshot = replace(physical, knots=nested)
+    nested[1][1] = .5
+    assert snapshot.knots == physical.knots
+    assert snapshot.source_identity == physical.source_identity

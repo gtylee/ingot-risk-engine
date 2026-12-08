@@ -45,6 +45,12 @@ def differentiate_scalar(value, leaves: Sequence, *, objective: RiskObjective,
         backend.validate(leaf, requires_grad=True)
         if leaf.ndim != 0 or not leaf.is_leaf:
             raise BackendContractError("each risk-axis input must be a scalar leaf tensor")
+    # Distinct Python tensor objects can still alias the same underlying
+    # scalar (e.g. x.detach().requires_grad_()). Two physical factors must
+    # never represent one storage location or report false independent risk.
+    addresses = {(str(leaf.device), leaf.data_ptr()) for leaf in leaves}
+    if len(addresses) != len(leaves):
+        raise BackendContractError("distinct physical risk leaves cannot alias storage")
 
     import torch
 

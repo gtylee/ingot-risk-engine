@@ -5,10 +5,7 @@ this compiler resolves them once and emits only immutable numerical geometry.
 """
 from __future__ import annotations
 
-from bisect import bisect_left
-from dataclasses import dataclass
 from datetime import date
-from math import log
 
 import QuantLib as ql
 
@@ -24,31 +21,10 @@ from ingot.domain.trades import Swap
 from ingot.domain.valuation_ir import CurveBinding, ValuationIR
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_inputs import DatedCurve
-from ingot.native_risk import native_zero_node_factor
-from ingot.numerical.log_discount import ASOF_POINT, LogDiscountPoint
+from ingot.risk_factors.native_keys import native_zero_node_factor
+from ingot.numerical.log_discount import PhysicalCurveNodes
 from ingot.numerical.resolved_swap import LinearCashflow, ResolvedSwapNpv
 from ingot.risk_factors.types import BuiltNodeKey, RiskFactorDefinition
-
-
-@dataclass(frozen=True, slots=True)
-class _CurveGeometry:
-    curve: DatedCurve
-    positions: tuple[int, ...]
-
-    def point(self, day: date) -> LogDiscountPoint:
-        dates = tuple(d for d, _ in self.curve.knots)
-        if day < dates[0] or (day > dates[-1] and not self.curve.extrapolate):
-            raise ValueError(f"cashflow date {day} outside selected curve {self.curve.curve_id!r}")
-        upper = bisect_left(dates, day)
-        if upper < len(dates) and dates[upper] == day:
-            index = self.positions[upper]
-            return LogDiscountPoint(index, index, 0.0)
-        upper = min(upper, len(dates) - 1)
-        lower = upper - 1
-        # Native dated input supports ACT/360 or ACT/365F only: calendar
-        # day fractions and curve-time fractions are algebraically identical.
-        weight = (day - dates[lower]).days / (dates[upper] - dates[lower]).days
-        return LogDiscountPoint(self.positions[lower], self.positions[upper], weight)
 
 
 def _qdate(day: date) -> ql.Date:
@@ -84,19 +60,25 @@ def _selection(request: AnalyticsRequest):
         curve = curves[curve_id]
         if not isinstance(curve, DatedCurve):
             raise UnsupportedAnalyticsError("first AAD slice requires explicit dated nodes, not curve-quote risk")
-        sources.append((curve_id, curve.resolve(request.context.asof).source_identity))
-        positions = [0]
-        for day, discount in curve.knots[1:]:
-            t = year_fraction(curve.day_count, request.context.asof, day)
-            positions.append(len(times) + 1)
-            times.append(t)
-            rates.append(-log(discount) / t)
+        positions = (0, *range(len(times) + 1, len(times) + len(curve.knots)))
+        geometry = PhysicalCurveNodes(curve_id, curve.currency, curve.day_count, curve.knots,
+                                      positions, curve.extrapolate, curve.provenance)
+        if geometry.times != tuple(year_fraction(curve.day_count, request.context.asof, day)
+                                   for day, _df in curve.knots[1:]):
+            raise ValueError("physical curve node clocks differ from QuantLib convention")
+        source_identity = curve.resolve(request.context.asof).source_identity
+        if geometry.source_identity != source_identity:
+            raise ValueError("physical curve snapshot differs from resolved native source")
+        sources.append((curve_id, source_identity))
+        times.extend(geometry.times)
+        rates.extend(geometry.zero_rates)
+        for day, _discount in curve.knots[1:]:
             definitions.append(RiskFactorDefinition(
                 native_zero_node_factor(curve_id, day), "continuous_zero_rate",
                 "decimal_rate", curve.currency, "built_curve_node",
                 BuiltNodeKey(f"{curve_id}/{day.isoformat()}"),
             ))
-        geometries[curve_id] = _CurveGeometry(curve, tuple(positions))
+        geometries[curve_id] = geometry
     selection = ValuationIR(
         request.context.asof, request.context.base_currency, "deterministic_present_value",
         request.market_configuration.configuration_id,
@@ -133,24 +115,30 @@ def _resolve_leg(request, trade, leg_number, leg, geometries):
         if index is None:
             # Preserve the existing QuantLib fixed coupon amount, including
             # its contractual day count and stub convention, outside the graph.
-            amount, _, _, _ = _fixed_amount_accrued(coupon, terms, asof)
+            amount, _, _, coupon_accrual = _fixed_amount_accrued(coupon, terms, asof)
             flows.append(LinearCashflow(
-                trade.trade_id, leg_number, coupon.number, payment, None, "fixed", None,
-                payment_point, known_signed_amount=sign * amount))
+                trade.trade_id, leg_number, coupon.number, payment,
+                coupon.accrual_start, coupon.accrual_end, coupon_accrual,
+                None, "fixed", None, payment_point, known_signed_amount=sign * amount))
         elif history is not None:
             amount = sign * terms.notional * coupon.coupon_accrual * (history + terms.spread)
             flows.append(LinearCashflow(
-                trade.trade_id, leg_number, coupon.number, payment, fixing, "historical", leg.index,
-                payment_point, known_signed_amount=amount))
+                trade.trade_id, leg_number, coupon.number, payment,
+                coupon.accrual_start, coupon.accrual_end, coupon.coupon_accrual,
+                fixing, "historical", leg.index, payment_point, observed_fixing=history,
+                known_signed_amount=amount))
         else:
             fixing_days = index.fixingDays() if terms.fixing_days is None else terms.fixing_days
             start, end, accrual = ql_ibor_coupon_projection_period(
                 index, _qdate(fixing), _qdate(coupon.accrual_end), fixing_days=fixing_days,
                 at_par=request.settings.use_at_par_coupons_trades)
             flows.append(LinearCashflow(
-                trade.trade_id, leg_number, coupon.number, payment, fixing, "projected", leg.index,
+                trade.trade_id, leg_number, coupon.number, payment,
+                coupon.accrual_start, coupon.accrual_end, coupon.coupon_accrual,
+                fixing, "projected", leg.index,
                 payment_point, projection.point(_pydate(start)), projection.point(_pydate(end)),
-                accrual, signed_nominal_accrual=sign * terms.notional * coupon.coupon_accrual,
+                index_value_date=_pydate(start), index_maturity_date=_pydate(end),
+                index_accrual=accrual, signed_nominal_accrual=sign * terms.notional * coupon.coupon_accrual,
                 spread=terms.spread))
     return flows
 
@@ -169,4 +157,4 @@ def prepare_swap_npv(request: AnalyticsRequest) -> ResolvedSwapNpv:
         for flow in _resolve_leg(request, trade, leg_number, leg, geometries)
     )
     return ResolvedSwapNpv(selection, tuple(t.trade_id for t in request.portfolio.trades),
-                           times, rates, flows)
+                           times, rates, flows, tuple(geometries.values()))

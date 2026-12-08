@@ -9,7 +9,12 @@ and Torch. It uses the existing native swap schedule, QuantLib contractual
 fixed coupon amounts, index conventions and `ql_ibor_coupon_projection_period`
 to resolve all dates and historical fixings **before** starting the graph.
 The resolved plan contains only immutable numerical data and identities, not
-QuantLib objects, live market state or tensors.
+QuantLib objects, live market state or tensors. Each live coupon retains its
+adjusted accrual and payment dates, observed fixing or exact projected index
+value/maturity dates, coupon accrual and separate index accrual for audit.
+Physical curve snapshots preserve the authenticated source knot values and
+extrapolation policy. The plan validates each resolved interpolation point
+against its dated payment/index period and source-bound base node rates.
 
 Install Torch only when wanted:
 
@@ -58,7 +63,8 @@ Torch is loaded lazily and is optional. CPU float64 is the validated device;
 explicit CUDA is supported only if available, and never falls back to CPU.
 MPS is deliberately rejected because it does not provide the required
 float64 contract. Existing graph-bearing tensors cannot be silently cast,
-moved or reconstructed from nested tensor lists. There are no QuantLib
+moved or reconstructed from nested tensor lists. Distinct risk leaves must
+not alias scalar storage, and role aliases share one physical risk leaf. There are no QuantLib
 calls in the graph evaluation.
 
 Unsupported requests fail closed: overnight coupons, FX forwards, FRA,

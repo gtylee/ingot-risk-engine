@@ -1,11 +1,14 @@
 """Backend-neutral log-linear discount interpolation on resolved coordinates."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
-from math import isfinite
+from datetime import date
+from math import isfinite, log
 from collections.abc import Sequence
 
 from ingot.numerical.backend import NumericalBackend
+from ingot.domain.curve_identity import dated_curve_source_identity
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,12 +27,70 @@ class LogDiscountPoint:
     def __post_init__(self) -> None:
         if (type(self.left) is not int or type(self.right) is not int
                 or self.left < 0 or self.right < self.left
-                or not isfinite(self.weight) or self.weight < 0
+                or isinstance(self.weight, bool) or not isfinite(self.weight) or self.weight < 0
                 or (self.left == self.right and self.weight != 0)):
             raise ValueError("invalid resolved log-discount interpolation point")
 
 
 ASOF_POINT = LogDiscountPoint(0, 0, 0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class PhysicalCurveNodes:
+    """Authenticated pure-data physical curve snapshot and ordered node map."""
+
+    curve_id: str
+    currency: str
+    day_count: str
+    knots: tuple[tuple[date, float], ...]
+    positions: tuple[int, ...]
+    extrapolate: bool
+    provenance: str
+
+    def __post_init__(self) -> None:
+        knots = tuple((day, float(df)) for day, df in self.knots)
+        positions = tuple(self.positions)
+        if (any(not isinstance(x, str) or not x.strip() for x in (self.curve_id, self.currency, self.provenance))
+                or self.day_count not in {"A360", "A365F"}
+                or type(self.extrapolate) is not bool or len(knots) < 2
+                or len(positions) != len(knots) or positions[0] != 0
+                or any(type(p) is not int or p < 0 for p in positions)
+                or any(b <= a for a, b in zip(positions, positions[1:]))
+                or any(type(day) is not date or not isfinite(df) or df <= 0 for day, df in knots)
+                or any(b[0] <= a[0] for a, b in zip(knots, knots[1:]))
+                or knots[0][1] != 1.0):
+            raise ValueError("invalid physical dated curve snapshot")
+        object.__setattr__(self, "knots", knots)
+        object.__setattr__(self, "positions", positions)
+
+    @property
+    def source_identity(self) -> str:
+        return dated_curve_source_identity(
+            self.curve_id, self.currency, self.day_count, "LogLinearDiscount",
+            self.extrapolate, self.provenance, self.knots)
+
+    @property
+    def times(self) -> tuple[float, ...]:
+        # Native DatedCurve supports precisely these linear calendar-day clocks.
+        denominator = 360.0 if self.day_count == "A360" else 365.0
+        return tuple((day - self.knots[0][0]).days / denominator for day, _ in self.knots[1:])
+
+    @property
+    def zero_rates(self) -> tuple[float, ...]:
+        return tuple(-log(df) / t for (_, df), t in zip(self.knots[1:], self.times, strict=True))
+
+    def point(self, day: date) -> LogDiscountPoint:
+        dates = tuple(d for d, _ in self.knots)
+        if type(day) is not date or day < dates[0] or (day > dates[-1] and not self.extrapolate):
+            raise ValueError(f"cashflow date {day} outside selected curve {self.curve_id!r}")
+        upper = bisect_left(dates, day)
+        if upper < len(dates) and dates[upper] == day:
+            position = self.positions[upper]
+            return LogDiscountPoint(position, position, 0.0)
+        upper = min(upper, len(dates) - 1)
+        lower = upper - 1
+        weight = (day - dates[lower]).days / (dates[upper] - dates[lower]).days
+        return LogDiscountPoint(self.positions[lower], self.positions[upper], weight)
 
 
 def log_discount_nodes(zero_rates, times: Sequence[float], backend: NumericalBackend):

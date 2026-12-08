@@ -8,7 +8,7 @@ from .domain.context import ValuationContext
 from .domain.native_analytics import (NativeScenarioConfiguration, NativeCreditConfiguration,
     NativeNettingCredit, NativeSensitivityConfiguration, NativeExposureResult, NativeXvaResult)
 from .market.native_recipe_types import DepositQuote, SwapRateQuote, NativeCurveRecipe, NativeCurveCalibration
-from .native_risk import native_zero_node_factor, native_quote_factor
+from .risk_factors.native_keys import native_zero_node_factor, native_quote_factor
 from .domain.trades import CapFloorTrade, FXForward, Swap, SwapLeg
 from .domain.equity_option import EquityOptionContract
 from .products.bond_terms import BondContract, BondCreditTerms, BondPrice

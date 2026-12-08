@@ -22,12 +22,16 @@ class SwapNpvAadResult:
     gradient: GradientResult
 
     def __post_init__(self) -> None:
+        trades, npvs = tuple(self.trade_ids), tuple(float(pv) for pv in self.npvs)
         if (not isinstance(self.gradient, GradientResult)
-                or len(self.plan_identity) != 64 or not self.trade_ids
-                or len(self.trade_ids) != len(self.npvs)
-                or len(set(self.trade_ids)) != len(self.trade_ids)
-                or any(not isfinite(pv) for pv in self.npvs)):
+                or not isinstance(self.plan_identity, str) or len(self.plan_identity) != 64
+                or any(c not in "0123456789abcdef" for c in self.plan_identity)
+                or not trades or any(not isinstance(t, str) or not t.strip() for t in trades)
+                or len(trades) != len(npvs) or len(set(trades)) != len(trades)
+                or any(not isfinite(pv) for pv in npvs)):
             raise ValueError("completed AAD result must carry valid plan, trades and gradients")
+        object.__setattr__(self, "trade_ids", trades)
+        object.__setattr__(self, "npvs", npvs)
 
     @property
     def delta_per_bp(self) -> tuple[float, ...]:
