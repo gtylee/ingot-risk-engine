@@ -29,6 +29,7 @@ ORIGINAL_REPORT_CAPABILITIES = {
     "Examples/Exposure/Input/ore_fra.xml": "exposure_linear_lgm_original",
     "Examples/Exposure/Input/ore_capfloor.xml": "exposure_linear_lgm_original",
     "Examples/MarketRisk/Input/ore_sensi.xml": "market_risk_sensitivity",
+    "Examples/ExposureWithCollateral/Input/ore_mpor.xml": "exposure_mpor_consumer",
 }
 
 
@@ -126,3 +127,45 @@ def test_engine_runner_fails_closed_for_unsupported_analytics_before_generic_par
     assert "unsupported active analytics" in decision.error
     with pytest.raises(ValueError, match="unsupported active analytics"):
         engine.run(entrypoint)
+
+
+
+def test_mpor_original_pair_dispatch_resolves_and_requires_owned_predecessor(tmp_path, monkeypatch):
+    """A known MPOR consumer must never fall back to generic pricing."""
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/ore_mpor_predecessor/Examples"
+    examples = tmp_path / "Examples"
+    shutil.copytree(fixture, examples)
+    folder = examples / "ExposureWithCollateral/Input"
+    producer, consumer = folder / "ore.xml", folder / "ore_mpor.xml"
+    # Keep all original raw files byte-identical. The source parser recognizes
+    # this pinned producer's 1,000-path contract; restrict only the diagnostic
+    # numerical workload in this dispatcher unit test, not its source routing.
+    from ingot.adapters.scenario_inputs import ore_mpor_cli_artifacts
+    build = ore_mpor_cli_artifacts.build_ore_mpor_predecessor_run
+
+    def four_path_run(*args, **kwargs):
+        return build(*args, **kwargs, path_count=4)
+
+    monkeypatch.setattr(ore_mpor_cli_artifacts, "build_ore_mpor_predecessor_run", four_path_run)
+    output = folder.parent / "Output"
+    assert not output.exists()
+
+    missing = dispatch_ore_capability(consumer)
+    assert missing.status is EngineCapabilityStatus.RESOLVED
+    assert missing.capability == "original_cli_reports"
+    bundle = missing.prepared_result
+    assert bundle.capability == "exposure_mpor_consumer"
+    assert bundle.complete is False and dict(bundle.reports) == {}
+    assert "committed INGOT producer receipt" in bundle.error
+    assert not output.exists()
+
+    resolved = dispatch_ore_capability(producer)
+    assert resolved.status is EngineCapabilityStatus.RESOLVED
+    assert resolved.capability == "original_cli_reports"
+    bundle = resolved.prepared_result
+    assert bundle.capability == "exposure_mpor_producer"
+    assert bundle.error is None and bundle.complete is False
+    assert {"cube.csv.gz", "scenariodata.csv.gz", "xva.csv"} <= set(bundle.reports)
+    provenance = next(a for a in bundle.artifacts if a["name"] == "predecessor_source_identity")
+    assert provenance["status"] == "COMPLETE" and provenance["samples"] == 4
+    assert not output.exists()
