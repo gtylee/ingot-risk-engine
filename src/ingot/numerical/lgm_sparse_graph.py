@@ -65,7 +65,14 @@ def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates,
     if not isinstance(bound,SparseLgmForwardCpu) or bound.backend.identity.name!="torch":
         raise TypeError("a prepared CPU Torch sparse evaluator is required")
     import torch
+    if torch.is_inference_mode_enabled():
+        raise ValueError("sparse graph evaluation does not support torch.inference_mode")
     ops=bound.backend
+    # Check inference tensors before the ordinary finite/grad validation:
+    # some Torch finite checks themselves cannot operate on inference leaves.
+    if ((isinstance(zero_rates,torch.Tensor) and torch.is_inference(zero_rates))
+            or torch.is_inference(bound._state) or torch.is_inference(bound._rates)):
+        raise ValueError("sparse graph inputs and bound maps must not be inference tensors")
     ops.validate(zero_rates,requires_grad=True)
     if not torch.is_grad_enabled():
         raise ValueError("graph block evaluation requires enabled autograd")
@@ -95,4 +102,16 @@ def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates,
         ops.validate(flat)
     raw=flat.reshape(dates,trades,paths).permute(1,2,0)
     numeraires=bound._numeraires(logs,date_start,date_stop,path_start,path_stop)
-    return complete_lgm_graph(p,ops,raw,numeraires,path_start,path_stop,date_start=date_start)
+    result=complete_lgm_graph(p,ops,raw,numeraires,path_start,path_stop,date_start=date_start)
+    # t0 is smooth NPV and must be graph-bearing; later blocks have no NPV
+    # contribution. Do not silently interpret a detached live CVA/DVA as a
+    # legitimate constant objective when choosing which gradients to compute.
+    if bool(result.npv.requires_grad)!=(date_start==0):
+        raise RuntimeError("sparse initial NPV graph does not match the t0 block")
+    if block is not None:
+        source=next(b for b in p.blocks if b.start==date_start)
+        first=source.ordinals[0]
+        live_non_t0=any(date_start+t.target//trades>0 for t in (*first.constants,*first.floating))
+        if live_non_t0 and (not result.cva.requires_grad or not result.dva.requires_grad):
+            raise RuntimeError("live sparse credit objective unexpectedly lost its rate graph")
+    return result

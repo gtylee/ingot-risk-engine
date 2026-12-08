@@ -187,3 +187,58 @@ def test_selected_path_and_profile_values_keep_gradients_through_sparse_graph():
         gb,=torch.autograd.grad(expected,z_old,retain_graph=i<2)
         np.testing.assert_allclose(ga.detach().numpy()*1e-4,gb.detach().numpy()*1e-4,
                                     atol=1e-9,rtol=1e-10)
+
+
+def test_inference_mode_is_rejected_and_outer_no_grad_restores_graph():
+    torch=pytest.importorskip("torch")
+    req=request("USD",pair=True)
+    plan=PreparedSparseLgmForward(req,date_block_size=2)
+    ops=NumericalBackend.torch()
+    bound=SparseLgmForwardCpu(plan,backend=ops)
+    leaf=ops.array(plan.zero_rates,requires_grad=True)
+    with torch.inference_mode():
+        with pytest.raises(ValueError,match="inference_mode"):
+            differentiate_sparse_lgm_xva(plan)
+        with torch.enable_grad(),pytest.raises(ValueError,match="inference_mode"):
+            evaluate_sparse_lgm_graph_block(bound,zero_rates=leaf,date_start=0,path_start=0,path_stop=64)
+        inference_leaf=ops.array(plan.zero_rates,requires_grad=True)
+        inference_bound=SparseLgmForwardCpu(plan,backend=ops)
+    with pytest.raises(ValueError,match="inference tensors"):
+        evaluate_sparse_lgm_graph_block(bound,zero_rates=inference_leaf,date_start=0,path_start=0,path_stop=64)
+    with pytest.raises(ValueError,match="inference tensors"):
+        evaluate_sparse_lgm_graph_block(inference_bound,zero_rates=leaf,date_start=0,path_start=0,path_stop=64)
+    normal=differentiate_sparse_lgm_xva(plan)
+    with torch.no_grad():
+        restored=differentiate_sparse_lgm_xva(plan)
+    _compare_economics(restored,normal)
+    assert np.max(np.abs(restored.npv_delta_per_bp))>0
+    assert np.max(np.abs(restored.cva_delta_per_bp))>0
+    assert np.max(np.abs(restored.dva_delta_per_bp))>0
+
+
+def test_detached_live_objectives_fail_closed(monkeypatch):
+    pytest.importorskip("torch")
+    from ingot.numerical import lgm_sparse_graph
+
+    plan=PreparedSparseLgmForward(request("USD",pair=True),date_block_size=2)
+    ops=NumericalBackend.torch()
+    bound=SparseLgmForwardCpu(plan,backend=ops)
+    complete=lgm_sparse_graph.complete_lgm_graph
+
+    def detached_initial(*args,**kwargs):
+        result=complete(*args,**kwargs)
+        return replace(result,npv=result.npv.detach())
+
+    monkeypatch.setattr(lgm_sparse_graph,"complete_lgm_graph",detached_initial)
+    with pytest.raises(RuntimeError,match="initial NPV graph"):
+        evaluate_sparse_lgm_graph_block(bound,zero_rates=ops.array(plan.zero_rates,requires_grad=True),
+                                        date_start=0,path_start=0,path_stop=64)
+
+    def detached_credit(*args,**kwargs):
+        result=complete(*args,**kwargs)
+        return replace(result,cva=result.cva.detach())
+
+    monkeypatch.setattr(lgm_sparse_graph,"complete_lgm_graph",detached_credit)
+    with pytest.raises(RuntimeError,match="credit objective"):
+        evaluate_sparse_lgm_graph_block(bound,zero_rates=ops.array(plan.zero_rates,requires_grad=True),
+                                        date_start=2,path_start=0,path_stop=64)

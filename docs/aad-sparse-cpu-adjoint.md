@@ -87,8 +87,10 @@ path ranges, and estimated peak bytes per block. To inspect a particular
 raw or deflated mark and its graph, use
 `evaluate_sparse_lgm_graph_block(bound, zero_rates=leaf, date_start=...,
 path_start=..., path_stop=...)` with a CPU Torch `SparseLgmForwardCpu`
-bound to the same plan. This API requires enabled autograd and an actual
-graph-bearing rate vector. The ordinary `bound.evaluate()` remains no-grad
+bound to the same plan. This API requires enabled autograd, ordinary non-inference tensors and an actual
+graph-bearing rate vector. The convenience objective restores autograd inside
+an outer `torch.no_grad()` context, but deliberately rejects
+`torch.inference_mode()`, which cannot be overridden by `enable_grad()`. The ordinary `bound.evaluate()` remains no-grad
 and explicitly rejects gradient leaves.
 
 ## Numerical proof

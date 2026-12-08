@@ -108,6 +108,8 @@ def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward, *, path_batch_s
         raise ValueError("graph workspace estimate must be at least 1 MiB")
     ops=NumericalBackend.torch()
     import torch
+    if torch.is_inference_mode_enabled():
+        raise ValueError("sparse adjoints do not support torch.inference_mode")
     bound=SparseLgmForwardCpu(plan,backend=ops,workspace_bytes=workspace_bytes,
                               path_batch_size=path_batch_size)
     n=len(plan.path_ids)
@@ -142,6 +144,8 @@ def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward, *, path_batch_s
                 outputs=(values.npv,ops.sum(values.cva),ops.sum(values.dva))
                 # NPV is counted only once at global t0; date blocks without
                 # t0 and length-one as-of CVA/DVA can be constant zeros.
+                # Low-level graph evaluation has already asserted each
+                # required live endpoint objective remains graph-bearing.
                 active_outputs=[i for i,o in enumerate(outputs) if o.requires_grad]
                 for k,i in enumerate(active_outputs):
                     gradient,=torch.autograd.grad(outputs[i],z,retain_graph=k<len(active_outputs)-1)
