@@ -46,7 +46,7 @@ def test_rates_scope_selects_source_configured_discount_and_projection_nodes():
 
 @pytest.mark.skipif(not PINNED.exists() or not NATIVE_SENSITIVITY.exists(),
                     reason="pinned MarketRisk source or native sensitivity evidence unavailable")
-def test_rates_sensitivity_is_useful_but_keeps_the_two_base_residuals_visible():
+def test_rates_sensitivity_retains_comparison_with_stale_saved_native_report():
     valuation = reprice_market_risk_rates_scope(
         PINNED, trade_ids=("SWAP_EUR", "SWAP_EUR_12Y"))
     scope = valuation.scope
@@ -68,8 +68,9 @@ def test_rates_sensitivity_is_useful_but_keeps_the_two_base_residuals_visible():
         if not row["Factor_2"]:
             native_delta[row["#TradeId"], row["Factor_1"]] = float(row["Delta"])
 
-    # These numbers are measured, not accepted parity. Keeping them explicit
-    # prevents an engine/API smoke-test from silently closing the source gate.
+    # The saved producer is stale: fresh pinned native ORE verifies the selected
+    # swap risk slice (see the opt-in integration test). Preserve this older
+    # comparison as diagnostic history, never as an acceptance reference.
     assert npvs["SWAP_EUR"] == pytest.approx(-37.0526241248, abs=1e-6)
     assert npvs["SWAP_EUR_12Y"] == pytest.approx(164622.8308586638, abs=1e-6)
     assert npvs["SWAP_EUR"] - native_base["SWAP_EUR"] == pytest.approx(294.4373758752, abs=0.01)

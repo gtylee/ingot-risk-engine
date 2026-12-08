@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from math import exp, isfinite, log
-from typing import TYPE_CHECKING, Literal, Sequence
+from typing import TYPE_CHECKING, Literal
 
 import QuantLib as ql
 
+from ingot.adapters.risk_inputs.ore_sensitivity_curve import sensitivity_discount_curve
 from ingot.market_types import BuiltMarket
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
@@ -116,10 +117,9 @@ def bump_ore_index_curve(state: ORESensitivityMarket,
         shifted[position] += (weight * bump.size if bump.shift_type == "absolute"
                               else zeros[position] * weight * bump.size)
     new_discounts = tuple(exp(-zero * time) for zero, time in zip(shifted, grid.times))
-    # Import lazily to keep the grid-state module independent of this adapter.
-    from ingot.adapters.risk_inputs.ore_sensitivity_market import _quantlib_curve
-
-    curve = _quantlib_curve(state.market, grid, new_discounts, grid.fixing_calendar)
+    curve = sensitivity_discount_curve(
+        state.market.asof, grid.dates, new_discounts, grid.day_counter,
+        grid.allows_extrapolation, grid.fixing_calendar)
     curves = dict(state.market.forwarding_curves)
     curves[bump.index] = curve
     grids = dict(state.index_curve_grids)

@@ -15,6 +15,7 @@ from ingot.market_types import BuiltMarket
 from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import UnsupportedSensitivityError
+from ingot.adapters.risk_inputs.ore_sensitivity_curve import sensitivity_discount_curve
 from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveGrid, _index_curve_grid,
 )
@@ -152,17 +153,6 @@ def _curve_grid(market: BuiltMarket, currency: str,
                                 bool(source.allowsExtrapolation()))
 
 
-def _quantlib_curve(market: BuiltMarket, grid: OREDiscountCurveGrid | OREIndexCurveGrid,
-                    discounts: Sequence[float], calendar: ql.Calendar | None = None):
-    asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
-    curve = ql.DiscountCurve(
-        [asof, *grid.dates], [1.0, *discounts], grid.day_counter,
-        calendar if calendar is not None else ql.TARGET())
-    if grid.allows_extrapolation:
-        curve.enableExtrapolation()
-    return curve
-
-
 def ore_discount_zero_rate(state: ORESensitivityMarket, currency: str, tenor: str) -> float:
     """Return the configured simulation-market zero rate at one named node."""
     grid = state.curve_grids.get(currency)
@@ -213,7 +203,9 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                         f"ORE sensitivity market has no configured grid for discount curve {currency!r}")
                 grid = _curve_grid(source_market, currency, tenors)
                 grids[currency] = grid
-                curves[currency] = _quantlib_curve(source_market, grid, grid.discounts)
+                curves[currency] = sensitivity_discount_curve(
+                    source_market.asof, grid.dates, grid.discounts, grid.day_counter,
+                    grid.allows_extrapolation)
 
             index_grids: dict[str, OREIndexCurveGrid] = {}
             forwarding_curves = dict(source_market.forwarding_curves)
@@ -239,8 +231,9 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                 grid = _index_curve_grid(source_market, index_name, source,
                                          index.fixingCalendar(), tenors)
                 index_grids[index_name] = grid
-                forwarding_curves[index_name] = _quantlib_curve(
-                    source_market, grid, grid.discounts, grid.fixing_calendar)
+                forwarding_curves[index_name] = sensitivity_discount_curve(
+                    source_market.asof, grid.dates, grid.discounts, grid.day_counter,
+                    grid.allows_extrapolation, grid.fixing_calendar)
             missing_grids = set(required).difference(index_grids)
             if missing_grids:
                 raise UnsupportedSensitivityError(
@@ -301,7 +294,8 @@ def bump_ore_discount_curve(state: ORESensitivityMarket,
                        else zeros[k] * weight * bump.size)
     new_discounts = tuple(exp(-zero * time) for zero, time in zip(shifted, grid.times))
     curves = dict(state.market.discount_curves)
-    curves[bump.currency] = _quantlib_curve(state.market, grid, new_discounts)
+    curves[bump.currency] = sensitivity_discount_curve(
+        state.market.asof, grid.dates, new_discounts, grid.day_counter, grid.allows_extrapolation)
     grids = dict(state.curve_grids)
     grids[bump.currency] = replace(grid, discounts=new_discounts)
     return replace(state, market=replace(state.market, discount_curves=curves),
