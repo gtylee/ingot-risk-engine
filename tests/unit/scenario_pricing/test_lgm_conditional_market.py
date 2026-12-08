@@ -566,3 +566,67 @@ def test_moving_node_diagnostics_cannot_mutate_cached_geometry():
     exposed[:, 1:] = 0.42
     np.testing.assert_array_equal(market.moving_curve_discount_nodes("USD", valuation), expected_nodes)
     np.testing.assert_array_equal(market.conditional_bond("USD", valuation, maturity), expected_bond)
+
+
+def test_bond_reuse_session_compares_exact_roles_and_dates_without_aliasing(monkeypatch):
+    from ingot.scenario_pricing import lgm_conditional_bonds as module
+
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                            sha256(b"row-bond-role-cache").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    projection = market.conditional_projection_curves["USD-LIBOR-3M"]
+    valuation, maturity = DATES[1], DATES[3]
+    expected_discount = market.conditional_bond("USD", valuation, maturity)
+    expected_projection = market.conditional_bond("USD", valuation, maturity, curve=projection)
+    assert not np.array_equal(expected_discount, expected_projection)
+    # Count actual valuation work, not just equality on a cache hit.
+    original = module.price_conditional_bond
+    calls = []
+    def observe(*args, **kwargs):
+        calls.append((args[1], args[2], args[3], kwargs.get("curve")))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module, "price_conditional_bond", observe)
+    with market.reuse_bonds_by_row():
+        first = market.conditional_bond("USD", valuation, maturity)
+        second = market.conditional_bond("USD", valuation, maturity, curve=projection)
+        np.testing.assert_array_equal(first, expected_discount)
+        np.testing.assert_array_equal(second, expected_projection)
+        assert market.conditional_bond("USD", valuation, maturity) is first
+        assert market.conditional_bond("USD", valuation, maturity, curve=projection) is second
+        assert len(calls) == 2
+        with pytest.raises(ValueError):
+            first.setflags(write=True)
+        market.conditional_bond("EUR", valuation, maturity)
+        assert len(calls) == 3  # separate currency source
+        market.conditional_bond("USD", DATES[2], maturity)
+        assert market._row_bonds._date == DATES[2] and len(market._row_bonds._entries) == 1
+        another = market.conditional_bond("USD", valuation, maturity)
+        np.testing.assert_array_equal(another, first)
+        assert another is not first and len(calls) == 5  # old date was evicted
+    assert market._row_bonds._bytes == 0 and not market._row_bonds._entries
+    outside = market.conditional_bond("USD", valuation, maturity)
+    np.testing.assert_array_equal(outside, expected_discount)
+    assert len(calls) == 6
+
+
+def test_bond_reuse_session_bounds_storage_and_clears_on_exception(monkeypatch):
+    from ingot.scenario_pricing import lgm_conditional_bonds as module
+
+    market, _, _ = _market()  # exact source-curve market, no moving grid
+    one_vector_bytes = len(market.paths.path_ids) * 8
+    monkeypatch.setattr(module, "_ROW_BOND_CACHE_MAX_BYTES", one_vector_bytes)
+    with pytest.raises(RuntimeError, match="abort"):
+        with market.reuse_bonds_by_row():
+            first = market.conditional_bond("USD", DATES[1], DATES[3])
+            market.conditional_bond("EUR", DATES[1], DATES[3])
+            assert market._row_bonds._bytes == one_vector_bytes
+            assert len(market._row_bonds._entries) == 1
+            restored = market.conditional_bond("USD", DATES[1], DATES[3])
+            np.testing.assert_array_equal(restored, first)
+            assert restored is not first
+            raise RuntimeError("abort")
+    assert market._row_bonds._depth == 0 and market._row_bonds._bytes == 0
+    monkeypatch.setattr(module, "_ROW_BOND_CACHE_MAX_BYTES", one_vector_bytes - 1)
+    with market.reuse_bonds_by_row():
+        np.testing.assert_array_equal(market.conditional_bond("USD", DATES[1], DATES[3]), first)
+        assert not market._row_bonds._entries

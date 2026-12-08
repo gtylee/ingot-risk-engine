@@ -175,25 +175,31 @@ def _flow_amount(flow, kind: str, value_date: date,
 
 def _price_marks(bindings: LgmCCSPathBindings) -> tuple[dict[str, np.ndarray],
         dict[CouponKey, np.ndarray], dict[FixingKey, np.ndarray]]:
+    with bindings.market.reuse_bonds_by_row():
+        return _price_marks_by_row(bindings)
+
+
+def _price_marks_by_row(bindings: LgmCCSPathBindings) -> tuple[dict[str, np.ndarray],
+        dict[CouponKey, np.ndarray], dict[FixingKey, np.ndarray]]:
     market = bindings.market
     dates = market.paths.grid.calendar_dates
-    asof = dates[0]
     count = len(market.paths.path_ids)
     marks = {contract.trade_id: np.zeros((len(dates), count), dtype=float)
              for contract in bindings.book.contracts}
     pseudo_rates = _backfilled_rates(bindings)
     pseudo_fx = _backfilled_fx(bindings)
-    for contract in bindings.book.contracts:
-        for payment_date, kind, flow in _flows(contract):
-            if payment_date <= asof:
+    # Keep coupon/principal order within each trade, but price the whole
+    # portfolio's live flows on one scenario date before moving the market.
+    flows = tuple((contract.trade_id, payment_date, kind, flow)
+                  for contract in bindings.book.contracts
+                  for payment_date, kind, flow in _flows(contract))
+    for row, valuation_date in enumerate(dates):
+        for trade_id, payment_date, kind, flow in flows:
+            if payment_date <= valuation_date:
                 continue
-            for row, valuation_date in enumerate(dates):
-                if payment_date <= valuation_date:
-                    continue
-                amount = _flow_amount(flow, kind, valuation_date, bindings,
-                                      pseudo_rates, pseudo_fx)
-                marks[contract.trade_id][row] += market.cashflow_mark(
-                    flow.currency, amount, valuation_date, payment_date)
+            amount = _flow_amount(flow, kind, valuation_date, bindings, pseudo_rates, pseudo_fx)
+            marks[trade_id][row] += market.cashflow_mark(
+                flow.currency, amount, valuation_date, payment_date)
     return marks, pseudo_rates, pseudo_fx
 
 

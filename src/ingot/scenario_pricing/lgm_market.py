@@ -21,6 +21,7 @@ from ingot.curve_views import curve_fingerprint
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
 from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
+from ingot.scenario_pricing.lgm_conditional_bonds import RowBondCache
 from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F, DiscountCurve, parameter_fingerprint
@@ -66,6 +67,7 @@ class LgmScenarioMarket:
     conditional_curve_grid: ScenarioCurveGrid | None = None
     _clock: LgmMarketClock = field(init=False, repr=False, compare=False)
     _moving_curve: MovingLgmCurveGrid = field(init=False, repr=False, compare=False)
+    _row_bonds: RowBondCache = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         paths, spec = self.paths, self.spec
@@ -143,6 +145,7 @@ class LgmScenarioMarket:
         object.__setattr__(self, "conditional_projection_curves",
                            MappingProxyType(conditional_projections))
         object.__setattr__(self, "_clock", LgmMarketClock(paths, spec))
+        object.__setattr__(self, "_row_bonds", RowBondCache())
         object.__setattr__(self, "_moving_curve", MovingLgmCurveGrid(
             paths, spec, self.discount_curves, self.projection_curves,
             self.conditional_discount_curves, self.conditional_projection_curves,
@@ -173,52 +176,14 @@ class LgmScenarioMarket:
                      maturity_date: date) -> tuple[int, float, float]:
         return self._clock.coordinates(currency, valuation_date, maturity_date)
 
-    @staticmethod
-    def _discount_at(curve: DiscountCurve, value_date: date, time: float) -> float:
-        discount_at_date = getattr(curve, "discount_at_date", None)
-        value = discount_at_date(value_date) if callable(discount_at_date) else curve.discount(time)
-        result = float(value)
-        if not isfinite(result) or result <= 0:
-            raise ValueError("conditional bond source discounts must be finite and positive")
-        return result
+    def reuse_bonds_by_row(self):
+        """Bounded exact-date bond reuse for one source-bound pricing session."""
+        return self._row_bonds.session()
 
     def conditional_bond(self, currency: str, valuation_date: date,
                          maturity_date: date, *, curve: DiscountCurve | None = None) -> np.ndarray:
-        """Return ORE's state-conditional ``P(t,T)`` for every path.
-
-        ``curve`` may be a selected index curve; omitting it selects the
-        currency's configured scenario discount curve. With a configured
-        ScenarioSimMarket grid, selected curves are moved to the scenario date,
-        sampled at their configured tenors, floored as ORE does, and rebuilt
-        using that source curve's day counter. Off-grid maturities interpolate
-        on this rebuilt path curve; the valuation state is never interpolated.
-        Without a grid recipe, the original exact source-curve bond view applies.
-        """
-        code = currency.upper()
-        row, t, maturity = self._coordinates(code, valuation_date, maturity_date)
-        if maturity == t:
-            result = np.ones(len(self.paths.path_ids), dtype=float)
-        elif self.conditional_curve_grid is not None:
-            result = self._moving_curve.discount(
-                code, row, t, valuation_date, maturity_date, curve=curve)
-        else:
-            selected = ((self.conditional_discount_curves or {}).get(
-                code, self.discount_curves[code].curve) if curve is None else curve)
-            state = self.paths.rate_states[code][row]
-            model = LGM1F(dict(self.spec.rate_params)[code])
-            p0_t = self._discount_at(selected, valuation_date, t)
-            p0_maturity = self._discount_at(selected, maturity_date, maturity)
-            h_t, h_maturity = model.H(t), model.H(maturity)
-            result = np.asarray(
-                (p0_maturity / p0_t)
-                * np.exp(-(h_maturity - h_t) * state
-                         - 0.5 * (h_maturity**2 - h_t**2) * model.zeta(t)),
-                dtype=float)
-        result = np.array(result, dtype=float, copy=True)
-        if result.shape != (len(self.paths.path_ids),) or not np.isfinite(result).all() or np.any(result <= 0):
-            raise ValueError("conditional bond must be a finite positive path vector")
-        result.setflags(write=False)
-        return result
+        """Return ORE's state-conditional P(t,T) using the explicit market role."""
+        return self._row_bonds.price(self, currency, valuation_date, maturity_date, curve=curve)
 
     def moving_curve_discount_nodes(self, currency: str, valuation_date: date,
                                     *, curve: DiscountCurve | None = None) -> np.ndarray:
