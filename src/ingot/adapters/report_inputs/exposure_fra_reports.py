@@ -22,6 +22,7 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     price_exposure_fra_overnight_portfolio,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.adapters.report_inputs.exposure_ordinary_rows import ExposureOrdinaryRows
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
@@ -32,12 +33,7 @@ from ingot.adapters.report_inputs.original_curves import inspect_original_curves
 from ingot.adapters.report_inputs.exposure_fra_source import _raw_metadata
 from ingot.adapters.report_inputs.exposure_fra_types import COMPLETE, ExposureFraAnalyticStatus, ExposureFraReportBundle, ExposureFraReportError, INACTIVE, UNSUPPORTED
 
-def _npv_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnalyticRequest],
-             metadata: dict[str, dict[str, object]],
-             base_currency: str) -> tuple[str, int]:
-    request = analytics.get("npv")
-    if request is None or not request.active:
-        raise ExposureFraReportError("the original FRA NPV analytic must be active")
+def _npv_rows(source: ExposureFraPricingDiagnostic, metadata, base_currency):
     asof = source.market.asof
     role = source.market.roles["pricing"]
     rows: list[OreNpvReportRow] = []
@@ -63,20 +59,17 @@ def _npv_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnaly
             notional_base=notional_base, netting_set=str(item["netting_set"]),
             counterparty=str(item["counterparty"]),
         ))
-    return render_ore_npv_report(
-        rows, number_format=OreNpvNumberFormat.SOURCE_FIXED,
-    ), len(rows)
+    return tuple(rows)
 
-def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, OreAnalyticRequest],
-                  metadata: dict[str, dict[str, object]],
-                  base_currency: str) -> tuple[str, int]:
-    request = analytics.get("cashflow")
+
+def _npv_csv(source, analytics, metadata, base_currency):
+    request=analytics.get("npv")
     if request is None or not request.active:
-        raise ExposureFraReportError("the original FRA cashflow analytic must be active")
-    include_past = request.parameter("includePastCashflows", "N")
-    if include_past != "N":
-        raise ExposureFraReportError("cashflow report requires includePastCashflows=N")
+        raise ExposureFraReportError("the original FRA NPV analytic must be active")
+    rows=_npv_rows(source,metadata,base_currency)
+    return render_ore_npv_report(rows,number_format=OreNpvNumberFormat.SOURCE_FIXED),len(rows)
 
+def _cashflow_rows(source: ExposureFraPricingDiagnostic, metadata, base_currency):
     roles = source.market.roles["pricing"]
     asof = source.market.asof
     report_rows: list[OreCashflowReportRow] = []
@@ -139,9 +132,26 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, Ore
             present_value_base=base_npv, base_currency=base_currency,
         ))
     report_rows.sort(key=lambda item: (item.trade_id, item.leg_no, item.cashflow_no))
-    return render_ore_cashflow_report(
-        report_rows, number_format=OreCashflowNumberFormat.SOURCE_FIXED,
-    ), len(report_rows)
+    return tuple(report_rows)
+
+
+def _cashflow_csv(source, analytics, metadata, base_currency):
+    request=analytics.get("cashflow")
+    if request is None or not request.active:
+        raise ExposureFraReportError("the original FRA cashflow analytic must be active")
+    if request.parameter("includePastCashflows","N")!="N":
+        raise ExposureFraReportError("cashflow report requires includePastCashflows=N")
+    rows=_cashflow_rows(source,metadata,base_currency)
+    return render_ore_cashflow_report(rows,number_format=OreCashflowNumberFormat.SOURCE_FIXED),len(rows)
+
+
+def price_exposure_fra_overnight_ordinary_rows(source: ExposureFraPricingDiagnostic) -> ExposureOrdinaryRows:
+    """Contribute the selected source ledger's complete typed report rows."""
+    if source.curve_kind!="ordinary_pricing" or source.simulation_market is not None:
+        raise ExposureFraReportError("ordinary FRA pricing basis required for report rows")
+    metadata=_raw_metadata(source)
+    base=source.market.report_request.base_currency
+    return ExposureOrdinaryRows(_npv_rows(source,metadata,base),_cashflow_rows(source,metadata,base))
 
 def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBundle:
     """Price raw source inputs and render supported deterministic ORE reports.

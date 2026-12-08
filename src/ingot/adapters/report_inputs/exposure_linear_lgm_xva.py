@@ -24,7 +24,6 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
 )
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_capfloor import price_exposure_lgm_capfloor
-from ingot.adapters.scenario_inputs.exposure_linear_lgm_fra import price_exposure_lgm_fra
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_fx import price_exposure_lgm_fx
 from ingot.errors import UnsupportedInputError
 from ingot.exposure import (
@@ -133,8 +132,6 @@ def build_original_exposure_linear_lgm_xva(
         marks = price_exposure_lgm_fx(source)
     elif products == {"CapFloor"}:
         marks = price_exposure_lgm_capfloor(source)
-    elif "ForwardRateAgreement" in products and products <= {"ForwardRateAgreement", "Swap"}:
-        marks = price_exposure_lgm_fra(source)
     else:
         from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import price_exposure_heterogeneous_marks
         marks = price_exposure_heterogeneous_marks(source)

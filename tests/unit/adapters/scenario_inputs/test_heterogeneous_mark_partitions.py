@@ -118,10 +118,10 @@ def test_mark_composition_requires_exact_ids_dates_paths_model_and_active_maturi
 
 def test_explicit_unrepresented_family_rejected_before_any_supported_pricing(tmp_path, monkeypatch):
     from ingot.adapters.scenario_inputs import exposure_heterogeneous_marks as hetero
-    assembly=_assembly(tmp_path,_FX+_swap("overnight","EUR-EONIA"))
+    assembly=_assembly(tmp_path,_FX+'<Trade id="exercise"><TradeType>Swaption</TradeType></Trade>')
     monkeypatch.setitem(hetero._DISPATCH,ExposureTradeKind.FX_FORWARD,
                         lambda *_:pytest.fail("must not partly price unsupported book"))
-    with pytest.raises(UnsupportedInputError,match="unsupported heterogeneous mark families: overnight_swap"):
+    with pytest.raises(UnsupportedInputError,match="unsupported heterogeneous mark families: exercise"):
         hetero.price_exposure_heterogeneous_marks(SimpleNamespace(assembly=assembly))
 
 
@@ -132,3 +132,10 @@ def test_selected_nonfollowing_fx_payment_convention_rejected(tmp_path):
     assembly.source_sha256["conventionsFile"]=sha256(path.read_bytes()).hexdigest()
     with pytest.raises(UnsupportedInputError,match="Following settlement"):
         compile_exposure_fx_forward_partition(assembly,("forward",))
+
+
+def test_fixed_only_swap_has_its_own_supported_contract(tmp_path):
+    assembly=_assembly(tmp_path,'<Trade id="fixed"><TradeType>Swap</TradeType><SwapData>'
+        '<LegData><LegType>Fixed</LegType><Currency>GBP</Currency></LegData>'
+        '</SwapData></Trade>')
+    assert partition_exposure_portfolio(assembly).select(ExposureTradeKind.FIXED_SWAP)==("fixed",)

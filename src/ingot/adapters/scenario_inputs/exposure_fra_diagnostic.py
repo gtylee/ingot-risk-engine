@@ -8,7 +8,6 @@ from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
-from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
@@ -16,6 +15,9 @@ from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
+from ingot.adapters.product_inputs.exposure_trade_partition import (
+    ExposureTradeKind, partition_exposure_portfolio, source_portfolio_root, require_exposure_engine,
+)
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
@@ -233,8 +235,25 @@ def price_exposure_fra_overnight_portfolio(ore_xml: Path, *, simulation_market_t
     """
     market = assemble_exposure_market(ore_xml)
     validate_standard_index_conventions(market,lane="FRA/overnight lane")
-    if not market.product_types or not set(market.product_types) <= {"ForwardRateAgreement", "Swap"}:
+    selection = partition_exposure_portfolio(market)
+    if not selection.kinds <= {ExposureTradeKind.FRA,ExposureTradeKind.OVERNIGHT_SWAP,ExposureTradeKind.FIXED_SWAP}:
         raise ExposureFraPricingError("FRA/overnight pricing accepts only supported product families")
+    return price_exposure_fra_overnight_partition(market,selection.trade_ids,
+                                                  simulation_market_t0=simulation_market_t0)
+
+
+def price_exposure_fra_overnight_partition(market, trade_ids: tuple[str, ...], *,
+                                           simulation_market_t0: bool = False) -> ExposureFraPricingDiagnostic:
+    """Price selected FRA/ON terms against one already-assembled source market."""
+    validate_standard_index_conventions(market,lane="FRA/overnight lane")
+    require_exposure_engine(market,"Swap","DiscountedCashflows","DiscountingSwapEngine")
+    selection=partition_exposure_portfolio(market)
+    permitted=set(selection.select(ExposureTradeKind.FRA))|set(selection.select(ExposureTradeKind.OVERNIGHT_SWAP))|set(selection.select(ExposureTradeKind.FIXED_SWAP))
+    if not trade_ids or len(trade_ids)!=len(set(trade_ids)) or not set(trade_ids)<=permitted:
+        raise ExposureFraPricingError("selected FRA/ON source trade IDs differ from supported contracts")
+    complete=set(trade_ids)==set(selection.trade_ids)
+    if simulation_market_t0 and not complete:
+        raise ExposureFraPricingError("sampled standalone FRA diagnostic requires its complete source portfolio")
     if simulation_market_t0:
         from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_simulation_market
         sampled_market = build_exposure_fra_simulation_market(market)
@@ -242,11 +261,12 @@ def price_exposure_fra_overnight_portfolio(ore_xml: Path, *, simulation_market_t
     else:
         sampled_market = None
         pricing = market.roles["pricing"]
-    if pricing.missing:
+    if complete and pricing.missing:
         raise ExposureFraPricingError(f"pricing market dependencies missing: {pricing.missing}")
     base = market.report_request.base_currency
-    root = ET.fromstring(market.source_files["portfolioFile"].read_bytes())
-    trades = root.findall("./Trade")
+    root = source_portfolio_root(market)
+    by_id={node.get("id"):node for node in root.findall("./Trade")}
+    trades=tuple(by_id[key] for key in trade_ids)
     history = {key:value for key, value in load_exposure_fixings(market).items()
                if key[0] in pricing.index_curves}
     old_date = ql.Settings.instance().evaluationDate

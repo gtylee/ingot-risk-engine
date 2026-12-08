@@ -105,3 +105,23 @@ exactly, every native funding field is nonzero somewhere, and the scope
 receipt explicitly maps the three requested adjustments to the computed
 native fields. 42 focused semantic/request guards pass; architecture
 findings zero.
+
+## FRA, averaged overnight and compounded overnight partition
+
+The common source-ID partition now accepts the existing bounded FRA and
+overnight coupon kernels, including explicitly fixed-only swap legs. The
+selected products consume the same assembled pricing/simulation roles,
+calibrated paths and numeraire as the term swaps, optionlets and FX forwards.
+The standalone supplied-path FRA diagnostic is still restricted to its entire
+source book, and the original standalone detailed report route retains its
+curve/calibration outputs. This is not a claim that arbitrary mixed term/ON
+basis swaps or optional-exercise legs are supported.
+
+Fresh native, unmodified source-input contract: nine trades over three
+netting sets (including EUR FRA, USD averaged and compound overnight, EUR/USD
+IRS, FX forwards, cap and seasoned collar), 16 paths and 81 dates. Actual
+CLI status 0, 9 NPV and 200 cashflow rows, 11,673 trade and 3,891 net marks
+within native float32 storage precision, 12 XVA rows matching exactly at
+reporting precision, all exposure profiles, sparse cube and scenario keys
+matching. Candidate 13.868s and independent native 3.841s. No oracle output
+was present or consumed at candidate runtime.

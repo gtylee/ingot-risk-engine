@@ -11,6 +11,7 @@ from ingot.errors import UnsupportedInputError
 
 
 class ExposureTradeKind(str, Enum):
+    FIXED_SWAP = "fixed_swap"
     TERM_SWAP = "term_swap"
     OVERNIGHT_SWAP = "overnight_swap"
     CCS = "cross_currency_swap"
@@ -87,6 +88,8 @@ def _classify_swap(node) -> ExposureTradeKind:
         return ExposureTradeKind.CCS
     indices = tuple((leg.findtext("./FloatingLegData/Index") or "").strip()
                     for leg in legs if leg.findtext("LegType") == "Floating")
+    if legs and "" not in currencies and all(leg.findtext("LegType") == "Fixed" for leg in legs):
+        return ExposureTradeKind.FIXED_SWAP
     if not legs or "" in currencies or not indices or not all(indices):
         raise UnsupportedInputError("source same-currency swap index/legs are incomplete")
     try:
@@ -100,9 +103,9 @@ def _classify_swap(node) -> ExposureTradeKind:
     raise UnsupportedInputError("mixed term and overnight floating swap legs are unsupported")
 
 
-def partition_exposure_portfolio(assembly) -> ExposureTradePartition:
-    """Classify by actual product/leg terms, never filename or fixture IDs."""
-    root = source_portfolio_root(assembly)
+def classify_exposure_trade_kind(node) -> ExposureTradeKind:
+    """Resolve actual raw product/leg capability before a market is built."""
+    product=node.findtext("TradeType")
     products = {
         "FxForward": ExposureTradeKind.FX_FORWARD,
         "FxOption": ExposureTradeKind.FX_OPTION,
@@ -111,16 +114,21 @@ def partition_exposure_portfolio(assembly) -> ExposureTradePartition:
         "Swaption": ExposureTradeKind.EXERCISE,
         "CallableSwap": ExposureTradeKind.EXERCISE,
     }
+    try:
+        return _classify_swap(node) if product=="Swap" else products[product]
+    except KeyError as exc:
+        raise UnsupportedInputError(f"unsupported source exposure product {product!r}") from exc
+
+
+def partition_exposure_portfolio(assembly) -> ExposureTradePartition:
+    """Classify by actual product/leg terms, never filename or fixture IDs."""
+    root = source_portfolio_root(assembly)
     ordered = []
     for node in root:
         key, product = node.get("id"), node.findtext("TradeType")
         if node.tag != "Trade" or not key or key != key.strip():
             raise UnsupportedInputError("source exposure trade requires exact named identity")
-        try:
-            kind = _classify_swap(node) if product == "Swap" else products[product]
-        except KeyError as exc:
-            raise UnsupportedInputError(f"unsupported source exposure product {product!r}") from exc
-        ordered.append((key, kind))
+        ordered.append((key, classify_exposure_trade_kind(node)))
     result = ExposureTradePartition(tuple(ordered), assembly.source_sha256["portfolioFile"])
     assembly.assert_sources_unchanged()
     return result

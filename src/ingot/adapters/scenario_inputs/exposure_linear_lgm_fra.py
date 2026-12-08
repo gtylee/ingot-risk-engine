@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from datetime import date
-from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_partition
+from ingot.adapters.product_inputs.exposure_trade_partition import (
+    ExposureTradeKind, partition_exposure_portfolio, source_portfolio_root,
+)
 from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import ExposureLinearCalibratedRun
@@ -17,7 +19,7 @@ from ingot.scenario_pricing.lgm_fra import price_lgm_overnight_coupon, price_lgm
 from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
 
 
-def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun):
+def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun, trade_ids: tuple[str,...] | None = None):
     """Use validated deterministic source schedule and explicit floating terms.
 
     The deterministic adapter already rejects altered product terms and
@@ -27,14 +29,17 @@ def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun):
     assembly = run.assembly
     market = run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
-    if not assembly.product_types or not set(assembly.product_types) <= {"ForwardRateAgreement", "Swap"}:
-        raise UnsupportedInputError("FRA route requires supported simple FRA or fixed/overnight terms")
-    source = price_exposure_fra_overnight_portfolio(assembly.entrypoint)
+    if trade_ids is None:
+        selection=partition_exposure_portfolio(assembly)
+        if not selection.kinds <= {ExposureTradeKind.FRA,ExposureTradeKind.OVERNIGHT_SWAP,ExposureTradeKind.FIXED_SWAP}:
+            raise UnsupportedInputError("FRA route requires supported simple FRA or fixed/overnight terms")
+        trade_ids=selection.trade_ids
+    source=price_exposure_fra_overnight_partition(assembly,trade_ids)
     if (source.market.asof != assembly.asof
             or source.market.source_sha256 != assembly.source_sha256):
         raise UnsupportedInputError("validated FRA terms differ from calibrated run source")
-    root = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
-    trades = {node.get("id"): node for node in root.findall("Trade")}
+    root=source_portfolio_root(assembly)
+    trades={node.get("id"):node for node in root.findall("Trade") if node.get("id") in set(trade_ids)}
     fra_terms = {key:resolve_fra(node) for key,node in trades.items()
                  if node.findtext("TradeType")=="ForwardRateAgreement"}
     swap_terms = {key:resolve_overnight_swap(node) for key,node in trades.items()

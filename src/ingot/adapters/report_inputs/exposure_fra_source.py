@@ -31,6 +31,8 @@ def _raw_metadata(source: ExposureFraPricingDiagnostic):
     metadata: dict[str, dict[str, object]] = {}
     for trade in trades:
         trade_id = trade.get("id")
+        if trade_id not in source.npv_base:
+            continue
         trade_type = (trade.findtext("TradeType") or "").strip()
         envelope = trade.find("Envelope")
         if not trade_id or envelope is None or trade_id in metadata:

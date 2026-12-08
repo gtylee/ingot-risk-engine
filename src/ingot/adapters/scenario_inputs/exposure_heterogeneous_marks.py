@@ -12,6 +12,7 @@ from ingot.adapters.scenario_inputs.exposure_capfloor_partition_marks import pri
 from ingot.adapters.scenario_inputs.exposure_portfolio_mark_composition import (
     merge_exposure_partition_marks, price_exposure_term_swap_marks,
 )
+from ingot.adapters.scenario_inputs.exposure_linear_lgm_fra import price_exposure_lgm_fra
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.lgm_fx import price_lgm_fx_forward
 
@@ -40,6 +41,9 @@ _DISPATCH = {
     ExposureTradeKind.TERM_SWAP:_term_swap_marks,
     ExposureTradeKind.FX_FORWARD:_fx_forward_marks,
     ExposureTradeKind.CAPFLOOR:_capfloor_marks,
+    ExposureTradeKind.FRA:price_exposure_lgm_fra,
+    ExposureTradeKind.OVERNIGHT_SWAP:price_exposure_lgm_fra,
+    ExposureTradeKind.FIXED_SWAP:price_exposure_lgm_fra,
 }
 
 

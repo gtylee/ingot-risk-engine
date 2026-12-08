@@ -9,6 +9,8 @@ from ingot.adapters.report_inputs.exposure_capfloor_partition_ordinary import pr
 from ingot.adapters.report_inputs.exposure_fx_forward_partition_ordinary import price_exposure_fx_forward_ordinary
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
 from ingot.adapters.report_inputs.exposure_ordinary_rows import ExposureOrdinaryRows
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_partition
+from ingot.adapters.report_inputs.exposure_fra_reports import price_exposure_fra_overnight_ordinary_rows
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
@@ -28,10 +30,17 @@ def _swaps(assembly, ids):
     return ExposureOrdinaryRows(rows.npv,rows.cashflows)
 
 
+def _fra_on(assembly, ids):
+    return price_exposure_fra_overnight_ordinary_rows(price_exposure_fra_overnight_partition(assembly,ids))
+
+
 _ORDINARY_DISPATCH={
     ExposureTradeKind.CAPFLOOR:_caps,
     ExposureTradeKind.FX_FORWARD:_fx,
     ExposureTradeKind.TERM_SWAP:_swaps,
+    ExposureTradeKind.FRA:_fra_on,
+    ExposureTradeKind.OVERNIGHT_SWAP:_fra_on,
+    ExposureTradeKind.FIXED_SWAP:_fra_on,
 }
 
 

@@ -20,7 +20,7 @@ from ingot.exposure import (
     compute_cva_dva, deflate_marks, numeraire_paths_from_scenario,
 )
 from .cases import original_sources, _stage, _forward, _execute, _raw_hashes
-from .tough_capfra_cases import optionlet_book
+from .tough_capfra_cases import optionlet_book, fra_book
 
 pytestmark=pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE")!="1",
     reason="fresh native heterogeneous portfolio proof is opt-in")
@@ -38,7 +38,7 @@ def _limit(value):
     return abs(float(np.spacing(np.float32(value))))+.000101
 
 
-def _prepare_book(original_sources,tmp_path,*,additional_results=False):
+def _prepare_book(original_sources,tmp_path,*,additional_results=False,money_market=False):
     # Two term IRS currencies, cap and already-seasoned collar, two opposing
     # forwards. Product order interleaves families; multiple nets hold >1 family.
     book={node.get("id"):node for node in optionlet_book(original_sources,stretch="collar")}
@@ -48,6 +48,9 @@ def _prepare_book(original_sources,tmp_path,*,additional_results=False):
             book["O-USD-Collar"],book["H-USD"],
             _forward(fx,"FX-Hedge-B","CPTY_B",("USD",820_000),("EUR",735_000),"2021-08-09"),
             book["O-USD-Cap-Long"])
+    if money_market:
+        money={node.get("id"):node for node in fra_book(original_sources,stretch=True)}
+        trades+=tuple(money[key] for key in ("F-EUR-Long","A-USD-Pay","A-USD-Compounded"))
     case=_stage(original_sources,tmp_path/"ingot","capfloor",trades,
         analytics=("npv","cashflow","simulation","xva"),seed=911)
     simulation=case/"Input/simulation.xml";tree=ET.parse(simulation)
@@ -131,10 +134,11 @@ def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources
     print(f"{len(expected)} raw marks max residual {residual:g}; {len(xva)} native XVA rows exact")
 
 
-def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path):
+@pytest.mark.parametrize("money_market",[False,True],ids=("rates-fx-optionlets","plus-fra-overnight"))
+def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path,money_market):
     from .cases import FLOW_KEYS,FLOW_TOL,_matching_cells
     from .test_tough_capfra_books import _stored_values
-    case,native,trades,digest=_prepare_book(original_sources,tmp_path)
+    case,native,trades,digest=_prepare_book(original_sources,tmp_path,money_market=money_market)
     ids={t.get("id") for t in trades}
     a,b=_execute(case),_execute(native,native=True)
     assert a.returncode==0,a.stdout+a.stderr
@@ -145,7 +149,8 @@ def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path):
     flows,_=_matching_cells(case,native,"flows.csv",FLOW_KEYS,{**FLOW_TOL,
         "Coupon":1.1e-10,"PresentValue":1e-6,"PresentValue(Base)":1e-6,
         "CapVolatility":1.1e-10,"FloorVolatility":1.1e-10})
-    assert len(flows)==139 and all(key[0] in ids for key in flows)
+    assert len(flows)>=139 and all(key[0] in ids for key in flows)
+    assert {key[0] for key in flows}==ids
     keys=("#Id","DateIndex","Sample","Depth")
     raw,reference=(_rows(c,"rawcube.csv",keys) for c in (case,native))
     assert raw.keys()==reference.keys() and len(raw)==len(ids)*(81*16+1)
@@ -165,7 +170,7 @@ def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path):
         want=float(row["Value"]);got=float(actual["Value"])
         assert abs(want-got)<=budget[key]+_limit(want)
     xva,_=_matching_cells(case,native,"xva.csv",("#TradeId","NettingSetId"),{})
-    assert len(xva)==9
+    assert len(xva)==len(ids)+3
     for identifier in sorted(ids|{"CPTY_A","CPTY_B","CPTY_C"}):
         net=identifier.startswith("CPTY_");name=f"exposure_{'nettingset' if net else 'trade'}_{identifier}.csv"
         tol=.010001 if net else 1.000001
