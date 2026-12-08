@@ -17,7 +17,11 @@ from ingot.simulation.lgm import LGM1F
 from ingot.simulation.paths import ScenarioPaths
 
 
-_CACHE_CAPACITY = 128
+# Bound the path-dependent arrays by actual storage, not a fixed row count.
+# At small path counts the entire useful portfolio grid can stay resident;
+# at large path counts evict LRU rows without growing with path count.
+_NODE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_RECIPE_CACHE_CAPACITY = 16384
 
 
 class _CurveBinding(Protocol):
@@ -57,6 +61,10 @@ class MovingLgmCurveGrid:
         # geometry is separate per source curve because its clock may differ.
         self._tenor_dates: dict[int, tuple[date, ...]] = {}
         self._interpolation_geometry: dict[int, MovingDiscountGeometry] = {}
+        self._cache_bytes = 0
+        # Coefficients depend on curve/role, exact row and model, not paths.
+        # Keep them even if a larger path vector must be evicted.
+        self._recipes: OrderedDict[tuple[str, int, int, bool], tuple[tuple[float, float, float], ...]] = OrderedDict()
 
     def _binding(self, currency: str, curve: object | None) -> _CurveBinding:
         code = currency.upper()
@@ -89,17 +97,12 @@ class MovingLgmCurveGrid:
             raise ValueError("conditional bond source discounts must be finite and positive")
         return result
 
-    def _nodes(self, binding: _CurveBinding, row: int, valuation_date: date,
-               time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
+    def _node_recipe(self, binding: _CurveBinding, row: int, valuation_date: date,
+                     time: float, projection: bool) -> tuple[tuple[float, float, float], ...]:
+        """Prepare source-clock scalar coefficients independent of path count."""
         grid = self.grid
         if grid is None:
             raise ValueError("moving curve nodes require a configured scenario grid")
-        projection = any(binding is candidate for candidate in self.projection_curves.values())
-        key = (binding.currency, id(binding.curve), row, projection)
-        cached = self._cache.get(key)
-        if cached is not None:
-            self._cache.move_to_end(key)
-            return cached
         model_curves = dict(self.spec.rate_curves)
         source = binding.curve if projection else model_curves[binding.currency]
         source_term = getattr(source, "term_structure", None)
@@ -121,26 +124,46 @@ class MovingLgmCurveGrid:
             curve_time = float(generator_clock.yearFraction(q_asof, q_valuation))
 
         model = LGM1F(dict(self.spec.rate_params)[binding.currency])
-        state = self.paths.rate_states[binding.currency][row]
         p0_t = self._source_discount(source_term, curve_time)
         h_t, zeta_t = model.H(curve_time), model.zeta(curve_time)
-        nodes = [np.ones(len(self.paths.path_ids), dtype=float)]
         tenor_dates = self._tenor_dates.get(row)
         if tenor_dates is None:
             tenor_dates = grid.node_dates(valuation_date)
             self._tenor_dates[row] = tenor_dates
+        terms = []
         for maturity_date in tenor_dates[1:]:
             q_maturity = ql.Date(
                 maturity_date.day, maturity_date.month, maturity_date.year)
             maturity = curve_time + generator_clock.yearFraction(q_valuation, q_maturity)
             p0_maturity = self._source_discount(source_term, maturity)
             h_maturity = model.H(maturity)
-            nodes.append(np.asarray(
-                (p0_maturity / p0_t)
-                * np.exp(-(h_maturity - h_t) * state
-                         - 0.5 * (h_maturity**2 - h_t**2) * zeta_t),
-                dtype=float,
-            ))
+            terms.append((p0_maturity / p0_t, h_maturity - h_t,
+                          0.5 * (h_maturity**2 - h_t**2) * zeta_t))
+        return tuple(terms)
+
+    def _nodes(self, binding: _CurveBinding, row: int, valuation_date: date,
+               time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
+        grid = self.grid
+        if grid is None:
+            raise ValueError("moving curve nodes require a configured scenario grid")
+        projection = any(binding is candidate for candidate in self.projection_curves.values())
+        key = (binding.currency, id(binding.curve), row, projection)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return cached
+        recipe = self._recipes.get(key)
+        if recipe is None:
+            recipe = self._node_recipe(binding, row, valuation_date, time, projection)
+            self._recipes[key] = recipe
+            if len(self._recipes) > _RECIPE_CACHE_CAPACITY:
+                self._recipes.popitem(last=False)
+        else:
+            self._recipes.move_to_end(key)
+        state = self.paths.rate_states[binding.currency][row]
+        nodes = [np.ones(len(self.paths.path_ids), dtype=float)]
+        nodes.extend(np.asarray(ratio * np.exp(-delta * state - drift), dtype=float)
+                     for ratio, delta, drift in recipe)
         values = grid.apply_moving_discount_floor(np.column_stack(nodes))
         if not np.isfinite(values).all() or np.any(values <= 0.0):
             raise ValueError(f"moving scenario curve has invalid tenor discounts: {binding.reference}")
@@ -156,10 +179,13 @@ class MovingLgmCurveGrid:
                                             target.dayCounter())
             self._interpolation_geometry[curve_key] = geometry
         entry = values, geometry.prepare(values)
-        self._cache[key] = entry
-        self._cache.move_to_end(key)
-        if len(self._cache) > _CACHE_CAPACITY:
-            self._cache.popitem(last=False)
+        entry_bytes = values.nbytes + entry[1].log_discounts.nbytes
+        if entry_bytes <= _NODE_CACHE_MAX_BYTES:
+            while self._cache and self._cache_bytes + entry_bytes > _NODE_CACHE_MAX_BYTES:
+                _, (old_values, old_prepared) = self._cache.popitem(last=False)
+                self._cache_bytes -= old_values.nbytes + old_prepared.log_discounts.nbytes
+            self._cache[key] = entry
+            self._cache_bytes += entry_bytes
         return entry
 
     def nodes(self, currency: str, row: int, valuation_date: date, time: float,

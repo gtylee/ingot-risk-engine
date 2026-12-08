@@ -520,3 +520,34 @@ def test_moving_curve_cache_reuses_validated_geometry_and_is_scoped_to_market(mo
     before = len(calls)
     np.testing.assert_array_equal(other.conditional_bond("EUR", row, maturity), want)
     assert len(calls) == before + 2  # no cross-market QL state/cache reuse
+
+
+def test_moving_node_cache_respects_bytes_and_reuses_scalar_geometry_after_eviction(monkeypatch):
+    from ingot.scenario_pricing import lgm_moving_curve as module
+
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                            sha256(b"cache-eviction-test").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    cache = market._moving_curve
+    # Fit exactly one path node matrix and its log matrix.
+    limit = 2 * len(market.paths.path_ids) * (len(grid.tenors) + 1) * 8
+    monkeypatch.setattr(module, "_NODE_CACHE_MAX_BYTES", limit)
+    calls = []
+    original = module.MovingLgmCurveGrid._node_recipe
+    def count_recipe(self, *args, **kwargs):
+        calls.append(args[1])
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(module.MovingLgmCurveGrid, "_node_recipe", count_recipe)
+    first = market.conditional_bond("EUR", DATES[1], DATES[3])
+    second = market.conditional_bond("USD", DATES[2], DATES[3])
+    assert len(cache._cache) == 1 and cache._cache_bytes == limit and len(calls) == 2
+    np.testing.assert_array_equal(market.conditional_bond("EUR", DATES[1], DATES[3]), first)
+    np.testing.assert_array_equal(market.conditional_bond("USD", DATES[2], DATES[3]), second)
+    assert len(cache._cache) == 1 and cache._cache_bytes == limit and len(calls) == 2
+    assert len(cache._recipes) == 2  # immutable scalar recipes survive row eviction
+
+    # A larger-than-budget row is still valid but not retained in memory.
+    other, _, _ = _market_with_moving_grid(grid)
+    monkeypatch.setattr(module, "_NODE_CACHE_MAX_BYTES", limit-1)
+    np.testing.assert_array_equal(other.conditional_bond("EUR", DATES[1], DATES[3]), first)
+    assert not other._moving_curve._cache and other._moving_curve._cache_bytes == 0
