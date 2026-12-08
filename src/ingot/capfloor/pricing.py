@@ -1,6 +1,6 @@
 """Bachelier cap/floor pricing and cashflow assembly."""
 from __future__ import annotations
-from math import erf, exp, isfinite, pi, sqrt
+from math import isfinite, sqrt
 import QuantLib as ql
 from ingot.errors import UnsupportedInputError
 from ingot.domain import ValuationContext
@@ -10,17 +10,6 @@ from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.conventions.indices import make_index
 from .contracts import CapFloorContract, CapFloorOptionletValue, CapFloorValuation
 from .surface import CapFloorMarket
-
-
-def _normal_option_rate(forward: float, strike: float, stddev: float, is_call: bool) -> float:
-    """Return the undiscounted Bachelier rate option value for one optionlet."""
-    intrinsic = max((forward - strike) if is_call else (strike - forward), 0.0)
-    if stddev <= 0:
-        return intrinsic
-    d = (forward - strike) / stddev
-    pdf = exp(-0.5 * d * d) / sqrt(2.0 * pi)
-    cdf = 0.5 * (1.0 + erf(d / sqrt(2.0)))
-    return (forward - strike) * cdf + stddev * pdf if is_call else (strike - forward) * (1.0 - cdf) + stddev * pdf
 
 
 def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContract, built_market: object,

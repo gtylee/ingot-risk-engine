@@ -5,13 +5,13 @@ import pytest
 import QuantLib as ql
 
 from ingot.errors import UnsupportedInputError
+from ingot.products.normal_option import bachelier_unit_value
 from ingot.capfloor import (
     CapFloorCalibrationSpec,
     CapFloorMarket,
     CapFloorContract,
     CapFloorOptionlet,
     NormalOptionletSurface,
-    _normal_option_rate,
     _LinearOptionletAdapter,
     price_capfloor,
     strip_normal_optionlets,
@@ -19,16 +19,27 @@ from ingot.capfloor import (
 
 
 def test_normal_option_rate_matches_intrinsic_at_zero_volatility():
-    assert _normal_option_rate(0.03, 0.02, 0.0, True) == pytest.approx(0.01)
-    assert _normal_option_rate(0.01, 0.02, 0.0, True) == pytest.approx(0.0)
-    assert _normal_option_rate(0.01, 0.02, 0.0, False) == pytest.approx(0.01)
+    assert bachelier_unit_value(0.03, 0.02, 0.0, True) == pytest.approx(0.01)
+    assert bachelier_unit_value(0.01, 0.02, 0.0, True) == pytest.approx(0.0)
+    assert bachelier_unit_value(0.01, 0.02, 0.0, False) == pytest.approx(0.01)
 
 
 def test_normal_option_rate_is_symmetric_at_the_money():
-    call = _normal_option_rate(0.02, 0.02, 0.01, True)
-    floor = _normal_option_rate(0.02, 0.02, 0.01, False)
+    call = bachelier_unit_value(0.02, 0.02, 0.01, True)
+    floor = bachelier_unit_value(0.02, 0.02, 0.01, False)
     assert call == pytest.approx(floor)
     assert call > 0.0
+
+
+
+def test_common_normal_rate_kernel_preserves_deep_otm_optionlet_value():
+    # The former capfloor-local helper used 1-CDF, returning a negative
+    # premium for this eight-sigma out-of-the-money floorlet.
+    expected = 7.55026241194e-20
+    assert bachelier_unit_value(-.012, -.02, .001, False) == pytest.approx(
+        expected, rel=1e-10, abs=0.)
+    assert bachelier_unit_value(-.028, -.02, .001, True) == pytest.approx(
+        expected, rel=1e-10, abs=0.)
 
 
 def test_optionlet_surface_rejects_expiry_or_strike_extrapolation():
