@@ -138,7 +138,8 @@ def build_ore_mpor_predecessor_xva(
     selected = {trade for trade, net in curves.assignments if net == netting_set_id}
     portfolio = compile_ore_term_swap_portfolio(run.source_files["portfolioFile"],
                                           run.source_files["fixingDataFile"], run.source.asof,
-                                         ignore_source_break_actions=True)
+                                         conventions_file=run.source_files["conventionsFile"],
+        ignore_source_break_actions=True)
     maturity = max(flow.pay_date for flow in portfolio.cashflows if flow.trade_id in selected)
     remuneration = build_ore_mpor_remuneration_fixing_ledger(run, netting_set_id=netting_set_id)
     exposure = ore_symmetric_default_exposure(

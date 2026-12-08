@@ -109,3 +109,15 @@ def test_selected_fx_lag_inconsistent_with_reset_is_rejected(original):
     selected.find("SpotDays").text = "1"
     with pytest.raises(UnsupportedCCSContract, match="FX reset terms"):
         compile_exposure_ccs(portfolio, ET.tostring(root))
+
+
+@pytest.mark.parametrize("tag,index", (("IborIndex","EUR-EURIBOR-6M"),("OvernightIndex","EUR-EONIA")))
+def test_explicit_index_declaration_is_not_silent(original, tag, index):
+    from xml.etree import ElementTree as ET
+    portfolio, conventions, _ = original
+    root = ET.fromstring(conventions)
+    changed = ET.SubElement(root, tag)
+    ET.SubElement(changed, "Id").text = index
+    ET.SubElement(changed, "FixingDays").text = "3"
+    with pytest.raises(UnsupportedCCSContract, match=f"explicit {tag} overrides"):
+        compile_exposure_ccs(portfolio, ET.tostring(root))

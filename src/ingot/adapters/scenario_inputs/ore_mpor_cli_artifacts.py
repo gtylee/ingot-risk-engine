@@ -80,6 +80,7 @@ def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
             or receipt['source_sha256']!=dict(cubes.source_sha256)):
         raise UnsupportedInputError('MPOR predecessor source or numerical lineage changed; run producer again')
     portfolio=compile_ore_term_swap_portfolio(run.source_files['portfolioFile'],run.source_files['fixingDataFile'],run.source.asof,
+        conventions_file=run.source_files["conventionsFile"],
         ignore_source_break_actions=True)
     order=sorted(range(len(cubes.grid_deflated.trade_ids)),key=lambda i:cubes.grid_deflated.trade_ids[i])
     ids=tuple(cubes.grid_deflated.trade_ids[i] for i in order)

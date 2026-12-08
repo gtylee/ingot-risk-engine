@@ -15,6 +15,7 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.products.ccs import CCSContractBook
@@ -138,6 +139,7 @@ def price_original_exposure_ccs(
     if not isinstance(market, ExposureMarketAssembly) or market.entrypoint != entrypoint:
         raise ExposureCCSPricingError("resolved Exposure CCS market identity differs")
     market.assert_sources_unchanged()
+    validate_standard_index_conventions(market, lane="CCS pricing lane")
     if set(market.product_types) != {"Swap"} or market.report_request.base_currency != "EUR":
         raise ExposureCCSPricingError("bounded CCS pricing requires swaps and EUR valuation units")
     pricing = market.roles["pricing"]

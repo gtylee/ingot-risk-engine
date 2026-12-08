@@ -14,6 +14,8 @@ from ingot.domain.cashflows import CashflowSpec
 from ingot.cashflows.schedules import _calendar
 from ingot.conventions.indices import make_index
 from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import resolve_ore_fx_fixing_conventions
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_declarations
+from ingot.errors import UnsupportedInputError
 
 
 class UnsupportedCCSContract(ValueError):
@@ -98,6 +100,10 @@ def _index(name: str) -> ql.IborIndex:
 def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
                          trade_ids: tuple[str, ...] | None = None) -> CCSContractBook:
     """Compile source CCS swaps with explicit supported schedules and reset terms."""
+    try:
+        validate_standard_index_declarations(ET.fromstring(conventions_xml), lane="CCS term lane")
+    except UnsupportedInputError as exc:
+        raise UnsupportedCCSContract(str(exc)) from exc
     convention_sha = sha256(conventions_xml).hexdigest()
     root = ET.fromstring(portfolio_xml)
     if root.tag != "Portfolio":

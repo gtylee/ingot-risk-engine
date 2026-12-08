@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_trade_input import _use_at_par_coupons_trades
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio
 from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
@@ -94,10 +94,9 @@ def price_local_exposure_swaps(assembly, portfolio: OreTermSwapPortfolio | None)
         return LocalSwapReports()
     assembly.assert_sources_unchanged()
     model, engine = _ordinary_engine(assembly)
-    root = ET.fromstring(assembly.entrypoint.read_bytes())
-    if not _use_at_par_coupons_trades(root.find("Setup")):
-        raise UnsupportedInputError("mixed swap path pricing requires at-par coupon configuration")
-    if any(value != assembly.source_sha256.get(key) for key, value in portfolio.source_sha256):
+    validate_standard_index_conventions(assembly, lane="ordinary term swap lane")
+    if (portfolio.conventions_sha256 != assembly.source_sha256["conventionsFile"]
+            or any(value != assembly.source_sha256.get(key) for key, value in portfolio.source_sha256)):
         raise UnsupportedInputError("same-currency swap book changed source identity")
     role = assembly.roles["pricing"]
     asof, base = assembly.asof, assembly.report_request.base_currency

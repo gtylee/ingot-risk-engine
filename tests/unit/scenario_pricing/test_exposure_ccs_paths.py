@@ -145,9 +145,12 @@ def test_deterministic_report_population_reuses_bound_path_marks(setup, stochast
     import ingot.adapters.report_inputs.exposure_ccs_report as report_module
     price = report_module.price_original_exposure_ccs
 
-    def require_shared_market(entrypoint, *, market=None):
+    expected_book = book
+
+    def require_shared_market(entrypoint, *, market=None, book=None):
         assert market is setup[3]
-        return price(entrypoint, market=market)
+        assert book == expected_book
+        return price(entrypoint, market=market, book=book)
 
     monkeypatch.setattr(report_module, "price_original_exposure_ccs", require_shared_market)
     population = build_original_exposure_ccs_reports(

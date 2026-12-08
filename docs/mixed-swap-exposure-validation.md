@@ -14,7 +14,20 @@ including the valuation date in its first update. An ordinary coupon fixed
 on the as-of date forecasts on the t0 scenario market if no observed fixing
 is available; a provided fixing is used at t0. Later path rows reuse the
 first update's forecast as native does. Missing prior historical fixings
-still fail closed.
+still fail closed. The native Python API uses its independently explicit
+`today_fixing` policy; resolved t0 fixings stay frozen, rather than inheriting
+ORE's monthly update interval implicitly.
+
+The source compiler binds the raw convention file digest. The mixed swap
+pricing/market route uses standard QuantLib named indices and at-par trades
+and curve helpers. It rejects explicit IborIndex or OvernightIndex
+definitions, or either `useAtParCouponsCurves` or
+`useAtParCouponsTrades` set to N, until those conventions can be propagated
+consistently through the entire curve, calibration, trade and path closure.
+MPOR's producer/consumer source is also checked before model construction.
+Mutating the original funding-plus-IRS source's EUR-EURIBOR-6M index
+definition or at-par-trades flag independently stops the CLI with an
+incomplete manifest and no published NPV/cube/XVA rows.
 
 ## Bounded independent validation
 The novel funding book from `tests/integration/novel_multicurrency` has two

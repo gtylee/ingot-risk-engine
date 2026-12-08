@@ -8,6 +8,7 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_term_swaps import (
     OreTermSwapPortfolio, compile_ore_term_swap_portfolio,
 )
@@ -40,6 +41,7 @@ class ExposureSwapPortfolio:
 def compile_exposure_swap_portfolio(assembly) -> ExposureSwapPortfolio:
     """Select existing instrument compilers without synthesizing principal flows."""
     assembly.assert_sources_unchanged()
+    validate_standard_index_conventions(assembly, lane="mixed swap lane")
     portfolio_file = assembly.source_files["portfolioFile"]
     portfolio_xml = portfolio_file.read_bytes()
     conventions = assembly.source_files["conventionsFile"].read_bytes()
@@ -60,11 +62,13 @@ def compile_exposure_swap_portfolio(assembly) -> ExposureSwapPortfolio:
         raise UnsupportedInputError("cross-currency route requires at least one cross-currency trade")
     ccs = compile_exposure_ccs(portfolio_xml, conventions, trade_ids=tuple(cross))
     ordinary = compile_ore_term_swap_portfolio(portfolio_file,
-        assembly.source_files["fixingDataFile"], assembly.asof, trade_ids=tuple(local)) if local else None
+        assembly.source_files["fixingDataFile"], assembly.asof,
+        conventions_file=assembly.source_files["conventionsFile"],
+        trade_ids=tuple(local)) if local else None
     if (ccs.source_sha256 != assembly.source_sha256["portfolioFile"]
             or ccs.fx_convention_sha256 != assembly.source_sha256["conventionsFile"]
-            or (ordinary and any(assembly.source_sha256.get(key) != digest
-                                 for key, digest in ordinary.source_sha256))):
+            or (ordinary and (ordinary.conventions_sha256 != assembly.source_sha256["conventionsFile"]
+                or any(assembly.source_sha256.get(key) != digest for key, digest in ordinary.source_sha256)))):
         raise UnsupportedInputError("resolved source swap partitions have different provenance")
     bindings = {c.trade_id: (c.counterparty, c.netting_set) for c in ccs.contracts}
     maturity = {c.trade_id: max(f.payment_date for f in (*c.coupons, *c.principal_events)) for c in ccs.contracts}

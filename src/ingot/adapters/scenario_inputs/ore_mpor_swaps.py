@@ -111,6 +111,7 @@ def build_ore_mpor_predecessor_cubes(
     portfolio_file = run.source_files["portfolioFile"]
     fixing_file = run.source_files["fixingDataFile"]
     portfolio = compile_ore_term_swap_portfolio(portfolio_file, fixing_file, run.source.asof,
+        conventions_file=run.source_files["conventionsFile"],
         ignore_source_break_actions=True)
     active_float_flows = tuple(
         flow for flow in portfolio.cashflows

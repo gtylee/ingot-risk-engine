@@ -13,6 +13,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_trade_input import _parse_leg
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_declarations
 from ingot.conventions.indices import make_index, resolve_index, resolve_index_dates
 from ingot.conventions.daycounts import day_counter as resolve_day_counter
 from ingot.domain.cashflows import CashflowSpec
@@ -29,6 +30,7 @@ class OreTermSwapPortfolio:
     fixing_days_by_leg: Mapping[tuple[str, int], int]
     observed_fixings: Mapping[tuple[str, date], float]
     source_sha256: tuple[tuple[str, str], ...]
+    conventions_sha256: str
 
     def __post_init__(self) -> None:
         trades, cashflows = tuple(self.trades), tuple(self.cashflows)
@@ -43,7 +45,9 @@ class OreTermSwapPortfolio:
         for name in ("ibor_indices", "fixing_days_by_leg", "observed_fixings"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
         hashes = tuple(self.source_sha256)
-        if len({key for key, _ in hashes}) != len(hashes):
+        if (len({key for key, _ in hashes}) != len(hashes)
+                or len(self.conventions_sha256) != 64
+                or any(ch not in "0123456789abcdef" for ch in self.conventions_sha256)):
             raise ValueError("source swap input hashes must be uniquely named")
         object.__setattr__(self, "source_sha256", hashes)
 
@@ -80,6 +84,7 @@ def _source_leg(node: ET.Element, trade_id: str) -> tuple[object, date | None, d
 
 def compile_ore_term_swap_portfolio(
     portfolio_file: Path, fixing_file: Path, asof: date, *,
+    conventions_file: Path,
     trade_ids: tuple[str, ...] | None = None,
     ignore_source_break_actions: bool = False,
 ) -> OreTermSwapPortfolio:
@@ -90,6 +95,8 @@ def compile_ore_term_swap_portfolio(
     """
     raw = portfolio_file.read_bytes()
     fixing_raw = fixing_file.read_bytes()
+    conventions_raw = conventions_file.read_bytes()
+    validate_standard_index_declarations(ET.fromstring(conventions_raw), lane="ordinary term swap lane")
     root = ET.fromstring(raw)
     if root.tag != "Portfolio" or any(node.tag != "Trade" for node in root):
         raise UnsupportedInputError("term swap portfolio root must be Portfolio")
@@ -212,7 +219,9 @@ def compile_ore_term_swap_portfolio(
     source_hashes = tuple(sorted((name, sha256(content).hexdigest())
                                  for name, content in (("portfolioFile", raw),
                                                        ("fixingDataFile", fixing_raw))))
-    if portfolio_file.read_bytes() != raw or fixing_file.read_bytes() != fixing_raw:
+    if (portfolio_file.read_bytes() != raw or fixing_file.read_bytes() != fixing_raw
+            or conventions_file.read_bytes() != conventions_raw):
         raise UnsupportedInputError("source term swap inputs changed during compilation")
     return OreTermSwapPortfolio(tuple(trades), tuple(cashflows), indices,
-                                fixing_days, observed, source_hashes)
+                                fixing_days, observed, source_hashes,
+                                sha256(conventions_raw).hexdigest())

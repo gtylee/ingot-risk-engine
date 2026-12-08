@@ -91,6 +91,7 @@ def test_source_swap_compile_keeps_gbp_first_stub_and_eur_thirty_360(
     run, _cubes = predecessor_run_and_cubes
     portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        conventions_file=run.source_files["conventionsFile"],
         ignore_source_break_actions=True,
     )
     gbp_first = next(flow for flow in portfolio.cashflows
@@ -116,6 +117,7 @@ def test_source_pseudo_fixings_use_first_event_after_contractual_fixing(
     run, _cubes = predecessor_run_and_cubes
     portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        conventions_file=run.source_files["conventionsFile"],
         ignore_source_break_actions=True,
     )
     bindings = build_lgm_swap_path_bindings(
@@ -167,6 +169,7 @@ def test_raw_and_deflated_swap_cubes_match_independent_t0_cashflow_valuation(
     run, cubes = predecessor_run_and_cubes
     portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        conventions_file=run.source_files["conventionsFile"],
         ignore_source_break_actions=True,
     )
     bindings = build_lgm_swap_path_bindings(
@@ -447,6 +450,7 @@ def test_raw_source_ordinary_report_and_stored_flow_contract(predecessor_run_and
     run, cubes = predecessor_run_and_cubes
     portfolio = compile_ore_term_swap_portfolio(
         run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+        conventions_file=run.source_files["conventionsFile"],
         ignore_source_break_actions=True,
     )
     reports = render_mpor_ordinary_reports(run, portfolio, npv_filename="npv.csv",

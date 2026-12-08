@@ -1,6 +1,8 @@
 """Source-bounded calibration and path generation for the ORE MPOR predecessor."""
 from __future__ import annotations
 
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_source_files
+
 from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
@@ -288,6 +290,11 @@ def build_ore_mpor_predecessor_run(
     roles = resolve_market_roles(root, source_files["marketConfigFile"])
     raw_sources = _raw_source_files(producer, consumer, source_files, request)
     full_hashes = _source_hashes(raw_sources)
+    hashes = dict(full_hashes)
+    for name in ("producerOreXml", "consumerOreXml"):
+        validate_standard_index_source_files(raw_sources[name], raw_sources["conventionsFile"],
+            entrypoint_sha256=hashes[name], conventions_sha256=hashes["conventionsFile"],
+            lane="MPOR predecessor lane")
     initial = build_exposure_ccs_calibration_market(
         simulation_file=source_files["simulationFile"],
         curve_config_file=source_files["curveConfigFile"],
