@@ -1,0 +1,289 @@
+"""Actual native QL oracle vs shared float64 NumPy/Torch NPV and AAD."""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date
+from math import exp, fsum, log
+
+import numpy as np
+import pytest
+
+from ingot import (AnalyticsRequest, DatedCurve, MarketConfiguration, MarketInputs,
+                   Portfolio, Swap, SwapLeg, ValuationContext, ValuationSettings, run)
+from ingot.aad import NumericalBackend, differentiate_swap_npv, evaluate_swap_npv, prepare_swap_npv
+from ingot.cashflows.native_swaps import native_swap_schedule
+from ingot.cashflows.schedules import compile_schedule
+from ingot.conventions.daycounts import year_fraction
+from ingot.errors import UnsupportedAnalyticsError
+
+
+ASOF = date(2025, 1, 2)
+NODES = (ASOF, date(2025, 7, 2), date(2028, 1, 2))
+START, END = date(2024, 10, 2), date(2026, 5, 15)
+
+
+def _request(currency, *, aliases=False, at_par=True):
+    # Distinct curve clocks (both linear-in-calendar-day supported DFs), a
+    # historical negative fixing, off-grid first stub and coupon lag.
+    calendar, family, dc = {
+        "USD": ("US", "USD-LIBOR", "ACT/360"),
+        "GBP": ("UK", "GBP-LIBOR", "ACT/365F"),
+    }[currency]
+    indices = (family + "-3M", family + "-6M", family + "-12M") if aliases else (family + "-3M",)
+    trades, history = [], {}
+    for i, index in enumerate(indices):
+        tenor = index.rsplit("-", 1)[1]
+        trade = Swap(f"swap-{i+1}", "CPTY", "NET", (
+            SwapLeg(i % 2 == 0, currency, 1_200_000 + i * 100_000, "fixed",
+                    START, END, "1Y", calendar, "ModifiedFollowing", "ModifiedFollowing",
+                    "30/360", fixed_rate=-0.004 if currency == "GBP" else .031,
+                    first_date=date(2025, 5, 15)),
+            SwapLeg(i % 2 != 0, currency, 1_200_000 + i * 100_000, "float",
+                    START, END, tenor, calendar, "ModifiedFollowing", "ModifiedFollowing",
+                    dc, index=index, spread=.0008, fixing_days=2,
+                    first_date=date(2025, 2, 3), payment_lag=2),
+        ))
+        trades.append(trade)
+        for coupon in compile_schedule(native_swap_schedule(trade.legs[1])):
+            fixing = coupon.index_dates.fixing_date
+            if fixing <= ASOF:
+                history[index, fixing] = -0.003
+    discount_dfs = (1., 1.001, .968) if currency == "GBP" else (1., .985, .942)
+    projection_dfs = (1., 1.002, .954) if currency == "GBP" else (1., .98, .921)
+    curves = (
+        DatedCurve("disc", currency, tuple(zip(NODES, discount_dfs)), day_count="ACT/365F"),
+        DatedCurve("proj", currency, tuple(zip(NODES, projection_dfs)), day_count="ACT/360"),
+    )
+    return AnalyticsRequest(
+        ValuationContext(ASOF, currency), Portfolio(tuple(trades)),
+        MarketInputs(ASOF, curves, history, "constructed explicit zero-node fixture"),
+        MarketConfiguration("native-market", {currency: "disc"},
+                            {index: "proj" if i == 0 else "disc" for i, index in enumerate(indices)}),
+        ValuationSettings(use_at_par_coupons_trades=at_par),
+    )
+
+
+def _numpy_npvs(plan):
+    return evaluate_swap_npv(plan, backend=NumericalBackend.numpy())
+
+
+def _assert_base(request, plan):
+    oracle = run(request).pricing.npvs
+    actual = _numpy_npvs(plan)
+    expected = np.asarray([oracle[trade] for trade in plan.trade_ids])
+    for got, want in zip(actual, expected, strict=True):
+        assert abs(got - want) <= max(1e-7, 1e-12 * abs(want))
+    return expected
+
+
+def _bump_request(request, key, bump):
+    # Independent native oracle: bump exactly one dated curve knot in its
+    # continuous zero-rate representation, then rebuild the ordinary QL
+    # market. No AAD compiler/evaluation function is reused.
+    day = date.fromisoformat(key.coordinate_value("date"))
+    curves = []
+    for curve in request.market.curves:
+        if curve.curve_id != key.qualifier:
+            curves.append(curve)
+            continue
+        knots = []
+        for knot, df in curve.knots:
+            if knot == day:
+                t = year_fraction(curve.day_count, ASOF, knot)
+                df = exp(-(-log(df)/t + bump)*t)
+            knots.append((knot, df))
+        curves.append(replace(curve, knots=tuple(knots)))
+    return replace(request, market=replace(request.market, curves=tuple(curves)))
+
+
+def _oracle_total(request):
+    return fsum(run(request).pricing.npvs.values())
+
+
+@pytest.mark.parametrize(("currency", "at_par"), [("USD", True), ("GBP", False)])
+def test_shared_numpy_npv_matches_native_ql_on_stub_history_and_negative_rates(currency, at_par):
+    request = _request(currency, at_par=at_par)
+    plan = prepare_swap_npv(request)
+    _assert_base(request, plan)
+    assert len(plan.risk_axis.keys) == 4
+    assert any(f.fixing_source == "historical" for f in plan.cashflows)
+    assert any(f.fixing_source == "projected" for f in plan.cashflows)
+    assert all(type(f.payment_date) is date for f in plan.cashflows)
+    assert any(f.known_signed_amount < 0 for f in plan.cashflows if f.fixing_source == "historical")
+
+
+@pytest.mark.parametrize(("currency", "at_par"), [("USD", True), ("GBP", False)])
+def test_every_zero_node_aad_matches_native_fd_step_sweep(currency, at_par):
+    pytest.importorskip("torch")
+    request = _request(currency, at_par=at_par)
+    plan = prepare_swap_npv(request)
+    oracle = _assert_base(request, plan)
+    aad = differentiate_swap_npv(plan)
+    assert aad.plan_identity == plan.identity
+    assert aad.gradient.axis_identity == plan.risk_axis.identity
+    assert aad.gradient.factor_keys == plan.risk_axis.keys
+    assert aad.gradient.objective.market_treatment == "frozen_market"
+    assert aad.gradient.units == ("currency_amount/decimal_rate",) * len(plan.risk_axis.keys)
+    np.testing.assert_allclose(aad.npvs, oracle, rtol=1e-12, atol=1e-7)
+    backend = NumericalBackend.numpy()
+    for i, key in enumerate(plan.risk_axis.keys):
+        for h in (1e-5, 1e-6, 1e-7):
+            rates = np.asarray(plan.zero_rates, dtype=np.float64)
+            up, down = rates.copy(), rates.copy()
+            up[i] += h
+            down[i] -= h
+            numpy_fd = float((evaluate_swap_npv(plan, backend=backend, zero_rates=up).sum()
+                              - evaluate_swap_npv(plan, backend=backend, zero_rates=down).sum())
+                             / (2*h)*1e-4)
+            native_fd = (_oracle_total(_bump_request(request, key, h))
+                         - _oracle_total(_bump_request(request, key, -h))) / (2*h)*1e-4
+            for fd in (numpy_fd, native_fd):
+                assert abs(aad.delta_per_bp[i] - fd) <= max(1e-5, 1e-6 * abs(fd)), (key, h, aad.delta_per_bp[i], fd)
+
+
+def test_named_indices_and_role_aliases_share_one_physical_axis():
+    request = _request("USD", aliases=True)
+    plan = prepare_swap_npv(request)
+    _assert_base(request, plan)
+    assert len(plan.selection.curve_bindings) == 4
+    assert len(plan.risk_axis.keys) == 4  # not eight per-role leaves
+    by_index = {b.index: b.curve_id for b in plan.selection.curve_bindings if b.index}
+    assert by_index == {"USD-LIBOR-3M": "proj", "USD-LIBOR-6M": "disc", "USD-LIBOR-12M": "disc"}
+    permuted = replace(request, portfolio=Portfolio(tuple(reversed(request.portfolio.trades))),
+                       market=replace(request.market, curves=tuple(reversed(request.market.curves))))
+    other = prepare_swap_npv(permuted)
+    assert other.risk_axis.identity == plan.risk_axis.identity
+    assert other.selection.identity == plan.selection.identity
+    assert other.trade_ids == tuple(reversed(plan.trade_ids))
+    assert other.identity != plan.identity
+    np.testing.assert_allclose(_numpy_npvs(other), _numpy_npvs(plan)[::-1], atol=1e-7, rtol=0)
+
+def test_aliased_physical_aad_matches_native_bump_of_all_consumers():
+    pytest.importorskip("torch")
+    request = _request("USD", aliases=True)
+    plan = prepare_swap_npv(request)
+    # Aliased physical factors accumulate risk of every consumer.
+    aad = differentiate_swap_npv(plan)
+    for i, key in enumerate(plan.risk_axis.keys):
+        h = 1e-6
+        fd = (_oracle_total(_bump_request(request, key, h))
+              - _oracle_total(_bump_request(request, key, -h))) / (2*h)*1e-4
+        assert abs(aad.delta_per_bp[i] - fd) <= max(1e-5, 1e-6*abs(fd))
+
+
+def test_historical_fixing_and_unsupported_treatments_fail_closed():
+    request = _request("USD")
+    with pytest.raises(ValueError, match="missing required historical fixing"):
+        prepare_swap_npv(replace(request, market=replace(request.market, fixings={})))
+    with pytest.raises(UnsupportedAnalyticsError, match="deterministic"):
+        prepare_swap_npv(replace(request, analytics=replace(request.analytics, sensitivity=True)))
+    # Existing term-IBOR formula must not silently handle an overnight leg.
+    t = request.portfolio.trades[0]
+    overnight = replace(t.legs[1], index="USD-SOFR")
+    with pytest.raises(UnsupportedAnalyticsError, match="overnight"):
+        prepare_swap_npv(replace(request, portfolio=Portfolio((replace(t, legs=(t.legs[0], overnight)),)),
+            market_configuration=MarketConfiguration("native-market", {"USD": "disc"}, {"USD-SOFR": "proj"})))
+
+
+def test_graph_evaluation_has_no_ql_calls_and_no_implicit_dtype_change(monkeypatch):
+    torch = pytest.importorskip("torch")
+    plan = prepare_swap_npv(_request("USD"))
+    # Any accidental re-entry through convention/QL schedule compilation is fatal.
+    def forbidden(*args, **kwargs):
+        raise AssertionError("graph evaluation invoked date preparation")
+    monkeypatch.setattr("ingot.cashflows.resolved_swap_npv.compile_schedule", forbidden)
+    monkeypatch.setattr("ingot.cashflows.resolved_swap_npv.ql_ibor_coupon_projection_period", forbidden)
+    backend = NumericalBackend.torch()
+    zero = backend.array(plan.zero_rates, requires_grad=True)
+    values = evaluate_swap_npv(plan, backend=backend, zero_rates=zero)
+    assert values.requires_grad
+    gradient = torch.autograd.grad(values.sum(), zero)[0]
+    assert torch.isfinite(gradient).all()
+    with pytest.raises(ValueError, match="float64"):
+        evaluate_swap_npv(plan, backend=backend, zero_rates=zero.float())
+
+
+def _today_fixing_request():
+    request = _request("USD")
+    t = request.portfolio.trades[0]
+    start, end = date(2025, 1, 6), date(2025, 4, 6)
+    fixed = replace(t.legs[0], start=start, end=end, first_date=None, tenor="3M")
+    floating = replace(t.legs[1], start=start, end=end, first_date=None, tenor="3M", payment_lag=0)
+    coupon = compile_schedule(native_swap_schedule(floating))[0]
+    assert coupon.index_dates.fixing_date == ASOF
+    request = replace(
+        request, portfolio=Portfolio((replace(t, legs=(fixed, floating)),)),
+        market=replace(request.market, fixings={(floating.index, ASOF): -0.02}),
+    )
+    return request
+
+
+def test_today_fixing_policy_is_resolved_before_graph():
+    request = _today_fixing_request()
+    historical = prepare_swap_npv(request)
+    projected_request = replace(request, settings=replace(request.settings, today_fixing="projected"))
+    projected = prepare_swap_npv(projected_request)
+    assert any(f.fixing_source == "historical" for f in historical.cashflows)
+    assert any(f.fixing_source == "projected" for f in projected.cashflows)
+    lhs, rhs = _assert_base(request, historical), _assert_base(projected_request, projected)
+    assert abs(lhs[0] - rhs[0]) > 100.0
+
+def test_historical_coupon_has_zero_projection_aad():
+    pytest.importorskip("torch")
+    # The physical projection knots stay on the axis but are mathematically
+    # inactive when all floating payments are fixed. No fabricated delta.
+    aad = differentiate_swap_npv(prepare_swap_npv(_today_fixing_request()))
+    assert all(delta == 0.0 for key, delta in zip(aad.gradient.factor_keys, aad.delta_per_bp)
+               if key.qualifier == "proj")
+
+
+def test_settlement_date_and_empty_live_cashflow_plan_follow_native_contract():
+    request = _request("USD")
+    t = request.portfolio.trades[0]
+    start, end = date(2024, 10, 2), ASOF
+    fixed = replace(t.legs[0], start=start, end=end, first_date=None, tenor="3M")
+    floating = replace(t.legs[1], start=start, end=end, first_date=None, tenor="3M", payment_lag=0)
+    request = replace(request, portfolio=Portfolio((replace(t, legs=(fixed, floating)),)))
+    excluded = prepare_swap_npv(request)
+    assert excluded.cashflows == ()
+    assert _assert_base(request, excluded)[0] == 0.0
+    included_request = replace(request, settings=replace(request.settings, include_settlement_date_flows=True))
+    included = prepare_swap_npv(included_request)
+    assert len(included.cashflows) == 2
+    assert all(f.payment_date == ASOF for f in included.cashflows)
+    _assert_base(included_request, included)
+
+
+def test_resolved_plan_rejects_crossed_physical_curve_dependencies():
+    from ingot.numerical.log_discount import LogDiscountPoint
+    plan = prepare_swap_npv(_request("USD"))
+    coupon = next(f for f in plan.cashflows if f.fixing_source == "projected")
+    # Position one is a discount-role node, not an index projection.
+    bad = replace(coupon, forward_start=LogDiscountPoint(1, 1, 0.0))
+    flows = tuple(bad if f is coupon else f for f in plan.cashflows)
+    with pytest.raises(ValueError, match="wrong named curve"):
+        replace(plan, cashflows=flows)
+
+
+def test_quote_recipe_fails_closed_instead_of_implying_quote_aad():
+    from ingot import DepositQuote, NativeCurveRecipe
+    request = _request("USD")
+    recipe = NativeCurveRecipe("disc", "USD", (
+        DepositQuote("1Y", 0.03, "1Y", 0, "US", "MF", False, "ACT/360"),
+    ), "ACT/360")
+    with pytest.raises(UnsupportedAnalyticsError, match="explicit dated nodes"):
+        prepare_swap_npv(replace(request, market=replace(request.market,
+            curves=(recipe, request.market.curves[1]))))
+
+
+def test_empty_live_portfolio_aad_is_connected_zero():
+    pytest.importorskip("torch")
+    request = _request("USD")
+    t = request.portfolio.trades[0]
+    start, end = date(2024, 10, 2), ASOF
+    legs = tuple(replace(leg, start=start, end=end, first_date=None,
+                         tenor="3M", payment_lag=0) for leg in t.legs)
+    plan = prepare_swap_npv(replace(request, portfolio=Portfolio((replace(t, legs=legs),))))
+    result = differentiate_swap_npv(plan)
+    assert result.npvs == (0.0,)
+    assert result.delta_per_bp == (0.0,) * len(plan.risk_axis.keys)
