@@ -136,9 +136,12 @@ def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
         raise UnsupportedInputError("one active ORE XVA analytic with unique parameters is required")
     if params.get("calculationType") != "Symmetric" or params.get("cva") != "Y":
         raise UnsupportedInputError("active CSA route requires requested CVA and calculationType=Symmetric")
-    if params.get("MporMode", "ActualDate") != "ActualDate" or params.get("MporCashFlowMode", "BothPay") != "BothPay":
+    if (params.get("MporMode", "ActualDate") != "ActualDate" or params.get("MporCashFlowMode", "BothPay") != "BothPay"
+            or params.get("mporCashFlowMode", "BothPay") != "BothPay"):
         raise UnsupportedInputError("active CSA route supports ORE ActualDate/BothPay conventions only")
-    if any(params.get(flag, "N") == "Y" for flag in ("fva", "colva", "mva", "kva", "cvaSensi")):
+    if any(params.get(flag, "N") != "N" for flag in ("fva", "colva", "mva", "kva", "cvaSensi", "dim", "dynamicCredit", "exerciseNextBreak", "flipViewXVA",
+        "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
+        "useDoublePrecisionCubes", "collateralFloor")):
         raise UnsupportedInputError("active CSA bridge currently computes CVA only")
     if params.get("collateralBalancesFile"):
         raise UnsupportedInputError("configured opening collateral balances are not supported by this bridge")
@@ -165,6 +168,13 @@ def _selected_terms(ore_xml: Path, params: dict[str, str], netting_set_id: str) 
                 if (node.findtext("./NettingSetId") or "").strip() == netting_set_id]
     if len(selected) != 1:
         raise UnsupportedInputError("portfolio netting set must resolve to one selected source CSA")
+    details = selected[0].find("./CSADetails")
+    if details is None:
+        raise UnsupportedInputError("selected active CSA requires CSADetails")
+    for flag in ("ApplyInitialMargin", "CalculateIMAmount", "CalculateVMAmount"):
+        nodes = details.findall(flag)
+        if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
+            raise UnsupportedInputError(f"selected active CSA {flag} is unsupported")
     wrapper = ET.Element("NettingSetDefinitions")
     wrapper.append(selected[0])
     terms, = _parse_netting_sets(wrapper)

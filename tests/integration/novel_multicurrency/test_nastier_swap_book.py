@@ -259,17 +259,28 @@ def validate_active_scope(a,b):
     manifest = json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
     assert manifest["complete"] is False
     _deterministic(a,b)
-    reason = "CCS XVA route supports only inactive CSA with zero MPOR"
-    assert set(manifest["computed_report_files"]) == {"npv.csv","additional_results.csv","flows.csv"}
-    for name in ("simulation","xva"):
-        artifact, = (v for v in manifest["artifacts"] if v["name"]==name)
-        assert artifact["status"]=="UNSUPPORTED" and artifact["blockers"]==[reason]
-    for filename in ("xva.csv","rawcube.csv","netcube.csv","cube.csv.gz"):
+    assert set(manifest["computed_report_files"]) == {
+        "npv.csv", "additional_results.csv", "flows.csv", "cube.csv.gz",
+        "scenariodata.csv.gz", "rawcube.csv", "xva_diagnostic.csv",
+        "exposure_nettingset_CPTY_A_diagnostic.csv"}
+    artifact, = (v for v in manifest["artifacts"] if v["name"] == "active_csa_native_xva")
+    assert artifact["status"] == "UNSUPPORTED"
+    for filename in ("xva.csv", "netcube.csv"):
         assert not (a/"Output"/filename).exists()
     xva = _rows(b,"xva.csv",("#TradeId","NettingSetId"))
-    assert len(xva)==33 and float(xva[("","CPTY_A")]["CVA"])==21128.85
-    rows=_rows(b,"exposure_nettingset_CPTY_A.csv",("Date",))
-    assert len(rows)==243 and any(float(row["ExpectedCollateral"]) != 0 for row in rows.values())
+    diag = _rows(a,"xva_diagnostic.csv",("#TradeId","NettingSetId"))
+    assert len(xva) == 33 and len(diag) == 1
+    native, candidate = xva[("", "CPTY_A")], diag[("", "CPTY_A")]
+    for key in ("CVA", "BaselEPE", "BaselEEPE"):
+        assert candidate[key] == native[key]
+    assert float(native["CVA"]) == 21128.85
+    rows = _rows(b,"exposure_nettingset_CPTY_A.csv",("Date",))
+    actual = _rows(a,"exposure_nettingset_CPTY_A_diagnostic.csv",("Date",))
+    assert rows.keys() == actual.keys() and len(rows) == 243
+    assert any(float(row["ExpectedCollateral"]) != 0 for row in rows.values())
+    for date_key in rows:
+        for field, tol in (("EPE", .011), ("ENE", .071), ("PFE", .001), ("ExpectedCollateral", .011)):
+            assert abs(float(rows[date_key][field]) - float(actual[date_key][field])) <= tol
 
 
 def test_large_five_currency_native_cva(original_sources, tmp_path):
@@ -278,7 +289,7 @@ def test_large_five_currency_native_cva(original_sources, tmp_path):
     validate_primary(a, b)
 
 
-def test_large_native_valid_active_csa_scope_exclusion(original_sources,tmp_path):
+def test_large_native_valid_active_csa_diagnostic(original_sources,tmp_path):
     a,b,run=_pair(original_sources,tmp_path,"active")
     assert run.returncode==255
     validate_active_scope(a,b)

@@ -89,5 +89,32 @@ def test_inactive_csa_terms_do_not_change_unsecured_netting_identity(source):
     assert selected.sha256 == sha256(definitions.read_bytes()).hexdigest()
     root.find("./NettingSet/ActiveCSAFlag").text = "true"
     root.write(definitions)
-    with pytest.raises(UnsupportedInputError, match="only inactive CSA"):
+    with pytest.raises(UnsupportedInputError, match="calculationType=Symmetric"):
+        adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("flag", ["dim", "cvaSensi", "exerciseNextBreak", "flipViewXVA",
+                                   "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
+                                   "useDoublePrecisionCubes", "collateralFloor"])
+def test_source_rejects_unsupported_economic_analytic_mutations(source, flag):
+    assembly, _, _ = source
+    root = ET.parse(assembly.entrypoint)
+    ET.SubElement(root.find("./Analytics/Analytic"), "Parameter", name=flag).text = "Y"
+    root.write(assembly.entrypoint)
+    with pytest.raises(UnsupportedInputError, match="additional CCS XVA"):
+        adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("flag", ["ApplyInitialMargin", "CalculateIMAmount", "CalculateVMAmount"])
+def test_source_rejects_active_csa_margin_control_mutations(source, flag):
+    assembly, _, definitions = source
+    analytic = ET.parse(assembly.entrypoint)
+    ET.SubElement(analytic.find("./Analytics/Analytic"), "Parameter", name="calculationType").text = "Symmetric"
+    analytic.write(assembly.entrypoint)
+    root = ET.parse(definitions)
+    node = root.find("./NettingSet")
+    node.find("ActiveCSAFlag").text = "true"
+    ET.SubElement(node.find("CSADetails"), flag).text = "true"
+    root.write(definitions)
+    with pytest.raises(UnsupportedInputError, match=flag):
         adapter.source_netting_contract(assembly)

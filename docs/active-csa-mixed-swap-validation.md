@@ -84,3 +84,15 @@ profile columns match. Foreign CSA needs one configured eligible currency
 and the explicitly selected aggregation FX and remuneration index. This is
 not a general multicurrency collateral choice or a full XVA publication
 claim.
+
+### Initial margin and other unsupported economic controls
+
+The scoped CVA route rejects configured DIM, CSA ApplyInitialMargin, CSA
+CalculateIMAmount/CalculateVMAmount, an opening collateral balances file,
+flip-view XVA, full initial collateralisation, closeout-valued profiles,
+double-precision cube requests, collateral floor adjustment requests and
+CVA sensitivity before pathwise XVA computation. The native lowercase
+`mporCashFlowMode` spelling is checked alongside the existing source spelling.
+These controls are not represented by the validated Symmetric default-cube
+ledger and are not silently omitted. The diagnostic result remains limited to
+net exposure and CVA, with no native complete-XVA file claim.

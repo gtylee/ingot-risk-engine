@@ -62,6 +62,13 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             raise UnsupportedInputError("CCS XVA requires the configured trade-level exposure profiles")
         if (params.get("allocationMethod", "None") != "None"
                 or params.get("dynamicCredit", "N") != "N"
+                or params.get("exerciseNextBreak", "N") != "N"
+                or params.get("dim", "N") != "N"
+                or params.get("cvaSensi", "N") != "N"
+                or any(params.get(key, "N") != "N" for key in (
+                    "flipViewXVA", "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
+                    "useDoublePrecisionCubes", "collateralFloor"))
+                or params.get("collateralBalancesFile")
                 or any(params.get(key, "N") != "N" for key in ("dva", "fva", "colva", "mva", "kva"))):
             raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this CVA-only route")
         names = tuple(name for name in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve")
@@ -107,6 +114,10 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             _one(details, "./CSACurrency", "CCS CSA currency")
             mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
             if active_csa.casefold() == "true":
+                for flag in ("ApplyInitialMargin", "CalculateIMAmount", "CalculateVMAmount"):
+                    nodes = details.findall(flag)
+                    if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
+                        raise UnsupportedInputError(f"active CCS CSA {flag} is unsupported")
                 if params.get("calculationType") != "Symmetric":
                     raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric")
                 wrapper = ET.Element("NettingSetDefinitions")
@@ -131,7 +142,8 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                     raise UnsupportedInputError("source aggregation is missing the selected CSA index or FX")
         if active_terms and (params.get("collateralBalancesFile") or params.get("cvaSensi", "N") != "N"
                              or params.get("MporMode", "ActualDate") != "ActualDate"
-                             or params.get("MporCashFlowMode", "BothPay") != "BothPay"):
+                             or params.get("MporCashFlowMode", "BothPay") != "BothPay"
+                             or params.get("mporCashFlowMode", "BothPay") != "BothPay"):
             raise UnsupportedInputError("unsupported active CSA opening collateral, sensitivity, or MPOR mode")
         if path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
