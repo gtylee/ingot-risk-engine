@@ -170,238 +170,87 @@ then open. The diagnostic follow-up below adds those rows. No model parameter
 or path was adjusted to native output; native XVA parity is still not
 established.
 
-## Native LGM fit and parameterization follow-up
+## Full-precision native calibration and state replay
 
-One ORE diagnostic replay was run on 2026-12-08 from a separate temporary copy
-of the pinned Exposure inputs. The only `ore_ccs.xml` changes were `logMask`
-31 to 63 and a separate output directory; `simulation_ccs.xml` and all other
-referenced input files were byte-identical to the pinned source. The diagnostic
-log now includes the native LGM calibration detail rows. Its scenario-data
-file SHA-256 is `fec9268d8a2721031ed5119387932f9c9229856a97bbb7e6aa3a508c57fc269d`,
-identical to the earlier saved native scenario file, confirming the logging
-change did not alter the generated paths. The replay used the configured 1,000
-paths and 242 future dates and took 34.15 seconds.
+A temporary diagnostic replay recovered the full-precision EUR LGM calibration
+without rebuilding ORE. The pinned ORE 1.8.15 checkout is at source commit
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`; its existing executable and
+QuantLib 1.41 libraries were reused. Only temporary copies of
+`OREData/ored/model/utilities.cpp` and `irmodelbuilder.cpp` were instrumented
+to emit delimited rows at precision 17, then those two translation units were
+compiled and linked with the existing object files. The pinned checkout and
+binary were not edited or overwritten.
 
-The executable reports ORE `1.8.15.0` and is dynamically linked to QuantLib
-`1.41.0`; INGOT was run with QuantLib `1.44`. The ORE checkout HEAD is
-`bf423b2bfe863914618ff8062a28c58038a0d0ab`, with local uncommitted diagnostic
-prints in scenario/XVA files and a CMake link to the existing QuantLib 1.41
-library. The pinned `lgmbuilder.cpp` calibration implementation itself was not
-modified. This version difference and the different calibration engines mean
-the small fitted-alpha differences below cannot be assigned to one of those
-causes from this replay alone. The native log prints alpha to six significant
-digits, so its values are rounded observations, not full-precision parameters.
+The executable ran from a temporary copy of the Exposure inputs. The only
+`ore_ccs.xml` edits enabled detailed logging (`logMask=63`) and selected a
+separate output directory. The source simulation XML and referenced market,
+curve, convention and fixing files were unchanged. Two 1,000-path diagnostic
+runs took 34–36 seconds. Both produced the same `scenariodata.csv.gz` SHA-256
+as the saved native reference:
+`fec9268d8a2721031ed5119387932f9c9229856a97bbb7e6aa3a508c57fc269d`.
+This confirms the logging instrumentation did not change the generated
+scenarios.
 
-The source config requests bootstrap calibration, Hagan volatility, a
-piecewise alpha, fixed Hull-White reversion `kappa=0.03`, zero shift and unit
-scaling. Pinned `LgmBuilder::initParametrization()` replaces the XML alpha
-`TimeGrid` with the 11 configured swaption expiry times, using the first ten
-as parameter knots. Native and INGOT knot times agree at the raw dated expiry
-values on the curve's ACT/365F clock. In the following EUR table, the native
-alpha is the value printed immediately before each expiry; the last row is
-the terminal interval beginning at the 18Y knot.
+The full-precision ORE rows evaluate alpha, H and zeta at each expiry minus
+`1e-4` model years. INGOT’s independently resolved EUR basket under QuantLib
+1.44 has the same 11 exercise, swap-start and swap-end dates and selected
+index. Across all 11 helpers, the maximum native-versus-INGOT differences are
+`8.68e-17` for forward, `3.56e-15` for annuity, zero for normal volatility,
+and `4.58e-16` for market premium. Native model-price residual is at most
+`2.27e-14`; INGOT’s fitted target-price residual is at most `1.65e-13`.
+The raw helper and target inputs therefore agree to numerical precision.
 
-| Alpha interval (ACT/365F years) | Native ORE alpha (6 sig) | INGOT QL 1.44 alpha |
-| --- | ---: | ---: |
-| `[0, 1.005479)` | 0.0106964 | 0.010683834913 |
-| `[1.005479, 2.002740)` | 0.0104022 | 0.010390837129 |
-| `[2.002740, 4.002740)` | 0.0107478 | 0.010737695237 |
-| `[4.002740, 6.010959)` | 0.0112737 | 0.011268445771 |
-| `[6.010959, 8.005479)` | 0.0121427 | 0.012138960491 |
-| `[8.005479, 10.008219)` | 0.0135112 | 0.013503219666 |
-| `[10.008219, 12.013699)` | 0.0140443 | 0.014033380254 |
-| `[12.013699, 14.010959)` | 0.0136264 | 0.013619313317 |
-| `[14.010959, 16.010959)` | 0.0156670 | 0.015658345474 |
-| `[16.010959, 18.016438)` | 0.0146883 | 0.014679184899 |
-| `[18.016438, +inf)` | 0.00895981 | 0.009164519223 |
+| Expiry (ACT/365F years) | Native ORE alpha | INGOT QL 1.44 alpha | Native − INGOT |
+| ---: | ---: | ---: | ---: |
+| 1.005479452055 | 0.010696437125000102 | 0.010683834913061388 | +1.26022119387e-5 |
+| 2.002739726027 | 0.010402243447878573 | 0.010390837129395852 | +1.14063184827e-5 |
+| 4.002739726027 | 0.010747828833924517 | 0.010737695236661370 | +1.01335972631e-5 |
+| 6.010958904110 | 0.011273748006666501 | 0.011268445771034030 | +5.30223563247e-6 |
+| 8.005479452055 | 0.012142735313596519 | 0.012138960490567721 | +3.77482302880e-6 |
+| 10.008219178082 | 0.013511173484148997 | 0.013503219666370041 | +7.95381777896e-6 |
+| 12.013698630137 | 0.014044339065144028 | 0.014033380253717665 | +1.09588114264e-5 |
+| 14.010958904110 | 0.013626446166579485 | 0.013619313317318586 | +7.13284926090e-6 |
+| 16.010958904110 | 0.015666992844795637 | 0.015658345473763172 | +8.64737103247e-6 |
+| 18.016438356164 | 0.014688330368925848 | 0.014679184899238329 | +9.14546968752e-6 |
+| 19.013698630137 | 0.008959810567936535 | 0.009164519222681336 | −2.04708654745e-4 |
 
-Both fits use `kappa=0.03`. The current source-selected INGOT baskets fit all 55
-configured rate swaptions; maximum price residuals range from `5.38e-14` to
-`1.64e-13` across EUR, USD, GBP, CHF and JPY. For the other factors, maximum
-absolute native-versus-INGOT alpha differences, using the rounded native log
-values, are `1.53e-5` (USD), `2.07e-5` (GBP), `5.07e-5` (CHF) and `5.07e-5`
-(JPY). The CHF and JPY model rows are identical in this source run because ORE
-resolves the configured JPY volatility model through the CHF calibration
-surface and curve role.
+For the native alpha schedule, the native ORE calibration residual remains
+below `2.27e-14`. Evaluating the same 11 instruments in INGOT’s QL 1.44
+analytic calibration pricer with those native alphas instead gives a maximum
+absolute target-price residual of `9.2389e-5`. This is the material
+calibration boundary: source dates, helper values, curves and target prices
+match, but the native and INGOT calibration pricing objectives do not. The
+pinned `LgmBuilder` calls `calibrateVolatilitiesIterative()` with one helper
+at a time (`OREData/ored/model/lgmbuilder.cpp:212`,
+`QuantExt/qle/models/lgm.hpp:259`) and obtains prices from
+`AnalyticLgmSwaptionEngine` (`lgmbuilder.cpp:296`). INGOT uses its own
+cashflow quadrature and a coupled basket refinement in
+`src/ingot/calibration/lgm/fit.py`. The evidence locates the discrepancy at
+that pricing/calibration boundary; it does not establish whether the cause is
+QuantLib 1.41 versus 1.44, an engine convention, or both.
 
-The process clock and calibration clock are distinct in the pinned input.
-`simulation_ccs.xml` omits a day counter, so ORE uses Actual/Actual ISDA for
-scenario times; the swaption expiry/curve clock is Actual/365 Fixed. ORE passes
-the Actual/Actual process time directly into LGM `H`, `zeta` and discount
-lookup. INGOT does the same. Since all fitted kappas match, reconstructed
-native and INGOT `H(t)` agree: `0.0845919347` at the first future date,
-`8.6395867343` at 10 years, and `15.1323443908` at the final date. The alpha
-difference changes only deterministic `zeta(t)` in the numeraire inversion.
-For EUR, reconstructed native-minus-INGOT `zeta` is `+2.28e-8` early,
-`+1.79e-6` at 10 years, and `-4.12e-6` at the final date.
+The LGM state parameterization itself agrees. Reconstructing `LGM1F` with the
+native alpha schedule, `kappa=0.03`, and evaluating at the same expiry-minus-
+`1e-4` points gives maximum H difference `2.00e-15` and zeta difference
+`8.68e-19`. Replaying the native alpha schedule through INGOT’s unchanged
+QuantLib 1.44 path generator matches the saved direct native EUR states on the
+exact 243-date grid and all 1,000 path IDs: RMSE `2.71e-16`, maximum absolute
+difference `1.86e-15`. With INGOT’s independently fitted QL 1.44 alpha schedule,
+the same replay has RMSE `7.42846e-5` and maximum difference `9.66972e-4`,
+matching the observed state residual. No factor, clock, Sobol, H/zeta, or
+state-transition correction is supported.
 
-| Parameters used to invert native numeraire | State RMSE | Max abs | Mean error | Correlation | Native/INGOT state SD |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Native ORE alpha values from rounded log | 0.00007444 | 0.00096706 | 0.0000000065 | 0.99999827 | 1.00053106 |
-| INGOT QL 1.44 fitted alpha values | 0.00007552 | 0.00093590 | 0.00000779 | 0.99999824 | 1.00053106 |
+The raw native state capture remains outside the repository at
+`/private/tmp/ingot-native-state-capture-20261208/native-ir-states.bin` with
+243 dates including time zero and 1,000 paths; its `.times` companion records
+the exact process clock. No native output was added to INGOT runtime or test
+fixtures. The native full-precision log and instrumented library are under
+`/private/tmp/ore-alpha-fullprec-20261208`.
 
-Using native logged parameters reduces state RMSE by `1.08e-6` (about 1.4%)
-and recenters the mean, but slightly worsens the maximum error. The state
-standard-deviation ratio is unchanged to the reported precision. Alpha and
-zeta calibration therefore explain a small mean component, not the remaining
-pathwise dispersion. The evidence localizes the unresolved residual to the
-stochastic state path, rather than a wrong kappa, alpha-knot schedule, H
-formula or clock mapping. The native scenario CSV omits latent states, so a
-separate path-data export is used below to compare generated states, Brownian
-coordinates and the numeraire on identical sample IDs.
-
-Finally, the current raw CCS adapter entrypoint
-`build_original_exposure_ccs_xva(ore_ccs.xml)` completed on the unchanged
-source files in this checkout. It generated 1,000 samples on 243 dates in the
-configured nine-factor order. Its EUR rate array differs from the saved
-same-source INGOT EUR rate array by at most `1.33e-15`, confirming the earlier
-path artifact is reproducible to floating-point roundoff through the entrypoint.
-No code or model parameters were changed; no native outputs were used at
-runtime and no native-parity claim is added.
-
-## Direct native state, Sobol and numeraire replay
-
-The native scenario CSV does not contain LGM states. To expose them, one more
-run used the existing ORE diagnostic executable and a separate copy of the
-original `Examples/Exposure/Input` and `Examples/Input` trees. The only input
-change was an `amcPathDataOutput` destination under the simulation analytic;
-`ore_ccs.xml` otherwise retained its source analytics, while
-`simulation_ccs.xml` remained byte-identical to the pinned input
-(`e2d7c6c321514c654616b55c562689436d3030b79ce886ddf4a6dd5a96b9fe8e`). The
-original pinned `ore_ccs.xml` SHA-256 was
-`d2e4f19e20ef226f4b197471bb40be35a02df6fd3631384a4923db7c37429ed4`; its
-temporary copy adds only the path-data output destination. The
-run took 33.28 seconds. The ordinary scenario-data output is byte-identical to
-the previous native artifact (SHA-256
-`fec9268d8a2721031ed5119387932f9c9229856a97bbb7e6aa3a508c57fc269d`). The
-optional Boost `PathData` archive is outside the repository at
-`/private/tmp/ingot-native-state-capture-20261208/Examples/Exposure/Output/ccs/amc-path-data.bin`
-with SHA-256 `6b15351a210e5e57712f71124bcab6ba7f4950d83f4df70441929ea5196b4a2b`.
-It contains five direct IR state arrays, 243 dates including time zero and
-1,000 samples. Native sample slots 0 through 999 match INGOT path IDs 0 through
-999. No native data was added to INGOT runtime or test fixtures.
-
-The run used the same existing binary described above: pinned ORE source HEAD
-`bf423b2bfe863914618ff8062a28c58038a0d0ab`, with local diagnostic-print
-changes in the working tree, dynamically linked to QuantLib 1.41. No native
-rebuild was performed. The raw-source INGOT curve and Sobol replay used
-QuantLib 1.44. This checks the path mapping and formulas across the existing
-binary/library boundary; it is not a same-library native calibration replay.
-
-Source configuration and call path determine the replay dimensions:
-`simulation_ccs.xml` orders factors `IR:EUR`, `IR:USD`, `IR:GBP`, `IR:CHF`,
-`IR:JPY`, `FX:USDEUR`, `FX:GBPEUR`, `FX:CHFEUR`, `FX:JPYEUR`; it requests
-Sobol Brownian bridge, seed 42 and 1,000 samples. ORE defaults missing
-ordering to `Steps` and direction integers to Joe-Kuo D7. The omitted process
-day counter defaults to Actual/Actual ISDA.
-`TimeStepsPerYear` is absent, so `ScenarioGeneratorBuilder` builds the minimum
-process grid and merges the 242 configured valuation dates, giving 242
-transitions. The first process state/factor is EUR IR. Under the configured
-LGM measure its drift is zero; exact discretization uses the covariance square
-root, whose first Cholesky row loads only Brownian coordinate zero. The source
-relation for each transition is therefore
-`epsilon[step,path] = (x[step+1,path] - x[step,path]) / sqrt(delta_zeta)`.
-The source trace is the pinned engine's `ScenarioGeneratorData` defaults and
-XML parsing (`OREAnalytics/orea/scenario/scenariogeneratordata.hpp:54-57`,
-`scenariogeneratordata.cpp:102-134`), merged process grid
-(`OREAnalytics/orea/scenario/scenariogeneratorbuilder.cpp:58-66`), Brownian
-bridge generation (`QuantLib/ql/models/marketmodels/browniangenerators/sobolbrowniangenerator.cpp:133-190`,
-`QuantLib/ql/methods/montecarlo/brownianbridge.hpp:107-140`), exact covariance
-root (`QuantExt/qle/processes/crossassetstateprocess.cpp:631-650` and
-`784+`; `QuantExt/qle/models/crossassetanalytics.cpp:210-215`), and LGM
-numeraire (`QuantExt/qle/models/lgm.hpp:205-210`).
-
-| Same-path comparison | Result |
-| --- | ---: |
-| Direct native EUR state vs saved INGOT EUR state, RMSE | `7.428459e-5` |
-| Direct native EUR state vs saved INGOT EUR state, max abs | `9.669723e-4` |
-| Direct native EUR state vs saved INGOT EUR state, correlation | `0.9999982711` |
-| Recovered native normal vs QL 1.44 Sobol factor 0, correlation | `0.9999999999981` |
-| Recovered normal vs QL 1.44 stream, RMSE / max abs | `2.7273e-6 / 1.7587e-5` |
-| QL bridge replay with native logged alpha vs direct native state, RMSE / max abs | `1.1536e-7 / 5.1091e-7` |
-| QL bridge replay with INGOT alpha vs direct native state, RMSE / max abs | `7.4438e-5 / 9.6697e-4` |
-
-The native alpha schedule available from the debug log is rounded to six
-significant digits. That rounding accounts for the recovered-normal residual:
-using those printed alphas, a direct replay of the first EUR state is within
-`5.11e-7` at worst. Using INGOT's independently fitted QL 1.44 alpha schedule
-with the same QL Sobol coordinates reproduces the observed native-to-INGOT
-state difference. The random stream, first-factor ordering, Brownian bridge
-mapping and EUR LGM state transition therefore match; no correction to that
-coordinate mapping or state transition is supported.
-
-The native `PathData` state was also checked against ORE's numeraire saved in
-the scenario CSV using the pinned LGM identity
-`N(t,x) = exp(H(t) x + 0.5 H(t)^2 zeta(t)) / D(t)`. `D(t)` came from the raw
-source-selected EUR simulation curve independently rebuilt by INGOT. With the
-six-significant-digit native alpha log, formula residuals are relative RMSE
-`5.84e-7` and maximum `1.31e-6`; inversion of native numeraire recovers the
-direct native state with RMSE `4.51e-8` and maximum `8.68e-8`. This closes the
-earlier uncertainty about numeraire generation to the precision available
-from the rounded alpha log and the QL 1.44 curve rebuild.
-
-The remaining direct state residual is attributable to the different fitted
-alpha schedules, not state generation. Native used ORE's swaption-helper
-bootstrap with QuantLib 1.41; INGOT fitted the same raw source basket with
-QuantLib 1.44 and its analytic calibration kernel. The evidence cannot
-separate library-version effects from calibration-engine differences. The
-next decisive comparison is a full-precision native alpha/parameter dump and
-a same-QuantLib calibration replay on the exact source-selected market. No
-state-derived fit, parameter adjustment or tolerance change was made, and no
-native outputs were fed back into INGOT.
-
-## Full-precision calibration follow-up
-
-The existing native log does not contain a higher-precision alpha source. The
-EUR calibration rows call `getCalibrationDetails()` in pinned
-`OREData/ored/model/utilities.cpp`; it evaluates the model alpha just before
-each expiry, then writes it with `std::setprecision(6)`. For this piecewise
-constant schedule those observations identify the segment alpha, but only to
-six significant digits. The successful `LgmBuilder` path labels a second
-identical calibration-details table “Parameter details”; it does not emit the
-full parameter vector. The generated `todaysmarketcalibration.csv` has no LGM
-alpha fields. Thus the values in the earlier table remain rounded native
-observations, not full-precision fitted parameters.
-
-The EUR fit uses the same 11 source expiries from 1Y through 19Y. ORE resolves
-the model under the `collateral_inccy` calibration configuration; its log
-shows `SwaptionVol(EUR)` falling back to the `default` configuration. The
-first helper is 1Y×19Y, ATM, `Euribor6M`, Actual/360, with zero shift. The
-native target vols run from `0.0078458` at 1Y×19Y through `0.00725677` at
-19Y×1Y; model and market prices agree at the printed precision and reported
-EUR calibration RMSE is `8.99339e-14`. INGOT uses the same source-selected
-quotes and expiry schedule; its independent 55-instrument cross-currency
-basket reprices its targets with maximum price residual `1.64e-13`. The
-available source and report records show no helper-date, index, quote,
-curve-role, or target-price mismatch at their published precision. They do
-not establish that the two optimizers or QuantLib versions produce identical
-parameter doubles.
-
-The remaining alpha differences are concentrated at the terminal segment.
-For the first ten segments, the maximum absolute difference between the
-six-digit ORE values and INGOT QL 1.44 is `1.25651e-5` (`0.1175%` of the
-native logged value). The terminal segment differs by `2.04709e-4` (`2.2848%`);
-the all-segment RMS absolute difference is `6.23244e-5`. Because ORE's
-printed values are rounded, these figures are comparisons to rounded
-observations and should not be read as exact parameter errors.
-
-I checked whether the existing ORE 1.8.15 / QuantLib 1.41 executable could
-provide the missing precision without rebuilding it. Its Mach-O executable
-and libraries contain no DWARF debug information (`dwarfdump --debug-info`
-reports empty sections). A debugger breakpoint by the scenario-generator
-symbol did not resolve within about 50 seconds, so no additional native
-process was launched and no fitted values were extracted from scenario output.
-The existing QL 1.41 binary is therefore
-not a usable same-library calibration harness by itself. No QL 1.41 Python
-binding or standalone calibration harness is present in the available
-environment.
-
-There is no source-derived correction supported by this evidence. The bounded
-next experiment is a temporary, source-identical ORE diagnostic that prints
-the EUR parameter values at full precision, plus an INGOT calibration replay
-against the same basket compiled with the pinned QL 1.41 libraries. Comparing
-that fit with the existing QL 1.44 fit would separate library-version effects
-from calibration-engine differences without using path states to fit
-parameters. This requires a diagnostic build or harness linked to the pinned
-QL 1.41 libraries. This follow-up did not modify model code or numerical
-tolerances.
+No source-derived code change is justified by this comparison. The remaining
+experiment needed to attribute the calibration pricing difference is to run
+the INGOT calibration objective against the same QL 1.41 library and resolved
+native helper construction. No QL 1.41 Python binding was available, and
+building a new binding or broader ORE target was outside this bounded task.
+Native XVA/report parity remains unclaimed; this work resolves the alpha and
+path-generation diagnosis only.
