@@ -1,9 +1,12 @@
 """Scoped netting exposure and CVA diagnostics for active collateral ledgers."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Mapping
 
-from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
+from ingot.reports.exposure import (
+    rows_from_deflated_profile, render_netting_exposure, native_float_exposure_profile,
+)
 from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 
 
@@ -36,6 +39,11 @@ def render_active_csa_diagnostic_reports(
             profile, discount_factors=discount_factors, discount_reference=discount_reference,
             contract_maturity=netting_maturities[net], key=net, netting=True, expected_collateral=expected,
         )
+        # ORE exposes float32-stored EPE/ENE, while PFE and Basel
+        # quantities stay independently accumulated doubles.
+        published = native_float_exposure_profile(profile)
+        rows = tuple(replace(row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i]))
+                     for i, row in enumerate(rows))
         reports[f"exposure_nettingset_{net}_diagnostic.csv"] = render_netting_exposure(
             profile.dates[0], profile.dates[-1], profile.currency, rows)
         fields = {key: None for key in XVA_FIELDS}

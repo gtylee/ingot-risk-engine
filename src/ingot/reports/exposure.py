@@ -1,12 +1,13 @@
 """ORE-format trade and netting-set exposure row contracts."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from math import isfinite
 from typing import Mapping, Sequence
 
 import QuantLib as ql
+import numpy as np
 
 from ingot.conventions.daycounts import year_fraction
 from ingot.exposure.kernels import DeflatedExposureProfiles, ExposureProfiles
@@ -73,6 +74,13 @@ def render_trade_exposure(asof: date, maturity: date, currency_code: str,
 def render_netting_exposure(asof: date, maturity: date, currency_code: str,
                             rows: Sequence[ExposureRow]) -> str:
     return _render(asof, maturity, currency_code, rows, NET_FIELDS, "NettingSet")
+
+
+
+def native_float_exposure_profile(profile: DeflatedExposureProfiles) -> DeflatedExposureProfiles:
+    """ORE's published float cube stores EPE/ENE, not PFE or Basel averages."""
+    return replace(profile, epe=tuple(float(np.float32(v)) for v in profile.epe),
+                   ene=tuple(float(np.float32(v)) for v in profile.ene))
 
 
 def _rows_from_profile(

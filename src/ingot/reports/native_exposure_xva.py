@@ -21,6 +21,7 @@ from ingot.exposure.kernels import (
 )
 from ingot.reports.exposure import (
     rows_from_deflated_profile, render_netting_exposure, render_trade_exposure,
+    native_float_exposure_profile,
 )
 from ingot.reports.xva import TRADE_ABSENT, XVA_FIELDS, XvaRow, render_xva
 
@@ -121,13 +122,6 @@ class NativeInactiveCsaXvaReportInputs:
         object.__setattr__(self, "active_adjustments", active)
 
 
-def _published_profile(profile: DeflatedExposureProfiles) -> DeflatedExposureProfiles:
-    # ORE stores EPE/ENE in float exposure cubes, but calculates PFE and
-    # time-weighted Basel metrics from independently accumulated doubles.
-    return replace(profile, epe=tuple(float(np.float32(v)) for v in profile.epe),
-                   ene=tuple(float(np.float32(v)) for v in profile.ene))
-
-
 def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInputs) -> Mapping[str, str]:
     """Render native exposure and XVA CSV, grouped by source netting and trade."""
     if not isinstance(inputs, NativeInactiveCsaXvaReportInputs):
@@ -150,7 +144,7 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
             contract_maturity=maturity, key=key, netting=netting,
             expected_collateral=(t0, *((0.0,) * (len(dates) - 1))) if netting else None,
         )
-        published = _published_profile(profile)
+        published = native_float_exposure_profile(profile)
         rendered_rows = tuple(replace(
             row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i],
                              **({} if netting else {"AllocatedEPE": 0.0, "AllocatedENE": 0.0})))

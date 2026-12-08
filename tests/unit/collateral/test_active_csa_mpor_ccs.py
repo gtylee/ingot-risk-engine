@@ -281,3 +281,25 @@ def test_remuneration_uses_exact_configured_market_index_spelling():
     with pytest.raises(UnsupportedInputError, match="ambiguous"):
         _source_remuneration_ledger(market, terms, historical_fixings={},
                                     asof=asof, source_hashes=(("source","digest"),))
+
+
+def test_active_diagnostic_uses_native_float_epe_ene_but_double_basel():
+    """Native FloatNPVCube stores EPE/ENE before the report's cent rounding."""
+    import csv
+    from dataclasses import replace
+    from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
+
+    result = _synthetic_result()
+    profile = replace(result.exposure.profiles,
+        epe=(388570.515, *result.exposure.profiles.epe[1:]))
+    reports = render_active_csa_diagnostic_reports(
+        profiles_by_netting_set={"CPTY_A":profile},
+        adjustments_by_netting_set={"CPTY_A":result.adjustments},
+        netting_maturities={"CPTY_A":profile.dates[-1]},
+        expected_collateral_by_active_netting={"CPTY_A":result.exposure.expected_collateral},
+        discount_factors=(1.,)*len(profile.dates),discount_reference="EUR-OIS",
+        currency=profile.currency)
+    row = next(csv.DictReader(reports["exposure_nettingset_CPTY_A_diagnostic.csv"].splitlines()))
+    assert row["EPE"] == f"{float(np.float32(profile.epe[0])):.2f}"
+    assert row["BaselEE"] == f"{profile.epe[0]:.2f}"
+    assert row["EPE"] != row["BaselEE"]
