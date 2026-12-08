@@ -146,7 +146,7 @@ def build_original_exposure_ccs_xva(
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
-    This bounded route accepts source-defined inactive base-currency CSAs and 0W MPOR. All
+    This bounded route accepts source-defined inactive CSAs and 0W MPOR. All
     monthly path marks therefore close at the same exact grid date; no off-grid
     settlement cashflow enters the closeout interval. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity.

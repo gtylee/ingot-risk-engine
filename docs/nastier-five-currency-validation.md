@@ -153,3 +153,20 @@ unsupported with no published XVA. A typed synthetic rate/FX reset test
 also checks that ORE-style fixing updates do not freeze an as-of observation
 after the first scenario date. Explicitly resolved API as-of policy remains
 unchanged.
+
+### Inactive foreign collateral currency is inert
+
+The pinned native NettingSetDefinition::fromXML reads CSADetails only when
+ActiveCSAFlag is true. For the bounded unsecured zero-MPOR route, retain the
+explicit zero-MPOR and source shape checks but do not interpret the stored
+collateral currency or remuneration index as the reporting currency.
+
+A fresh raw-only counterfactual used four trades, three legal netting sets
+(two sharing a counterparty), 64 Sobol paths, 243 dates and seed 137. The
+only difference between native runs was the disabled CSA's currency/index:
+USD/FedFunds and GBP/SONIA instead of EUR/EONIA in two agreements. All 24
+economic CSVs were byte-identical (excluding the two timing reports).
+INGOT on the mutated inputs independently produced all seven XVA rows
+byte-identical; 61,956 raw and 46,467 net cube keys matched within one
+native float32 ULP plus CSV rounding, maximum difference 0.0039 in base
+currency. The explicit active-CSA guard is unchanged.

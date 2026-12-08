@@ -47,7 +47,7 @@ legacy boolean maps to `FlatFwd`). The resulting log-linear discount curve is
 used for conditional cashflow marks. It is kept separate from the full curve
 used to generate calibrated stochastic paths.
 
-The supported raw route has source-assigned netting sets, each bound to a single counterparty and an inactive base-currency CSA with zero MPOR.
+The supported raw route has source-assigned netting sets, each bound to a single counterparty and an inactive CSA with zero MPOR (stored collateral currency and remuneration index are not consumed for unsecured books).
 Default and closeout dates therefore coincide on the exact monthly grid, with
 an empty paid-flow ledger. Off-grid payment dates remain handled in the
 conditional marks: a payment contributes while its date is after valuation

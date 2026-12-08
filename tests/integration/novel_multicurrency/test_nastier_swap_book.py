@@ -259,7 +259,7 @@ def validate_active_scope(a,b):
     manifest = json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
     assert manifest["complete"] is False
     _deterministic(a,b)
-    reason = "CCS XVA route supports only inactive base-currency CSA with zero MPOR"
+    reason = "CCS XVA route supports only inactive CSA with zero MPOR"
     assert set(manifest["computed_report_files"]) == {"npv.csv","additional_results.csv","flows.csv"}
     for name in ("simulation","xva"):
         artifact, = (v for v in manifest["artifacts"] if v["name"]==name)

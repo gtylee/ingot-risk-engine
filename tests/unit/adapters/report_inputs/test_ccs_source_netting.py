@@ -71,3 +71,23 @@ def test_named_native_adjustments_fail_closed_even_with_disabled_flags(source,na
     root.write(assembly.entrypoint)
     with pytest.raises(UnsupportedInputError,match=f"name-driven adjustments: {name}"):
         adapter.source_netting_contract(assembly)
+
+
+def test_inactive_csa_terms_do_not_change_unsecured_netting_identity(source):
+    assembly, book, definitions = source
+    root = ET.parse(definitions)
+    for node, currency, index in zip(root.findall("./NettingSet"),
+                                    ("USD", "JPY", "CHF"),
+                                    ("USD-FedFunds", "JPY-TONAR", "CHF-SARON")):
+        node.find("./CSADetails/CSACurrency").text = currency
+        ET.SubElement(node.find("./CSADetails"), "Index").text = index
+    root.write(definitions)
+    selected = adapter.source_netting_contract(assembly)
+    assert selected.book is book
+    assert selected.counterparty_by_netting_set == {
+        "first": "counterparty-x", "second": "counterparty-x", "third": "counterparty-y"}
+    assert selected.sha256 == sha256(definitions.read_bytes()).hexdigest()
+    root.find("./NettingSet/ActiveCSAFlag").text = "true"
+    root.write(definitions)
+    with pytest.raises(UnsupportedInputError, match="only inactive CSA"):
+        adapter.source_netting_contract(assembly)

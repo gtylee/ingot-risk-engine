@@ -95,10 +95,14 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                 raise UnsupportedInputError("CCS portfolio netting set is not defined by source CSA file")
             details = _one(definition, "./CSADetails", "CCS CSA details")
             active_csa = (_one(definition, "./ActiveCSAFlag", "CCS CSA active flag").text or "").strip()
-            csa_currency = (_one(details, "./CSACurrency", "CCS CSA currency").text or "").strip()
+            # ORE's NettingSetDefinition::fromXML only consumes collateral
+            # currency and remuneration index when ActiveCSAFlag is true.
+            # Retain the existing source shape/zero-MPOR bounds, but the
+            # stored currency carries no economic meaning for unsecured trades.
+            _one(details, "./CSACurrency", "CCS CSA currency")
             mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
-            if (active_csa.casefold() != "false" or csa_currency.upper() != base or mpor != "0W"):
-                raise UnsupportedInputError("CCS XVA route supports only inactive base-currency CSA with zero MPOR")
+            if (active_csa.casefold() != "false" or mpor != "0W"):
+                raise UnsupportedInputError("CCS XVA route supports only inactive CSA with zero MPOR")
         if path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
         return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties)
