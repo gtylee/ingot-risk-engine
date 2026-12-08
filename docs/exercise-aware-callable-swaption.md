@@ -497,3 +497,25 @@ exercise history, cash or American fee/broken-coupon extensions remain
 outside this lane. The regression is opt-in:
 
 `INGOT_NATIVE_ORACLE=1 pytest tests/integration/novel_multicurrency/test_exercise_fee_book.py -q`
+
+### Source fixing cutoff
+
+Ordinary and scenario exercise paths consume the common source fixing loader,
+and all source-calibrated rates/FX marginal runs preflight that same policy
+before IR/FX calibration. With native implyTodaysFixings=Y, raw today and future
+observations do not enter the historical index state. With N, a loaded today
+fixing is rejected until the calibration graph represents its effect; explicit
+future fixing cutoffs remain unsupported. The independent enriched-date
+contractual diagnostic still requires genuine historical fixings where its
+kernel demands a resolved fixing, rather than substituting raw ignored data.
+
+A deliberately mutated raw native exercise book combines one physical European
+swaption with a live swap whose actual first fixing occurs on the as-of date.
+Native Y ignores injected raw .081 (today) and .093 (future) EURIBOR3M values.
+INGOT and independently executed native ORE produce the same two NPV rows,
+70 cashflow rows (maximum PV difference 2.01e-9), and 649 live swap
+same-path marks (maximum difference 0.0001). Derived coupon fixing values
+are -0.000123 and -0.001747 respectively, not the injected raw values.
+The identical source with N fails closed before publishing requested outputs,
+including direct ordinary pricing, rather than silently apply the wrong
+calibration convention.

@@ -19,7 +19,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_bermudan_observation_terms import native_observation_rollback_terms
@@ -234,7 +234,7 @@ def build_pricing_market_exercise_reports(assembly) -> PricingMarketExerciseRepo
     ids = [trade.get("id","") for trade in trades]
     if not trades or len(set(ids)) != len(ids) or any(not tid for tid in ids):
         raise ValueError("source exercise portfolio has missing or duplicate identities")
-    fixings = parse_global_fixings(fixing_bytes.decode("utf-8"))
+    fixings = load_exposure_fixings(assembly)
     npv, flows, additional, excluded = [], [], [], {}
     with source_curve_ql_state(assembly.asof,at_par_coupons=True):
         for trade in sorted(trades,key=lambda trade:trade.get("id")):

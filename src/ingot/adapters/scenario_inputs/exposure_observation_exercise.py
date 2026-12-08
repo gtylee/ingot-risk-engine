@@ -18,7 +18,7 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_bermudan_observation_terms import (
     native_observation_rollback_terms, native_wrapper_has_noncontractual_delivery,
@@ -134,7 +134,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
         raise ValueError("observation exercise report supports only unallocated unilateral CVA")
     quantile = float(xva_params.get("quantile", "0.95"))
     vol_surface, decay = _volatility_inputs(assembly, currency)
-    fixings = parse_global_fixings(files["fixingDataFile"].read_text())
+    fixings = load_exposure_fixings(assembly)
     resolver = dict(calendar_resolver=_calendar, day_counter_resolver=day_counter, index_resolver=make_index)
     live, options, flow_map, assignments, counterparties, exclusions, all_assignments = {}, {}, {}, {}, {}, {}, {}
     indices, fixing_days = {}, {}
@@ -206,7 +206,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     bound = build_lgm_swap_path_bindings(all_flows, market,
         ibor_indices={key:indices[key] for key in live_indices},
         fixing_days_by_leg={key:fixing_days[key] for key in active_legs},
-        observed_fixings={key:value for key,value in fixings.items() if key[1] <= asof})
+        observed_fixings=fixings)
     underlying_marks = price_lgm_swap_path_marks(bound).marks
     exercises, marks, trade_models = {}, {}, {}
     count = len(market.paths.path_ids)

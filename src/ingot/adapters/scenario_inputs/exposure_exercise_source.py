@@ -18,7 +18,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_physical_exercise_trade
 from ingot.adapters.scenario_inputs.exercise_event_market import enriched_grid, independent_exercise_market
@@ -147,10 +147,10 @@ def build_source_exercise_exposure(
     grid = enriched_grid(source_market, event_dates)
     training = independent_exercise_market(source_market, grid, seed=training_seed, count=training_count)
     evaluation = independent_exercise_market(source_market, grid, seed=evaluation_seed, count=evaluation_count)
-    fixings = parse_global_fixings(files["fixingDataFile"].read_text())
+    fixings = load_exposure_fixings(assembly)
     def observed(underlying):
         return {day: value for (index, day), value in fixings.items()
-                if index == underlying.projection_index_id and day <= asof}
+                if index == underlying.projection_index_id}
     option_values = {}
     dates = grid.calendar_dates
     shape = (len(dates), evaluation_count)
