@@ -125,10 +125,87 @@ coupon and fee ledgers, nonzero standalone long CVA/DVA, exact zero netted
 opposite-position exposure and XVA, and independent cashflow accumulation and
 survival-decrement checks through the common closeout route.
 
-The independently trained one-state slice requires no future stochastic
-fixing before notice for a retained coupon; such configurations need a
-fixing-state-aware conditional regression or another exercise engine. Partial
-exercise, cash settlement, American exercise, nonrepresented lifecycle terms,
-whole CallableSwap live-leg integration, original source-calibrated swaption
-portfolio and native report parity remain outside this validated slice. No
-native ORE executable is invoked.
+The regression now adds one observed pre-notice coupon fixing to the state
+when it is already known and retained by one exercise choice. It never uses
+a future fixing in a past regression. Multiple simultaneously retained
+stochastic fixing state features remain outside the supported scope.
+
+## Original Exposure swaption physical subset diagnostic
+
+`build_source_exercise_exposure()` consumes the unchanged original
+`ore_swaption.xml` portfolio and source market/calibration inputs. It first
+fits the original full rates/FX marginal (79 source calibration parameters),
+then uses the domestic single-factor LGM marginal on two independently seeded
+PCG64 streams. It **preserves the 82 exact original quarterly observation
+dates** and augments them to 349 contractual event dates for exercise, coupon
+fixing, premium and payment chronology. The enriched dates can extend beyond
+the final observation when contractual obligations mature later. The source
+conditional moving-tenor curve recipe, currency, clocks and index bindings
+are retained. This deliberately does not reproduce native Sobol path IDs.
+
+The source result values eight trades: the five physical European/Bermudan
+or callable option contracts and the three linear swaps. The ordinary physical
+option does not reverse the source legs on long exercise; a `CallableSwap`
+uses the source live swap plus its signed exercise option. The premium is
+unconditional, paid on its own contractual date independently of exercise.
+The five cash-settled or American options are returned as named exclusions.
+CPTY_B is complete (the source swap and short swaption); CPTY_A is explicitly
+a partial netting-set subset. The inactive-CSA credit calculation uses the
+actual selected raw hazard quotes and recovery, not synthetic credit. DVA is
+zero because only CVA is activated in this source entrypoint.
+
+The API publishes raw and deflated EPE/ENE/PFE and unilateral CVA on the
+original observation dates, with the signed cashflow ledger kept on the
+explicit enriched event dates. Payment IDs and a separate enriched-date
+numeraire are carried for downstream reconciliation. This is an API diagnostic,
+not a completed ORE XML CLI/report gate.
+
+The native `OptionWrapper::initialise` maps each contractual exercise date to
+the next available valuation date via `lower_bound`, then compares live
+underlying value with the native continuation at that effective observation.
+The independent diagnostic instead exercises on the exact contractual date.
+It also uses a source-calibrated frozen policy, not the native per-scenario
+instrument engine. Consequently, native simulation/exercise cube equality
+must not be claimed even when the independent calculation is economical.
+
+Partial exercise, cash settlement, American exercise, exact native effective
+exercise timing/fixing replay, and complete original portfolio/report parity
+remain open. No reference output is consumed at runtime.
+
+### Recorded independent comparison, 8 December 2026
+
+Two fresh native executable runs in separate raw-only scratch trees were
+performed: unchanged market and portfolio inputs with NPV/cashflow enabled
+only (0.30 seconds), and simulation/XVA enabled only with `Samples` reduced
+from 1,000 to 128 (21.56 seconds). These are comparison outputs only, never
+construction inputs. The independent enriched-event run used 2,048 training
+and 2,048 evaluation paths and took 96.89 seconds, including source
+calibration. Comparison in EUR:
+
+| Trade | Fresh native deterministic NPV | Fresh native simulation t0 signed mark | Independent fitted t0 |
+|---|---:|---:|---:|
+| ForwardSwap | 383,319 | 382,901 | 382,895 |
+| EuropeanSwaptionPhysical | 1,058,929 | 1,058,683 | 1,085,109 |
+| EuropeanSwaptionPhysicalPremium | 12,544 | 12,299 | 38,725 |
+| BermudanSwaptionPhysical | 1,156,635 | 1,156,405 | 1,172,347 |
+| Swap | 8,418,073 | 8,393,642 | 8,393,388 |
+| Swaption | -7,381,161 | -7,356,565 | -7,462,131 |
+| ShortSwap | 1,036,946 | 1,037,111 | 1,037,111 |
+| CallableSwap | 1,036,913 | 1,037,077 | 931,257 |
+
+Held-out stopping-payoff means (standard error) were EUR 982,040 (48,750)
+for the physical European, EUR 1,065,284 (48,919) for the physical Bermudan,
+and -EUR 7,399,559 (63,712) for the short European. All five original
+Bermudan exercise choices were selected on some held-out paths. The
+complete CPTY_B netting-set CVA was EUR 5,622.45 versus native EUR 6,149.53;
+a separate 128/128 independent run produced EUR 7,731.75. The CPTY_A
+subset CVA was EUR 309,905.39 and cannot be compared to the full native
+CPTY_A netting result. The sample variability and native effective-date
+exercise and pricing-engine differences remain material; these observations
+are not an economic or strict acceptance. No output-driven fitting was done.
+
+Reproduction of the original-input path route is opt-in:
+`INGOT_EXERCISE_SOURCE=1 pytest tests/integration/test_source_exercise_exposure.py`.
+Set `INGOT_ORE_EXAMPLES` to the original ORE Examples directory if it is not
+at the developer default. The independent diagnostic does not read native
+Outputs or ExpectedOutput; the native comparison is a separate external run.

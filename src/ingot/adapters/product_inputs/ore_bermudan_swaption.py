@@ -259,6 +259,48 @@ def _option_node(root: ET.Element | str | bytes) -> tuple[ET.Element, ET.Element
     return data, option
 
 
+def resolve_fixed_ibor_underlying(data: ET.Element, *,
+        calendar_resolver: Callable[[str], ql.Calendar],
+        day_counter_resolver: Callable[[str], ql.DayCounter],
+        index_resolver: Callable[[str], ql.IborIndex],
+        reverse_option_legs_for_long: bool = False) -> BermudanUnderlying:
+    """Resolve the fixed/Ibor leg contract shared by swaps and swaptions."""
+    legs = data.findall("LegData")
+    if len(legs) != 2:
+        raise ValueError("ORE CallableSwapData needs exactly one fixed and one floating leg")
+    resolved = [_leg(leg, calendar_resolver=calendar_resolver,
+                     day_counter_resolver=day_counter_resolver, index_resolver=index_resolver)
+                for leg in legs]
+    fixed = next((leg for leg in resolved if leg["kind"] == "Fixed"), None)
+    floating = next((leg for leg in resolved if leg["kind"] == "Floating"), None)
+    if fixed is None or floating is None:
+        raise ValueError("ORE CallableSwapData needs one fixed and one floating leg")
+    index = floating["index"]
+    currency = fixed["currency"].upper()
+    if currency != floating["currency"].upper() or currency != index.currency().code().upper():
+        raise ValueError("ORE fixed, floating and explicit Ibor index currencies must match")
+    if fixed["payer"] == floating["payer"]:
+        raise ValueError("ORE fixed and floating legs must have opposite payer directions")
+    if not fixed["rates"]:
+        raise ValueError("ORE fixed coupon rate schedule is empty")
+
+    return BermudanUnderlying(
+        start=date(min(fixed["schedule"][0], floating["schedule"][0]).year(),
+                   min(fixed["schedule"][0], floating["schedule"][0]).month(),
+                   min(fixed["schedule"][0], floating["schedule"][0]).dayOfMonth()),
+        end=date(max(fixed["schedule"][-1], floating["schedule"][-1]).year(),
+                 max(fixed["schedule"][-1], floating["schedule"][-1]).month(),
+                 max(fixed["schedule"][-1], floating["schedule"][-1]).dayOfMonth()),
+        payer=fixed["payer"], fixed_rate=fixed["rates"][0],
+        fixed_notionals=fixed["notionals"], floating_notionals=floating["notionals"],
+        index=index, schedule_calendar=floating["schedule"].calendar(),
+        fixed_schedule=fixed["schedule"], floating_schedule=floating["schedule"],
+        fixed_day_counter=fixed["day_counter"], floating_day_counter=floating["day_counter"],
+        fixed_rates=fixed["rates"], floating_gearings=floating["gearings"],
+        floating_spreads=floating["spreads"], payment_convention=ql.Unadjusted,
+        projection_index_id=floating["index_name"], reverse_option_legs_for_long=reverse_option_legs_for_long)
+
+
 def resolve_ore_callable_swaption(
         xml: ET.Element | str | bytes, *,
         calendar_resolver: Callable[[str], ql.Calendar],
@@ -285,40 +327,9 @@ def resolve_ore_callable_swaption(
     if style == "European" and len(exercise_dates) != 1:
         raise ValueError("ORE European CallableSwapData requires exactly one exercise date")
 
-    legs = data.findall("LegData")
-    if len(legs) != 2:
-        raise ValueError("ORE CallableSwapData needs exactly one fixed and one floating leg")
-    resolved = [_leg(leg, calendar_resolver=calendar_resolver,
-                     day_counter_resolver=day_counter_resolver, index_resolver=index_resolver)
-                for leg in legs]
-    fixed = next((leg for leg in resolved if leg["kind"] == "Fixed"), None)
-    floating = next((leg for leg in resolved if leg["kind"] == "Floating"), None)
-    if fixed is None or floating is None:
-        raise ValueError("ORE CallableSwapData needs one fixed and one floating leg")
-    index = floating["index"]
-    currency = fixed["currency"].upper()
-    if currency != floating["currency"].upper() or currency != index.currency().code().upper():
-        raise ValueError("ORE fixed, floating and explicit Ibor index currencies must match")
-    if fixed["payer"] == floating["payer"]:
-        raise ValueError("ORE fixed and floating legs must have opposite payer directions")
-    if not fixed["rates"]:
-        raise ValueError("ORE fixed coupon rate schedule is empty")
-
-    underlying = BermudanUnderlying(
-        start=date(min(fixed["schedule"][0], floating["schedule"][0]).year(),
-                   min(fixed["schedule"][0], floating["schedule"][0]).month(),
-                   min(fixed["schedule"][0], floating["schedule"][0]).dayOfMonth()),
-        end=date(max(fixed["schedule"][-1], floating["schedule"][-1]).year(),
-                 max(fixed["schedule"][-1], floating["schedule"][-1]).month(),
-                 max(fixed["schedule"][-1], floating["schedule"][-1]).dayOfMonth()),
-        payer=fixed["payer"], fixed_rate=fixed["rates"][0],
-        fixed_notionals=fixed["notionals"], floating_notionals=floating["notionals"],
-        index=index, schedule_calendar=floating["schedule"].calendar(),
-        fixed_schedule=fixed["schedule"], floating_schedule=floating["schedule"],
-        fixed_day_counter=fixed["day_counter"], floating_day_counter=floating["day_counter"],
-        fixed_rates=fixed["rates"], floating_gearings=floating["gearings"],
-        floating_spreads=floating["spreads"], payment_convention=ql.Unadjusted,
-        projection_index_id=floating["index_name"], reverse_option_legs_for_long=True)
+    underlying = resolve_fixed_ibor_underlying(
+        data, calendar_resolver=calendar_resolver, day_counter_resolver=day_counter_resolver,
+        index_resolver=index_resolver, reverse_option_legs_for_long=True)
 
     if _bool(_text(option, "MidCouponExercise", required=False, default="false")):
         raise ValueError("ORE MidCouponExercise is unsupported; only whole-coupon Bermudan exercise is priced")

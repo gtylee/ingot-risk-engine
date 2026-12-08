@@ -8,8 +8,11 @@ unexercised option values or exercise of zero intrinsic value.
 from __future__ import annotations
 
 from hashlib import sha256
+from itertools import combinations_with_replacement
 
 import numpy as np
+
+from typing import Mapping
 
 from ingot.curve_views import curve_fingerprint
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
@@ -36,6 +39,35 @@ def conditional_fit(state: np.ndarray, values: np.ndarray, target: np.ndarray) -
     result = np.polynomial.polynomial.polyval((target - center) / scale, coefficients)
     if not np.isfinite(result).all():
         raise ValueError("LGM continuation regression produced nonfinite values")
+    return result
+
+
+def _condition_with_fixings(state, values, target, known_fixings, target_fixings):
+    """Include the one retained, already observed coupon fixing when needed."""
+    if not known_fixings:
+        return conditional_fit(state, values, target)
+    if len(known_fixings) != len(target_fixings) or len(known_fixings) > 1:
+        raise ValueError("exercise supports at most one known stochastic fixing per notice state")
+    train = np.column_stack((state, *known_fixings))
+    test = np.column_stack((target, *target_fixings))
+    if not np.isfinite(train).all() or not np.isfinite(test).all():
+        raise ValueError("exercise state and observed fixing must be finite")
+    center, scale = np.mean(train, axis=0), np.std(train, axis=0)
+    active = scale > 1e-14
+    if not active.any():
+        return np.full(len(test), np.mean(values))
+    x = (train[:, active] - center[active]) / scale[active]
+    y = (test[:, active] - center[active]) / scale[active]
+    # Two-dimensional quadratic basis with a rank-aware linear fallback.
+    terms = [()] + [(k,) for k in range(x.shape[1])]
+    if len(train) >= 2 * (len(terms) + 3):
+        terms += list(combinations_with_replacement(range(x.shape[1]), 2))
+    def design(matrix):
+        return np.column_stack([np.prod(matrix[:, term], axis=1) for term in terms])
+    fit, *_ = np.linalg.lstsq(design(x), values, rcond=1e-10)
+    result = design(y) @ fit
+    if not np.isfinite(result).all():
+        raise ValueError("exercise fixing-state regression produced nonfinite continuation")
     return result
 
 
@@ -111,7 +143,10 @@ def validate_training_market(training: LgmScenarioMarket, evaluation: LgmScenari
 
 def apply_exercise_policy(training_states: np.ndarray, training_intrinsic: np.ndarray,
                           evaluation_states: np.ndarray, evaluation_intrinsic: np.ndarray,
-                          event_rows: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                          event_rows: tuple[int, ...], *,
+                          training_fixings: Mapping[tuple[int, int], tuple[np.ndarray, ...]] | None = None,
+                          evaluation_fixings: Mapping[tuple[int, int], tuple[np.ndarray, ...]] | None = None,
+                          ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return held-out deflated marks, selected events, and realized stopping payoffs.
 
     The state matrices are date/path ordered. Intrinsic matrices are
@@ -131,6 +166,18 @@ def apply_exercise_policy(training_states: np.ndarray, training_intrinsic: np.nd
             or not np.isfinite(train_immediate).all() or not np.isfinite(test_immediate).all()
             or np.any(train_immediate < 0) or np.any(test_immediate < 0)):
         raise ValueError("exercise policy requires aligned nonnegative deflated intrinsic matrices")
+    training_fixings = training_fixings or {}
+    evaluation_fixings = evaluation_fixings or {}
+    if set(training_fixings) != set(evaluation_fixings):
+        raise ValueError("training and evaluation need the same observed-fixing state definition")
+
+    def predict(row, event, future, on_training=False):
+        known = training_fixings.get((row, event), ())
+        if on_training:
+            return _condition_with_fixings(train_state[row], future, train_state[row], known, known)
+        observed = evaluation_fixings.get((row, event), ())
+        return _condition_with_fixings(train_state[row], future, test_state[row], known, observed)
+
     train_payoffs = np.zeros_like(train_immediate)
     test_values = np.zeros_like(test_immediate)
     decisions = np.zeros_like(test_immediate, dtype=bool)
@@ -142,10 +189,8 @@ def apply_exercise_policy(training_states: np.ndarray, training_intrinsic: np.nd
             future_cash = train_cont
         else:
             future_cash = train_payoffs[event + 1]
-            train_cont = np.maximum(conditional_fit(train_state[row], future_cash,
-                                                      train_state[row]), 0.0)
-            test_cont = np.maximum(conditional_fit(train_state[row], future_cash,
-                                                     test_state[row]), 0.0)
+            train_cont = np.maximum(predict(row, event+1, future_cash, on_training=True), 0.0)
+            test_cont = np.maximum(predict(row, event+1, future_cash), 0.0)
         train_exercise = exercise_decisions(train_immediate[event], train_cont)
         train_payoffs[event] = np.where(train_exercise, train_immediate[event], future_cash)
         decisions[event] = exercise_decisions(test_immediate[event], test_cont)
@@ -155,8 +200,7 @@ def apply_exercise_policy(training_states: np.ndarray, training_intrinsic: np.nd
     for row in range(event_rows[-1] + 1):
         event = int(np.searchsorted(event_rows, row, side="left"))
         marks[row] = (test_values[event] if row == event_rows[event] else
-                      np.maximum(conditional_fit(train_state[row], train_payoffs[event],
-                                                 test_state[row]), 0.0))
+                      np.maximum(predict(row, event, train_payoffs[event]), 0.0))
     selected = np.full(test_state.shape[1], -1, dtype=int)
     realized = np.zeros(test_state.shape[1], dtype=float)
     for event in range(n_events):

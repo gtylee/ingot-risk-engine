@@ -116,7 +116,7 @@ def price_lgm_exercise_paths(
                          for i in range(len(underlying.floating_notionals)))
     fixed_pay_dates = tuple(_pydate(coupon.date()) for coupon in fixed_coupons)
     pay_dates = tuple(_pydate(coupon.date()) for coupon in floating_coupons)
-    if any(day not in date_index for day in (*fixed_pay_dates, *pay_dates)):
+    if any(day > asof and day not in date_index for day in (*fixed_pay_dates, *pay_dates)):
         raise ValueError("each callable swap coupon payment date must be an exact scenario grid date")
     relevant_coupons = {i for i in range(len(fixing_dates))
                         if pay_dates[i] > asof and any(
@@ -206,20 +206,32 @@ def price_lgm_exercise_paths(
     swap_mark, realized_rates, intrinsic = market_cashflows(market)
     training = market if training_market is None else training_market
     if training_market is not None:
-        # The bounded one-state regression cannot condition a pre-notice mark
-        # on a path-dependent fixing already set for a retained coupon. Such
-        # exercise windows need a fixing-state augmentation, not a silent
-        # approximation. Known historical fixings remain deterministic inputs.
-        if any(asof < fixing_dates[i] < notice and floating[i] >= _date(notice)
-               for notice in notices for i in relevant_coupons):
-            raise ValueError("independent one-state exercise policy cannot condition on pre-notice realized fixings")
         validate_training_market(training, market, currency, projection_index)
-        _, _, training_intrinsic = market_cashflows(training)
+        _, train_rates, training_intrinsic = market_cashflows(training)
     else:
         training_intrinsic = intrinsic
+        train_rates = realized_rates
+
+    # A contractual fixing can precede its notice. Preserve the observed
+    # rate in the regression state if that coupon is retained on exercise;
+    # do not look ahead to fixings not yet known at the valuation date.
+    def observed_fixing_state(rates):
+        features = {}
+        for event, notice in enumerate(notices):
+            candidates = [i for i in relevant_coupons
+                          if asof < fixing_dates[i] < notice and floating[i] >= _date(notice)]
+            if len(candidates) > 1:
+                raise ValueError("exercise supports at most one known stochastic fixing per notice state")
+            for i in candidates:
+                for row in range(date_index[fixing_dates[i]], event_rows[event]):
+                    features[(row, event)] = (rates[i],)
+        return features
+
     deflated, exercised, stopping_payoffs = apply_exercise_policy(
         training.paths.rate_states[currency], training_intrinsic,
         market.paths.rate_states[currency], intrinsic, event_rows,
+        training_fixings=observed_fixing_state(train_rates),
+        evaluation_fixings=observed_fixing_state(realized_rates),
     )
     grid_count = len(dates)
     numeraires = market.paths.numeraires[currency]

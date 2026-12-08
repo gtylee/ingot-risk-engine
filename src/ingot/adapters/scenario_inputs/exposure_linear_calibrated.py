@@ -53,7 +53,8 @@ def build_exposure_linear_calibrated_run(
     never inferred from calibration alone.
     """
     assembly = assemble_exposure_market(Path(ore_xml), include_simulation_index_curves=True)
-    supported = frozenset({"FxForward", "FxOption", "ForwardRateAgreement", "Swap", "CapFloor"})
+    supported = frozenset({"FxForward", "FxOption", "ForwardRateAgreement", "Swap", "CapFloor",
+                           "Swaption", "CallableSwap"})
     if not assembly.product_types or not set(assembly.product_types) <= supported:
         raise UnsupportedInputError("rates/FX marginal requires a supported rates/FX portfolio")
     files = assembly.source_files

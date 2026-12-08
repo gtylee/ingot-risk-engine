@@ -1,0 +1,82 @@
+"""Resolve ordinary and callable ORE physical exercise contracts and premiums."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from math import isfinite
+from typing import Callable
+from xml.etree import ElementTree as ET
+
+import QuantLib as ql
+
+from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
+from ingot.adapters.product_inputs.ore_exercise import resolve_ore_exercise_terms
+from ingot.lifecycle.exercise import ExerciseLifecycleTerms, ExerciseSettlement, ExerciseStyle, SettlementMethod
+from ingot.products.bermudan_swaption import BermudanUnderlying
+
+
+@dataclass(frozen=True, slots=True)
+class PhysicalExerciseContract:
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    underlying: BermudanUnderlying
+    terms: ExerciseLifecycleTerms
+    long: bool
+    callable_swap: bool
+    premium_date: date | None = None
+    signed_premium: float = 0.0
+
+
+def resolve_ore_physical_exercise_trade(
+    trade: ET.Element, *, asof: date,
+    calendar_resolver: Callable[[str], ql.Calendar],
+    day_counter_resolver: Callable[[str], ql.DayCounter],
+    index_resolver: Callable[[str], ql.IborIndex],
+) -> PhysicalExerciseContract:
+    """Resolve only represented full-physical European/Bermudan source trades."""
+    trade_id = trade.get("id", "").strip()
+    netting_set = (trade.findtext("./Envelope/NettingSetId") or "").strip()
+    cp = (trade.findtext("./Envelope/CounterParty") or "").strip()
+    if not trade_id or not netting_set or not cp:
+        raise ValueError("exercise trade requires explicit identity, netting set and counterparty")
+    kind = trade.findtext("./TradeType")
+    if kind not in {"Swaption", "CallableSwap"}:
+        raise ValueError("exercise source must be a Swaption or CallableSwap")
+    data = trade.find(kind + "Data")
+    if data is None or any(child.tag not in {"OptionData", "LegData"} for child in data):
+        raise ValueError("exercise data requires only represented OptionData and LegData")
+    option = data.find("OptionData")
+    if option is None or len(data.findall("OptionData")) != 1:
+        raise ValueError("exercise source requires exactly one OptionData")
+    for field in ("LongShort", "PremiumAmount", "PremiumCurrency", "PremiumPayDate"):
+        if len(option.findall(field)) > 1:
+            raise ValueError(f"exercise option repeats {field}")
+    terms = resolve_ore_exercise_terms(option, asof=asof, calendar_resolver=calendar_resolver)
+    if terms.settlement != ExerciseSettlement.PHYSICAL or terms.settlement_method != SettlementMethod.PHYSICAL_OTC:
+        raise ValueError("only physical OTC exercise is supported")
+    if terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
+        raise ValueError("American/non-European/Bermudan exercise is outside this source slice")
+    if terms.mid_coupon_exercise or terms.automatic_exercise or terms.payoff_at_expiry:
+        raise ValueError("mid-coupon, automatic or expiry-following exercise is unsupported")
+    if terms.notice_dates[0] <= asof:
+        raise ValueError("exercise history is required for notice at or before valuation date")
+    long_short = option.findtext("LongShort")
+    if long_short not in {"Long", "Short"}:
+        raise ValueError("exercise source requires Long or Short position")
+    underlying = resolve_fixed_ibor_underlying(
+        data, calendar_resolver=calendar_resolver, day_counter_resolver=day_counter_resolver,
+        index_resolver=index_resolver, reverse_option_legs_for_long=kind == "CallableSwap")
+    premium = tuple(option.findtext(field) for field in ("PremiumAmount", "PremiumCurrency", "PremiumPayDate"))
+    if any(value is not None for value in premium):
+        if not all(value is not None and value.strip() for value in premium):
+            raise ValueError("premium must supply amount, currency, and payment date")
+        amount, currency, payment = premium
+        signed = float(amount) * (-1 if long_short == "Long" else 1)
+        paydate = date.fromisoformat(payment)
+        if not isfinite(signed) or float(amount) < 0 or currency != underlying.currency:
+            raise ValueError("exercise premium must be finite nonnegative in underlying currency")
+    else:
+        paydate, signed = None, 0.0
+    return PhysicalExerciseContract(trade_id, cp, netting_set, underlying, terms,
+                                    long_short == "Long", kind == "CallableSwap", paydate, signed)

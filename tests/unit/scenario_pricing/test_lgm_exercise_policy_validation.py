@@ -184,21 +184,22 @@ def test_independent_policy_rejects_reused_scenarios_and_mismatched_models():
         _evaluate(underlying, terms, replace(independent, paths=wrong), evaluation)
 
 
-def test_one_state_policy_rejects_path_dependent_fixing_before_notice():
+def test_policy_conditions_on_observed_fixing_before_notice():
     underlying, terms = _contract(with_fee=False)
     lagged_index = ql.IborIndex("GBP-test-lagged", ql.Period("6M"), 2, ql.GBPCurrency(),
                                underlying.schedule_calendar, ql.ModifiedFollowing,
                                False, ql.Actual365Fixed())
     underlying = replace(underlying, index=lagged_index)
     # A retained coupon has already fixed, so the full Markov state must
-    # include that fixing until the notice. The one-state route fails closed.
+    # include that fixing until notice. The policy has a bounded augmented state.
     first_fixing = _pydate(underlying.index.fixingDate(underlying.floating_schedule[0]))
     dates = (first_fixing + timedelta(days=1), terms.notice_dates[1])
     changed = replace(terms, exercise_dates=dates, effective_exercise_dates=dates,
                       notice_dates=dates, option_payment_dates=dates)
     train, test = _market(underlying, changed, 10, 128), _market(underlying, changed, 11, 128)
-    with pytest.raises(ValueError, match="pre-notice realized fixings"):
-        _evaluate(underlying, changed, train, test)
+    values = _evaluate(underlying, changed, train, test)
+    assert values.independent_policy and np.isfinite(values.raw_marks).all()
+    assert set(values.exercise_event_by_path) >= {-1, 0, 1}
 
 
 def test_exercise_ledger_and_unilateral_credit_integration():
@@ -281,3 +282,24 @@ def test_exercise_ledger_and_unilateral_credit_integration():
             underlying, terms, trade_id="Buy", long=True, market=evaluation,
             projection_index=INDEX_NAME, calendar_resolver=lambda _: underlying.schedule_calendar)
         exercise_exposure_xva((diagnostic, sell), separate, {"Long": credit, "Short": credit})
+
+
+def test_known_fixing_augments_policy_mark_without_future_information():
+    from ingot.scenario_pricing.lgm_exercise_policy import apply_exercise_policy
+    train = np.zeros((3, 20))
+    test = np.zeros((3, 4))
+    training_rates = np.linspace(0.001, 0.02, 20)
+    evaluation_rates = np.array([0.005, 0.01, 0.015, 0.019])
+    train_intrinsic = (10000 * training_rates)[None, :]
+    test_intrinsic = (10000 * evaluation_rates)[None, :]
+    marks, events, payoffs = apply_exercise_policy(
+        train, train_intrinsic, test, test_intrinsic, (2,),
+        training_fixings={(1, 0): (training_rates,)},
+        evaluation_fixings={(1, 0): (evaluation_rates,)},
+    )
+    # Before the fixing is known, all paths have the same Markov state; after
+    # observation, the already-known coupon rate differentiates the option.
+    np.testing.assert_allclose(marks[0], train_intrinsic.mean(), rtol=0, atol=1e-10)
+    np.testing.assert_allclose(marks[1], test_intrinsic[0], rtol=0, atol=1e-10)
+    np.testing.assert_array_equal(payoffs, test_intrinsic[0])
+    assert (events == 0).all()
