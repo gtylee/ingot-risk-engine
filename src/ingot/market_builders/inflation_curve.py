@@ -50,13 +50,15 @@ def build_inflation_curve(
 
     The nominal curve is explicit and separate from the swap discount role.
     ZC has one net maturity exchange so the nominal discount cancels in its
-    helper; YoY calibration is a discounted multi-coupon swap.
+    helper; the source may explicitly select a different-currency nominal
+    curve. YoY calibration is a discounted multi-coupon swap and still
+    requires the index currency.
     """
     if kind not in {"ZC", "YY"}:
         raise ValueError("inflation recipe kind must be ZC or YY")
     if (not quotes or len({q.quote_id for q in quotes}) != len(quotes)
             or not isfinite(base_rate) or not isfinite(accuracy) or accuracy <= 0
-            or accuracy > 1e-8 or nominal_curve.currency != currency
+            or accuracy > 1e-8 or (kind == "YY" and nominal_curve.currency != currency)
             or nominal_curve.knots[0][0] != asof):
         raise ValueError("invalid inflation recipe or nominal curve")
     qasof = ql.Date.from_date(asof)

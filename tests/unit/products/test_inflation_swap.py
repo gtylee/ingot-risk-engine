@@ -30,16 +30,16 @@ def _history(asof, lag="2M"):
     return tuple(((start + ql.Period(i, ql.Months)).to_date(), 120 + i * 0.2) for i in range(25))
 
 
-def _bootstrap(name, ccy, kind, *, quotes=None, history=None):
+def _bootstrap(name, ccy, kind, *, quotes=None, history=None, nominal=None):
     asof = date(2025, 2, 5)
     return build_inflation_curve(
         curve_id="selected/" + kind, index_name=name, currency=ccy, asof=asof, kind=kind,
         observation_lag="2M", helper_lag="2M", day_count="ACT/ACT",
-        helper_day_count="30/360", helper_calendar="UK" if ccy == "GBP" else "TARGET",
+        helper_day_count="30/360", helper_calendar="UK" if ccy == "GBP" else ("ZAR" if ccy == "ZAR" else "TARGET"),
         helper_convention="ModifiedFollowing", interpolation="Flat", base_rate=0.01,
         accuracy=1e-12,
         quotes=quotes or tuple(InflationQuote(t, t, v) for t, v in (("1Y", .022), ("2Y", .025), ("5Y", .028))),
-        history=history or _history(asof), nominal_curve=_nominal(asof, ccy, "calibration"),
+        history=history or _history(asof), nominal_curve=nominal or _nominal(asof, ccy, "calibration"),
         seasonality=InflationSeasonality(date(2024, 1, 1), (1.01, 1/1.01, *(1.0,)*10)),
         extrapolate=True, provenance="synthetic-raw",
     )
@@ -66,6 +66,22 @@ def test_quote_bootstrap_and_detached_seasonal_curve(index, ccy, kind):
     assert bumped.knots[2:] == grid.curve.knots[2:]
     assert bumped.source_identity != grid.curve.source_identity
     assert grid.curve.history == built.curve.history
+
+
+def test_zc_explicit_foreign_nominal_identity_and_yy_currency_guard():
+    asof = date(2025, 2, 5)
+    local = _nominal(asof, "ZAR", "zar-calibration", .07)
+    foreign = _nominal(asof, "USD", "usd-calibration", .03)
+    first = _bootstrap("ZACPI", "ZAR", "ZC", nominal=local)
+    second = _bootstrap("ZACPI", "ZAR", "ZC", nominal=foreign)
+    assert first.curve.knots == second.curve.knots
+    assert first.nominal_curve_identity == local.resolve(asof).source_identity
+    assert second.nominal_curve_identity == foreign.resolve(asof).source_identity
+    assert first.nominal_curve_identity != second.nominal_curve_identity
+    assert second.max_abs_quote_residual < 1e-11
+    with pytest.raises(ValueError, match="invalid inflation recipe or nominal curve"):
+        _bootstrap("ZACPI", "ZAR", "YY", nominal=foreign)
+    assert ql.SouthAfrica().holidayList(ql.Date(1, 1, 2025), ql.Date(31, 12, 2025))
 
 
 def _terms(start, end, ccy, *, payer, notional=1e6, index=None, tenor="1Y"):

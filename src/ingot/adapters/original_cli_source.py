@@ -1,0 +1,74 @@
+"""Shared original run source inspection for capability-based reports."""
+from __future__ import annotations
+
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from ingot.ore_definitions.curves import CurvesRequest
+from ingot.adapters.report_inputs.curvebuilding_source_contracts import _inflation_mappings
+
+
+def _case_root(source: Path) -> Path:
+    return source.parent.parent if source.parent.name.casefold() == "input" else source.parent
+
+
+def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
+    setup = root.find("./Setup")
+    if setup is None:
+        return None
+    values = {node.get("name"): (node.text or "").strip()
+              for node in setup.findall("./Parameter")}
+    input_dir = Path(values.get("inputPath") or "Input")
+    if not input_dir.is_absolute():
+        input_dir = _case_root(source) / input_dir
+    portfolio_name = values.get("portfolioFile", "")
+    if not portfolio_name:
+        return None
+    portfolio = Path(portfolio_name)
+    if not portfolio.is_absolute():
+        portfolio = input_dir / portfolio
+    portfolio_root = ET.parse(portfolio.resolve()).getroot()
+    if portfolio_root.tag != "Portfolio":
+        return None
+    return portfolio_root
+
+
+def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
+    portfolio = _portfolio_root(source, root)
+    if portfolio is None:
+        return ()
+    return tuple((node.findtext("./TradeType") or "").strip().casefold()
+                 for node in portfolio.findall("./Trade"))
+
+
+def _cross_currency_swap_portfolio(source: Path, root: ET.Element) -> bool:
+    portfolio = _portfolio_root(source, root)
+    return portfolio is not None and any(
+        len({(leg.findtext("Currency") or "").strip().upper()
+             for leg in trade.findall("./SwapData/LegData")}) > 1
+        for trade in portfolio.findall("./Trade"))
+
+
+def configured_curvebuilding_scope(source: Path, root: ET.Element,
+                                   analytics: set[str], products: set[str]) -> bool:
+    """Select deterministic mixed linear/curves scope from the declared roles.
+
+    A zero-inflation curves-report object needs the source curves/portfolio
+    adapters rather than the ordinary one-trade kernels. The bounded builders
+    enforce their supported raw recipe and provenance; no case name chooses
+    this route.
+    """
+    if (analytics != {"npv", "cashflow", "curves"}
+            or products != {"swap", "forwardrateagreement"}):
+        return False
+    try:
+        request = CurvesRequest.from_ore_xml(source.read_bytes())
+        parameters = {n.get("name"): (n.text or "").strip()
+                      for n in root.findall("./Setup/Parameter")}
+        input_dir = Path(parameters.get("inputPath") or "Input")
+        if not input_dir.is_absolute():
+            input_dir = _case_root(source) / input_dir
+        market_file = input_dir / parameters["marketConfigFile"]
+        return bool(_inflation_mappings(market_file.read_bytes(), request.configuration))
+    except (OSError, ValueError, KeyError):
+        return False

@@ -8,6 +8,12 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.original_cli_source import (
+    _case_root, _portfolio_types, _cross_currency_swap_portfolio,
+    configured_curvebuilding_scope,
+)
+from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
+
 from ingot.reports.publication import (
     publish_report_generation, render_generation_receipt, report_filename,
 )
@@ -83,51 +89,10 @@ class OriginalCliReportBundle:
             f"{MANIFEST_FILENAME}")
 
 
-def _case_root(source: Path) -> Path:
-    return source.parent.parent if source.parent.name.casefold() == "input" else source.parent
-
-
 def _active_analytics(root: ET.Element) -> tuple[str, ...]:
     from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
     return tuple(read_ore_report_request(root).active_by_name)
-
-
-def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
-    setup = root.find("./Setup")
-    if setup is None:
-        return None
-    values = {node.get("name"): (node.text or "").strip()
-              for node in setup.findall("./Parameter")}
-    input_dir = Path(values.get("inputPath") or "Input")
-    if not input_dir.is_absolute():
-        input_dir = _case_root(source) / input_dir
-    portfolio_name = values.get("portfolioFile", "")
-    if not portfolio_name:
-        return None
-    portfolio = Path(portfolio_name)
-    if not portfolio.is_absolute():
-        portfolio = input_dir / portfolio
-    portfolio_root = ET.parse(portfolio.resolve()).getroot()
-    if portfolio_root.tag != "Portfolio":
-        return None
-    return portfolio_root
-
-
-def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
-    portfolio = _portfolio_root(source, root)
-    if portfolio is None:
-        return ()
-    return tuple((node.findtext("./TradeType") or "").strip().casefold()
-                 for node in portfolio.findall("./Trade"))
-
-
-def _cross_currency_swap_portfolio(source: Path, root: ET.Element) -> bool:
-    portfolio = _portfolio_root(source, root)
-    return portfolio is not None and any(
-        len({(leg.findtext("Currency") or "").strip().upper()
-             for leg in trade.findall("./SwapData/LegData")}) > 1
-        for trade in portfolio.findall("./Trade"))
 
 
 def select_original_cli_capability(ore_xml: str | Path) -> str | None:
@@ -142,6 +107,8 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         product_kinds = set(trade_types)
     except (OSError, ET.ParseError, ValueError):
         return None
+    if configured_curvebuilding_scope(source, root, analytics, product_kinds):
+        return "curvebuilding_scoped_reports"
     if "sensitivity" in analytics:
         return "market_risk_sensitivity"
     if product_kinds == {"swap"} and "xva" in analytics and not _cross_currency_swap_portfolio(source, root):
@@ -412,6 +379,7 @@ def build_original_cli_reports(
         "exposure_linear_lgm_original": _build_linear_lgm,
         "exposure_mpor_producer": _build_mpor,
         "exposure_mpor_consumer": _build_mpor,
+        "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
     }
     try:
         bundle = builders[capability](source)

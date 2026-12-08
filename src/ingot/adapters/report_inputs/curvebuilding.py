@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -23,6 +24,7 @@ from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
 )
 from ingot.adapters.report_inputs.curvebuilding_candidates import _sample_curve, _verified_candidates
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
+from ingot.adapters.report_inputs.curvebuilding_inflation import build_inflation_series
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _grid
 
 
@@ -93,7 +95,7 @@ def inspect_curvebuilding_curves_report(
     actual_curve_config = _curve_nodes(curve_config_bytes)
     builder_curve_config = _curve_nodes(builder_curve_config_bytes)
     grid = _grid(asof, request)
-    fixings_path, _ = _raw_file(input_dir, root, "fixingDataFile")
+    fixings_path, fixings_bytes = _raw_file(input_dir, root, "fixingDataFile")
     candidates, candidate_blockers, extra_source_hashes, helper_quote_residuals = _verified_candidates(
         selected,
         actual_curve_config,
@@ -122,8 +124,24 @@ def inspect_curvebuilding_curves_report(
         if previous is not None and previous != digest:
             raise UnsupportedCurvesReport(f"selected curve builders disagree on raw source {label}")
         source_hashes[label] = digest
+    if any(role == "inflation" for role, _, _ in selected):
+        fixing_digest = sha256(fixings_bytes).hexdigest()
+        if source_hashes.get("fixingsFile", fixing_digest) != fixing_digest:
+            raise UnsupportedCurvesReport("selected inflation builders disagree on raw fixing source")
+        source_hashes["fixingsFile"] = fixing_digest
     hashes = tuple(sorted(source_hashes.items()))
-    helper_quote_residuals = tuple(sorted((*helper_quote_residuals, *credit_residuals)))
+    inflation_values, inflation_blockers, inflation_residuals = build_inflation_series(
+        selected, curve_config=curve_config_bytes, conventions=conventions_bytes,
+        market_data_path=market_data_path, fixing_data=fixings_bytes, yields=candidates,
+        asof=asof, grid=grid, provenance=sha256(repr(hashes).encode()).hexdigest(),
+    )
+    if inflation_values and (
+        sha256(market_data_path.read_bytes()).hexdigest() != source_hashes["marketDataFile"]
+        or sha256(fixings_path.read_bytes()).hexdigest() != source_hashes["fixingsFile"]
+    ):
+        raise UnsupportedCurvesReport("inflation raw market or fixing inputs changed during report construction")
+    helper_quote_residuals = tuple(sorted((*helper_quote_residuals, *credit_residuals,
+                                           *inflation_residuals)))
     columns: list[CurveBuildingColumn] = []
     for role, name, reference in selected:
         if role == "credit":
@@ -132,6 +150,16 @@ def inspect_curvebuilding_curves_report(
                 columns.append(CurveBuildingColumn(
                     role, name, reference, None, (),
                     credit_blockers.get(reference, "no verified source credit builder produced the selected object"),
+                ))
+            else:
+                columns.append(CurveBuildingColumn(role, name, reference, values, hashes))
+            continue
+        if role == "inflation":
+            values = inflation_values.get(reference)
+            if values is None:
+                columns.append(CurveBuildingColumn(
+                    role, name, reference, None, (),
+                    inflation_blockers.get(reference, "no verified source inflation builder produced the selected object"),
                 ))
             else:
                 columns.append(CurveBuildingColumn(role, name, reference, values, hashes))

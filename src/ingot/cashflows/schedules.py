@@ -35,6 +35,7 @@ def _calendar(name: str) -> ql.Calendar:
         "CHF": ql.Switzerland, "ZUB": ql.Switzerland,
         "JPY": ql.Japan, "JP": ql.Japan,
         "RUB": ql.Russia, "SS": ql.Sweden,
+        "ZAR": ql.SouthAfrica,  # ORE calendarparser.cpp's named currency-code alias
     }
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"unsupported calendar {name!r}")

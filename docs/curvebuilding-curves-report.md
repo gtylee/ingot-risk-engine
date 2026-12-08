@@ -6,7 +6,7 @@ The source is pinned ORE bf423b2bfe863914618ff8062a28c58038a0d0ab. This route re
 
 Call `ingot.adapters.report_inputs.curvebuilding.inspect_curvebuilding_curves_report(ore_xml_path)` with the path to either original `ore_discountratio_eur.xml` or `ore_consistency_ois.xml`.
 
-The returned `CurveBuildingCurvesCoverage` contains the parsed `CurvesRequest`, selected market configuration, as-of date, report grid, source hashes and one `CurveBuildingColumn` per selected ORE curve object. Computed columns contain 240 discount-factor values on the original 240,1M TARGET grid. Monthly tenor labels are formatted using ORE's `to_string(Period)` convention, so 12M appears as `1Y` and 13M as `1Y1M`. `helper_quote_residuals` reports the raw quote count and largest absolute repricing residual for source curves with captured helper evidence. Unsupported columns have a blocker and carry no source-value claim. Its `report_values` property provides the typed values accepted by the generic renderer in `ingot.reports.curves`.
+The returned `CurveBuildingCurvesCoverage` contains the parsed `CurvesRequest`, selected market configuration, as-of date, report grid, source hashes and one `CurveBuildingColumn` per selected ORE curve object. Computed columns contain 240 discount factors, survival probabilities or CPI fixing levels on the original 240,1M TARGET grid, according to the selected market-object role. Monthly tenor labels are formatted using ORE's `to_string(Period)` convention, so 12M appears as `1Y` and 13M as `1Y1M`. `helper_quote_residuals` reports the raw quote count and largest absolute repricing residual for source curves with captured helper evidence. Unsupported columns have a blocker and carry no source-value claim. Its `report_values` property provides the typed values accepted by the generic renderer in `ingot.reports.curves`.
 
 `complete_curves_csv_available` indicates that every selected column was computed. Call `render_curves_csv(coverage.report_values)` from `ingot.reports.curves` to get the complete native-style CSV; the renderer raises `ValueError` rather than emitting partial output. The requested today's-market calibration companion is reported separately through `market_calibration_blocker` and `complete_original_request_available`.
 
@@ -15,7 +15,7 @@ The returned `CurveBuildingCurvesCoverage` contains the parsed `CurvesRequest`, 
 | Original request | Selected columns | Computed from verified raw builders | Blocked |
 | --- | ---: | --- | ---: |
 | ore_discountratio_eur.xml | 10 | All 10 selected curves, including EUR-IN-USD, GBP-IN-USD, GBP-IN-EUR and GBP 3M/6M/SONIA | 0 |
-| ore_consistency_ois.xml | 37 | 31 columns, including CHF/GBP-in-EUR, EUR 1M/12M, EUR bond zero, USD-SIFMA and all five selected credit columns | 6 |
+| ore_consistency_ois.xml | 37 | All 37 columns, including all six zero-inflation index series | 0 |
 
 For the discount-ratio case, ORE selects the implicit default market object set even though the source market XML has no Configuration element. The route uses the existing role selector's default-object fallback. It first builds the GBP SONIA discount curve, GBP 6M projection curve, and GBP 3M curve from deposits plus the configured 6M/3M tenor-basis swaps. It uses EUR/USD FX-forward points and resettable EUR/USD basis quotes for EUR-IN-USD, the non-resettable USD/GBP basis quotes for GBP-IN-USD, then applies the source ratio definition `EUR1D × GBP-IN-USD ÷ EUR-IN-USD` for GBP-IN-EUR. The generated `curves.csv` is complete for this request.
 
@@ -25,7 +25,7 @@ Credit report columns use the selected `DefaultCurves` role. `BANK` uses its raw
 
 `CPTY_A` and `CPTY_B` both resolve to the same selected `Default/USD/CPTY_A_SR_USD` source. Its eleven raw hazard-rate nodes reprice exactly (maximum residual `0`). `CPTY_C` uses its separate EUR hazard curve and single source node, also with maximum residual `0`. `BOND_YIELD_EUR_OVER_OIS` uses the configured source and benchmark yield curves, recovery default, pillar dates, calendar, and log-linear survival interpolation; it has no market quotes to reprice. The 26 computed non-credit columns now have digest `4e5cc6485861d10927515790b0a5e70ebcc94cec3a85e2c3c94f03b9e9946c52`; this intentionally includes the corrected USD-SIFMA values.
 
-Six inflation report series remain blocked.
+Six inflation report series are now built using the source-selected zero-inflation curve and nominal dependency; see the current native inflation verification below.
 
 The first checkpoint had 20/37 consistency-case columns. Its isolated domestic OIS/projection closure repriced 182 raw helpers with maximum absolute residual `9.7248e-13`. This pass adds six columns. Their maximum absolute raw quote residuals are: CHF-in-EUR `2.2604e-9` (10 helpers), GBP-in-EUR `3.2899e-10` (15), EUR 12M `2.0015e-13` (27), EUR 1M `5.0943e-14` (27), USD-SIFMA `1.3922e-10` (16), and direct EUR zero `6.9389e-18` (2). All are below the existing `1e-8` source-repricing gate. Source curve, conventions, market and selected fixing files are tied to their raw hashes; source definitions and role references are checked before building.
 
@@ -35,7 +35,7 @@ The pinned ORE market parser maps the fourth BMA quote-key field to `BMASwapQuot
 
 On 2026-12-07, the original `ore_consistency_ois.xml` was run once with the pinned ORE `bf423b2bfe863914618ff8062a28c58038a0d0ab` build (ORE 1.8.15.0). It completed in 0.82 seconds. The native run used an isolated copy of the raw example; the Python comparison used a separate example tree whose eight request, portfolio, market, fixing and configuration inputs matched the pinned source byte for byte. The comparison reports are retained outside this checkout at `/private/tmp/ingot-curvebuilding-native-comparison-20261207/` and are not runtime inputs.
 
-The native report has 240 rows and 37 selected columns. INGOT computes the 31 in scope and leaves the six inflation columns blocked. All 240 `(Tenor, Date)` pairs and the 31 in-scope column names now match native ORE. Across 7,440 compared values, 30 columns have maximum absolute difference at or below `1e-12`. One numerical gap remains:
+At that 7 December checkpoint, the native report had 240 rows and 37 selected columns. INGOT computed the 31 then in scope and left six inflation columns blocked. All 240 `(Tenor, Date)` pairs and the 31 in-scope column names now match native ORE. Across 7,440 compared values, 30 columns have maximum absolute difference at or below `1e-12`. One numerical gap remains:
 
 | Column | Native vs INGOT maximum absolute difference | Location | Source evidence |
 | --- | ---: | --- | --- |
@@ -46,4 +46,48 @@ The three selected HazardRate series match native within `5.56e-16` (`CPTY_C` is
 
 The native `todaysmarketcalibration.csv` contains 2,694 `yieldCurve` rows and 392 `inflationCurve` rows, with no `defaultCurve` rows. A source-bound probe through the existing generic `YieldCalibration` types reconstructed scalar metadata for eight selected domestic OIS/projection curves; its 1,025 numeric values matched the native rows by object and result key. This is not wired as a report because the original calibration manifest remains incomplete, selected inflation records are not built, and the raw OIS closure currently captures no helper cashflow rows. The native calibration cashflow file has 19,211 rows. Keep the calibration companion blocked until its complete manifest and helper ledger are available.
 
-The focused tests compare source selectors, exact selected names, ORE grid labels, builder coverage, raw/helper quote residuals and fail-closed behavior against pinned raw XML. They do not consume saved ORE output. The discount-ratio case still has complete 10/10 `curves.csv` source coverage, while its requested calibration companion remains unavailable. The consistency OIS `curves.csv` has the remaining BANK numerical gap and six excluded inflation series; neither case is marked as a complete original request.
+The focused tests compare source selectors, exact selected names, ORE grid labels, builder coverage, raw/helper quote residuals and fail-closed behavior against pinned raw XML. They do not consume saved ORE output. The discount-ratio case still has complete 10/10 `curves.csv` source coverage, while its requested calibration companion remains unavailable. The consistency OIS `curves.csv` retains the documented BANK numerical gap but now includes all six inflation series; neither case is marked as a complete original request.
+
+
+## 8 December: original configured inflation curves and CLI publication
+
+The pinned native report writer samples `ZeroInflationIndex::fixing(date)`,
+not the curve's annualised zero rates. The report adapter therefore calibrates
+each selected original monthly ZC source definition using its configured
+nominal dependency, historical CPI and seasonality, and samples index fixing
+levels on the unchanged report grid. No saved native output is read at runtime.
+The native calendar alias ZAR resolves to QuantLib SouthAfrica
+(`calendarparser.cpp`); a ZC recipe may select a distinct nominal currency
+because its single maturity net payment's discount cancels. The explicit
+nominal source identity/as-of is still retained, and the YY same-currency
+discount guard remains in force. ZACPI's original definition selects
+`Yield/EUR/EUR1D` despite the ZAR index currency.
+
+A fresh native run of the unchanged original `ore_consistency_ois.xml`
+completed in 0.85s; its curves.csv was byte-identical to the previous verified
+native run. The separately built 1,440 CPI levels agreed as follows:
+
+| Selected index | Helper quotes | Max absolute CPI difference |
+|---|---:|---:|
+| EUHICP | 15 | 1.42e-14 |
+| EUHICPXT | 15 | 1.42e-14 |
+| FRHICP | 15 | 1.42e-14 |
+| UKRPI | 16 | 5.68e-14 |
+| USCPI | 16 | 5.68e-14 |
+| ZACPI | 15 | 2.84e-14 |
+
+The original raw XML capability is selected from active NPV, cashflow and
+curves analytics, a mixed swap/FRA portfolio, and configured zero-inflation
+report mappings. It uses the existing source-bounded raw builders and ordinary
+transactional original-report publication lifecycle, including the explicit
+completeness receipt. The complete 37-column curves report is now emitted with
+240 native grid dates. This means computed column coverage, not absolute
+numerical parity on BANK. The known deferred portfolio trade rows and
+unavailable full calibration companion remain explicitly partial/unsupported.
+No complete original-request claim is made.
+
+The exact end-to-end CLI native regression is opt-in:
+
+```sh
+INGOT_NATIVE_ORACLE=1 pytest -q tests/integration/test_native_curvebuilding_curves.py
+```

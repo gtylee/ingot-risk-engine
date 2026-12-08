@@ -30,6 +30,7 @@ ORIGINAL_REPORT_CAPABILITIES = {
     "Examples/Exposure/Input/ore_capfloor.xml": "exposure_linear_lgm_original",
     "Examples/MarketRisk/Input/ore_sensi.xml": "market_risk_sensitivity",
     "Examples/ExposureWithCollateral/Input/ore_mpor.xml": "exposure_mpor_consumer",
+    "Examples/CurveBuilding/Input/ore_consistency_ois.xml": "curvebuilding_scoped_reports",
 }
 
 

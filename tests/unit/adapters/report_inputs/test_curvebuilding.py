@@ -64,6 +64,12 @@ EXPECTED = {
             "USD-LIBOR-3M",
             "USD-LIBOR-6M",
             "USD-SIFMA",
+            "EUHICP",
+            "EUHICPXT",
+            "FRHICP",
+            "UKRPI",
+            "USCPI",
+            "ZACPI",
             "BANK",
             "BOND_YIELD_EUR_OVER_OIS",
             "CPTY_A",
@@ -71,7 +77,7 @@ EXPECTED = {
             "CPTY_C",
         ),
         37,
-        6,
+        0,
     ),
 }
 
@@ -218,17 +224,30 @@ def test_consistency_ois_builds_secondary_and_source_selected_yield_curves():
     benchmark = columns["BOND_YIELD_EUR_OVER_OIS"].values
     assert all(0 < value <= 1 for value in benchmark)
     assert all(left >= right for left, right in zip(benchmark, benchmark[1:]))
-    assert len(report.blocked_columns) == 6
-    assert {column.name for column in report.blocked_columns} == {
-        "EUHICP", "EUHICPXT", "FRHICP", "UKRPI", "USCPI", "ZACPI",
+    assert not report.blocked_columns
+    # Native ORE reportwriter samples index fixing levels, not zero rates.
+    native_levels = {
+        "EUHICP": (100.49542707552582, 101.35346853094259, 133.56629815495876),
+        "EUHICPXT": (100.569324791836, 101.44620502613569, 133.468689009614),
+        "FRHICP": (100.01341773826728, 100.48328202732793, 134.7944325772563),
+        "UKRPI": (262.0950024436228, 268.51816989739484, 481.8458321455867),
+        "USCPI": (239.02506016858572, 241.8175414048495, 344.72298171754153),
+        "ZACPI": (116.77815425368081, 117.7752194968725, 155.20731861073372),
     }
+    for name, targets in native_levels.items():
+        column = columns[name]
+        assert column.role == "inflation"
+        assert tuple(column.values[i] for i in (0, 11, 239)) == pytest.approx(targets, rel=0, abs=1e-11)
+        count, maximum = residuals[column.reference]
+        assert count > 0 and maximum < 1e-11
+    assert dict(report.source_hashes)["fixingsFile"]
 
 
-def test_consistency_ois_noncredit_digest_tracks_bma_period_correction():
+def test_consistency_ois_nominal_yield_digest_tracks_bma_period_correction():
     if not _entrypoint("ore_consistency_ois.xml").is_file():
         pytest.skip("pinned raw ORE source checkout is unavailable")
     report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
-    noncredit = [column for column in report.columns if column.computed and column.role != "credit"]
+    noncredit = [column for column in report.columns if column.computed and column.role in {"discount", "yield", "index"}]
     payload = [(column.name, column.reference, column.values) for column in noncredit]
     digest = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
     assert len(noncredit) == 26
@@ -278,3 +297,23 @@ def test_coverage_types_reject_unsubstantiated_values_and_empty_blockers():
         CurveBuildingColumn(
             "credit", "BANK", "Default/EUR/BANK", None, (("ore.xml", "0" * 64),), "unbuilt"
         )
+
+
+def test_inflation_missing_source_nominal_dependency_is_explicit():
+    from ingot.adapters.report_inputs.curvebuilding_inflation import build_inflation_series
+
+    source = ENGINE_EXAMPLES / "Input"
+    if not source.is_dir():
+        pytest.skip("pinned raw ORE source checkout is unavailable")
+    reference = "Inflation/ZACPI/ZACPI_ZC_Swaps"
+    values, blockers, residuals = build_inflation_series(
+        (("inflation", "ZACPI", reference),),
+        curve_config=(source / "curveconfig.xml").read_bytes(),
+        conventions=(source / "conventions.xml").read_bytes(),
+        market_data_path=source / "market_20160205.txt",
+        fixing_data=(source / "fixings_20160205.txt").read_bytes(),
+        yields={}, asof=date(2016, 2, 5), grid=(("1Y", date(2017, 2, 6)),),
+        provenance="raw-source-missing-nominal",
+    )
+    assert not values and not residuals
+    assert "selected inflation nominal dependency 'Yield/EUR/EUR1D' is unavailable" in blockers[reference]
