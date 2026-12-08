@@ -14,7 +14,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ingot.exposure.array_storage import Float64Array
+from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 
 
@@ -129,7 +129,7 @@ class DiscountedMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    values: Float64Array
+    values: Float64Array | NativeStoredFloat32Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -148,7 +148,8 @@ class DiscountedMarkCube:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("discounted mark currency/clock must match scenario identity")
-        object.__setattr__(self, "values", Float64Array.from_values(
+        owner = NativeStoredFloat32Array if isinstance(self.values, NativeStoredFloat32Array) else Float64Array
+        object.__setattr__(self, "values", owner.from_values(
             self.values, (len(ids), len(paths), len(dates)), name="discounted marks"))
         object.__setattr__(self, "path_ids", paths)
 

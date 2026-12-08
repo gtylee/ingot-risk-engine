@@ -180,6 +180,56 @@ change, not a reduction in simulated paths, reporting coverage or numerical
 precision. Higher-path streaming report timings have not yet been measured;
 the 2,048 core peak RSS above still includes the dense valuation cubes.
 
+## Bounded swap pricing and native precision storage
+
+The CCS/IRS source path retains the original full configured Sobol simulation
+and prices exact contiguous slices of its path population, rather than
+restarting the stream or changing its path count. A slice includes all event
+dates and carries the parent model/source lineage and its own exact path IDs.
+The adaptive default caps each raw pricing slab at 2,048 paths and approximately
+320 MiB (one path minimum); `build_original_exposure_ccs_xva(...,
+path_batch_size=...)` may explicitly override the slab size. Path-independent
+moving-curve recipe geometry is shared sequentially, not path-dependent bonds
+or vectors. The final raw cube remains double precision; raw mark portfolio
+views reuse its immutable bytes. The deflated native stored cube rounds once
+at the existing float32 boundary and now retains that actual storage precision.
+
+The global exposures, PFE and CVA/DVA calculations still consume the complete
+ordered parent cube. In particular, the global nearest-rank PFE is not a
+mean of per-batch quantiles. The public result still materializes both cubes
+and the full source simulation; this is a bounded pricing workspace, not a
+fully out-of-core valuation engine. Separate early-exercise regression routes
+have not been batched.
+
+Controlled core measurements on the same 84-swap, 243-date stress book:
+
+| Paths | Core elapsed | Peak RSS | Native stored cube |
+| ---: | ---: | ---: | ---: |
+| 2,048, previous `806111e` | 12.403 s | 2.557 GiB | 318.94 MiB (widened) |
+| 2,048, compact default | 13.104 s | 1.322 GiB | 159.47 MiB |
+| 8,192, four 2,048-path slices | 38.159 s | 3.993 GiB | 0.623 GiB |
+
+The 2,048-path compact run lowers observed peak RSS by 48%, with about a
+6% measured time increase. Its source hashes and all 89 native-compatible XVA
+CSV rows match the fresh 2,048-path comparison above. A separate same-parent
+2,048-path A/B (one full pricing population vs two 1,024-path slices) had zero
+numerically differing raw or stored marks (41,803,776 coordinates each) and
+identical global net exposure profiles. Independent-process floating point
+hashes are not asserted identical where simulator alignment/rounding differs.
+Both the default compact and forced two-slab runs had identical normalized
+raw/stored/profile hashes in their fresh measurements.
+
+An additional raw-source variant of the stress book with 128 paths, four
+active cash CSAs in EUR/USD/GBP and a fifth inactive legal net (explicit
+simulation/aggregation remuneration index coverage) confirmed that 63/63/2
+path slices versus the complete same-parent population preserve raw/stored
+bits, all trade and net exposure profiles, pathwise settled collateral and
+exposure ledgers, and CVA exactly. This is an internal equivalence check,
+not a fresh native comparison of the altered CSA inputs. The 8,192-path core
+run changes only the configured sample count from the 2,048-path unsecured
+case, creates no large report dumps, and makes no native parity or full CLI
+throughput claim.
+
 ## Other evidence and boundaries
 
 - Deterministic pricing already benefits from using QuantLib in coherent
@@ -194,6 +244,6 @@ the 2,048 core peak RSS above still includes the dense valuation cubes.
 - The [unit suite](parallel-unit-tests.md) uses isolated processes to avoid
   global QuantLib state interference. A faster unit-test suite is not a
   faster valuation engine.
-- PyTorch/AAD, 8,192-path stress memory, full 128-trade mixed CSA/exercise
-  integration, and general production throughput are not established by
-  these timings. Do not average chunk quantiles or weaken economic tolerances.
+- PyTorch/AAD, full 128-trade mixed CSA/exercise integration, general
+  out-of-core cube storage, and production throughput are not established
+  by these timings. Do not average chunk quantiles or weaken economic tolerances.

@@ -9,6 +9,27 @@ from types import MappingProxyType
 import numpy as np
 
 from ingot.scenario_identity import ScenarioIdentity
+from ingot.exposure.kernels import TradeMarkCube
+
+
+@dataclass(frozen=True, slots=True)
+class _CubeBackedMarks(Mapping[str, np.ndarray]):
+    """Read-only [date,path] views over one validated immutable raw cube."""
+    cube: TradeMarkCube
+
+    def __getitem__(self, trade: str) -> np.ndarray:
+        try:
+            index = self.cube.trade_ids.index(trade)
+        except ValueError as exc:
+            raise KeyError(trade) from exc
+        # Each access returns new array metadata over the immutable bytes.
+        return self.cube.marks.array[index].T
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.cube.trade_ids)
+
+    def __len__(self) -> int:
+        return len(self.cube.trade_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +43,17 @@ class ExposureLinearPortfolioMarks(Mapping[str, np.ndarray]):
     model_spec_fingerprint: str
 
     def __post_init__(self):
-        values, maturities = dict(self.values_by_trade), dict(self.maturity_by_trade)
+        maturities = dict(self.maturity_by_trade)
+        if isinstance(self.values_by_trade, _CubeBackedMarks):
+            cube = self.values_by_trade.cube
+            if (cube.dates != self.dates or cube.identity != self.identity
+                    or set(cube.trade_ids) != set(maturities)
+                    or not all(isinstance(day, date) for day in maturities.values())
+                    or not self.model_spec_fingerprint):
+                raise ValueError("cube-backed portfolio marks must retain exact source and maturity identities")
+            object.__setattr__(self, "maturity_by_trade", MappingProxyType(maturities))
+            return
+        values = dict(self.values_by_trade)
         if (not values or set(values) != set(maturities) or not self.dates
                 or self.dates[0] != self.identity.clock_reference_date
                 or not self.model_spec_fingerprint):
@@ -37,6 +68,13 @@ class ExposureLinearPortfolioMarks(Mapping[str, np.ndarray]):
             values[key] = arr
         object.__setattr__(self, "values_by_trade", MappingProxyType(values))
         object.__setattr__(self, "maturity_by_trade", MappingProxyType(maturities))
+
+    @classmethod
+    def from_raw_cube(cls, cube: TradeMarkCube, maturities: Mapping[str, date],
+                      model_spec_fingerprint: str) -> ExposureLinearPortfolioMarks:
+        """Share the immutable raw cube rather than duplicate the full marks."""
+        return cls(_CubeBackedMarks(cube), maturities, cube.dates, cube.identity,
+                   model_spec_fingerprint)
 
     def __getitem__(self, key: str) -> np.ndarray:
         return self.values_by_trade[key]

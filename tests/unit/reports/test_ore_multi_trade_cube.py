@@ -148,6 +148,16 @@ def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable
                     rows.append(f"{i},{d},{p},0,{v:.9g}\n")
     expected = (header + "".join(rows)).encode()
     assert b"".join(sparse.iter_bytes()) == expected
+    # The explicit native precision owner must preserve every native output
+    # byte, including signed zero and near cancellation, without widening.
+    from dataclasses import replace
+    from ingot.exposure.array_storage import NativeStoredFloat32Array
+    compact = replace(cube, values=NativeStoredFloat32Array.from_values(
+        expected_values.astype(np.float32), expected_values.shape, name="native marks"))
+    compact_raw, compact_net = stream_ore_cube_reports(compact, NettingAssignments(ids, labels))
+    assert b"".join(compact_raw.iter_bytes()) == eager_csv(ids, labels, expected_values)
+    assert b"".join(compact_net.iter_bytes()) == eager_csv(("N,1", "N2"), ("", ""), net_values)
+    assert b"".join(stream_ore_serialized_cube(compact, scenario_generator_xml="<Simulation/>").iter_bytes()) == expected
     compressed = gzip_report(sparse)
     assert b"".join(compressed.iter_bytes()) == gzip.compress(expected, compresslevel=1, mtime=0)
     assert b"".join(compressed.iter_bytes()) == gzip.compress(expected, compresslevel=1, mtime=0)

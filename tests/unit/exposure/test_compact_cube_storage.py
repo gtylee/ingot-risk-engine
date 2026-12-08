@@ -156,3 +156,24 @@ def test_native_precision_boundary_keeps_distinct_t0_and_future_storage():
     assert _cube_at_ore_precision(cube, use_double_precision_cubes=True) is cube
     with pytest.raises(TypeError, match="raw TradeMarkCube"):
         deflate_marks(cube, NumerairePaths(DATES, np.ones((3,3)), "ACT/365F", PATHS, IDENTITY))
+
+
+def test_native_stored_float32_is_explicit_and_immutable():
+    from ingot.exposure.array_storage import NativeStoredFloat32Array
+    source = np.linspace(-10., 10., 18).reshape(SHAPE).astype(np.float32)
+    native = NativeStoredFloat32Array.from_values(source, SHAPE, name='native marks')
+    widened = Float64Array.from_values(source, SHAPE, name='widened')
+    assert native == widened and hash(native) == hash(widened)
+    assert native.nbytes * 2 == widened.nbytes
+    assert native.array.dtype == np.float32
+    cube = DiscountedMarkCube(IDS, DATES, native, 'EUR', IDENTITY.day_counter, PATHS, IDENTITY)
+    assert cube.values is native
+    raw_cube = raw(native)
+    assert type(raw_cube.marks) is Float64Array and raw_cube.marks.array.dtype == np.float64
+    source[:] = -999
+    np.testing.assert_array_equal(native.array, widened.array)
+    with pytest.raises(ValueError):
+        native.array.setflags(write=True)
+    with pytest.raises(ValueError, match='explicit native-rounded'):
+        NativeStoredFloat32Array.from_values(widened.array, SHAPE, name='native marks')
+    assert pickle.loads(pickle.dumps(cube)) == cube

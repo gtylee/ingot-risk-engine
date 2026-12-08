@@ -14,18 +14,25 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import generate_exposure_ccs_calibrated_run
-from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks, portfolio_raw_cube
+from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks
+from ingot.adapters.scenario_inputs.exposure_swap_path_batches import (
+    default_swap_path_batch_size, price_batched_swap_marks,
+)
 from ingot.errors import UnsupportedInputError
-from ingot.exposure.kernels import deflate_marks, numeraire_paths_from_scenario
+from ingot.exposure.array_storage import NativeStoredFloat32Array
 
 
 def store_native_swap_cube(discounted_cube):
     """ORE FloatNPVCube stores every deflated mark, including time zero, as float32."""
-    return replace(discounted_cube, values=np.asarray(discounted_cube.values, dtype=np.float32))
+    values = np.asarray(discounted_cube.values, dtype=np.float32)
+    return replace(discounted_cube, values=NativeStoredFloat32Array.from_values(
+        values, values.shape, name="native stored marks"))
 
 
-def build_calibrated_swap_marks(assembly, book):
+def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None = None):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
+    if path_batch_size is not None and (type(path_batch_size) is not int or path_batch_size <= 0):
+        raise ValueError("path batch size must be a positive integer")
     assembly.assert_sources_unchanged()
     load_exposure_fixings(assembly)
     ccs_market = assembly.ccs_calibration_market
@@ -61,23 +68,11 @@ def build_calibrated_swap_marks(assembly, book):
             or scenarios.grid.calendar_dates[0] != assembly.asof
             or scenarios.measure != "LGM"):
         raise UnsupportedInputError("generated CCS paths differ from the configured ORE path identity")
-    raw_marks = price_portfolio_marks(assembly, market_run, book)
-    raw_cube = portfolio_raw_cube(raw_marks, book)
-    for index, _trade in enumerate(raw_cube.trade_ids):
-        t0 = np.asarray(raw_cube.marks[index], dtype=float)[:, 0]
-        if not np.allclose(t0, t0[0], rtol=0.0, atol=1e-8):
-            raise UnsupportedInputError("CCS time-zero NPV must be path-independent")
-    numeraires = numeraire_paths_from_scenario(scenarios, scenarios.measure_currency)
-    discounted_cube = deflate_marks(raw_cube, numeraires)
-    for trade, values in raw_marks.items():
-        observed = np.vstack([market_run.pricing_market.deflate(values[row], day)
-                              for row, day in enumerate(raw_marks.dates)])
-        cube_values = np.asarray(discounted_cube.values[raw_cube.trade_ids.index(trade)], dtype=float).T
-        if not np.array_equal(observed, cube_values):
-            raise UnsupportedInputError("generic exposure deflation differs from the bound native LGM numeraire")
-    # Pinned NPVCalculator::npv divides NPV*FX by the numeraire before
-    # storing it. ORE's rawcube report is a dump of that deflated cube;
-    # ExposureCalculator reads its default values directly.
-    stored = store_native_swap_cube(discounted_cube)
+    batch_size = (default_swap_path_batch_size(len(book.trade_ids), len(scenarios.grid.calendar_dates))
+                  if path_batch_size is None else path_batch_size)
+    if type(batch_size) is not int or batch_size <= 0:
+        raise ValueError("path batch size must be a positive integer")
+    raw_marks, raw_cube, stored = price_batched_swap_marks(
+        assembly, market_run, book, path_batch_size=batch_size, price=price_portfolio_marks)
     assembly.assert_sources_unchanged()
     return market_run, raw_marks, raw_cube, stored

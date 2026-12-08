@@ -69,8 +69,8 @@ class NativeInactiveCsaXvaReportInputs:
                 or not isinstance(self.assignments, NettingAssignments)
                 or cube.trade_ids != self.assignments.trade_ids):
             raise ValueError("native XVA requires stored trade cube and matching netting assignments")
-        marks = np.asarray(cube.values, dtype=float)
-        if (not np.array_equal(marks, marks.astype(np.float32))
+        marks = cube.values.array
+        if (any(not np.array_equal(trade, trade.astype(np.float32)) for trade in marks)
                 or not np.all(marks[:, :, 0] == marks[:, :1, 0])):
             raise ValueError("native XVA requires stored float32 cube with path-independent t0")
         sets = set(self.assignments.netting_sets)

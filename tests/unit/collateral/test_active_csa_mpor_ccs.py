@@ -190,6 +190,14 @@ def test_foreign_csa_converts_daily_margin_and_settled_balance():
                                             maturity=dates[-1], quantile=.95)
     assert result.settled_collateral == ((100.,), (100.,))
     assert result.stored_exposure == ((0.,), (0.,))
+    from dataclasses import replace
+    import numpy as np
+    from ingot.exposure.array_storage import NativeStoredFloat32Array
+    native = NativeStoredFloat32Array.from_values(np.asarray(cube.values, dtype=np.float32),
+        cube.values.shape, name="native stored marks")
+    compact = replace(cube, values=native)
+    assert ore_symmetric_default_exposure(compact, assignments, terms, ledger,
+        maturity=dates[-1], quantile=.95) == result
 
 
 def test_mixed_csa_diagnostic_unsecured_initial_collateral_matches_native():

@@ -66,6 +66,27 @@ class MovingLgmCurveGrid:
         # Keep them even if a larger path vector must be evicted.
         self._recipes: OrderedDict[tuple[str, int, int, bool], tuple[tuple[float, float, float], ...]] = OrderedDict()
 
+    def reuse_source_geometry(self, parent: MovingLgmCurveGrid) -> None:
+        """Share only path-independent recipe geometry with an exact parent market.
+
+        Used within a sequential pricing-slice run on identical market curves,
+        clocks and source model. Path-node arrays and row bond caches remain
+        independent, and never retain another slice's path count.
+        """
+        if (self.spec is not parent.spec or self.grid is not parent.grid
+                or self.paths.grid != parent.paths.grid
+                or self.paths.model_spec_fingerprint != parent.paths.model_spec_fingerprint
+                or any(tuple(left) != tuple(right)
+                       or any(left[key] is not right[key] for key in left)
+                       for left, right in ((self.discount_curves, parent.discount_curves),
+                                           (self.projection_curves, parent.projection_curves),
+                                           (self.conditional_discount_curves, parent.conditional_discount_curves),
+                                           (self.conditional_projection_curves, parent.conditional_projection_curves)))):
+            raise ValueError("moving-curve slice requires the exact source market geometry")
+        self._tenor_dates = parent._tenor_dates
+        self._interpolation_geometry = parent._interpolation_geometry
+        self._recipes = parent._recipes
+
     def _binding(self, currency: str, curve: object | None) -> _CurveBinding:
         code = currency.upper()
         if curve is None:

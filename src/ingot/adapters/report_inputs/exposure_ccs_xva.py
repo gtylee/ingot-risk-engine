@@ -153,12 +153,17 @@ class ExposureCCSXvaRun:
 
 def build_original_exposure_ccs_xva(
     ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
+    path_batch_size: int | None = None,
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
     This bounded route accepts inactive CSAs with zero MPOR and scoped active
     Symmetric stored-default-cube CSA profiles. It returns a diagnostic,
-    not a claim of native report or full ORE path numerical parity.
+    not a claim of native report or full ORE path numerical parity. Path
+    batching bounds the pricing slab (not the fully materialized outputs),
+    preserves the full source simulation, and aggregates all samples together.
+    ``path_batch_size`` is an optional execution-only override of the adaptive
+    default; it never changes the configured sample count or path IDs.
     """
     assembly = market or assemble_exposure_market(Path(ore_xml))
     if assembly.entrypoint != Path(ore_xml).resolve():
@@ -166,7 +171,8 @@ def build_original_exposure_ccs_xva(
     assembly.assert_sources_unchanged()
     source = source_netting_contract(assembly)
     book, xva_params = source.book, source.params
-    market_run, raw_marks, raw_cube, stored = build_calibrated_swap_marks(assembly, book)
+    market_run, raw_marks, raw_cube, stored = build_calibrated_swap_marks(
+        assembly, book, path_batch_size=path_batch_size)
     if raw_cube.currency != xva_params["baseCurrency"]:
         raise UnsupportedInputError("CCS XVA reporting currency differs from configured model measure")
     deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly, book=book.cross_currency)

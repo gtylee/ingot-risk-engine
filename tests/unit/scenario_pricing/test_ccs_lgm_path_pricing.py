@@ -460,3 +460,87 @@ def test_vector_fx_reset_preserves_scalar_orientation_and_rejects_bad_quotes(mon
         quote[0] = invalid
         with pytest.raises(ValueError, match="finite and positive"):
             ccs_lgm._reset_notional(reset, "EUR", DATES[1], None, bindings, {})
+
+
+def test_parent_bound_slices_preserve_actual_reset_marks_and_identity():
+    from ingot.simulation.path_slices import ParentBoundPathSlice
+    parent = _market()
+    book = _book()
+    bindings = _bindings(book, parent)
+    full = price_ccs_lgm_marks(bindings)
+    for i in range(len(parent.paths.path_ids)):
+        selected = ParentBoundPathSlice.from_parent(parent.paths, i, i+1)
+        child_market = replace(parent, paths=selected.paths)
+        child_market._moving_curve.reuse_source_geometry(parent._moving_curve)
+        child = price_ccs_lgm_marks(replace(bindings, market=child_market))
+        assert child.identity.path_ids == parent.paths.path_ids[i:i+1]
+        assert child.identity != full.identity
+        for trade in full.marks:
+            np.testing.assert_array_equal(child.marks[trade], full.marks[trade][:, i:i+1])
+    selected = ParentBoundPathSlice.from_parent(parent.paths, 0, 1)
+    altered = replace(selected.paths, rate_states={**selected.paths.rate_states,
+        'EUR': selected.paths.rate_states['EUR'] + .01})
+    with pytest.raises(ValueError, match='slice values'):
+        replace(selected, paths=altered)
+    with pytest.raises(ValueError, match='contiguous'):
+        ParentBoundPathSlice.from_parent(parent.paths, 1, 3)
+
+
+def test_batched_raw_native_storage_all_paths_and_global_pfe_with_odd_tail():
+    from types import SimpleNamespace
+    from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import ExposureCCSLgmRun
+    from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
+    from ingot.adapters.scenario_inputs.ore_exposure_model import FxSpotBinding
+    from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
+    from ingot.adapters.scenario_inputs.exposure_swap_path_batches import (
+        default_swap_path_batch_size, price_batched_swap_marks,
+    )
+    from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, aggregate_exposures
+    from ingot.exposure.array_storage import NativeStoredFloat32Array
+    source = _market()
+    full_ids = tuple(range(7))
+    def tile(mapping):
+        return {key: np.tile(value, (1,4))[:, :7] for key, value in mapping.items()}
+    paths = replace(source.paths, path_ids=full_ids,
+        identity=replace(source.paths.identity, path_ids=full_ids),
+        rate_states=tile(source.paths.rate_states), fx_spots=tile(source.paths.fx_spots),
+        numeraires=tile(source.paths.numeraires))
+    source = replace(source, paths=paths)
+    generated = OreExposureGeneratedPaths(paths, ('IR:EUR','IR:USD','FX:USDEUR'), 'synthetic', 17,
+        (('input','a'*64),), ('EUR','USD','Yield/USD/USD3M','FX/USD/EUR'),
+        (('EUR','EUR'),('USD','USD')), (('EUR','EUR'),('USD','USD')),
+        (('USD-LIBOR-3M','Yield/USD/USD3M'),), (FxSpotBinding('USDEUR','USDEUR','FX/USD/EUR',False),),
+        (('lgmcalibration','config'),('fxcalibration','config'),('simulation','config')))
+    run = ExposureCCSLgmRun(generated, source)
+    ids = ('near-offset-one','near-offset-two','different-legal-net')
+    book = SimpleNamespace(trade_ids=ids, maturities=dict.fromkeys(ids, DATES[-1]))
+    seen = []
+    def quote(_assembly, child, b):
+        ids_child = child.generated_paths.scenarios.path_ids
+        seen.append(ids_child)
+        marks = np.array([np.arange(len(DATES))*i + 1_000_000 for i in ids_child], dtype=float).T
+        residual = np.array([np.arange(len(DATES))*i for i in ids_child], dtype=float).T
+        return ExposureLinearPortfolioMarks({ids[0]:marks, ids[1]:-marks+residual, ids[2]:marks},
+            b.maturities, DATES, child.generated_paths.scenarios.identity, paths.model_spec_fingerprint)
+    marks, raw, stored = price_batched_swap_marks(None, run, book, path_batch_size=3, price=quote)
+    assert seen == [(0,1,2), (3,4,5), (6,)]
+    assert raw.identity == stored.identity == paths.identity
+    assert isinstance(stored.values, NativeStoredFloat32Array)
+    assert stored.values.nbytes == np.asarray(raw.marks).size * 4
+    full = quote(None,run,book)
+    expected = np.stack([full[k].T for k in ids])
+    np.testing.assert_array_equal(raw.marks, expected)
+    np.testing.assert_array_equal(stored.values, (expected/paths.numeraires['EUR'].T).astype(np.float32))
+    assert np.shares_memory(marks[ids[0]], raw.marks.array)
+    with pytest.raises(ValueError):
+        marks[ids[0]].setflags(write=True)
+    metadata = marks[ids[0]]
+    metadata.shape = (len(DATES),1,7)
+    assert marks[ids[0]].shape == (len(DATES),7)
+    assignment = NettingAssignments(ids, ('net','net','other'))
+    widened = DiscountedMarkCube(ids, DATES, np.asarray(stored.values,dtype=float), raw.currency,
+        raw.clock_id, raw.path_ids, raw.identity)
+    assert aggregate_exposures(stored,assignment,quantile=.95) == aggregate_exposures(widened,assignment,quantile=.95)
+    assert default_swap_path_batch_size(84,243) == 2048
+    assert default_swap_path_batch_size(1000,243) < 2048
+    assert default_swap_path_batch_size(10**7,243) == 1
