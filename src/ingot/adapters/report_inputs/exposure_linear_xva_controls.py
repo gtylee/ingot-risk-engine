@@ -82,7 +82,7 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
         "mva","kva","dim","colva","collateralFloor","dynamicCredit",
         "cvaSensi","creditMigration","flipViewXVA","exerciseNextBreak",
         "fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
-        "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner",
+        "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
     ) if _flag(params,name))
     if unsupported:
         raise UnsupportedInputError("unsupported active source XVA controls: "+", ".join(unsupported))

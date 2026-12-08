@@ -32,7 +32,7 @@ def _source(tmp_path, *, params=None, margin=False, initial_margin=False):
 @pytest.mark.parametrize("name",[
     "mva","kva","dim","colva","collateralFloor","dynamicCredit","cvaSensi","creditMigration",
     "flipViewXVA","exerciseNextBreak","fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
-    "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner",
+    "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
 ])
 @pytest.mark.parametrize("token",["Y","true"])
 def test_unsupported_active_adjustment_preflight_before_any_model(tmp_path,monkeypatch,name,token):
