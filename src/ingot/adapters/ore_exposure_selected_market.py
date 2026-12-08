@@ -29,6 +29,7 @@ class SelectedExposureMarket:
     spots: Mapping[str, CcsFxSpot]
     curve_quote_hashes: Mapping[str, str]
     blockers: Mapping[str, str]
+    curve_quote_evidence: Mapping[str, tuple[str, float]]
     source_usd: ExposureUsdClosure | None = None
     source_usd6m: ExposureUsd6mClosure | None = None
 
@@ -131,11 +132,12 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     # recipe is active, but not unrelated currencies on alternate markets.
     refs.update(existing)
     spots = _selected_spots(roles, paths, asof, refs, set(requirements.pairs))
-    curves, blockers, hashes, _ = _build_curve_closure(
+    curves, blockers, hashes, residuals = _build_curve_closure(
         tuple(sorted(refs)), paths, asof, existing, spots)
     for reference, digest in hashes.items():
         curve_id = reference.rsplit("/", 1)[-1]
         if curve_id in evidence and evidence[curve_id] != digest:
             raise ExposureMarketAssemblyError(f"ambiguous selected curve id {curve_id}")
         evidence[curve_id] = digest
-    return SelectedExposureMarket(curves, spots, evidence, blockers, usd, usd6m)
+    by_reference = {reference: (digest, residuals[reference]) for reference, digest in hashes.items()}
+    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference, usd, usd6m)

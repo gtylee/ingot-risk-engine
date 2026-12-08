@@ -218,6 +218,7 @@ def assemble_exposure_market(
             market_data_file=paths["marketDataFile"], asof=asof,
             fixing_data_file=paths["fixingDataFile"],
             market_roles=roles, existing_curves=available,
+            existing_curve_evidence=selected_market.curve_quote_evidence,
         )
     blockers = _curves_report_blockers(
         curves_request, curve_columns, curve_request_error, available)
@@ -230,6 +231,7 @@ def assemble_exposure_market(
         available_fx_volatilities=volatilities,
         source_sha256=digests, curve_quote_key_sha256=quote_key_digests,
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
+        curve_quote_evidence=selected_market.curve_quote_evidence,
         cubic_optionlet_diagnostic=cubic_optionlets,
         usd6m_projection_closure=usd6m_projection_closure,
         ccs_calibration_market=ccs_calibration_market)

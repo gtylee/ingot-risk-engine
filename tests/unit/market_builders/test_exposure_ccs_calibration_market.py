@@ -131,7 +131,11 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
     assert len(market.curve_objects) == 20
     assert len(market.curve_blockers) == 0
-    assert len(market.curve_max_abs_quote_residual) == 13
+    assert len(market.curve_max_abs_quote_residual) == 14
+    assert set(assembly.curve_quote_evidence) == set(market.curve_quote_key_sha256)
+    assert all(assembly.curve_quote_evidence[reference] == (
+        market.curve_quote_key_sha256[reference], value)
+        for reference, value in market.curve_max_abs_quote_residual.items())
     assert {
         "Yield/CHF/CHF1D", "Yield/CHF/CHF3M", "Yield/CHF/CHF6M",
         "Yield/GBP/GBP3M", "Yield/JPY/JPY1D", "Yield/JPY/JPY6M",

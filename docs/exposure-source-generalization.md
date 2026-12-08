@@ -79,3 +79,10 @@ come from the configured file and actual contract index set.
 
 The numerical comparison boundary and all report completion statuses remain
 unchanged for the original supported files.
+
+Market reuse preserves the actual quote-key digest and maximum helper
+repricing residual for each generic source-built curve. CCS and linear
+calibration receive that typed evidence with the already assembled curve
+objects. The original CCS case now retains evidence for 14 generic curves
+(including the now generic EUR6M build) rather than losing evidence when
+the broader market stage precedes calibration.

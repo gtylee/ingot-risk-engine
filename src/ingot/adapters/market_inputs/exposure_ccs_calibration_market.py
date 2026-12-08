@@ -330,6 +330,7 @@ def build_exposure_ccs_calibration_market(
     fixing_data_file: Path | None = None,
     market_roles: Mapping[str, ResolvedMarketRole],
     existing_curves: Mapping[str, ql.YieldTermStructure] | None = None,
+    existing_curve_evidence: Mapping[str, tuple[str, float]] | None = None,
     rates_fx_marginal: bool = False,
 ) -> ExposureCcsCalibrationMarket:
     """Build selected CCS surfaces/spot quotes and expose every curve outcome."""
@@ -359,6 +360,12 @@ def build_exposure_ccs_calibration_market(
     )
     curves, blockers, curve_quote_hashes, curve_residuals = _build_curve_closure(
         references, source_paths, asof, existing_curves or {}, spots)
+    for ref, (digest, residual) in (existing_curve_evidence or {}).items():
+        if ref not in (existing_curves or {}):
+            raise ExposureCcsMarketError("curve evidence has no existing source object")
+        if ref in curves:
+            curve_quote_hashes[ref] = digest
+            curve_residuals[ref] = residual
     target_values = {request.factor: _target_volatility(request, swaps, fxvols, asof)
                      for request in requests.requests}
     quote_hashes = {}

@@ -65,7 +65,8 @@ def build_exposure_linear_calibrated_run(
         market_data_file=files["marketDataFile"], asof=assembly.asof,
         fixing_data_file=files["fixingDataFile"],
         market_roles={name: role.selector for name, role in assembly.roles.items()},
-        existing_curves=assembly.available_curves, rates_fx_marginal=True,
+        existing_curves=assembly.available_curves,
+        existing_curve_evidence=assembly.curve_quote_evidence, rates_fx_marginal=True,
     )
     assembly = replace(assembly, ccs_calibration_market=calibration)
     ir_inputs = build_exposure_ccs_ir_calibration_inputs(

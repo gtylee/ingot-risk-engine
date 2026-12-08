@@ -1,7 +1,7 @@
 """Resolved source and role bindings for one original Exposure market build."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 from math import isfinite
@@ -75,6 +75,7 @@ class ExposureMarketAssembly:
     curve_quote_key_sha256: Mapping[str, str]
     product_types: tuple[str, ...]
     curve_report_blockers: tuple[str, ...]
+    curve_quote_evidence: Mapping[str, tuple[str, float]] = field(default_factory=dict)
     cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
     usd6m_projection_closure: ExposureUsd6mClosure | None = None
     ccs_calibration_market: ExposureCcsCalibrationMarket | None = None
@@ -96,6 +97,14 @@ class ExposureMarketAssembly:
                or not isfinite(value) or value <= 0
                for reference, value in spots.items()):
             raise ValueError("Exposure FX spot references and values must be valid")
+        evidence = dict(self.curve_quote_evidence)
+        if set(evidence) - set(available) or any(
+            len(digest) != 64 or not isfinite(residual) or not 0 <= residual <= 1e-8
+            or self.curve_quote_key_sha256.get(ref.rsplit("/", 1)[-1]) != digest
+            for ref, (digest, residual) in evidence.items()
+        ):
+            raise ValueError("selected curve quote evidence differs from assembly provenance")
+        object.__setattr__(self, "curve_quote_evidence", MappingProxyType(evidence))
         fx_volatilities = dict(self.available_fx_volatilities)
         ccs_market = self.ccs_calibration_market
         if ccs_market is not None:
