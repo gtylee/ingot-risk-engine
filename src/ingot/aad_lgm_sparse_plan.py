@@ -31,6 +31,7 @@ class ConstantTerm(NamedTuple):
     target: int
     payment_bond: int
     amount: float
+    conversion_row: int | None = None
 
 
 class FloatingTerm(NamedTuple):
@@ -39,6 +40,7 @@ class FloatingTerm(NamedTuple):
     forward: int
     signed_nominal_accrual: float
     spread: float
+    conversion_row: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +64,7 @@ class _GeometryResolver:
     """Resolve actual source clocks once per distinct coordinate, not per coupon."""
     def __init__(self, market, physical):
         self.market, self.physical = market, physical
-        self.model = LGM1F(dict(market.spec.rate_params)[market.measure_currency])
+        self.models = {code:LGM1F(params) for code,params in market.spec.rate_params}
         self.points, self.hs, self.zetas = {}, {}, {}
 
     def point(self, curve, day):
@@ -71,26 +73,33 @@ class _GeometryResolver:
             self.points[key] = self.physical[curve].point(day)
         return self.points[key]
 
-    def h(self, t):
-        if t not in self.hs:
-            self.hs[t] = self.model.H(t)
-        return self.hs[t]
+    def h(self, t, currency=None):
+        code=currency or self.market.measure_currency
+        key=code,t
+        if key not in self.hs:
+            self.hs[key] = self.models[code].H(t)
+        return self.hs[key]
 
-    def zeta(self, t):
-        if t not in self.zetas:
-            self.zetas[t] = self.model.zeta(t)
-        return self.zetas[t]
+    def zeta(self, t, currency=None):
+        code=currency or self.market.measure_currency
+        key=code,t
+        if key not in self.zetas:
+            self.zetas[key] = self.models[code].zeta(t)
+        return self.zetas[key]
 
     def bond(self, ref, valuation, maturity):
-        row, t, end = self.market._coordinates(self.market.measure_currency, valuation, maturity)
-        return ConditionalBondGeometry(ref, valuation, maturity, row, self.h(t), self.h(end),
-                                       self.zeta(t), self.point(ref, valuation), self.point(ref, maturity))
+        code=self.physical[ref].currency
+        row, t, end = self.market._coordinates(code, valuation, maturity)
+        return ConditionalBondGeometry(ref, valuation, maturity, row, self.h(t,code), self.h(end,code),
+                                       self.zeta(t,code), self.point(ref, valuation), self.point(ref, maturity))
 
 
 class _BlockCompiler:
     def __init__(self, resolver, start, stop, dates, assignments, projection_ids, discount_id):
         self.resolver, self.start, self.stop = resolver, start, stop
-        self.dates, self.projections, self.discount_id = dates, dict(projection_ids), discount_id
+        self.dates, self.projections = dates, dict(projection_ids)
+        self.discount_ids=({resolver.market.measure_currency:discount_id}
+                           if isinstance(discount_id,str) else dict(discount_id))
         self.trade_ids = {t: i for i, t in enumerate(assignments.trade_ids)}
         self.bond_ids, self.bonds = {}, []
         self.forward_ids, self.forwards = {}, []
@@ -120,15 +129,26 @@ class _BlockCompiler:
     def add(self, term):
         f = term.flow
         target = (term.row-self.start)*len(self.trade_ids)+self.trade_ids[f.trade_id]
-        payment = self.bond(self.discount_id, self.dates[term.row], f.pay_date)
+        payment = self.bond(self.discount_ids[f.currency], self.dates[term.row], f.pay_date)
+        conversion=term.row if f.currency!=self.resolver.market.measure_currency else None
         constants, floating = self.ordinals.setdefault(term.ordinal, ([], []))
         scale=f.notional*f.accrual
         if isinstance(term.rate, ResolvedForwardSource):
             floating.append(FloatingTerm(target, payment, self.forward(term.rate),
-                                         -scale if f.payer else scale, f.spread))
+                                         -scale if f.payer else scale, f.spread,conversion))
         else:
             amount=scale*(term.rate+f.spread)
-            constants.append(ConstantTerm(target, payment, -amount if f.payer else amount))
+            constants.append(ConstantTerm(target, payment, -amount if f.payer else amount,conversion))
+
+    def add_deliverable_cashflow(self,trade_id,row,currency,payment_date,amount,ordinal):
+        """Known FX delivery leg with native local discount/report conversion."""
+        if payment_date<=self.dates[row]:
+            return
+        target=(row-self.start)*len(self.trade_ids)+self.trade_ids[trade_id]
+        payment=self.bond(self.discount_ids[currency],self.dates[row],payment_date)
+        conversion=row if currency!=self.resolver.market.measure_currency else None
+        constants,_=self.ordinals.setdefault(ordinal,([],[]))
+        constants.append(ConstantTerm(target,payment,float(amount),conversion))
 
     def finish(self):
         ordinals=[]
@@ -200,3 +220,7 @@ class PreparedSparseLgmForward:
     @property
     def risk_axis(self):
         return self.selection.risk_axis
+
+    @property
+    def factor_values(self):
+        return self.zero_rates

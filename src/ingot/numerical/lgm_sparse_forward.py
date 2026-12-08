@@ -7,6 +7,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ingot.aad_lgm_sparse_plan import PreparedSparseLgmForward
+from ingot.aad_lgm_cross_currency_plan import PreparedCrossCurrencyLgm
+from ingot.numerical.lgm_cross_currency_fx import BoundFxCarry
 from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.numerical.backend import NumericalBackend
 from ingot.numerical.lgm_aad_graph import complete_lgm_graph
@@ -45,6 +47,7 @@ class _Terms(NamedTuple):
     spread: object | None
     count: int
     target_start: int | None
+    conversion_rows: object | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,13 +99,16 @@ class _Cpu:
                        self.indices(tuple(p.right for p in points)),
                        self.values(p.weight for p in points))
 
-    def discount(self,logs,points):
+    def log_discount(self,logs,points):
         left=self.take(logs,points.left)
         right=self.take(logs,points.right)
-        return self.module.exp(left+points.weight*(right-left))
+        return left+points.weight*(right-left)
 
-    def bonds(self,bonds):
-        return _Bonds(self.indices(tuple(b.row for b in bonds)),
+    def discount(self,logs,points):
+        return self.module.exp(self.log_discount(logs,points))
+
+    def bonds(self,bonds,state_rows):
+        return _Bonds(self.indices(tuple(state_rows(b) for b in bonds)),
                       self.points(tuple(b.start for b in bonds)),
                       self.points(tuple(b.end for b in bonds)),
                       self.values(b.h_t for b in bonds)[:,None],
@@ -116,24 +122,32 @@ class _Cpu:
                          self.indices(tuple(f.end_bond for f in forwards)),
                          self.values(f.accrual for f in forwards)[:,None],len(forwards))
 
-    def terms(self,rows, floating):
+    def terms(self,rows, floating, date_start):
         if not rows:
             return None
         targets=tuple(t.target for t in rows)
         contiguous=targets[0] if all(x==targets[0]+i for i,x in enumerate(targets)) else None
+        conversion=(self.indices(tuple(t.conversion_row-date_start for t in rows))
+                    if rows[0].conversion_row is not None else None)
         return _Terms(self.indices(targets),
                       self.indices(tuple(t.payment_bond for t in rows)),
                       self.values(t.signed_nominal_accrual if floating else t.amount for t in rows)[:,None],
                       self.indices(tuple(t.forward for t in rows)) if floating else None,
-                      self.values(t.spread for t in rows)[:,None] if floating else None,len(rows),contiguous)
+                      self.values(t.spread for t in rows)[:,None] if floating else None,len(rows),contiguous,conversion)
 
-    def bind(self,block):
+    def bind(self,block,state_rows):
         ordinals=[]
         for o in block.ordinals:
-            terms=tuple(x for x in (self.terms(o.constants,False),self.terms(o.floating,True))
-                        if x is not None)
-            ordinals.append(terms)
-        return _BoundBlock(block.start,block.stop,self.bonds(block.bonds),
+            terms=[]
+            for rows,floating in ((o.constants,False),(o.floating,True)):
+                # At this ordinal every target is unique; independent local
+                # and foreign subgroups need no dummy FX factors.
+                for converted in (False,True):
+                    selected=tuple(t for t in rows if (t.conversion_row is not None)==converted)
+                    if selected:
+                        terms.append(self.terms(selected,floating,block.start))
+            ordinals.append(tuple(terms))
+        return _BoundBlock(block.start,block.stop,self.bonds(block.bonds,state_rows),
                            self.forwards(block.forwards),tuple(ordinals))
 
 
@@ -145,7 +159,7 @@ class SparseLgmForwardCpu:
     plan. All path work is limited to contiguous date and path blocks, with
     unique-target coupon-ordinal accumulation directly into one raw cube.
     """
-    plan: PreparedSparseLgmForward
+    plan: PreparedSparseLgmForward | PreparedCrossCurrencyLgm
     backend: NumericalBackend = field(kw_only=True)
     workspace_bytes: int = field(default=64*1024**2, kw_only=True)
     path_batch_size: int | None = field(default=None, kw_only=True)
@@ -158,11 +172,12 @@ class SparseLgmForwardCpu:
     _num_z: object = field(init=False, repr=False)
     _workspace: int = field(init=False, repr=False)
     _path_limit: int = field(init=False, repr=False)
+    _fx: BoundFxCarry | None = field(init=False, repr=False)
 
     def __post_init__(self):
         plan,backend=self.plan,self.backend
         workspace_bytes,path_batch_size=self.workspace_bytes,self.path_batch_size
-        if not isinstance(plan,PreparedSparseLgmForward):
+        if not isinstance(plan,(PreparedSparseLgmForward,PreparedCrossCurrencyLgm)):
             raise TypeError("compiler-derived sparse LGM plan required")
         if type(workspace_bytes) is not int or workspace_bytes<1024**2:
             raise ValueError("workspace budget must be at least 1 MiB")
@@ -170,17 +185,27 @@ class SparseLgmForwardCpu:
             raise ValueError("positive path block size required")
         cpu=_Cpu(backend)
         ng=plan.numeraire_geometry
+        if isinstance(plan,PreparedCrossCurrencyLgm):
+            pos={code:i for i,code in enumerate(plan.currencies)}
+            ref_ccy={b.curve_id:b.currency for b in plan.selection.curve_bindings}
+            def state_row(b):
+                return pos[ref_ccy[b.curve_id]]*len(plan.dates)+b.row
+            fx=BoundFxCarry(plan,cpu)
+        else:
+            def state_row(b):
+                return b.row
+            fx=None
         for name,value in (
-            ("_cpu",cpu),("_blocks",tuple(cpu.bind(b) for b in plan.blocks)),
+            ("_cpu",cpu),("_blocks",tuple(cpu.bind(b,state_row) for b in plan.blocks)),
             ("_state",backend.array(np.array(plan.state.array,copy=True))),
-            ("_rates",backend.array(plan.zero_rates)),
+            ("_rates",backend.array(plan.factor_values)),("_fx",fx),
             ("_num_points",cpu.points(tuple(g.discount for g in ng))),
             ("_num_h",cpu.values(g.h for g in ng)[:,None]),
             ("_num_z",cpu.values(g.zeta for g in ng)[:,None]),
             ("_workspace",workspace_bytes),("_path_limit",path_batch_size or len(plan.path_ids))):
             object.__setattr__(self,name,value)
 
-    def _block_values(self,block,logs,states,paths):
+    def _block_values(self,block,logs,states,paths,fx_spots=None):
         """Shared exact graph-capable conditional vectors and ordered term batches."""
         cpu,ops=self._cpu,self.backend
         b=block.bonds
@@ -195,7 +220,7 @@ class SparseLgmForwardCpu:
         if forwards is not None:
             ops.validate(forwards)
         # Bound the largest per-ordinal temporary matrices separately.
-        width=max(1,(self._workspace//2)//(8*5*paths))
+        width=max(1,(self._workspace//2)//(8*(7 if fx_spots is not None else 5)*paths))
         for ordinal in block.ordinals:
             for term in ordinal:
                 for lo in range(0,term.count,width):
@@ -205,10 +230,15 @@ class SparseLgmForwardCpu:
                     amount=scale
                     if term.forward is not None:
                         amount=scale*(cpu.take(forwards,term.forward[lo:hi])+term.spread[lo:hi])
-                    yield term,lo,hi,amount*payment
+                    value=amount*payment
+                    if term.conversion_rows is not None:
+                        if fx_spots is None:
+                            raise ValueError("foreign term requires its actual modeled report conversion")
+                        value=value*cpu.take(fx_spots,term.conversion_rows[lo:hi])
+                    yield term,lo,hi,value
 
-    def _block_marks(self,block,logs,states,raw):
-        for term,lo,hi,value in self._block_values(block,logs,states,raw.shape[1]):
+    def _block_marks(self,block,logs,states,raw,fx_spots=None):
+        for term,lo,hi,value in self._block_values(block,logs,states,raw.shape[1],fx_spots):
             if term.target_start is not None:
                 raw[term.target_start+lo:term.target_start+hi]+=value
             else:
@@ -225,9 +255,22 @@ class SparseLgmForwardCpu:
         ops.validate_positive(nums)
         return nums
 
+    def _factor_input(self,zero_rates,factor_values):
+        if zero_rates is not None and factor_values is not None:
+            raise ValueError("choose one explicit factor vector")
+        if self._fx is not None and zero_rates is not None:
+            raise ValueError("cross-currency risk uses factor_values including oriented spot")
+        values=factor_values if factor_values is not None else zero_rates
+        return self._rates if values is None else values
+
+    def _curve_logs(self,factors):
+        if self._fx is not None:
+            return self._fx.logs(factors)
+        return log_discount_nodes(factors,self.plan.node_times,self.backend),None
+
     def _evaluate(self,rates,start,stop):
         p,ops,cpu=self.plan,self.backend,self._cpu
-        logs=log_discount_nodes(rates,p.node_times,ops)
+        logs,carry=self._curve_logs(rates)
         n_trades=len(p.assignments.trade_ids)
         d=len(p.dates); n=stop-start
         raw=cpu.zeros((d*n_trades,n))
@@ -236,28 +279,31 @@ class SparseLgmForwardCpu:
             # arrays; reserve half for per-ordinal gathers. Full output
             # worth of raw+deflated is returned separately, not workspace.
             forward_count=block.forwards.count if block.forwards is not None else 0
-            bytes_per_path=8*(5*block.bonds.count+4*forward_count)
+            bytes_per_path=8*(5*block.bonds.count+4*forward_count+
+                              (3*(block.stop-block.start) if self._fx is not None else 0))
             cap=(self._workspace//2)//max(1,bytes_per_path)
             if cap<1:
                 raise ValueError("one date block exceeds the sparse workspace budget")
             slab=min(self._path_limit,cap,n)
             for lo in range(0,n,slab):
                 hi=min(lo+slab,n)
+                spots=(self._fx.spots(carry,block.start,block.stop,start+lo,start+hi)
+                       if self._fx is not None else None)
                 self._block_marks(block,logs,self._state[:,start+lo:start+hi],
-                                  raw[block.start*n_trades:block.stop*n_trades,lo:hi])
+                                  raw[block.start*n_trades:block.stop*n_trades,lo:hi],spots)
         raw=raw.reshape((d,n_trades,n))
         raw=raw.transpose(1,2,0) if not cpu.torch else raw.permute(1,2,0)
         # State numeraires need all dates but are much smaller than trade cubes.
         nums=self._numeraires(logs,0,d,start,stop)
         return complete_lgm_graph(p,ops,raw,nums,start,stop)
 
-    def evaluate(self, *, zero_rates=None, start=0, stop=None):
+    def evaluate(self, *, zero_rates=None, factor_values=None, start=0, stop=None):
         """Return exact raw/deflated/path/profile output; refuses gradient leaves."""
         n=len(self.plan.path_ids)
         stop=n if stop is None else stop
         if type(start) is not int or type(stop) is not int or not 0<=start<stop<=n:
             raise ValueError("nonempty contiguous path range required")
-        rates=self._rates if zero_rates is None else zero_rates
+        rates=self._factor_input(zero_rates,factor_values)
         self.backend.validate(rates)
         if self._cpu.torch:
             if rates.requires_grad:

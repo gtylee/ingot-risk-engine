@@ -537,3 +537,8 @@ adjoint. It does not modify the ordinary native/ORE API dispatcher.
    memory, end-to-end setup, forward/backward, and benchmark against
    the existing optimized NumPy engine and bump-and-reprice. Only
    measured, scope-matched improvements are performance claims.
+
+The optional native two-currency rates/FX frozen-model implementation
+extends the shared sparse path compiler and objective adjoint.
+[Scope, FX carry derivation and independent checks](aad-cross-currency-lgm.md).
+This does not implement calibration adjoints or expand ORE XML support.

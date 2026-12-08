@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from ingot.numerical.lgm_aad_graph import complete_lgm_graph
 from ingot.numerical.lgm_sparse_forward import SparseLgmForwardCpu
-from ingot.numerical.log_discount import log_discount_nodes
 
 
 def sparse_graph_bytes_per_path(bound, block, date_count):
@@ -22,7 +21,10 @@ def sparse_graph_bytes_per_path(bound, block, date_count):
         bonds=block.bonds.count
         forwards=block.forwards.count if block.forwards is not None else 0
         terms=sum(term.count for ordinal in block.ordinals for term in ordinal)
-    return 8*(7*bonds+7*forwards+6*terms+8*targets+8*nets*date_count)
+    converted=(sum(term.count for ordinal in block.ordinals for term in ordinal
+                   if term.conversion_rows is not None) if block is not None else 0)
+    fx_shapes=(4*converted+8*date_count) if bound._fx is not None else 0
+    return 8*(7*bonds+7*forwards+6*terms+8*targets+8*nets*date_count+fx_shapes)
 
 
 def sparse_graph_path_cap(bound,block,date_count,graph_workspace_bytes):
@@ -34,7 +36,8 @@ def sparse_graph_path_cap(bound,block,date_count,graph_workspace_bytes):
         raise ValueError("one date/path graph exceeds the estimated workspace; choose smaller date blocks")
     if block is not None:
         f=block.forwards
-        native_scratch=8*(5*block.bonds.count+4*(f.count if f is not None else 0))
+        native_scratch=8*(5*block.bonds.count+4*(f.count if f is not None else 0)+
+                          (3*date_count if bound._fx is not None else 0))
         scratch_cap=(bound.workspace_bytes//2)//max(1,native_scratch)
         if scratch_cap<1:
             raise ValueError("one date/path graph exceeds sparse pricing scratch")
@@ -54,8 +57,8 @@ def _date_block(bound,date_start):
     return stop,block
 
 
-def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates,
-                                    date_start: int, path_start: int, path_stop: int,
+def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates=None,
+                                    factor_values=None, date_start: int, path_start: int, path_stop: int,
                                     graph_workspace_bytes: int=128*1024**2):
     """One complete trade/net/date block on contiguous paths, with a global N.
 
@@ -68,12 +71,15 @@ def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates,
     if torch.is_inference_mode_enabled():
         raise ValueError("sparse graph evaluation does not support torch.inference_mode")
     ops=bound.backend
+    if zero_rates is None and factor_values is None:
+        raise ValueError("explicit graph-bearing physical factor vector required")
+    factors=bound._factor_input(zero_rates,factor_values)
     # Check inference tensors before the ordinary finite/grad validation:
     # some Torch finite checks themselves cannot operate on inference leaves.
-    if ((isinstance(zero_rates,torch.Tensor) and torch.is_inference(zero_rates))
+    if ((isinstance(factors,torch.Tensor) and torch.is_inference(factors))
             or torch.is_inference(bound._state) or torch.is_inference(bound._rates)):
         raise ValueError("sparse graph inputs and bound maps must not be inference tensors")
-    ops.validate(zero_rates,requires_grad=True)
+    ops.validate(factors,requires_grad=True)
     if not torch.is_grad_enabled():
         raise ValueError("graph block evaluation requires enabled autograd")
     p=bound.plan
@@ -85,12 +91,14 @@ def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates,
     paths=path_stop-path_start
     if paths>sparse_graph_path_cap(bound,block,dates,graph_workspace_bytes):
         raise ValueError("graph path slab exceeds configured workspace/path budget")
-    logs=log_discount_nodes(zero_rates,p.node_times,ops)
+    logs,carry=bound._curve_logs(factors)
+    fx_spots=(bound._fx.spots(carry,date_start,date_stop,path_start,path_stop)
+              if bound._fx is not None else None)
     trades=len(p.assignments.trade_ids)
     flat=torch.zeros((dates*trades,paths),dtype=torch.float64,device="cpu")
     if block is not None:
         states=bound._state[:,path_start:path_stop]
-        for term,lo,hi,value in bound._block_values(block,logs,states,paths):
+        for term,lo,hi,value in bound._block_values(block,logs,states,paths,fx_spots):
             targets=term.target[lo:hi]
             # Functional read/add/write on UNIQUE targets; no unordered
             # repeated-index accumulation and no mutation of graph values.

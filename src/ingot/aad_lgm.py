@@ -79,17 +79,39 @@ class LgmXvaAadResult:
     def dva(self):
         return sum(self.dva_by_netting)
 
+    @staticmethod
+    def _rate_bp(gradient):
+        return tuple(x*1e-4 for key,x in zip(gradient.axis.keys,gradient.values,strict=True)
+                     if key.kind=="ZERO_RATE")
+
+    @staticmethod
+    def _spot_unit(gradient):
+        return tuple((key,x) for key,x in zip(gradient.axis.keys,gradient.values,strict=True)
+                     if key.kind=="FX_SPOT")
+
     @property
     def npv_delta_per_bp(self):
-        return tuple(x * 1e-4 for x in self.npv_gradient.values)
+        return self._rate_bp(self.npv_gradient)
 
     @property
     def cva_delta_per_bp(self):
-        return tuple(x * 1e-4 for x in self.cva_gradient.values)
+        return self._rate_bp(self.cva_gradient)
 
     @property
     def dva_delta_per_bp(self):
-        return tuple(x * 1e-4 for x in self.dva_gradient.values)
+        return self._rate_bp(self.dva_gradient)
+
+    @property
+    def npv_spot_delta_per_unit(self):
+        return self._spot_unit(self.npv_gradient)
+
+    @property
+    def cva_spot_delta_per_unit(self):
+        return self._spot_unit(self.cva_gradient)
+
+    @property
+    def dva_spot_delta_per_unit(self):
+        return self._spot_unit(self.dva_gradient)
 
 
 def evaluate_lgm_xva(plan: PreparedLgmXva, *, backend: NumericalBackend, zero_rates=None,

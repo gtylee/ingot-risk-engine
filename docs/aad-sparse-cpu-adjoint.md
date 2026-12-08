@@ -203,3 +203,11 @@ multicurrency, FX, overnight, options, collateral/MPOR, exercise, PFE,
 float32, model/quote recalibration, or new production/ORE parity claim.
 No CUDA/MPS claim. The optional Torch dependency is loaded only on a Torch
 request; ordinary NumPy/native paths remain independent.
+
+## Follow-on: two currencies and deliverable FX
+
+The separately scoped native rates/FX increment is described in
+[two-currency frozen-model LGM and FX adjoints](aad-cross-currency-lgm.md).
+It graphs the initial market dependence of FX carry and both numeraires,
+rather than differentiating only local pricing against frozen FX marks.
+The single-currency API and evidence above are unchanged.

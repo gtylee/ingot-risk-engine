@@ -7,6 +7,7 @@ import numpy as np
 
 from ingot.aad_lgm import LgmXvaAadResult
 from ingot.aad_lgm_sparse_plan import PreparedSparseLgmForward
+from ingot.aad_lgm_cross_currency_plan import PreparedCrossCurrencyLgm
 from ingot.domain.risk_objective import RiskObjective
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.numerical.backend import NumericalBackend
@@ -92,7 +93,7 @@ def _reject_live_kinks(values,active):
             raise UnsupportedAnalyticsError("live zero-net exposure at a credit-bearing date is a non-smooth sign kink")
 
 
-def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward, *, path_batch_size: int=512,
+def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward | PreparedCrossCurrencyLgm, *, path_batch_size: int=512,
                                  workspace_bytes: int=64*1024**2,
                                  graph_workspace_bytes: int=128*1024**2) -> SparseLgmXvaAadResult:
     """NPV/CVA/DVA physical zero-node adjoints, fixed native CRNs.
@@ -102,7 +103,7 @@ def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward, *, path_batch_s
     Retain completed scalar/profile/gradient accumulators, not a full cube
     or graphs across blocks. PFE/discrete collateral/exercise not supported.
     """
-    if not isinstance(plan,PreparedSparseLgmForward) or type(path_batch_size) is not int or path_batch_size<=0:
+    if not isinstance(plan,(PreparedSparseLgmForward,PreparedCrossCurrencyLgm)) or type(path_batch_size) is not int or path_batch_size<=0:
         raise ValueError("prepared sparse LGM plan and positive path slab required")
     if type(graph_workspace_bytes) is not int or graph_workspace_bytes<1024**2:
         raise ValueError("graph workspace estimate must be at least 1 MiB")
@@ -117,7 +118,7 @@ def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward, *, path_batch_s
     npv=0.0
     cvas,dvas=np.zeros(len(nets)),np.zeros(len(nets))
     profiles=[np.zeros((len(nets),len(plan.dates))) for _ in range(4)]
-    derivatives=[np.zeros(len(plan.zero_rates)) for _ in range(3)]
+    derivatives=[np.zeros(len(plan.factor_values)) for _ in range(3)]
     receipts=[]
     sources={b.start:b for b in plan.blocks}
     blocks={b.start:b for b in bound._blocks}
@@ -137,8 +138,8 @@ def differentiate_sparse_lgm_xva(plan: PreparedSparseLgmForward, *, path_batch_s
             receipts.append(GraphDateBlock(date_start,date_stop,ranges,estimate))
             active=_active_credit_rows(sources[date_start],plan,nets)
             for start,stop in ranges:
-                z=ops.array(plan.zero_rates,requires_grad=True)
-                values=evaluate_sparse_lgm_graph_block(bound,zero_rates=z,date_start=date_start,
+                z=ops.array(plan.factor_values,requires_grad=True)
+                values=evaluate_sparse_lgm_graph_block(bound,factor_values=z,date_start=date_start,
                             path_start=start,path_stop=stop,graph_workspace_bytes=graph_workspace_bytes)
                 _reject_live_kinks(values,active)
                 outputs=(values.npv,ops.sum(values.cva),ops.sum(values.dva))
