@@ -41,7 +41,8 @@ for factor, delta in zip(result.gradient.factor_keys, result.delta_per_bp):
 The scope is deterministic, single-reporting-currency native portfolios of
 fixed and named term-IBOR swap legs. Separate discount/projection curves,
 multiple indices, physical curve aliases, historical/today-fixing policy,
-at-par/indexed coupons, irregular schedules and negative rates retain the
+at-par/indexed coupons, irregular and zero-accrual stubs, distinct-calendar
+fixed coupon payment adjustments, and negative rates retain the
 native contract. Distinct currency requests (e.g. USD and GBP) use the same
 compiler; this is not yet cross-currency portfolio AAD.
 

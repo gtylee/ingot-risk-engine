@@ -113,8 +113,8 @@ def test_shared_numpy_npv_matches_native_ql_on_stub_history_and_negative_rates(c
     # Preserve actual independently resolved coupon periods for audit, not
     # merely interpolation coordinates or assumed index tenor on stubs.
     for flow in plan.cashflows:
-        assert flow.accrual_start < flow.accrual_end <= flow.payment_date
-        assert flow.coupon_accrual > 0
+        assert flow.accrual_start < flow.accrual_end
+        assert flow.coupon_accrual >= 0
         if flow.fixing_source == "historical":
             assert flow.observed_fixing == -0.003
         if flow.fixing_source == "projected":
@@ -358,3 +358,78 @@ def test_curve_source_fingerprint_is_unchanged_and_snapshot_cannot_mutate():
     nested[1][1] = .5
     assert snapshot.knots == physical.knots
     assert snapshot.source_identity == physical.source_identity
+
+
+def _preceding_payment_request():
+    request = _request("USD")
+    trade = request.portfolio.trades[0]
+    start, end = date(2025, 4, 4), date(2025, 7, 4)
+    fixed = replace(trade.legs[0], start=start, end=end, tenor="3M", first_date=None,
+                    calendar="UK", payment_calendar="US", payment_convention="Preceding",
+                    payment_lag=0)
+    floating = replace(trade.legs[1], start=start, end=end, tenor="3M", first_date=None,
+                       calendar="UK", payment_calendar="UK", payment_convention="Following",
+                       payment_lag=0)
+    return replace(request, portfolio=Portfolio((replace(trade, legs=(fixed, floating)),)),
+                   market=replace(request.market, fixings={}))
+
+
+def test_fixed_preceding_payment_on_distinct_calendar_matches_native():
+    request = _preceding_payment_request()
+    plan = prepare_swap_npv(request)
+    fixed = next(f for f in plan.cashflows if f.fixing_source == "fixed")
+    assert fixed.accrual_end == date(2025, 7, 4)
+    assert fixed.payment_date == date(2025, 7, 3)
+    _assert_base(request, plan)
+
+
+def test_fixed_preceding_payment_has_source_dated_node_aad():
+    pytest.importorskip("torch")
+    request = _preceding_payment_request()
+    plan = prepare_swap_npv(request)
+    aad = differentiate_swap_npv(plan)
+    _assert_base(request, plan)
+    for i, key in enumerate(plan.risk_axis.keys):
+        h = 1e-6
+        native_fd = (_oracle_total(_bump_request(request, key, h))
+                     - _oracle_total(_bump_request(request, key, -h))) / (2*h)*1e-4
+        assert abs(aad.delta_per_bp[i] - native_fd) <= max(1e-5, 1e-6*abs(native_fd))
+
+
+def _zero_accrual_request():
+    request = _request("USD")
+    trade = request.portfolio.trades[0]
+    fixed = replace(trade.legs[0], start=date(2025, 1, 30), end=date(2025, 1, 31),
+                    tenor="1D", calendar="NullCalendar", convention="Unadjusted",
+                    term_convention="Unadjusted", payment_calendar="NullCalendar",
+                    payment_convention="Unadjusted", first_date=None, payment_lag=0,
+                    day_count="30/360")
+    return replace(request, portfolio=Portfolio((replace(trade, legs=(fixed,)),)))
+
+
+def test_zero_30_360_coupon_accrual_is_legitimate_zero_native_npv():
+    request = _zero_accrual_request()
+    plan = prepare_swap_npv(request)
+    assert len(plan.cashflows) == 1
+    assert plan.cashflows[0].coupon_accrual == 0
+    assert plan.cashflows[0].known_signed_amount == 0
+    assert _assert_base(request, plan)[0] == 0.0
+
+
+def test_zero_30_360_coupon_has_zero_aad():
+    pytest.importorskip("torch")
+    plan = prepare_swap_npv(_zero_accrual_request())
+    result = differentiate_swap_npv(plan)
+    assert result.npvs == (0.0,)
+    assert result.delta_per_bp == (0.0,) * len(plan.risk_axis.keys)
+
+
+def test_native_ibor_payment_preceding_its_accrual_remains_outside_scope():
+    request = _preceding_payment_request()
+    trade = request.portfolio.trades[0]
+    floating = replace(trade.legs[1], payment_calendar="US", payment_convention="Preceding")
+    request = replace(request, portfolio=Portfolio((replace(trade, legs=(trade.legs[0], floating)),)))
+    with pytest.raises(ValueError, match="invalid accrual/payment dates"):
+        run(request)
+    with pytest.raises(ValueError, match="term IBOR requires payment"):
+        prepare_swap_npv(request)

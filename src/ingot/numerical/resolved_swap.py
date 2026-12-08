@@ -44,8 +44,8 @@ class LinearCashflow:
                 or type(self.leg_number) is not int or self.leg_number < 1
                 or type(self.coupon_number) is not int or self.coupon_number < 1
                 or type(self.accrual_start) is not date or type(self.accrual_end) is not date
-                or not self.accrual_start < self.accrual_end <= self.payment_date
-                or not isfinite(self.coupon_accrual) or self.coupon_accrual <= 0):
+                or not self.accrual_start < self.accrual_end
+                or not isfinite(self.coupon_accrual) or self.coupon_accrual < 0):
             raise ValueError("invalid live cashflow identity")
         if self.fixing_source not in {"fixed", "historical", "projected"}:
             raise ValueError("unsupported cashflow fixing source")
@@ -60,7 +60,8 @@ class LinearCashflow:
                     or type(self.index_value_date) is not date or type(self.index_maturity_date) is not date
                     or not self.fixing_date <= self.index_value_date < self.index_maturity_date
                     or self.observed_fixing is not None
-                    or self.known_signed_amount != 0 or self.signed_nominal_accrual == 0):
+                    or self.known_signed_amount != 0
+                    or (self.signed_nominal_accrual == 0) != (self.coupon_accrual == 0)):
                 raise ValueError("projected coupon requires its index, fixing and accrual")
         elif (self.signed_nominal_accrual != 0 or self.spread != 0
               or self.forward_start != ASOF_POINT or self.forward_end != ASOF_POINT
@@ -72,6 +73,12 @@ class LinearCashflow:
             raise ValueError("fixed coupon cannot name a floating fixing")
         if self.fixing_source != "fixed" and (type(self.fixing_date) is not date or not self.projection_index):
             raise ValueError("floating coupon requires its named fixing identity")
+        # Native fixed coupons allow a separately adjusted preceding payment,
+        # while its typed term-IBOR worker still rejects that earlier payment.
+        if self.fixing_source != "fixed" and self.payment_date < self.accrual_end:
+            raise ValueError("native term IBOR requires payment no earlier than accrual end")
+        if self.coupon_accrual == 0 and self.known_signed_amount != 0:
+            raise ValueError("zero coupon accrual requires zero known signed amount")
         if self.fixing_source == "historical" and (
                 self.observed_fixing is None or not isfinite(self.observed_fixing)):
             raise ValueError("historical coupon requires its observed fixing")
