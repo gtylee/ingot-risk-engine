@@ -1,0 +1,84 @@
+"""Opt-in actual original XML CLI publication with a raw-only staged source."""
+from __future__ import annotations
+
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import pytest
+
+from ingot.cli import main
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_CLI") != "1",
+                    reason="set INGOT_EXERCISE_CLI=1 for the raw-source CLI gate")
+def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
+    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples"))
+    if not (examples / "Exposure/Input/ore_swaption.xml").exists():
+        pytest.skip("raw ORE source unavailable")
+    target = tmp_path / "Examples"
+    shutil.copytree(examples / "Input", target / "Input")
+    shutil.copytree(examples / "Exposure/Input", target / "Exposure/Input")
+    entrypoint = target / "Exposure/Input/ore_swaption.xml"
+    simulation = entrypoint.with_name("simulation.xml")
+    tree = ET.parse(simulation)
+    samples = tree.find("./Parameters/Samples")
+    if samples is None:
+        samples = tree.find(".//Samples")
+    assert samples is not None
+    samples.text = "16"
+    tree.write(simulation)
+    output = target / "Exposure/Output/swaption"
+    assert not output.exists()
+    assert main([str(entrypoint)]) == 255
+    assert "Original request remains incomplete" in capsys.readouterr().out
+
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert manifest["capability"] == "exposure_observation_exercise"
+    assert manifest["error"] is None and not manifest["complete"]
+    scope = next(row for row in manifest["artifacts"] if row["name"] == "observation_exercise")
+    assert scope["status"] == "PARTIAL"
+    assert len(scope["included_trades"]) == 11 and len(scope["excluded_trades"]) == 2
+    assert scope["complete_netting_sets"] == ["CPTY_B"]
+    assert scope["omitted_incomplete_netting_sets"] == ["CPTY_A"]
+    assert scope["path_count"] == 16 and scope["observation_count"] == 82
+    assert all(not (output / name).exists() for name in (
+        "npv.csv", "flows.csv", "curves.csv", "cube.csv.gz", "scenariodata.csv.gz",
+        "rawcube.csv", "netcube.csv", "xva.csv", "exposure_nettingset_CPTY_A.csv"))
+    assert all((output / name).is_file() for name in manifest["computed_report_files"])
+    assert set(manifest["computed_report_files"]) == {
+        path.name for path in output.iterdir()
+        if path.name not in {"ingot_original_report_manifest.json", "log.txt"}}
+
+    def cube(path):
+        with path.open() as stream:
+            return {(r["#Id"], r["DateIndex"], r["Sample"]): r for r in csv.DictReader(stream)}
+
+    rows = cube(output / "rawcube_observation_scoped.csv")
+    assert len(rows) == 11 * (81 * 16 + 1)
+    xva = tuple(csv.DictReader((output / "xva_observation_scoped.csv").read_text().splitlines()))
+    assert len(xva) == 12
+    assert not any(not row["#TradeId"] and row["NettingSetId"] == "CPTY_A" for row in xva)
+
+    native_path = os.environ.get("INGOT_EXERCISE_CLI_NATIVE_OUTPUT")
+    if native_path:
+        # Independently generated native outputs are used only after CLI
+        # completion, never copied into the raw source directory.
+        native = Path(native_path)
+        reference = cube(native / "rawcube.csv")
+        assert set(rows) <= set(reference)
+        assert all(rows[key]["Date"] == reference[key]["Date"] for key in rows)
+        for tid in scope["included_trades"]:
+            keys = [key for key in rows if key[0] == tid]
+            actual = np.array([float(rows[key]["Value"]) for key in keys])
+            expected = np.array([float(reference[key]["Value"]) for key in keys])
+            assert np.sqrt(np.mean((actual-expected)**2)/np.mean(expected**2)) < 2e-4
+        ref_xva = {(r["#TradeId"],r["NettingSetId"]): float(r["CVA"])
+                   for r in csv.DictReader((native / "xva.csv").read_text().splitlines())}
+        for row in xva:
+            assert float(row["CVA"]) == pytest.approx(
+                ref_xva[row["#TradeId"], row["NettingSetId"]], rel=5e-4, abs=.01)

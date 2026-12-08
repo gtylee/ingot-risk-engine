@@ -121,6 +121,9 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
     linear_lgm = {"npv", "simulation", "xva"} <= analytics
+    if (linear_lgm and "swaption" in product_kinds
+            and product_kinds <= {"swap", "swaption", "callableswap"}):
+        return "exposure_observation_exercise"
     if ("fxoption" in product_kinds and product_kinds.issubset({"fxoption", "fxforward"})
             and "npv" in analytics):
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fx_deterministic"
@@ -329,6 +332,16 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
                    "original raw FX/FRA/capfloor inactive-CSA static credit and named funding",
                    artifacts)
 
+def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
+    from ingot.adapters.report_inputs.exposure_observation_exercise_cli import (
+        build_observation_exercise_cli_artifacts,
+    )
+    reports, artifacts, requested = build_observation_exercise_cli_artifacts(source)
+    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    return _bundle("exposure_observation_exercise", source, requested, reports, complete,
+                   "source-configured observation exercise and scoped unilateral CVA", artifacts)
+
+
 def _build_market_risk(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.market_risk_cli import build_market_risk_cli_reports
 
@@ -358,6 +371,7 @@ def build_original_cli_reports(
         "market_risk_sensitivity": _build_market_risk,
         "exposure_ccs_original": _build_ccs,
         "exposure_linear_lgm_original": _build_linear_lgm,
+        "exposure_observation_exercise": _build_observation_exercise,
         "exposure_mpor_producer": _build_mpor,
         "exposure_mpor_consumer": _build_mpor,
         "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
