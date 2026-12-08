@@ -126,3 +126,30 @@ for name in ('usd_in_eur','eur1d','eur3m','usd3m'):
 '''
     run=subprocess.run([sys.executable,'-c',code],text=True,capture_output=True)
     assert run.returncode==0,run.stderr
+
+
+def test_source_owned_bundle_retains_standalone_dependency_economics(monkeypatch):
+    from ingot.adapters.market_inputs.exposure_usd import (
+        ExposureUsdSources, build_exposure_usd_closure,
+    )
+    from ingot.adapters.market_inputs import exposure_usd6m as tenor
+    from ingot.adapters.market_inputs.exposure_usd_in_eur import _build_exposure_usd_and_cross_closure
+
+    src = ExposureUsdSources(SOURCES.curveconfig, SOURCES.conventions, SOURCES.market, SOURCES.asof)
+    standalone = build_exposure_usd_closure(src)
+    cross_reference = build_exposure_usd_in_eur_closure(SOURCES)
+    base, cross = _build_exposure_usd_and_cross_closure(SOURCES)
+    assert base.curve_economic_signatures == standalone.curve_economic_signatures
+    assert base.pillars == standalone.pillars
+    assert base.rate_helper_cashflows == standalone.rate_helper_cashflows
+    assert base.source_sha256 == cross.source_sha256 == standalone.source_sha256
+    assert cross.pillars == cross_reference.pillars
+    assert cross.usd_in_eur.nodes() == cross_reference.usd_in_eur.nodes()
+    public = tenor.build_exposure_usd6m_closure(src, base=base, usd3m=cross.usd3m)
+    def unexpected_build(*a, **k):
+        pytest.fail('source-owned in-run dependency should not be rebuilt')
+    monkeypatch.setattr(tenor, 'build_exposure_usd_closure', unexpected_build)
+    internal = tenor._build_exposure_usd6m_from_source(src, base, cross.usd3m)
+    assert internal.usd6m.nodes() == public.usd6m.nodes()
+    assert internal.pillars == public.pillars
+    assert internal.source_sha256 == public.source_sha256

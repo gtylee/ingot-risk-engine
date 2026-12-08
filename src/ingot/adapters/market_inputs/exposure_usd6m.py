@@ -118,29 +118,53 @@ def build_exposure_usd6m_closure(
 ) -> ExposureUsd6mClosure:
     """Bootstrap the source-selected USD6M deposit/FRA/basis recipe."""
     spec, quotes = _validate(sources)
-    if base is None:
-        source_curves = build_exposure_usd_closure(sources)
-        base = source_curves
-    else:
-        expected_hashes = {
-            name: sha256(getattr(sources, name).read_bytes()).hexdigest()
-            for name in ("curveconfig", "conventions", "market")
-        }
-        if (base.asof != sources.asof or dict(base.source_sha256) != expected_hashes
-                or base.usd1d.referenceDate() != ql.Date.from_date(sources.asof)
-                or base.usd3m.referenceDate() != ql.Date.from_date(sources.asof)):
-            raise ExposureUsd6mSourceError("shared USD dependency closure differs from selected sources")
-        # Source labels are caller-controlled, so independently rebuild the raw
-        # selected recipes and compare actual curve economics before reuse.
-        source_curves = build_exposure_usd_closure(sources)
-        source_signatures = dict(source_curves.curve_economic_signatures)
-        if (_usd_curve_economic_signature(base.usd1d) != source_signatures["USD1D"]
-                or _usd_curve_economic_signature(base.usd3m) != source_signatures["USD3M"]):
-            raise ExposureUsd6mSourceError(
-                "shared USD dependency curve economics differ from raw source-built curves")
+    if base is not None:
+        _assert_source_dependencies(sources, base)
+    # Public callers may supply self-consistent but forged labels/curve nodes;
+    # retain independent rebuilding and comparison for that boundary.
+    source_curves = build_exposure_usd_closure(sources)
+    base = source_curves if base is None else base
+    source_signatures = dict(source_curves.curve_economic_signatures)
+    if (_usd_curve_economic_signature(base.usd1d) != source_signatures["USD1D"]
+            or _usd_curve_economic_signature(base.usd3m) != source_signatures["USD3M"]):
+        raise ExposureUsd6mSourceError(
+            "shared USD dependency curve economics differ from raw source-built curves")
+    return _build_with_verified_dependencies(sources, spec, quotes, base, usd3m,
+                                             capture_cashflows=capture_cashflows)
+
+
+def _assert_source_dependencies(sources: ExposureUsdSources, base: ExposureUsdClosure) -> None:
+    expected_hashes = {
+        name: sha256(getattr(sources, name).read_bytes()).hexdigest()
+        for name in ("curveconfig", "conventions", "market")
+    }
+    if (base.asof != sources.asof or dict(base.source_sha256) != expected_hashes
+            or base.usd1d.referenceDate() != ql.Date.from_date(sources.asof)
+            or base.usd3m.referenceDate() != ql.Date.from_date(sources.asof)):
+        raise ExposureUsd6mSourceError("shared USD dependency closure differs from selected sources")
+    base.assert_source_curves_unchanged()
+
+
+def _build_exposure_usd6m_from_source(sources: ExposureUsdSources, base: ExposureUsdClosure,
+                                       usd3m: ql.YieldTermStructure) -> ExposureUsd6mClosure:
+    """Reuse dependencies just built by the internal source-market selection.
+
+    Unlike the public boundary, this call has no caller-selected base closure:
+    the market assembly owns the validated worker result in the same run.
+    """
+    spec, quotes = _validate(sources)
+    _assert_source_dependencies(sources, base)
+    return _build_with_verified_dependencies(sources, spec, quotes, base, usd3m)
+
+
+def _build_with_verified_dependencies(
+    sources: ExposureUsdSources, spec: SelectedCurveSpec, quotes: dict[str, float],
+    base: ExposureUsdClosure, usd3m: ql.YieldTermStructure | None,
+    *, capture_cashflows: bool = False,
+) -> ExposureUsd6mClosure:
     selected_usd3m = base.usd3m if usd3m is None else usd3m
     if (_usd_curve_economic_signature(selected_usd3m)
-            != dict(source_curves.curve_economic_signatures)["USD3M"]):
+            != dict(base.curve_economic_signatures)["USD3M"]):
         raise ExposureUsd6mSourceError("selected USD3M dependency differs from the configured base curve")
     segments = {segment.segment_type: segment for segment in spec.helper_segments}
     basis_segment = segments["Tenor Basis Swap"]

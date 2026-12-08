@@ -16,9 +16,9 @@ from ingot.adapters.market_inputs.exposure_usd import (
     ExposureUsdClosure, ExposureUsdSources, build_exposure_usd_closure,
 )
 from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurSources, build_exposure_usd_in_eur_closure,
+    ExposureUsdInEurSources, _build_exposure_usd_and_cross_closure,
 )
-from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure, build_exposure_usd6m_closure
+from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure, _build_exposure_usd6m_from_source
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements, selected_pair_key
 
@@ -118,9 +118,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
                                     paths["marketDataFile"], asof)
         try:
-            usd = build_exposure_usd_closure(source)
             if special_cross in refs:
-                cross = build_exposure_usd_in_eur_closure(ExposureUsdInEurSources(
+                usd, cross = _build_exposure_usd_and_cross_closure(ExposureUsdInEurSources(
                     source.curveconfig, source.conventions, source.market, asof))
                 if cross.source_sha256 != usd.source_sha256:
                     raise ValueError("selected resettable source curves differ")
@@ -129,14 +128,16 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                                  "Yield/USD/USD3M": cross.usd3m,
                                  special_cross: cross.usd_in_eur})
                 evidence["USD-IN-EUR"] = cross.quote_key_sha256
+            else:
+                usd = build_exposure_usd_closure(source)
             existing["Yield/USD/USD1D"] = usd.usd1d
             existing.setdefault("Yield/USD/USD3M", usd.usd3m)
             for curve_id in ("USD1D", "USD3M"):
                 evidence[curve_id] = sha256("\n".join(
                     item.key for item in usd.pillars if item.curve == curve_id).encode()).hexdigest()
             if special_projection in refs:
-                usd6m = build_exposure_usd6m_closure(
-                    source, base=usd, usd3m=existing["Yield/USD/USD3M"])
+                usd6m = _build_exposure_usd6m_from_source(
+                    source, usd, existing["Yield/USD/USD3M"])
                 existing[special_projection] = usd6m.usd6m
                 evidence["USD6M"] = usd6m.quote_key_sha256
         except (ValueError, RuntimeError, ArithmeticError):

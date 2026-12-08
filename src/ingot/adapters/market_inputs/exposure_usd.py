@@ -216,7 +216,11 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
     )
     if completed.returncode:
         raise ExposureUsdSourceError(completed.stderr.strip() or 'USD curve worker failed')
-    result = json.loads(completed.stdout)
+    return _deserialize_usd_closure(json.loads(completed.stdout))
+
+
+def _deserialize_usd_closure(result: dict) -> ExposureUsdClosure:
+    """Restore detached dependency curves and their full source evidence."""
     def restore_curve(name: str) -> ql.YieldTermStructure:
         nodes = result[name]
         return DiscountCurveNodes(
@@ -235,14 +239,11 @@ def build_exposure_usd_closure(sources: ExposureUsdSources) -> ExposureUsdClosur
     )
 
 
-def _worker() -> None:
-    data = json.load(sys.stdin)
-    sources = ExposureUsdSources(Path(data['curveconfig']), Path(data['conventions']),
-                                 Path(data['market']), date.fromisoformat(data['asof']))
-    result = _build_in_process(sources)
+def _serialize_usd_closure(result: ExposureUsdClosure) -> dict:
+    result.assert_source_curves_unchanged()
     def nodes(curve: ql.YieldTermStructure) -> list[tuple[str, float]]:
         return [(_date(d).isoformat(), float(v)) for d, v in zip(curve.dates(), curve.discounts())]
-    print(json.dumps({
+    return {
         'asof': result.asof.isoformat(), 'usd1d': nodes(result.usd1d), 'usd3m': nodes(result.usd3m),
         'pillars': [dict(curve=p.curve, segment=p.segment, key=p.key, quote=p.quote,
                          maturity=p.maturity.isoformat(), implied_quote=p.implied_quote,
@@ -250,7 +251,14 @@ def _worker() -> None:
         'source_sha256': result.source_sha256, 'quote_key_sha256': result.quote_key_sha256,
         'rate_helper_cashflows': [rate_helper_cashflow_group_to_dict(x)
                                   for x in result.rate_helper_cashflows],
-    }))
+    }
+
+
+def _worker() -> None:
+    data = json.load(sys.stdin)
+    sources = ExposureUsdSources(Path(data['curveconfig']), Path(data['conventions']),
+                                 Path(data['market']), date.fromisoformat(data['asof']))
+    print(json.dumps(_serialize_usd_closure(_build_in_process(sources))))
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--worker']:

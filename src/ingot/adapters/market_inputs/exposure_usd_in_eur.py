@@ -13,7 +13,10 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure, _date, _PINNED_SHA256
+from ingot.adapters.market_inputs.exposure_usd import (
+    ExposureUsdSources, ExposureUsdClosure, build_exposure_usd_closure, _date,
+    _PINNED_SHA256, _serialize_usd_closure, _deserialize_usd_closure,
+)
 from ingot.market_builders.basis_cashflows import (
     ResettableBasisCoupon, fair_resettable_basis_spread,
 )
@@ -154,7 +157,7 @@ def _native_style_spread(eur_discount: ql.YieldTermStructure,
         raise ExposureUsdInEurSourceError(str(exc)) from exc
 
 
-def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
+def _build(s: ExposureUsdInEurSources) -> tuple[ExposureUsdInEurClosure, ExposureUsdClosure]:
     quotes = _validate(s)
     source_args = (s.curveconfig, s.conventions, s.market, s.asof)
     eur = build_exposure_eur_closure(ExposureEurSources(*source_args))
@@ -212,13 +215,32 @@ def _build(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
     curve = DiscountCurveNodes.from_quantlib(dates,dfs).to_quantlib(ql.Actual365Fixed())
     pillars = tuple(pillars)
     return ExposureUsdInEurClosure(s.asof,curve,eur.eur1d,eur.eur3m,usd.usd3m,quotes[_SPOT],pillars,
-        eur.source_sha256,sha256('\n'.join(p.key for p in pillars).encode()).hexdigest())
+        eur.source_sha256,sha256('\n'.join(p.key for p in pillars).encode()).hexdigest()), usd
 
 
 def build_exposure_usd_in_eur_closure(s: ExposureUsdInEurSources) -> ExposureUsdInEurClosure:
     """Return independently frozen curves from a fresh QuantLib worker process."""
+    cross, _ = _run_cross_worker(s, include_dependencies=False)
+    return cross
+
+
+def _build_exposure_usd_and_cross_closure(s: ExposureUsdInEurSources
+                                         ) -> tuple[ExposureUsdClosure, ExposureUsdInEurClosure]:
+    """Build both selected closures once in the isolated source-owned worker."""
+    cross, usd = _run_cross_worker(s, include_dependencies=True)
+    if usd is None or usd.source_sha256 != cross.source_sha256:
+        raise ExposureUsdInEurSourceError('bundled dependency source snapshots differ')
+    from ingot.adapters.market_inputs.exposure_usd import _usd_curve_economic_signature
+    if _usd_curve_economic_signature(cross.usd3m) != dict(usd.curve_economic_signatures)['USD3M']:
+        raise ExposureUsdInEurSourceError('bundled dependency curve economics differ')
+    return usd, cross
+
+
+def _run_cross_worker(s: ExposureUsdInEurSources, *, include_dependencies: bool
+                      ) -> tuple[ExposureUsdInEurClosure, ExposureUsdClosure | None]:
     request=json.dumps(dict(curveconfig=str(s.curveconfig.resolve()),conventions=str(s.conventions.resolve()),
-                            market=str(s.market.resolve()),asof=s.asof.isoformat()))
+                            market=str(s.market.resolve()),asof=s.asof.isoformat(),
+                            include_dependencies=include_dependencies))
     run=subprocess.run([sys.executable,'-m','ingot.adapters.market_inputs.exposure_usd_in_eur','--worker'],
                        input=request,text=True,capture_output=True,timeout=60,check=False)
     if run.returncode:
@@ -230,22 +252,27 @@ def build_exposure_usd_in_eur_closure(s: ExposureUsdInEurSources) -> ExposureUsd
             tuple(date.fromisoformat(x[0]) for x in nodes),
             tuple(x[1] for x in nodes),
         ).to_quantlib(ql.Actual365Fixed())
-    return ExposureUsdInEurClosure(date.fromisoformat(data['asof']),curve('usd_in_eur'),curve('eur1d'),
+    cross = ExposureUsdInEurClosure(date.fromisoformat(data['asof']),curve('usd_in_eur'),curve('eur1d'),
         curve('eur3m'),curve('usd3m'),data['spot_eur_usd'],
         tuple(ExposureUsdInEurPillar(x['kind'],x['key'],x['quote'],date.fromisoformat(x['maturity']),x['residual']) for x in data['pillars']),
         tuple(tuple(x) for x in data['source_sha256']),data['quote_key_sha256'])
+    usd = _deserialize_usd_closure(data['source_usd']) if include_dependencies else None
+    return cross, usd
 
 
 def _worker() -> None:
     x=json.load(sys.stdin)
-    result=_build(ExposureUsdInEurSources(Path(x['curveconfig']),Path(x['conventions']),Path(x['market']),date.fromisoformat(x['asof'])))
+    result, usd=_build(ExposureUsdInEurSources(Path(x['curveconfig']),Path(x['conventions']),Path(x['market']),date.fromisoformat(x['asof'])))
     def nodes(c: ql.YieldTermStructure) -> list[tuple[str,float]]:
         return [(_date(d).isoformat(),float(v)) for d,v in zip(c.dates(),c.discounts())]
-    print(json.dumps(dict(asof=result.asof.isoformat(),usd_in_eur=nodes(result.usd_in_eur),
+    data = dict(asof=result.asof.isoformat(),usd_in_eur=nodes(result.usd_in_eur),
         eur1d=nodes(result.eur1d),eur3m=nodes(result.eur3m),usd3m=nodes(result.usd3m),
         spot_eur_usd=result.spot_eur_usd,
         pillars=[dict(kind=p.kind,key=p.key,quote=p.quote,maturity=p.maturity.isoformat(),residual=p.residual) for p in result.pillars],
-        source_sha256=result.source_sha256,quote_key_sha256=result.quote_key_sha256)))
+        source_sha256=result.source_sha256,quote_key_sha256=result.quote_key_sha256)
+    if x.get('include_dependencies', False):
+        data['source_usd'] = _serialize_usd_closure(usd)
+    print(json.dumps(data))
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--worker']:
