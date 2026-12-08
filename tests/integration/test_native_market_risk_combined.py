@@ -167,3 +167,43 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     assert any(row.status == "source_invariant" and row.category == "trade_factor" for row in reports.coverage)
     assert any(row.status == "deferred" and row.identifier == "cashflow/flows.csv" for row in reports.coverage)
     assert not (ingot_case / "Output").exists()
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                    reason="fresh unchanged original native risk source audit is opt-in")
+def test_original_source_sifma_has_pricing_but_no_native_sensitivity(tmp_path):
+    """Absence from native sensitivity is a source failure, not a zero-risk result."""
+    executable = Path(os.environ.get(
+        "INGOT_ORE_EXECUTABLE",
+        str(_SOURCE / "build/apple-make-relwithdebinfo-arm64/App/ORE"),
+    )).resolve()
+    if not executable.is_file():
+        pytest.skip("native ORE executable unavailable")
+    _archive_raw(tmp_path / "native")
+    case = tmp_path / "native/Examples/MarketRisk"
+    # No modification of any input, including original 24-trade portfolio
+    # and all enabled analytics. The archive is the independent raw source.
+    inputs = {name: (case/"Input"/name).read_bytes() for name in (
+        "ore_sensi.xml", "portfolio_parsensi.xml", "simulation.xml",
+        "sensitivity.xml", "todaysmarket.xml")}
+    assert len(ET.fromstring(inputs["portfolio_parsensi.xml"])) == 24
+    assert ET.fromstring(inputs["todaysmarket.xml"]).find(".//Index[@name='USD-SIFMA']").text == "Yield/USD/USDBMA"
+    assert "USD-SIFMA" not in {
+        n.text for n in ET.fromstring(inputs["simulation.xml"]).findall("./Market/Indices/Index")}
+    assert ET.fromstring(inputs["sensitivity.xml"]).find("./IndexCurves/IndexCurve[@index='USD-SIFMA']") is None
+    subprocess.run([str(executable), "Input/ore_sensi.xml"], cwd=case,
+                   check=True, capture_output=True, text=True, timeout=120)
+    assert inputs == {name: (case/"Input"/name).read_bytes() for name in inputs}
+    output = case / "Output/Sensi"
+    npvs = {row["#TradeId"]: row for row in _rows(output/"npv.csv")}
+    assert float(npvs["SWAP_SIFMA"]["NPV"]) == pytest.approx(-14207.676550, abs=1e-6)
+    assert float(npvs["SWAP_SIFMA"]["NPV(Base)"]) == pytest.approx(-12547.215670, abs=1e-6)
+    for report in ("sensitivity.csv", "parsensitivity.csv", "scenario.csv"):
+        assert all(row["#TradeId"] != "SWAP_SIFMA" for row in _rows(output/report))
+    assert all("USD-SIFMA" not in row["#Key"] for row in _rows(output/"sensitivity_config.csv"))
+    errors = [json.loads(line) for line in (output/"log_structured.json").read_text().splitlines() if line.strip()]
+    assert any(row["category"] == "Error" and row["group"] == "Trade"
+               and "USD-SIFMA" in row["message"] and "ibor index" in row["message"]
+               and {"name": "tradeId", "value": "SWAP_SIFMA"} in row["sub_fields"]
+               and {"name": "exceptionType", "value": "Error building trade for context 'sensi analysis'"} in row["sub_fields"]
+               for row in errors)

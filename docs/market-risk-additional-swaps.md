@@ -57,3 +57,39 @@ ratio, the original resettable CCS base NPV is -19,562,823.23 EUR, matching
 native reporting precision; all 144 additional native raw sensitivities
 (base, delta, gamma and their converted trade-currency equivalents) reconcile
 within half a cent. Both CCS trades now have 231 independently compared rows.
+
+
+## Unchanged original SIFMA sensitivity: source-ineligible, not zero risk
+
+An independent native run on the complete, unchanged pinned raw original
+24-trade portfolio (`bf423b2bfe863914618ff8062a28c58038a0d0ab`), preserving
+all configured analytics, completed with exit code 0 in 9.67 seconds. It
+establishes that SIFMA's exclusion from sensitivity is a source configuration
+failure rather than a difference in the sensitivity arithmetic.
+
+* Original today’s market maps `USD-SIFMA` to `Yield/USD/USDBMA`. Native
+  deterministic `npv.csv` therefore includes `SWAP_SIFMA`: USD
+  −14,207.676550, EUR −12,547.215670.
+* The original simulation market's `Indices` omits `USD-SIFMA`, and the
+  sensitivity `IndexCurves` omits its shift and par-conversion recipes.
+* Pinned `OREAnalytics/orea/scenario/scenariosimmarketparameters.cpp`
+  reads the configured index list through `setIndices` (line 766).
+  `scenariosimmarket.cpp` builds index objects only for the named parameters
+  (IndexCurve case at line 494). Today's-market availability alone does not
+  create a simulation-market index.
+* Native structured log: error building `SWAP_SIFMA` for sensi analysis,
+  missing object `USD-SIFMA` of type ibor index in `xois_eur` or `default`.
+  There are **zero** SIFMA trade rows in `sensitivity.csv`,
+  `parsensitivity.csv`, and `scenario.csv`, and zero SIFMA index
+  rows in `sensitivity_config.csv`.
+
+INGOT's existing adapter checks the declared simulation indices before
+pricing, retains an explicit excluded-trade reason, and does not invent
+rate nodes, projections or zero-valued sensitivity rows. This is the
+correct original-source behavior. It does not establish support for a
+different portfolio with an explicitly configured SIFMA simulation/index
+shift and native BMA par-helper recipe; that remains a separate feature.
+The opt-in fresh native regression
+`test_original_source_sifma_has_pricing_but_no_native_sensitivity`
+archives the original pinned raw inputs, verifies they were unmodified,
+and reproduces this boundary.
