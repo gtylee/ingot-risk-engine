@@ -20,6 +20,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 from ingot.exposure.kernels import CreditInputs, NettingAssignments
 from ingot.reports.ore_cube import render_ore_cube_reports
+from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
 
 
@@ -163,6 +164,16 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
             publish("raw_npv_cube", "xva", {raw_name: raw_text})
             publish("netting_cube", "xva", {net_name: net_text})
             publish("cva_and_exposure", "xva", render_original_exposure_ccs_native_reports(run, credit))
+            try:
+                side = build_source_inactive_csa_side_reports(
+                    assembly, netting_sets=(run.netting_set,), dates=run.discounted_cube.dates,
+                    expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
+            except (ValueError, RuntimeError, ArithmeticError) as exc:
+                block("inactive_side_reports", "xva",
+                      (f"cva_sensitivity_nettingset_{run.netting_set}.csv",
+                       f"colva_nettingset_{run.netting_set}.csv"), str(exc))
+            else:
+                publish("inactive_cva_sensitivity_and_colva", "xva", side)
             artifacts.append(_artifact("DVA", "xva", (), status="NOT_REQUESTED", requested=False,
                                        blockers=("CVA-only source; DVA diagnostic is not published as an adjustment",)))
     else:

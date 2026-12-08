@@ -61,6 +61,7 @@ def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_pa
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_FXFWD_EURUSD_10Y.csv",
         "exposure_trade_FX_CALL_OPTION_EURUSD_10Y.csv",
         "exposure_trade_FX_PUT_OPTION_EURUSD_10Y.csv", "xva.csv",
+        "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
         "ingot_original_report_manifest.json",
     ), capsys)
     import csv
@@ -85,7 +86,9 @@ def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_pa
         "npv.csv", "flows.csv", "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_averageOIS.csv",
         "exposure_trade_averageOIS1.csv", "exposure_trade_averageOIS2.csv",
-        "exposure_trade_fra1.csv", "xva.csv", "ingot_original_report_manifest.json",
+        "exposure_trade_fra1.csv", "xva.csv",
+        "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
+        "ingot_original_report_manifest.json",
     ), capsys)
     import csv
     output = ore_xml.parent.parent / "Output/fra"
@@ -108,7 +111,10 @@ def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_pa
         "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_collar_02.csv",
         "exposure_nettingset_CPTY_B.csv", "exposure_trade_cap_01.csv",
-        "exposure_trade_floor_01.csv", "xva.csv", "ingot_original_report_manifest.json",
+        "exposure_trade_floor_01.csv", "xva.csv",
+        "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
+        "cva_sensitivity_nettingset_CPTY_B.csv", "colva_nettingset_CPTY_B.csv",
+        "ingot_original_report_manifest.json",
     ), capsys)
 
 

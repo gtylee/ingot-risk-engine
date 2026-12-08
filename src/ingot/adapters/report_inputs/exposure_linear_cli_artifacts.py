@@ -14,6 +14,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
 )
 from ingot.reports.ore_cube import render_ore_cube_reports
+from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 
 
 def _artifact(name, analytic, files=(), *, status="COMPLETE", blockers=(), requested=True):
@@ -79,15 +80,19 @@ def build_linear_cli_path_artifacts(source: Path):
 
     publish("static_credit_and_exposure", "xva",
             render_original_exposure_linear_lgm_reports(run))
-    # Side reports are genuinely present in the pinned native run even when
-    # the core static credit route is enabled; never counterfeit empty output.
-    nets = sorted(run.profiles_by_netting_set)
-    block("cva_sensitivity", "xva",
-          tuple(f"cva_sensitivity_nettingset_{name}.csv" for name in nets),
-          "native CVA-sensitivity side report is not implemented")
-    block("collateral_profile", "xva",
-          tuple(f"colva_nettingset_{name}.csv" for name in nets),
-          "native collateral-profile report schema is not implemented")
+    nets = tuple(sorted(run.profiles_by_netting_set))
+    try:
+        side = build_source_inactive_csa_side_reports(
+            assembly, netting_sets=nets, dates=run.discounted_cube.dates,
+            expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        block("cva_sensitivity", "xva",
+              tuple(f"cva_sensitivity_nettingset_{name}.csv" for name in nets), str(exc))
+        block("collateral_profile", "xva",
+              tuple(f"colva_nettingset_{name}.csv" for name in nets), str(exc))
+    else:
+        publish("inactive_cva_sensitivity_and_colva", "xva", side)
+        artifacts[-1]["scope"] = "source-validated inactive analytics and CSA"
     # Explicit provenance, even if the full request is incomplete.
     artifacts.append(_artifact(
         "simulation_scope", "simulation", (), status="COMPLETE", requested=False,

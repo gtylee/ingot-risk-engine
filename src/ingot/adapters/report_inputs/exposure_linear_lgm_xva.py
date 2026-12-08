@@ -192,7 +192,7 @@ def build_original_exposure_linear_lgm_xva(
     requested = tuple(name.upper() for name in ("cva", "dva", "fva", "colva", "mva", "kva")
                       if params.get(name) == "Y")
     computed = ("CVA", "DVA") if own else ("CVA",)
-    unsupported = ["CVA sensitivity side report", "COLVA side report"]
+    unsupported = ["active CVA sensitivity", "active COLVA or collateral floor"]
     views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
     numeraires = paths.numeraires[paths.measure_currency].T
 

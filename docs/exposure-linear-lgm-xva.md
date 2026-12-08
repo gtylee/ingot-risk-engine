@@ -57,8 +57,8 @@ Results expose the typed raw and float32-stored deflated cubes, netting and
 trade exposure profiles, CVA/DVA and all six FBA/FCA funding variants, and
 source and path identities. Netting is applied before positive/negative exposure.
 The source inactive CSA permits uncollateralized endpoint valuation only;
-active CSA, MPOR closeout, other mixed-asset products and CVA sensitivity/
-COLVA side-report publication are not supported by this route. The two original FX trades that
+active CSA, MPOR closeout, other mixed-asset products and active CVA sensitivity/
+COLVA/collateral-floor calculations are not supported by this route. The two original FX trades that
 mature on the reference date are excluded from the source cube as in ORE.
 Native's static credit and funding calculators use the explicit own-default
 and funding names even when the corresponding FRA analytic flags are N.
@@ -108,8 +108,10 @@ date in the native projected-interest row.
 
 The three original raw-only CLI runs still return incomplete status with
 `ingot_original_report_manifest.json`: the full requested curves and
-today's-market calibration reports, CVA sensitivity and COLVA side reports
-remain outstanding. The manifest records the retained and full factor
+today's-market calibration reports remain outstanding. The native side
+reports for source-inactive CVA sensitivity and inactive CSA COLVA/floor are
+published only after revalidating the raw analytic flags and CSA source hash;
+active configurations fail closed rather than using a zero report. The manifest records the retained and full factor
 orders, omitted trailing states, excluded expired trades, source digests and
 explicit effective adjustment set. Only computed files are published.
 
@@ -129,3 +131,9 @@ numerical zero-scale marks (FX <1.6e-10; cap/floor <1.5e-43). The native
 local build emitted plain text in `.gz` paths; INGOT intentionally transports
 the same native text schema in gzip compression. All printed core XVA
 rows match exactly except FRA funding one cent.
+
+All eight fresh native inactive side files were compared byte-for-byte:
+four header-only CVA sensitivity files and four COLVA profiles (82 rows
+each, including the total summary row). Every file was identical. The
+inactive report schema is shared with CCS; active analytics or active CSA
+flags explicitly reject this bounded renderer.
