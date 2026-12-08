@@ -154,3 +154,15 @@ def test_invalid_domain_data_rejected() -> None:
     with pytest.raises(ValueError, match="unique"):
         request((Swap("T1", "CP1", "NS1", (leg(payer=True),)),
                  Swap("T1", "CP2", "NS2", (leg(payer=True),))))
+
+def test_fx_forward_uses_independent_traded_cross_before_third_currency_reporting():
+    trade = FXForward("FX1", "CP1", "NS1", date(2025, 7, 2), "GBP", 100.0, "USD", 125.0)
+    req = request((trade,), base_currency="EUR")
+    evaluated = EvaluatedFXForward("FX1", .98, .97, 1.25, .90, "USD","GBP",100.,
+                                  bought_fx_to_sold=1.4)
+    result = price(req,(evaluated,))
+    local = 100*.98*1.4-125*.97
+    assert result.valuations[0].npv_local == pytest.approx(local)
+    assert result.npvs["FX1"] == pytest.approx(local*.90)
+    # Notional is independently converted using its own reporting quote.
+    assert result.valuations[0].notional_base == pytest.approx(125.)

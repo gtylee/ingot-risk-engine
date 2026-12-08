@@ -134,8 +134,8 @@ def load_fx_risk_market_snapshot(
     combine sensitivities from different curve selections. The returned
     snapshot uses the selected sensitivity FX references and includes both
     explicitly shifted nodes and every local-to-reporting conversion needed
-    by the ordinary portfolio, even when a rates trade's currency is
-    unrelated to the shifted FX node.
+    by the ordinary portfolio, including direct traded crosses independent
+    of the shifted FX node and reporting currency.
     """
     selected = resolve_selected_fx_risk_bindings(
         ore_xml, request.market_config_file, shifts, pricing_snapshot.quote_values,
@@ -166,6 +166,19 @@ def load_fx_risk_market_snapshot(
                 f"selected sensitivity market lacks an FX conversion spot for {currency}")
         selected_pairs.add(selected_pair)
     selected_pairs.update(binding.source_pair for binding in bindings.values())
+    # Preserve the traded direct pair even when neither currency is the
+    # reporting currency. A configured independent cross quote must not be
+    # replaced by a reporting-currency triangulation after another FX bump.
+    for trade in request.portfolio:
+        if not isinstance(trade, FXForward):
+            continue
+        pair = (trade.bought_currency, trade.sold_currency)
+        if pair in selected_pairs or pair[::-1] in selected_pairs:
+            continue
+        if pair in references:
+            selected_pairs.add(pair)
+        elif pair[::-1] in references:
+            selected_pairs.add(pair[::-1])
 
     fx_spots: dict[tuple[str, str], float] = {}
     fx_conventions = {}

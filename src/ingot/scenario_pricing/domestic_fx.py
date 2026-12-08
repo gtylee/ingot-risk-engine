@@ -77,9 +77,9 @@ def price_domestic_fx_forward(trade: FXForward, evaluated: EvaluatedFXForward,
         if not np.isclose(evaluated_df, curves[currency].discount(maturity), rtol=1e-12, atol=0):
             raise ValueError("evaluated discount differs from source curve")
     spot0 = float(np.exp(paths.log_fx_spot[0, 0]))
-    factors = {trade.bought_currency: evaluated.bought_fx_to_base,
-               trade.sold_currency: evaluated.sold_fx_to_base}
-    if not np.isclose(factors[foreign]/factors[domestic], spot0, rtol=1e-12, atol=0):
+    traded_spot = evaluated.traded_fx_spot
+    domestic_per_foreign = traded_spot if foreign == trade.bought_currency else 1.0 / traded_spot
+    if not np.isclose(domestic_per_foreign, spot0, rtol=1e-12, atol=0):
         raise ValueError("evaluated FX spot differs from path orientation")
     def signed_amount(currency):
         return ((trade.bought_amount if trade.bought_currency == currency else 0.)

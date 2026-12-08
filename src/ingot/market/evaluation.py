@@ -18,7 +18,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket
-from ingot.market.fx import fx_spot_conversion_factor
+from ingot.market.fx import fx_spot_conversion_factor, fx_spot_conversion_path_factor
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing
 from .ql_conventions import _date, _fx_adjusted_value_date
@@ -97,6 +97,8 @@ def evaluate_cashflows(
                     trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
                     fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
                     trade.sold_currency, notional_currency, notional, value_date,
+                    bought_fx_to_sold=fx_spot_conversion_path_factor(
+                        fx_spots_asof, trade.bought_currency, trade.sold_currency),
                 ))
                 continue
             for leg_no, leg in enumerate(trade.legs):

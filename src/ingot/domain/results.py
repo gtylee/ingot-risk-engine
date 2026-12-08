@@ -22,6 +22,14 @@ class EvaluatedFXForward:
     notional_currency: str
     notional: float
     maturity: date | None = None
+    # Direct traded cross (sold units per bought unit), independent of
+    # reporting conversions. For pair-only evaluations the ratio suffices.
+    bought_fx_to_sold: float | None = None
+
+    @property
+    def traded_fx_spot(self) -> float:
+        return (self.bought_fx_to_base / self.sold_fx_to_base
+                if self.bought_fx_to_sold is None else self.bought_fx_to_sold)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
@@ -30,6 +38,8 @@ class EvaluatedFXForward:
             _positive(getattr(self, name), name)
         for name in ("npv_currency", "notional_currency"):
             object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.bought_fx_to_sold is not None:
+            _positive(self.bought_fx_to_sold, "bought_fx_to_sold")
         if self.maturity is not None:
             _date(self.maturity, "maturity")
 

@@ -356,6 +356,7 @@ def build_curvebuilding_discountratio_example(
             trade.trade_id, bought_df, sold_df,
             fx_to_base[trade.bought_currency], fx_to_base[trade.sold_currency],
             trade.sold_currency, notional_currency, notional, pay_date,
+            bought_fx_to_sold=spot_bought_sold,
         ))
         for leg_no, (currency, amount) in enumerate((
             (trade.bought_currency, trade.bought_amount),

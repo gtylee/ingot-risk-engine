@@ -371,3 +371,37 @@ def test_selected_direct_fx_mapping_takes_ore_precedence_over_inverse_source(tmp
     with pytest.raises(UnsupportedSensitivityError, match="registered FX node/source binding differs"):
         reprice_raw_request(ore, shifts=shifts, registry=registry, layout_version="raw-v1",
                             compute_gamma=False)
+
+def test_third_currency_reporting_preserves_configured_traded_cross_under_inverse_bump(tmp_path):
+    ore = _synthetic_fx_case(tmp_path)
+    _add_risk_fx_spot(ore.parent / "todaysmarket.xml", "GBPUSD", "FX/GBP/USD")
+    request = read_request(ore)
+    snapshot = load_market_snapshot(request)
+    assert snapshot.fx_spot_references[("GBP","USD")] == "FX/GBP/USD"
+    registry, shifts = _fx_sensitivity(("GBP","EUR"), "FX/RATE/EUR/GBP", "Relative", .01)
+    risk_snapshot, _ = load_fx_risk_market_snapshot(ore, request, snapshot, shifts)
+    assert risk_snapshot.fx_spot_references[("GBP","USD")] == "FX/GBP/USD"
+    market = build_market_from_snapshot(request, risk_snapshot)
+    flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
+    first, reverse = request.portfolio[:2]
+    evaluated = {flow.trade_id:flow for flow in flows}
+    forward = evaluated[first.trade_id]
+    assert forward.traded_fx_spot == market.fx_spots_asof[("GBP","USD")]
+    assert forward.traded_fx_spot != pytest.approx(forward.bought_fx_to_base / forward.sold_fx_to_base)
+    # Native physical-forward engine prices first in sold currency.
+    local = (first.bought_amount * forward.bought_discount_factor * forward.traded_fx_spot
+             - first.sold_amount * forward.sold_discount_factor)
+    base = local * forward.sold_fx_to_base
+    result = price(request.context,request.portfolio,flows,market)
+    assert result.npvs[first.trade_id] == pytest.approx(base, abs=1e-8)
+    risk = reprice_raw_request(ore, shifts=shifts, registry=registry,layout_version="raw-v1",
+                               compute_gamma=True,trade_ids=(first.trade_id,)).result
+    assert risk.base_npv == pytest.approx(base, abs=1e-8)
+    assert risk.factors[0].delta_pnl == pytest.approx(0., abs=1e-8)
+    assert risk.factors[0].gamma_pnl == pytest.approx(0., abs=1e-8)
+    # Inverse trade settles in GBP: only conversion of its unchanged local
+    # NPV to EUR depends on the bumped reporting quote, not either PV leg.
+    inverse = reprice_raw_request(ore, shifts=shifts, registry=registry,layout_version="raw-v1",
+                                  compute_gamma=True,trade_ids=(reverse.trade_id,)).result
+    assert inverse.factors[0].delta_pnl == pytest.approx(inverse.base_npv*.01, abs=1e-8)
+    assert inverse.factors[0].gamma_pnl == pytest.approx(0., abs=1e-8)

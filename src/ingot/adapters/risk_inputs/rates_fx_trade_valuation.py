@@ -11,7 +11,7 @@ from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.cashflows.schedules import ScheduleTerms, compile_schedule
 from ingot.conventions.indices import IndexOverrideSpec, make_index
 from ingot.domain import FXForward, Swap
-from ingot.market.fx import fx_spot_conversion_factor
+from ingot.market.fx import fx_spot_conversion_factor, fx_spot_conversion_path_factor
 from ingot.market_types import BuiltMarket
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
@@ -93,10 +93,13 @@ def value_prepared_risk_trade(trade: PreparedRiskTrade, market: BuiltMarket) -> 
         return fx_spot_conversion_factor(market.fx_spots_asof, ccy, market.base_currency)
     if trade.exchange is not None:
         exchange = trade.exchange
-        return (exchange.bought_amount * market.discount_curves[exchange.bought_currency].discount(trade.maturity)
-                * to_base(exchange.bought_currency)
-                - exchange.sold_amount * market.discount_curves[exchange.sold_currency].discount(trade.maturity)
-                * to_base(exchange.sold_currency))
+        bought_pv = exchange.bought_amount * market.discount_curves[exchange.bought_currency].discount(trade.maturity)
+        sold_pv = exchange.sold_amount * market.discount_curves[exchange.sold_currency].discount(trade.maturity)
+        if market.base_currency in (exchange.bought_currency, exchange.sold_currency):
+            return bought_pv * to_base(exchange.bought_currency) - sold_pv * to_base(exchange.sold_currency)
+        traded_spot = fx_spot_conversion_path_factor(
+            market.fx_spots_asof, exchange.bought_currency, exchange.sold_currency)
+        return (bought_pv * traded_spot - sold_pv) * to_base(exchange.sold_currency)
     local = 0.0
     asof = _qd(market.asof)
     for row in trade.coupons:

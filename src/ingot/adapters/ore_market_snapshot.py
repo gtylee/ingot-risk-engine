@@ -45,6 +45,9 @@ def _selected_mappings(request: RunRequest, *,
         elif isinstance(trade, FXForward):
             currencies = (trade.bought_currency.upper(), trade.sold_currency.upper())
             trade_discounts.update(currencies)
+            # A forward's own market FX quote can be independent of both
+            # reporting conversions in a shocked, non-arbitrage-free market.
+            required_fx_pairs.add(frozenset(currencies))
             trade_discounts.add(request.context.base_currency)
             for currency in currencies:
                 if currency != request.context.base_currency:
@@ -155,6 +158,8 @@ def load_market_snapshot(request: RunRequest, *,
         currencies = ((trade.bought_currency, trade.sold_currency) if isinstance(trade, FXForward)
                      else ((trade.currency,) if isinstance(trade, CapFloorTrade)
                            else tuple(leg.currency for leg in trade.legs)))
+        if isinstance(trade, FXForward):
+            required_pairs.update((currencies, currencies[::-1]))
         for currency in currencies:
             if currency != request.context.base_currency:
                 required_pairs.add((request.context.base_currency, currency))

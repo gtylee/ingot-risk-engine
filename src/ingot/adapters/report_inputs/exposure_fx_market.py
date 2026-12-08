@@ -94,6 +94,8 @@ def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXF
             notional_currency,
             notional,
             pay_date,
+            bought_fx_to_sold=fx_spot_conversion_factor(
+                market.fx_spots_asof, trade.bought_currency, trade.sold_currency),
         ))
     return tuple(result)
 

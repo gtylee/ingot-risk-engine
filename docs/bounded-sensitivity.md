@@ -500,3 +500,34 @@ rounding residual. The three remaining trade exclusions are the source
 synthetic credit tranche, index CDS option and SIFMA swap lacking a simulated
 index. Ordinary requested NPV/cashflow/curve publication remains explicitly
 partial rather than inferred from simulated sensitivity base NPVs.
+
+## Independent traded FX cross and third-currency reporting
+
+A deliverable forward's discount curves and its **traded FX pair** determine
+its sold-currency NPV. The reporting currency converts that local NPV once;
+the notional's currency is converted separately. Both the ordinary selected
+market and its sensitivity-role raw view retain the configured traded pair
+even when neither leg uses the reporting currency. A direct or inverse
+configured pair takes precedence over a longer reporting-currency path.
+If no such pair is configured, a genuinely selected unambiguous graph path
+may resolve the cross; no raw market quote is silently borrowed from another
+role.
+
+This follows pinned native `DiscountingFxForwardEngine::calculate`: the
+builder supplies the bought/sold spot and the instrument values the physical
+exchange in sold currency. Independent risk shocks need not preserve
+triangular no-arbitrage. Two separately converted discounted legs through a
+third currency are only equivalent to the native local value when their
+reporting-rate ratio equals the traded pair.
+
+On an independently staged, previously unseen five-trade GBP-reporting
+book, a 1% relative central bump to inverse GBP/EUR (the source EUR/GBP quote
+moves reciprocally) must not affect the EUR/USD forward or USD/GBP forward.
+Fresh native ordinary pricing in the base and each raw shock gives a book
+delta of +2,102.0008065 GBP and gamma of -42.040015 GBP. Before preserving
+the traded cross INGOT incorrectly produced -11,835.8248825 and
++236.7164977 GBP. The corrected raw repricer produces +2,102.0008065477
+and -42.0400161310 GBP, respectively. This is raw-quote sensitivity
+evidence, not a claim that every native market-risk par configuration is
+supported. The explicit evaluated traded cross is also carried through
+FX path/valuation and additional-results consumers.

@@ -73,9 +73,9 @@ def populate_fx_forward_additional_results(
             f"evaluated {sold} FX-to-base factor does not match market base "
             f"{market.base_currency} and source FX"
         )
-    evaluated_spot = evaluated.bought_fx_to_base / evaluated.sold_fx_to_base
+    evaluated_spot = evaluated.traded_fx_spot
     if not isclose(float(spot), evaluated_spot, rel_tol=1e-12, abs_tol=1e-14):
-        raise ValueError("FX spot does not match the evaluated currency-to-base factors")
+        raise ValueError("FX spot does not match the evaluated traded cross or currency-to-base factors")
 
     try:
         bought_curve = market.discount_curves[bought]

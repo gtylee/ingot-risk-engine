@@ -35,9 +35,10 @@ def price(
     Each single-currency rates trade is valued on its local discount and
     projection curves and translated once using the bound as-of FX factor.
     Mixed-currency legs within one swap remain outside this ordinary kernel.
-    FX forwards are
-    deliverable two-currency exchanges, valued by discounting each leg and
-    translating each present value into the base currency.
+    FX forwards are deliverable two-currency exchanges. Price the traded
+    cross in its local NPV currency before translating that value once into
+    the reporting currency; independent cross quotes need not remain
+    arbitrage-consistent through sensitivity shocks.
     """
     # Compatibility facade for the original API; new engine calls pass only
     # explicit typed valuation inputs and a built market snapshot.
@@ -104,6 +105,23 @@ def price(
             except KeyError as exc:
                 raise ValueError("FX report currencies must match one of the forward currencies") from exc
             local_npv = base_npv / local_factor
+            if (evaluated.bought_fx_to_sold is not None
+                    and context.base_currency in (trade.bought_currency, trade.sold_currency)
+                    and not isclose(evaluated.traded_fx_spot,
+                                    evaluated.bought_fx_to_base / evaluated.sold_fx_to_base,
+                                    rel_tol=1e-12, abs_tol=0.0)):
+                raise UnsupportedConfiguration("traded FX spot differs from the same-pair reporting conversion")
+            if (evaluated.bought_fx_to_sold is not None
+                    and context.base_currency not in (trade.bought_currency, trade.sold_currency)):
+                # Native DiscountingFxForwardEngine values the exchange in
+                # sold currency using the actual traded pair, not two
+                # potentially independently shocked reporting conversions.
+                sold_npv = (trade.bought_amount * evaluated.bought_discount_factor
+                            * evaluated.traded_fx_spot
+                            - trade.sold_amount * evaluated.sold_discount_factor)
+                local_npv = (sold_npv if evaluated.npv_currency == trade.sold_currency
+                             else sold_npv / evaluated.traded_fx_spot)
+                base_npv = local_npv * local_factor
             notional_base = evaluated.notional * notional_factor
             if not all(isfinite(x) for x in (base_npv, local_npv, notional_base)):
                 raise ValueError(f"non-finite valuation for FX trade {evaluated.trade_id!r}")

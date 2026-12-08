@@ -78,8 +78,8 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
     """Price both signed legs at their shared compiled settlement date.
 
     The evaluated contract supplies the lifecycle-adjusted settlement date and
-    its t0 market factors. Its FX factors may use a third reporting currency;
-    their ratio identifies domestic per foreign spot. Payment-date marks are
+    its t0 market factors. Its traded cross identifies domestic per foreign
+    spot independently of any third-currency reporting conversions. Payment-date marks are
     ex-dividend under the domestic quote-currency measure.
     """
     if not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward):
@@ -120,9 +120,9 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
     if not np.allclose(spot[0], spot[0, 0], rtol=1e-12, atol=0):
         raise ValueError("FX paths must begin at one common observed spot")
     initial_spot = float(spot[0, 0])
-    factors = {trade.bought_currency: evaluated.bought_fx_to_base,
-               trade.sold_currency: evaluated.sold_fx_to_base}
-    if not np.isclose(factors[foreign] / factors[domestic], initial_spot,
+    traded_spot = evaluated.traded_fx_spot
+    domestic_per_foreign = traded_spot if foreign == trade.bought_currency else 1.0 / traded_spot
+    if not np.isclose(domestic_per_foreign, initial_spot,
                       rtol=1e-12, atol=0):
         raise ValueError("evaluated FX cross rate differs from scenario spot orientation")
     for currency, discount in ((trade.bought_currency, evaluated.bought_discount_factor),
