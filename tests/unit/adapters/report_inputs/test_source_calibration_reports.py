@@ -93,3 +93,63 @@ def test_source_coverage_report_uses_original_native_ledger_schema():
                 if a == b:
                     continue
                 assert float(a) == pytest.approx(float(b), abs=1e-6, rel=0.0)
+
+
+def test_lowercase_active_calibration_not_silently_ignored(tmp_path):
+    source = tmp_path / "ore.xml"
+    source.write_text("""
+    <ORE><Analytics><Analytic type="curves"><Parameter name="active"> y </Parameter>
+    <Parameter name="outputTodaysMarketCalibration">y</Parameter>
+    </Analytic></Analytics></ORE>
+    """)
+    # No raw market files were supplied; this is an active requested report,
+    # not an unrequested route that can quietly return None.
+    with pytest.raises(ValueError, match="missing curveConfigFile"):
+        build_requested_source_calibration_reports(source)
+
+
+def _complete_curves_bundle(tmp_path, flag="y"):
+    from ingot.adapters.original_cli_reports import OriginalCliReportBundle
+
+    source = tmp_path / "ore.xml"
+    source.write_text(f"""
+    <ORE><Analytics><Analytic type="curves"><Parameter name="active"> y </Parameter>
+    <Parameter name="outputTodaysMarketCalibration">{flag}</Parameter>
+    </Analytic></Analytics></ORE>
+    """)
+    return OriginalCliReportBundle("curve_test", source.resolve(), "a"*64, ("curves",),
+        {"curves.csv": "already computed"}, True, "test complete curves")
+
+
+@pytest.mark.parametrize("returns_none", [True, False])
+def test_requested_companion_failure_preserves_computed_files_but_blocks_complete(
+        tmp_path, monkeypatch, returns_none):
+    from ingot.adapters.report_inputs import source_calibration_publication as publication
+    bundle = _complete_curves_bundle(tmp_path)
+
+    def fail(_):
+        if returns_none:
+            return None
+        raise ValueError("missing raw helper")
+
+    monkeypatch.setattr(publication, "build_requested_source_calibration_reports", fail)
+    result = publication.attach_source_calibration_reports(bundle)
+    assert dict(result.reports) == dict(bundle.reports)
+    assert not result.complete
+    row = result.artifacts[-1]
+    assert row["analytic"] == "curves" and row["requested"] is True
+    assert row["status"] == "UNSUPPORTED" and row["blockers"]
+    assert set(row["unavailable_native_outputs"]) == {
+        MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME,
+    }
+
+
+def test_explicitly_disabled_companion_does_not_call_builder(tmp_path, monkeypatch):
+    from ingot.adapters.report_inputs import source_calibration_publication as publication
+    bundle = _complete_curves_bundle(tmp_path, "n")
+
+    def fail(_):
+        pytest.fail("inactive calibration companion must not call the builder")
+
+    monkeypatch.setattr(publication, "build_requested_source_calibration_reports", fail)
+    assert publication.attach_source_calibration_reports(bundle) is bundle

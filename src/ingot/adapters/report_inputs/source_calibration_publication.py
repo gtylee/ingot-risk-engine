@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ingot.adapters.report_inputs.source_calibration_reports import (
     CALIBRATION_COVERAGE_FILENAME, build_requested_source_calibration_reports,
+    requested_source_calibration_spec,
 )
 from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
@@ -17,22 +18,27 @@ def attach_source_calibration_reports(bundle):
         return bundle
     if "curves" not in bundle.requested_analytics:
         return bundle
+    expected_names = {MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME}
     try:
+        requested = requested_source_calibration_spec(bundle.entrypoint.read_bytes())
+        if requested is None:
+            return bundle
         result = build_requested_source_calibration_reports(bundle.entrypoint)
+        if result is None:
+            raise ValueError("requested today's-market calibration reports were not produced")
     except (ValueError, RuntimeError, ArithmeticError, OSError, KeyError) as exc:
-        # Do not discard successful pricing/simulation/MPOR predecessor outputs
-        # because a bounded diagnostic report cannot be constructed.
-        artifact = dict(name="source_calibration_diagnostics", analytic="curves",
-                        requested=False, status="UNSUPPORTED",
-                        output_files=(), row_count=None, blockers=(str(exc),))
-        return replace(bundle, artifacts=(*bundle.artifacts, artifact))
-    if result is None:
-        return bundle
+        # Keep all successfully computed files, but never promote a source
+        # request with a missing required companion to complete. Malformed
+        # active curves parameters are also a requested/reportability failure.
+        artifact = dict(name="market_calibration", analytic="curves",
+                        requested=True, status="UNSUPPORTED",
+                        output_files=(), row_count=None, blockers=(str(exc),),
+                        unavailable_native_outputs=tuple(sorted(expected_names)))
+        return replace(bundle, artifacts=(*bundle.artifacts, artifact), complete=False)
     if set(bundle.reports) & set(result.files):
         raise ValueError("raw calibration report collides with a source output")
     reports = {**bundle.reports, **result.files}
     artifacts = []
-    expected_names = {MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME}
     # Replace a stale unsupported companion artifact when it exists. The
     # broader curves gate (inflation/credit/other outputs) stays unchanged.
     for row in bundle.artifacts:

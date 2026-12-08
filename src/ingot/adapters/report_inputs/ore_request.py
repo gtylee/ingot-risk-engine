@@ -21,6 +21,11 @@ def read_ore_report_request(root: ET.Element) -> OreReportRequest:
             if not key or key in parameters:
                 raise OreReportRequestError(f"{name} analytic has duplicate or empty parameters")
             parameters[key] = (parameter.text or "").strip()
+        # Native ORE and CurvesRequest accept case-insensitive Y/N flags.
+        # Normalize the typed selector once so lowercase active curves cannot
+        # disappear before their required companion report is considered.
+        if parameters.get("active"):
+            parameters["active"] = parameters["active"].upper()
         active_flag = parameters.get("active") or None
         analytics.append(OreAnalyticRequest(name, active_flag, parameters))
     try:

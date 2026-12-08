@@ -97,6 +97,23 @@ def _helper_rows(group) -> tuple[CalibrationCashflow, ...]:
     return tuple(rows)
 
 
+def requested_source_calibration_spec(raw: bytes) -> CurvesRequest | None:
+    """Determine the native companion request before constructing market files."""
+    root = ET.fromstring(raw)
+    nodes = root.findall("./Analytics/Analytic[@type='curves']")
+    if not nodes:
+        return None
+    if len(nodes) != 1:
+        raise ValueError("exactly one curves analytic is required")
+    flag = (nodes[0].findtext("./Parameter[@name='active']") or "").strip().upper()
+    if flag == "N":
+        return None
+    if flag != "Y":
+        raise ValueError("unresolved source curves active flag")
+    request = CurvesRequest.from_ore_xml(raw)
+    return request if request.output_todays_market_calibration else None
+
+
 def build_requested_source_calibration_reports(
     entrypoint: str | Path,
 ) -> SourceCalibrationReports | None:
@@ -107,12 +124,8 @@ def build_requested_source_calibration_reports(
     """
     entrypoint = Path(entrypoint).resolve()
     raw = entrypoint.read_bytes()
-    root = ET.fromstring(raw)
-    nodes = root.findall("./Analytics/Analytic[@type='curves']")
-    if not nodes or nodes[0].findtext("./Parameter[@name='active']") != "Y":
-        return None
-    request = CurvesRequest.from_ore_xml(raw)
-    if not request.output_todays_market_calibration:
+    request = requested_source_calibration_spec(raw)
+    if request is None:
         return None
     _, asof, paths = _bound_sources(entrypoint, raw)
     hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}

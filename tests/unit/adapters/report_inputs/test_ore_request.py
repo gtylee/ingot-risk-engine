@@ -65,3 +65,14 @@ def test_ore_report_request_rejects_path_escape():
     request = read_ore_report_request(root)
     with pytest.raises(OreReportRequestError, match="unsafe"):
         request.by_name["npv"].output_file("npv.csv")
+
+
+def test_active_flag_is_case_insensitive_for_required_report_selection():
+    root = ET.fromstring('''
+      <ORE><Analytics>
+        <Analytic type="curves"><Parameter name="active"> y </Parameter></Analytic>
+        <Analytic type="cashflow"><Parameter name="active"> n </Parameter></Analytic>
+      </Analytics></ORE>''')
+    request = read_ore_report_request(root)
+    assert tuple(request.active_by_name) == ("curves",)
+    assert request.active_by_name["curves"].parameter("active") == "Y"
