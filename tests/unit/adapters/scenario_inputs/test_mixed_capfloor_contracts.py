@@ -59,7 +59,7 @@ def test_mixed_optionlet_source_rejects_unsupported_simulation_decay(tmp_path,si
 ])
 def test_mixed_capfloor_and_irs_guard_precedes_compilation_and_calibration(tmp_path, monkeypatch, setup, override, error):
     from hashlib import sha256
-    from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_mixed_capfloor_portfolio
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_exposure_capfloor_partition
     from ingot.adapters.scenario_inputs import exposure_linear_calibrated as linear
     ore = tmp_path / "ore.xml"
     conventions = tmp_path / "conventions.xml"
@@ -73,7 +73,7 @@ def test_mixed_capfloor_and_irs_guard_precedes_compilation_and_calibration(tmp_p
     monkeypatch.setattr(linear, "build_exposure_ccs_calibration_market",
                         lambda *a, **k: pytest.fail("unsupported source reached calibration"))
     with pytest.raises(UnsupportedInputError, match=error):
-        compile_mixed_capfloor_portfolio(assembly)
+        compile_exposure_capfloor_partition(assembly, ("cap",))
     with pytest.raises(UnsupportedInputError, match=error):
         linear.build_exposure_linear_calibrated_run(ore)
 

@@ -63,7 +63,7 @@ def build_exposure_linear_calibrated_run(
         validate_standard_index_conventions(assembly, lane="exercise lane")
     elif "ForwardRateAgreement" in assembly.product_types:
         validate_standard_index_conventions(assembly, lane="FRA/overnight lane")
-    elif set(assembly.product_types) == {"CapFloor", "Swap"}:
+    elif len(set(assembly.product_types))>1 and {"CapFloor","Swap"} & set(assembly.product_types):
         validate_standard_index_conventions(assembly, lane="mixed cap/floor and term IRS lane")
     # A loaded today fixing can change raw calibration helper prices,
     # rather than simply the downstream trade's payoff. This source boundary

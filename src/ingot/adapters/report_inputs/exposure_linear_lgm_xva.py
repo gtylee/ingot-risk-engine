@@ -146,13 +146,11 @@ def build_original_exposure_linear_lgm_xva(
         marks = price_exposure_lgm_fx(source)
     elif products == {"CapFloor"}:
         marks = price_exposure_lgm_capfloor(source)
-    elif products == {"CapFloor", "Swap"}:
-        from ingot.adapters.scenario_inputs.exposure_mixed_capfloor_marks import price_exposure_mixed_capfloor
-        marks = price_exposure_mixed_capfloor(source)
     elif "ForwardRateAgreement" in products and products <= {"ForwardRateAgreement", "Swap"}:
         marks = price_exposure_lgm_fra(source)
     else:
-        raise UnsupportedInputError("selected rates/FX portfolio combination is unsupported")
+        from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import price_exposure_heterogeneous_marks
+        marks = price_exposure_heterogeneous_marks(source)
     if (marks.identity != paths.identity or marks.model_spec_fingerprint != paths.model_spec_fingerprint
             or set(marks) != set(bindings) or any(np.any(marks[key]) for key in expired)):
         raise UnsupportedInputError("source conditional values do not cover exactly the live trades")

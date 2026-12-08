@@ -72,3 +72,8 @@ def configured_curvebuilding_scope(source: Path, root: ET.Element,
         return bool(_inflation_mappings(market_file.read_bytes(), request.configuration))
     except (OSError, ValueError, KeyError):
         return False
+
+
+def heterogeneous_linear_candidate(products: set[str]) -> bool:
+    """Choose source-capability validation for mixed ordinary market families."""
+    return len(products)>1 and products <= {"capfloor","swap","fxforward"}

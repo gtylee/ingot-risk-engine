@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio,
-    configured_curvebuilding_scope,
+    configured_curvebuilding_scope, heterogeneous_linear_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 
@@ -132,7 +132,7 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         # Route by supported product family and requested analytics. The
         # source adapter validates every resolved contract, not its count.
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
-    if linear_lgm and product_kinds == {"capfloor", "swap"}:
+    if linear_lgm and heterogeneous_linear_candidate(product_kinds):
         return "exposure_linear_lgm_original"
     if product_kinds == {"capfloor"} and "npv" in analytics:
         if linear_lgm:
@@ -310,12 +310,12 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         ordinary = _build_fx(source, native_live=True)
     elif kinds == {"capfloor"}:
         ordinary = _build_capfloor(source)
-    elif kinds == {"capfloor", "swap"}:
-        from ingot.adapters.report_inputs.exposure_mixed_capfloor_ordinary import build_mixed_capfloor_cli_artifacts
-        reports, artifacts, active = build_mixed_capfloor_cli_artifacts(source)
+    elif heterogeneous_linear_candidate(kinds):
+        from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
+        reports, artifacts, active = build_heterogeneous_cli_artifacts(source)
         return _bundle("exposure_linear_lgm_original", source, active, reports,
             all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
-            "selected vanilla cap/floor and term IRS shared paths and static credit", artifacts)
+            "source-selected heterogeneous portfolio on shared paths and static credit", artifacts)
     elif "forwardrateagreement" in kinds:
         ordinary = _build_fra(source)
     else:

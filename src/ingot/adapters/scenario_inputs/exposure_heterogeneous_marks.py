@@ -8,7 +8,7 @@ from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_exposu
 from ingot.adapters.product_inputs.exposure_fx_forward_partition import compile_exposure_fx_forward_partition
 from ingot.adapters.product_inputs.exposure_term_swap_partition import compile_exposure_term_swap_partition
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
-from ingot.adapters.scenario_inputs.exposure_mixed_capfloor_marks import price_exposure_capfloor_partition
+from ingot.adapters.scenario_inputs.exposure_capfloor_partition_marks import price_exposure_capfloor_partition
 from ingot.adapters.scenario_inputs.exposure_portfolio_mark_composition import (
     merge_exposure_partition_marks, price_exposure_term_swap_marks,
 )

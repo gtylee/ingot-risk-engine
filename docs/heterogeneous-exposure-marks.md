@@ -55,3 +55,29 @@ can be accepted. The new interface does not claim support merely from
 market assembly. A wider FX cross-currency and settlement-convention
 native comparison, ordinary report composition, and the central static
 XVA/CLI dispatcher integration remain explicit follow-on work.
+
+## Actual source CLI and ordinary rows
+
+The shared original linear LGM run now dispatches the generic active mixed
+portfolio through one common calibrated market, mark grid, deflation and
+static credit aggregation. The ordinary composer contributes typed
+per-family NPV and cashflow rows from the same source-bound pricing role,
+validates exact disjoint trade and cashflow coverage, then serializes each
+report once. FX forward ordinary pricing reuses the generic cashflow
+evaluation and pricing kernels (including native physical notional selection
+and traded-pair conversion), rather than the original FX report's pinned
+portfolio parser. The old separate cap/floor+IRS orchestration has been
+superseded, not wrapped in compatibility imports.
+
+Fresh actual six-trade source CLI: 0 exit and complete requested-analytics
+manifest (INGOT 12.512s, independent native 3.565s). Six NPV rows,
+139 cashflow rows, the 7,782 trade and 3,891 net marks, nine XVA rows
+and all 82 dates in nine exposure profiles reconcile within native
+rounding. All 2,739 sparse cube keys match; 6,480 scenario cells differ
+by at most 9.58e-11. All six inactive CVA sensitivity and COLVA files are
+byte-identical. Native unrequested auxiliary market/pricing log files are
+not implied supported. The same source requesting additional results
+is explicitly incomplete (255): ordinary NPV/cashflows and all supported
+simulation/XVA artifacts remain complete, but no additional-results file
+is published and the manifest marks it unsupported. Historical cashflow
+publication is also explicitly outside this active-book scope.

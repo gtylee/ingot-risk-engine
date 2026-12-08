@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import os
+import json
 import shutil
 from time import monotonic
 from xml.etree import ElementTree as ET
@@ -37,7 +38,7 @@ def _limit(value):
     return abs(float(np.spacing(np.float32(value))))+.000101
 
 
-def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources,tmp_path):
+def _prepare_book(original_sources,tmp_path,*,additional_results=False):
     # Two term IRS currencies, cap and already-seasoned collar, two opposing
     # forwards. Product order interleaves families; multiple nets hold >1 family.
     book={node.get("id"):node for node in optionlet_book(original_sources,stretch="collar")}
@@ -53,12 +54,17 @@ def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources
     tree.find("./Parameters/Samples").text="16";tree.write(simulation)
     ore=case/"Input/ore.xml";tree=ET.parse(ore)
     a=tree.find("./Analytics/Analytic[@type='npv']/Parameter[@name='additionalResults']")
-    if a is not None:a.text="N"
+    if a is not None:a.text="Y" if additional_results else "N"
     tree.write(ore)
     shutil.copytree(tmp_path/"ingot",tmp_path/"native")
     native=tmp_path/"native/Examples/Case"
     digest=_raw_hashes(case);assert digest==_raw_hashes(native)
+    return case,native,trades,digest
 
+
+def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources,tmp_path):
+    case,native,trades,digest=_prepare_book(original_sources,tmp_path)
+    ore=case/"Input/ore.xml"
     # Candidate first, with no oracle output/runtime data and one source
     # market, path calibration and pricing object for every component.
     start=monotonic()
@@ -123,3 +129,82 @@ def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources
         assert round(value.cva,2)==float(expected_xva[key]["CVA"])
         assert round(value.dva,2)==float(expected_xva[key]["DVA"])
     print(f"{len(expected)} raw marks max residual {residual:g}; {len(xva)} native XVA rows exact")
+
+
+def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path):
+    from .cases import FLOW_KEYS,FLOW_TOL,_matching_cells
+    from .test_tough_capfra_books import _stored_values
+    case,native,trades,digest=_prepare_book(original_sources,tmp_path)
+    ids={t.get("id") for t in trades}
+    a,b=_execute(case),_execute(native,native=True)
+    assert a.returncode==0,a.stdout+a.stderr
+    assert b.returncode==0,b.stdout+b.stderr
+    assert digest==_raw_hashes(case)==_raw_hashes(native)
+    npvs,_=_matching_cells(case,native,"npv.csv",("#TradeId",),{"NPV":2.1e-6,"NPV(Base)":2.1e-6})
+    assert set(npvs)=={(key,) for key in ids}
+    flows,_=_matching_cells(case,native,"flows.csv",FLOW_KEYS,{**FLOW_TOL,
+        "Coupon":1.1e-10,"PresentValue":1e-6,"PresentValue(Base)":1e-6,
+        "CapVolatility":1.1e-10,"FloorVolatility":1.1e-10})
+    assert len(flows)==139 and all(key[0] in ids for key in flows)
+    keys=("#Id","DateIndex","Sample","Depth")
+    raw,reference=(_rows(c,"rawcube.csv",keys) for c in (case,native))
+    assert raw.keys()==reference.keys() and len(raw)==len(ids)*(81*16+1)
+    from collections import defaultdict
+    budget=defaultdict(float)
+    for key,row in reference.items():
+        actual=raw[key]
+        assert (actual["Date"],actual["NettingSet"])==(row["Date"],row["NettingSet"])
+        want=float(row["Value"]);got=float(actual["Value"])
+        assert abs(want-got)<=_limit(want)
+        budget[(row["NettingSet"],*key[1:])]+=_limit(want)
+    nets,netref=(_rows(c,"netcube.csv",keys) for c in (case,native))
+    assert nets.keys()==netref.keys() and len(nets)==3*(81*16+1)
+    for key,row in netref.items():
+        actual=nets[key]
+        assert actual["Date"]==row["Date"]
+        want=float(row["Value"]);got=float(actual["Value"])
+        assert abs(want-got)<=budget[key]+_limit(want)
+    xva,_=_matching_cells(case,native,"xva.csv",("#TradeId","NettingSetId"),{})
+    assert len(xva)==9
+    for identifier in sorted(ids|{"CPTY_A","CPTY_B","CPTY_C"}):
+        net=identifier.startswith("CPTY_");name=f"exposure_{'nettingset' if net else 'trade'}_{identifier}.csv"
+        tol=.010001 if net else 1.000001
+        rows,_=_matching_cells(case,native,name,("Date",),{field:tol for field in (
+            "EPE","ENE","PFE","ExpectedCollateral","BaselEE","TimeWeightedBaselEPE","TimeWeightedBaselEEPE")})
+        assert len(rows)==82
+    keys=("#id","date","sample","depth")
+    stored,storedref=(_stored_values(c,"cube.csv.gz",keys) for c in (case,native))
+    assert all(abs(stored.get(k,storedref.get(k,0)))<1e-40 for k in set(stored)^set(storedref))
+    for key in set(stored)|set(storedref):
+        want=storedref.get(key,0.);got=stored.get(key,0.)
+        assert abs(want-got)<=max(1e-9,_limit(want)-.000101)+abs(want)*1e-8
+    keys=("#date","sample","key")
+    scenarios,scenref=(_stored_values(c,"scenariodata.csv.gz",keys) for c in (case,native))
+    assert scenarios.keys()==scenref.keys() and len(scenarios)==6480
+    assert max(abs(scenarios[key]-scenref[key]) for key in scenarios)<=1.1e-10
+    for ns in ("CPTY_A","CPTY_B","CPTY_C"):
+        for name in (f"cva_sensitivity_nettingset_{ns}.csv",f"colva_nettingset_{ns}.csv"):
+            assert (case/"Output"/name).read_bytes()==(native/"Output"/name).read_bytes()
+    manifest=json.loads((case/"Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] and manifest["capability"]=="exposure_linear_lgm_original"
+    assert set(manifest["computed_report_files"])=={
+        p.name for p in (case/"Output").iterdir() if p.name not in {"ingot_original_report_manifest.json","log.txt"}}
+    print(f"actual heterogeneous CLI: {len(npvs)} NPVs, {len(flows)} flows, {len(raw)} trade marks, {len(xva)} XVA rows")
+
+
+def test_heterogeneous_cli_additional_results_request_remains_explicitly_incomplete(original_sources,tmp_path):
+    case,_,_,digest=_prepare_book(original_sources,tmp_path,additional_results=True)
+    result=_execute(case)
+    assert result.returncode==255,result.stdout+result.stderr
+    report=case/"Output"
+    manifest=json.loads((report/"ingot_original_report_manifest.json").read_text())
+    assert not manifest["complete"] and manifest["error"] is None
+    statuses={row["name"]:row for row in manifest["artifacts"]}
+    assert statuses["additional_results"]["status"]=="UNSUPPORTED"
+    assert not statuses["additional_results"]["output_files"]
+    assert not (report/"additional_results.csv").exists()
+    assert statuses["npv"]["status"]==statuses["cashflow"]["status"]=="COMPLETE"
+    for analytic in ("simulation","xva"):
+        items=[row for row in manifest["artifacts"] if row["analytic"]==analytic and row["requested"]]
+        assert items and all(row["status"]=="COMPLETE" for row in items)
+    assert _raw_hashes(case)==digest

@@ -1,13 +1,11 @@
-"""Compose source cap/floor and term IRS marks on one calibrated scenario identity."""
+"""Source cap/floor/collar marks on a shared calibrated scenario market."""
 from __future__ import annotations
 
 import QuantLib as ql
 
-from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_mixed_capfloor_portfolio
 from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.adapters.product_inputs.exposure_capfloor_terms import ExposureCapFloorPartition
-from ingot.adapters.scenario_inputs.exposure_portfolio_mark_composition import merge_exposure_partition_marks, price_exposure_term_swap_marks
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.lgm_capfloor import price_lgm_capfloor
@@ -37,11 +35,3 @@ def price_exposure_capfloor_partition(run, book: ExposureCapFloorPartition):
     assembly.assert_sources_unchanged()
     return ExposureLinearPortfolioMarks(result,maturities,
         market.paths.grid.calendar_dates, market.paths.identity, market.paths.model_spec_fingerprint)
-
-
-def price_exposure_mixed_capfloor(run):
-    book = compile_mixed_capfloor_portfolio(run.assembly)
-    return merge_exposure_partition_marks(run, book.trade_ids, (
-        price_exposure_capfloor_partition(run, book.capfloor),
-        price_exposure_term_swap_marks(run, book.swaps),
-    ))
