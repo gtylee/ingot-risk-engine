@@ -178,5 +178,30 @@ def test_capfloor_and_foreign_swap_book(original_sources,tmp_path,base):
 def test_short_dated_fra_and_usd_ois_two_nettings(original_sources,tmp_path):
     a,b,run=_pair(tmp_path,original_sources,"fra",_money_market(original_sources),
                    analytics=("npv","cashflow","simulation","xva"),seed=271)
-    _assert_named_scope_gap(a,b,run,"only the unchanged Exposure FRA entrypoint is supported")
+    assert run.returncode==0, run.stdout+run.stderr
+    _npv_compare(a,b)
+    flows,_=_matching_cells(a,b,"flows.csv",FLOW_KEYS,FLOW_TOL)
+    assert len(flows)==25
     assert _rows(a,"xva.csv",("#TradeId","NettingSetId")) == _rows(b,"xva.csv",("#TradeId","NettingSetId"))
+    for trade in ("MoneyMarket-FRA","MoneyMarket-USD-OIS"):
+        rows,_=_matching_cells(a,b,f"exposure_trade_{trade}.csv",("#TradeId","Date"),{"PFE":.010001})
+        assert len(rows)==82
+    for net in ("CPTY_A","CPTY_B"):
+        rows,_=_matching_cells(a,b,f"exposure_nettingset_{net}.csv",("#NettingSet","Date"),{"PFE":.010001})
+        assert len(rows)==82
+    # ORE builds may serialize the .gz destination as plain text; compare
+    # the complete keyed sparse float32 cube, not its container encoding.
+    import csv,gzip
+    def cube(case):
+        raw=(case/"Output/cube.csv.gz").read_bytes()
+        if raw[:2]==b"\x1f\x8b":raw=gzip.decompress(raw)
+        rows=list(csv.DictReader(line for line in raw.decode().splitlines() if not line.startswith("# ")))
+        result={tuple(row[k] for k in ("#id","date","sample","depth")):float(row["value"]) for row in rows}
+        assert len(result)==len(rows)
+        return result
+    aa,bb=cube(a),cube(b)
+    assert aa.keys()==bb.keys() and len(aa)==1154
+    # Every serialized mark matches the fresh pinned source stream, not
+    # merely aggregate CVA. Static credit is deflated once by common route.
+    assert aa==bb
+    assert json.loads((a/"Output/ingot_original_report_manifest.json").read_text())["complete"]

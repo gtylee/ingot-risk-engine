@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_path_curves
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_original_exposure_fra
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_averaged_portfolio
 from ingot.adapters.scenario_inputs.exposure_fra_paths import (
     price_exposure_fra_supplied_paths as _price_fra_with_context,
 )
@@ -37,7 +37,7 @@ def _price_fra(source, paths, curves, models):
 
 
 def _case(fx_vol: float, count: int = 1):
-    source = price_original_exposure_fra(SOURCE, simulation_market_t0=True)
+    source = price_exposure_fra_averaged_portfolio(SOURCE, simulation_market_t0=True)
     curves = build_exposure_fra_path_curves(source.market)
     dates = {source.market.asof}
     for row in source.cashflows:
@@ -68,7 +68,7 @@ def test_zero_vol_t0_fixing_payment_and_maturity():
     source, curves, models, paths = _case(0)
     result = _price_fra(source, paths, curves, models)
     assert result.scope.endswith("zero_rate_volatility")
-    for trade, value in source.npv_eur.items():
+    for trade, value in source.npv_base.items():
         assert result.marks_eur[trade][0, 0] == pytest.approx(value, abs=1e-7)
         assert result.marks_eur[trade][-1, 0] == 0
         assert result.deflated_gain(trade, source, paths)[-1, 0] == pytest.approx(value, abs=1e-6)
@@ -85,7 +85,7 @@ def test_zero_vol_t0_fixing_payment_and_maturity():
     assert result.paid_eur[usd.trade_id][usd_pay, 0] == pytest.approx(
         same_date * paths.fx_spot[usd_pay, 0], abs=1e-8)
     with pytest.raises(ValueError, match="source-resampled"):
-        ordinary = price_original_exposure_fra(SOURCE)
+        ordinary = price_exposure_fra_averaged_portfolio(SOURCE)
         _price_fra(ordinary, paths, curves, models)
 
 
@@ -131,7 +131,7 @@ def test_original_fra_path_values_feed_endpoint_xva_report():
     values = _price_fra(source, paths, curves, models)
     portfolio = source.market.entrypoint.parent / "portfolio_fra.xml"
     assignments = read_ore_netting_assignments(
-        portfolio, tuple(source.npv_eur),
+        portfolio, tuple(source.npv_base),
         expected_sha256=source.market.source_sha256["portfolioFile"],
     )
     dates = (values.dates[0], values.dates[len(values.dates)//2])
@@ -161,7 +161,7 @@ def test_fra_closeout_adapter_rejects_marks_from_another_source_valuation():
 def test_stochastic_fx_deflated_gain_family_mean_within_five_standard_errors():
     source, curves, models, paths = _case(.15, 2500)
     result = _price_fra(source, paths, curves, models)
-    for trade, value in source.npv_eur.items():
+    for trade, value in source.npv_base.items():
         gain = result.deflated_gain(trade, source, paths)
         for row in gain:
             se = np.std(row, ddof=1) / np.sqrt(row.size)

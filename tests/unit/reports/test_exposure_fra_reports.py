@@ -1,5 +1,6 @@
 """Source-bound report rows for the original Exposure FRA request."""
 import csv
+import shutil
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -23,15 +24,29 @@ ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_f
 
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")
-def test_alternate_source_report_base_fails_before_pinned_market_valuation(tmp_path):
-    root = ET.parse(ORIGINAL).getroot()
-    parameter = root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']")
-    assert parameter is not None
-    parameter.text = "USD"
-    altered = tmp_path / "ore_fra.xml"
-    ET.ElementTree(root).write(altered, encoding="utf-8", xml_declaration=True)
-    with pytest.raises(ExposureFraReportError, match="supports only EUR base currency, not 'USD'"):
-        render_original_exposure_fra_reports(altered)
+def test_alternate_source_report_base_is_priced_from_raw_market(tmp_path):
+    # Retain the relative ORE input graph, but change the report currency
+    # and filename; no fixture identity or hard-coded EUR conversion.
+    source=ORIGINAL.parents[2]
+    target=tmp_path/"Examples"
+    shutil.copytree(source/"Input",target/"Input")
+    shutil.copytree(ORIGINAL.parent,target/"Exposure/Input")
+    input_dir=target/"Exposure/Input"
+    root=ET.parse(input_dir/ORIGINAL.name).getroot()
+    root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']").text="USD"
+    altered=input_dir/"renamed.xml"
+    ET.ElementTree(root).write(altered,encoding="utf-8",xml_declaration=True)
+    bundle=render_original_exposure_fra_reports(altered)
+    rows={row["#TradeId"]:row for row in csv.DictReader(StringIO(bundle.reports["npv.csv"]))}
+    assert all(row["BaseCurrency"]=="USD" for row in rows.values())
+    for row in rows.values():
+        if row["NpvCurrency"]=="USD":
+            assert row["NPV"]==row["NPV(Base)"]
+    flows=list(csv.DictReader(StringIO(bundle.reports["flows.csv"])))
+    fra=next(row for row in flows if row["#TradeId"]=="fra1")
+    assert fra["BaseCurrency"]=="USD"
+    assert float(fra["PresentValue(Base)"])==pytest.approx(
+        float(fra["PresentValue"])*float(fra["FXRate(Local-Base)"]),abs=.001)
 
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")
@@ -62,7 +77,7 @@ def test_original_fra_reports_are_source_bound_and_reuse_the_priced_market(monke
     assert status["curves"].status == UNSUPPORTED
     assert len(status["curves"].blockers) == 7
     assert status["simulation"].status == UNSUPPORTED
-    assert "1000 SobolBrownianBridge" in status["simulation"].blockers[0]
+    assert "configured stochastic paths" in status["simulation"].blockers[0]
     assert status["xva"].status == UNSUPPORTED
     assert status["initialMargin"].status == INACTIVE
 

@@ -1,4 +1,4 @@
-"""Pricing-only ledger for the unchanged pinned Exposure FRA portfolio."""
+"""Source-selected pricing ledger for simple FRA and averaged overnight portfolios."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,6 +13,9 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.product_inputs.ore_fra_averaged import resolve_fra, resolve_average_swap, source_fixings
+from ingot.conventions.indices import make_index
+from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.ore_exposure_simulation_market import ExposureSimulationMarket
 from ingot.products.fra import fra_settlement_amount
@@ -21,7 +24,7 @@ from ingot.cashflows.overnight import log_discount_growth, simple_rate_from_log_
 
 
 class ExposureFraPricingError(ValueError):
-    """The pinned deterministic portfolio cannot be priced from its market."""
+    """The selected FRA/averaged overnight portfolio cannot be priced from its market."""
 
 
 @dataclass(frozen=True)
@@ -34,8 +37,11 @@ class ExposureFraCashflow:
     currency: str
     amount_local: float
     discount_factor: float
-    fx_local_to_eur: float
-    present_value_eur: float
+    fx_local_to_base: float
+    present_value_base: float
+    accrual_fraction: float
+    product_type: str
+    index_name: str | None = None
     fixing_date: date | None = None
     projected_rate: float | None = None
 
@@ -44,20 +50,20 @@ class ExposureFraCashflow:
 class ExposureFraPricingDiagnostic:
     market: ExposureMarketAssembly
     cashflows: tuple[ExposureFraCashflow, ...]
-    npv_eur: Mapping[str, float]
+    npv_base: Mapping[str, float]
     max_independent_rate_residual: float
     unfulfilled_analytics: tuple[str, ...]
-    scope: str = "deterministic_pricing_only_original_ore_xml_requests_curves_simulation_xva"
+    scope: str = "deterministic_pricing_only_source_selected_fra_averaged_overnight"
     simulation_market: ExposureSimulationMarket | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "npv_eur", MappingProxyType(dict(self.npv_eur)))
+        object.__setattr__(self, "npv_base", MappingProxyType(dict(self.npv_base)))
         if self.simulation_market is not None:
             if (self.simulation_market.asof != self.market.asof
                     or not self.simulation_market.source_sha256
-                    or set(self.simulation_market.source_curve_fingerprints) != {
-                        "discount:EUR", "discount:USD", "index:EUR-EURIBOR-6M", "index:USD-FedFunds"
-                    }):
+                    or ({f"discount:{row.currency}" for row in self.cashflows} |
+                        {f"index:{row.index_name}" for row in self.cashflows if row.index_name})
+                    != set(self.simulation_market.source_curve_fingerprints)):
                 raise ValueError("sampled FRA valuation market is incomplete or mismatched")
 
     @property
@@ -111,7 +117,7 @@ class ExposureFraPricingDiagnostic:
                    basis.source_sha256 if basis else None,
                    tuple(sorted(basis.source_curve_fingerprints.items())) if basis else None,
                    sampled_inputs,
-                   self.cashflows, tuple(sorted(self.npv_eur.items())))
+                   self.cashflows, tuple(sorted(self.npv_base.items())))
         return sha256(repr(payload).encode("utf-8")).hexdigest()
 
 
@@ -121,17 +127,6 @@ def _qd(value: date) -> ql.Date:
 
 def _pd(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
-
-
-def _raw_date(value: str) -> date:
-    return date.fromisoformat(value) if "-" in value else date(int(value[:4]), int(value[4:6]), int(value[6:8]))
-
-
-def _required(node: ET.Element, path: str) -> str:
-    found = node.findall(path)
-    if len(found) != 1 or not (found[0].text or "").strip():
-        raise ExposureFraPricingError(f"required original FRA field {path} is missing or ambiguous")
-    return found[0].text.strip()
 
 
 def _forecast_rate(index: ql.InterestRateIndex, fixing: ql.Date,
@@ -149,11 +144,81 @@ def _forecast_rate(index: ql.InterestRateIndex, fixing: ql.Date,
     return ql_rate, residual
 
 
-def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = False) -> ExposureFraPricingDiagnostic:
-    """Price the exact original four trades; do not execute its requested XVA."""
+def _fra_row(trade_id, terms, pricing, asof, base):
+    projection = pricing.index_curves[terms.index_name]
+    discount = pricing.discount_curves[terms.currency]
+    index = make_index(terms.index_name, forwarding_curve=projection)
+    if terms.start <= asof or terms.fixing <= asof:
+        raise ExposureFraPricingError("past or same-day FRA fixing requires an explicit historical settlement adapter")
+    rate, residual = _forecast_rate(index, _qd(terms.fixing), projection)
+    amount = fra_settlement_amount(terms.notional, terms.strike, rate, terms.accrual,
+                                   long=terms.long, settled_in_advance=True)
+    df = float(discount.discount(_qd(terms.start)))
+    fx = pricing.local_to(terms.currency, base)
+    return ExposureFraCashflow(trade_id, 0, terms.start, terms.start, terms.adjusted_end,
+        terms.currency, amount, df, fx, discounted_cashflow_value(amount, df, fx),
+        terms.accrual, "ForwardRateAgreement", terms.index_name, terms.fixing, rate), residual
+
+
+def _swap_rows(trade_id, legs, pricing, asof, base, history):
+    rows, residuals = [], []
+    for leg_number, leg in enumerate(legs):
+        discount = pricing.discount_curves[leg.currency]
+        fx = pricing.local_to(leg.currency, base)
+        for coupon in leg.coupons:
+            if coupon.payment <= asof:
+                continue
+            if coupon.start < asof:
+                raise ExposureFraPricingError("started coupon requires source fixing/accrued history")
+            projected = fixing = None
+            if leg.index_name is None:
+                rate = leg.fixed_rate
+            else:
+                projection = pricing.index_curves[leg.index_name]
+                # Native Takada approximation combines known accrued
+                # observations and the remaining endpoint log discount ratio.
+                index = make_index(leg.index_name)
+                dc=index.dayCounter()
+                realized=0.0; first=0
+                for i, fixing_date in enumerate(coupon.fixing_dates):
+                    key=(leg.index_name,fixing_date)
+                    if fixing_date<asof or (fixing_date==asof and key in history):
+                        if key not in history:
+                            raise ExposureFraPricingError("averaged overnight coupon requires historical fixing")
+                        tau=float(dc.yearFraction(_qd(coupon.value_dates[i]),_qd(coupon.value_dates[i+1])))
+                        realized+=history[key]*tau;first=i+1
+                    else:
+                        break
+                discounts = [float(projection.discount(_qd(day))) for day in coupon.value_dates[first:]]
+                growth = log_discount_growth(discounts) if len(discounts)>1 else 0.
+                independent = sum(log_discount_growth((a,b)) for a,b in zip(discounts,discounts[1:]))
+                residuals.append(abs(growth-independent))
+                rate_tau = float(dc.yearFraction(
+                    _qd(coupon.value_dates[0]), _qd(coupon.value_dates[-1])))
+                rate = simple_rate_from_log_growth(realized+growth, rate_tau, spread=leg.spread)
+                projected, fixing = rate, coupon.fixing_dates[0]
+            amount = signed_coupon_amount(leg.notional, coupon.accrual, rate, leg.payer)
+            df = float(discount.discount(_qd(coupon.payment)))
+            rows.append(ExposureFraCashflow(
+                trade_id, leg_number, coupon.payment, coupon.start, coupon.end, leg.currency,
+                amount, df, fx, discounted_cashflow_value(amount, df, fx),
+                coupon.accrual, "Swap", leg.index_name, fixing, projected))
+    if not rows:
+        raise ExposureFraPricingError("swap has no supported future coupon payments")
+    return rows, residuals
+
+
+def price_exposure_fra_averaged_portfolio(ore_xml: Path, *, simulation_market_t0: bool = False) -> ExposureFraPricingDiagnostic:
+    """Price source-selected FRA and simple fixed/averaged overnight swaps.
+
+    Ordinary pricing is independent of portfolio filename, trade IDs, order,
+    currency and notionals. The optional sampled t0 diagnostic retains its
+    distinct legacy supplied-path market scope; calibrated stochastic XVA
+    consumes these resolved terms on the shared source-selected simulation.
+    """
     market = assemble_exposure_market(ore_xml)
-    if Path(ore_xml).stem != "ore_fra":
-        raise ExposureFraPricingError("only the unchanged Exposure FRA entrypoint is supported")
+    if not market.product_types or not set(market.product_types) <= {"ForwardRateAgreement", "Swap"}:
+        raise ExposureFraPricingError("FRA/averaged overnight pricing accepts only supported product families")
     if simulation_market_t0:
         from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_simulation_market
         sampled_market = build_exposure_fra_simulation_market(market)
@@ -163,141 +228,43 @@ def price_original_exposure_fra(ore_xml: Path, *, simulation_market_t0: bool = F
         pricing = market.roles["pricing"]
     if pricing.missing:
         raise ExposureFraPricingError(f"pricing market dependencies missing: {pricing.missing}")
-    root = ET.fromstring((market.entrypoint.parent / "portfolio_fra.xml").read_bytes())
+    base = market.report_request.base_currency
+    root = ET.fromstring(market.source_files["portfolioFile"].read_bytes())
     trades = root.findall("./Trade")
-    if [(trade.get("id"), trade.findtext("TradeType")) for trade in trades] != [
-            ("fra1", "ForwardRateAgreement"), ("averageOIS", "Swap"),
-            ("averageOIS1", "Swap"), ("averageOIS2", "Swap")]:
-        raise ExposureFraPricingError("original FRA trade set or order changed")
+    history=source_fixings(market.source_files["fixingDataFile"],market.asof,pricing.index_curves)
     old_date = ql.Settings.instance().evaluationDate
     ql.Settings.instance().evaluationDate = _qd(market.asof)
     try:
-        eur_discount = pricing.discount_curves["EUR"]
-        usd_discount = pricing.discount_curves["USD"]
-        eur_projection = pricing.index_curves["EUR-EURIBOR-6M"]
-        usd_projection = pricing.index_curves["USD-FedFunds"]
-        euribor = ql.Euribor6M(ql.YieldTermStructureHandle(eur_projection))
-        fedfunds = ql.FedFunds(ql.YieldTermStructureHandle(usd_projection))
-        usd_to_eur = pricing.local_to_eur("USD")
-        rows: list[ExposureFraCashflow] = []
-        residuals: list[float] = []
-        fra = trades[0]
-        data = fra.find("ForwardRateAgreementData")
-        if data is None or _required(data, "Currency") != "EUR" or _required(data, "Index") != "EUR-EURIBOR-6M":
-            raise ExposureFraPricingError("FRA currency or index changed")
-        start, end = _qd(_raw_date(_required(data, "StartDate"))), _qd(_raw_date(_required(data, "EndDate")))
-        if _required(data, "LongShort") != "Long":
-            raise ExposureFraPricingError("FRA position changed")
-        end = euribor.fixingCalendar().adjust(end, euribor.businessDayConvention())
-        fixing = euribor.fixingDate(start)
-        forward, residual = _forecast_rate(euribor, fixing, eur_projection)
-        residuals.append(residual)
-        tau = euribor.dayCounter().yearFraction(start, end)
-        strike, notional = float(_required(data, "Strike")), float(_required(data, "Notional"))
-        amount = fra_settlement_amount(notional, strike, forward, tau,
-                                       long=True, settled_in_advance=True)
-        df = eur_discount.discount(start)
-        rows.append(ExposureFraCashflow("fra1", 0, _pd(start), _pd(start), _pd(end),
-                                        "EUR", amount, df, 1.0,
-                                        discounted_cashflow_value(amount, df),
-                                        _pd(fixing), forward))
-        calendar = ql.UnitedStates(ql.UnitedStates.Settlement)
-        for trade in trades[1:]:
-            trade_id = trade.get("id")
-            legs = trade.findall("./SwapData/LegData")
-            if not legs or len(legs) > 2:
-                raise ExposureFraPricingError(f"{trade_id} has unsupported leg count")
-            for leg_number, leg in enumerate(legs):
-                kind = _required(leg, "LegType")
-                if _required(leg, "Currency") != "USD" or _required(leg, "PaymentConvention") != "MF":
-                    raise ExposureFraPricingError(f"{trade_id} leg currency/payment convention changed")
-                rules = leg.find("./ScheduleData/Rules")
-                if rules is None or _required(rules, "Calendar") != "US" or _required(rules, "Convention") != "MF" or _required(rules, "TermConvention") != "MF" or _required(rules, "Rule") != "Backward" or _required(rules, "EndOfMonth") != "false":
-                    raise ExposureFraPricingError(f"{trade_id} schedule convention changed")
-                start_date = _qd(_raw_date(_required(rules, "StartDate")))
-                end_date = _qd(_raw_date(_required(rules, "EndDate")))
-                tenor = ql.Period(_required(rules, "Tenor"))
-                schedule = ql.Schedule(start_date, end_date, tenor, calendar,
-                                       ql.ModifiedFollowing, ql.ModifiedFollowing,
-                                       ql.DateGeneration.Backward, False)
-                notional = float(_required(leg, "./Notionals/Notional"))
-                payer_text = _required(leg, "Payer").lower()
-                if payer_text not in {"true", "false"}:
-                    raise ExposureFraPricingError("leg payer flag must be true or false")
-                payer = payer_text == "true"
-                for period in range(len(schedule) - 1):
-                    accrual_start, accrual_end = schedule[period], schedule[period + 1]
-                    payment = calendar.adjust(accrual_end, ql.ModifiedFollowing)
-                    if payment <= _qd(market.asof):
-                        continue
-                    fixing_date = None
-                    projected_rate = None
-                    if kind == "Fixed":
-                        if _required(leg, "DayCounter") != "30/360":
-                            raise ExposureFraPricingError("fixed day counter changed")
-                        rate = float(_required(leg, "./FixedLegData/Rates/Rate"))
-                        accrual = ql.Thirty360(ql.Thirty360.USA).yearFraction(accrual_start, accrual_end)
-                    elif kind == "Floating":
-                        floating = leg.find("FloatingLegData")
-                        if (floating is None or _required(leg, "DayCounter") != "A360"
-                                or _required(floating, "Index") != "USD-FedFunds"
-                                or _required(floating, "IsAveraged").lower() != "true"
-                                or _required(floating, "FixingDays") != "2"):
-                            raise ExposureFraPricingError("averaged overnight convention changed")
-                        spread = float(_required(floating, "./Spreads/Spread"))
-                        index_calendar = fedfunds.fixingCalendar()
-                        values = ql.Schedule(accrual_start, accrual_end,
-                                             ql.Period(1, ql.Days), index_calendar,
-                                             ql.Following, ql.Following,
-                                             ql.DateGeneration.Backward, False)
-                        first_fixing = index_calendar.advance(values[0], -2, ql.Days, ql.Preceding)
-                        if first_fixing < _qd(market.asof):
-                            raise ExposureFraPricingError("averaged overnight coupon requires historical fixing")
-                        # QuantExt AverageONIndexedCouponPricer defaults to its
-                        # Takada approximation: projected accumulation is the
-                        # log ratio of endpoint discount factors, not the sum
-                        # of individually forecast overnight coupons.
-                        projected_discounts = [usd_projection.discount(values[i])
-                                               for i in range(len(values))]
-                        accumulated = log_discount_growth(projected_discounts)
-                        independent = 0.0
-                        for daily in range(len(values) - 1):
-                            value_start, value_end = values[daily], values[daily + 1]
-                            independent += log_discount_growth((
-                                usd_projection.discount(value_start),
-                                usd_projection.discount(value_end)))
-                        residuals.append(abs(accumulated - independent))
-                        accrual = ql.Actual360().yearFraction(accrual_start, accrual_end)
-                        rate = simple_rate_from_log_growth(accumulated, accrual, spread=spread)
-                        fixing_date = _pd(first_fixing)
-                        projected_rate = rate
-                    else:
-                        raise ExposureFraPricingError(f"unsupported original leg type {kind!r}")
-                    amount = signed_coupon_amount(notional, accrual, rate, payer)
-                    df = usd_discount.discount(payment)
-                    rows.append(ExposureFraCashflow(trade_id, leg_number, _pd(payment),
-                        _pd(accrual_start), _pd(accrual_end), "USD", amount, df,
-                        usd_to_eur, discounted_cashflow_value(amount, df, usd_to_eur),
-                        fixing_date, projected_rate))
-        npvs = {trade.get("id"): sum(row.present_value_eur for row in rows if row.trade_id == trade.get("id"))
+        rows, residuals = [], []
+        for trade in trades:
+            identifier, kind = trade.get("id"), trade.findtext("TradeType")
+            try:
+                if kind == "ForwardRateAgreement":
+                    row,residual = _fra_row(identifier, resolve_fra(trade), pricing, market.asof, base)
+                    rows.append(row); residuals.append(residual)
+                elif kind == "Swap":
+                    values, errors = _swap_rows(identifier, resolve_average_swap(trade), pricing, market.asof, base, history)
+                    rows.extend(values); residuals.extend(errors)
+                else:
+                    raise ExposureFraPricingError(f"unsupported product {kind!r}")
+            except (KeyError, RuntimeError, UnsupportedInputError) as exc:
+                raise ExposureFraPricingError(f"{identifier}: {exc}") from exc
+        npvs = {trade.get("id"): sum(row.present_value_base for row in rows if row.trade_id == trade.get("id"))
                 for trade in trades}
-        if abs(npvs["averageOIS"] - npvs["averageOIS1"] - npvs["averageOIS2"]) > 1e-7:
-            raise ExposureFraPricingError("combined overnight swap does not reconcile its separate legs")
-        unfulfilled = (
-            f"curves: {len(market.curve_report_blockers)} source report dependencies remain, including calibration output",
-            "simulation: simulation.xml 81,3M grid, 1000 SobolBrownianBridge paths and five-currency calibrated cross-asset model remain unbuilt",
-            "xva: netting.xml CPTY_A inactive CSA, Default/USD/CPTY_A_SR_USD, cube.csv.gz, scenariodata.csv.gz and requested CVA aggregation remain unbuilt",
-            "reports: original ordinary NPV and cashflow schemas are not emitted by this diagnostic",
-        )
+        market.assert_sources_unchanged()
         return ExposureFraPricingDiagnostic(market, tuple(rows), npvs,
-                                            max(residuals, default=0.0), unfulfilled,
-                                            simulation_market=sampled_market)
+            max(residuals, default=0.0),
+            (f"curves: {len(market.curve_report_blockers)} report dependencies remain, including calibration output",
+             "simulation: the ordinary pricing ledger does not generate configured stochastic paths",
+             "xva: netting, credit and exposure aggregation require the calibrated path route",
+             "reports: ordinary ledger requires separate report serialization"),
+            simulation_market=sampled_market)
     finally:
         ql.Settings.instance().evaluationDate = old_date
 
 
 __all__ = ["ExposureFraCashflow", "ExposureFraPricingDiagnostic", "ExposureFraPricingError",
-           "price_original_exposure_fra"]
+           "price_exposure_fra_averaged_portfolio"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -306,15 +273,15 @@ def main(argv: list[str] | None = None) -> int:
     import json
     from dataclasses import asdict
 
-    parser = argparse.ArgumentParser(description="Price unchanged Exposure FRA portfolio only")
+    parser = argparse.ArgumentParser(description="Price source-selected FRA and averaged overnight portfolio only")
     parser.add_argument("ore_xml", type=Path)
     args = parser.parse_args(argv)
-    result = price_original_exposure_fra(args.ore_xml)
+    result = price_exposure_fra_averaged_portfolio(args.ore_xml)
     print(json.dumps({
         "scope": result.scope,
         "entrypoint": str(result.market.entrypoint),
         "source_sha256": dict(result.market.source_sha256),
-        "npv_eur": dict(result.npv_eur),
+        "npv_base": dict(result.npv_base),
         "cashflows": [asdict(row) for row in result.cashflows],
         "max_independent_rate_residual": result.max_independent_rate_residual,
         "unfulfilled_analytics": result.unfulfilled_analytics,

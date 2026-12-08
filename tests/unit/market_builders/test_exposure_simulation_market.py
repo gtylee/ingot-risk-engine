@@ -8,7 +8,7 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_simulation_market import (
     ExposureSimulationMarketError, build_exposure_fra_simulation_market)
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_original_exposure_fra
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_averaged_portfolio
 
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
@@ -40,8 +40,8 @@ def test_tenor_samples_and_log_linear_interior_preserve_distinct_source_curves()
 
 @pytest.mark.skipif(not SOURCE.is_file() or not RECORDED.is_dir(), reason="pinned ORE evidence unavailable")
 def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
-    ordinary = price_original_exposure_fra(SOURCE)
-    t0 = price_original_exposure_fra(SOURCE, simulation_market_t0=True)
+    ordinary = price_exposure_fra_averaged_portfolio(SOURCE)
+    t0 = price_exposure_fra_averaged_portfolio(SOURCE, simulation_market_t0=True)
     assert t0.market is not ordinary.market
     assert ordinary.curve_kind == "ordinary_pricing"
     assert ordinary.simulation_market is None
@@ -53,15 +53,15 @@ def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
     assert t0.simulation_market.selected_role.selector.selected_configuration == t0.market.roles["simulation"].selector.selected_configuration
     assert t0.simulation_market.source_sha256 == "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
     assert len(t0.valuation_digest) == 64 and t0.valuation_digest != ordinary.valuation_digest
-    assert any(abs(t0.npv_eur[k] - ordinary.npv_eur[k]) > 100 for k in t0.npv_eur)
-    for trade, value in t0.npv_eur.items():
+    assert any(abs(t0.npv_base[k] - ordinary.npv_base[k]) > 100 for k in t0.npv_base)
+    for trade, value in t0.npv_base.items():
         with (RECORDED / f"exposure_trade_{trade}.csv").open(newline="") as stream:
             row = next(DictReader(stream))
         assert row["#TradeId"] == trade
         assert row["Date"] == "2016-02-05" and float(row["Time"]) == 0
         recorded = float(row["EPE"]) - float(row["ENE"])
         assert abs(value - recorded) < 1.0
-    assert any("NPV and cashflow schemas" in item for item in t0.unfulfilled_analytics)
+    assert any("separate report serialization" in item for item in t0.unfulfilled_analytics)
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
@@ -79,5 +79,5 @@ def test_simulation_adapter_rejects_other_source_and_unchanged_pricing_is_defaul
     monkeypatch.setattr(Path, "read_bytes", changed_simulation)
     with pytest.raises(ExposureSimulationMarketError, match="changed after resolution"):
         build_exposure_fra_simulation_market(market)
-    direct = price_original_exposure_fra(SOURCE)
-    assert direct.npv_eur["fra1"] == pytest.approx(-1375389.0754839038, abs=1e-7)
+    direct = price_exposure_fra_averaged_portfolio(SOURCE)
+    assert direct.npv_base["fra1"] == pytest.approx(-1375389.0754839038, abs=1e-7)

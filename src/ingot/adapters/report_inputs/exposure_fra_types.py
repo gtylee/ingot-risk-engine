@@ -22,11 +22,6 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 import QuantLib as ql
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
-    ExposureFraCashflow,
-    ExposureFraPricingDiagnostic,
-    price_original_exposure_fra,
-)
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS, NA, _csv, _maturity_time
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 

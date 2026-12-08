@@ -1,8 +1,8 @@
-"""Source-bound deterministic ORE reports for the original Exposure FRA case.
+"""Source-bound deterministic ORE reports for FRA and averaged overnight portfolios.
 
 This adapter renders only the active NPV and cashflow reports from the
 independently built raw-input pricing ledger.  It also returns explicit status
-for every active analytic in ``ore_fra.xml``; incomplete curves, simulation,
+for every active analytic in the selected source request; incomplete curves, simulation,
 and XVA requests are reported as unsupported instead of being hidden or
 replaced with partial output.
 """
@@ -16,24 +16,18 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 import QuantLib as ql
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
-    ExposureFraCashflow,
     ExposureFraPricingDiagnostic,
-    price_original_exposure_fra,
 )
 from ingot.adapters.report_inputs.exposure_fra_types import ExposureFraReportError
 
 def _date(value: str) -> date:
     return date.fromisoformat(value) if "-" in value else date(int(value[:4]), int(value[4:6]), int(value[6:8]))
 
-def _raw_metadata(root: ET.Element, source: ExposureFraPricingDiagnostic):
-    trades = root.findall("./Portfolio/Trade")
-    if not trades:
-        # The portfolio is in the sibling file named by the pinned setup.
-        portfolio_name = root.findtext("./Setup/Parameter[@name='portfolioFile']")
-        if portfolio_name != "portfolio_fra.xml":
-            raise ExposureFraReportError("original FRA portfolio selector changed")
-        portfolio_root = ET.fromstring((source.market.entrypoint.parent / portfolio_name).read_bytes())
-        trades = portfolio_root.findall("./Trade")
+def _raw_metadata(source: ExposureFraPricingDiagnostic):
+    # The resolved source file is shared by valuation and serialization.
+    # Never infer a fixture name or accept a second inline trade document.
+    portfolio_root = ET.fromstring(source.market.source_files["portfolioFile"].read_bytes())
+    trades = portfolio_root.findall("./Trade")
     metadata: dict[str, dict[str, object]] = {}
     for trade in trades:
         trade_id = trade.get("id")
@@ -105,6 +99,6 @@ def _raw_metadata(root: ET.Element, source: ExposureFraPricingDiagnostic):
             "leg_rates": leg_rates, "leg_spreads": leg_spreads,
             "leg_indices": leg_indices, "fixing_lags": fixing_lags,
         }
-    if set(metadata) != set(source.npv_eur):
+    if set(metadata) != set(source.npv_base):
         raise ExposureFraReportError("raw portfolio trades differ from the priced source ledger")
     return metadata

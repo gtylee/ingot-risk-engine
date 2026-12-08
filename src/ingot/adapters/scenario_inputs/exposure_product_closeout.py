@@ -175,8 +175,7 @@ def ccs_closeout_inputs(
 
 
 def _fra_netting_sets(source: ExposureFraPricingDiagnostic) -> Mapping[str, str]:
-    entrypoint = Path(source.market.entrypoint)
-    portfolio_path = entrypoint.parent / "portfolio_fra.xml"
+    portfolio_path = source.market.source_files["portfolioFile"]
     if not portfolio_path.is_file():
         raise ValueError("original FRA portfolio file is missing")
     raw = portfolio_path.read_bytes()
@@ -194,7 +193,7 @@ def _fra_netting_sets(source: ExposureFraPricingDiagnostic) -> Mapping[str, str]
                 or trade_id in result):
             raise ValueError("FRA source needs one unique netting set per named trade")
         result[trade_id] = values[0].text.strip()
-    if not result or set(result) != set(source.npv_eur):
+    if not result or set(result) != set(source.npv_base):
         raise ValueError("FRA source netting assignments differ from the priced trade set")
     return MappingProxyType(result)
 
@@ -214,7 +213,7 @@ def fra_closeout_inputs(
             or values.simulation_xml_sha256 != source.simulation_market.source_sha256):
         raise ValueError("FRA path marks do not match the selected source valuation")
     netting_by_trade = _fra_netting_sets(source)
-    trade_ids = tuple(source.npv_eur)
+    trade_ids = tuple(source.npv_base)
     if set(trade_ids) != set(values.marks_eur) or set(trade_ids) != set(values.paid_eur):
         raise ValueError("FRA source trade IDs must match priced mark and paid-flow rows")
     if (values.identity.measure != DOMESTIC_BANK_ACCOUNT

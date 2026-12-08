@@ -165,19 +165,19 @@ def price_exposure_fra_supplied_paths(
     for row in source.cashflows:
         required.add(row.payment_date)
         if row.projected_rate is not None:
-            required.add(row.fixing_date if row.trade_id == "fra1" else row.accrual_end)
+            required.add(row.fixing_date if row.product_type == "ForwardRateAgreement" else row.accrual_end)
     if not required.issubset(date_index):
         raise ValueError("path grid omits a source fixing, accrual, or payment event")
     ndate, npath = paths.fx_spot.shape
-    marks = {key: np.zeros((ndate, npath)) for key in source.npv_eur}
-    paid = {key: np.zeros((ndate, npath)) for key in source.npv_eur}
+    marks = {key: np.zeros((ndate, npath)) for key in source.npv_base}
+    paid = {key: np.zeros((ndate, npath)) for key in source.npv_base}
     discounts = {currency: np.asarray([
         curves[currency].discount(time) for time in paths.grid.model_times], dtype=float)
         for currency in {row.currency for row in source.cashflows}}
     fx_paths = {"EUR": np.ones_like(paths.fx_spot), "USD": paths.fx_spot}
     locked: list[tuple[str, int, date, date]] = []
     for row in source.cashflows:
-        lock_date = (row.fixing_date if row.trade_id == "fra1" else row.accrual_end) if row.projected_rate is not None else None
+        lock_date = (row.fixing_date if row.product_type == "ForwardRateAgreement" else row.accrual_end) if row.projected_rate is not None else None
         if lock_date is not None:
             if lock_date > row.payment_date:
                 raise ValueError("coupon fixing or accrual occurs after payment")
@@ -188,7 +188,7 @@ def price_exposure_fra_supplied_paths(
             discount_factors=discounts[row.currency],
             fx_local_to_base=fx_paths[row.currency])
     for key in marks:
-        if not np.allclose(marks[key][0], source.npv_eur[key], rtol=0, atol=1e-7):
+        if not np.allclose(marks[key][0], source.npv_base[key], rtol=0, atol=1e-7):
             raise ValueError("source-resampled t0 mark differs from deterministic ledger")
     return ExposureFraPathValues(dates, paths.identity, marks, paid, tuple(locked),
                                  source.valuation_digest, source.simulation_market.source_sha256,
