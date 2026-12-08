@@ -67,11 +67,14 @@ def _curves_report_blockers(
 def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
     include_simulation_index_curves: bool = False,
+    include_ccs_calibration_market: bool = True,
 ) -> ExposureMarketAssembly:
     """Build supported source curves, then bind required objects per ORE role.
 
     Missing objects are returned as diagnostics. This function does not price,
-    simulate, activate analytics or write any ORE report.
+    simulate, activate analytics or write any ORE report. The common marginal
+    scenario builder explicitly defers the legacy full CCS calibration closure,
+    so calibration uses its single source-selected rates/FX projection instead.
     """
     entrypoint = Path(ore_xml).resolve()
     ore_bytes = entrypoint.read_bytes()
@@ -209,7 +212,7 @@ def assemble_exposure_market(
         role_markets[role_name] = ExposureRoleMarket(selected, bound_discount, bound_index,
                                                     bound_spot, bound_vol, tuple(missing))
     ccs_calibration_market = None
-    if requirements.cross_currency_swap:
+    if requirements.cross_currency_swap and include_ccs_calibration_market:
         ccs_calibration_market = build_exposure_ccs_calibration_market(
             simulation_file=simulation_source.path,
             curve_config_file=paths["curveConfigFile"],

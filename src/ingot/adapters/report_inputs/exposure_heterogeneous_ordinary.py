@@ -4,6 +4,8 @@ from __future__ import annotations
 from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_exposure_capfloor_partition
 from ingot.adapters.product_inputs.exposure_fx_forward_partition import compile_exposure_fx_forward_partition
 from ingot.adapters.product_inputs.exposure_term_swap_partition import compile_exposure_term_swap_partition
+from ingot.adapters.product_inputs.exposure_ccs_partition import compile_exposure_ccs_partition
+from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import price_exposure_ccs_ordinary
 from ingot.adapters.product_inputs.exposure_trade_partition import ExposureTradeKind, partition_exposure_portfolio
 from ingot.adapters.report_inputs.exposure_capfloor_partition_ordinary import price_exposure_capfloor_ordinary
 from ingot.adapters.report_inputs.exposure_fx_forward_partition_ordinary import price_exposure_fx_forward_ordinary
@@ -30,6 +32,10 @@ def _swaps(assembly, ids):
     return ExposureOrdinaryRows(rows.npv,rows.cashflows)
 
 
+def _ccs(assembly, ids):
+    return price_exposure_ccs_ordinary(assembly,compile_exposure_ccs_partition(assembly,ids))
+
+
 def _fra_on(assembly, ids):
     return price_exposure_fra_overnight_ordinary_rows(price_exposure_fra_overnight_partition(assembly,ids))
 
@@ -38,6 +44,7 @@ _ORDINARY_DISPATCH={
     ExposureTradeKind.CAPFLOOR:_caps,
     ExposureTradeKind.FX_FORWARD:_fx,
     ExposureTradeKind.TERM_SWAP:_swaps,
+    ExposureTradeKind.CCS:_ccs,
     ExposureTradeKind.FRA:_fra_on,
     ExposureTradeKind.OVERNIGHT_SWAP:_fra_on,
     ExposureTradeKind.FIXED_SWAP:_fra_on,

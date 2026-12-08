@@ -54,7 +54,8 @@ def build_exposure_linear_calibrated_run(
     portfolio products are rates/FX. Native equality is independently tested,
     never inferred from calibration alone.
     """
-    assembly = assemble_exposure_market(Path(ore_xml), include_simulation_index_curves=True)
+    assembly = assemble_exposure_market(Path(ore_xml), include_simulation_index_curves=True,
+                                        include_ccs_calibration_market=False)
     supported = frozenset({"FxForward", "FxOption", "ForwardRateAgreement", "Swap", "CapFloor",
                            "Swaption", "CallableSwap"})
     if not assembly.product_types or not set(assembly.product_types) <= supported:

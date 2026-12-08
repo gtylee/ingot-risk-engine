@@ -139,3 +139,13 @@ def test_fixed_only_swap_has_its_own_supported_contract(tmp_path):
         '<LegData><LegType>Fixed</LegType><Currency>GBP</Currency></LegData>'
         '</SwapData></Trade>')
     assert partition_exposure_portfolio(assembly).select(ExposureTradeKind.FIXED_SWAP)==("fixed",)
+
+
+def test_ccs_partition_rejects_altered_engine_before_compilation(tmp_path):
+    from ingot.adapters.product_inputs.exposure_ccs_partition import compile_exposure_ccs_partition
+    assembly=_assembly(tmp_path,'<Trade id="ccs"><TradeType>Swap</TradeType><SwapData>'
+        '<LegData><LegType>Fixed</LegType><Currency>GBP</Currency></LegData>'
+        '<LegData><LegType>Fixed</LegType><Currency>CHF</Currency></LegData></SwapData></Trade>')
+    assert partition_exposure_portfolio(assembly).select(ExposureTradeKind.CCS)==("ccs",)
+    with pytest.raises(UnsupportedInputError,match="unsupported selected CrossCurrencySwap"):
+        compile_exposure_ccs_partition(assembly,("ccs",))

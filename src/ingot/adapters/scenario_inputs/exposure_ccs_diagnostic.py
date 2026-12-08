@@ -24,6 +24,7 @@ from ingot.products.ccs import CCSContractBook
 from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _source_fixings
 from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import resolve_ore_fx_fixing_conventions
 from ingot.conventions.indices import make_index
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.cashflows.amounts import discounted_cashflow_value, signed_coupon_amount
 
 
@@ -45,6 +46,7 @@ class CCSValuedFlow:
     fixing_date: date | None = None
     rate: float | None = None
     source_fx_quote: float | None = None
+    report_fixing_value: float | None = None
 
 
 @dataclass(frozen=True)
@@ -74,22 +76,17 @@ def _pd(day: ql.Date) -> date:
 def _rate(index_name: str, fixing_day: date, accrual_start: date,
           accrual_end: date, asof: date,
           projection: ql.YieldTermStructure,
-          fixings: Mapping[tuple[str, date], float]) -> tuple[float, float]:
+          fixings: Mapping[tuple[str, date], float], *, wrapped: bool=False) -> tuple[float, float, float]:
     if fixing_day < asof:
         try:
-            return fixings[index_name, fixing_day], 0.0
+            fixing=fixings[index_name, fixing_day]
+            return fixing, 0.0, fixing
         except KeyError as exc:
             raise ExposureCCSPricingError(f"missing historical fixing {index_name} {fixing_day}") from exc
     handle = ql.YieldTermStructureHandle(projection)
     index = make_index(index_name, forwarding_curve=handle)
-    calendar = index.fixingCalendar()
-    value = index.valueDate(_qd(fixing_day))
-    next_fixing = calendar.advance(_qd(accrual_end), -index.fixingDays(), ql.Days)
-    projection_end = max(calendar.advance(next_fixing, index.fixingDays(), ql.Days),
-                         value + 1)
-    tau = index.dayCounter().yearFraction(value, projection_end)
-    if tau <= 0:
-        raise ExposureCCSPricingError("nonpositive named-index accrual")
+    value, projection_end, tau = ql_ibor_coupon_projection_period(
+        index, _qd(fixing_day), _qd(accrual_end), fixing_days=index.fixingDays(), at_par=True)
     coupon = ql.IborCoupon(_qd(accrual_end), 1.0, _qd(accrual_start),
                            _qd(accrual_end), index.fixingDays(), index, 1.0, 0.0,
                            dayCounter=ql.Actual360())
@@ -103,7 +100,12 @@ def _rate(index_name: str, fixing_day: date, accrual_start: date,
     forward = float(independent if fixing_day == asof else coupon.indexFixing())
     if not isfinite(forward):
         raise ExposureCCSPricingError("nonfinite projected fixing")
-    return float(forward), abs(float(forward - independent))
+    # Native cashflowutils reports the bare named-index fixing for a wrapped
+    # FX-linked floating coupon, and the effective at-par fixing for an IborCoupon.
+    report_fixing=float(index.fixing(_qd(fixing_day), True)) if wrapped else float(forward)
+    if not isfinite(report_fixing):
+        raise ExposureCCSPricingError("nonfinite native report fixing")
+    return float(forward), abs(float(forward - independent)), report_fixing
 
 
 def _reset_source_fx(reset, convention, asof: date, pricing,
@@ -148,8 +150,9 @@ def price_original_exposure_ccs(
     market.assert_sources_unchanged()
     validate_standard_index_conventions(market, lane="CCS pricing lane")
     base = market.report_request.base_currency
-    if set(market.product_types) != {"Swap"} or not base:
-        raise ExposureCCSPricingError("CCS pricing requires swaps and selected NPV currency")
+    if ("Swap" not in market.product_types or not base
+            or (book is None and set(market.product_types) != {"Swap"})):
+        raise ExposureCCSPricingError("CCS pricing requires selected swaps and NPV currency")
     pricing = market.roles["pricing"]
     # An externally supplied resolved assembly must not silently replace a
     # chosen projection curve or source role, even by another valid curve.
@@ -157,7 +160,7 @@ def price_original_exposure_ccs(
                                      market.source_files["marketConfigFile"])
     if pricing.selector != raw_roles["pricing"]:
         raise ExposureCCSPricingError("CCS selected pricing role differs from configured raw source")
-    if pricing.missing:
+    if pricing.missing and (book is None or set(market.product_types) == {"Swap"}):
         raise ExposureCCSPricingError(f"unexpected selected market dependencies {pricing.missing}")
     portfolio = market.source_files["portfolioFile"].read_bytes()
     conventions = market.source_files["conventionsFile"].read_bytes()
@@ -196,6 +199,7 @@ def price_original_exposure_ccs(
                 if coupon.payment_date <= market.asof:
                     continue
                 source_fx = None
+                report_fixing = None
                 notional = coupon.fixed_notional
                 if coupon.reset_notional is not None:
                     source_fx = _reset_source_fx(coupon.reset_notional,
@@ -208,9 +212,10 @@ def price_original_exposure_ccs(
                     rate = coupon.fixed_rate
                 else:
                     assert coupon.fixing_date is not None
-                    forward, residual = _rate(coupon.index, coupon.fixing_date,
+                    forward, residual, report_fixing = _rate(coupon.index, coupon.fixing_date,
                                               coupon.accrual_start, coupon.accrual_end,
-                                              market.asof, projections[coupon.index], fixings)
+                                              market.asof, projections[coupon.index], fixings,
+                                              wrapped=coupon.reset_notional is not None)
                     residuals.append(residual)
                     rate = forward + coupon.spread
                 signed = signed_coupon_amount(notional, coupon.accrual, rate, coupon.payer)
@@ -220,7 +225,7 @@ def price_original_exposure_ccs(
                 rows.append(CCSValuedFlow(contract.trade_id,
                     f"{contract.trade_id}:{coupon.leg_no}:{coupon.number}:coupon", "coupon",
                     coupon.payment_date, coupon.currency, signed, df, fx, pv,
-                    coupon.fixing_date, rate, source_fx))
+                    coupon.fixing_date, rate, source_fx, report_fixing))
             for principal in contract.principal_events:
                 if principal.payment_date <= market.asof:
                     continue

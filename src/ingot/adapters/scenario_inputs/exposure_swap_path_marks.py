@@ -48,10 +48,27 @@ def _build_ccs_bindings(assembly, market_run: ExposureCCSLgmRun, book: CCSContra
     )
 
 
+def price_exposure_ccs_partition(assembly, market_run: ExposureCCSLgmRun,
+                                 book: CCSContractBook) -> ExposureLinearPortfolioMarks:
+    """Price selected reset/principal/coupon economics on the SAME calibrated paths."""
+    assembly.assert_sources_unchanged()
+    hashes = dict(market_run.generated_paths.source_sha256)
+    if (book.source_sha256 != assembly.source_sha256["portfolioFile"]
+            or book.fx_convention_sha256 != assembly.source_sha256["conventionsFile"]
+            or any(hashes.get(f"market:{key}") != digest for key,digest in assembly.source_sha256.items())):
+        raise UnsupportedInputError("CCS partition and calibrated market source identities differ")
+    ccs = price_ccs_lgm_marks(_build_ccs_bindings(assembly, market_run, book))
+    maturities = {contract.trade_id: max(flow.payment_date for flow in
+                  (*contract.coupons, *contract.principal_events)) for contract in book.contracts}
+    assembly.assert_sources_unchanged()
+    return ExposureLinearPortfolioMarks(ccs.marks, maturities, ccs.dates,
+                                        ccs.identity, ccs.model_spec_fingerprint)
+
+
 def price_portfolio_marks(assembly, market_run, book: ExposureSwapPortfolio):
     market = market_run.pricing_market
-    ccs = price_ccs_lgm_marks(_build_ccs_bindings(assembly, market_run, book.cross_currency))
-    values = dict(ccs.marks)
+    ccs = price_exposure_ccs_partition(assembly, market_run, book.cross_currency)
+    values = dict(ccs.values_by_trade)
     if book.ordinary is not None:
         source = book.ordinary
         active = tuple(f for f in source.cashflows

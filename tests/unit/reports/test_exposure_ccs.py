@@ -203,7 +203,7 @@ def test_cashflow_signs_numbers_fixings_and_accrued_amount(population):
     source_coupon = next(flow for flow in population.diagnostic.flows
                          if flow.flow_id == "XCCY_Swap_EUR_USD_RESET:1:2:coupon")
     assert float(projected["Amount"]) == pytest.approx(source_coupon.signed_amount_local, abs=5e-5)
-    assert float(projected["fixingValue"]) == pytest.approx(source_coupon.rate - 0.015, abs=5e-11)
+    assert float(projected["fixingValue"]) == pytest.approx(source_coupon.report_fixing_value, abs=5e-11)
 
     fixed = by_key[("CCSwap", 1, 1)]
     elapsed = ql.ActualActual(ql.ActualActual.ISDA).yearFraction(

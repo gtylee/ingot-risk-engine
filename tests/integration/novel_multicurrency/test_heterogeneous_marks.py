@@ -21,6 +21,7 @@ from ingot.exposure import (
 )
 from .cases import original_sources, _stage, _forward, _execute, _raw_hashes
 from .tough_capfra_cases import optionlet_book, fra_book
+from .tough_cases import tough_book
 
 pytestmark=pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE")!="1",
     reason="fresh native heterogeneous portfolio proof is opt-in")
@@ -38,7 +39,7 @@ def _limit(value):
     return abs(float(np.spacing(np.float32(value))))+.000101
 
 
-def _prepare_book(original_sources,tmp_path,*,additional_results=False,money_market=False):
+def _prepare_book(original_sources,tmp_path,*,additional_results=False,money_market=False,cross_currency=False):
     # Two term IRS currencies, cap and already-seasoned collar, two opposing
     # forwards. Product order interleaves families; multiple nets hold >1 family.
     book={node.get("id"):node for node in optionlet_book(original_sources,stretch="collar")}
@@ -51,6 +52,18 @@ def _prepare_book(original_sources,tmp_path,*,additional_results=False,money_mar
     if money_market:
         money={node.get("id"):node for node in fra_book(original_sources,stretch=True)}
         trades+=tuple(money[key] for key in ("F-EUR-Long","A-USD-Pay","A-USD-Compounded"))
+    if cross_currency:
+        funding={node.get("id"):node for node in tough_book(original_sources,
+            multiple_netting_sets=True,include_non_usd_ccs=True)}
+        trades+=tuple(funding[key] for key in ("Funding-USD-01","Funding-USD-02","Funding-GBP-03"))
+        local=funding["Treasury-GBP-Pay"]
+        for leg in local.findall("SwapData/LegData"):
+            leg.find("ScheduleData/Rules/Calendar").text="TARGET"
+            leg.find("ScheduleData/Rules/StartDate").text="20160505"
+            leg.find("ScheduleData/Rules/EndDate").text="20220505"
+            if leg.findtext("LegType")=="Floating":
+                leg.find("FloatingLegData/FixingDays").text="0"
+        trades=tuple(local if node.get("id")=="H-USD" else node for node in trades)
     case=_stage(original_sources,tmp_path/"ingot","capfloor",trades,
         analytics=("npv","cashflow","simulation","xva"),seed=911)
     simulation=case/"Input/simulation.xml";tree=ET.parse(simulation)
@@ -134,11 +147,12 @@ def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources
     print(f"{len(expected)} raw marks max residual {residual:g}; {len(xva)} native XVA rows exact")
 
 
-@pytest.mark.parametrize("money_market",[False,True],ids=("rates-fx-optionlets","plus-fra-overnight"))
-def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path,money_market):
+@pytest.mark.parametrize(("money_market","cross_currency"),[(False,False),(True,False),(True,True)],
+    ids=("rates-fx-optionlets","plus-fra-overnight","plus-cross-currency"))
+def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path,money_market,cross_currency):
     from .cases import FLOW_KEYS,FLOW_TOL,_matching_cells
     from .test_tough_capfra_books import _stored_values
-    case,native,trades,digest=_prepare_book(original_sources,tmp_path,money_market=money_market)
+    case,native,trades,digest=_prepare_book(original_sources,tmp_path,money_market=money_market,cross_currency=cross_currency)
     ids={t.get("id") for t in trades}
     a,b=_execute(case),_execute(native,native=True)
     assert a.returncode==0,a.stdout+a.stderr
@@ -151,6 +165,12 @@ def test_common_heterogeneous_actual_original_cli(original_sources,tmp_path,mone
         "CapVolatility":1.1e-10,"FloorVolatility":1.1e-10})
     assert len(flows)>=139 and all(key[0] in ids for key in flows)
     assert {key[0] for key in flows}==ids
+    if cross_currency:
+        for identifier in ("Funding-GBP-03","Treasury-GBP-Pay"):
+            holiday=[r for r in flows.values() if r["#TradeId"]==identifier
+                and r["Currency"]=="GBP" and r["AccrualStartDate"]=="2018-05-07"
+                and r["fixingDate"]!="#N/A"]
+            assert len(holiday)==1 and holiday[0]["fixingDate"]=="2018-05-04"
     keys=("#Id","DateIndex","Sample","Depth")
     raw,reference=(_rows(c,"rawcube.csv",keys) for c in (case,native))
     assert raw.keys()==reference.keys() and len(raw)==len(ids)*(81*16+1)

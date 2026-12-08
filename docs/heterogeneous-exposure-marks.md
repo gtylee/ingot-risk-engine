@@ -125,3 +125,33 @@ within native float32 storage precision, 12 XVA rows matching exactly at
 reporting precision, all exposure profiles, sparse cube and scenario keys
 matching. Candidate 13.868s and independent native 3.841s. No oracle output
 was present or consumed at candidate runtime.
+
+## CCS on the common calibrated portfolio
+
+A source-selected CCS contract subset now consumes the identical LGM marginal
+pricing market as term IRS, FRA/overnight, FX forwards and cap/floor/collars.
+Generic ordinary CCS NPV/cashflow rows share the original compiler and ledger.
+The common marginal defers the standalone full CCS calibration closure: one
+source market and one fitted path set, including the original configured Sobol
+coordinates of the omitted trailing factors. The specialised
+all-swap active CSA path is unchanged. This common route is still static
+unsecured credit, not active CSA or an exercise-policy claim.
+
+The independent raw-input-only 12-trade book includes EUR, USD and GBP cash
+flows, plain and FX-reset CCS, EUR/GBP term IRS, FX forwards, USD cap/collar,
+EUR FRA and USD averaged and compounded overnight legs. Tests run the actual
+configured CLI before independent native ORE. Both finish status 0 with 12
+NPVs, 298 flow rows, 15,564 raw trade marks, 3,891 net marks and 15 XVA
+rows. All XVA rows agree at native display precision; cube, scenario and
+exposure reports pass the same storage/report precision contracts as the
+smaller book. Runtime 14.810s INGOT / 3.957s native.
+
+The expanded test includes TARGET contractual accrual dates that fall on UK
+bank holidays: both a plain CCS and a GBP term swap fix on 2018-05-04 for
+accrual starting 2018-05-07. The compiler follows native FloatingRateCoupon
+Preceding semantics even with a zero contractual lag, instead of the bare
+index's Following convention, and uses the common native coupon forecast
+period. FX-linked wrapped coupon reports now distinguish the bare index
+fixingValue from the effective at-par economic coupon, as ORE does; the
+coupon amount and PV are unchanged. No native result values are used in
+runtime construction.

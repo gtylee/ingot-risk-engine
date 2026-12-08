@@ -4,6 +4,8 @@ from __future__ import annotations
 from ingot.adapters.product_inputs.exposure_trade_partition import (
     ExposureTradeKind, partition_exposure_portfolio,
 )
+from ingot.adapters.product_inputs.exposure_ccs_partition import compile_exposure_ccs_partition
+from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_exposure_ccs_partition
 from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_exposure_capfloor_partition
 from ingot.adapters.product_inputs.exposure_fx_forward_partition import compile_exposure_fx_forward_partition
 from ingot.adapters.product_inputs.exposure_term_swap_partition import compile_exposure_term_swap_partition
@@ -35,10 +37,16 @@ def _term_swap_marks(run, trade_ids):
     return price_exposure_term_swap_marks(run,compile_exposure_term_swap_partition(run.assembly,trade_ids))
 
 
+def _ccs_marks(run, trade_ids):
+    return price_exposure_ccs_partition(run.assembly,run.calibrated_run,
+                                        compile_exposure_ccs_partition(run.assembly,trade_ids))
+
+
 # Independent source family adapters consume the SAME already-resolved
 # market and scenario object. No product can reassemble a different book.
 _DISPATCH = {
     ExposureTradeKind.TERM_SWAP:_term_swap_marks,
+    ExposureTradeKind.CCS:_ccs_marks,
     ExposureTradeKind.FX_FORWARD:_fx_forward_marks,
     ExposureTradeKind.CAPFLOOR:_capfloor_marks,
     ExposureTradeKind.FRA:price_exposure_lgm_fra,

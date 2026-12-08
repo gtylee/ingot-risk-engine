@@ -27,7 +27,7 @@ from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPa
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_cashflow import OreCashflowReportRow
-from ingot.adapters.report_inputs.exposure_ccs_results import _accrued_amount, _coupon_notional, _principal_fixing
+from ingot.adapters.report_inputs.exposure_ccs_results import _accrued_amount, _coupon_notional, _principal_fixing, _source_day_counters
 from ingot.adapters.report_inputs.exposure_ccs_types import ExposureCCSReportError
 
 def _cashflow_rows(
@@ -51,6 +51,8 @@ def _cashflow_rows(
             continue
         if flow.rate is None:
             raise ExposureCCSReportError(f"computed coupon has no rate: {flow.flow_id}")
+        if (coupon.index is None) != (flow.report_fixing_value is None):
+            raise ExposureCCSReportError("computed native fixing field differs from coupon type")
         notional = _coupon_notional(coupon, flow)
         projected = coupon.index is not None and coupon.fixing_date is not None and coupon.fixing_date > asof
         local_pv = flow.signed_amount_local * flow.discount_factor
@@ -68,7 +70,7 @@ def _cashflow_rows(
             accrual=coupon.accrual, accrual_start=coupon.accrual_start,
             accrual_end=coupon.accrual_end, accrued_amount=accrued,
             fixing_date=coupon.fixing_date,
-            fixing_value=flow.rate - coupon.spread if coupon.index is not None else None,
+            fixing_value=flow.report_fixing_value,
             notional=notional, discount_factor=flow.discount_factor,
             present_value=local_pv, fx_rate_local_to_base=flow.fx_local_to_base,
             present_value_base=flow.present_value_base, base_currency=base_currency,
@@ -105,3 +107,26 @@ def _cashflow_rows(
     if len(observed) != len(rows):
         raise ExposureCCSReportError(f"duplicate native cashflow identity for {contract.trade_id}")
     return tuple(rows)
+
+
+def bind_ccs_report_ledger(diagnostic, book, portfolio_xml, asof, base_currency):
+    """Bind computed source ledger once to typed native report rows."""
+    from hashlib import sha256
+    hashes = diagnostic.source_sha256
+    if (hashes.get("oreXml") is None or hashes.get("portfolioFile") != book.source_sha256
+            or sha256(portfolio_xml).hexdigest() != book.source_sha256
+            or hashes.get("conventionsFile") != book.fx_convention_sha256):
+        raise ExposureCCSReportError("computed CCS values and raw report sources differ")
+    if not base_currency or base_currency != diagnostic.base_currency:
+        raise ExposureCCSReportError("CCS report requires selected NPV base currency")
+    counters = _source_day_counters(portfolio_xml, book)
+    by_trade = {contract.trade_id: [] for contract in book.contracts}
+    for flow in diagnostic.flows:
+        if flow.trade_id not in by_trade:
+            raise ExposureCCSReportError(f"computed flow has unknown trade ID {flow.trade_id}")
+        by_trade[flow.trade_id].append(flow)
+    cashflows = tuple(row for contract in book.contracts for row in _cashflow_rows(
+        contract, tuple(by_trade[contract.trade_id]), counters, asof, base_currency))
+    if len(cashflows) != len(diagnostic.flows):
+        raise ExposureCCSReportError("not every computed unpaid coupon or principal has a report row")
+    return by_trade, cashflows
