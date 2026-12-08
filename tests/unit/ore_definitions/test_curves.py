@@ -65,3 +65,9 @@ def test_rejects_unbounded_or_non_target_grid():
     non_target = CurvesRequest("default", "2,1M", calendar="US")
     with pytest.raises(UnsupportedCurvesReport, match="bounded uniform TARGET"):
         _grid(date(2016, 2, 5), non_target)
+
+
+def test_monthly_report_tenor_spelling_matches_native_ore():
+    request = CurvesRequest.from_parameters({"active": "Y", "grid": "14,1M"})
+    grid = _grid(date(2016, 2, 5), request)
+    assert [tenor for tenor, _ in grid[-4:]] == ["11M", "1Y", "1Y1M", "1Y2M"]

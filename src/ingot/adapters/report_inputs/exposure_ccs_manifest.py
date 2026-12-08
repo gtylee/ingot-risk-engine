@@ -17,7 +17,9 @@ from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import render_
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import render_original_exposure_ccs_native_reports
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
-from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
+from ingot.adapters.report_inputs.original_curves import (
+    inspect_original_curves_report, render_original_curve_diagnostics,
+)
 from ingot.exposure.kernels import CreditInputs, NettingAssignments
 from ingot.reports.ore_cube import render_ore_cube_reports
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
@@ -119,6 +121,9 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
         else:
             block("curves", "curves", (active["curves"].output_file("curves.csv"),),
                   "; ".join(coverage.blockers))
+            diagnostics = render_original_curve_diagnostics(coverage)
+            if diagnostics:
+                publish("curves_supported_subset_and_coverage", "curves", diagnostics)
         if coverage.request.output_todays_market_calibration:
             block("todaysmarketcalibration", "curves",
                   ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv"),

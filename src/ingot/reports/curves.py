@@ -62,3 +62,45 @@ def render_curves_csv(report: CurveReportValues) -> str:
         for index, (tenor, sampled) in enumerate(report.grid)
     ]
     return csv_report(("Tenor", "Date", *(column.name for column in report.columns)), rows)
+
+
+def render_supported_curves_csv(report: CurveReportValues) -> str:
+    """Render only computed columns in their selected native order.
+
+    This is for an explicitly labelled diagnostic file, never a replacement
+    for the original curves.csv if it contains any unsupported columns.
+    """
+    if not isinstance(report, CurveReportValues):
+        raise TypeError("typed curve report values are required")
+    columns = tuple(column for column in report.columns if column.values is not None)
+    if not columns:
+        raise ValueError("no computed curve report columns")
+    return render_curves_csv(CurveReportValues(report.grid, columns))
+
+
+@dataclass(frozen=True, slots=True)
+class CurveReportCoverageRow:
+    role: str
+    name: str
+    reference: str
+    computed: bool
+    blocker: str = ""
+    sources: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self):
+        if (not self.role or not self.name or not self.reference
+                or type(self.computed) is not bool
+                or self.computed == bool(self.blocker)
+                or self.computed != bool(self.sources)):
+            raise ValueError("curve coverage row must explicitly attest computed source or blocker")
+
+
+def render_curve_coverage_csv(rows: tuple[CurveReportCoverageRow, ...]) -> str:
+    """Render diagnostic column status, source references and source hashes."""
+    if not rows or any(not isinstance(row, CurveReportCoverageRow) for row in rows):
+        raise ValueError("typed curve coverage rows required")
+    return csv_report(("Role", "Column", "Reference", "Status", "Blocker", "SourcesSHA256"),
+                      tuple((row.role, row.name, row.reference,
+                             "COMPUTED" if row.computed else "UNSUPPORTED", row.blocker,
+                             "|".join(f"{name}:{digest}" for name, digest in row.sources))
+                            for row in rows))

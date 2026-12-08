@@ -6,7 +6,6 @@ from datetime import date
 from hashlib import sha256
 from math import isclose
 from pathlib import Path
-import re
 from types import MappingProxyType
 from typing import Mapping
 
@@ -48,20 +47,6 @@ def _yield_reference(value: str, *, label: str) -> tuple[str, str]:
     if len(parts) != 3 or parts[0] != "Yield" or not parts[1] or not parts[2]:
         raise UnsupportedDiscountRatioExample(f"{label} must resolve to Yield/<currency>/<curveId>")
     return parts[1].upper(), parts[2]
-
-
-def _ore_grid(asof: date, request: CurvesRequest) -> tuple[tuple[str, date], ...]:
-    """Use ORE's normalized tenor spelling over the shared supported date grid."""
-    normalized = []
-    for tenor, sampled in _grid(asof, request):
-        match = re.fullmatch(r"(\d+)([DWMY])", tenor)
-        if match is None or match[2] != "M":
-            normalized.append((tenor, sampled))
-            continue
-        years, months = divmod(int(match[1]), 12)
-        label = f"{years}Y{months}M" if years and months else f"{years}Y" if years else f"{months}M"
-        normalized.append((label, sampled))
-    return tuple(normalized)
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +175,7 @@ def build_discount_ratio_curve_inputs(
                 f"configured DiscountRatio dependencies are unsupported or cyclic: {sorted(pending_ratios)}"
             )
 
-    grid = _ore_grid(asof, request)
+    grid = _grid(asof, request)
     source_hashes = {"ore.xml": sha256(ore_bytes).hexdigest()}
     source_hashes.update({key: sha256(value).hexdigest() for key, value in raw_files.items()})
     source_hashes["sharedBuilderCurveConfigFile"] = sha256(shared_curve_bytes).hexdigest()

@@ -96,5 +96,7 @@ def build_native_fx_ordinary_reports(manifest, config, request, market, engine_f
             typed.append(NativeAdditionalResultSet(
                 item.trade_id, trade_data, instrument, item.multiplier))
         reports[ADDITIONAL_RESULTS_FILENAME] = render_configured_additional_results(config, typed)
+    reports.update({name: content for name, content in manifest.reports.items()
+                    if name not in reports})
     return reports, render_ore_cashflow_report(
         cashflows, number_format=OreCashflowNumberFormat.SOURCE_FIXED), live

@@ -130,6 +130,14 @@ def _selected_columns(config_xml: bytes | str, configuration: str
     return tuple(result)
 
 
+
+def _native_tenor_label(period: ql.Period) -> str:
+    """Use the native ORE/QuantLib short period spelling on report grids."""
+    if period.units() != ql.Months:
+        return str(period)
+    years, months = divmod(period.length(), 12)
+    return (f"{years}Y" if years else "") + (f"{months}M" if months else "")
+
 def _grid(asof: date, spec: CurvesRequest) -> tuple[tuple[str, date], ...]:
     match = re.fullmatch(r"([1-9][0-9]*),([1-9][0-9]*)([DWMY])", spec.grid)
     if not match or spec.calendar != "TARGET":
@@ -148,7 +156,7 @@ def _grid(asof: date, spec: CurvesRequest) -> tuple[tuple[str, date], ...]:
             working_date = calendar.advance(working_date, ql.Period(1, ql.Days), ql.Following)
             tenor = ql.Period(working_date - start, ql.Days)
             day = date(working_date.year(), working_date.month(), working_date.dayOfMonth())
-            result.append((str(tenor), day))
+            result.append((_native_tenor_label(tenor), day))
             previous = day
         return tuple(result)
     for index in range(1, count + 1):
@@ -160,7 +168,7 @@ def _grid(asof: date, spec: CurvesRequest) -> tuple[tuple[str, date], ...]:
         if day < previous:
             raise UnsupportedCurvesReport("calendar-adjusted curve dates are not monotonic")
         if day > previous:
-            result.append((str(tenor), day))
+            result.append((_native_tenor_label(tenor), day))
             previous = day
     if not result:
         raise UnsupportedCurvesReport("curve report grid has no future dates")

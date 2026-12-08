@@ -53,8 +53,8 @@ def test_target_grid_order_dates_tenors_and_fixed_precision():
     assert rows[0] == ["#Tenor", "Date", "EUR", "EUR-EURIBOR-6M"]
     assert len(rows) == 241
     assert rows[1][:2] == ["1M", "2016-03-07"]
-    assert rows[12][0] == "12M"
-    assert rows[-1][0] == "240M"
+    assert rows[12][0] == "1Y"
+    assert rows[-1][0] == "20Y"
     assert len(rows[1][2].split(".")[1]) == 15
     assert float(rows[1][2]) == pytest.approx(market().discount_curves["EUR"].discount(
         ql.Date(7, 3, 2016)), abs=1e-15)

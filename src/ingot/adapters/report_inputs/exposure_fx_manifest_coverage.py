@@ -8,7 +8,7 @@ from ingot.adapters.report_inputs.exposure_fx_manifest_types import (
 )
 from ingot.adapters.report_inputs.original_curves import (
     OriginalCurvesReportCoverage, UnsupportedCurvesReport,
-    inspect_original_curves_report,
+    inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.reports.curves import render_curves_csv
 from ingot.reports.ore_request import OreReportRequest
@@ -43,6 +43,10 @@ def _curves_status(analytic, assembly, reports, statuses) -> OriginalCurvesRepor
     )
     if blockers:
         statuses.append(_artifact("curves", "curves", True, (output,), blockers=blockers))
+        for filename, text in render_original_curve_diagnostics(coverage).items():
+            _add_report(reports, filename, text)
+            statuses.append(_artifact(filename.removesuffix(".csv"), "curves", True,
+                                      (filename,), row_count=len(text.splitlines()) - 1))
     else:
         _add_report(reports, output, render_curves_csv(coverage.report_values))
         statuses.append(_artifact(

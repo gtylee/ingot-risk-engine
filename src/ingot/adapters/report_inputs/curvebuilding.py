@@ -26,22 +26,6 @@ from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_serie
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _grid
 
 
-def _ore_grid_labels(grid: tuple[tuple[str, date], ...]) -> tuple[tuple[str, date], ...]:
-    """Match ORE's ``to_string(Period)`` labels for monthly uniform grids."""
-    result = []
-    for label, sampled in grid:
-        if not label.endswith("M") or not label[:-1].isdigit():
-            result.append((label, sampled))
-            continue
-        months = int(label[:-1])
-        years, remaining_months = divmod(months, 12)
-        ore_label = f"{years}Y" if years else ""
-        if remaining_months:
-            ore_label += f"{remaining_months}M"
-        result.append((ore_label, sampled))
-    return tuple(result)
-
-
 def inspect_curvebuilding_curves_report(
     ore_xml_path: str | Path,
 ) -> CurveBuildingCurvesCoverage:
@@ -108,7 +92,7 @@ def inspect_curvebuilding_curves_report(
     )
     actual_curve_config = _curve_nodes(curve_config_bytes)
     builder_curve_config = _curve_nodes(builder_curve_config_bytes)
-    grid = _ore_grid_labels(_grid(asof, request))
+    grid = _grid(asof, request)
     fixings_path, _ = _raw_file(input_dir, root, "fixingDataFile")
     candidates, candidate_blockers, extra_source_hashes, helper_quote_residuals = _verified_candidates(
         selected,

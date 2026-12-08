@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.report_inputs.original_curves import render_original_curve_diagnostics
 from ingot.adapters.report_inputs.exposure_fra_reports import render_original_exposure_fra_reports
 from ingot.adapters.report_inputs.exposure_fra_types import (
     COMPLETE, INACTIVE, UNSUPPORTED, ExposureFraReportBundle, ExposureFraReportError,
@@ -140,6 +141,7 @@ def build_original_exposure_fra_deterministic_manifest(
         raise ExposureFraReportError("FRA report bundle does not cover the source analytic request")
 
     artifacts: list[ExposureFraArtifactStatus] = []
+    reports = dict(bundle.reports)
     for analytic_name, report_status in status_by_name.items():
         analytic = request.by_name[analytic_name]
         if report_status.requested != analytic.active:
@@ -159,11 +161,19 @@ def build_original_exposure_fra_deterministic_manifest(
 
         blockers = tuple(report_status.blockers)
         if analytic_name == "curves":
-            calibration_requested = analytic.parameter("outputTodaysMarketCalibration", "N") == "Y"
+            calibration_requested = analytic.parameter("outputTodaysMarketCalibration", "Y") == "Y"
             calibration_blockers = tuple(
                 item for item in blockers if "calibration" in item.lower()
             )
             blockers = tuple(item for item in blockers if item not in calibration_blockers)
+            if bundle.curve_coverage is not None:
+                for filename, text in render_original_curve_diagnostics(bundle.curve_coverage).items():
+                    if filename in reports:
+                        raise ExposureFraReportError("curve diagnostic output collides with report")
+                    reports[filename] = text
+                    artifacts.append(ExposureFraArtifactStatus(
+                        filename.removesuffix(".csv"), "curves", True, COMPLETE, (filename,),
+                        len(text.splitlines()) - 1))
             if calibration_requested:
                 if not calibration_blockers:
                     calibration_blockers = (
@@ -220,7 +230,7 @@ def build_original_exposure_fra_deterministic_manifest(
 
     return ExposureFraDeterministicArtifactManifest(
         bundle.source_entrypoint_sha256, bundle.market_source_sha256,
-        bundle.valuation_digest, bundle.reports, tuple(artifacts), tuple(active),
+        bundle.valuation_digest, reports, tuple(artifacts), tuple(active),
     )
 
 

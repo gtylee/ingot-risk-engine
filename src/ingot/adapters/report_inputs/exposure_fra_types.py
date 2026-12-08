@@ -7,6 +7,10 @@ and XVA requests are reported as unsupported instead of being hidden or
 replaced with partial output.
 """
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from ingot.adapters.report_inputs.original_curves import OriginalCurvesReportCoverage
 import csv
 import io
 from dataclasses import dataclass
@@ -63,6 +67,7 @@ class ExposureFraReportBundle:
     valuation_digest: str
     reports: Mapping[str, str]
     statuses: tuple[ExposureFraAnalyticStatus, ...]
+    curve_coverage: OriginalCurvesReportCoverage | None = None
 
     def __post_init__(self) -> None:
         if any(not isinstance(value, str) or not value for value in (

@@ -1,7 +1,7 @@
 """Source-bound curves-report coverage for six pinned original ORE cases.
 
-This module samples only market curves returned by the verified Exposure
-market builder. A complete curves.csv is available only when every object in
+This module samples market curves from the full selected source report closure.
+A complete curves.csv is available only when every object in
 the original selected configuration is present; this inspection never emits a
 partial ORE report.
 """
@@ -19,10 +19,14 @@ import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.report_inputs.original_curve_sources import build_original_curve_source_values
 from ingot.ore_definitions.curves import (
     CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
 )
-from ingot.reports.curves import CurveReportColumn, CurveReportValues
+from ingot.reports.curves import (
+    CurveReportColumn, CurveReportValues, CurveReportCoverageRow,
+    render_curve_coverage_csv, render_supported_curves_csv,
+)
 
 
 ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
@@ -149,19 +153,6 @@ def _setup_parameter(root: ET.Element, key: str) -> str:
     return (found[0].text or "").strip()
 
 
-def _curve_sources(assembly: ExposureMarketAssembly) -> dict[str, tuple[ql.YieldTermStructure, ...]]:
-    candidates: dict[str, list[ql.YieldTermStructure]] = {}
-    for bound in assembly.roles.values():
-        for section, curves in (("DiscountingCurves", bound.discount_curves),
-                                ("IndexForwardingCurves", bound.index_curves)):
-            mapping = bound.selector.objects[section].values
-            for key, curve in curves.items():
-                reference = mapping.get(key)
-                if reference:
-                    candidates.setdefault(reference, []).append(curve)
-    return {reference: tuple(curves) for reference, curves in candidates.items()}
-
-
 def _sample_curve(curves: tuple[ql.YieldTermStructure, ...], grid: tuple[tuple[str, date], ...],
                   asof: date) -> tuple[float, ...]:
     if not curves:
@@ -248,32 +239,57 @@ def inspect_original_curves_report(
 
     grid = _grid(asof, request)
 
-    candidates = _curve_sources(assembly) if assembly is not None else {}
+    if assembly is not None:
+        built = build_original_curve_source_values(assembly, selected, grid)
+        candidates, credit, source_blockers = built.yields, built.credit_series, built.blockers
+        assembly.assert_sources_unchanged()
+    else:
+        candidates, credit, source_blockers = {}, {}, {}
     hashes = tuple(sorted(source_hashes.items()))
     columns: list[CurvesColumnCoverage] = []
     for role, name, reference in selected:
         reason = ""
         values = None
-        if role not in {"discount", "yield", "index"}:
-            reason = f"no verified {role} curve object builder is available"
-        elif not candidates.get(reference):
-            reason = builder_blocker or "verified Exposure builders did not produce this selected curve object"
+        if role == "credit" and reference in credit:
+            values = credit[reference]
+        elif role == "inflation":
+            reason = "inflation index projection is outside this verified rates/FX and credit report scope"
+        elif reference in source_blockers or reference not in candidates:
+            reason = source_blockers.get(reference) or builder_blocker or "selected curve object is not built"
         else:
             try:
-                values = _sample_curve(candidates[reference], grid, asof)
+                values = _sample_curve((candidates[reference],), grid, asof)
             except (TypeError, ValueError, RuntimeError) as exc:
                 reason = str(exc)
         column_hashes = hashes if values is not None else ()
         columns.append(CurvesColumnCoverage(role, name, reference, values,
                                             column_hashes, reason))
     calibration_blocker = (
-        "requested today's-market calibration companion is not available for this Exposure market"
+        "requested today's-market calibration companion is incomplete: full yield helper cashflows, inflation and other market object calibration remain unsupported"
         if request.output_todays_market_calibration else "")
     return OriginalCurvesReportCoverage(case_id, asof, request, grid, tuple(columns),
                                         hashes, calibration_blocker)
 
 
+def render_original_curve_diagnostics(coverage: OriginalCurvesReportCoverage) -> Mapping[str, str]:
+    """Publish explicitly named computed subset and coverage, not fake curves.csv."""
+    if not isinstance(coverage, OriginalCurvesReportCoverage):
+        raise TypeError("typed original curves coverage is required")
+    if coverage.complete_curves_csv_available or not coverage.supported_column_names:
+        return {}
+    output = Path(coverage.request.output_file_name)
+    if output.name != str(output) or output.suffix != ".csv":
+        raise ValueError("curve diagnostic requires a safe configured CSV filename")
+    return {
+        f"{output.stem}_supported.csv": render_supported_curves_csv(coverage.report_values),
+        f"{output.stem}_coverage.csv": render_curve_coverage_csv(tuple(
+            CurveReportCoverageRow(c.role, c.name, c.reference, c.computed, c.blocker,
+                                   c.source_hashes) for c in coverage.columns)),
+    }
+
+
 __all__ = [
     "ORE_SOURCE_COMMIT", "ORIGINAL_CURVES_CASES", "CurvesColumnCoverage",
     "OriginalCurvesReportCoverage", "inspect_original_curves_report",
+    "render_original_curve_diagnostics",
 ]

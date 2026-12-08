@@ -22,7 +22,7 @@ from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.report_inputs.original_curves import (
     OriginalCurvesReportCoverage, UnsupportedCurvesReport,
-    inspect_original_curves_report,
+    inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.adapters.report_inputs.exposure_capfloor_report_rows import (
     capfloor_cashflow_rows, capfloor_npv_report, render_capfloor_cashflows,
@@ -215,6 +215,12 @@ def build_exposure_capfloor_deterministic_reports(
             if blockers:
                 statuses.append(_status("curves", "curves", True, (curve_output,),
                                         blockers=blockers))
+                for filename, text in render_original_curve_diagnostics(coverage).items():
+                    if filename in reports:
+                        raise ValueError("curve diagnostic output collides with report")
+                    reports[filename] = text
+                    statuses.append(_status(filename.removesuffix(".csv"), "curves", True,
+                                            (filename,), row_count=len(text.splitlines()) - 1))
             else:
                 text = render_curves_csv(coverage.report_values)
                 reports[curve_output] = text

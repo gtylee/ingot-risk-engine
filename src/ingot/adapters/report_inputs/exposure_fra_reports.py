@@ -209,11 +209,13 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
         reports[output_file] = content
         statuses.append(ExposureFraAnalyticStatus(name, True, COMPLETE, output_file, row_count))
 
+    coverage = None
     curves = analytics.get("curves")
     if curves is not None and curves.active:
         coverage = inspect_original_curves_report(source.market)
-        missing = tuple(column.name for column in coverage.columns if not column.computed)
-        blockers = tuple(f"curve object {name} is not built from the pinned Exposure market" for name in missing)
+        blockers = tuple(
+            f"{column.role} {column.name} ({column.reference}): {column.blocker}"
+            for column in coverage.blocked_columns)
         if coverage.market_calibration_blocker:
             blockers += (coverage.market_calibration_blocker,)
         if not blockers:
@@ -249,4 +251,4 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
 
     return ExposureFraReportBundle(
         sha256(raw).hexdigest(), source.market.source_sha256, source.valuation_digest,
-        reports, tuple(statuses))
+        reports, tuple(statuses), coverage)

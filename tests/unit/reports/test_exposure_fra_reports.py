@@ -60,7 +60,7 @@ def test_original_fra_reports_are_source_bound_and_reuse_the_priced_market(monke
     assert status["npv"].status == COMPLETE and status["npv"].row_count == 4
     assert status["cashflow"].status == COMPLETE and status["cashflow"].row_count == 61
     assert status["curves"].status == UNSUPPORTED
-    assert len(status["curves"].blockers) >= 30
+    assert len(status["curves"].blockers) == 7
     assert status["simulation"].status == UNSUPPORTED
     assert "1000 SobolBrownianBridge" in status["simulation"].blockers[0]
     assert status["xva"].status == UNSUPPORTED

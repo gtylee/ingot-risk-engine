@@ -5,7 +5,7 @@ import pytest
 
 from ingot.adapters.report_inputs.original_curves import (
     ORE_SOURCE_COMMIT, ORIGINAL_CURVES_CASES, CurvesColumnCoverage,
-    inspect_original_curves_report,
+    inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.reports.curves import render_curves_csv
 from ingot.ore_definitions.curves import UnsupportedCurvesReport
@@ -13,16 +13,17 @@ from ingot.ore_definitions.curves import UnsupportedCurvesReport
 
 ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
 PYTHONORE_EXAMPLES = Path("/private/tmp/pythonore-e2dff507c/Examples")
-EXPECTED_SUPPORTED = {
-    "Exposure/ore_fx.xml": ("EUR", "USD", "EUR-EONIA", "USD-FedFunds"),
-    "Exposure/ore_fra.xml": ("EUR", "EUR-EONIA", "EUR-EURIBOR-6M", "USD-FedFunds"),
-    "Exposure/ore_capfloor.xml": ("USD", "USD-FedFunds", "USD-LIBOR-3M"),
-    "Exposure/ore_ccs.xml": (
-        "EUR", "USD", "EUR-EONIA", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
-        "USD-FedFunds", "USD-LIBOR-6M"),
-    "Exposure/ore_swaption.xml": ("EUR", "EUR-EONIA", "EUR-EURIBOR-3M"),
-    "ExposureWithCollateral/ore_mpor.xml": (),
-}
+SUPPORTED = (
+    "CHF", "EUR", "GBP", "JPY", "USD",
+    "BANK_EUR_BORROW", "BANK_EUR_LEND", "BENCHMARK_EUR", "BOND_YIELD_EUR",
+    "CHF-LIBOR-3M", "CHF-LIBOR-6M", "CHF-TOIS", "EUR-EONIA",
+    "EUR-EURIBOR-12M", "EUR-EURIBOR-1M", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
+    "GBP-LIBOR-3M", "GBP-LIBOR-6M", "GBP-SONIA", "JPY-LIBOR-6M", "JPY-TONAR",
+    "USD-FedFunds", "USD-LIBOR-3M", "USD-LIBOR-6M", "USD-SIFMA",
+    "BANK", "BOND_YIELD_EUR_OVER_OIS", "CPTY_A", "CPTY_B", "CPTY_C",
+)
+EXPECTED_SUPPORTED = {case: SUPPORTED if case.startswith("Exposure/") else ()
+                      for case in ORIGINAL_CURVES_CASES}
 
 
 def _entrypoint(case_id: str) -> Path:
@@ -45,7 +46,7 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
         assert report.request.todays_market_calibration_precision == 8
         assert report.grid[0] == ("1M", date(2016, 3, 7))
         assert len(report.grid) == 240
-        assert report.grid[-1][0] == "240M"
+        assert report.grid[-1][0] == "20Y"
         assert len(report.columns) == 37
         assert report.supported_column_names == supported_names
         assert len(report.blocked_columns) == 37 - len(supported_names)
@@ -61,6 +62,36 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
             else:
                 assert column.blocker
                 assert not column.source_hashes
+        if supported_names:
+            import csv
+            from io import StringIO
+            diagnostics = render_original_curve_diagnostics(report)
+            reader = csv.DictReader(StringIO(diagnostics["curves_supported.csv"]))
+            assert reader.fieldnames == ["#Tenor", "Date", *supported_names]
+            rows = list(reader)
+            assert len(rows) == 240
+            # Saved native reports are optional external verification fixtures,
+            # never given to the source assembly above.
+            name = Path(case_id).stem.removeprefix("ore_")
+            native_prefix = (Path("/private/tmp/ingot-ccs-native-diagnosis-20261207-a")
+                             if name == "ccs" else Path("/private/tmp/ingot-linear-native-1208"))
+            native_root = native_prefix / "Examples/Exposure"
+            native_file = native_root / "Output" / name / "curves.csv"
+            native_input = native_root / "Input" / f"ore_{name}.xml"
+            if native_file.is_file() and native_input.is_file():
+                assert native_input.read_bytes() == _entrypoint(case_id).read_bytes()
+                with native_file.open() as stream:
+                    native_rows = list(csv.DictReader(stream))
+                assert len(native_rows) == len(rows)
+                for actual, expected in zip(rows, native_rows, strict=True):
+                    assert (actual["#Tenor"], actual["Date"]) == (expected["#Tenor"], expected["Date"])
+                    for column in supported_names:
+                        assert float(actual[column]) == pytest.approx(
+                            float(expected[column]), abs=5e-12, rel=0)
+            statuses = list(csv.DictReader(StringIO(diagnostics["curves_coverage.csv"])))
+            assert len(statuses) == 37
+            assert sum(row["Status"] == "COMPUTED" for row in statuses) == 31
+            assert {row["#Role"] for row in statuses if row["Status"] == "UNSUPPORTED"} == {"inflation"}
         with pytest.raises(ValueError, match="complete curves.csv unavailable"):
             render_curves_csv(report.report_values)
 

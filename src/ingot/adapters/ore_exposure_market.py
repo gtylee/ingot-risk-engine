@@ -187,16 +187,12 @@ def assemble_exposure_market(
                          "USD1D/USD3M": usd.quote_key_sha256}
     usd6m_projection_closure = None
     usd6m_reference = "Yield/USD/USD6M"
-    usd6m_selected = any(
-        role.objects["IndexForwardingCurves"].values.get(index) == usd6m_reference
-        for role in roles.values() for index in required_indexes
-    )
-    if include_simulation_index_curves:
-        # The configured LGM run needs the full resolved simulation market,
-        # not only indices in this portfolio. Reuse the existing bounded
-        # source recipe when the selected configuration requires it.
-        usd6m_selected = usd6m_selected or usd6m_reference in (
-            roles["simulation"].objects["IndexForwardingCurves"].values.values())
+    usd6m_selected = (
+        any(role.objects["IndexForwardingCurves"].values.get(index) == usd6m_reference
+            for role in roles.values() for index in required_indexes)
+        or any(ref == usd6m_reference for _, _, ref in curve_columns)
+        or (include_simulation_index_curves and usd6m_reference in
+            roles["simulation"].objects["IndexForwardingCurves"].values.values()))
     if usd6m_selected:
         if (type(usd.usd3m) is not type(cross.usd3m)
                 or tuple(usd.usd3m.nodes()) != tuple(cross.usd3m.nodes())):

@@ -38,7 +38,7 @@ def manifest(report_bundle):
 
 
 def test_original_fra_manifest_closes_rows_and_lists_unavailable_requests(manifest):
-    assert set(manifest.reports) == {"npv.csv", "flows.csv"}
+    assert set(manifest.reports) == {"npv.csv", "flows.csv", "curves_supported.csv", "curves_coverage.csv"}
     assert manifest.source_entrypoint_sha256 == sha256(ORE.read_bytes()).hexdigest()
     assert len(manifest.valuation_digest) == 64
     assert len(manifest.market_source_sha256) >= 8
@@ -55,8 +55,8 @@ def test_original_fra_manifest_closes_rows_and_lists_unavailable_requests(manife
 
     assert status["curves"].status == UNSUPPORTED
     assert status["curves"].output_files == ("curves.csv",)
-    assert len(status["curves"].blockers) == 33
-    assert status["market_calibration"].status == INACTIVE
+    assert len(status["curves"].blockers) == 6
+    assert status["market_calibration"].status == UNSUPPORTED
     assert status["simulation"].status == UNSUPPORTED
     assert status["simulation"].output_files == ("cube.csv.gz", "scenariodata.csv.gz")
     assert status["xva"].status == UNSUPPORTED
@@ -87,7 +87,8 @@ def test_manifest_can_wrap_an_existing_bundle_without_repricing(report_bundle, m
     result = build_original_exposure_fra_deterministic_manifest(
         ORE, report_bundle=report_bundle,
     )
-    assert result.reports == report_bundle.reports
+    assert {key: result.reports[key] for key in report_bundle.reports} == report_bundle.reports
+    assert {"curves_supported.csv", "curves_coverage.csv"} <= set(result.reports)
     assert result.valuation_digest == report_bundle.valuation_digest
 
 
@@ -104,7 +105,7 @@ def test_manifest_default_calls_the_existing_report_builder_once(monkeypatch):
     monkeypatch.setattr(module, "render_original_exposure_fra_reports", counted)
     result = build_original_exposure_fra_deterministic_manifest(ORE)
     assert calls == [ORE.resolve()]
-    assert set(result.reports) == {"npv.csv", "flows.csv"}
+    assert set(result.reports) == {"npv.csv", "flows.csv", "curves_supported.csv", "curves_coverage.csv"}
 
 
 def test_manifest_rejects_bundle_from_different_xml_bytes(report_bundle, tmp_path):
