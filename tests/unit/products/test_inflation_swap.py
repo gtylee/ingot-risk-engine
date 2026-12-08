@@ -239,3 +239,26 @@ def test_ore_product_parser_rejects_unrepresented_inflation_terms():
         read_ore_inflation_swaps(xml.replace("</CPILegData>","<Caps><Cap>0.04</Cap></Caps></CPILegData>"))
     with pytest.raises(UnsupportedInputError):
         read_ore_inflation_swaps(xml.replace("<BaseCPI>210</BaseCPI>","<BaseCPI>210</BaseCPI><BaseCPI>211</BaseCPI>"))
+
+
+@pytest.mark.parametrize("kind,ore_type", [
+    ("ZERO_INFLATION_CURVE","ZeroInflationCurve"),("YOY_INFLATION_CURVE","YoYInflationCurve"),
+])
+def test_generic_repricing_accepts_only_explicit_inflation_built_nodes(kind,ore_type):
+    from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, RiskFactorKey
+    from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+    from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
+
+    key = RiskFactorKey(kind,"INDEX",{"tenor":"5Y"})
+    shift = ResolvedShift(key,OREFactorLabel(ore_type,"INDEX",0),BuiltNodeKey("selected/INDEX/5Y"),
+                          "InflationIndexCurves","zero_rate","decimal","EUR","inflation",
+                          .0001,"absolute","forward")
+    result = reprice_factor_sensitivities(shifts=(shift,),base_values={key:.02},compute_gamma=True,
+        evaluate=lambda nodes:ScenarioValuation(1000*nodes[key],"typed"))
+    assert result.factors[0].delta_pnl == pytest.approx(.1)
+    assert result.factors[0].gamma_pnl == pytest.approx(0,abs=1e-12)
+    unsupported=RiskFactorKey("UNBOUND_CURVE","INDEX",{"tenor":"5Y"})
+    with pytest.raises(UnsupportedSensitivityError,match="supported quote or built node"):
+        reprice_factor_sensitivities(shifts=(replace(shift,key=unsupported),),
+            base_values={unsupported:.02},compute_gamma=True,
+            evaluate=lambda nodes:ScenarioValuation(1000*nodes[unsupported],"typed"))

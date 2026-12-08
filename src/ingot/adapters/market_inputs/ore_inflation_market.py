@@ -23,6 +23,7 @@ from ingot.adapters.ore_swap_portfolio import _date, _text, parse_global_fixings
 from ingot.adapters.ore_trade_input import _use_at_par_coupons_curves, _use_at_par_coupons_trades
 from ingot.adapters.product_inputs.ore_inflation_swap import read_ore_inflation_swaps
 from ingot.adapters.source_binding import bind_source_file
+from ingot.conventions.indices import resolve_index
 from ingot.domain.validation import _currency
 from ingot.errors import UnsupportedInputError
 from ingot.market.inflation import InflationSwapMarket
@@ -61,9 +62,14 @@ class SourceInflationPortfolio:
     nominal_curve_residuals: Mapping[str, float]
     source_hashes: Mapping[str, str]
     market_role: str
+    nominal_curves: Mapping[str, DatedCurve]
+    discount_references: Mapping[str, str]
+    projection_references: Mapping[str, str]
+    fx_spots_asof: Mapping[tuple[str, str], float]
 
     def __post_init__(self):
-        for field in ("curves", "nominal_curve_residuals", "source_hashes"):
+        for field in ("curves", "nominal_curve_residuals", "source_hashes", "nominal_curves",
+                      "discount_references", "projection_references", "fx_spots_asof"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
@@ -175,6 +181,7 @@ def _fx_conversion(currency: str, base_currency: str, spots: Mapping[str, CcsFxS
 
 def build_source_inflation_portfolio(
     ore_xml: Path, *, market_role: str = "pricing", include_all_selected_curves: bool = True,
+    additional_projection_indices: tuple[str, ...] = (),
 ) -> SourceInflationPortfolio:
     """Build CPI/YY swaps from unchanged ORE run inputs and selected market roles.
 
@@ -230,6 +237,7 @@ def build_source_inflation_portfolio(
     contracts = read_ore_inflation_swaps(sources["portfolioFile"].contents)
     refs = set()
     selected_inflation = {}
+    selected_discounts, selected_projections = {}, {}
     for contract in contracts:
         leg = contract.inflation_leg
         kind = "ZC" if leg.kind == "CPI" else "YY"
@@ -243,7 +251,20 @@ def build_source_inflation_portfolio(
                 or infl_ref in selected_inflation and selected_inflation[infl_ref] != kind):
             raise UnsupportedInputError("selected inflation reference/index/kind mismatch")
         refs.update((discount_ref, projection_ref))
+        selected_discounts[contract.currency] = discount_ref
+        selected_projections[contract.floating_leg.terms.index_name] = projection_ref
         selected_inflation[infl_ref] = kind
+    if len(set(additional_projection_indices)) != len(additional_projection_indices):
+        raise UnsupportedInputError("duplicate cross-gamma projection dependency")
+    for index in additional_projection_indices:
+        currency = resolve_index(index).currency
+        if index not in projections or currency not in selected_discounts:
+            raise UnsupportedInputError("additional index must be explicitly configured for selected currency")
+        reference = projections[index]
+        if reference.split("/")[:2] != ["Yield", currency]:
+            raise UnsupportedInputError("cross-gamma projection reference currency mismatch")
+        selected_projections[index] = reference
+        refs.add(reference)
     if include_all_selected_curves:
         for kind, mapping in inflation.items():
             for index, ref in mapping.items():
@@ -259,9 +280,9 @@ def build_source_inflation_portfolio(
     # Select only the FX quotes actually used by the local/base conversion
     # and the configured nominal dependency graph.
     needed_spots = set()
+    if any(index_override(roots["conventionsFile"], index) is not None for index in selected_projections):
+        raise UnsupportedInputError("custom nominal index overrides are outside inflation swap pricing")
     for contract in contracts:
-        if index_override(roots["conventionsFile"], contract.floating_leg.terms.index_name) is not None:
-            raise UnsupportedInputError("custom nominal index overrides are outside inflation swap pricing")
         if contract.currency != base_currency:
             needed_spots.update(ref for ref in spot_ids if
                                 set(ref.split("/")[1:]) == {contract.currency, base_currency})
@@ -310,4 +331,7 @@ def build_source_inflation_portfolio(
     # it builds rather than labelling results with a stale digest.
     if any(bind_source_file(value.path, key).sha256 != value.sha256 for key, value in sources.items()):
         raise UnsupportedInputError("inflation source inputs changed during market construction")
-    return SourceInflationPortfolio(asof, base_currency, tuple(values), calibrated, residuals, hashes, market_role)
+    raw_spot_pairs = {(spot.pair[:3], spot.pair[3:]): spot.value for spot in spots.values()}
+    return SourceInflationPortfolio(
+        asof, base_currency, tuple(values), calibrated, residuals, hashes, market_role,
+        nominal, selected_discounts, selected_projections, raw_spot_pairs)

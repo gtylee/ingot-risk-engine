@@ -2,138 +2,50 @@
 
 The shared rates/FX scenario market supplies nominal grids and aligned par
 pillars. Inflation rate nodes remain explicit, unseasonalised built nodes,
-never confused with par inflation quotes. Par conversion and cross-gamma
-publication are deliberately left to the portfolio sensitivity orchestrator.
+never confused with par inflation quotes. The independent complete risk/par route consumes these same
+source grids through ore_market_risk_inflation.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from datetime import date
-from math import fsum, isfinite
+from dataclasses import replace
+from math import fsum
 from pathlib import Path
-from types import MappingProxyType
-from typing import Mapping
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.ore_inflation_market import (
-    SourceInflationPortfolio, SourceInflationSwap, _parameters, _typed_curve,
+    _parameters,
     build_source_inflation_portfolio,
+)
+from ingot.adapters.risk_inputs.ore_inflation_risk_types import InflationRiskRow, SourceInflationRiskMarket
+from ingot.adapters.risk_inputs.ore_inflation_risk_config import (
+    _SECTIONS, _aligned_inflation_dates, _resolve_shift, _shift_node,
 )
 from ingot.adapters.risk_inputs.ore_par_instruments import (
     par_controls, par_quotes_and_pillars, resolve_par_instruments,
 )
 from ingot.adapters.risk_inputs.ore_sensitivity_market import (
-    OREDiscountCurveBump, ORESensitivityMarket, build_ore_sensitivity_market,
+    OREDiscountCurveBump, build_ore_sensitivity_market,
     bump_ore_discount_curve,
 )
 from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveBump, bump_ore_index_curve,
 )
 from ingot.adapters.ore_swap_portfolio import _text
+from ingot.adapters.product_inputs.ore_inflation_swap import read_ore_inflation_swaps
+from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import _cross_gamma_index_dependencies
 from ingot.adapters.source_binding import bind_source_file
-from ingot.cashflows.schedules import _calendar, _convention
 from ingot.conventions.daycounts import day_counter
+from ingot.conventions.indices import resolve_index
 from ingot.errors import UnsupportedInputError
 from ingot.market.native_inputs import DatedCurve
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.market_builders.inflation_scenarios import InflationRiskGrid, sample_inflation_risk_grid
+from ingot.market_builders.inflation_scenarios import sample_inflation_risk_grid
 from ingot.market_types import BuiltMarket
 from ingot.products.inflation_swap import _inflation_cashflows
 from ingot.risk_factors import RiskFactorKey, BuiltNodeKey, OREFactorLabel
 from ingot.sensitivity.types import ResolvedShift
-
-
-@dataclass(frozen=True, slots=True)
-class InflationShift:
-    family: str
-    name: str
-    tenors: tuple[str, ...]
-    size: float
-    kind: str
-    scheme: str
-
-
-@dataclass(frozen=True, slots=True)
-class InflationRiskRow:
-    trade_id: str
-    factor: str
-    base_npv: float
-    shift_size: float
-    up_npv: float
-    down_npv: float
-    delta: float
-    gamma: float
-
-
-@dataclass(frozen=True, slots=True)
-class SourceInflationRiskMarket:
-    portfolio: SourceInflationPortfolio
-    nominal: ORESensitivityMarket
-    inflation_grids: Mapping[str, InflationRiskGrid]
-    shifts: tuple[InflationShift, ...]
-    aligned_pillars: bool
-    source_hashes: Mapping[str, str]
-
-    def __post_init__(self):
-        for field in ("inflation_grids", "source_hashes"):
-            object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
-
-    def scenario_trade(self, trade: SourceInflationSwap, *,
-                       nominal: ORESensitivityMarket | None = None,
-                       inflation_curve=None, fx: float | None = None) -> SourceInflationSwap:
-        """Bind an original inflation contract to an explicitly shifted scenario."""
-        state = (nominal or self.nominal).market
-        marker = trade.market.provenance + ":scenario"
-        market = replace(
-            trade.market,
-            discount_curve=_typed_curve(trade.market.discount_curve.curve_id,
-                                         state.discount_curves[trade.contract.currency], marker),
-            projection_curve=_typed_curve(trade.market.projection_curve.curve_id,
-                                           state.forwarding_curves[trade.market.projection_index], marker),
-            inflation_curve=inflation_curve or self.inflation_grids[trade.market.inflation_curve.curve_id].curve,
-        )
-        return replace(trade, market=market, local_to_base_fx=trade.local_to_base_fx if fx is None else fx)
-
-
-_SECTIONS = {
-    "DiscountCurve": ("DiscountCurves", "DiscountCurve", "ccy"),
-    "IndexCurve": ("IndexCurves", "IndexCurve", "index"),
-    "ZeroInflationCurve": ("ZeroInflationIndexCurves", "ZeroInflationIndexCurve", "index"),
-    "YoYInflationCurve": ("YYInflationIndexCurves", "YYInflationIndexCurve", "index"),
-    "FXSpot": ("FxSpots", "FxSpot", "ccypair"),
-}
-
-
-def _shift_node(root, family, name):
-    section, tag, attr = _SECTIONS[family]
-    nodes = [n for n in root.findall(f"./{section}/{tag}") if n.get(attr) == name]
-    if len(nodes) != 1:
-        raise UnsupportedInputError(f"missing or duplicate {family} shift for {name!r}")
-    return nodes[0]
-
-
-def _resolve_shift(root, family, name, template):
-    node = _shift_node(root, family, name)
-    def select(tag, default=None):
-        rows = node.findall(tag)
-        selected = [n for n in rows if n.get("key") == template] if template else []
-        if not selected:
-            selected = [n for n in rows if n.get("key") is None]
-        if len(selected) > 1 or not selected and default is None:
-            raise UnsupportedInputError(f"missing or duplicate shift {tag} for {name!r}")
-        return selected[0].text.strip() if selected else default
-    kind, scheme = select("ShiftType").casefold(), select("ShiftScheme", "Forward").casefold()
-    size = float(select("ShiftSize"))
-    tenors = ("spot",) if family == "FXSpot" else tuple(
-        t.strip() for t in _text(node, "ShiftTenors").split(","))
-    if (kind not in ({"absolute", "relative"} if family == "FXSpot" else {"absolute"})
-            or scheme != "forward" or not isfinite(size) or size <= 0 or not tenors
-            or len(set(tenors)) != len(tenors)
-            or any(not t for t in tenors)):
-        raise UnsupportedInputError("inflation direct risk requires forward absolute curve shifts")
-    return InflationShift(family, name, tenors, size, kind, scheme)
 
 
 def _nominal_ql(curve: DatedCurve):
@@ -142,53 +54,30 @@ def _nominal_ql(curve: DatedCurve):
         day_counter(curve.day_count), extrapolate=curve.extrapolate)
 
 
-def _aligned_inflation_dates(curve, node, conventions, tenors):
-    """Resolve the supported ZIS/YYS par-alignment maturity dates."""
-    par = node.find("ParConversion")
-    if par is None:
-        raise UnsupportedInputError("aligned inflation grid requires par instruments")
-    instrument = "ZIS" if curve.kind == "ZC" else "YYS"
-    instruments = tuple(x.strip() for x in _text(par, "Instruments").split(","))
-    candidates = [c.text.strip() for c in par.findall("./Conventions/Convention")
-                  if c.get("id") == instrument]
-    if instruments != (instrument,) * len(tenors) or len(candidates) != 1:
-        raise UnsupportedInputError("aligned inflation supports only ZIS/YYS source par helpers")
-    configs = [c for c in conventions.findall("InflationSwap") if c.findtext("Id") == candidates[0]]
-    if len(configs) != 1:
-        raise UnsupportedInputError("unresolved inflation par convention")
-    conv = configs[0]
-    supported = {"Id", "Index", "DayCounter", "FixCalendar", "FixConvention",
-                 "ObservationLag", "Interpolated", "AdjustInflationObservationDates",
-                 "InflationCalendar", "InflationConvention"}
-    if (any(child.tag not in supported for child in conv) or _text(conv, "Index") != curve.index_name
-            or (conv.findtext("AdjustInflationObservationDates") or "false").strip().casefold()
-            not in {"false", "n", "0"}):
-        raise UnsupportedInputError("inflation par helper requires simple maturity alignment")
-    cal = _calendar(_text(conv, "InflationCalendar"))
-    bdc = _convention(_text(conv, "InflationConvention"))
-    if curve.kind == "YY" and (cal != _calendar(_text(conv, "FixCalendar"))
-                                or bdc != _convention(_text(conv, "FixConvention"))):
-        raise UnsupportedInputError("YY aligned fixed and inflation calendars must agree")
-    # The final fixing occurs before maturity for these positive-lag
-    # instruments; latest-relevant date is their adjusted last payment.
-    asof = ql.Date.from_date(curve.asof)
-    return tuple(cal.adjust(asof + ql.Period(t), bdc).to_date() for t in tenors)
-
-
-def build_source_inflation_risk_market(ore_xml: Path) -> SourceInflationRiskMarket:
-    portfolio = build_source_inflation_portfolio(ore_xml, market_role="sensitivity")
+def build_source_inflation_risk_market(
+    ore_xml: Path, *, include_cross_dependencies: bool = False,
+) -> SourceInflationRiskMarket:
     run = bind_source_file(Path(ore_xml), "ORE run")
     root = ET.fromstring(run.contents)
     setup = _parameters(root.find("Setup"))
     case_root = run.path.parent.parent if run.path.parent.name.lower() == "input" else run.path.parent
     input_dir = (case_root / setup.get("inputPath", "Input")).resolve()
     risk = _parameters(root.find("./Analytics/Analytic[@type='sensitivity']"))
-    _, align = par_controls(risk)
+    par, align = par_controls(risk)
     simulation = bind_source_file(input_dir / risk["marketConfigFile"], "simulation market")
     sensitivity = bind_source_file(input_dir / risk["sensitivityConfigFile"], "sensitivity definition")
     conventions = bind_source_file(input_dir / setup["conventionsFile"], "conventions")
     sim, sens, conv = map(lambda source: ET.fromstring(source.contents),
                           (simulation, sensitivity, conventions))
+    extra_indices = ()
+    if include_cross_dependencies:
+        raw_portfolio = bind_source_file(input_dir / setup["portfolioFile"], "portfolio")
+        contracts = read_ore_inflation_swaps(raw_portfolio.contents)
+        live = {contract.floating_leg.terms.index_name for contract in contracts}
+        currencies = {contract.currency for contract in contracts}
+        extra_indices = tuple(sorted(_cross_gamma_index_dependencies(sensitivity.path, currencies, live) - live))
+    portfolio = build_source_inflation_portfolio(
+        ore_xml, market_role="sensitivity", additional_projection_indices=extra_indices)
     if (run.sha256 != portfolio.source_hashes["ore_xml"]
             or conventions.sha256 != portfolio.source_hashes["conventionsFile"]):
         raise UnsupportedInputError("inflation source changed before sensitivity market construction")
@@ -196,46 +85,57 @@ def build_source_inflation_risk_market(ore_xml: Path) -> SourceInflationRiskMark
         raise UnsupportedInputError("inflation sensitivity base currency differs from source NPV currency")
     if (sens.findtext("UseSpreadedTermStructures") or "false").strip().casefold() not in {"n", "false", "0"}:
         raise UnsupportedInputError("spreaded inflation sensitivity curves are unsupported")
+    excludes = sens.find("ParConversionExcludes")
+    if (excludes is not None and len(excludes)
+            or sens.find("ParSensiRemoveFixing") is not None
+            or (sens.findtext("ParConversionMatrixRegularisation") or "Silent").strip() != "Silent"):
+        raise UnsupportedInputError("selected inflation par controls alter the supported helper solve")
     engines_file = bind_source_file(input_dir / risk.get("pricingEnginesFile", setup["pricingEnginesFile"]), "risk engines")
     engines = [x for x in ET.fromstring(engines_file.contents).findall("Product") if x.get("type") == "Swap"]
     if (len(engines) != 1 or engines[0].findtext("Model") != "DiscountedCashflows"
             or engines[0].findtext("Engine") != "DiscountingSwapEngine"):
         raise UnsupportedInputError("inflation risk requires discounted swap engines")
     template = engines[0].findtext("./EngineParameters/Parameter[@name='SensitivityTemplate']")
-    discount, forwarding, fixings, shifts, direct_fx = {}, {}, {}, {}, {}
+    discount = {currency: _nominal_ql(portfolio.nominal_curves[reference])
+                for currency, reference in portfolio.discount_references.items()}
+    forwarding = {index: _nominal_ql(portfolio.nominal_curves[reference])
+                  for index, reference in portfolio.projection_references.items()}
+    fixings, shifts = {}, {}
     for trade in portfolio.trades:
         market = trade.market
-        discount[trade.contract.currency] = _nominal_ql(market.discount_curve)
-        forwarding[market.projection_index] = _nominal_ql(market.projection_curve)
         fixings.update(market.nominal_fixings)
         pairs = [("DiscountCurve", trade.contract.currency), ("IndexCurve", market.projection_index)]
         infl = market.inflation_curve
         pairs.append(("ZeroInflationCurve" if infl.kind == "ZC" else "YoYInflationCurve", infl.index_name))
         if trade.contract.currency != trade.base_currency:
-            direct_fx[(trade.contract.currency, trade.base_currency)] = trade.local_to_base_fx
             pairs.append(("FXSpot", trade.contract.currency + trade.base_currency))
         for family, name in pairs:
             shifts[(family, name)] = _resolve_shift(sens, family, name, template)
+    for index in extra_indices:
+        shifts[("IndexCurve", index)] = _resolve_shift(sens, "IndexCurve", index, template)
     source_market = BuiltMarket(portfolio.asof, portfolio.base_currency,
-                                discount, forwarding, direct_fx, fixings, {})
+                                discount, forwarding, portfolio.fx_spots_asof, fixings, {})
     shift_specs = []
     for (family, name), shift in shifts.items():
         if family not in {"DiscountCurve", "IndexCurve"}:
             continue
         is_discount = family == "DiscountCurve"
-        currency = name if is_discount else next(t.contract.currency for t in portfolio.trades
-                                                  if t.market.projection_index == name)
+        currency = name if is_discount else resolve_index(name).currency
+        reference = (portfolio.discount_references[name] if is_discount
+                     else portfolio.projection_references[name])
+        curve_id = reference.rsplit("/", 1)[1]
         for position, tenor in enumerate(shift.tenors):
             key = RiskFactorKey("DISCOUNT_CURVE" if is_discount else "INDEX_CURVE", name,
                                 {"pillar" if is_discount else "tenor": tenor})
             shift_specs.append(ResolvedShift(
                 key, OREFactorLabel(family, name, position),
-                BuiltNodeKey(f"{family}/{name}/{tenor}"),
+                BuiltNodeKey(f"{'discount-curve' if is_discount else 'index-curve'}/{curve_id}/{name}/{tenor}"),
                 "DiscountingCurves" if is_discount else "IndexForwardingCurves",
                 "zero_rate", "decimal", currency, "interest_rate",
                 shift.size, shift.kind, shift.scheme,
             ))
     aligned_discount, aligned_index = {}, {}
+    instruments = ()
     if align:
         instruments = resolve_par_instruments(sensitivity.path, conventions.path, shift_specs, {},
                                               base_currency=portfolio.base_currency)
@@ -269,7 +169,27 @@ def build_source_inflation_risk_market(ore_xml: Path) -> SourceInflationRiskMark
     for source in (simulation, sensitivity, conventions, engines_file):
         if bind_source_file(source.path, "risk source").sha256 != source.sha256:
             raise UnsupportedInputError("inflation risk source changed during construction")
-    return SourceInflationRiskMarket(portfolio, nominal, grids, tuple(shifts.values()), align, hashes)
+    gamma_raw = (sens.findtext("ComputeGamma") or "true").strip().casefold()
+    if gamma_raw not in {"true", "yes", "y", "1", "false", "no", "n", "0"}:
+        raise UnsupportedInputError("invalid inflation source gamma control")
+    paths = {"ore_xml": run.path, "simulation_file": simulation.path,
+             "sensitivity_file": sensitivity.path}
+    for camel, canonical in (
+        ("portfolioFile", "portfolio_file"), ("pricingEnginesFile", "pricing_engines_file"),
+        ("curveConfigFile", "curve_config_file"), ("conventionsFile", "conventions_file"),
+        ("marketConfigFile", "market_config_file"), ("marketDataFile", "market_data_file"),
+        ("fixingDataFile", "fixing_data_file"),
+    ):
+        source = bind_source_file(input_dir / setup[camel], camel)
+        if source.sha256 != portfolio.source_hashes[camel]:
+            raise UnsupportedInputError("inflation source changed before sensitivity completion")
+        paths[canonical] = source.path
+    if engines_file.path != paths["pricing_engines_file"]:
+        paths["sensitivity_pricing_engines_file"] = engines_file.path
+    return SourceInflationRiskMarket(
+        portfolio, nominal, grids, tuple(shifts.values()), align, hashes,
+        paths, tuple(instruments) if par else (), tuple(shift_specs),
+        gamma_raw in {"true", "yes", "y", "1"})
 
 
 def price_source_inflation_direct_risk(state: SourceInflationRiskMarket) -> tuple[InflationRiskRow, ...]:

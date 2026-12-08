@@ -37,8 +37,18 @@ claim.
   same-month seasonal factors cancel. Its first scenario rate is repeated
   at the base month. `price_source_inflation_direct_risk` reprices
   selected discount, projection, inflation-rate and local/base FX nodes.
-  These are direct absolute built-rate shifts (relative/absolute FX), not
-  par-market quote sensitivity or cross gamma.
+  These are direct absolute built-rate shifts (relative/absolute FX).
+- `adapters.risk_inputs.ore_market_risk_inflation.reprice_market_risk_inflation_scope`
+  resolves typed built-node axes and the configured cross-gamma filters,
+  prepares the actual inflation and IBOR cashflows once, and reuses the
+  shared nominal risk kernel for scenarios. Its coupled nominal/inflation
+  par matrix is computed from actual ORE-style QuantLib DEP/OIS/IRS, zero
+  coupon inflation swap (ZIS), and year-on-year swap (YYS) helpers. A ZIS
+  has one terminal exchange, so discount risk cancels exactly; YYS par
+  quotes depend on the actual configured nominal discount curve. Excluded
+  cross derivatives follow those helper dependencies, not a fitted zero.
+  Source-proven inactive indices participate in cross scenarios without
+  introducing fictitious product risk.
 
 ## Verified original MarketRisk slice
 
@@ -65,9 +75,19 @@ native output precision. It is opt-in:
 INGOT_NATIVE_ORACLE=1 pytest -q tests/integration/test_native_market_risk_inflation.py
 ```
 
-This does **not** close full-original MarketRisk: inflation par conversion,
-cross-gamma publication, portfolio-wide mixed asset sensitivities and
-dispatcher integration remain separate work. Unsupported CPI growth or
+The full typed risk extension also matches the complete inflation-subset
+native output: 137 raw and 136 par axes, all 95 raw sensitivity rows (50
+cross gamma), all 49 par rows, all 1,234 scenarios (1,144 joint UP) with
+identical threshold publication sets. Fair par rates match within 5e-13,
+the dense Jacobian within 2e-12 and its inverse within 1.2e-11. The
+prepared raw+cross+par calculation took about 1.5 seconds on the local
+test machine. The matrix includes the nominal rate dependencies of the
+source inflation products; other product par blocks must be merged with
+consistent axes and exact dependency proofs.
+
+This does **not** alone close full-original MarketRisk: portfolio-wide
+mixed-asset sensitivity consolidation and final dispatcher/report
+integration remain separate work. Unsupported CPI growth or
 principal redemption, inflation caps/floors, non-monthly/custom index
 conventions, publication rolls, adjusted inflation observations, spreaded
 sensitivity curves, non-aligned incompatible grids, stochastic inflation and
