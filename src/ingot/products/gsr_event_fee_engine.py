@@ -15,6 +15,9 @@ from ingot.products.bermudan_swaption import (
     _notice_dates,
     _fee_payment_dates,
 )
+from ingot.products.swap_leg_builder import (
+    build_nonstandard_swap, coupon_legs, option_underlying_payer,
+)
 
 
 def _date(value: date) -> ql.Date:
@@ -205,12 +208,15 @@ def price_with_event_fee_dates(
         fixed_rates = u.fixed_rates or (u.fixed_rate,) * len(u.fixed_notionals)
         gearings = u.floating_gearings or (1.0,) * len(u.floating_notionals)
         spreads = u.floating_spreads or (0.0,) * len(u.floating_notionals)
-        fixed_dc = u.fixed_day_counter or ql.Thirty360(ql.Thirty360.BondBasis)
-        float_dc = u.floating_day_counter or ql.Actual360()
         payment_convention = (u.payment_convention if u.payment_convention is not None
                               else ql.ModifiedFollowing)
-        call = bool(u.payer)
-        swap_sign = 1.0 if call else -1.0
+        option_payer = option_underlying_payer(
+            u.payer, long=spec.long, reverse_legs_for_long=u.reverse_option_legs_for_long)
+        call = option_payer
+        swap_sign = 1.0 if option_payer else -1.0
+        ql_swap = build_nonstandard_swap(
+            u, fixed, floating, index=index, payer=option_payer)
+        fixed_coupons, floating_coupons = coupon_legs(ql_swap)
         exercise_values = []
 
         for event, notice in enumerate(notices):
@@ -226,7 +232,7 @@ def price_with_event_fee_dates(
                 if start < notice:
                     continue
                 payment = fixed.calendar().adjust(end, payment_convention)
-                amount = nominal * fixed_rates[i] * fixed_dc.yearFraction(start, end)
+                amount = nominal * fixed_rates[i] * fixed_coupons[i].accrualPeriod()
                 fixed_pv += amount * np.array([
                     model.zerobond(payment, event_date, y, discount_curve) for y in state_grid])
 
@@ -237,7 +243,7 @@ def price_with_event_fee_dates(
                     continue
                 payment = floating.calendar().adjust(end, payment_convention)
                 fixing = index.fixingDate(start)
-                accrual = float_dc.yearFraction(start, end)
+                accrual = floating_coupons[i].accrualPeriod()
                 amount = np.array([
                     nominal * accrual * (gearings[i] * model.forwardRate(
                         fixing, event_date, y, index) + spreads[i]) for y in state_grid])

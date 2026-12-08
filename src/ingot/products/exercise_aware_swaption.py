@@ -24,6 +24,9 @@ from ingot.products.bermudan_swaption import (
     price_bermudan_swaption,
 )
 from ingot.products.gsr_event_fee_engine import price_with_event_fee_dates
+from ingot.products.swap_leg_builder import (
+    build_nonstandard_swap, coupon_legs, option_underlying_payer,
+)
 
 
 _CONVENTIONS = {
@@ -288,17 +291,19 @@ def mark_exercised_swaption(
     fixed_rates = u.fixed_rates or (u.fixed_rate,) * len(u.fixed_notionals)
     gearings = u.floating_gearings or (1.0,) * len(u.floating_notionals)
     spreads = u.floating_spreads or (0.0,) * len(u.floating_notionals)
-    fixed_dc = u.fixed_day_counter or ql.Thirty360(ql.Thirty360.BondBasis)
-    float_dc = u.floating_day_counter or ql.Actual360()
     payment_convention = (u.payment_convention if u.payment_convention is not None
                           else ql.ModifiedFollowing)
     position = 1.0 if long else -1.0
-    fixed_sign, float_sign = (-1.0, 1.0) if u.payer else (1.0, -1.0)
+    option_payer = option_underlying_payer(
+        u.payer, long=long, reverse_legs_for_long=u.reverse_option_legs_for_long)
+    fixed_sign, float_sign = ((-1.0, 1.0) if option_payer else (1.0, -1.0))
     events: list[ResidualCashflow] = []
     index = u.index.clone(forwarding_curve)
+    coupons = coupon_legs(build_nonstandard_swap(
+        u, fixed, floating, index=index, payer=option_payer))
 
     def add_coupon(leg: str, schedule: ql.Schedule, i: int, nominal: float,
-                   rate: float, day_counter: ql.DayCounter, sign: float,
+                   rate: float, sign: float,
                    fixing_day: date | None = None) -> None:
         start, end = schedule[i], schedule[i + 1]
         if start < notice_cutoff:
@@ -306,7 +311,7 @@ def mark_exercised_swaption(
         payment = schedule.calendar().adjust(end, payment_convention)
         if payment <= q_asof:
             return
-        accrual = day_counter.yearFraction(start, end)
+        accrual = coupons[0 if leg == "Fixed" else 1][i].accrualPeriod()
         amount = nominal * rate * accrual * sign * position
         discount = float(discount_curve.discount(payment))
         pv = amount * discount
@@ -315,7 +320,7 @@ def mark_exercised_swaption(
         events.append(ResidualCashflow(leg, _py_date(payment), amount, pv, fixing_day))
 
     for i, nominal in enumerate(u.fixed_notionals):
-        add_coupon("Fixed", fixed, i, nominal, fixed_rates[i], fixed_dc, fixed_sign)
+        add_coupon("Fixed", fixed, i, nominal, fixed_rates[i], fixed_sign)
     settings = ql.Settings.instance()
     original_evaluation_date = settings.evaluationDate
     try:
@@ -341,7 +346,7 @@ def mark_exercised_swaption(
                     raise ValueError(f"cannot forecast Ibor fixing for {fixing_day}") from exc
             all_in_rate = gearings[i] * rate + spreads[i]
             add_coupon("Floating", floating, i, nominal, all_in_rate,
-                       float_dc, float_sign, fixing_day)
+                       float_sign, fixing_day)
     finally:
         settings.evaluationDate = original_evaluation_date
 

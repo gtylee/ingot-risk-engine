@@ -7,6 +7,8 @@ from math import isfinite
 
 import QuantLib as ql
 
+from ingot.products.swap_leg_builder import build_nonstandard_swap, option_underlying_payer
+
 
 def _date(value: date) -> ql.Date:
     if not isinstance(value, date) or isinstance(value, datetime):
@@ -34,6 +36,8 @@ class BermudanUnderlying:
     floating_gearings: tuple[float, ...] | None = None
     floating_spreads: tuple[float, ...] | None = None
     payment_convention: int | None = None
+    projection_index_id: str | None = None
+    reverse_option_legs_for_long: bool = False
 
     def __post_init__(self):
         _date(self.start)
@@ -42,6 +46,12 @@ class BermudanUnderlying:
             raise ValueError("underlying start/end and payer are invalid")
         if not isinstance(self.index, ql.IborIndex):
             raise ValueError("underlying requires an explicit QuantLib IborIndex")
+        if (self.projection_index_id is not None
+                and (not isinstance(self.projection_index_id, str)
+                     or not self.projection_index_id.strip())):
+            raise ValueError("projection index identity must be a nonempty source name")
+        if not isinstance(self.reverse_option_legs_for_long, bool):
+            raise ValueError("option leg-reversal policy must be explicitly boolean")
         if not isinstance(self.schedule_calendar, ql.Calendar):
             raise ValueError("underlying requires an explicit schedule calendar")
         if not isfinite(self.fixed_rate):
@@ -297,7 +307,8 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
         ql.IborCoupon.createIndexedCoupons()
         fixed, floating = _schedules(spec.underlying, allow_resolved=True)
         u = spec.underlying
-        index = u.index.clone(forwarding_curve)
+        option_payer = option_underlying_payer(
+            u.payer, long=spec.long, reverse_legs_for_long=u.reverse_option_legs_for_long)
         for notice_date in notices:
             # ORE's NumericLgmMultiLegOptionEngine applies the Bermudan whole-
             # coupon cutoff at the notification time (its state time), while
@@ -310,22 +321,8 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
         payment_dates = _fee_payment_dates(spec) if spec.exercise_fees else ()
         rebate_settlement_days = (_settlement_days_from_notices(spec, notices, payment_dates)
                                   if spec.exercise_fees else 0)
-        fixed_rates = (list(u.fixed_rates) if u.fixed_rates is not None
-                       else [u.fixed_rate] * len(u.fixed_notionals))
-        gearings = (list(u.floating_gearings) if u.floating_gearings is not None
-                    else [1.0] * len(u.floating_notionals))
-        spreads = (list(u.floating_spreads) if u.floating_spreads is not None
-                   else [0.0] * len(u.floating_notionals))
-        swap = ql.NonstandardSwap(ql.VanillaSwap.Payer if u.payer else ql.VanillaSwap.Receiver,
-                                  list(u.fixed_notionals), list(u.floating_notionals), fixed,
-                                  fixed_rates,
-                                  (u.fixed_day_counter if u.fixed_day_counter is not None
-                                   else ql.Thirty360(ql.Thirty360.BondBasis)),
-                                  floating, index, gearings, spreads,
-                                  (u.floating_day_counter if u.floating_day_counter is not None
-                                   else ql.Actual360()),
-                                  False, False, (u.payment_convention if u.payment_convention is not None
-                                                 else ql.ModifiedFollowing))
+        swap = build_nonstandard_swap(
+            u, fixed, floating, forwarding_curve=forwarding_curve, payer=option_payer)
         exercise = ql.BermudanExercise(list(notices))
         if spec.exercise_fees:
             fee_calendar = (spec.fee_settlement_calendar if spec.fee_settlement_calendar is not None

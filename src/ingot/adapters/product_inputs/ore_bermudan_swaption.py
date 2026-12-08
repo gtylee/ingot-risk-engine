@@ -220,6 +220,7 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
         if not isinstance(index, ql.IborIndex):
             raise ValueError(f"index resolver did not resolve ORE Ibor index {index_name!r}")
         result["index"] = index
+        result["index_name"] = index_name
         result["gearings"] = _scheduled_values(_child(nested, "Gearings", required=False),
                                                 "Gearing", schedule, 1.0)
         result["spreads"] = _scheduled_values(_child(nested, "Spreads", required=False),
@@ -316,7 +317,8 @@ def resolve_ore_callable_swaption(
         fixed_schedule=fixed["schedule"], floating_schedule=floating["schedule"],
         fixed_day_counter=fixed["day_counter"], floating_day_counter=floating["day_counter"],
         fixed_rates=fixed["rates"], floating_gearings=floating["gearings"],
-        floating_spreads=floating["spreads"], payment_convention=ql.Unadjusted)
+        floating_spreads=floating["spreads"], payment_convention=ql.Unadjusted,
+        projection_index_id=floating["index_name"], reverse_option_legs_for_long=True)
 
     if _bool(_text(option, "MidCouponExercise", required=False, default="false")):
         raise ValueError("ORE MidCouponExercise is unsupported; only whole-coupon Bermudan exercise is priced")

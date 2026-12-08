@@ -15,8 +15,13 @@ from ingot.lifecycle.exercise import (
     ExerciseSettlement, ExerciseStyle, FeeSettlementReference, SettlementMethod,
 )
 from ingot.products.bermudan_swaption import _schedules
+from ingot.products.swap_leg_builder import (
+    build_nonstandard_swap, coupon_legs, option_underlying_payer,
+)
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.lgm_exercise_paths import price_lgm_exercise_paths
+from ingot.scenario_pricing.lgm_exercise_paths import (
+    _conditional_fit, _exercise_decisions, price_lgm_exercise_paths,
+)
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.grid import SimulationGrid
@@ -30,6 +35,16 @@ DAY_COUNTERS = {"A360": ql.Actual360(), "ACT/ACT": ql.ActualActual(ql.ActualActu
 INDICES = {"EUR-EURIBOR-3M": ql.Euribor3M()}
 ASOF = date(2030, 1, 2)
 FEES = (-10_000.0, -9_000.0, -15_000.0, -15_000.0, -3_000.0, -2_500.0)
+
+
+def test_negative_regression_continuation_never_exercises_zero_payoff():
+    states = np.arange(-2.0, 3.0)
+    future_values = np.array([0.0, 0.0, 0.0, 1.0, 0.0])
+    continuation = _conditional_fit(states, future_values, states)
+    assert continuation[0] < 0.0
+    decisions = _exercise_decisions(np.zeros_like(states), continuation)
+    assert not decisions.any()
+    assert _exercise_decisions(np.array([1.0]), np.array([0.5])).tolist() == [True]
 
 
 class _Curve:
@@ -239,6 +254,62 @@ def test_pinned_six_event_path_marks_match_independent_zero_vol_recursion():
                                result.deflated_marks, rtol=1e-13, atol=1e-12)
     assert not result.raw_marks.flags.writeable
     assert not result.paid_fee_cashflows.flags.writeable
+    assert not result.paid_coupon_cashflows.flags.writeable
+    assert result.projection_index == spec.underlying.projection_index_id
+    assert result.projection_curve_reference == "Yield/EUR/EURIBOR3M"
+    assert result.projection_curve_reference != market.discount_curves["EUR"].reference
+    # Exercise creates an actual signed payment ledger, not merely a fee
+    # ledger. Rebuild expected coupon amounts from QuantLib's resolved legs so
+    # stub reference periods, payment dates, gearing and option direction are
+    # all represented in the independent check.
+    option_payer = option_underlying_payer(
+        spec.underlying.payer, long=spec.long,
+        reverse_legs_for_long=spec.underlying.reverse_option_legs_for_long,
+    )
+    fixed, floating = _schedules(spec.underlying, allow_resolved=True)
+    ql_swap = build_nonstandard_swap(spec.underlying, fixed, floating, payer=option_payer)
+    fixed_coupons, floating_coupons = coupon_legs(ql_swap)
+    expected_coupon_flows = np.zeros_like(result.paid_coupon_cashflows)
+    cutoff = terms.notice_dates[selected_event] if selected_event >= 0 else None
+    if cutoff is not None:
+        fixed_sign, float_sign = ((-1.0, 1.0) if option_payer else (1.0, -1.0))
+        position = 1.0 if spec.long else -1.0
+        for i, coupon in enumerate(fixed_coupons):
+            if date(coupon.accrualStartDate().year(), coupon.accrualStartDate().month(),
+                    coupon.accrualStartDate().dayOfMonth()) < cutoff:
+                continue
+            paydate = date(coupon.date().year(), coupon.date().month(), coupon.date().dayOfMonth())
+            if paydate > ASOF:
+                amount = (spec.underlying.fixed_notionals[i]
+                          * (spec.underlying.fixed_rates or
+                             (spec.underlying.fixed_rate,) * len(fixed_coupons))[i]
+                          * coupon.accrualPeriod() * fixed_sign * position)
+                expected_coupon_flows[result.dates.index(paydate), :] += amount
+        for i, coupon in enumerate(floating_coupons):
+            if date(coupon.accrualStartDate().year(), coupon.accrualStartDate().month(),
+                    coupon.accrualStartDate().dayOfMonth()) < cutoff:
+                continue
+            paydate = date(coupon.date().year(), coupon.date().month(), coupon.date().dayOfMonth())
+            if paydate <= ASOF:
+                continue
+            fixing = spec.underlying.index.fixingDate(floating[i])
+            fixing_date = date(fixing.year(), fixing.month(), fixing.dayOfMonth())
+            value_date = spec.underlying.index.valueDate(fixing)
+            maturity = spec.underlying.index.maturityDate(value_date)
+            value_day = date(value_date.year(), value_date.month(), value_date.dayOfMonth())
+            maturity_day = date(maturity.year(), maturity.month(), maturity.dayOfMonth())
+            accrual = spec.underlying.index.dayCounter().yearFraction(value_date, maturity)
+            forward = market.forward_rate(
+                spec.underlying.projection_index_id, fixing_date,
+                value_day, maturity_day, accrual,
+            )
+            gearings = spec.underlying.floating_gearings or (1.0,) * len(floating_coupons)
+            spreads = spec.underlying.floating_spreads or (0.0,) * len(floating_coupons)
+            amount = (spec.underlying.floating_notionals[i] * coupon.accrualPeriod()
+                      * (gearings[i] * forward + spreads[i]) * float_sign * position)
+            expected_coupon_flows[result.dates.index(paydate), :] += amount
+    np.testing.assert_allclose(result.paid_coupon_cashflows, expected_coupon_flows,
+                               rtol=0, atol=1e-9)
     if selected_event >= 0:
         row = result.dates.index(terms.fee_payment_dates[selected_event])
         np.testing.assert_allclose(result.paid_fee_cashflows[row],
@@ -288,8 +359,8 @@ def test_one_event_controlled_states_choose_exercise_pathwise():
     base = _market(spec, terms, paths=2)
     notice_row = base.paths.grid.calendar_dates.index(terms.notice_dates[0])
     states = np.zeros((len(base.paths.grid.calendar_dates), 2))
-    states[notice_row:, 0] = -0.04
-    states[notice_row:, 1] = 0.04
+    states[notice_row:, 0] = 0.04
+    states[notice_row:, 1] = -0.04
     market = _market(spec, terms, paths=2, rate_states=states)
 
     result = price_lgm_exercise_paths(
@@ -320,12 +391,70 @@ def test_missing_future_fixing_grid_date_fails_closed():
             market=market, projection_index="EUR-EURIBOR-3M",
             calendar_resolver=CALENDARS.__getitem__,
         )
-    with pytest.raises(ValueError, match="named same-currency swaption projection curve"):
+    with pytest.raises(ValueError, match="resolved source identity"):
         price_lgm_exercise_paths(
             spec.underlying, terms, trade_id="WrongIndex", long=True,
             market=_market(spec, terms), projection_index="EUR-EURIBOR-6M",
             calendar_resolver=CALENDARS.__getitem__,
         )
+
+
+def test_same_currency_alias_cannot_bind_a_different_source_index():
+    spec, terms, _ = _source(_trim_first_event())
+    base = _market(spec, terms)
+    projections = dict(base.projection_curves)
+    projections["EUR-EURIBOR-6M"] = projections["EUR-EURIBOR-3M"]
+    aliased = LgmScenarioMarket(
+        base.paths, base.spec, base.discount_curves, projections,
+        base.conditional_discount_curves, base.conditional_projection_curves,
+        base.conditional_curve_grid,
+    )
+    with pytest.raises(ValueError, match="resolved source identity"):
+        price_lgm_exercise_paths(
+            spec.underlying, terms, trade_id="WrongIndex", long=True,
+            market=aliased, projection_index="EUR-EURIBOR-6M",
+            calendar_resolver=CALENDARS.__getitem__,
+        )
+
+
+def test_isma_stub_coupon_amount_is_preserved_in_exercise_path_ledger():
+    spec, terms, _ = _source(_trim_first_event())
+    fixed, floating = _schedules(spec.underlying, allow_resolved=True)
+    fixed_stub = ql.Schedule(
+        fixed[0], fixed[-1], ql.Period("1Y"), fixed.calendar(),
+        fixed.businessDayConvention(), fixed.terminationDateBusinessDayConvention(),
+        fixed.rule(), False, ql.Date(31, 1, 2036), ql.Date(),
+    )
+    fixed_day_counter = ql.ActualActual(ql.ActualActual.ISMA)
+    underlying = replace(
+        spec.underlying, fixed_schedule=fixed_stub,
+        fixed_notionals=(10_000_000.0,) * (len(fixed_stub) - 1),
+        fixed_rates=(0.01,) * (len(fixed_stub) - 1), fixed_rate=0.01,
+        fixed_day_counter=fixed_day_counter,
+    )
+    market = _market(replace(spec, underlying=underlying), terms, paths=2)
+    result = price_lgm_exercise_paths(
+        underlying, terms, trade_id="IsmaStub", long=True, market=market,
+        projection_index="EUR-EURIBOR-3M", calendar_resolver=CALENDARS.__getitem__,
+    )
+
+    ql_fixed_leg, _ = coupon_legs(build_nonstandard_swap(
+        underlying, fixed_stub, floating, payer=True))
+    first_coupon = ql_fixed_leg[0]
+    naive_year_fraction = fixed_day_counter.yearFraction(
+        first_coupon.accrualStartDate(), first_coupon.accrualEndDate())
+    assert first_coupon.accrualPeriod() != pytest.approx(naive_year_fraction, abs=1e-12)
+    assert result.exercise_event_by_path == (0, 0)
+    paydate = date(first_coupon.date().year(), first_coupon.date().month(),
+                   first_coupon.date().dayOfMonth())
+    payment_row = result.dates.index(paydate)
+    # The long CallableSwap option reverses the live receive-fixed direction:
+    # this first post-notice fixed payment is therefore a signed outflow.
+    np.testing.assert_allclose(
+        result.paid_coupon_cashflows[payment_row],
+        -10_000_000.0 * 0.01 * first_coupon.accrualPeriod(),
+        rtol=0, atol=1e-9,
+    )
 
 
 def test_pathwise_route_rejects_unsupported_lifecycle_terms():

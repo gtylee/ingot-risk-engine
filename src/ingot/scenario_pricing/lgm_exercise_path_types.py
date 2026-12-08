@@ -14,8 +14,9 @@ class LgmExercisePathValues:
     """Raw and once-deflated ``[date,path]`` marks in a named LGM measure.
 
     After the selected notice, the signed mark is the sum of remaining
-    underlying obligations and pending fee value. Paid fees are recorded as
-    separate dated cashflows and excluded from the post-payment mark.
+    underlying obligations and pending fee value. Paid fees and coupon amounts
+    are recorded as separate signed, dated cashflows; neither remains in the
+    post-payment mark.
     """
 
     trade_id: str
@@ -28,11 +29,13 @@ class LgmExercisePathValues:
     remaining_obligation_marks: np.ndarray
     pending_fee_marks: np.ndarray
     paid_fee_cashflows: np.ndarray
+    paid_coupon_cashflows: np.ndarray
     exercise_event_by_path: tuple[int, ...]
     exercise_dates: tuple[date, ...]
     notice_dates: tuple[date, ...]
     fee_payment_dates: tuple[date, ...]
     projection_index: str
+    projection_curve_reference: str
     discount_curve_fingerprint: str
     projection_curve_fingerprint: str
     model_fingerprints: tuple[tuple[str, str], ...]
@@ -59,13 +62,15 @@ class LgmExercisePathValues:
                 or dates[0] != self.identity.clock_reference_date
                 or len(exercise_dates) != len(notice_dates)
                 or (fee_dates and len(fee_dates) != len(exercise_dates))
-                or not self.projection_index or not self.discount_curve_fingerprint
+                or not self.projection_index or not self.projection_curve_reference
+                or not self.discount_curve_fingerprint
                 or not self.projection_curve_fingerprint or not self.model_fingerprints
                 or not self.model_spec_fingerprint or len(self.path_arrays_fingerprint) != 64):
             raise ValueError("exercise path values require a complete LGM measure and event identity")
         matrices = {}
         for name in ("raw_marks", "deflated_marks", "numeraire_values",
-                     "remaining_obligation_marks", "pending_fee_marks", "paid_fee_cashflows"):
+                     "remaining_obligation_marks", "pending_fee_marks", "paid_fee_cashflows",
+                     "paid_coupon_cashflows"):
             value = np.array(getattr(self, name), dtype=float, copy=True)
             if value.shape != shape or not np.isfinite(value).all():
                 raise ValueError(f"{name} must be finite [date,path] values")

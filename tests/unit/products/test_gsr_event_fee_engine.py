@@ -9,12 +9,17 @@ import pytest
 
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_ore_callable_swaption
 from ingot.adapters.product_inputs.ore_exercise import resolve_ore_exercise_terms
+from ingot.lifecycle.exercise import (
+    ExerciseLifecycleTerms, ExercisePeriod, ExerciseSettlement, ExerciseStyle,
+    SettlementMethod,
+)
 from ingot.products.bermudan_swaption import _schedules, price_bermudan_swaption
 from ingot.products.exercise_aware_swaption import (
     mark_exercised_swaption,
     price_exercise_aware_swaption,
 )
 from ingot.products.gsr_event_fee_engine import price_with_event_fee_dates
+from ingot.products.swap_leg_builder import build_nonstandard_swap, coupon_legs
 
 
 FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "ore_pinned_callable_swap_bermudan.xml"
@@ -194,6 +199,89 @@ def test_typed_single_event_fee_keeps_existing_quantlib_price_exact():
     )
 
     assert actual.price == direct
+
+
+def test_long_callable_swap_option_leg_reversal_matches_native_direction():
+    root = ET.fromstring(FIXTURE.read_bytes())
+    trade = root.find("./Trade")
+    option = trade.find("./CallableSwapData/OptionData")
+    option.find("LongShort").text = "Long"
+    spec = resolve_ore_callable_swaption(
+        trade, calendar_resolver=CALENDARS.__getitem__,
+        day_counter_resolver=DAY_COUNTERS.__getitem__, index_resolver=INDICES.__getitem__,
+    )
+    terms = resolve_ore_exercise_terms(
+        option, asof=ASOF, calendar_resolver=CALENDARS.__getitem__,
+    )
+    assert spec.underlying.payer is False  # the live swap remains receive-fixed
+    assert spec.underlying.reverse_option_legs_for_long is True
+
+    curve = _curve()
+    kwargs = dict(asof=ASOF, discount_curve=curve, forwarding_curve=curve,
+                  volatility=0.01, reversion=0.03,
+                  fee_payment_dates=terms.fee_payment_dates)
+    corrected = price_with_event_fee_dates(spec, **kwargs)
+    uncorrected = price_with_event_fee_dates(
+        replace(spec, underlying=replace(spec.underlying,
+                                         reverse_option_legs_for_long=False)), **kwargs)
+    assert corrected.option_pv == pytest.approx(83_972.61087225986, abs=1e-6)
+    assert uncorrected.option_pv == pytest.approx(1_127_634.1162809082, abs=1e-6)
+    assert corrected.option_pv != uncorrected.option_pv
+
+
+def test_isma_stub_coupon_period_is_shared_by_gsr_and_post_exercise_mark():
+    source, _, _ = _source()
+    fixed, _ = _schedules(source.underlying, allow_resolved=True)
+    stub = ql.Schedule(
+        fixed[0], fixed[-1], ql.Period("1Y"), fixed.calendar(),
+        fixed.businessDayConvention(), fixed.terminationDateBusinessDayConvention(),
+        fixed.rule(), False, ql.Date(31, 1, 2036), ql.Date(),
+    )
+    exercise = date(2035, 10, 1)
+    fixed_dc = ql.ActualActual(ql.ActualActual.ISMA)
+    u = replace(
+        source.underlying, fixed_schedule=stub,
+        fixed_notionals=(10_000_000.0,) * (len(stub) - 1),
+        fixed_rates=(0.01,) * (len(stub) - 1), fixed_rate=0.01,
+        fixed_day_counter=fixed_dc,
+    )
+    spec = replace(source, underlying=u, exercise_dates=(exercise,),
+                   exercise_fees=(), long=True)
+    curve = _curve()
+    fixed_leg, _ = coupon_legs(build_nonstandard_swap(
+        u, stub, _schedules(u, allow_resolved=True)[1], forwarding_curve=curve,
+        payer=True))
+    first = fixed_leg[0]
+    ql_accrual = first.accrualPeriod()
+    naive_accrual = fixed_dc.yearFraction(first.accrualStartDate(), first.accrualEndDate())
+    assert ql_accrual != pytest.approx(naive_accrual, abs=1e-12)
+    assert first.amount() == pytest.approx(10_000_000.0 * 0.01 * ql_accrual)
+
+    kwargs = dict(asof=ASOF, discount_curve=curve, forwarding_curve=curve,
+                  volatility=0.01, reversion=0.03)
+    quantlib = price_bermudan_swaption(spec, **kwargs)
+    ported = price_with_event_fee_dates(
+        spec, **kwargs, fee_payment_dates=(exercise,))
+    assert ported.option_pv == pytest.approx(quantlib.option_pv, abs=1e-5)
+
+    terms = ExerciseLifecycleTerms(
+        style=ExerciseStyle.BERMUDAN, exercise_dates=(exercise,),
+        effective_exercise_dates=(exercise,), notice_dates=(exercise,),
+        notice_period=ExercisePeriod(0, "D"), notice_calendar=None,
+        notice_convention="Unadjusted", settlement=ExerciseSettlement.PHYSICAL,
+        settlement_method=SettlementMethod.PHYSICAL_OTC,
+        option_payment_dates=(exercise,), payoff_at_expiry=False,
+        mid_coupon_exercise=False, automatic_exercise=False,
+    )
+    after = date(2035, 10, 2)
+    after_curve = _curve(after)
+    mark = mark_exercised_swaption(
+        u, terms, exercise_date=exercise, long=True, asof=after,
+        calendar_resolver=CALENDARS.__getitem__, discount_curve=after_curve,
+        forwarding_curve=after_curve,
+    )
+    first_fixed = next(flow for flow in mark.cashflows if flow.leg == "Fixed")
+    assert first_fixed.amount == pytest.approx(-10_000_000.0 * 0.01 * ql_accrual)
 
 
 def test_american_callable_xml_is_rejected_instead_of_collapsing_to_bermudan():
