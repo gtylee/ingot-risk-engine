@@ -300,21 +300,40 @@ def _aggregate_profile_values(
         raise ValueError("quantile must lie in [0, 1]")
     values = (cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks).array
     npaths, ndates = values.shape[1:]
+    rank = int(math.floor(quantile * (npaths - 1) + 0.5))
+    # Work in small date blocks: vectorized clipping/order statistics need
+    # only one netting set's current [path,date] marks, never a second cube.
+    date_batch = 16
     result = {}
     for ns in dict.fromkeys(assignments.netting_sets):
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
-        epe, ene, pfe = [], [], []
-        for d in range(ndates):
-            # Materialize only this netting/date slice as Python floats.
-            # This preserves the former scalar sum order (including CPython's
-            # compensation) without repeated NumPy-scalar conversion or a
-            # second full boxed cube.
-            rows = values[inds, :, d].tolist()
-            marks = [sum(row[p] for row in rows) for p in range(npaths)]
-            epe.append(sum(max(v, 0.0) for v in marks) / npaths)
-            ene.append(sum(max(-v, 0.0) for v in marks) / npaths)
-            idx = int(math.floor(quantile * (npaths - 1) + 0.5))
-            pfe.append(max(sorted(marks)[idx], 0.0))
+        epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
+        for start in range(0, ndates, date_batch):
+            stop = min(ndates, start + date_batch)
+            if len(inds) == 1:
+                # A singleton net is already its original trade mark;
+                # only exact negative zero needs canonicalisation, below.
+                net = values[inds[0], :, start:stop]
+            else:
+                net = np.empty((npaths, stop - start), dtype=float)
+                for offset, d in enumerate(range(start, stop)):
+                    rows = values[inds, :, d].tolist()
+                    # Preserve the original ordered Python-float sum,
+                    # including CPython's compensated sum on newer releases.
+                    # zip supplies each path's trades in that exact order.
+                    net[:, offset] = [sum(path) for path in zip(*rows, strict=True)]
+            # Sign splitting is vectorized; the Python sum still receives
+            # one list of floats per date in the original path-axis order.
+            epe[start:stop] = [sum(row) / npaths
+                               for row in np.maximum(net, 0.).T.tolist()]
+            ene[start:stop] = [sum(row) / npaths
+                               for row in np.maximum(-net, 0.).T.tolist()]
+            # Only the selected order statistic matters, not a sorted path
+            # array. Python's sum starts at integer zero, so even a singleton
+            # -0.0 yields +0.0 in the old pathwise net. Clamp all zero ranks
+            # explicitly to +0.0 to keep native tie/signed-zero semantics.
+            ranked = np.partition(net, rank, axis=0)[rank]
+            pfe[start:stop] = np.where(ranked > 0., ranked, 0.)
         result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
                                   cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return result
