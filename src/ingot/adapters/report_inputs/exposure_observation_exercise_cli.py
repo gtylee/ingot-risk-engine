@@ -251,4 +251,6 @@ def build_observation_exercise_cli_artifacts(source: Path):
         if analytic not in represented:
             artifacts.append(_artifact(analytic, analytic, "UNSUPPORTED",
                 blockers=("Requested analytic is outside this observation exercise report route.",)))
+    run.source.assembly.assert_sources_unchanged()
+    run.csa_source.assert_unchanged()
     return reports, tuple(artifacts), tuple(active)

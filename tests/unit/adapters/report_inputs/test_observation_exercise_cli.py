@@ -63,6 +63,9 @@ def _install_scope(monkeypatch):
             source_netting_sets=("complete", "incomplete"),
             assignments=SimpleNamespace(trade_ids=("option", "callable")),
             numeraires=SimpleNamespace(path_ids=(0,1)), dates=(0,1,2),
+            source=SimpleNamespace(assembly=SimpleNamespace(
+                label="source assembly", assert_sources_unchanged=lambda: None)),
+            csa_source=SimpleNamespace(assert_unchanged=lambda: None),
         )
 
     monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", compute)
@@ -165,7 +168,8 @@ def _install_complete(monkeypatch):
         projection = SimpleNamespace(model=SimpleNamespace(process="source process"),
                                      omitted_factors=("extra",), ignored_inactive_correlations=())
         calibrated = SimpleNamespace(generated_paths=generated, pricing_market="source market")
-        run.source = SimpleNamespace(calibrated_run=calibrated, projection=projection, assembly="source assembly")
+        run.source = SimpleNamespace(calibrated_run=calibrated, projection=projection,
+                                     assembly=run.source.assembly)
         return run
 
     def renderer(run):
@@ -174,12 +178,12 @@ def _install_complete(monkeypatch):
                 "exposure_nettingset_incomplete_observation_scoped.csv": "now complete set"}
 
     def simulation(generated, market, cube, assembly, *, process):
-        assert (market, cube, assembly, process) == (
+        assert (market, cube, assembly.label, process) == (
             "source market", "same complete cube", "source assembly", "source process")
         return b"computed native cube", b"computed native scenarios"
 
     def side(assembly, *, netting_sets, dates, expected_netting_sha256):
-        assert assembly == "source assembly"
+        assert assembly.label == "source assembly"
         assert expected_netting_sha256 == "b" * 64
         return {name: "verified inactive report" for net in netting_sets for name in (
             f"cva_sensitivity_nettingset_{net}.csv", f"colva_nettingset_{net}.csv")}
@@ -240,3 +244,22 @@ def test_failed_simulation_transport_keeps_computed_xva_outputs(source, monkeypa
     assert status["observation_exercise"]["status"] == "COMPLETE"
     assert status["simulation"]["status"] == "UNSUPPORTED"
     assert "unsupported source scenario currency" in str(status["simulation"]["blockers"])
+
+
+def test_source_change_after_valuation_never_publishes_mixed_generation(source, monkeypatch):
+    _install_complete(monkeypatch)
+    old_compute = report_cli.build_observation_exercise_exposure
+
+    def changed(path):
+        run = old_compute(path)
+
+        def assertion():
+            raise ValueError("selected Exposure simulation source changed after resolution")
+
+        run.source.assembly.assert_sources_unchanged = assertion
+        return run
+
+    monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", changed)
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert not bundle.complete and not bundle.reports
+    assert "simulation source changed" in bundle.error

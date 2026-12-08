@@ -24,7 +24,9 @@ from ingot.adapters.scenario_inputs.american_trade_calibration import fit_trade_
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     resolve_ore_american_exercise_trade, resolve_ore_cash_exercise_trade, resolve_ore_physical_exercise_trade,
 )
-from ingot.adapters.scenario_inputs.exposure_exercise_source import _source_credit
+from ingot.adapters.scenario_inputs.exposure_exercise_credit import (
+    ExerciseCsaSource, bind_exercise_csa_source, resolve_exercise_credit,
+)
 from ingot.adapters.scenario_inputs.trade_coterminal_calibration import TradeCoterminalCalibration, fit_trade_bermudan
 from ingot.scenario_pricing.lgm_option_rollback import native_lgm_option_continuation
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
@@ -71,6 +73,7 @@ class ObservationExerciseExposure:
     discount_factors: tuple[float, ...]
     discount_reference: str
     source: ExposureLinearCalibratedRun
+    csa_source: ExerciseCsaSource
     scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 
@@ -108,6 +111,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     run = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     assembly, market = run.assembly, run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
+    csa = bind_exercise_csa_source(assembly)
     asof, currency = assembly.asof, market.measure_currency
     dates = market.paths.grid.calendar_dates
     files = assembly.source_files
@@ -117,12 +121,8 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     root = ET.fromstring(raw)
     if root.tag != "Portfolio":
         raise ValueError("observation exercise source requires Portfolio")
-    xva = ET.parse(assembly.entrypoint).getroot().find("./Analytics/Analytic[@type='xva']")
-    if xva is None:
-        raise ValueError("observation exposure requires selected XVA source")
-    xva_nodes = xva.findall("Parameter")
-    xva_params = {node.get("name"): (node.text or "").strip() for node in xva_nodes}
-    if (len(xva_params) != len(xva_nodes) or xva_params.get("baseCurrency") != currency
+    xva_params = assembly.report_request.active_by_name["xva"].parameters
+    if (xva_params.get("baseCurrency") != currency
             or xva_params.get("allocationMethod", "None") != "None"
             or any(xva_params.get(key) for key in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve"))
             or any(xva_params.get(key, "N") != "N" for key in
@@ -276,7 +276,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     for value in deflated.values(): value.setflags(write=False)
     discounted_cube = deflate_marks(raw_cube, numeraire)
     profile = aggregate_exposures(discounted_cube, assoc, quantile=quantile)
-    credit, csa_hash = _source_credit(assembly, ore_xml, set(assignments.values()), counterparties, dates)
+    credit = resolve_exercise_credit(assembly, csa, set(assignments.values()), counterparties, dates)
     credits = {ns: CreditInputs(dates,survival,(1.,)*len(dates),curve.recovery,
         1.,identity.day_counter,curve.source_digest) for ns,(curve,survival) in credit.items()}
     adjustments = {ns:compute_cva_dva(item, credits[ns]) for ns,item in profile.items()}
@@ -306,8 +306,10 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
         raise ValueError("selected report discount curve was not assembled")
     factors = tuple(float(curve.discount(_qdate(day))) for day in dates)
     complete = tuple(ns for ns in raw_profiles if all(tid in assignments for tid, assigned in all_assignments.items() if assigned == ns))
-    hashes = dict(assembly.source_sha256) | dict(run.calibrated_run.generated_paths.source_sha256) | {"csaFile":csa_hash}
+    hashes = dict(assembly.source_sha256) | dict(run.calibrated_run.generated_paths.source_sha256) | {"csaFile":csa.sha256}
+    assembly.assert_sources_unchanged()
+    csa.assert_unchanged()
     return ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
         MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models),
         assoc, tuple(dict.fromkeys(all_assignments.values())), stored, MappingProxyType(stored_trade_profiles), MappingProxyType(stored_net_profiles),
-        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run)
+        MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run, csa)

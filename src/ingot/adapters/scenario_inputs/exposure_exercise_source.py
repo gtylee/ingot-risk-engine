@@ -24,7 +24,9 @@ from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_phys
 from ingot.adapters.scenario_inputs.exercise_event_market import enriched_grid, independent_exercise_market
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
 from ingot.adapters.scenario_inputs.exposure_product_closeout import _ledger, _mark_cube, _path_output_digest
-from ingot.adapters.scenario_inputs.ore_mpor_credit import _source_hazard_curve
+from ingot.adapters.scenario_inputs.exposure_exercise_credit import (
+    bind_exercise_csa_source, resolve_exercise_credit,
+)
 from ingot.collateral import PaidCashflowLedger
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import make_index
@@ -77,44 +79,6 @@ def _event_dates(underlying, asof):
     return days
 
 
-def _source_credit(assembly, ore_xml, netting_sets, counterparties, dates):
-    root = ET.parse(ore_xml).getroot()
-    analytic = root.find("./Analytics/Analytic[@type='xva']")
-    if (analytic is None or analytic.findtext("./Parameter[@name='active']") != "Y"
-            or analytic.findtext("./Parameter[@name='cva']") != "Y"):
-        raise ValueError("source exercise path diagnostic requires active CVA")
-    if analytic.findtext("./Parameter[@name='dva']", "N") != "N":
-        raise ValueError("exercise source slice supports only configured unilateral CVA")
-    csa_file = analytic.findtext("./Parameter[@name='csaFile']")
-    if not csa_file:
-        raise ValueError("source CVA requires explicit CSA file")
-    csa_path = (Path(ore_xml).parent / csa_file).resolve()
-    csa_raw = csa_path.read_bytes()
-    csa = ET.fromstring(csa_raw)
-    inactive = {node.findtext("NettingSetId") for node in csa.findall("NettingSet")
-                if node.findtext("ActiveCSAFlag") == "false"}
-    if not set(netting_sets) <= inactive:
-        raise ValueError("source exercise CVA slice requires explicitly inactive CSAs")
-    role = assembly.roles["pricing"].selector
-    default_curves = role.objects.get("DefaultCurves")
-    if default_curves is None:
-        raise ValueError("source pricing role lacks selected counterparty credit curves")
-    files = assembly.source_files
-    credits = {}
-    for netting in netting_sets:
-        cp = counterparties[netting]
-        curve = _source_hazard_curve(
-            curve_config_text=files["curveConfigFile"].read_text(),
-            conventions_text=files["conventionsFile"].read_text(),
-            market_text=files["marketDataFile"].read_text(), asof=assembly.asof,
-            curve_reference=default_curves.values[cp],
-            role_configuration=role.selected_configuration,
-            role_source_id=default_curves.source_ids[cp],
-        )
-        credits[netting] = (curve, tuple(curve.survival(day) for day in dates))
-    return credits, sha256(csa_raw).hexdigest()
-
-
 def build_source_exercise_exposure(
     ore_xml: str | Path, *, training_count: int = 1024, evaluation_count: int = 1024,
     training_seed: int = 2718, evaluation_seed: int = 3141,
@@ -126,6 +90,7 @@ def build_source_exercise_exposure(
     source_market = source.calibrated_run.pricing_market
     assembly = source.assembly
     assembly.assert_sources_unchanged()
+    csa = bind_exercise_csa_source(assembly)
     asof = assembly.asof
     files = assembly.source_files
     raw = files["portfolioFile"].read_bytes()
@@ -237,7 +202,7 @@ def build_source_exercise_exposure(
     raw_exposures = aggregate_raw_exposures(mark_cube, assoc)
     trade_exposures = aggregate_raw_exposures(mark_cube, NettingAssignments(ids, ids))
     deflated = aggregate_exposures(deflate_marks(mark_cube, numeraire), assoc)
-    resolved_credit, csa_hash = _source_credit(assembly, ore_xml, set(assignments.values()),
+    resolved_credit = resolve_exercise_credit(assembly, csa, set(assignments.values()),
                                                counterparties, observation_dates)
     adjustments = {}
     for netting, profile in deflated.items():
@@ -263,7 +228,7 @@ def build_source_exercise_exposure(
         ledgers[ns] = _ledger(ns, ledger_cube, lines, digest)
     complete = tuple(ns for ns in raw_exposures if all(
         trade in assignments for trade, assigned in all_assignments.items() if assigned == ns))
-    hashes = dict(assembly.source_sha256) | dict(source.calibrated_run.generated_paths.source_sha256) | {"csaFile": csa_hash}
+    hashes = dict(assembly.source_sha256) | dict(source.calibrated_run.generated_paths.source_sha256) | {"csaFile": csa.sha256}
     event_numeraire = numeraire_paths_from_date_path(dates, evaluation.paths.numeraires[ccy],
         clock_id=identity.day_counter, identity=identity)
     targets = sum(
@@ -272,6 +237,8 @@ def build_source_exercise_exposure(
     def frozen(mapping): return MappingProxyType(mapping)
     for matrix in observed_marks.values():
         matrix.setflags(write=False)
+    assembly.assert_sources_unchanged()
+    csa.assert_unchanged()
     return SourceExerciseExposure(observation_dates, dates, frozen(observed_marks), frozen(paid),
         frozen(option_values), frozen(raw_exposures), frozen(trade_exposures), frozen(deflated),
         frozen(adjustments), frozen(ledgers), numeraire, event_numeraire, frozen(hashes), frozen(excluded),
