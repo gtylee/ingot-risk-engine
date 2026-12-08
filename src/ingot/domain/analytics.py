@@ -11,6 +11,7 @@ from ingot.domain.context import ValuationContext
 from ingot.domain.trades import (CapFloorTrade, FXForward, Swap, Trade)
 from ingot.market.native_inputs import MarketConfiguration, MarketInputs
 from ingot.domain.validation import _text
+from ingot.conventions.daycounts import day_counter
 from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor
 from ingot.simulation.lgm import LGMParams
@@ -85,6 +86,12 @@ class ModelConfiguration:
                            _currency(self.measure_currency, "measure currency"))
         object.__setattr__(self, "process_clock", canonical_day_counter(
             _text(self.process_clock, "process clock")))
+        # The stochastic process clock and each model curve's own clock
+        # need not be the same (as in the ORE DateGrid). Both must be
+        # interpretable numerical day counters, not arbitrary labels.
+        day_counter(self.process_clock)
+        for parameters_for_currency in parameters.values():
+            day_counter(parameters_for_currency.model_day_counter)
         CrossAssetLgmSpec(
             self.measure_currency, currencies,
             tuple((currency, parameters[currency]) for currency in currencies),
@@ -167,9 +174,16 @@ class AnalyticsRequest:
                 if curve_id not in curves or curves[curve_id].currency != currency:
                     raise ValueError(f"model discount binding for {currency} does not match a supplied curve")
                 parameters = self.model.rate_parameters[currency]
-                if (parameters.model_reference_date != self.context.asof
-                        or parameters.model_day_counter != self.model.process_clock):
-                    raise ValueError(f"model clock or reference date differs for {currency}")
+                curve = curves[curve_id]
+                if parameters.model_reference_date != self.context.asof:
+                    raise ValueError(f"model reference date differs for {currency}")
+                if (day_counter(parameters.model_day_counter).name()
+                        != day_counter(curve.day_count).name()):
+                    raise ValueError(f"model clock differs from selected model discount curve for {currency}")
+                # The raw curve is already checked by MarketInputs, but
+                # resolving it also verifies the selected curve is bound to
+                # the model reference date and has a numerical source identity.
+                curve.resolve(parameters.model_reference_date)
 
 
 @dataclass(frozen=True, slots=True)

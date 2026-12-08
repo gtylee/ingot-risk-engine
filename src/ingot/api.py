@@ -41,7 +41,7 @@ def _market_result(request: AnalyticsRequest, curves) -> MarketResult:
 
 
 def run(request: AnalyticsRequest) -> AnalyticsResult:
-    """Price fixed and registered term-IBOR swap legs from typed Python inputs.
+    """Price fixed, named term-IBOR and overnight legs from typed Python inputs.
 
     Scenario analytics are explicit request options and fail closed until their
     shared orchestration contracts are integrated.

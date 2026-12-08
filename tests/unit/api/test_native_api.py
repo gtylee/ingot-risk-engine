@@ -183,3 +183,87 @@ def test_native_pricing_matches_ore_equivalent_typed_request() -> None:
     assert native_rows.keys() == expected_rows.keys()
     for key, value in native_rows.items():
         assert value == pytest.approx(expected_rows[key], rel=0.0, abs=1e-8)
+
+
+@pytest.mark.parametrize("currency,index", [("USD", "USD-SOFR"), ("GBP", "GBP-SONIA")])
+def test_native_overnight_projection_curve_is_used_and_independently_reprices(currency, index):
+    """Projected compounded coupons telescope on the selected forward curve."""
+    request = _request(currency)
+    trade = request.portfolio.trades[0]
+    floating = replace(trade.legs[1], index=index)
+    request = replace(request, portfolio=Portfolio((replace(trade, legs=(trade.legs[0], floating)),)),
+        market_configuration=MarketConfiguration("pricing-market", {currency: "discount-selected"},
+                                                  {index: "projection-selected"}))
+
+    def with_projection(end_discount):
+        original = request.market.curves
+        curves = (original[0], replace(original[1], knots=((ASOF, 1.0), (HORIZON, end_discount))))
+        return replace(request, market=replace(request.market, curves=curves))
+
+    def df(end_discount, day):
+        # Two explicit log-linear pillars, independent of INGOT/QuantLib
+        # worker implementation. The date fractions determine the exact DF.
+        return end_discount ** ((day - ASOF).days / (HORIZON - ASOF).days)
+
+    prices = []
+    for end_discount in (0.92, 0.70, 0.92):
+        result = run(with_projection(end_discount))
+        discount_id = dict(result.market.curve_identities)["discount-selected"]
+        projection_id = dict(result.market.curve_identities)["projection-selected"]
+        assert projection_id != discount_id
+        fixed, projected = [row for row in result.pricing.cashflows if row.leg_number == 1], [
+            row for row in result.pricing.cashflows if row.leg_number == 2]
+        assert len(fixed) == 1 and len(projected) == 4
+        for row in projected:
+            assert row.forward_source_identity == projection_id
+            assert row.discount_source_identity == discount_id
+            assert row.fixing_source == "projected"
+            principal_ratio = df(end_discount, row.accrual_start) / df(end_discount, row.accrual_end)
+            independent_amount = floating.notional * (
+                principal_ratio - 1.0 + floating.spread * row.accrual_fraction)
+            assert row.signed_amount == pytest.approx(independent_amount, abs=3e-8)
+            assert row.signed_npv == pytest.approx(
+                independent_amount * df(0.91, row.payment_date), abs=3e-8)
+        independent_fixed = -trade.legs[0].notional * trade.legs[0].fixed_rate * fixed[0].accrual_fraction
+        assert fixed[0].signed_npv == pytest.approx(
+            independent_fixed * df(0.91, fixed[0].payment_date), abs=3e-8)
+        prices.append(result.pricing.npvs["native-swap"])
+    assert prices[0] != prices[1]
+    assert prices[0] == prices[2]
+    print(f"{index}: projection .92 NPV {prices[0]:.8f}; projection .70 NPV {prices[1]:.8f}")
+
+
+@pytest.mark.parametrize("curve_clock,parameter_clock,process_clock", [
+    ("ACT/365F", "ACT/365F", "ACT/ACT.ISDA"),
+    ("ACT/360", "ACT/360", "ACT/365F"),
+])
+def test_native_model_clock_binds_to_selected_curve_not_process_clock(curve_clock, parameter_clock,
+                                                               process_clock):
+    from ingot.conventions.daycounts import year_fraction
+
+    request = _request("GBP")
+    selected = DatedCurve("model-discount", "GBP", ((ASOF, 1.0), (HORIZON, 0.88)),
+                          day_count=curve_clock, extrapolate=True)
+    request = replace(request, market=replace(request.market,
+                                                curves=(*request.market.curves, selected)))
+    params = LGMParams.constant(.01, .03, model_reference_date=ASOF,
+                                model_day_counter=parameter_clock)
+    model = ModelConfiguration({"GBP": params}, {"GBP": selected.curve_id},
+        ("GBP",), (), ((1.0,),), "GBP", process_clock)
+    configured = replace(request, model=model)
+    assert configured.model.process_clock != configured.model.rate_parameters["GBP"].model_day_counter
+    assert year_fraction(process_clock, ASOF, HORIZON) != year_fraction(parameter_clock, ASOF, HORIZON)
+    # Model configuration now accepts its distinct clock, but deterministic
+    # pricing continues to use the independently selected pricing curves.
+    assert run(configured).pricing.npvs == run(request).pricing.npvs
+    with pytest.raises(UnsupportedAnalyticsError, match="simulation"):
+        run(replace(configured, analytics=AnalyticsSelection(simulation=True)))
+    wrong_params = replace(params, model_day_counter=("ACT/360" if parameter_clock == "ACT/365F"
+                                                        else "ACT/365F"))
+    with pytest.raises(ValueError, match="model clock differs from selected model discount curve"):
+        replace(configured, model=replace(model, rate_parameters={"GBP": wrong_params}))
+    with pytest.raises(ValueError, match="model reference date differs"):
+        replace(configured, model=replace(model, rate_parameters={
+            "GBP": replace(params, model_reference_date=date(2025, 1, 3))}))
+    with pytest.raises(ValueError, match="unsupported day count"):
+        replace(model, process_clock="unknown-clock")

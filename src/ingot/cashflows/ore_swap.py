@@ -142,11 +142,17 @@ def evaluate_ore_swap_leg(
     index = resolve_index(terms.index_name) if terms.index_name else None
     if index is not None and index.currency != leg.currency:
         raise ValueError("swap leg currency does not match its index convention")
-    projection_curve = (projection_curves.get(terms.index_name)
-                        if index is not None and not index.overnight else None)
-    if index is not None and not index.overnight and (
-            projection_curve is None or projection_curve.reference_date != asof):
-        raise ValueError(f"configured {terms.index_name} projection curve at valuation date is required")
+    projection_curve = projection_curves.get(terms.index_name) if index is not None else None
+    if index is not None:
+        # The bounded legacy ORE single-curve adapter does not provide an
+        # explicit overnight forwarding role. Preserve that convention only
+        # when the role is absent. Any explicitly supplied role, including an
+        # overnight one, is authoritative and independently validated.
+        if index.overnight and terms.index_name not in projection_curves:
+            projection_curve = discount_curve
+        if (not isinstance(projection_curve, DatedDiscountCurveInput)
+                or projection_curve.reference_date != asof or not projection_curve.source_identity):
+            raise ValueError(f"configured {terms.index_name} projection curve at valuation date is required")
     if index is not None and index.overnight:
         schedule_terms = replace(terms, index_name=None, fixed_rate=0.0)
     else:
@@ -170,7 +176,7 @@ def evaluate_ore_swap_leg(
             discount_flat_rate=None,
             today_fixing=today_fixing,
             include_settled_payment=include_settled_payment,
-            forward_curve=(projection_curve if not index.overnight else discount_curve),
+            forward_curve=projection_curve,
             discount_curve=discount_curve,
             use_at_par_coupons_curves=use_at_par_coupons_curves,
             use_at_par_coupons_trades=use_at_par_coupons_trades,
@@ -236,7 +242,7 @@ def evaluate_ore_swap_leg(
             source = "override" if any(day in override for day in value.fixing_dates) else (
                 "global" if any(day in history for day in value.fixing_dates) else "projected")
         forward_source = (projection_curve.source_identity
-                          if index is not None and not index.overnight and projection_curve is not None
+                          if index is not None and projection_curve is not None
                           else discount_curve.source_identity)
         result.append(DatedSwapCouponValue(
             trade_id=leg.trade_id, leg_number=leg.leg_number,

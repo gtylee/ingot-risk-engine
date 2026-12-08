@@ -350,3 +350,19 @@ def test_resolved_swap_leg_rejects_index_currency_mismatch():
         index_name="GBP-LIBOR-3M")
     with pytest.raises(ValueError, match="currency does not match"):
         SwapLegInput("synthetic", 1, "USD", terms)
+
+
+def test_explicit_invalid_overnight_projection_does_not_fall_back_to_discount():
+    legs, history = fixture()
+    discount, _ = curves()
+    wrong_reference, _ = curves(date(2016, 2, 4))
+    kwargs = dict(asof=ASOF, global_fixings=history, discount_curve=discount,
+                  today_fixing="projected", coupon_numbers=[12],
+                  use_at_par_coupons_curves=True, use_at_par_coupons_trades=True)
+    with pytest.raises(ValueError, match="configured .* projection curve at valuation date"):
+        evaluate_ore_swap_leg(legs[3], projection_curves={"EUR-EONIA": wrong_reference}, **kwargs)
+    # Original bounded ORE Example51 adapter intentionally invokes the
+    # single-curve overnight convention only when no explicit role is supplied.
+    original = evaluate_ore_swap_leg(legs[3], projection_curves={}, **kwargs)[0]
+    explicit = evaluate_ore_swap_leg(legs[3], projection_curves={"EUR-EONIA": discount}, **kwargs)[0]
+    assert original == explicit
