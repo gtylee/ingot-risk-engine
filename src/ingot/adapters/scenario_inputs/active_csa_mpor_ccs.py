@@ -191,9 +191,17 @@ def _selected_terms(ore_xml: Path, params: dict[str, str], netting_set_id: str) 
 def _source_remuneration_ledger(market, terms: NettingSetTerms, *, historical_fixings,
                                  asof: date, source_hashes: tuple[tuple[str, str], ...]) -> PathwiseFixingLedger:
     index_name = terms.remuneration_index.strip().upper()
+    # Fixing identities are canonical, but the selected scenario market is
+    # keyed by the exact configured index spelling (e.g. mixed-case names).
+    # Resolve that binding once and reject ambiguous canonical duplicates.
+    matches = tuple(name for name in market.projection_curves
+                    if name.strip().upper() == index_name)
+    if len(matches) != 1:
+        raise UnsupportedInputError(f"selected CSA remuneration source is unavailable or ambiguous: {index_name}")
+    source_index, = matches
     try:
         index = make_overnight_index(index_name)
-        projection = market.projection_curves[index_name]
+        projection = market.projection_curves[source_index]
     except (KeyError, ValueError) as exc:
         raise UnsupportedInputError(f"selected CSA remuneration source is unavailable: {index_name}") from exc
     if index.currency().code().upper() != terms.currency or projection.currency != terms.currency:
@@ -218,7 +226,7 @@ def _source_remuneration_ledger(market, terms: NettingSetTerms, *, historical_fi
             path_rates = (float(known),) * len(market.paths.path_ids)
         else:
             path_rates = tuple(float(value) for value in market.forward_rate(
-                index_name, update_date, value_day, maturity_day, accrual))
+                source_index, update_date, value_day, maturity_day, accrual))
         fixing_dates.append(fixing_day)
         value_dates.append(value_day)
         maturity_dates.append(maturity_day)

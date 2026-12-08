@@ -244,3 +244,40 @@ def test_direct_active_source_guard_rejects_mpor_adjustment_and_disabled_individ
                           f'<Parameter name="{flag}">{value}</Parameter></Analytic></Analytics></ORE>')
         with pytest.raises(UnsupportedInputError, match=flag):
             _ore_params(source)
+
+
+def test_remuneration_uses_exact_configured_market_index_spelling():
+    """Canonical fixing name must not erase the actual selected curve binding."""
+    from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import _source_remuneration_ledger
+    from types import SimpleNamespace
+    from ingot.errors import UnsupportedInputError
+    import pytest
+
+    asof = date(2016, 2, 5)
+    dates = (asof, date(2016, 5, 6))
+    paths = (0, 1)
+    identity = ScenarioIdentity("fedfunds-case", "EUR", "EUR", "LGM", asof, "ACT/365F", paths)
+    terms = NettingSetTerms("A", "USD", "USD-FedFunds", 0., 0., 0., 0., 0., "FIXED",
+                           "1D", "1D", "1W", 7, 0., 0., ("USD",))
+    curve = SimpleNamespace(currency="USD", reference="Yield/USD/USD1D")
+    queried = []
+    def forward_rate(name, day, value_date, maturity_date, accrual):
+        queried.append(name)
+        return (0.01, 0.01)
+    market = SimpleNamespace(
+        paths=SimpleNamespace(grid=SimpleNamespace(calendar_dates=dates),
+            identity=identity,path_ids=paths,curve_fingerprints={curve.reference:"curve-fp"},
+            model_spec_fingerprint="model-fp"),
+        projection_curves={"USD-FedFunds":curve},
+        forward_rate=forward_rate,
+        fx_spot=lambda *args: (0.9, 0.9))
+    ledger = _source_remuneration_ledger(market, terms, historical_fixings={},
+                                        asof=asof, source_hashes=(("source","digest"),))
+    assert queried == ["USD-FedFunds"] * len(dates)
+    assert ledger.index_name == "USD-FEDFUNDS"
+    assert ledger.projection_curve_reference == curve.reference
+    assert ledger.collateral_fx.currency == "USD"
+    market.projection_curves["USD-FEDFUNDS"] = curve
+    with pytest.raises(UnsupportedInputError, match="ambiguous"):
+        _source_remuneration_ledger(market, terms, historical_fixings={},
+                                    asof=asof, source_hashes=(("source","digest"),))
