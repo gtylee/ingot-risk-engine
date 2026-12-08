@@ -105,3 +105,32 @@ def test_runner_environment_isolated_and_single_threaded(tmp_path, monkeypatch):
 def test_final_summary_pattern_avoids_duration_lines():
     assert RUNNER._SUMMARY_LINE.search("2 failed, 11 passed in 1.20s")
     assert not RUNNER._SUMMARY_LINE.search("2.00s call tests/unit/a.py::test_passed")
+
+
+@pytest.mark.parametrize(("summary", "returncode", "expected", "outcomes", "warnings", "status"), [
+    ("14 passed, 2 warnings in 1.20s", 0, 14, {"passed": 14}, 2, 0),
+    ("1 passed, 1 warning in 1.20s", 0, 1, {"passed": 1}, 1, 0),
+    ("1 failed, 1 passed, 3 warnings in 1.20s", 1, 2, {"failed": 1, "passed": 1}, 3, 1),
+    ("1 passed, 2 warnings in 1.20s", 0, 2, {"passed": 1}, 2, 2),
+    ("1 passed, 1 skipped, 2 xfailed, 4 warnings in 1.20s", 0, 4,
+     {"passed": 1, "skipped": 1, "xfailed": 2}, 4, 0),
+    ("3 warnings in 1.20s", 5, 1, {}, 3, 5),
+    ("3 warnings during setup", 0, 1, {}, 0, 2),
+])
+def test_module_warning_summary_keeps_outcome_counts_and_exit_status(
+        tmp_path, monkeypatch, summary, returncode, expected, outcomes, warnings, status):
+    from types import SimpleNamespace
+
+    def fake_run(_command, *, stdout, **_kwargs):
+        stdout.write("UserWarning: warning is not a test outcome\n")
+        stdout.write(summary + "\n")
+        return SimpleNamespace(returncode=returncode)
+
+    monkeypatch.setattr(RUNNER.subprocess, "run", fake_run)
+    nodes = tuple(f"tests/unit/a.py::test_{i}" for i in range(expected))
+    result = RUNNER._run_module(ROOT, tmp_path, 1, "tests/unit/a.py", nodes)
+    assert result["outcomes"] == outcomes
+    assert result["outcome_tests"] == sum(outcomes.values())
+    assert result["warning_count"] == warnings
+    assert result["returncode"] == status
+    assert summary in Path(result["log"]).read_text()

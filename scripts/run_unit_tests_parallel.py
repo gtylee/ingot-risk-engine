@@ -24,8 +24,9 @@ THREAD_VARS = (
     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS",
 )
 _OUTCOMES = re.compile(r"(\d+) (passed|failed|skipped|error|errors|xfailed|xpassed)")
+_WARNING_COUNT = re.compile(r"(\d+) warnings?\b")
 _SUMMARY_LINE = re.compile(
-    r"^\s*(?:(?:\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed),?\s*)+)in\s+\d"
+    r"^\s*(?:(?:\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|warnings?),?\s*)+)in\s+\d"
 )
 _DURATION = re.compile(
     r"^\s*([0-9]+(?:\.[0-9]+)?)s\s+(?:setup|call|teardown)\s+(tests/.+?\.py)::",
@@ -150,6 +151,7 @@ def _run_module(root: Path, output: Path, index: int, module: str,
         outcomes[name.rstrip("s")] += int(count)
     returncode = result.returncode
     outcome_count = sum(outcomes.values())
+    warning_count = sum(int(count) for count in _WARNING_COUNT.findall(summary))
     if returncode == 0 and outcome_count != len(nodes):
         returncode = 2
     return {
@@ -158,6 +160,7 @@ def _run_module(root: Path, output: Path, index: int, module: str,
         "outcome_tests": outcome_count,
         "returncode": returncode,
         "outcomes": dict(outcomes),
+        "warning_count": warning_count,
         "wall_seconds": wall_seconds,
         "pytest_summary": summary,
         "module_seconds": wall_seconds,
@@ -225,6 +228,7 @@ def main() -> int:
                     record = {
                         "module": module, "expected_tests": len(groups[module]),
                         "outcome_tests": 0, "returncode": 2, "outcomes": {},
+                        "warning_count": 0,
                         "wall_seconds": 0.0, "pytest_summary": "worker process failed",
                         "module_seconds": 0.0, "test_phase_seconds": 0.0,
                         "log": None, "output_tail": f"{type(error).__name__}: {error}",
@@ -263,6 +267,7 @@ def main() -> int:
         "collected_tests": sum(len(nodes) for nodes in groups.values()),
         "outcome_tests": total,
         "outcomes": dict(aggregate),
+        "warning_count": sum(int(row["warning_count"]) for row in records),
         "collection_seconds": collection_seconds,
         "suite_seconds": suite_seconds,
         "worker_limit": args.workers,
@@ -283,7 +288,7 @@ def main() -> int:
         "module_seconds": module_seconds,
     })
     print(f"collected={report['collected_tests']} outcomes={total} "
-          f"results={dict(aggregate)} collection={collection_seconds}s "
+          f"results={dict(aggregate)} warning_count={report['warning_count']} collection={collection_seconds}s "
           f"suite={suite_seconds}s workers={worker_count}/{args.workers} "
           f"commit={source_commit or 'unknown'} logs={output}")
     if total != report["collected_tests"] or any(int(row["returncode"]) for row in records):
