@@ -120,14 +120,13 @@ def postprocess_minimal_setup_joint(
     discount = MinimalSetupDiscountFactors(run.credit_market, dates, source)
 
     marks = run.portfolio_cube.marks
-    expected_marks = tuple(
-        tuple(float(run.raw_marks_eur[date_index, path_index])
-              for date_index in range(len(dates)))
-        for path_index in range(len(identity.path_ids)))
+    # Validate the exact source layout: [date,path] becomes [trade,path,date].
+    # The compact cube owns its immutable float64 values, not nested tuples.
+    expected_marks = run.raw_marks_eur.T[None, :, :]
     if (marks.identity != identity or marks.dates != dates
             or marks.trade_ids != (source.trade_id,) or marks.path_ids != identity.path_ids
             or marks.currency != "EUR" or marks.clock_id != identity.day_counter
-            or marks.marks != (expected_marks,)
+            or not np.array_equal(marks.marks.array, expected_marks)
             or run.portfolio_cube.assignments != NettingAssignments(
                 (source.trade_id,), (source.netting_set,))
             or run.portfolio_cube.ordinary_t0 != (run.contract.npv,)

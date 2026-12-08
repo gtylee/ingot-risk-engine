@@ -390,6 +390,15 @@ def test_joint_pathwise_swap_xva_binds_source_and_emits_ore_cube_schema(joint):
     run = run_minimal_setup_joint_xva(
         ENGINE, GBP_PIN, path_count=4, run_id="joint-xva-test", calibration=joint)
     reports = postprocess_minimal_setup_joint(run)
+    # Retain the exact numerical source/cube lineage gate after switching to
+    # compact storage: change one future path mark while keeping all axes,
+    # identity, time-zero NPV and credit/calibration fields unchanged.
+    changed = np.asarray(run.portfolio_cube.marks.marks).copy()
+    changed[0, 1, 1] = np.nextafter(changed[0, 1, 1], np.inf)
+    altered = replace(run.portfolio_cube,
+                      marks=replace(run.portfolio_cube.marks, marks=changed))
+    with pytest.raises(ValueError, match="raw marks or one-trade netting cube were altered"):
+        postprocess_minimal_setup_joint(replace(run, portfolio_cube=altered))
     assert run.paths.identity.measure == "LGM"
     assert run.paths.grid.model_clock == "Actual/Actual (ISDA)"
     assert run.paths.source_factor_order == ("IR:EUR", "IR:GBP", "FX:GBPEUR")
