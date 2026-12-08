@@ -14,7 +14,7 @@ from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.products.ccs import CCSContractBook, CCSCoupon
 from ingot.scenario_pricing.ccs_lgm_types import (
     CouponKey, FixingKey, LgmCCSFXBackfill, LgmCCSFXResetPeriod,
-    LgmCCSIndexBackfill, LgmCCSIndexPeriod, LgmCCSPathBindings,
+    LgmCCSIndexBackfill, LgmCCSIndexPeriod, LgmCCSPathBindings, source_fx_fixing_pairs,
 )
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 
@@ -202,17 +202,9 @@ def build_lgm_ccs_path_bindings(
     if (set(indices) != required_indices
             or any(not isinstance(index, ql.IborIndex) for index in indices.values())):
         raise ValueError("resolved Ibor indices must exactly cover active CCS fixing names")
-    reset_map = {}
-    for contract in book.contracts:
-        for flow in (*contract.coupons, *contract.principal_events):
-            reset = flow.reset_notional
-            if flow.payment_date <= asof or reset is None or reset.fixing_date <= asof:
-                continue
-            key = reset.source_fx_index, reset.fixing_date
-            prior = reset_map.setdefault(key, reset)
-            if prior != reset:
-                raise ValueError("one CCS FX fixing cannot bind different reset notionals")
-    required_fx_indices = {name for name, _day in reset_map}
+    reset_pairs = {key: pair for key, pair in source_fx_fixing_pairs(book, asof).items()
+                   if key[1] > asof}
+    required_fx_indices = {name for name, _day in reset_pairs}
     conventions = dict(fx_conventions)
     if (set(conventions) != required_fx_indices
             or any(name != item.source_reference for name, item in conventions.items())):
@@ -230,17 +222,17 @@ def build_lgm_ccs_path_bindings(
             backfills[key] = _index_backfill(index, dates[update_row])
     reset_periods = {}
     fx_backfills = {}
-    for key, reset in reset_map.items():
+    for key, pair in reset_pairs.items():
         convention = conventions[key[0]]
-        if (reset.fx_base_currency != convention.base_currency
-                or reset.fx_quote_currency != convention.quote_currency):
+        if pair != (convention.base_currency, convention.quote_currency):
             raise ValueError("CCS FX reset orientation differs from its resolved FX index")
+        fixing_date = key[1]
         reset_periods[key] = LgmCCSFXResetPeriod(
-            reset.fixing_date, convention.value_date(reset.fixing_date),
+            fixing_date, convention.value_date(fixing_date),
             tuple((valuation_date, convention.spot_value_date(valuation_date))
-                  for valuation_date in dates if valuation_date <= reset.fixing_date))
-        if reset.fixing_date < horizon:
-            update_row = bisect_right(dates, reset.fixing_date)
+                  for valuation_date in dates if valuation_date <= fixing_date))
+        if fixing_date < horizon:
+            update_row = bisect_right(dates, fixing_date)
             if update_row >= len(dates):
                 raise ValueError("active FX fixing has no later scenario update")
             update_date = dates[update_row]

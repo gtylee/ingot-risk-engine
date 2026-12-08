@@ -10,25 +10,12 @@ import numpy as np
 from ingot.products.ccs import CCSContract, CCSCoupon, CCSPrincipalEvent, ResetNotional
 from .ccs_lgm_types import (
     CouponKey, FixingKey, LgmCCSCashflowPathLedger, LgmCCSPathBindings,
-    LgmCCSPathMarks, LgmCCSPathValues,
+    LgmCCSPathMarks, LgmCCSPathValues, source_fx_fixing_pairs,
 )
 
 
 def _coupon_key(coupon: CCSCoupon) -> CouponKey:
     return coupon.trade_id, coupon.leg_no, coupon.number
-
-
-def _reset_map(bindings: LgmCCSPathBindings) -> dict[FixingKey, ResetNotional]:
-    result = {}
-    for contract in bindings.book.contracts:
-        for flow in (*contract.coupons, *contract.principal_events):
-            reset = flow.reset_notional
-            if reset is not None and flow.payment_date > bindings.market.paths.grid.calendar_dates[0]:
-                key = reset.source_fx_index, reset.fixing_date
-                prior = result.setdefault(key, reset)
-                if prior != reset:
-                    raise ValueError("one source FX fixing cannot bind different reset currencies")
-    return result
 
 
 def _backfilled_rates(bindings: LgmCCSPathBindings) -> dict[CouponKey, np.ndarray]:
@@ -48,17 +35,17 @@ def _backfilled_rates(bindings: LgmCCSPathBindings) -> dict[CouponKey, np.ndarra
 
 
 def _backfilled_fx(bindings: LgmCCSPathBindings) -> dict[FixingKey, np.ndarray]:
-    resets = _reset_map(bindings)
+    quote_pairs = source_fx_fixing_pairs(bindings.book, bindings.market.paths.grid.calendar_dates[0])
     result = {}
     for key, period in bindings.fx_reset_backfills.items():
-        reset = resets[key]
+        base, quote = quote_pairs[key]
         if period.spot_value_date is None:
             result[key] = bindings.market.fx_forward(
-                reset.fx_base_currency, reset.fx_quote_currency,
+                base, quote,
                 period.update_date, period.value_date)
         else:
             result[key] = bindings.market.fx_index_forward(
-                reset.fx_base_currency, reset.fx_quote_currency,
+                base, quote,
                 period.update_date, period.spot_value_date, period.value_date)
     return result
 

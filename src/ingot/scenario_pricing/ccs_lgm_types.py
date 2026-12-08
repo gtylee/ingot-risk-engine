@@ -10,7 +10,7 @@ from typing import Mapping
 
 import numpy as np
 
-from ingot.products.ccs import CCSContractBook, CCSCoupon, ResetNotional
+from ingot.products.ccs import CCSContractBook
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 
@@ -96,6 +96,27 @@ class LgmCCSFXBackfill:
             raise ValueError("invalid ORE FX fixing spot settlement dates")
 
 
+def source_fx_fixing_pairs(book: CCSContractBook, asof: date) -> dict[FixingKey, tuple[str, str]]:
+    """Identify active fixing *quotes*, independent of contract notional amounts.
+
+    A source index names one oriented market quote. Reset cashflows using the
+    same index/date share that quote, but retain their own principal and
+    foreign/domestic conversion in each ResetNotional.
+    """
+    pairs: dict[FixingKey, tuple[str, str]] = {}
+    index_pairs: dict[str, tuple[str, str]] = {}
+    for contract in book.contracts:
+        for flow in (*contract.coupons, *contract.principal_events):
+            reset = flow.reset_notional
+            if flow.payment_date <= asof or reset is None:
+                continue
+            pair = reset.fx_base_currency, reset.fx_quote_currency
+            if index_pairs.setdefault(reset.source_fx_index, pair) != pair:
+                raise ValueError("one source FX index cannot bind conflicting quote orientations")
+            pairs[(reset.source_fx_index, reset.fixing_date)] = pair
+    return pairs
+
+
 @dataclass(frozen=True, slots=True)
 class LgmCCSPathBindings:
     """Resolved trade periods and FixingManager backfills on an unchanged path grid."""
@@ -148,12 +169,7 @@ class LgmCCSPathBindings:
                 expected = bisect_right(dates, coupon.fixing_date)
                 if (expected >= len(dates) or dates[expected] != backfill.update_date):
                     raise ValueError("ORE index backfill must use the first scenario date after fixing")
-        active_resets = set()
-        for contract in self.book.contracts:
-            for flow in (*contract.coupons, *contract.principal_events):
-                reset = flow.reset_notional
-                if flow.payment_date > asof and reset is not None and reset.fixing_date > asof:
-                    active_resets.add((reset.source_fx_index, reset.fixing_date))
+        active_resets = {key for key in source_fx_fixing_pairs(self.book, asof) if key[1] > asof}
         if set(reset_periods) != active_resets:
             raise ValueError("FX reset periods must resolve every active future reset exactly")
         for key, period in reset_periods.items():
@@ -348,5 +364,5 @@ class LgmCCSPathMarks:
 __all__ = [
     "CouponKey", "FixingKey", "LgmCCSIndexPeriod", "LgmCCSFXResetPeriod",
     "LgmCCSIndexBackfill", "LgmCCSFXBackfill", "LgmCCSPathBindings",
-    "LgmCCSCashflowPathLedger", "LgmCCSPathValues", "LgmCCSPathMarks",
+    "LgmCCSCashflowPathLedger", "LgmCCSPathValues", "LgmCCSPathMarks", "source_fx_fixing_pairs",
 ]

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, timedelta
 
 import numpy as np
@@ -6,7 +7,7 @@ import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
 from ingot.products.ccs import (
-    CCSContract, CCSContractBook, CCSCoupon, ResetNotional,
+    CCSContract, CCSContractBook, CCSCoupon, CCSPrincipalEvent, ResetNotional,
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_marks, price_ccs_lgm_paths
@@ -361,3 +362,52 @@ def test_resolved_api_t0_fixing_is_not_overwritten_by_ore_update():
             market.cashflow_mark("USD",.5e6*(.05-.03),day,end))
     with pytest.raises(ValueError, match="missing historical swap fixing"):
         replace(api, observed_fixings={})
+
+
+
+def test_shared_fx_fixing_keeps_each_trade_reset_principal_and_coupon_amount():
+    market = _market()
+    template = _book().contracts[0]
+    coupon = template.coupons[0]
+    # Same oriented FX quote and date, but distinct contractual principals.
+    # Also cover reverse payer sign on the second cashflow.
+    def scaled(trade_id, factor, reverse=False):
+        reset = replace(coupon.reset_notional, foreign_amount=1_000_000*factor)
+        local = replace(coupon, trade_id=trade_id, reset_notional=reset, payer=reverse)
+        event = CCSPrincipalEvent(trade_id, 0, f"{trade_id}:final", "final",
+            DATES[3], "EUR", reverse, 1, None, reset)
+        return replace(template, trade_id=trade_id, coupons=(local,), principal_events=(event,))
+
+    first, second = scaled("small", 1), scaled("large", 2.5, True)
+    single = CCSContractBook((first,), "a"*64, "b"*64)
+    both = replace(single, contracts=(first, second))
+    convention = LgmFXFixingConvention("EUR/USD", "EUR", "USD", ql.TARGET(), 2)
+
+    def bind(book):
+        return build_lgm_ccs_path_bindings(book, market, ibor_indices={},
+            fx_conventions={"EUR/USD": convention}, observed_fixings={}, observed_fx_fixings={})
+
+    individual, combined = bind(single), bind(both)
+    assert dict(individual.fx_reset_periods) == dict(combined.fx_reset_periods)
+    assert dict(individual.fx_reset_backfills) == dict(combined.fx_reset_backfills)
+    assert tuple(combined.fx_reset_backfills) == (("EUR/USD", DATES[1]),)
+
+    a, b = price_ccs_lgm_paths(individual), price_ccs_lgm_paths(combined)
+    np.testing.assert_array_equal(a.marks["small"], b.marks["small"])
+    np.testing.assert_allclose(b.marks["large"], -2.5*b.marks["small"], rtol=1e-14, atol=1e-9)
+    np.testing.assert_allclose(b.paid["large"], -2.5*b.paid["small"], rtol=1e-14, atol=1e-9)
+    ledger = {flow.flow_id: flow for flow in b.ledger}
+    # Both realized coupon and principal use one pseudo quote, multiplied by
+    # their own contractual principal and direction.
+    for suffix in ("0:1:coupon", "final"):
+        np.testing.assert_allclose(ledger[f"large:{suffix}"].local_amount,
+            -2.5*ledger[f"small:{suffix}"].local_amount, rtol=1e-14, atol=1e-9)
+    flipped = replace(second.coupons[0].reset_notional,
+                      fx_base_currency="USD", fx_quote_currency="EUR")
+    bad = replace(second, coupons=(replace(second.coupons[0], reset_notional=flipped),),
+                  principal_events=())
+    with pytest.raises(ValueError, match="conflicting quote orientations"):
+        bind(replace(both, contracts=(first, bad)))
+    # Direct typed bindings must not bypass the source-index validation.
+    with pytest.raises(ValueError, match="conflicting quote orientations"):
+        replace(combined, book=replace(both, contracts=(first, bad)))
