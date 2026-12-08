@@ -387,3 +387,19 @@ native observation wrapper delivery (which lacks these prorated
 coupon/fee ledger semantics). The old deterministic Gaussian1d
 whole-coupon API continues to reject mid-coupon terms. Cash-settled,
 American and arbitrary partial-notional exercise remain outside scope.
+
+A further fresh selective 4-path native ORE run on the raw original
+source, changing only the physical Bermudan's five exercise dates to
+15 April in the same exercise years, selecting `MidCouponExercise=true`,
+two TARGET business-day notices, and an absolute EUR 50,000 fee paid
+three TARGET business days after exercise, verifies native option
+valuation for this bounded contract. The effective contractual notices
+are 13 April 2026, 13 April 2027, 12 April 2028, 12 April 2029 and
+11 April 2030; fee settlements are 20 April 2026–28 and 18 April 2029–30.
+Using the independently rebuilt raw coterminal basket (maximum premium
+residual 4.86e-17), the numerical continuation t0 is
+**EUR 1,117,845.420444** versus native cube EUR 1,117,845.3750,
+an absolute EUR 0.0454 difference within native float32 rounding.
+This is a source-based option-pricing comparison; it does not assert
+that native's post-exercise observation wrapper carries the same
+prorated physical and penalty ledger as the contractual-date route.
