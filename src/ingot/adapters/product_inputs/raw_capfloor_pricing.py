@@ -9,13 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from math import erf, exp, isfinite, pi, sqrt
+from math import isfinite, sqrt
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.products.normal_option import bachelier_unit_value
 from ingot.adapters.product_inputs.raw_capfloor import (
     RawUsdCapFloorCase, RawUsdCapFloorTrade, assert_raw_capfloor_sources_unchanged,
     read_raw_usd_capfloor_case,
@@ -67,16 +68,6 @@ class RawCapFloorPricingDiagnostic:
 
 def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
-
-
-def _normal_option(forward: float, strike: float, stddev: float, is_call: bool) -> float:
-    if stddev <= 0:
-        return max(forward-strike,0.0) if is_call else max(strike-forward,0.0)
-    z = (forward-strike)/stddev
-    phi = exp(-z*z/2)/sqrt(2*pi)
-    cdf = .5*(1+erf(z/sqrt(2)))
-    return ((forward-strike)*cdf+stddev*phi if is_call
-            else (strike-forward)*(1-cdf)+stddev*phi)
 
 
 def _source_fixings(case: RawUsdCapFloorCase) -> tuple[dict[date, float], str]:
@@ -153,7 +144,7 @@ def _rows(trade: RawUsdCapFloorTrade, case: RawUsdCapFloorCase,
             stddev = local_vol*sqrt(t) if local_vol is not None else 0.0
             ql_value = float(ql.bachelierBlackFormula(
                 ql.Option.Call if is_call else ql.Option.Put,strike,forward,stddev))
-            independent = _normal_option(forward,strike,stddev,is_call)
+            independent = bachelier_unit_value(forward,strike,stddev,is_call)
             if abs(ql_value-independent) > 1e-12:
                 raise ValueError(f'independent normal option value differs on {trade.trade_id}/{i+1}')
             signed = trade.position*leg_sign*trade.notional*accrual*df*ql_value

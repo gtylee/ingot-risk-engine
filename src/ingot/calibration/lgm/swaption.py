@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from datetime import date
 from dataclasses import replace
-from math import exp, isfinite, pi, sqrt
+from math import isfinite, sqrt
 from typing import Protocol
 
 import numpy as np
 from ingot.curve_views import curve_fingerprint
+from ingot.products.normal_option import bachelier_unit_value
 from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.scenario_identity import canonical_day_counter
 
@@ -87,13 +88,7 @@ def bachelier_price(forward: float, strike: float, volatility: float, expiry: fl
     """Unit-notional normal-model option price, discounted by the annuity."""
     if volatility < 0 or expiry < 0 or annuity <= 0 or not all(map(isfinite, (forward, strike, volatility, expiry, annuity))):
         raise ValueError("invalid Bachelier inputs")
-    sign = 1.0 if payer else -1.0
-    std = volatility * sqrt(expiry)
-    d = sign * (forward - strike)
-    if std <= 1e-16: return annuity * max(d, 0.0)
-    z = d / std
-    cdf = 0.5 * (1.0 + __import__("math").erf(z / sqrt(2.0)))
-    return annuity * (d * cdf + std * exp(-0.5 * z * z) / sqrt(2.0 * pi))
+    return annuity * bachelier_unit_value(forward, strike, volatility * sqrt(expiry), payer)
 
 
 def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurve, convention: SwaptionConvention, *, projection_curve: DateDiscountCurve | None = None) -> SwaptionInstrument:

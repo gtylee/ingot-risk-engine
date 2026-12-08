@@ -31,7 +31,7 @@ expected fail-closed rejections from bad or unexpectedly rejected factors.
 | No volatility and negative-rate FX carry | 17 paths, two currencies, exact rank-one correlation, all zero vol. Every path follows deterministic carry; inconsistent/non-PSD model correlation rejected. | Pass |
 | Near-offset net and global PFE | 17 paths, ±100m original double marks; independent scalar expected raw and individually rounded native float32 profiles, all four quantile levels. A 1-unit residual deliberately disappears at native storage precision. | Pass; rounding is native behavior |
 | Nine-factor ordered covariance factor | Original failure and validated fallback/rejection below. | **P1 remediated**; no fabricated risk |
-| Deep OTM Bachelier unit payoff | See below. | **Open P2** on tail sign and precision |
+| Deep OTM Bachelier unit payoff | Positive independent integral; all 20 audit points pass through 37 sigma, max relative error 8.83e-13. | **Pass (P2 resolved)** |
 
 The tested negative-rate source variant's ordinary swap PV is approximately
 -215,425.7791. The source's original portfolio XML is unchanged; no native ORE
@@ -122,19 +122,46 @@ fallback failure/indefinite-input rejection. The focused combined suite
 The deliberately degenerate rows are diagnostic, rather than a new native
 end-to-end source-acceptance claim.
 
-## P2: Bachelier deep OTM cancellation
+## P2: Bachelier deep OTM cancellation — resolved
 
-With strike -2%, normal standard deviation 10bp, an eight-sigma OTM floorlet
-returns `-2.7679943466385835e-19` in rate units; QuantLib's positive value is
-`7.550262411941576e-20`. An 8.3-sigma OTM caplet also becomes negative.
-At 10 sigma the values are inflated by roughly 103 times. Both an independent
-`erfc` tail formula and QuantLib agree on the tiny positive values; the
-current `erf` CDF and `1-CDF` subtract near-equal floating-point values.
+Before the fix, with strike -2% and normal standard deviation 10bp, an
+eight-sigma OTM floorlet returned `-2.7679943466385835e-19` in rate units;
+the correct positive value is about `7.55026241194e-20`. An 8.3-sigma OTM
+caplet also became negative. At ten sigma the values were inflated by
+roughly 103 times. The cancellation came from the rounded `erf` CDF and
+`1-CDF`, not from a negative mathematical option price. The ordinary cash
+error is tiny, but it violates the long-option payoff bound.
 
-The monetary error is negligible on ordinary portfolios (about `3.5e-10`
-currency units even for a 1bn notional and unit accrual in the first example),
-but negative long-option values violate the payoff bound. Use a stable tail
-CDF (`erfc` or normal survival), evaluate OTM sides without subtracting from
-one, and retain explicit zero-vol intrinsic and parity limits. Do not introduce
-blanket payoff clipping as a substitute for testing the correct tail value.
-Re-run the independent optionlet tail gate and existing cap/floor parity tests.
+The common normal unit pricing kernel now calculates the same time value
+for both option directions, then adds the appropriate signed intrinsic.
+Write `x = |F-K|/s` for positive standard deviation `s`. For moderate
+moneyness, the OTM premium is
+`s * (phi(x) - x*erfc(x/sqrt(2))/2)`. The survival function does not
+subtract a near-unit CDF from one. For `x >= 12`, the equivalent positive
+integral is
+
+```
+s * phi(x)/x^2 * integral_0^infinity y exp(-y - y^2/(2*x^2)) dy.
+```
+
+The normalized integral is evaluated in a 16-term polynomial in
+`1/x^2`, from the alternating Taylor expansion of the second exponential.
+The integrated remainder is bounded by `33!!/x^32 <= 1.86e-16` at
+`x >= 12`; the remaining density and scale combine in log space before
+exponentiation, avoiding premature density underflow. This is not a clamp.
+Only representable numerical underflow can produce an OTM zero. Exact zero
+volatility gives intrinsic; arbitrarily small positive volatility at the
+money retains the normal time value.
+
+The resolved capfloor kernel, scalar normal swaption calibration and
+independent raw-source capfloor valuation share this formula. A separate
+96-node Gauss-Legendre quadrature integrates the positive expression on
+`[0,64]`; the discarded tail is less than `1.1e-26` in normalized
+integral units. The audit covers both sides from five to 37 sigmas:
+all 20 cases pass, maximum relative error `8.83e-13`, including the
+previously negative values. The vector/scalar tests also cover the
+12-sigma numerical transition, negative rates, put-call parity, exact zero
+and positive tiny volatility, and a scaled example with an underflowing
+density but representable premium. Existing core normal-option pricing and
+LGM calibration tests pass; this is a numerical edge proof, not a new
+full native portfolio parity gate.

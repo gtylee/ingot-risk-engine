@@ -114,14 +114,18 @@ def _exact_factors():
 def _optionlet_tails():
     rows = []
     s,k = .001,-.02
-    for z in (5.,7.,7.5,8.,8.3,10.,20.,37.):
+    nodes, weights = np.polynomial.legendre.leggauss(96)
+    y, w = 32*(nodes+1), 32*weights
+    for z in (5.,7.,7.5,8.,8.3,10.,12.,20.,30.,37.):
         for call in (True,False):
             forward = k + (-z if call else z)*s
             exact_z = abs(forward-k)/s
-            stable = s*(exp(-exact_z**2/2)/sqrt(2*pi)-exact_z*.5*erfc(exact_z/sqrt(2)))
+            # Independent positive OTM integral, without subtracting density/CDF.
+            integral = np.dot(w, y*np.exp(-y-y*y/(2*exact_z*exact_z)))
+            stable = s*exp(-exact_z**2/2)/sqrt(2*pi)/exact_z**2*integral
             expected = ql.bachelierBlackFormula(ql.Option.Call if call else ql.Option.Put,k,forward,s)
             result = float(bachelier_optionlet_unit_value(forward,k,s,call))
-            error = abs(result-stable)/max(stable,1e-300)
+            error = abs(result-stable)/stable
             rows.append(dict(z=z, option="call" if call else "put",forward=forward,strike=k,stddev=s,
                 expected_stable=stable, expected_ql=expected, actual=result, relative_error=error,
                 status="PASS" if result>=0 and error<=1e-7 else "FAIL"))

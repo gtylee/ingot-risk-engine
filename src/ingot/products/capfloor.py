@@ -8,6 +8,7 @@ from math import isfinite
 import QuantLib as ql
 
 from ingot.conventions.indices import IndexOverrideSpec, make_index
+from ingot.products.normal_option import bachelier_unit_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,19 +111,7 @@ class CapFloorPrice:
 def bachelier_optionlet_unit_value(forward, strike: float, stddev: float,
                                    call: bool):
     """Unit Bachelier payoff for scalar or vector forwards, in rate units."""
-    import numpy as np
-
-    forward = np.asarray(forward, dtype=float)
-    if not isfinite(strike) or not isfinite(stddev) or stddev < 0:
-        raise ValueError("strike and nonnegative standard deviation must be finite")
-    if stddev == 0:
-        return np.maximum(forward - strike, 0.0) if call else np.maximum(strike - forward, 0.0)
-    from math import erf, sqrt
-    z = (forward - strike) / stddev
-    cdf = .5 * (1.0 + np.vectorize(erf)(z / sqrt(2.0)))
-    density = np.exp(-.5 * z * z) / sqrt(2.0 * 3.141592653589793)
-    return ((forward - strike) * cdf + stddev * density if call else
-            (strike - forward) * (1.0 - cdf) + stddev * density)
+    return bachelier_unit_value(forward, strike, stddev, call)
 
 
 def capfloor_forward_from_bonds(projection_basis: float, value_bond,
