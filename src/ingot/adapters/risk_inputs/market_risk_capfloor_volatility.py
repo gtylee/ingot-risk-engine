@@ -12,6 +12,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar, _day_counter, _market_quotes, _one, _period
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.adapters.ore_capfloor_vol import CapFloorQuoteSelection
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.market_risk_fx_volatility import _csv
 from ingot.adapters.risk_inputs.ore_cross_currency_dependencies import build_dependencies
@@ -133,7 +134,22 @@ def _source_surface(scope, raw, currency, index_name):
     expiries=_csv(_one(config,"Tenors"),"source term expiries")
     strikes=_ordered_numbers(_one(config,"Strikes"),"source term strikes")
     tenor=str(index.tenor())
-    keys=tuple(f"CAPFLOOR/RATE_NVOL/{currency}/{expiry}/{tenor}/0/0/{strike:g}" for expiry in expiries for strike in strikes)
+    # Share the ordinary source closure's strict decoder. The exact market
+    # IDs are retained even if an absolute quote explicitly names its index.
+    selection=CapFloorQuoteSelection(currency,index_name,tenor,frozenset(expiries),frozenset(strikes))
+    by_coordinate={}
+    asof_text=request.context.asof.strftime("%Y%m%d")
+    for line in request.market_data_file.read_text(encoding="utf-8").splitlines():
+        fields=line.partition("#")[0].split()
+        if len(fields)!=3 or fields[0]!=asof_text:
+            continue
+        coordinate=selection.coordinate(fields[1])
+        if coordinate is not None:
+            if coordinate in by_coordinate:
+                raise UnsupportedSensitivityError("duplicate selected source cap/floor quote coordinate")
+            by_coordinate[coordinate]=fields[1]
+    selection.validate_quotes(by_coordinate.values())
+    keys=tuple(by_coordinate[expiry,strike] for expiry in expiries for strike in strikes)
     actual=_market_quotes(request.market_data_file,request.context.asof,set(keys))
     term_vols=tuple(tuple(actual[keys[i*len(strikes)+j]] for j in range(len(strikes))) for i in range(len(expiries)))
     calendar=_calendar(_one(config,"Calendar")); dc=_day_counter(_one(config,"DayCounter"))

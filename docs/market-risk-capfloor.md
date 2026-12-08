@@ -68,3 +68,15 @@ placeholder output. Consumers must call `build_market_risk_capfloor_par` and
 use its coupled block, or merge that block with the other source-identical
 mixed-asset par contributions. Do not publish the raw placeholder as native
 term-volatility par conversion.
+
+### Exact normal volatility quote identity
+
+The ordinary quote closure, normal optionlet bootstrap and configured
+MarketRisk cubic source all use one decoder for ORE normal cap/floor quotes.
+A selected absolute strike has explicit `0/0` ATM/relative flags, with the
+source index tenor and optional exact named index. Invalid modes (ATM,
+relative, malformed flags) are rejected, not mapped to an absolute strike;
+ATM surface requests remain unsupported until their distinct calibration
+semantics are implemented. Explicit index mismatch, currency mismatch,
+non-native compact quote syntax and duplicate economic coordinates also
+fail closed. A surface identifier itself does not imply its currency.

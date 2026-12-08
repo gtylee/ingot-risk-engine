@@ -5,6 +5,7 @@ from math import isfinite
 from typing import Mapping
 import QuantLib as ql
 from ingot.errors import UnsupportedInputError
+from ingot.conventions.indices import resolve_index
 from .conventions import _period
 
 
@@ -31,10 +32,16 @@ class CapFloorCalibrationSpec:
             object.__setattr__(self, name, value.strip())
         if self.settlement_days < 0:
             raise ValueError("settlement_days must be non-negative")
-        quote_ccy = (self.quote_currency or self.curve_id[:3]).strip().upper()
-        if len(quote_ccy) != 3 or not quote_ccy.isalpha():
-            raise ValueError("quote_currency must be a three-letter currency code")
+        try:
+            index = resolve_index(self.index, tenor=self.rate_period)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"invalid cap/floor quote index/tenor: {exc}") from exc
+        quote_ccy = (self.quote_currency or index.currency).strip().upper()
+        if quote_ccy != index.currency or index.overnight:
+            raise UnsupportedInputError("cap/floor quote currency and term index must agree")
         object.__setattr__(self, "quote_currency", quote_ccy)
+        if type(self.include_atm) is not bool or self.include_atm:
+            raise UnsupportedInputError("ATM cap/floor quotes are outside the absolute-strike closure")
         if self.input_type.strip().lower() not in {"termvolatilities", "term volatilities"}:
             raise UnsupportedInputError("only configured cap/floor term volatilities are supported")
         if self.volatility_type.strip().lower() != "normal":
@@ -43,39 +50,61 @@ class CapFloorCalibrationSpec:
             raise UnsupportedInputError("cap/floor volatilities must interpolate on optionlet volatilities")
 
 
+def decode_normal_capfloor_quote(quote_id: str, *, currency: str, index: str,
+                                 rate_period: str) -> tuple[str,float] | None:
+    """Decode selected normal vol coordinates without changing their meaning.
+
+    ORE's market datum parser accepts a term and index tenor, optionally an
+    explicit index name, then ATM flag, relative-strike flag and strike. This
+    bounded surface accepts only absolute strikes (`0/0`) with no cap/floor
+    direction suffix. A compact synthetic key is not an ORE term-vol quote.
+    Other currency/tenor families are unselected; malformed or different-index
+    quotes in the selected family must never masquerade as valid strikes.
+    """
+    if not isinstance(quote_id,str):
+        raise UnsupportedInputError("cap/floor quote identity must be a string")
+    parts=quote_id.strip().upper().split("/")
+    if parts[:3] != ["CAPFLOOR","RATE_NVOL",currency.upper()]:
+        return None
+    if len(parts) not in {8,9} or parts[-1] in {"C","F"}:
+        raise UnsupportedInputError(f"unsupported cap/floor quote layout {quote_id!r}")
+    offset=int(len(parts)==9)
+    expiry,period=parts[3+offset:5+offset]
+    if period!=rate_period.upper():
+        return None
+    if offset and parts[3]!=index.upper():
+        raise UnsupportedInputError(f"cap/floor quote index {parts[3]!r} differs from selected {index!r}")
+    if parts[5+offset:7+offset]!=["0","0"]:
+        raise UnsupportedInputError(f"cap/floor quote must use explicit absolute 0/0 flags: {quote_id!r}")
+    try:
+        _period(expiry)
+        strike=float(parts[7+offset])
+    except (ValueError,RuntimeError) as exc:
+        raise UnsupportedInputError(f"invalid cap/floor quote coordinate {quote_id!r}") from exc
+    if not isfinite(strike):
+        raise UnsupportedInputError(f"nonfinite selected cap/floor quote strike {quote_id!r}")
+    return expiry,strike
+
+
 def _quote_rows(snapshot: object, spec: CapFloorCalibrationSpec) -> tuple[list[str], dict[str, dict[float, tuple[float, str]]]]:
     values: Mapping[str, float] = getattr(snapshot, "quote_values")
-    prefix = f"CAPFLOOR/RATE_NVOL/{spec.quote_currency}/"
     rows: dict[str, dict[float, tuple[float, str]]] = {}
     for quote_id, value in values.items():
-        key = quote_id.strip().upper()
-        if not key.startswith(prefix):
+        coordinate=decode_normal_capfloor_quote(quote_id,currency=spec.quote_currency,
+                                               index=spec.index,rate_period=spec.rate_period)
+        if coordinate is None:
             continue
-        parts = key.split("/")
-        if len(parts) not in {6, 8, 9}:
-            continue
-        expiry = parts[3]
-        period = parts[4]
-        if period != spec.rate_period.upper():
-            continue
-        if len(parts) == 6:
-            strike_txt = parts[5]
-        else:
-            # ORE standard surface quotes use two zero tags before strike;
-            # tagged ATM quotes encode ATM as final field 1.
-            is_atm = len(parts) == 9 and parts[-3] == "1" and parts[-2] == "0" and parts[-1] == "1"
-            strike_txt = "0" if is_atm else parts[-1]
+        expiry,strike=coordinate
         try:
-            strike = float(strike_txt)
-            vol = float(value)
-        except (TypeError, ValueError) as exc:
+            vol=float(value)
+        except (TypeError,ValueError) as exc:
             raise ValueError(f"invalid cap/floor quote {quote_id!r}") from exc
-        if not isfinite(strike) or not isfinite(vol) or vol < 0:
+        if not isfinite(vol) or vol < 0:
             raise ValueError(f"invalid cap/floor quote value for {quote_id!r}")
-        row = rows.setdefault(expiry, {})
+        row=rows.setdefault(expiry,{})
         if strike in row:
             raise ValueError(f"duplicate cap/floor strike {strike:g} for expiry {expiry}")
-        row[strike] = (vol, quote_id)
+        row[strike]=(vol,quote_id)
     if not rows:
         raise UnsupportedInputError(f"no selected normal cap/floor quotes for {spec.index}/{spec.rate_period}")
     def tenor_years(text: str) -> float:

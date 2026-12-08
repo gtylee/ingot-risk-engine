@@ -6,14 +6,25 @@ from math import isfinite
 import xml.etree.ElementTree as ET
 
 from ingot.capfloor import CapFloorCalibrationSpec
+from ingot.capfloor.quotes import decode_normal_capfloor_quote
+from ingot.conventions.indices import resolve_index
 from ingot.domain import CapFloorTrade, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 
 
 def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element],...]:
-    trades={trade.index.upper():trade.currency for trade in request.portfolio
-            if isinstance(trade,CapFloorTrade)}
+    trades={}
+    for trade in request.portfolio:
+        if not isinstance(trade,CapFloorTrade):
+            continue
+        try:
+            index=resolve_index(trade.index,tenor=trade.index_period)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"invalid cap/floor source index/tenor: {exc}") from exc
+        if index.overnight or index.currency!=trade.currency:
+            raise UnsupportedInputError("cap/floor source trade currency and index differ")
+        trades[index.name]=trade.currency
     if not trades:
         return ()
     root=ET.parse(request.curve_config_file).getroot()
@@ -33,6 +44,28 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element],...]
     return tuple(result)
 
 
+def _include_atm(node: ET.Element) -> bool:
+    rows=node.findall("./IncludeAtm")
+    if len(rows)>1:
+        raise UnsupportedInputError("duplicate cap/floor IncludeAtm configuration")
+    text=(rows[0].text or "").strip().casefold() if rows else "false"
+    if text not in {"true","false","y","n","1","0"}:
+        raise UnsupportedInputError("invalid cap/floor IncludeAtm flag")
+    if text in {"true","y","1"}:
+        raise UnsupportedInputError("ATM cap/floor quotes are outside the absolute-strike closure")
+    return False
+
+
+def _quote_currency(node,index,currency):
+    rows=node.findall("./Currency")
+    if len(rows)>1:
+        raise UnsupportedInputError("duplicate cap/floor quote currency configuration")
+    selected=(rows[0].text or "").strip().upper() if rows else currency
+    if selected!=currency or resolve_index(index).currency!=currency:
+        raise UnsupportedInputError("cap/floor quote currency and selected index differ")
+    return selected
+
+
 def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:
     """Read the actual selected cap/floor surface and its typed settings."""
     result: dict[str, CapFloorCalibrationSpec] = {}
@@ -44,8 +77,7 @@ def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibra
         calendar = (node.findtext("./Calendar") or "").strip()
         bdc = (node.findtext("./BusinessDayConvention") or "").strip()
         day_counter = (node.findtext("./DayCounter") or "").strip()
-        include_atm = (node.findtext("./IncludeAtm") or "false").strip().lower() in {
-            "true", "y", "1"}
+        include_atm = _include_atm(node)
         period = index.rsplit("-", 1)[-1]
         interpolate_on = (node.findtext("./InterpolateOn") or "TermVolatilities").strip()
         time_interpolation = (node.findtext("./TimeInterpolation") or "LinearFlat").strip()
@@ -63,7 +95,7 @@ def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibra
             input_type="TermVolatilities", volatility_type=volatility_type,
             interpolate_on=interpolate_on, include_atm=include_atm,
             settlement_days=int((node.findtext("./SettlementDays") or "0").strip()),
-            quote_currency=(node.findtext("./Currency") or currency).strip(),
+            quote_currency=_quote_currency(node,index,currency),
         )
     return result
 
@@ -72,30 +104,38 @@ def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibra
 class CapFloorQuoteSelection:
     """Configured raw normal-volatility quote axes for one selected surface."""
     currency: str
+    index: str
     period: str
     tenors: frozenset[str]
     strikes: frozenset[float]
-    include_atm: bool
+
+    def __post_init__(self):
+        try:
+            index=resolve_index(self.index,tenor=self.period)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"invalid cap/floor quote index/tenor: {exc}") from exc
+        if (index.overnight or index.currency!=self.currency or not self.tenors or not self.strikes
+                or any(not isfinite(k) for k in self.strikes)):
+            raise UnsupportedInputError("invalid selected absolute cap/floor quote grid or currency")
 
     def coordinate(self,quote_id: str):
-        parts=quote_id.strip().upper().split("/")
-        if (len(parts) not in {6,8,9} or parts[:3]!=["CAPFLOOR","RATE_NVOL",self.currency]
-                or parts[3] not in self.tenors or parts[4]!=self.period):
+        coordinate=decode_normal_capfloor_quote(quote_id,currency=self.currency,index=self.index,
+                                                rate_period=self.period)
+        if coordinate is None:
             return None
-        atm=len(parts)==9 and parts[-3:]==["1","0","1"]
-        if atm:
-            return (parts[3],None) if self.include_atm else None
-        strike=float(parts[-1])
-        if not isfinite(strike):
-            raise UnsupportedInputError("nonfinite selected cap/floor quote strike")
-        return (parts[3],strike) if strike in self.strikes else None
+        tenor,strike=coordinate
+        return coordinate if tenor in self.tenors and strike in self.strikes else None
 
     def validate_quotes(self,quote_ids):
-        found={coordinate for key in quote_ids if (coordinate:=self.coordinate(key)) is not None}
+        found=[]
+        for key in quote_ids:
+            coordinate=self.coordinate(key)
+            if coordinate is not None:
+                found.append(coordinate)
         required={(tenor,strike) for tenor in self.tenors for strike in self.strikes}
-        if self.include_atm:
-            required.update((tenor,None) for tenor in self.tenors)
-        if found!=required:
+        if len(found)!=len(set(found)):
+            raise UnsupportedInputError("duplicate selected cap/floor quote coordinate")
+        if set(found)!=required:
             raise UnsupportedInputError(f"missing configured normal cap/floor quotes for {self.currency}/{self.period}")
 
 
@@ -111,10 +151,10 @@ def capfloor_quote_selections(request: RunRequest) -> tuple[CapFloorQuoteSelecti
             raise UnsupportedInputError("selected cap/floor quote grid must be explicit and unique")
         if (node.findtext("VolatilityType") or "Normal").strip().casefold()!="normal":
             raise UnsupportedInputError("only selected normal cap/floor quote surfaces are supported")
-        include_atm=(node.findtext("IncludeAtm") or "false").strip().lower() in {"true","y","1"}
+        _include_atm(node)
         selections.append(CapFloorQuoteSelection(
-            (node.findtext("Currency") or currency).strip().upper(), index.rsplit("-",1)[-1],
-            frozenset(tenor_values),frozenset(strike_values),include_atm))
+            _quote_currency(node,index,currency), index, index.rsplit("-",1)[-1],
+            frozenset(tenor_values),frozenset(strike_values)))
     return tuple(selections)
 
 

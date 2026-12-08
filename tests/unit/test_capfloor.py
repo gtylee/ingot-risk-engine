@@ -208,7 +208,7 @@ def test_optionlet_stripping_resolves_non_eur_index_currency_and_factory():
     curve = ql.FlatForward(ql_asof, 0.02, ql.Actual365Fixed())
     curve.enableExtrapolation()
     quotes = {
-        f"CAPFLOOR/RATE_NVOL/GBP/{expiry}/3M/{strike}": vol
+        f"CAPFLOOR/RATE_NVOL/GBP/{expiry}/3M/0/0/{strike}": vol
         for expiry in ("1Y", "2Y", "3Y")
         for strike, vol in ((0.01, 0.01), (0.02, 0.012), (0.03, 0.016))
     }
