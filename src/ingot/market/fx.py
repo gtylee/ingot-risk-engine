@@ -136,3 +136,26 @@ def fx_spot_conversion_path_factor(
 ) -> float:
     """Convert along the shortest path through explicitly selected spot pairs."""
     return resolve_fx_spot_conversion_path(fx_spots_asof, local_currency, base_currency).factor
+
+
+def physical_fx_forward_notional(bought_currency: str, bought_amount: float,
+                                 sold_currency: str, sold_amount: float,
+                                 sold_per_bought_forward: float) -> tuple[float, str]:
+    """Native deliverable FX report notional, independent of pair spelling.
+
+    The pinned DiscountingFxForwardEngine compares its sold-currency
+    amount with the bought-currency amount converted at the fair forward
+    rate (currency sold per currency bought). Return the larger economic
+    leg in its original currency; the native strict comparison picks the
+    bought leg on a tie. The reporting currency affects only the later
+    spot conversion of this selected amount, never the leg choice.
+    """
+    if (bought_currency == sold_currency
+            or any(not isfinite(value) or value <= 0 for value in (
+                bought_amount, sold_amount, sold_per_bought_forward))):
+        raise ValueError("physical FX report notional requires distinct currencies and positive finite inputs")
+    converted = bought_amount * sold_per_bought_forward
+    if not isfinite(converted):
+        raise ValueError("converted FX forward notional is nonfinite")
+    return ((sold_amount, sold_currency) if sold_amount > converted
+            else (bought_amount, bought_currency))

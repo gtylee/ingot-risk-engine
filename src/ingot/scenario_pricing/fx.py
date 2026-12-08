@@ -9,6 +9,7 @@ import numpy as np
 
 from ingot.curve_views import curve_fingerprint
 from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.market.fx import physical_fx_forward_notional
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation import DiscountCurve, ScenarioPaths
 
@@ -109,11 +110,6 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
     settlement = evaluated.maturity
     if settlement <= dates[0] or settlement < trade.maturity or settlement not in dates:
         raise ValueError("FX settlement must be after as-of and on the exact scenario grid")
-    if (evaluated.npv_currency != trade.sold_currency
-            or evaluated.notional_currency != min(currencies)
-            or evaluated.notional != (trade.bought_amount if trade.bought_currency == min(currencies)
-                                      else trade.sold_amount)):
-        raise ValueError("evaluated FX contract metadata differs from contractual legs")
     maturity_index = dates.index(settlement)
     maturity_time = paths.grid.model_times[maturity_index]
     spot = paths.fx_spots[pair]
@@ -130,6 +126,14 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
         if not np.isclose(discount, curves[currency].discount(maturity_time),
                           rtol=1e-12, atol=0):
             raise ValueError("evaluated FX discount factor differs from scenario curve")
+
+    expected_notional = physical_fx_forward_notional(
+        trade.bought_currency, trade.bought_amount, trade.sold_currency, trade.sold_amount,
+        evaluated.traded_fx_spot * evaluated.bought_discount_factor / evaluated.sold_discount_factor,
+    )
+    if (evaluated.npv_currency != trade.sold_currency
+            or (evaluated.notional, evaluated.notional_currency) != expected_notional):
+        raise ValueError("evaluated FX contract metadata differs from contractual legs")
 
     shape = spot.shape
     values = np.zeros(shape)

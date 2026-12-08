@@ -9,7 +9,7 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly, Exp
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
 from ingot.domain import EvaluatedFXForward, FXForward, RunRequest
 from ingot.market_types import BuiltMarket
-from ingot.market.fx import fx_spot_conversion_factor
+from ingot.market.fx import fx_spot_conversion_factor, physical_fx_forward_notional
 from ingot.adapters.report_inputs.exposure_fx_source import _market_fx_to_base, _required_text, _source_pay_date
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _EXPOSURE_FX_SOURCE_SHA256
 
@@ -82,20 +82,22 @@ def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXF
         ql_pay = ql.Date(pay_date.day, pay_date.month, pay_date.year)
         bought_df = float(market.discount_curves[trade.bought_currency].discount(ql_pay))
         sold_df = float(market.discount_curves[trade.sold_currency].discount(ql_pay))
-        notional_currency = min(trade.bought_currency, trade.sold_currency)
-        notional = trade.bought_amount if trade.bought_currency == notional_currency else trade.sold_amount
+        traded_spot = fx_spot_conversion_factor(
+            market.fx_spots_asof, trade.bought_currency, trade.sold_currency)
+        if pay_date == request.context.asof:
+            # The source default same-day event has already occurred;
+            # FxForward::notional() uses its physical sold-leg fallback.
+            notional, notional_currency = trade.sold_amount, trade.sold_currency
+        else:
+            notional, notional_currency = physical_fx_forward_notional(
+                trade.bought_currency, trade.bought_amount,
+                trade.sold_currency, trade.sold_amount, traded_spot * bought_df / sold_df)
         result.append(EvaluatedFXForward(
-            trade.trade_id,
-            bought_df,
-            sold_df,
+            trade.trade_id, bought_df, sold_df,
             _market_fx_to_base(market, trade.bought_currency),
             _market_fx_to_base(market, trade.sold_currency),
-            trade.sold_currency,
-            notional_currency,
-            notional,
-            pay_date,
-            bought_fx_to_sold=fx_spot_conversion_factor(
-                market.fx_spots_asof, trade.bought_currency, trade.sold_currency),
+            trade.sold_currency, notional_currency, notional, pay_date,
+            bought_fx_to_sold=traded_spot,
         ))
     return tuple(result)
 

@@ -18,7 +18,8 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket
-from ingot.market.fx import fx_spot_conversion_factor, fx_spot_conversion_path_factor
+from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_factor,
+                             physical_fx_forward_notional)
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, ql_ibor_coupon_projection_period, raw_fixing
 from ingot.conventions.indices import make_index
@@ -95,14 +96,17 @@ def evaluate_cashflows(
                     if not curve_id or ccy not in market.discount_curves:
                         raise UnsupportedInputError(f"no supported discount curve for FX currency {ccy}")
                     factors[ccy] = market.discount_curves[ccy].discount(maturity)
-                notional_currency = min(trade.bought_currency, trade.sold_currency)
-                notional = trade.bought_amount if trade.bought_currency == notional_currency else trade.sold_amount
+                traded_spot = fx_spot_conversion_path_factor(
+                    fx_spots_asof, trade.bought_currency, trade.sold_currency)
+                fair_forward = traded_spot * factors[trade.bought_currency] / factors[trade.sold_currency]
+                notional, notional_currency = physical_fx_forward_notional(
+                    trade.bought_currency, trade.bought_amount,
+                    trade.sold_currency, trade.sold_amount, fair_forward)
                 flows.append(EvaluatedFXForward(
                     trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
                     fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
                     trade.sold_currency, notional_currency, notional, value_date,
-                    bought_fx_to_sold=fx_spot_conversion_path_factor(
-                        fx_spots_asof, trade.bought_currency, trade.sold_currency),
+                    bought_fx_to_sold=traded_spot,
                 ))
                 continue
             for leg_no, leg in enumerate(trade.legs):

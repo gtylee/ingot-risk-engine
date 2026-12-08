@@ -36,6 +36,7 @@ from ingot.adapters.report_inputs.curvebuilding_discountratio_contracts import (
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.domain import EvaluatedFXForward, FXForward, PricingResult, ValuationContext
 from ingot.market_types import BuiltMarket
+from ingot.market.fx import physical_fx_forward_notional
 from ingot.pricing import price
 from ingot.reports.ore_csv import _render_npv
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
@@ -344,14 +345,12 @@ def build_curvebuilding_discountratio_example(
             raise UnsupportedDiscountRatioExample(
                 f"FX forward {trade.trade_id} lacks a selected bought/sold spot binding"
             )
-        # FxForward::build orders nominal1 as bought and nominal2 as sold.
-        fair_forward = spot_bought_sold * sold_df / bought_df
-        if not isfinite(fair_forward) or fair_forward <= 0:
-            raise UnsupportedDiscountRatioExample(f"FX forward {trade.trade_id} has an invalid fair rate")
-        if trade.bought_amount > trade.sold_amount * fair_forward:
-            notional, notional_currency = trade.bought_amount, trade.bought_currency
-        else:
+        if pay_date == asof:
             notional, notional_currency = trade.sold_amount, trade.sold_currency
+        else:
+            notional, notional_currency = physical_fx_forward_notional(
+                trade.bought_currency, trade.bought_amount, trade.sold_currency,
+                trade.sold_amount, spot_bought_sold * bought_df / sold_df)
         evaluated.append(EvaluatedFXForward(
             trade.trade_id, bought_df, sold_df,
             fx_to_base[trade.bought_currency], fx_to_base[trade.sold_currency],

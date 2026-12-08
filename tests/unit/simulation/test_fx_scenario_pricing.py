@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 from math import exp
 from pathlib import Path
@@ -10,6 +11,7 @@ from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market, compile_source_cashflows
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.market.fx import physical_fx_forward_notional
 from ingot.scenario_pricing import path_fx_rate, price_fx_forward_paths
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
@@ -57,10 +59,12 @@ def _run(dates, vols=((), (0.0,)), *, path_count=8, seed=71):
 
 
 def _evaluated(trade, curves):
-    notional_currency = min(trade.bought_currency, trade.sold_currency)
-    notional = (trade.bought_amount if trade.bought_currency == notional_currency
-                else trade.sold_amount)
     t = _time(SETTLEMENT)
+    traded = SPOT if trade.bought_currency == "GBP" else 1.0 / SPOT
+    notional, notional_currency = physical_fx_forward_notional(
+        trade.bought_currency, trade.bought_amount, trade.sold_currency, trade.sold_amount,
+        traded * curves[trade.bought_currency].discount(t) / curves[trade.sold_currency].discount(t),
+    )
     return EvaluatedFXForward(
         trade.trade_id,
         curves[trade.bought_currency].discount(t),
@@ -126,6 +130,12 @@ def test_signed_fx_settlement_legs_reconcile_t0_and_clear_exposure(buy_foreign):
              FXForward("F", "C", "N", date(2025, 12, 30), "USD", 1_300_000.,
                        "GBP", 1_000_000.))
     evaluated = _evaluated(trade, curves)
+    # The USD obligation is larger at the fair rate in both directions;
+    # lexical-min GBP is not the native economic report notional.
+    assert (evaluated.notional, evaluated.notional_currency) == (1_300_000., "USD")
+    invalid = replace(evaluated, notional_currency="GBP", notional=1_000_000.)
+    with pytest.raises(ValueError, match="metadata"):
+        price_fx_forward_paths(trade, invalid, paths, curves)
     result = price_fx_forward_paths(trade, evaluated, paths, curves)
     independent_t0 = ((trade.bought_amount * evaluated.bought_discount_factor
                        * evaluated.bought_fx_to_base

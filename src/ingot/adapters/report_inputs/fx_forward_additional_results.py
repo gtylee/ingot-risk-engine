@@ -6,7 +6,7 @@ from typing import Sequence
 
 from ingot.domain import EvaluatedFXForward, FXForward
 from ingot.market_types import BuiltMarket
-from ingot.market.fx import fx_spot_conversion_factor
+from ingot.market.fx import fx_spot_conversion_factor, physical_fx_forward_notional
 from ingot.reports.additional_result_schema import (
     AdditionalResultsEventContext, AdditionalTradeResults,
 )
@@ -142,10 +142,8 @@ def populate_fx_forward_additional_results(
     settlement_discount = sold_far / sold_near
     if not isfinite(fair_forward) or fair_forward <= 0:
         raise ValueError("FX fair forward rate must be positive and finite")
-    if trade.sold_amount > trade.bought_amount * fair_forward:
-        current_notional, notional_currency = trade.sold_amount, sold
-    else:
-        current_notional, notional_currency = trade.bought_amount, bought
+    current_notional, notional_currency = physical_fx_forward_notional(
+        bought, trade.bought_amount, sold, trade.sold_amount, fair_forward)
 
     instrument_results = {
         "fairForwardRate": fair_forward,

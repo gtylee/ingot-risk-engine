@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, timedelta
 from math import exp
 
@@ -104,7 +105,10 @@ def test_stochastic_deliverable_forward_settlement_and_deflation():
     settlement=paths.grid.calendar_dates[-1]
     trade=FXForward("fx1","cp","net",settlement,"USD",1e6,"EUR",1.1e6)
     evaluated=EvaluatedFXForward("fx1",curves["USD"].discount(2.),
-                                 curves["EUR"].discount(2.),1.09,1.,"EUR","EUR",1.1e6,settlement)
+                                 curves["EUR"].discount(2.),1.09,1.,"EUR","USD",1e6,settlement)
+    invalid=replace(evaluated,notional_currency="EUR",notional=1.1e6)
+    with pytest.raises(ValueError,match="metadata"):
+        price_domestic_fx_forward(trade,invalid,paths,params.ir_params,curves)
     values=price_domestic_fx_forward(trade,evaluated,paths,params.ir_params,curves)
     target=1e6*1.09*curves["USD"].discount(2.)-1.1e6*curves["EUR"].discount(2.)
     assert np.allclose(values.marks[0],target,atol=1e-10)

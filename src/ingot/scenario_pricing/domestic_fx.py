@@ -9,6 +9,7 @@ import numpy as np
 
 from ingot.curve_views import curve_fingerprint
 from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.market.fx import physical_fx_forward_notional
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.domestic_paths import DomesticGaussianPaths
 from ingot.simulation.lgm import DiscountCurve, LGM1F, LGMParams, parameter_fingerprint
@@ -59,11 +60,6 @@ def price_domestic_fx_forward(trade: FXForward, evaluated: EvaluatedFXForward,
     settlement = evaluated.maturity
     if settlement <= dates[0] or settlement < trade.maturity or settlement not in dates:
         raise ValueError("resolved settlement must be after as-of and on the grid")
-    if (evaluated.npv_currency != trade.sold_currency
-            or evaluated.notional_currency != min(currencies)
-            or evaluated.notional != (trade.bought_amount if trade.bought_currency == min(currencies)
-                                      else trade.sold_amount)):
-        raise ValueError("evaluated contract metadata differs from contractual legs")
     index = dates.index(settlement)
     maturity = paths.grid.model_times[index]
     for position, currency in enumerate((domestic, foreign)):
@@ -81,6 +77,14 @@ def price_domestic_fx_forward(trade: FXForward, evaluated: EvaluatedFXForward,
     domestic_per_foreign = traded_spot if foreign == trade.bought_currency else 1.0 / traded_spot
     if not np.isclose(domestic_per_foreign, spot0, rtol=1e-12, atol=0):
         raise ValueError("evaluated FX spot differs from path orientation")
+    expected_notional = physical_fx_forward_notional(
+        trade.bought_currency, trade.bought_amount, trade.sold_currency, trade.sold_amount,
+        evaluated.traded_fx_spot * evaluated.bought_discount_factor / evaluated.sold_discount_factor,
+    )
+    if (evaluated.npv_currency != trade.sold_currency
+            or (evaluated.notional, evaluated.notional_currency) != expected_notional):
+        raise ValueError("evaluated FX contract metadata differs from contractual legs")
+
     def signed_amount(currency):
         return ((trade.bought_amount if trade.bought_currency == currency else 0.)
                 - (trade.sold_amount if trade.sold_currency == currency else 0.))
