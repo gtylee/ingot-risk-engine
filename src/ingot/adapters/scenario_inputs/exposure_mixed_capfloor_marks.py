@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import QuantLib as ql
 
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_mixed_capfloor_portfolio
 from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
@@ -19,14 +18,15 @@ def price_exposure_mixed_capfloor(run):
     market = run.calibrated_run.pricing_market
     book = compile_mixed_capfloor_portfolio(assembly)
     surfaces = resolve_exposure_optionlets(assembly, book.path_contracts)
-    observed = parse_global_fixings(assembly.source_files["fixingDataFile"].read_text())
+    observed = book.observed_fixings
     by_index = {}
     result, maturities = {}, {}
     for contract in book.path_contracts:
         index = contract.index_name
         if index not in by_index:
             by_index[index] = LgmIndexFixings(market,index,make_index(index,override=contract.index_override),
-                {day: value for (name,day),value in observed.items() if name == index and day <= assembly.asof})
+                {day: value for (name,day),value in observed.items() if name == index and day <= assembly.asof},
+                asof_update_policy="scenario_backfill")
         schedule = ql.Schedule(ql.Date.from_date(contract.start), ql.Date.from_date(contract.end),
             ql.Period(contract.tenor), contract.calendar, contract.schedule_convention,
             contract.term_convention, contract.schedule_rule, contract.end_of_month)

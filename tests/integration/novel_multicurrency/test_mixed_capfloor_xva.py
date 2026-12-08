@@ -114,3 +114,64 @@ def test_mixed_capfloor_irs_rejects_non_at_par_curve_source(original_sources,tmp
     assert not (case/"Output/npv.csv").exists()
     receipt=json.loads((case/"Output/ingot_original_report_manifest.json").read_text())
     assert not receipt["complete"] and receipt["computed_report_files"]==[]
+
+
+def test_mixed_capfloor_implied_today_discards_raw_today_fixing(original_sources,tmp_path):
+    """CSVLoader drops supplied today's fixing under implyTodaysFixings=Y."""
+    candidate=_mixed_stage(original_sources,tmp_path/"candidate")
+    entrypoint=candidate/"Input/ore.xml"
+    tree=ET.parse(entrypoint)
+    _set(tree.getroot(),"Setup/Parameter[@name='implyTodaysFixings']","Y")
+    tree.write(entrypoint)
+    path=candidate.parent/"Input/fixings_20160205.txt"
+    old=path.read_text()
+    assert not any(line.split()[:2]==["2016-02-05","USD-LIBOR-3M"] for line in old.splitlines())
+    # A genuine changed raw observation, well in the money for the short cap;
+    # no changes to the source model, curve quotes, schedules or scenario grid.
+    path.write_text(old.rstrip()+"\n2016-02-05 USD-LIBOR-3M 0.04\n")
+    shutil.copytree(tmp_path/"candidate",tmp_path/"native")
+    native=tmp_path/"native/Examples/Case"
+    assert _raw_hashes(candidate)==_raw_hashes(native)
+    actual=_execute(candidate); expected=_execute(native,native=True)
+    assert actual.returncode==expected.returncode==0,(actual.stdout,expected.stdout)
+    assert _raw_hashes(candidate)==_raw_hashes(native)
+    ordinary=_rows(candidate,"flows.csv",FLOW_KEYS)
+    expected_fixing = "0.0079610000"
+    assert ordinary[("Option-Cap","0","1")]["fixingValue"]==expected_fixing
+    assert ordinary[("Option-Floor","0","1")]["fixingValue"]==expected_fixing
+    assert _rows(candidate,"npv.csv",("#TradeId",))==_rows(native,"npv.csv",("#TradeId",))
+    rows,_=_matching_cells(candidate,native,"rawcube.csv",("#Id","DateIndex","Sample","Depth"),{"Value":.000101})
+    assert len(rows)==15555
+    assert _rows(candidate,"xva.csv",("#TradeId","NettingSetId"))==_rows(native,"xva.csv",("#TradeId","NettingSetId"))
+    assert json.loads((candidate/"Output/ingot_original_report_manifest.json").read_text())["complete"]
+
+
+def test_mixed_capfloor_loaded_today_requires_fixing_aware_calibration(original_sources,tmp_path):
+    """Native accepts a changed observed fixing, while the bounded lane rejects it.
+
+    A moderately changed observation (not the deliberately extreme ignored-Y
+    observation) also changes native curve/volatility helper calibration.
+    Do not publish otherwise plausible XVA from an unmodified curve closure.
+    """
+    candidate=_mixed_stage(original_sources,tmp_path/"candidate")
+    entrypoint=candidate/"Input/ore.xml"
+    tree=ET.parse(entrypoint)
+    _set(tree.getroot(),"Setup/Parameter[@name='implyTodaysFixings']","N")
+    tree.write(entrypoint)
+    path=candidate.parent/"Input/fixings_20160205.txt"
+    old=path.read_text()
+    assert not any(line.split()[:2]==["2016-02-05","USD-LIBOR-3M"] for line in old.splitlines())
+    path.write_text(old.rstrip()+"\n2016-02-05 USD-LIBOR-3M 0.0085\n")
+    shutil.copytree(tmp_path/"candidate",tmp_path/"native")
+    native=tmp_path/"native/Examples/Case"
+    assert _raw_hashes(candidate)==_raw_hashes(native)
+    actual=_execute(candidate); expected=_execute(native,native=True)
+    assert expected.returncode==0,expected.stdout+expected.stderr
+    assert len(_rows(native,"npv.csv",("#TradeId",)))==3
+    assert len(_rows(native,"xva.csv",("#TradeId","NettingSetId")))==5
+    assert _rows(native,"flows.csv",FLOW_KEYS)[("Option-Cap","0","1")]["fixingValue"]=="0.0085000000"
+    assert _raw_hashes(candidate)==_raw_hashes(native)
+    assert actual.returncode!=0 and "fixing-aware calibration" in actual.stdout+actual.stderr
+    assert not (candidate/"Output/npv.csv").exists() and not (candidate/"Output/rawcube.csv").exists()
+    receipt=json.loads((candidate/"Output/ingot_original_report_manifest.json").read_text())
+    assert not receipt["complete"] and receipt["computed_report_files"]==[]

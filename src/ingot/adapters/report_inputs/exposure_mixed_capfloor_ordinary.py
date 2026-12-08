@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_mixed_capfloor_portfolio
 from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
@@ -30,7 +29,7 @@ def build_mixed_capfloor_ordinary_artifacts(source, *, assembly=None):
     context = ValuationContext(assembly.asof,assembly.report_request.base_currency)
     source_surfaces = {name:surface.ordinary_surface() for name,surface in selected.items()}
     cap_market = CapFloorMarket(source_surfaces,{name:surf.provenance for name,surf in source_surfaces.items()})
-    history = parse_global_fixings(assembly.source_files["fixingDataFile"].read_text())
+    history = result.observed_fixings
     overrides = {cap.index_name:cap.index_override for cap in result.path_contracts if cap.index_override is not None}
     market = BuiltMarket(context.asof,context.base_currency,role.discount_curves,role.index_curves,
         {(name[:3],name[3:]):spot for name,spot in role.fx_spots.items()},history,{},overrides)

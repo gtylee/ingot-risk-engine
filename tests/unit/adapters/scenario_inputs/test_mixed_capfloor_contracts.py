@@ -76,3 +76,52 @@ def test_mixed_capfloor_and_irs_guard_precedes_compilation_and_calibration(tmp_p
         compile_mixed_capfloor_portfolio(assembly)
     with pytest.raises(UnsupportedInputError, match=error):
         linear.build_exposure_linear_calibrated_run(ore)
+
+
+def test_asof_fixing_policy_distinguishes_loaded_t0_and_scenario_backfill():
+    import numpy as np
+    from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
+
+    asof, update = date(2016, 2, 5), date(2016, 5, 6)
+    prior = date(2016, 2, 4)
+    name = "USD-LIBOR-3M"
+    forecasts = {asof: np.array([.007, .007]), update: np.array([.02, .03])}
+    market = SimpleNamespace(projection_curves={name:SimpleNamespace(currency="USD")},
+        paths=SimpleNamespace(grid=SimpleNamespace(calendar_dates=(asof,update,date(2016,8,5))),path_ids=(0,1)),
+        forward_rate=lambda name,today,*args:forecasts[today])
+    index = ql.USDLibor(ql.Period("3M"))
+    history = {prior: .012, asof: .04}
+    native = LgmIndexFixings(market,name,index,history,asof_update_policy="scenario_backfill")
+    frozen = LgmIndexFixings(market,name,index,history)
+    period = (date(2016,2,9),date(2016,5,9),.25)
+    np.testing.assert_array_equal(native.rate(asof,asof,*period), [.04,.04])
+    np.testing.assert_array_equal(native.rate(update,asof,*period), [.02,.03])
+    np.testing.assert_array_equal(native.rate(update,prior,*period), [.012,.012])
+    np.testing.assert_array_equal(frozen.rate(update,asof,*period), [.04,.04])
+    absent = LgmIndexFixings(market,name,index,{prior:.012},asof_update_policy="scenario_backfill")
+    np.testing.assert_array_equal(absent.rate(asof,asof,*period), [.007,.007])
+    np.testing.assert_array_equal(absent.rate(update,asof,*period), [.02,.03])
+    with pytest.raises(ValueError, match="unsupported as-of fixing update policy"):
+        LgmIndexFixings(market,name,index,history,asof_update_policy="invented")
+
+
+@pytest.mark.parametrize("flag,include_today", [("Y",False),("N",True),("true",False),("false",True)])
+def test_mixed_source_loader_filters_todays_fixings_according_to_config(tmp_path,flag,include_today):
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import load_mixed_exposure_fixings
+    ore=tmp_path/"ore.xml"
+    ore.write_text(f'<ORE><Setup><Parameter name="implyTodaysFixings">{flag}</Parameter></Setup></ORE>')
+    fix=tmp_path/"fixings.txt"
+    fix.write_text("2016-02-04 USD-LIBOR-3M .007\n2016-02-05 USD-LIBOR-3M .04\n2016-02-08 USD-LIBOR-3M .08\n")
+    asof=date(2016,2,5)
+    assembly=SimpleNamespace(asof=asof,entrypoint=ore,source_files={"fixingDataFile":fix},
+                             assert_sources_unchanged=lambda:None)
+    expected={("USD-LIBOR-3M",date(2016,2,4)):.007}
+    if include_today:
+        with pytest.raises(UnsupportedInputError,match="fixing-aware calibration"):
+            load_mixed_exposure_fixings(assembly)
+        # N remains valid without an observed as-of fixing.
+        fix.write_text("2016-02-04 USD-LIBOR-3M .007\n")
+    assert load_mixed_exposure_fixings(assembly)==expected
+    ore.write_text('<ORE><Setup><Parameter name="fixingCutOffDate">2016-02-08</Parameter></Setup></ORE>')
+    with pytest.raises(UnsupportedInputError,match="fixing cutoff"):
+        load_mixed_exposure_fixings(assembly)

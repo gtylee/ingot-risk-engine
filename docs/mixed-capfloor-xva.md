@@ -70,3 +70,35 @@ sparse serialization or exact model parity outside the tested source scope.
 Reproduce with `INGOT_NATIVE_ORACLE=1 pytest -q tests/integration/novel_multicurrency/test_mixed_capfloor_xva.py`
 with the pinned native source/executable available. The oracle never enters the
 INGOT data directory.
+
+### As-of fixing boundary (independent observed-source mutations)
+
+Native ORE CSVLoader retains past observations, but drops a raw fixing dated
+on as-of when `implyTodaysFixings=Y` (pinned `OREData/ored/marketdata/csvloader.cpp`
+loader condition). The mixed route now applies this identical loader policy to
+both cap/floor and IRS contracts, instead of treating an ignored observation
+as known history. The corresponding fresh source mutation appends a deliberately
+changed USD3M observation of 4% under Y; native and INGOT forecast 0.7961% at
+as-of and agree on the complete ordinary and deflated-cube/XVA reports.
+
+Native FixingManager then overwrites fixings in each inclusive-start,
+exclusive-end scenario interval `[previous, next)`. A supplied as-of value
+is not frozen for all future marks. The common LGM fixing book now provides
+an explicit `scenario_backfill` policy with direct unit evidence: the actual
+loaded as-of observation determines the time-zero rate; subsequent rows use
+the next-grid update's pseudo fixing. Other source adapters keep their existing
+policy unless independently validated, and truly past observations remain fixed.
+
+**Loaded as-of values under `implyTodaysFixings=N` are still outside the raw
+mixed source gate.** Independent native probes showed that this also changes
+TODAY'S yield and optionlet calibration helpers. A loaded 0.85% USD3M value
+changes native discount factors by up to 1.68e-6 and stripped volatilities by up
+to 6.85e-6 versus the implied source run; an extreme 4% loaded value prevented
+native optionlet convergence. The present common calibration closure does not
+bind observed today fixings into every dependent yield/model helper. Thus
+supporting only downstream scenario backfill would be misleading. The native
+0.85% observation mutation genuinely builds and runs all three trades and XVA;
+INGOT explicitly rejects it before calibration/report publication. N without
+an observed as-of value, and normal implied-Y cases, remain supported. An
+explicit `fixingCutOffDate` also fails closed until its extra-observation source
+contract is implemented.
