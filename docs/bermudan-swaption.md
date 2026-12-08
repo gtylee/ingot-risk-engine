@@ -25,8 +25,9 @@ fee settlement period.
 - ORE schedules fee values positionally when no `startDate` attributes are
   given, extending the last value. A dated fee schedule needs an undated base
   node followed by dated changes. `Percentage` is converted using the selected
-  nominal. ORE accepts `Relative` but routes it through the absolute amount
-  branch; the adapter preserves that behavior.
+  nominal. In the pinned native ORE source, fee types are `Absolute` and
+  `Percentage`; the native builder rejects other nonempty types. The bounded
+  pricing adapter's `Relative` branch therefore is not native ORE coverage.
 - Notional, fixed-rate, gearing, and spread values can be positional or
   effective-dated. The adapter adjusts their `startDate` with the coupon
   schedule calendar and business-day convention, as ORE does.
