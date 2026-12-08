@@ -113,7 +113,7 @@ def test_wrong_sign_metadata_or_currency_is_rejected() -> None:
     with pytest.raises(ValueError, match="payer/currency"):
         price(request(), (flow(payer=False),))
     usd_trade = Swap("T1", "CP1", "NS1", (leg(payer=True, currency="USD"),))
-    with pytest.raises(UnsupportedConfiguration, match="cross-currency swap cashflows"):
+    with pytest.raises(UnsupportedConfiguration, match="explicit bound FX market"):
         price(request((usd_trade,)), (flow(currency="USD"),))
 
 

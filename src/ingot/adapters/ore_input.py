@@ -115,12 +115,12 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         if (len(base_currency) != 3 or not base_currency.isascii()
                 or not base_currency.isalpha()):
             raise ValueError(f"invalid NPV baseCurrency {base_currency!r}")
-    mismatched_rates = sorted(currency for currency in rates_currencies
-                              if currency != base_currency)
-    if mismatched_rates:
+    mismatched_capfloors = sorted(trade.currency for trade in portfolio
+        if isinstance(trade, CapFloorTrade) and trade.currency != base_currency)
+    if mismatched_capfloors:
         raise UnsupportedInputError(
-            f"rates trade currency {mismatched_rates[0]} differs from configured base "
-            f"{base_currency}; cross-currency rates cashflows are not supported"
+            f"cap/floor currency {mismatched_capfloors[0]} differs from configured base "
+            f"{base_currency}; non-base cap/floor reports are not yet supported"
         )
 
     markets = root.find("./Markets")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import isfinite
+from math import isclose, isfinite
 
 from ingot.domain import (
     CompiledCashflow,
@@ -17,6 +17,9 @@ from ingot.domain import (
 )
 
 
+from ingot.market.fx import fx_spot_conversion_factor
+
+
 class UnsupportedConfiguration(ValueError):
     """Raised when a request is outside the explicitly supported MVP."""
 
@@ -29,9 +32,10 @@ def price(
 ) -> PricingResult:
     """Price evaluated instruments, with all ``npvs`` expressed in base CCY.
 
-    Rates cashflows are still restricted to the base currency in this MVP;
-    they may carry an explicit ``fx_to_base`` for local/base report values, but
-    no non-base swap curve/contract support is inferred here. FX forwards are
+    Each single-currency rates trade is valued on its local discount and
+    projection curves and translated once using the bound as-of FX factor.
+    Mixed-currency legs within one swap remain outside this ordinary kernel.
+    FX forwards are
     deliverable two-currency exchanges, valued by discounting each leg and
     translating each present value into the base currency.
     """
@@ -58,6 +62,23 @@ def price(
     seen: set[tuple[str, int, int]] = set()
     priced: list[PricedCashflow] = []
     fx_valuations: dict[str, TradeValuation] = {}
+    swap_factors: dict[str, float] = {}
+    for trade in portfolio:
+        if not isinstance(trade, Swap):
+            continue
+        currency = trade.legs[0].currency
+        if any(leg.currency != currency for leg in trade.legs):
+            raise UnsupportedConfiguration("a swap with mixed leg currencies is not supported")
+        if currency == context.base_currency:
+            swap_factors[trade.trade_id] = 1.0
+        else:
+            if built_market is None:
+                raise UnsupportedConfiguration("non-base swap valuation requires an explicit bound FX market")
+            try:
+                swap_factors[trade.trade_id] = fx_spot_conversion_factor(
+                    built_market.fx_spots_asof, currency, context.base_currency)
+            except ValueError as exc:
+                raise UnsupportedConfiguration(str(exc)) from exc
 
     for evaluated in flows:
         if isinstance(evaluated, EvaluatedFXForward):
@@ -116,11 +137,8 @@ def price(
         leg = trade.legs[flow.leg_no]
         if flow.payer != leg.payer or flow.currency != leg.currency:
             raise ValueError(f"cashflow payer/currency does not match leg {flow.leg_no} on {flow.trade_id!r}")
-        if flow.currency != context.base_currency:
-            raise UnsupportedConfiguration(
-                f"rates cashflow currency {flow.currency} differs from base {context.base_currency}; "
-                "cross-currency swap cashflows are not implemented"
-            )
+        if not isclose(flow.fx_to_base, swap_factors[flow.trade_id], rel_tol=1e-12, abs_tol=0.):
+            raise UnsupportedConfiguration("evaluated cashflow FX conversion differs from bound as-of market")
         if flow.pay_date <= context.asof:
             raise UnsupportedConfiguration(
                 f"cashflow {key!r} is due on or before valuation date; settled/accrued cashflow treatment is not implemented"
@@ -153,7 +171,7 @@ def price(
                 raise UnsupportedConfiguration("a swap with mixed leg currencies is not supported")
             # ORE's NPV report uses the trade currency for a single-currency swap.
             notional = trade.legs[0].notional
-            factor = next((f.flow.fx_to_base for f in priced if f.flow.trade_id == trade.trade_id), 1.0)
+            factor = swap_factors[trade.trade_id]
             valuations.append(TradeValuation(
                 trade_id=trade.trade_id,
                 npv_local=local_npvs[trade.trade_id],

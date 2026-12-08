@@ -62,7 +62,6 @@ def _render_flows(result: PricingResult) -> str:
         trade = trades_by_id[flow.trade_id]
         is_projected = (trade.legs[flow.leg_no].leg_type == "float" and
                         flow.fixing_date is not None and flow.fixing_date > result.context.asof)
-        same_currency = flow.currency == result.context.base_currency
         rows.append(OreCashflowReportRow(
             trade_id=flow.trade_id, trade_type="Swap", cashflow_no=flow.cashflow_no,
             leg_no=flow.leg_no, payment_date=flow.pay_date,
@@ -73,8 +72,10 @@ def _render_flows(result: PricingResult) -> str:
             fixing_date=flow.fixing_date, fixing_value=flow.fixing_value,
             notional=flow.notional, discount_factor=flow.discount_factor,
             present_value=priced.present_value,
-            fx_rate_local_to_base=1.0 if same_currency else None,
-            present_value_base=priced.present_value if same_currency else None,
+            fx_rate_local_to_base=flow.fx_to_base,
+            present_value_base=(priced.present_value if priced.present_value_base is None
+                                and flow.currency == result.context.base_currency
+                                else priced.present_value_base),
             base_currency=result.context.base_currency,
         ))
     for valuation in result.capfloor_valuations:

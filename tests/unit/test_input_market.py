@@ -124,10 +124,12 @@ def test_rejects_non_swap_trade_before_market_compilation(tmp_path):
         read_request(ore_xml)
 
 
-def test_rejects_rates_trade_currency_that_differs_from_base(tmp_path):
+def test_nonbase_rates_trade_requires_source_fx_conversion(tmp_path):
     ore_xml = _copy_case(tmp_path)
     root = ET.parse(ore_xml).getroot()
     root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']").text = "USD"
     ET.ElementTree(root).write(ore_xml)
-    with pytest.raises(UnsupportedInputError, match="rates trade currency EUR differs from configured base USD"):
-        read_request(ore_xml)
+    request = read_request(ore_xml)
+    assert request.context.base_currency == "USD"
+    with pytest.raises(UnsupportedInputError, match="no discount curve for required currency USD"):
+        compile_source_cashflows(request)

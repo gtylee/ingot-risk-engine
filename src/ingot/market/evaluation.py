@@ -64,6 +64,15 @@ def evaluate_cashflows(
             if key.startswith("discount:") and "curve_id" in info
         }
         fx_spots_asof = market.fx_spots_asof
+
+        def fx_to_base(ccy: str) -> float:
+            try:
+                return fx_spot_conversion_factor(
+                    fx_spots_asof, ccy, request.context.base_currency,
+                )
+            except ValueError as exc:
+                raise UnsupportedInputError(str(exc)) from exc
+
         specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
         for spec in specs:
             specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
@@ -76,13 +85,6 @@ def evaluate_cashflows(
                 maturity = _date(value_date)
                 if value_date <= request.context.asof:
                     raise UnsupportedInputError(f"FX forward {trade.trade_id} must mature after the valuation date")
-                def fx_to_base(ccy: str) -> float:
-                    try:
-                        return fx_spot_conversion_factor(
-                            fx_spots_asof, ccy, request.context.base_currency,
-                        )
-                    except ValueError as exc:
-                        raise UnsupportedInputError(str(exc)) from exc
                 factors: dict[str, float] = {}
                 for ccy in (trade.bought_currency, trade.sold_currency):
                     curve_id = discounts.get(ccy)
@@ -104,6 +106,7 @@ def evaluate_cashflows(
                 if leg.currency not in market.discount_curves:
                     raise ValueError(f"missing raw discount curve {disc_id}")
                 discount_curve = market.discount_curves[leg.currency]
+                conversion = fx_to_base(leg.currency)
                 forward_curve = None
                 if leg.leg_type == "float":
                     if leg.index not in market.forwarding_curves:
@@ -151,7 +154,7 @@ def evaluate_cashflows(
                         spec.trade_id, spec.leg_no, spec.cashflow_no, spec.pay_date,
                         spec.accrual_start, spec.accrual_end, spec.accrual, spec.notional,
                         coupon, spec.payer, spec.currency, discount_factor,
-                        spec.fixing_date, fixing_value,
+                        spec.fixing_date, fixing_value, fx_to_base=conversion,
                         index_value_date=spec.index_value_date,
                         index_maturity_date=spec.index_maturity_date,
                         index_accrual=spec.index_accrual,

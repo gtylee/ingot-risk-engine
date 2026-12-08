@@ -8,6 +8,7 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_index_inputs import resolve_index_overrides
+from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
@@ -29,7 +30,6 @@ def _selected_mappings(request: RunRequest, *,
     pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
     if risk_factor_keys is not None and any(not isinstance(key, RiskFactorKey) for key in risk_factor_keys):
         raise UnsupportedInputError("risk factor keys must be typed RiskFactorKey values")
-    scoped = risk_factor_keys is not None
     trade_discounts: set[str] = set()
     trade_indices: set[str] = set()
     required_fx_pairs: set[frozenset[str]] = set()
@@ -49,6 +49,11 @@ def _selected_mappings(request: RunRequest, *,
             for currency in currencies:
                 if currency != request.context.base_currency:
                     required_fx_pairs.add(frozenset((request.context.base_currency, currency)))
+    for currency in tuple(trade_discounts):
+        if currency != request.context.base_currency:
+            required_fx_pairs.add(frozenset((request.context.base_currency, currency)))
+            # Spot settlement normalization uses the local and reporting curves.
+            trade_discounts.add(request.context.base_currency)
     required_discounts = set(trade_discounts)
     required_indices = set(trade_indices)
     for key in risk_factor_keys or ():
@@ -66,7 +71,7 @@ def _selected_mappings(request: RunRequest, *,
     forwards: dict[str, str] = {}
     spots: dict[tuple[str, str], str] = {}
     for currency, reference in pricing.objects["DiscountingCurves"].values.items():
-        if scoped and currency.upper() not in required_discounts:
+        if currency.upper() not in required_discounts:
             continue
         ref_currency, curve_id = _yield_reference(reference, "discount")
         if currency.upper() != ref_currency:
@@ -74,7 +79,7 @@ def _selected_mappings(request: RunRequest, *,
                 f"discount mapping currency {currency!r} differs from selected reference {reference!r}")
         discounts[currency.upper()] = curve_id
     for index_name, reference in pricing.objects["IndexForwardingCurves"].values.items():
-        if scoped and index_name not in required_indices:
+        if index_name not in required_indices:
             continue
         ref_currency, curve_id = _yield_reference(reference, "index-forwarding")
         try:
@@ -90,14 +95,13 @@ def _selected_mappings(request: RunRequest, *,
     for raw_pair, ref in pricing.objects["FxSpots"].values.items():
         pair = raw_pair.upper()
         currencies = frozenset((pair[:3], pair[3:])) if len(pair) == 6 else frozenset()
-        if scoped and currencies not in required_fx_pairs:
-            continue
         parts = ref.split("/") if isinstance(ref, str) else ()
         if (len(pair) != 6 or not pair.isalpha() or len(parts) != 3 or parts[0] != "FX"
                 or parts[1] != pair[:3] or parts[2] != pair[3:]
                 or any(part != part.strip() for part in parts)):
             raise UnsupportedInputError(f"invalid FX spot mapping {raw_pair!r}")
-        spots[pair[:3], pair[3:]] = ref
+        if currencies in required_fx_pairs:
+            spots[pair[:3], pair[3:]] = ref
     missing_discounts = trade_discounts.difference(discounts)
     missing_indices = trade_indices.difference(forwards)
     if missing_discounts:
@@ -143,11 +147,13 @@ def load_market_snapshot(request: RunRequest, *,
                 f"configured for {curve_specs[curve_id].currency}")
     required_pairs = set()
     for trade in request.portfolio:
-        if isinstance(trade, FXForward):
-            for currency in (trade.bought_currency, trade.sold_currency):
-                if currency != request.context.base_currency:
-                    required_pairs.add((request.context.base_currency, currency))
-                    required_pairs.add((currency, request.context.base_currency))
+        currencies = ((trade.bought_currency, trade.sold_currency) if isinstance(trade, FXForward)
+                     else ((trade.currency,) if isinstance(trade, CapFloorTrade)
+                           else tuple(leg.currency for leg in trade.legs)))
+        for currency in currencies:
+            if currency != request.context.base_currency:
+                required_pairs.add((request.context.base_currency, currency))
+                required_pairs.add((currency, request.context.base_currency))
     for key in risk_factor_keys or ():
         if key.kind == "FX_SPOT":
             pair = key.qualifier.split("/")
@@ -173,6 +179,7 @@ def load_market_snapshot(request: RunRequest, *,
                 raise UnsupportedInputError(
                     f"zero quote {quote_spec.quote_id!r} currency differs from selected curve "
                     f"{curve_spec.currency}/{curve_id}")
+    selected_volatility = capfloor_quote_selections(request)
     raw: dict[str, float] = {}
     asof_text = request.context.asof.strftime("%Y%m%d")
     for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
@@ -185,7 +192,8 @@ def load_market_snapshot(request: RunRequest, *,
         qdate, qid, value_text = fields
         # The sensitivity role can select FX quotes absent from pricing mappings.
         # Retain raw FX quotes without activating them in the pricing market.
-        if qid not in required_quote_ids and not qid.startswith("FX/RATE/"):
+        if (qid not in required_quote_ids and not qid.startswith("FX/RATE/")
+                and not any(selector.coordinate(qid) is not None for selector in selected_volatility)):
             continue
         try:
             qdate_obj = datetime.strptime(qdate, "%Y%m%d").date()
@@ -204,17 +212,14 @@ def load_market_snapshot(request: RunRequest, *,
         if not (-float("inf") < value < float("inf")):
             raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
         raw[qid] = value
+    for selector in selected_volatility:
+        selector.validate_quotes(raw)
     parsed_curves: dict[str, tuple[tuple[str, float], ...]] = {}
     for curve, curve_spec in curve_specs.items():
         entries = []
         for quote_spec in curve_spec.quote_specs:
             qid = quote_spec.quote_id
-            parts = qid.split("/")
-            supported = ((parts[0].upper() == "ZERO" and len(parts) == 6)
-                         or (parts[0].upper() == "MM" and len(parts) in (5, 6))
-                         or (parts[0].upper() == "IR_SWAP" and len(parts) in (6, 7)))
-            if not supported:
-                raise UnsupportedInputError(f"unsupported curve quote identifier {qid!r}")
+            # The selected curve recipe already validated the typed source key.
             if qid not in raw:
                 if quote_spec.optional:
                     continue

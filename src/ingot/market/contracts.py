@@ -14,11 +14,11 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
 from ingot.market_types import BuiltMarket, IndexOverrideSpec, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
 from ingot.conventions.indices import make_index, resolve_index, resolve_index_dates
-from .ql_conventions import _bday, _calendar, _date, _day_counter, _period, _pydate
+from .ql_conventions import _bday, _source_calendar, _date, _day_counter, _period, _pydate
 
 
 def _schedules(leg: SwapLeg) -> tuple[list[tuple[date, date, date]], ql.Calendar]:
-    calendar = _calendar(leg.calendar)
+    calendar = _source_calendar(leg.calendar)
     schedule = ql.Schedule(_date(leg.start), _date(leg.end), _period(leg.tenor), calendar,
                            _bday(leg.convention), _bday(leg.term_convention),
                            ql.DateGeneration.Forward, False)
@@ -129,7 +129,7 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
                 f"cap/floor index day count {trade.index_day_count!r} does not match "
                 f"registered {trade.index!r} convention {index.dayCounter().name()!r}"
             )
-        calendar = _calendar(trade.calendar)
+        calendar = _source_calendar(trade.calendar)
         schedule = ql.Schedule(_date(trade.start), _date(trade.end), _period(trade.index_period),
             calendar, _bday(trade.convention), _bday(trade.term_convention),
             ql.DateGeneration.Forward, False)
