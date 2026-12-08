@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from datetime import date
 import math
 from typing import Sequence
+
+import numpy as np
+
+from ingot.exposure.array_storage import Float64Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 
 
@@ -28,22 +32,6 @@ def _identity_dates(values: tuple[date, ...], identity: ScenarioIdentity) -> Non
         raise ValueError("profile date grid must start at the scenario clock reference date")
 
 
-def _matrix(values: Sequence[Sequence[float]], cols: int, name: str) -> tuple[tuple[float, ...], ...]:
-    result = tuple(tuple(float(v) for v in row) for row in values)
-    if not result or any(len(row) != cols for row in result):
-        raise ValueError(f"{name} must be a non-empty rectangular matrix with {cols} columns")
-    if any(not math.isfinite(v) for row in result for v in row):
-        raise ValueError(f"{name} must contain only finite values")
-    return result
-
-
-def _cube(values: Sequence[Sequence[Sequence[float]]], ntrades: int, ndates: int, name: str):
-    result = tuple(_matrix(trade, ndates, name) for trade in values)
-    if len(result) != ntrades or not result or any(len(trade) != len(result[0]) for trade in result):
-        raise ValueError(f"{name} must have matching trade and path dimensions")
-    return result
-
-
 @dataclass(frozen=True)
 class TradeMarkCube:
     """Raw, pre-deflation marks in ``[trade,path,date]`` order.
@@ -53,7 +41,7 @@ class TradeMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    marks: tuple[tuple[tuple[float, ...], ...], ...]
+    marks: Float64Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -67,14 +55,14 @@ class TradeMarkCube:
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
         object.__setattr__(self, "dates", dates)
-        values = _cube(self.marks, len(ids), len(dates), "marks")
         paths = tuple(self.path_ids)
-        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or paths != self.identity.path_ids:
+        if not self.currency or not self.clock_id or paths != self.identity.path_ids:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("mark currency/clock must match scenario identity")
         object.__setattr__(self, "currency", self.currency.upper())
-        object.__setattr__(self, "marks", values)
+        object.__setattr__(self, "marks", Float64Array.from_values(
+            self.marks, (len(ids), len(paths), len(dates)), name="marks"))
         object.__setattr__(self, "path_ids", paths)
 
 
@@ -86,7 +74,7 @@ class NumerairePaths:
     the identity's clock reference date.
     """
     dates: tuple[date, ...]
-    values: tuple[tuple[float, ...], ...]
+    values: Float64Array
     clock_id: str
     path_ids: tuple[int | str, ...]
     identity: ScenarioIdentity
@@ -95,15 +83,17 @@ class NumerairePaths:
         dates = _dates(self.dates)
         _identity_dates(dates, self.identity)
         object.__setattr__(self, "clock_id", canonical_day_counter(self.clock_id))
-        vals = _matrix(self.values, len(dates), "numeraire values")
-        if any(v <= 0 for row in vals for v in row):
-            raise ValueError("numeraire values must be positive")
         paths = tuple(self.path_ids)
-        if not self.clock_id or len(paths) != len(vals) or paths != self.identity.path_ids:
+        if not self.clock_id or paths != self.identity.path_ids:
             raise ValueError("clock_id and one unique path_id per path are required")
         if self.clock_id != self.identity.day_counter:
             raise ValueError("numeraire clock must match scenario identity")
-        if any(not math.isclose(row[0], 1.0, rel_tol=0.0, abs_tol=1e-12) for row in vals):
+        vals = Float64Array.from_values(self.values, (len(paths), len(dates)),
+                                        name="numeraire values")
+        data = vals.array
+        if np.any(data <= 0.):
+            raise ValueError("numeraire values must be positive")
+        if not np.all(np.isclose(data[:, 0], 1., rtol=0., atol=1e-12)):
             raise ValueError("numeraire paths must be normalized to N(0)=1")
         object.__setattr__(self, "dates", dates)
         object.__setattr__(self, "values", vals)
@@ -136,7 +126,7 @@ class DiscountedMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    values: tuple[tuple[tuple[float, ...], ...], ...]
+    values: Float64Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -150,13 +140,13 @@ class DiscountedMarkCube:
             raise ValueError("trade_ids must be non-empty and unique")
         object.__setattr__(self, "trade_ids", ids)
         object.__setattr__(self, "dates", dates)
-        values = _cube(self.values, len(ids), len(dates), "discounted marks")
         paths = tuple(self.path_ids)
-        if not self.currency or not self.clock_id or len(paths) != len(values[0]) or paths != self.identity.path_ids:
+        if not self.currency or not self.clock_id or paths != self.identity.path_ids:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("discounted mark currency/clock must match scenario identity")
-        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "values", Float64Array.from_values(
+            self.values, (len(ids), len(paths), len(dates)), name="discounted marks"))
         object.__setattr__(self, "path_ids", paths)
 
 
@@ -284,9 +274,10 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
         raise ValueError("mark and numeraire path identities must match in order")
     if cube.currency.upper() != numeraires.identity.measure_currency:
         raise ValueError("mark currency must match scenario measure currency")
+    raw, num = cube.marks.array, numeraires.values.array
     return DiscountedMarkCube(cube.trade_ids, cube.dates, tuple(
-        tuple(tuple(v / numeraires.values[p][d] for d, v in enumerate(path))
-              for p, path in enumerate(trade)) for trade in cube.marks),
+        tuple(tuple(float(v) / float(num[p, d]) for d, v in enumerate(path))
+              for p, path in enumerate(trade)) for trade in raw),
         cube.currency, cube.clock_id, cube.path_ids, cube.identity)
 
 
@@ -301,14 +292,14 @@ def _aggregate_profile_values(
         raise ValueError("assignment trade_ids must exactly match cube trade_ids and order")
     if not math.isfinite(quantile) or not 0 <= quantile <= 1:
         raise ValueError("quantile must lie in [0, 1]")
-    values = cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks
-    npaths, ndates = len(values[0]), len(cube.dates)
+    values = (cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks).array
+    npaths, ndates = values.shape[1:]
     result = {}
     for ns in dict.fromkeys(assignments.netting_sets):
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
         epe, ene, pfe = [], [], []
         for d in range(ndates):
-            marks = [sum(values[i][p][d] for i in inds) for p in range(npaths)]
+            marks = [sum(float(values[i, p, d]) for i in inds) for p in range(npaths)]
             epe.append(sum(max(v, 0.0) for v in marks) / npaths)
             ene.append(sum(max(-v, 0.0) for v in marks) / npaths)
             idx = int(math.floor(quantile * (npaths - 1) + 0.5))

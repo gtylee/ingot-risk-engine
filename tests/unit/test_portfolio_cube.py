@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date
 
+import numpy as np
 import pytest
 
 from ingot.collateral.gap_types import PaidCashflowLedger
@@ -51,8 +52,8 @@ def test_shape_identity_t0_overlay_depth_and_netting():
     assert cube.paid_flows("NS", D2, "p0") == 0
     batches = list(cube.iter_path_batches(1))
     assert [ids for ids, _ in batches] == [("p0",), ("p1",)]
-    assert batches[0][1][0] == ((10, 11, 12),)
-    assert batches[1][1][0] == ((10, 13, 14),)
+    np.testing.assert_array_equal(batches[0][1][0], ((10, 11, 12),))
+    np.testing.assert_array_equal(batches[1][1][0], ((10, 13, 14),))
 
 
 def test_one_time_deflation_uses_existing_types_and_exact_identity():
@@ -61,7 +62,7 @@ def test_one_time_deflation_uses_existing_types_and_exact_identity():
                                 "ACT/365F", cube.identity.path_ids, cube.identity)
     discounted = cube.deflated(numeraires, view="ordinary_overlay")
     assert isinstance(discounted, DiscountedMarkCube)
-    assert discounted.values[0][0] == (15, 10.5, 8)
+    np.testing.assert_array_equal(discounted.values[0][0], (15, 10.5, 8))
     assert discounted.values[0][1] == pytest.approx((15, 7.6, 6.4))
     netted = cube.netted_deflated_values(numeraires, view="ordinary_overlay")["NS"]
     assert netted[0] == pytest.approx((9.5, 7.75))

@@ -13,6 +13,8 @@ from math import isfinite
 from types import MappingProxyType
 from typing import Iterator, Mapping
 
+import numpy as np
+
 from ingot.collateral.gap_types import PaidCashflowLedger
 from ingot.exposure.kernels import (DiscountedMarkCube, NettingAssignments,
                                     NumerairePaths, TradeMarkCube, deflate_marks)
@@ -103,7 +105,7 @@ class PortfolioValuationCube:
         if view == "ordinary":
             return self.ordinary_t0[index]
         if view == "simulation":
-            return self.marks.marks[index][0][0]
+            return self.marks.marks[index, 0, 0]
         raise ValueError("t0 view must be ordinary or simulation")
 
     def value(self, trade_id: str, path_id: int | str, default_date: date, *,
@@ -114,10 +116,10 @@ class PortfolioValuationCube:
         if depth == "closeout":
             if self.closeout_marks is None:
                 raise ValueError("closeout depth requires a simulated closeout mark")
-            return self.closeout_marks.marks[trade][path][day]
+            return self.closeout_marks.marks[trade, path, day]
         if depth != "default":
             raise ValueError("unsupported cube depth")
-        return self.marks.marks[trade][path][day]
+        return self.marks.marks[trade, path, day]
 
     def deflated(self, numeraires: NumerairePaths, *, view: str) -> DiscountedMarkCube:
         """Apply the existing typed numeraire kernel exactly once."""
@@ -128,26 +130,26 @@ class PortfolioValuationCube:
             return discounted
         if view != "ordinary_overlay":
             raise ValueError("deflated view must be simulation or ordinary_overlay")
+        raw = self.marks.marks.array
         values = tuple(
             tuple(
                 (self.ordinary_t0[t], *(
-                    value + self.ordinary_t0[t] - self.marks.marks[t][p][0]
+                    float(value) + self.ordinary_t0[t] - float(raw[t, p, 0])
                     for value in path[1:]))
                 for p, path in enumerate(trade))
-            for t, trade in enumerate(discounted.values))
+            for t, trade in enumerate(discounted.values.array))
         return DiscountedMarkCube(discounted.trade_ids, discounted.dates, values,
                                   discounted.currency, discounted.clock_id,
                                   discounted.path_ids, discounted.identity)
 
     def iter_path_batches(self, batch_size: int
-                          ) -> Iterator[tuple[tuple[int | str, ...],
-                                              tuple[tuple[tuple[float, ...], ...], ...]]]:
+                          ) -> Iterator[tuple[tuple[int | str, ...], np.ndarray]]:
         """Yield ordered raw [trade,path,date] slices without changing identity."""
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
         for start in range(0, len(self.marks.path_ids), batch_size):
             ids = self.marks.path_ids[start:start + batch_size]
-            values = tuple(trade[start:start + batch_size] for trade in self.marks.marks)
+            values = self.marks.marks[:, start:start + batch_size, :]
             yield ids, values
 
     def netted_values(self, *, depth: str = "default"
@@ -175,7 +177,8 @@ class PortfolioValuationCube:
         for netting_set in dict.fromkeys(self.assignments.netting_sets):
             indices = [i for i, label in enumerate(self.assignments.netting_sets)
                        if label == netting_set]
-            result[netting_set] = tuple(tuple(sum(discounted.values[i][p][d]
+            data = discounted.values.array
+            result[netting_set] = tuple(tuple(sum(float(data[i, p, d])
                                                     for i in indices)
                                                for d in range(1, len(self.marks.dates)))
                                         for p in range(len(self.marks.path_ids)))

@@ -1,5 +1,6 @@
 from datetime import date
 
+import numpy as np
 import pytest
 
 from ingot.exposure import (
@@ -65,7 +66,7 @@ def test_numeraire_division_once_and_pfe_quantile_convention():
     raw = mark_cube(("a",), (((2, 8), (6, 4)),))
     discounted = deflate_marks(raw, nums(((1, 2), (1, 2))))
     profile = aggregate_exposures(discounted, NettingAssignments(("a",), ("n",)), quantile=.5)["n"]
-    assert discounted.values == (((2, 4), (6, 2)),)
+    np.testing.assert_array_equal(discounted.values, (((2, 4), (6, 2)),))
     assert profile.epe == (4, 3)
     assert profile.pfe == (6, 4)
 
@@ -103,7 +104,7 @@ def test_raw_profile_rejected_and_zero_hazard_or_exposure_is_zero():
 
 def test_simulator_date_path_layout_adapter_and_normalization():
     adapted = numeraire_paths_from_date_path(D, ((1, 1), (1.2, 1.25)), clock_id=CLOCK, identity=IDENTITY)
-    assert adapted.values == ((1, 1.2), (1, 1.25))
+    np.testing.assert_array_equal(adapted.values, ((1, 1.2), (1, 1.25)))
     with pytest.raises(ValueError, match="normalized"):
         nums(((1.1, 1), (1, 1)))
 
@@ -123,7 +124,7 @@ def test_actual_scenario_paths_adapt_and_measure_currency_is_checked():
     params = MultiCcyLgmParams({"USD": LGMParams.constant(.1, .01)}, {}, ((1.,),))
     paths = simulate(params, {"USD": Flat()}, {}, grid, SimulationConfig(2, 7, "USD", "USD", "LGM"))
     adapted = numeraire_paths_from_scenario(paths, "USD")
-    assert adapted.values == tuple(map(tuple, paths.numeraires["USD"].T))
+    np.testing.assert_array_equal(adapted.values, paths.numeraires["USD"].T)
     assert adapted.identity == paths.identity
     with pytest.raises(ValueError, match="measure currency"):
         numeraire_paths_from_scenario(paths, "EUR")
