@@ -180,13 +180,14 @@ def _netting(request: AnalyticsRequest) -> NettingAssignments:
                               tuple(trade.netting_set for trade in request.portfolio.trades))
 
 
-def _xva(request: AnalyticsRequest, exposure: NativeExposureResult) -> NativeXvaResult:
+def native_credit_inputs(request: AnalyticsRequest, dates: tuple[date, ...], clock_id: str,
+                         netting_sets: tuple[str, ...]) -> dict[str, CreditInputs]:
+    """Sample explicit static credit using the exact event-grid clock and netting."""
     if request.credit is None:
         raise UnsupportedAnalyticsError("XVA requires explicit static netting-set credit configuration")
     configured = {row.netting_set: row for row in request.credit.netting_sets}
-    if set(configured) != set(exposure.profiles):
+    if set(configured) != set(netting_sets):
         raise ValueError("credit inputs must cover each portfolio netting set exactly")
-    dates = exposure.raw_cube.dates
     result = {}
     counterparties = {trade.netting_set: trade.counterparty for trade in request.portfolio.trades}
     for netting, config in configured.items():
@@ -198,10 +199,17 @@ def _xva(request: AnalyticsRequest, exposure: NativeExposureResult) -> NativeXva
         # bind to the same effective date axis as the scenario profile.
         credit = CreditInputs(
             dates, tuple(cp.survival(d) for d in dates), tuple(own.survival(d) for d in dates),
-            config.counterparty_recovery, config.own_recovery, exposure.raw_cube.clock_id,
+            config.counterparty_recovery, config.own_recovery, clock_id,
             f"native:{netting};{cp.provenance};{own.provenance}")
-        result[netting] = compute_cva_dva(exposure.deflated_profiles[netting], credit)
-    return NativeXvaResult(result)
+        result[netting] = credit
+    return result
+
+
+def _xva(request: AnalyticsRequest, exposure: NativeExposureResult) -> NativeXvaResult:
+    credits = native_credit_inputs(request, exposure.raw_cube.dates, exposure.raw_cube.clock_id,
+                                   tuple(exposure.profiles))
+    return NativeXvaResult({netting: compute_cva_dva(exposure.deflated_profiles[netting], credit)
+                            for netting, credit in credits.items()})
 
 
 def run_native_scenario(request: AnalyticsRequest,

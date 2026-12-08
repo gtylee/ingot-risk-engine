@@ -45,4 +45,9 @@ def discounted_cashflow_value(amount: float, discount_factor: float,
     return result
 
 
+
+def simple_forward_from_discounts(start, end, accrual):
+    """Common simple-rate formula on validated scalar or array discounts."""
+    return (start / end - 1.0) / accrual
+
 __all__ = ["signed_coupon_amount", "discounted_cashflow_value"]

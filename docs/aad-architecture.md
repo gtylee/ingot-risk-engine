@@ -416,6 +416,99 @@ swap quote risk only; no volatility surface stripping, FX triangulation,
 model recalibration, scenario gradients or XVA AAD are certified by this
 slice. The ordinary native pricing path continues to use QuantLib.
 
+## First stochastic slice: fixed-CRN LGM NPV/exposure/CVA/DVA
+
+This opt-in path extends the same physical initial zero-rate axis to the
+existing **single-currency native LGM indexed-IBOR swap** scenario route.
+It uses the unchanged native simulator, Sobol path IDs/order, event grid,
+contractual fixing/backfill and payment logic, rate parameters and exact
+process/model/curve clock conventions. The own-currency LGM state under
+frozen parameters is independent of the initial dated discount curve.
+The state paths are generated once and retained as immutable float64
+source data. The conditional bond and numeraire are **not** held fixed:
+both are recalculated in the graph at the supplied zero-rate vector.
+There is no second simulated model.
+
+```python
+from ingot.aad_lgm import (
+    prepare_lgm_xva, evaluate_lgm_xva, differentiate_lgm_xva,
+)
+from ingot.aad import NumericalBackend
+
+# request is an existing native AnalyticsRequest with one reporting/model
+# currency, explicit dated curves, manual LGM parameters, Sobol scenario
+# config, static credit and simulation/exposure/XVA selected.
+plan = prepare_lgm_xva(request)
+values = evaluate_lgm_xva(plan, backend=NumericalBackend.numpy())
+# Graph variant supports a caller's float64 Torch zero-rate vector.
+result = differentiate_lgm_xva(plan, path_batch_size=128)
+print(result.npv, result.cva, result.dva)
+print(result.npv_delta_per_bp, result.cva_delta_per_bp, result.dva_delta_per_bp)
+```
+
+Serial preparation reuses the actual native cashflow bindings and the
+shared coupon-contribution loop to resolve each requested conditional
+bond's physical interpolation points, exact valuation/maturity coordinate,
+`H(t)`, `H(T)` and `zeta(t)`. The graph executes that same coupon loop with
+backend-neutral conditional bond, simple-forward and numeraire formulas;
+there are no QuantLib calls or graph detachments in pricing. The raw
+cube is `[trade, path, date]`; numeraires are `[path, date]`. Divide the
+raw marks by these graph-bearing numeraires exactly once. For each legal
+netting set, sum trades on each path/date **before** taking positive and
+negative parts. Raw EPE/ENE are undiscounted; CVA/DVA use the once-deflated
+profiles and the same static-credit right-endpoint survival decrements as
+the original native route. There is no extra discount factor.
+
+The convenience result differentiates total initial conditional NPV,
+CVA and DVA, and retains all netting-set exposure profiles and XVA values.
+The full graph evaluator also exposes every individual raw/deflated path
+mark, numeraire and exposure profile for a caller's selected smooth
+objective. Its CRN identity describes the frozen base state source, not a
+claim that bumped zero inputs share the base market curve hash. Positive
+part is piecewise smooth; the convenience derivative explicitly rejects
+an exact-zero live net at a positive survival-decrement endpoint (even
+when that cancellation may be structurally constant). A fully settled
+zero mark is structural and contributes no derivative. Finite-bump
+comparisons must not use Richardson extrapolation across a sign change.
+
+Memory is bounded on the differentiation side by contiguous ordered path
+slabs: each slab contributes its path sum divided by the **global** path
+count. Accumulate completed scalar/profile values and derivatives, then
+release that slab's graph. The immutable single-factor state is still
+retained for the full path set. No per-slab quantile or PFE approximation
+is attempted; a graph evaluation of an explicit full path set still
+retains its full graph. This is prototype-scale CPU float64 evidence, not
+a production-size memory or performance claim.
+
+**Independent native proof:** a GBP single swap (64 paths, 12 exact event
+dates, 768 marks) and USD opposing two-trade single-net book (64 paths,
+19 event dates, 2,432 marks). On the tested CPU, all raw and once-deflated
+marks and numeraires were bitwise equal in both NumPy and Torch against
+actual `ingot.run` native outputs. The maximum unrounded exposure
+profile difference is 3.64e-12 currency and total NPV/CVA/DVA difference
+3.19e-12. The ordinary native path/cube/profile/XVA hashes are unchanged
+from the prior checkpoint on both books.
+
+Every selected physical zero node was bumped at `h=1e-5,1e-6,1e-7`,
+rerunning the existing native simulator each time. The state arrays
+and path ordering remained exactly identical. Fine central differences
+(and Richardson only when all three bump signs are stable) agree with
+AAD per bp within 1.01e-7 currency for NPV, 3.10e-10 for CVA and 9.63e-10
+for DVA. Direct graph gradients of a selected raw path mark, raw EPE
+and deflated ENE are independently tested too. One coarse bump column
+in each book crosses an exposure sign; the two finer bumps do not.
+Contiguous 17-path slabs (four unequal final groups) and one 64-path
+graph agree on derivatives within 1.42e-14 currency/bp.
+
+The scope deliberately excludes multicurrency paths, FX products,
+option/exercise policies, collateral/MPOR, caps/floors, PFE, float32 cube
+compression, model or credit recalibration, quote bootstrap inputs and
+at-par/overnight path coupons. Actual past and explicitly observed today
+fixings are constants; today projected fixings are rejected rather than
+frozen by accident. This is **initial built-node risk with fixed CRNs,
+model parameters and credit**, not a full stochastic model calibration
+adjoint. It does not modify the ordinary native/ORE API dispatcher.
+
 ## Staged roadmap (architecture review)
 
 1. Continue smooth cashflow kernels with OIS compounding and additional
@@ -428,12 +521,13 @@ slice. The ordinary native pricing path continues to use QuantLib.
    validated residual equation and derivative for each helper; keep QL as
    the primal. Do not label a finite-difference Jacobian as a fully
    differentiable bootstrap or market model recalibration.
-3. Construct graph-bearing paths with fixed common random numbers and
-   frozen model parameters initially. Preserve ordered factor and source
-   clocks, net *before* sign for CVA/DVA, and deflate once. Accumulate
-   weighted path-slab adjoints for global objectives, not averages of
-   per-slab quantiles. Calibrated model sensitivities require a separate
-   reviewed chain through calibration.
+3. Extend the verified fixed-CRN native LGM stochastic slice to more products,
+   larger path batches and explicitly calibrated parameters under the
+   same source clocks and economic gates. The next distinct chain is
+   model recalibration, not an unexplained differentiation of frozen
+   simulated state. Preserve net-before-sign and once-only deflation;
+   validate global path-weighted objectives rather than averaged
+   per-slab quantiles.
 4. PFE ranking, discrete CSA margin/transfer thresholds and exercise
    switching require bump-and-reprice or an explicitly labelled frozen
    policy. Do not call a derivative of a frozen policy the sensitivity of the

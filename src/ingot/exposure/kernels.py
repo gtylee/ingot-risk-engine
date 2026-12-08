@@ -375,8 +375,14 @@ def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) ->
         raise TypeError("CVA/DVA requires numeraire-deflated exposure profiles")
     if profiles.dates != credit.dates or profiles.clock_id != credit.clock_id:
         raise ValueError("exposure and credit date/clock grids must match")
-    cva = dva = 0.0
-    for i in range(1, len(profiles.dates)):
-        cva += (1 - credit.counterparty_recovery) * profiles.epe[i] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
-        dva += (1 - credit.own_recovery) * profiles.ene[i] * (credit.own_survival[i-1] - credit.own_survival[i])
+    cva, dva = cva_dva_endpoint_values(profiles.epe, profiles.ene, credit)
     return XvaResult(cva, dva)
+
+
+def cva_dva_endpoint_values(epe, ene, credit: CreditInputs):
+    """Shared endpoint arithmetic for already-deflated profiles (including graphs)."""
+    cva = dva = 0.0
+    for i in range(1, len(credit.dates)):
+        cva = cva + (1 - credit.counterparty_recovery) * epe[i] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
+        dva = dva + (1 - credit.own_recovery) * ene[i] * (credit.own_survival[i-1] - credit.own_survival[i])
+    return cva, dva

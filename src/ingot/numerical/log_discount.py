@@ -8,6 +8,7 @@ from math import isfinite, log
 from collections.abc import Sequence
 
 from ingot.numerical.backend import NumericalBackend
+from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.domain.curve_identity import dated_curve_source_identity
 
 
@@ -126,6 +127,6 @@ def simple_forward_rates(log_nodes, start_points: Sequence[LogDiscountPoint],
         raise ValueError("forward points and positive index accruals must align")
     start = interpolate_discounts(log_nodes, start_points, backend)
     end = interpolate_discounts(log_nodes, end_points, backend)
-    result = (start / end - 1.0) / backend.array(accruals)
+    result = simple_forward_from_discounts(start, end, backend.array(accruals))
     backend.validate(result)
     return result

@@ -232,63 +232,67 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
         return _price_lgm_swap_path_marks(bindings)
 
 
-def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
-    market = bindings.market
-    dates = market.paths.grid.calendar_dates
-    count = len(market.paths.path_ids)
+def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
+                                 index_periods, index_backfills, asof_fixing_treatment):
+    """Shared exact fixing/payment selection and coupon contributions.
+
+    Market supplies forward and cashflow vectors. No array ownership or
+    materialization is assumed, so graph-bearing vectors are valid.
+    """
     asof = dates[0]
     by_key = {}
-    for flow in bindings.cashflows:
+    for flow in cashflows:
         by_key.setdefault((flow.trade_id, flow.leg_no, flow.cashflow_no), flow)
     backfilled = {}
-    for key, update in bindings.index_backfills.items():
+    for key, update in index_backfills.items():
         flow = by_key[key]
         period = update.period
-        backfilled[key] = market.forward_rate(
-            flow.index, update.update_date, period.value_date,
-            period.maturity_date, period.accrual)
-
-    by_trade: dict[str, list[CashflowSpec]] = {}
-    for flow in bindings.cashflows:
+        backfilled[key] = market.forward_rate(flow.index, update.update_date, period.value_date,
+                                               period.maturity_date, period.accrual)
+    by_trade = {}
+    for flow in cashflows:
         by_trade.setdefault(flow.trade_id, []).append(flow)
-    results = {trade: np.zeros((len(dates), count), dtype=float) for trade in by_trade}
-    # Preserve each trade's original coupon order while sharing scenario-date
-    # market quotes across all trades on that date. Payment-date exclusion
-    # is unchanged; backfilled fixings remain bound to the original updates.
     flows = tuple((flow, (flow.trade_id, flow.leg_no, flow.cashflow_no))
                   for trade_flows in by_trade.values() for flow in trade_flows)
     for row, valuation_date in enumerate(dates):
         for flow, key in flows:
             if flow.pay_date <= valuation_date:
                 continue
-            matrix = results[flow.trade_id]
             if flow.fixed_rate is not None:
                 rate = flow.fixed_rate
             else:
                 assert flow.index is not None and flow.fixing_date is not None
                 resolved_today = (flow.fixing_date == asof
-                    and (bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
-                         or valuation_date == asof and
-                            (flow.index, flow.fixing_date) in bindings.observed_fixings))
+                    and (asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+                     or valuation_date == asof and (flow.index, flow.fixing_date) in observed_fixings))
                 if flow.fixing_date < asof or resolved_today:
-                    rate = bindings.observed_fixings[(flow.index, flow.fixing_date)]
+                    rate = observed_fixings[(flow.index, flow.fixing_date)]
                 elif flow.fixing_date < valuation_date:
                     try:
                         rate = backfilled[key]
                     except KeyError as exc:
                         raise ValueError(f"missing ORE pseudo-fixing for swap coupon {key}") from exc
                 else:
-                    period = bindings.index_periods[key]
-                    rate = market.forward_rate(
-                        flow.index, valuation_date, period.value_date,
-                        period.maturity_date, period.accrual)
+                    period = index_periods[key]
+                    rate = market.forward_rate(flow.index, valuation_date, period.value_date,
+                                               period.maturity_date, period.accrual)
             amount = flow.notional * flow.accrual * (rate + flow.spread)
             if flow.payer:
                 amount = -amount
-            matrix[row] += market.cashflow_mark(
-                flow.currency, amount, valuation_date, flow.pay_date)
-    return LgmSwapPathMarks(dates, market.paths.identity, results,
-                            market.paths.model_spec_fingerprint)
+            yield flow.trade_id, row, market.cashflow_mark(flow.currency, amount, valuation_date, flow.pay_date)
+
+
+def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
+    market = bindings.market
+    dates = market.paths.grid.calendar_dates
+    count = len(market.paths.path_ids)
+    results = {trade: np.zeros((len(dates), count), dtype=float)
+               for trade in dict.fromkeys(flow.trade_id for flow in bindings.cashflows)}
+    for trade, row, contribution in iter_swap_path_contributions(
+            bindings.cashflows, dates, market, bindings.observed_fixings,
+            bindings.index_periods, bindings.index_backfills, bindings.asof_fixing_treatment):
+        results[trade][row] += contribution
+    return LgmSwapPathMarks(dates, market.paths.identity, results, market.paths.model_spec_fingerprint)
 
 
 __all__ = [

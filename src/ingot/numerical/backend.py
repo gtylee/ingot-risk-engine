@@ -211,6 +211,15 @@ class NumericalBackend:
         self.validate(result)
         return result
 
+    def sum_axis(self, values, axis: int):
+        self.validate(values)
+        if type(axis) is not int or not 0 <= axis < values.ndim:
+            raise BackendContractError("sum axis must be an actual array dimension")
+        result = (np.asarray(np.sum(values, axis=axis)) if self.identity.name == "numpy"
+                  else values.sum(dim=axis))
+        self.validate(result)
+        return result
+
     def materialize(self, values) -> tuple[float, ...]:
         """Explicit result boundary, never used in a pricing graph."""
         self.validate(values)

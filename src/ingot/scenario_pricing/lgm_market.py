@@ -19,6 +19,7 @@ from typing import Mapping
 import numpy as np
 
 from ingot.curve_views import curve_fingerprint
+from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
 from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
@@ -215,7 +216,7 @@ class LgmScenarioMarket:
         curve = (self.conditional_projection_curves or {}).get(index, binding.curve)
         start = self.conditional_bond(binding.currency, valuation_date, value_date, curve=curve)
         end = self.conditional_bond(binding.currency, valuation_date, maturity_date, curve=curve)
-        result = (start / end - 1.0) / accrual
+        result = simple_forward_from_discounts(start, end, accrual)
         result = np.array(result, dtype=float, copy=True)
         if not np.isfinite(result).all():
             raise ValueError("conditional index forwards must be finite")

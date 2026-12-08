@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ingot.simulation.lgm import DiscountCurve, LGM1F
+from ingot.simulation.lgm import DiscountCurve, LGM1F, lgm_conditional_bond_value
 
 if TYPE_CHECKING:
     from .lgm_market import LgmScenarioMarket
@@ -45,11 +45,8 @@ def price_conditional_bond(market: LgmScenarioMarket, currency: str, valuation_d
         p0_t = _discount_at(selected, valuation_date, t)
         p0_maturity = _discount_at(selected, maturity_date, maturity)
         h_t, h_maturity = model.H(t), model.H(maturity)
-        result = np.asarray(
-            (p0_maturity / p0_t)
-            * np.exp(-(h_maturity - h_t) * state
-                     - 0.5 * (h_maturity**2 - h_t**2) * model.zeta(t)),
-            dtype=float)
+        result = np.asarray(lgm_conditional_bond_value(
+            p0_t, p0_maturity, h_t, h_maturity, model.zeta(t), state, exp_fn=np.exp), dtype=float)
     result = np.array(result, dtype=float, copy=True)
     if result.shape != (len(market.paths.path_ids),) or not np.isfinite(result).all() or np.any(result <= 0):
         raise ValueError("conditional bond must be a finite positive path vector")

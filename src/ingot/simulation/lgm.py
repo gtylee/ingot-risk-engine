@@ -130,7 +130,18 @@ class LGM1F:
         p = curve.discount(t)
         if p <= 0: raise ValueError("discount curve must be positive")
         h = self.H(t)
-        return np.exp(h*np.asarray(x_t) + 0.5*h*h*self.zeta(t))/p
+        return lgm_numeraire_value(p, h, self.zeta(t), np.asarray(x_t), exp_fn=np.exp)
+
+
+def lgm_conditional_bond_value(p0_t, p0_maturity, h_t, h_maturity, zeta, state, *, exp_fn):
+    """Common conditional bond arithmetic for NumPy and graph-bearing paths."""
+    return ((p0_maturity / p0_t) * exp_fn(-(h_maturity - h_t) * state
+            - 0.5 * (h_maturity**2 - h_t**2) * zeta))
+
+
+def lgm_numeraire_value(p0_t, h, zeta, state, *, exp_fn):
+    """Common un-deflated LGM numeraire arithmetic; divide marks only once."""
+    return exp_fn(h * state + 0.5 * h * h * zeta) / p0_t
 
 def parameter_fingerprint(params: LGMParams) -> str:
     """Stable fingerprint for the frozen LGM parameter schedule."""

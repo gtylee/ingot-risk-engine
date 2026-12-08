@@ -14,7 +14,8 @@ from ingot.risk_factors.types import RiskFactorDefinition
 
 def prepare_physical_curves(context: ValuationContext, market: MarketInputs,
                             configuration_id: str, bindings: tuple[CurveBinding, ...],
-                            *, extra_definitions: tuple[RiskFactorDefinition, ...] = ()):
+                            *, extra_definitions: tuple[RiskFactorDefinition, ...] = (),
+                            measure: str = "deterministic_present_value"):
     """Compile selected unique dated curves, preserving role aliases and clocks."""
     if not isinstance(context, ValuationContext) or not isinstance(market, MarketInputs):
         raise TypeError("typed valuation context and market inputs required")
@@ -47,7 +48,7 @@ def prepare_physical_curves(context: ValuationContext, market: MarketInputs,
             definitions.append(native_zero_node_definition(curve_id, curve.currency, day))
         geometries[curve_id] = geometry
     selection = ValuationIR(
-        context.asof, context.base_currency, "deterministic_present_value",
+        context.asof, context.base_currency, measure,
         configuration_id, tuple(bindings), tuple(sources),
         RiskAxis(tuple(definitions) + tuple(extra_definitions)),
     )
