@@ -106,6 +106,7 @@ def _cross_gamma_index_dependencies(sensitivity_file: Path, currencies: set[str]
 
 def build_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
+    additional_index_names: tuple[str, ...] = (),
 ) -> MarketRiskRatesFxScope:
     """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
     entrypoint = Path(ore_xml).resolve()
@@ -149,7 +150,14 @@ def build_market_risk_rates_fx_scope(
             indices.update(leg.index for leg in trade.legs if leg.index)
         else:
             currencies.update((trade.bought_currency, trade.sold_currency))
-    sim_base = ET.parse(simulation_file).getroot().findtext("./Market/BaseCurrency")
+    sim_root = ET.parse(simulation_file).getroot()
+    declared_indices = {node.text for node in sim_root.findall("./Market/Indices/Index")}
+    if (len(set(additional_index_names)) != len(additional_index_names)
+            or any(name not in declared_indices or resolve_index(name).currency not in currencies
+                   for name in additional_index_names)):
+        raise UnsupportedSensitivityError("additional risk indices must be source-declared for selected currencies")
+    indices.update(additional_index_names)
+    sim_base = sim_root.findtext("./Market/BaseCurrency")
     if sim_base != request.context.base_currency:
         raise UnsupportedSensitivityError("expanded rates/FX simulation base differs from reporting base")
     currencies, par_indices = cross_currency_par_dependencies(

@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.adapters.risk_inputs.market_risk_source_identity import market_risk_source_sha256
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import (
     MarketRiskRatesFxScope, build_market_risk_rates_fx_scope,
 )
@@ -48,13 +49,17 @@ class MarketRiskRatesFxValuation:
     par_rates: Mapping[RiskFactorKey, float]
     jacobian: ParJacobian
     trades: tuple[MarketRiskRatesFxTrade, ...]
+    source_sha256: Mapping[str, str]
 
 
 def reprice_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
+    additional_index_names: tuple[str, ...] = (),
 ) -> MarketRiskRatesFxValuation:
-    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids)
+    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
+                                          additional_index_names=additional_index_names)
     request = scope.request
+    source_sha256 = market_risk_source_sha256(scope)
     specs = scope.sensitivity.shifts
     rates = tuple(shift for shift in specs if shift.key.kind != "FX_SPOT")
     if any(shift.kind != "absolute" or shift.scheme != "forward" for shift in rates):
@@ -68,6 +73,8 @@ def reprice_market_risk_rates_fx_scope(
     trade_mode = _coupon_policy(scope.entrypoint, "useAtParCouponsTrades")
     with coupon_mode(curve_mode):
         initial = build_market_risk_cross_currency_market(scope.entrypoint, request, specs)
+        if any(source_sha256.get(key) != value for key, value in initial.risk_snapshot.source_sha256.items()):
+            raise UnsupportedSensitivityError("resolved MarketRisk source identity differs from rebuilt raw market")
         source_market = initial.market
         instruments = resolve_par_instruments(
             scope.sensitivity_file, request.conventions_file, rates, source_market.index_overrides,
@@ -169,5 +176,7 @@ def reprice_market_risk_rates_fx_scope(
                                                 request.context.base_currency, trade.currency)
         results.append(MarketRiskRatesFxTrade(trade.trade_id, trade.currency, conversion,
                                                raw, MappingProxyType(converted)))
+    if dict(source_sha256) != dict(market_risk_source_sha256(scope)):
+        raise UnsupportedSensitivityError("MarketRisk source identity changed during rate repricing")
     return MarketRiskRatesFxValuation(
-        scope, sim, MappingProxyType(base_nodes), MappingProxyType(par_rates), jacobian, tuple(results))
+        scope, sim, MappingProxyType(base_nodes), MappingProxyType(par_rates), jacobian, tuple(results), source_sha256)

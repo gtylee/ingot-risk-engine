@@ -1,0 +1,194 @@
+"""Source ATM FX volatility and the configured sensitivity expiry grid."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import QuantLib as ql
+
+from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
+    _calendar, _day_counter, _market_quotes, _one, _period,
+)
+from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import MarketRiskRatesFxScope
+from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, RiskFactorKey
+from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+
+
+@dataclass(frozen=True, slots=True)
+class FxRiskVolatility:
+    """Term ATM volatility observed on the simulation grid; no smile proxy."""
+
+    pair: str
+    source_reference: str
+    source_quote_keys: tuple[str, ...]
+    source_sha256: tuple[tuple[str, str], ...]
+    asof: ql.Date
+    day_counter: ql.DayCounter
+    simulation_expiries: tuple[str, ...]
+    simulation_dates: tuple[ql.Date, ...]
+    simulation_times: tuple[float, ...]
+    base_volatilities: tuple[float, ...]
+    shifts: tuple[ResolvedShift, ...]
+    shift_times: tuple[float, ...]
+    base_nodes: Mapping[RiskFactorKey, float]
+    native_shift_size_available: bool
+
+    def variance(self, expiry: ql.Date, nodes: Mapping[RiskFactorKey, float]) -> float:
+        """Apply relative/absolute expiry hats before total-variance interpolation."""
+        base = np.asarray(self.base_volatilities)
+        vol = base.copy()
+        for i, shift in enumerate(self.shifts):
+            difference = nodes[shift.key] - self.base_nodes[shift.key]
+            if difference == 0:
+                continue
+            weights = np.interp(self.simulation_times, self.shift_times,
+                                [float(i == j) for j in range(len(self.shifts))])
+            vol += (weights * difference if shift.kind == "absolute" else
+                    weights * base * (difference / self.base_nodes[shift.key]))
+        if not np.all(np.isfinite(vol)) or np.any(vol <= 0):
+            raise UnsupportedSensitivityError("FX volatility scenario must be finite and positive")
+        # ORE's MoneynessForward surface is flat in moneyness for an ATM
+        # source with a single strike shift. Its time slice is exactly a
+        # linear-total-variance curve with flat volatility extrapolation.
+        surface = ql.BlackVarianceCurve(self.asof, list(self.simulation_dates),
+                                       list(vol), self.day_counter, False)
+        surface.enableExtrapolation()
+        return float(surface.blackVariance(expiry, 0.0))
+
+
+def _csv(value: str, label: str) -> tuple[str, ...]:
+    result = tuple(x.strip() for x in value.split(",") if x.strip())
+    if not result or len(result) != len(set(result)):
+        raise UnsupportedSensitivityError(f"invalid or duplicate {label}")
+    return result
+
+
+def _selected_vol_source(scope, node_pair):
+    request = scope.request
+    root = ET.parse(scope.entrypoint).getroot()
+    selected = resolve_market_roles(root, request.market_config_file)
+    role = selected.get("sensitivity", selected["pricing"])
+    mapping = role.objects["FxVolatilities"].values
+    inverse = node_pair[3:] + node_pair[:3]
+    pairs = [key for key in (node_pair, inverse) if key in mapping]
+    if len(pairs) != 1:
+        raise UnsupportedSensitivityError("need exactly one selected direct or inverse FX volatility source")
+    key = pairs[0]
+    ref = mapping[key]
+    if selected["pricing"].objects["FxVolatilities"].values.get(key) != ref:
+        raise UnsupportedSensitivityError("risk and pricing FX volatility selectors differ")
+    parts = ref.split("/")
+    if len(parts) != 4 or parts[:3] != ["FXVolatility", key[:3], key[3:]]:
+        raise UnsupportedSensitivityError("configured FX volatility reference disagrees with its pair")
+    config = ET.parse(request.curve_config_file).getroot()
+    rows = [row for row in config.findall("./FXVolatilities/FXVolatility")
+            if row.findtext("CurveId") == parts[-1]]
+    if len(rows) != 1:
+        raise UnsupportedSensitivityError("selected FX volatility configuration missing or ambiguous")
+    row = rows[0]
+    allowed = {"CurveId", "CurveDescription", "Dimension", "Expiries", "FXSpotID",
+               "FXForeignCurveID", "FXDomesticCurveID", "Calendar", "DayCounter"}
+    tags = tuple(n.tag for n in row)
+    if len(tags) != len(set(tags)) or set(tags) - allowed or _one(row, "Dimension") != "ATM":
+        raise UnsupportedSensitivityError("only explicit source ATM FX variance curves supported")
+    if _one(row, "FXSpotID") != role.objects["FxSpots"].values.get(key):
+        raise UnsupportedSensitivityError("selected FX volatility spot role disagrees with source")
+    # OREData FXVolCurve::buildVannaVolgaOrATMCurve creates BlackVarianceCurve
+    # for ATM without yield handles. Discount-role overrides are relevant to
+    # smile/moneyness, not this strike-independent source. Do not weaken the
+    # Exposure calibration adapter's explicit model-market bindings.
+    asof = ql.Date.from_date(request.context.asof)
+    calendar = _calendar(_one(row, "Calendar", required=False) or f"{key[:3]},{key[3:]}")
+    dc = _day_counter(_one(row, "DayCounter", required=False) or "A365")
+    tenors = _csv(_one(row, "Expiries"), "source FX expiry")
+    pillars = sorted((calendar.advance(asof, _period(tenor)), tenor) for tenor in tenors)
+    dates = tuple(day for day, _ in pillars)
+    if len(dates) < 2 or len(set(dates)) != len(dates):
+        raise UnsupportedSensitivityError("FX ATM source needs distinct increasing expiry dates")
+    keys = tuple(f"FX_OPTION/RATE_LNVOL/{key[:3]}/{key[3:]}/{tenor}/ATM" for _, tenor in pillars)
+    quotes = _market_quotes(request.market_data_file, request.context.asof, set(keys))
+    vols = tuple(quotes[k] for k in keys)
+    if any(not isfinite(v) or v <= 0 for v in vols):
+        raise UnsupportedSensitivityError("FX ATM source volatility must be positive")
+    surface = ql.BlackVarianceCurve(asof, list(dates), list(vols), dc, False)
+    surface.enableExtrapolation()
+    if any(abs(surface.blackVol(day, 0.0) - vol) > 1e-14 for day,vol in zip(dates, vols)):
+        raise UnsupportedSensitivityError("source ATM curve failed to reprice its quotes")
+    return surface, ref, keys
+
+
+def build_market_risk_fx_volatility(scope: MarketRiskRatesFxScope, pair: str) -> FxRiskVolatility:
+    paths = (scope.entrypoint, scope.request.curve_config_file, scope.request.market_config_file,
+             scope.request.market_data_file, scope.simulation_file, scope.sensitivity_file)
+    hashes = tuple((str(path), sha256(path.read_bytes()).hexdigest()) for path in paths)
+    source, ref, keys = _selected_vol_source(scope, pair)
+    simulation = ET.parse(scope.simulation_file).getroot().find("./Market/FxVolatilities")
+    if simulation is None or simulation.findtext("Simulate", "").strip().casefold() not in {"true", "y", "1"}:
+        raise UnsupportedSensitivityError("FX volatility must be actively simulated by source")
+    pairs = tuple((row.text or "").strip() for row in simulation.findall("./CurrencyPairs/CurrencyPair"))
+    if pair not in pairs or len(set(pairs)) != len(pairs):
+        raise UnsupportedSensitivityError("FX volatility pair absent or repeated in simulation market")
+    sim_exp = _csv(_one(simulation, "Expiries"), "simulation FX expiry")
+    surface_node = simulation.find("./Surface")
+    if surface_node is None:
+        raise UnsupportedSensitivityError("FX risk requires the source moneyness surface")
+    if tuple(row.tag for row in surface_node) != ("Moneyness",):
+        raise UnsupportedSensitivityError("unsupported FX simulation strike grid")
+    moneyness = tuple(float(x) for x in _csv(_one(surface_node, "Moneyness"), "FX moneyness"))
+    if (any(not isfinite(x) or x <= 0 for x in moneyness)
+            or any(r <= l for l, r in zip(moneyness, moneyness[1:])) or 1.0 not in moneyness):
+        raise UnsupportedSensitivityError("configured FX moneyness grid must be positive and contain ATM")
+    if set(child.tag for child in simulation) - {"Simulate", "ReactionToTimeDecay", "CurrencyPairs", "Expiries", "Surface"}:
+        raise UnsupportedSensitivityError("unsupported source FX volatility simulation controls")
+    risk = ET.parse(scope.sensitivity_file).getroot()
+    if risk.findtext("UseSpreadedTermStructures", "false").strip().casefold() not in {"false", "n", "0"}:
+        raise UnsupportedSensitivityError("spreaded FX volatility simulation not supported by this slice")
+    entries = [row for row in risk.findall("./FxVolatilities/FxVolatility") if row.get("ccypair") == pair]
+    if len(entries) != 1:
+        raise UnsupportedSensitivityError("FX vol shift source missing or ambiguous")
+    entry = entries[0]
+    if (any(row.attrib for row in entry) or set(row.tag for row in entry) !=
+            {"ShiftType", "ShiftSize", "ShiftScheme", "ShiftExpiries", "ShiftStrikes"}
+            or len(entry) != 5 or (entry.findtext("ShiftStrikes") or "").strip()):
+        raise UnsupportedSensitivityError("only ATM single-strike FX sensitivity supported")
+    # A single shift strike applies on all moneyness points, so it is exact
+    # to carry only the term slice, despite source's explicit 20 strikes.
+    kind = _one(entry, "ShiftType").casefold()
+    scheme = _one(entry, "ShiftScheme").casefold()
+    size = float(_one(entry, "ShiftSize"))
+    if kind not in {"absolute", "relative"} or scheme not in {"forward", "backward", "central"} or not isfinite(size) or size <= 0:
+        raise UnsupportedSensitivityError("invalid configured FX volatility shift")
+    expiries = _csv(_one(entry, "ShiftExpiries"), "FX shift expiries")
+    asof = source.referenceDate()
+    dc = source.dayCounter()
+    sim_dates = tuple(asof + _period(tenor) for tenor in sim_exp)
+    sim_times = tuple(dc.yearFraction(asof, day) for day in sim_dates)
+    shift_dates = tuple(asof + _period(tenor) for tenor in expiries)
+    shift_times = tuple(dc.yearFraction(asof, day) for day in shift_dates)
+    if (any(b <= a for a,b in zip(sim_times, sim_times[1:])) or sim_times[0] <= 0
+            or any(b <= a for a,b in zip(shift_times, shift_times[1:])) or shift_times[0] <= 0):
+        raise UnsupportedSensitivityError("FX volatility expiry grids must increase")
+    base = tuple(float(source.blackVol(day, 0.0)) for day in sim_dates)
+    sim_curve = ql.BlackVarianceCurve(asof, list(sim_dates), list(base), dc, False)
+    sim_curve.enableExtrapolation()
+    shifts, nodes = [], {}
+    # Empty source ShiftStrikes maps to a single numeric 0 (ATM) shift. ORE
+    # cannot store native target shifts if 0 is absent from moneyness points.
+    # Arithmetic retains real semantic move rather than native CSV's sentinel.
+    available = set(shift_times) <= set(sim_times) and 0.0 in moneyness
+    for i, (expiry, day) in enumerate(zip(expiries, shift_dates)):
+        key = RiskFactorKey("FX_VOLATILITY", pair, {"expiry": expiry, "strike": "ATM"})
+        shifts.append(ResolvedShift(key, OREFactorLabel("FXVolatility", pair, i),
+            BuiltNodeKey(f"fx-volatility/{ref}/{pair}/{expiry}/ATM"), "FxVolatilities",
+            "black_volatility", "decimal", None, "fx", size, kind, scheme))
+        nodes[key] = float(sim_curve.blackVol(day, 0.0))
+    if any(sha256(Path(path).read_bytes()).hexdigest() != digest for path,digest in hashes):
+        raise UnsupportedSensitivityError("FX volatility sources changed during assembly")
+    return FxRiskVolatility(pair, ref, keys, hashes, asof, dc, sim_exp, sim_dates, sim_times,
+                           base, tuple(shifts), shift_times, nodes, available)
