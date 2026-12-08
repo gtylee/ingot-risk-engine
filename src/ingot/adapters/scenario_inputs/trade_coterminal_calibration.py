@@ -14,6 +14,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
     _target_curve_query_dates,
 )
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.adapters.ore_exercise_conventions import validate_exercise_source_conventions
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm, ProRataFitResult
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.conventions.indices import make_index
@@ -88,6 +89,7 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
                          kappa: float, horizon_ratio: float, solver_factory,
                          market_role: str = "simulation") -> TradeCoterminalCalibration:
     """Shared source-selected co-terminal calibration, with explicit exercise basket and solver."""
+    validate_exercise_source_conventions(assembly)
     currency = item.underlying.currency
     asof = assembly.asof
     qasof = ql.Date.from_date(asof)

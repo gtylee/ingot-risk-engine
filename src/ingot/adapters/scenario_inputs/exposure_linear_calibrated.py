@@ -17,6 +17,7 @@ from ingot.adapters.model_inputs.rates_fx_marginal import (
     RatesFxMarginal, resolve_rates_fx_marginal,
 )
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exercise_conventions import validate_exercise_source_conventions
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
@@ -57,6 +58,8 @@ def build_exposure_linear_calibrated_run(
                            "Swaption", "CallableSwap"})
     if not assembly.product_types or not set(assembly.product_types) <= supported:
         raise UnsupportedInputError("rates/FX marginal requires a supported rates/FX portfolio")
+    if {"Swaption", "CallableSwap"} & set(assembly.product_types):
+        validate_exercise_source_conventions(assembly)
     files = assembly.source_files
     projection = resolve_rates_fx_marginal(files["simulationFile"].read_bytes())
     calibration = build_exposure_ccs_calibration_market(
