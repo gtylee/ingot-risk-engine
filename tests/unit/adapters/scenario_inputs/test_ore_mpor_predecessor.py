@@ -5,6 +5,7 @@ from ingot.adapters.product_inputs.ore_term_swaps import compile_ore_term_swap_p
 from datetime import date, timedelta
 from dataclasses import replace
 from pathlib import Path
+from math import ulp
 import shutil
 from xml.etree import ElementTree as ET
 
@@ -140,6 +141,7 @@ def _independent_t0_npv(run, portfolio, bindings):
     market = run.pricing_market
     asof = run.source.asof
     result = {trade.trade_id: 0.0 for trade in portfolio.trades}
+    gross = dict(result)
     for flow in portfolio.cashflows:
         if flow.pay_date <= asof:
             continue
@@ -159,8 +161,35 @@ def _independent_t0_npv(run, portfolio, bindings):
         discount = market.conditional_discount_curves[flow.currency].discount_at_date(flow.pay_date)
         fx = (1.0 if flow.currency == market.measure_currency else
               market.fx_spot(flow.currency, market.measure_currency, asof)[0])
-        result[flow.trade_id] += amount * discount * fx
-    return result
+        pv = amount * discount * fx
+        result[flow.trade_id] += pv
+        gross[flow.trade_id] += abs(pv)
+    return result, gross
+
+
+def _independent_t0_rounding_atol(gross_pv: float) -> float:
+    # The scalar oracle and vector moving-curve pricer evaluate 46--72
+    # offsetting cashflows independently. Gross PV, not the much smaller
+    # signed net NPV, is the appropriate scale for float64 rounding.
+    # The Linux Swap_1 difference was 2.75 gross ULPs (44 net ULPs).
+    # Allow eight gross ULPs, bounded by the original 1e-8 floor and a
+    # 2e-8 currency-unit cap: still below the worst-case n-term sum bound.
+    return max(1e-8, min(2e-8, 8 * ulp(gross_pv)))
+
+
+def test_independent_t0_rounding_allowance_is_bounded():
+    expected = -1744676.8239533303
+    linux_actual = -1744676.82395332
+    gross = 17876164.23017037
+    atol = _independent_t0_rounding_atol(gross)
+    assert abs(linux_actual - expected) > 1e-8
+    assert _independent_t0_rounding_atol(1.0) == 1e-8
+    assert _independent_t0_rounding_atol(1e7) == 8 * ulp(1e7)
+    assert atol == 2e-8
+    assert _independent_t0_rounding_atol(1e12) == 2e-8
+    np.testing.assert_allclose(linux_actual, expected, rtol=0, atol=atol)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(expected + 3e-8, expected, rtol=0, atol=atol)
 
 
 def test_raw_and_deflated_swap_cubes_match_independent_t0_cashflow_valuation(
@@ -178,15 +207,23 @@ def test_raw_and_deflated_swap_cubes_match_independent_t0_cashflow_valuation(
         fixing_days_by_leg=portfolio.fixing_days_by_leg,
         observed_fixings=portfolio.observed_fixings,
     )
-    expected = _independent_t0_npv(run, portfolio, bindings)
+    expected, gross = _independent_t0_npv(run, portfolio, bindings)
     assert cubes.grid_raw.trade_ids == ("Swap_1", "Swap_3", "Swap_2")
     assert cubes.grid_raw.currency == "EUR"
     assert cubes.grid_raw.identity == run.generated.scenarios.identity
+    assert cubes.grid_deflated.identity == cubes.grid_raw.identity
+    numeraires_t0 = np.asarray(run.generated.scenarios.numeraires[cubes.grid_raw.currency])[0]
+    np.testing.assert_array_equal(numeraires_t0, np.ones_like(numeraires_t0))
     for trade_index, trade_id in enumerate(cubes.grid_raw.trade_ids):
         raw_t0 = np.asarray(cubes.grid_raw.marks[trade_index])[:, 0]
         deflated_t0 = np.asarray(cubes.grid_deflated.values[trade_index])[:, 0]
-        np.testing.assert_allclose(raw_t0, expected[trade_id], rtol=0, atol=1e-8)
-        np.testing.assert_allclose(deflated_t0, expected[trade_id], rtol=0, atol=1e-8)
+        # These identities are exact, not tolerance-based. At t0 every
+        # path starts in the same state and the numeraire is exactly one.
+        np.testing.assert_array_equal(raw_t0, np.full_like(raw_t0, raw_t0[0]))
+        np.testing.assert_array_equal(deflated_t0, raw_t0)
+        atol = _independent_t0_rounding_atol(gross[trade_id])
+        np.testing.assert_allclose(raw_t0, expected[trade_id], rtol=0, atol=atol)
+        np.testing.assert_allclose(deflated_t0, expected[trade_id], rtol=0, atol=atol)
     assert cubes.assignments == (("Swap_1", "CPTY_A"),
                                  ("Swap_3", "CPTY_A"),
                                  ("Swap_2", "CPTY_A"))

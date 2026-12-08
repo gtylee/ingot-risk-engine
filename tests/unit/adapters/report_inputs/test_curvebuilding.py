@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import numpy as np
 import pytest
 
 from ingot.adapters.report_inputs.curvebuilding import (
@@ -250,10 +251,35 @@ def test_consistency_ois_nominal_yield_digest_tracks_bma_period_correction():
         pytest.skip("pinned raw ORE source checkout is unavailable")
     report = inspect_curvebuilding_curves_report(_entrypoint("ore_consistency_ois.xml"))
     noncredit = [column for column in report.columns if column.computed and column.role in {"discount", "yield", "index"}]
-    payload = [(column.name, column.reference, column.values) for column in noncredit]
-    digest = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
-    assert len(noncredit) == 26
-    assert digest == "4e5cc6485861d10927515790b0a5e70ebcc94cec3a85e2c3c94f03b9e9946c52"
+    fixtures = Path(__file__).resolve().parents[3] / "fixtures"
+    snapshot = (fixtures / "ore_curvebuilding_nominal_yields.json").read_bytes()
+    provenance = json.loads(
+        (fixtures / "ore_curvebuilding_nominal_yields_provenance.json").read_text())
+    # The old bitwise computed-output assertion now authenticates the exact
+    # historical values fixture. It is the same 6,240-value payload, not a
+    # rebaseline for the differing Linux JSON digest.
+    assert sha256(snapshot).hexdigest() == provenance["payload_sha256"] == (
+        "4e5cc6485861d10927515790b0a5e70ebcc94cec3a85e2c3c94f03b9e9946c52")
+    assert provenance["original_ore_source_commit"] == ORE_SOURCE_COMMIT
+    assert dict(report.source_hashes) == provenance["source_hashes"]
+    grid = [(label, day.isoformat()) for label, day in report.grid]
+    assert sha256(json.dumps(grid, separators=(",", ":")).encode()).hexdigest() == (
+        provenance["grid_sha256"])
+    assert [list((column.name, column.role, column.reference)) for column in noncredit] == (
+        provenance["columns"])
+
+    expected = json.loads(snapshot)
+    assert len(noncredit) == len(expected) == 26
+    assert len(report.grid) == provenance["points_per_column"] == 240
+    # Use the existing independently verified native CurveBuilding tolerance,
+    # not exact floating-point JSON bytes. The pre-correction USD-SIFMA
+    # weekly-vs-quarterly bug was 6.259e-4 at 20Y, vastly larger than 1e-12.
+    assert provenance["absolute_discount_factor_tolerance"] == 1e-12
+    for column, (name, reference, values) in zip(noncredit, expected, strict=True):
+        assert (column.name, column.reference) == (name, reference)
+        assert len(column.values) == len(values) == 240
+        np.testing.assert_allclose(column.values, values, rtol=0, atol=1e-12,
+                                   equal_nan=False, err_msg=f"{name} ({reference})")
 
 
 def test_direct_zero_builder_fails_closed_for_unsupported_interpolation():

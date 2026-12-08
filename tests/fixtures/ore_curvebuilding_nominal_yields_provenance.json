@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "classification": "Historical INGOT numerical regression snapshot, not a fresh native oracle and never a runtime input.",
+  "ingot_baseline": "ee71f4576c0636c28ddbd353b36a10b0c3fea097",
+  "original_ore_source_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "public_raw_source_commit": "0b2fc17a0baa908f883808edb7b250f8c262d783",
+  "quantlib_version": "1.44",
+  "numpy_version": "2.5.5",
+  "payload_sha256": "4e5cc6485861d10927515790b0a5e70ebcc94cec3a85e2c3c94f03b9e9946c52",
+  "grid_sha256": "da198d1ed3e865d4feee73ac7e33045f2dc594fcfd513208dd226fd88ce6067f",
+  "columns": [
+    [
+      "CHF",
+      "discount",
+      "Yield/CHF/CHF-IN-EUR"
+    ],
+    [
+      "EUR",
+      "discount",
+      "Yield/EUR/EUR1D"
+    ],
+    [
+      "GBP",
+      "discount",
+      "Yield/GBP/GBP-IN-EUR"
+    ],
+    [
+      "JPY",
+      "discount",
+      "Yield/JPY/JPY6M"
+    ],
+    [
+      "USD",
+      "discount",
+      "Yield/USD/USD-IN-EUR"
+    ],
+    [
+      "BANK_EUR_BORROW",
+      "yield",
+      "Yield/EUR/BANK_EUR_BORROW"
+    ],
+    [
+      "BANK_EUR_LEND",
+      "yield",
+      "Yield/EUR/BANK_EUR_LEND"
+    ],
+    [
+      "BENCHMARK_EUR",
+      "yield",
+      "Yield/EUR/BENCHMARK_EUR"
+    ],
+    [
+      "BOND_YIELD_EUR",
+      "yield",
+      "Yield/EUR/BOND_YIELD_EUR"
+    ],
+    [
+      "CHF-LIBOR-3M",
+      "index",
+      "Yield/CHF/CHF3M"
+    ],
+    [
+      "CHF-LIBOR-6M",
+      "index",
+      "Yield/CHF/CHF6M"
+    ],
+    [
+      "CHF-TOIS",
+      "index",
+      "Yield/CHF/CHF1D"
+    ],
+    [
+      "EUR-EONIA",
+      "index",
+      "Yield/EUR/EUR1D"
+    ],
+    [
+      "EUR-EURIBOR-12M",
+      "index",
+      "Yield/EUR/EUR12M"
+    ],
+    [
+      "EUR-EURIBOR-1M",
+      "index",
+      "Yield/EUR/EUR1M"
+    ],
+    [
+      "EUR-EURIBOR-3M",
+      "index",
+      "Yield/EUR/EUR3M"
+    ],
+    [
+      "EUR-EURIBOR-6M",
+      "index",
+      "Yield/EUR/EUR6M"
+    ],
+    [
+      "GBP-LIBOR-3M",
+      "index",
+      "Yield/GBP/GBP3M"
+    ],
+    [
+      "GBP-LIBOR-6M",
+      "index",
+      "Yield/GBP/GBP6M"
+    ],
+    [
+      "GBP-SONIA",
+      "index",
+      "Yield/GBP/GBP1D"
+    ],
+    [
+      "JPY-LIBOR-6M",
+      "index",
+      "Yield/JPY/JPY6M"
+    ],
+    [
+      "JPY-TONAR",
+      "index",
+      "Yield/JPY/JPY1D"
+    ],
+    [
+      "USD-FedFunds",
+      "index",
+      "Yield/USD/USD1D"
+    ],
+    [
+      "USD-LIBOR-3M",
+      "index",
+      "Yield/USD/USD3M"
+    ],
+    [
+      "USD-LIBOR-6M",
+      "index",
+      "Yield/USD/USD6M"
+    ],
+    [
+      "USD-SIFMA",
+      "index",
+      "Yield/USD/USDBMA"
+    ]
+  ],
+  "points_per_column": 240,
+  "source_hashes": {
+    "conventionsFile": "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef",
+    "curveConfigFile": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f",
+    "fixingsFile": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7",
+    "marketConfigFile": "efab25ee9fa6883c75b2d8ada72bbdb38deb294834e6639570777acb6ddd6433",
+    "marketDataFile": "9b153ae406f2d1abe5e719e2a12c07edb33a0b14cef6b6b42aeedd8620d870aa",
+    "ore.xml": "48b022abd8b8202bf7dee4255c049e337756564e00e93d09fd9353528eca618b",
+    "verifiedBuilderCurveConfigFile": "56d75f9e4c4dfffae1e458166bb4e6423fe92bee50b0f6e83242c0ef3b2ec71f"
+  },
+  "absolute_discount_factor_tolerance": 1e-12,
+  "tolerance_basis": "Existing fresh-native CurveBuilding discount-factor gate (tests/integration/test_native_curvebuilding_curves.py).",
+  "pre_correction_usd_sifma_max_abs_native_difference": 0.00062590637637
+}
