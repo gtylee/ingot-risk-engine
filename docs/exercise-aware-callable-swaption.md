@@ -209,3 +209,64 @@ Reproduction of the original-input path route is opt-in:
 Set `INGOT_ORE_EXAMPLES` to the original ORE Examples directory if it is not
 at the developer default. The independent diagnostic does not read native
 Outputs or ExpectedOutput; the native comparison is a separate external run.
+
+### Native observation-grid European/Callable comparison
+
+A distinct raw-input API, `build_observation_exercise_exposure()`, uses the
+source calibrated cross-asset scenario stream (including the original
+Sobol dimension and full observation grid), not the independent
+contractual-event stopping policy above. It handles the ordinary domestic
+fixed/Ibor swaps, physical normal European options, an unconditional
+premium and the signed callable-swap decomposition. The source
+`OptionWrapper::initialise` lower-bound maps each notice to its next
+valuation date. `Swaption::buildUnderlyingSwaps` retains the preceding
+coupon on each delivered residual leg. The pre-exercise Black/Bachelier
+engine is reproduced using the original unsimulated normal ATM volatility
+surface and DynamicSwaptionVolatilityMatrix's configured forward-variance
+roll (including the source variance floor). The common scenario swap
+valuer supplies actual source index fixing backfills and selected
+moving-tenor curves. Contractual notice dates and evaluation dates are
+separate fields; the alternative exact-date route is unchanged.
+
+Comparison to the independently fresh 128-path native simulation above,
+using **10,368 future-date/path deflated marks per trade**:
+
+| Trade | INGOT t0 | Native t0 | Path RMSE | Maximum absolute path difference |
+|---|---:|---:|---:|---:|
+| ForwardSwap | 382,900.9488 | 382,900.9375 | 0.0427 | 0.733 |
+| EuropeanSwaptionPhysical | 1,058,682.5351 | 1,058,682.5000 | 0.0412 | 0.733 |
+| EuropeanSwaptionPhysicalPremium | 12,298.7789 | 12,298.7793 | 0.0348 | 0.733 |
+| Swap | 8,393,641.9549 | 8,393,642.0000 | 0.1560 | 1.950 |
+| Swaption | -7,356,564.9583 | -7,356,565.0000 | 0.1534 | 1.950 |
+| ShortSwap | 1,037,111.4246 | 1,037,111.4375 | 0.0053 | 0.062 |
+| CallableSwap | 1,037,076.9966 | 1,037,077.0000 | 0.0052 | 0.062 |
+
+All path correlations exceed 0.99999999999999. The complete CPTY_B
+CVA is **EUR 6,149.52514856**, matching the native report's EUR 6,149.53
+to reporting precision. CPTY_A is still a partial subset. Both physical
+10-year European notices (1 March 2026) map to the 5 May 2026
+observation; 54 of 128 paths exercise there. The short physical option
+and callable swap exercise on all 128 paths at the applicable effective
+observation. The comparison is rounding-level economic evidence for
+these seven trades, not a strict gate for the complete original portfolio.
+
+The native Bermudan continuation requires the separate trade-specific
+`LGMGridSwaptionEngineBuilder` model (coterminal ATM bootstrap,
+trade-specific horizon shift, NumericLgmMultiLegOptionEngine convolution
+grid), not the cross-asset path generator's IR alpha schedule. Exact
+native Bermudan continuation is therefore excluded until that model
+and its scenario rolling semantics are demonstrated. Source
+`MidCouponExercise` is a broken-coupon proration convention, not
+arbitrary exercise fractions of the outstanding notional; allowing the
+former requires consistent accrual/reference dates, fixing and delivery
+semantics. Source exercise rebates enter the numerical continuation
+engine while the native physical wrapper's residual swap excludes them.
+The native observation API rejects exercise penalties and mid-coupon
+exercise rather than silently losing their economic effects; the
+independent exact-date policy above still handles its validated whole-coupon
+fee-bearing scope. Cash and American options remain excluded.
+Multiple notices mapping to one observation also reject explicitly.
+
+To run the native observation-grid raw-input regression:
+`INGOT_EXERCISE_SOURCE=1 pytest tests/integration/test_observation_exercise_exposure.py`.
+No reference output is used by the source route.
