@@ -81,3 +81,21 @@ def test_generic_file_guard_rejects_explicit_overnight_override(tmp_path):
             entrypoint_sha256=assembly.source_sha256["oreXml"],
             conventions_sha256=assembly.source_sha256["conventionsFile"],
             lane="mixed swap lane")
+
+
+@pytest.mark.parametrize("override,error",[
+    (_OVERRIDE,"explicit IborIndex overrides"),
+    ("<OvernightIndex><Id>USD-FedFunds</Id></OvernightIndex>","explicit OvernightIndex overrides"),
+])
+def test_fra_ordinary_and_calibrated_routes_reject_unrepresented_index_definitions(tmp_path,monkeypatch,override,error):
+    from ingot.adapters.scenario_inputs import exposure_fra_diagnostic as fra
+    assembly=_assembly(tmp_path,override=override)
+    assembly.product_types=("ForwardRateAgreement","Swap")
+    monkeypatch.setattr(fra,"assemble_exposure_market",lambda *a,**k:assembly)
+    monkeypatch.setattr(linear,"assemble_exposure_market",lambda *a,**k:assembly)
+    monkeypatch.setattr(linear,"build_exposure_ccs_calibration_market",
+                        lambda *a,**k:pytest.fail("unsupported source reached calibration"))
+    with pytest.raises(ValueError,match=error):
+        fra.price_exposure_fra_averaged_portfolio(assembly.entrypoint)
+    with pytest.raises(ValueError,match=error):
+        linear.build_exposure_linear_calibrated_run(assembly.entrypoint)

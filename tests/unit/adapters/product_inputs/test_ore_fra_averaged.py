@@ -10,7 +10,8 @@ from ingot.errors import UnsupportedInputError
 
 def test_fra_terms_resolve_non_eur_named_index_and_short_direction():
     trade=ET.fromstring("""
-    <Trade id="arbitrary"><ForwardRateAgreementData>
+    <Trade id="arbitrary"><TradeType>ForwardRateAgreement</TradeType>
+    <Envelope><CounterParty>CPTY</CounterParty><NettingSetId>SET</NettingSetId><AdditionalFields/></Envelope><ForwardRateAgreementData>
       <StartDate>2016-03-10</StartDate><EndDate>2016-06-10</EndDate>
       <Currency>GBP</Currency><Index>GBP-LIBOR-3M</Index>
       <LongShort>Short</LongShort><Strike>0.02</Strike><Notional>900000</Notional>
@@ -57,3 +58,60 @@ def test_source_fixings_restrict_to_selected_index_and_reject_conflict(tmp_path)
     path.write_text(path.read_text()+"2016-02-05 GBP-SONIA 0.006\n")
     with pytest.raises(UnsupportedInputError,match="conflicting"):
         source_fixings(path,date(2016,2,5),{"GBP-SONIA"})
+
+
+@pytest.fixture
+def simple_fra_trade():
+    return ET.fromstring("""
+    <Trade id="renamed"><TradeType>ForwardRateAgreement</TradeType>
+    <Envelope><CounterParty>CP</CounterParty><NettingSetId>NS</NettingSetId><AdditionalFields/></Envelope>
+    <ForwardRateAgreementData>
+      <StartDate>2016-03-10</StartDate><EndDate>2016-06-10</EndDate>
+      <Currency>GBP</Currency><Index>GBP-LIBOR-3M</Index>
+      <LongShort>Short</LongShort><Strike>0.02</Strike><Notional>900000</Notional>
+    </ForwardRateAgreementData></Trade>""")
+
+
+def test_fra_material_envelope_discount_override_fails_closed(simple_fra_trade):
+    extras=simple_fra_trade.find("./Envelope/AdditionalFields")
+    ET.SubElement(extras,"discount_curve").text="Yield/GBP/GBP6M"
+    with pytest.raises(UnsupportedInputError,match="material source ForwardRateAgreement AdditionalFields"):
+        resolve_fra(simple_fra_trade)
+
+
+def test_fra_duplicate_or_unrepresented_outer_economics_fails_closed(simple_fra_trade):
+    ET.SubElement(simple_fra_trade,"TradeActions")
+    with pytest.raises(UnsupportedInputError,match="unsupported or duplicate source ForwardRateAgreement trade fields"):
+        resolve_fra(simple_fra_trade)
+
+
+def test_averaged_swap_trade_action_fails_before_compiling_leg():
+    from ingot.adapters.product_inputs.ore_fra_averaged import resolve_average_swap
+    trade=ET.fromstring("""
+    <Trade id="other"><TradeType>Swap</TradeType>
+      <Envelope><CounterParty>CP</CounterParty><NettingSetId>NS</NettingSetId><AdditionalFields/></Envelope>
+      <SwapData><LegData/></SwapData><TradeActions><TradeAction><Type>Break</Type></TradeAction></TradeActions>
+    </Trade>""")
+    with pytest.raises(UnsupportedInputError,match="unsupported or duplicate source Swap trade fields"):
+        resolve_average_swap(trade)
+
+
+@pytest.mark.parametrize("kinds",[
+    ["ForwardRateAgreement"],
+    ["Swap","ForwardRateAgreement","Swap","ForwardRateAgreement","ForwardRateAgreement"],
+    ["ForwardRateAgreement","Swap","ForwardRateAgreement","Swap","ForwardRateAgreement"],
+])
+def test_cli_fra_selector_is_product_capability_not_fixture_count(tmp_path,kinds):
+    from ingot.adapters.original_cli_reports import select_original_cli_capability
+    input_dir=tmp_path/"Input";input_dir.mkdir()
+    root=ET.Element("Portfolio")
+    for i,kind in enumerate(kinds):
+        trade=ET.SubElement(root,"Trade",id=f"unique-{i}")
+        ET.SubElement(trade,"TradeType").text=kind
+    ET.ElementTree(root).write(input_dir/"arbitrary.xml")
+    entrypoint=input_dir/"renamed.xml"
+    entrypoint.write_text("""<ORE><Setup><Parameter name="portfolioFile">arbitrary.xml</Parameter></Setup>
+    <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic>
+    <Analytic type="simulation"><Parameter name="active">Y</Parameter></Analytic>
+    <Analytic type="xva"><Parameter name="active">Y</Parameter></Analytic></Analytics></ORE>""")
+    assert select_original_cli_capability(entrypoint)=="exposure_linear_lgm_original"

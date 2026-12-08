@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_fra_averaged import resolve_fra, resolve_average_swap, source_fixings
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
@@ -217,6 +218,7 @@ def price_exposure_fra_averaged_portfolio(ore_xml: Path, *, simulation_market_t0
     consumes these resolved terms on the shared source-selected simulation.
     """
     market = assemble_exposure_market(ore_xml)
+    validate_standard_index_conventions(market,lane="FRA/averaged overnight lane")
     if not market.product_types or not set(market.product_types) <= {"ForwardRateAgreement", "Swap"}:
         raise ExposureFraPricingError("FRA/averaged overnight pricing accepts only supported product families")
     if simulation_market_t0:

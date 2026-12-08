@@ -60,6 +60,8 @@ def build_exposure_linear_calibrated_run(
         raise UnsupportedInputError("rates/FX marginal requires a supported rates/FX portfolio")
     if {"Swaption", "CallableSwap"} & set(assembly.product_types):
         validate_standard_index_conventions(assembly, lane="exercise lane")
+    elif "ForwardRateAgreement" in assembly.product_types:
+        validate_standard_index_conventions(assembly, lane="FRA/averaged overnight lane")
     files = assembly.source_files
     projection = resolve_rates_fx_marginal(files["simulationFile"].read_bytes())
     calibration = build_exposure_ccs_calibration_market(

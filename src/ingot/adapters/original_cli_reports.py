@@ -127,9 +127,10 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
     if ("fxoption" in product_kinds and product_kinds.issubset({"fxoption", "fxforward"})
             and "npv" in analytics):
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fx_deterministic"
-    if (trade_types.count("forwardrateagreement") == 1
-            and product_kinds.issubset({"forwardrateagreement", "swap"})
-            and len(trade_types) <= 4 and "npv" in analytics):
+    if ("forwardrateagreement" in product_kinds
+            and product_kinds <= {"forwardrateagreement", "swap"} and "npv" in analytics):
+        # Route by supported product family and requested analytics. The
+        # source adapter validates every resolved contract, not its count.
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
     if product_kinds == {"capfloor"} and "npv" in analytics:
         if linear_lgm:

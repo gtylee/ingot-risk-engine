@@ -146,7 +146,7 @@ def build_original_exposure_linear_lgm_xva(
         marks = price_exposure_lgm_fx(source)
     elif products == {"CapFloor"}:
         marks = price_exposure_lgm_capfloor(source)
-    elif products == {"ForwardRateAgreement", "Swap"}:
+    elif "ForwardRateAgreement" in products and products <= {"ForwardRateAgreement", "Swap"}:
         marks = price_exposure_lgm_fra(source)
     else:
         raise UnsupportedInputError("selected rates/FX portfolio combination is unsupported")

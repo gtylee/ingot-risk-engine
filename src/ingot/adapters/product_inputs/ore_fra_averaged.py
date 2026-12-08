@@ -45,6 +45,38 @@ def _py(day):
     return date(day.year(),day.month(),day.dayOfMonth())
 
 
+def _validate_trade_envelope(trade: ET.Element, product: str, data_tag: str) -> None:
+    """Accept only the represented source contract and inactive envelope metadata.
+
+    ORE interprets material AdditionalFields (including discount_curve)
+    and trade actions. The default market cannot replace those economics.
+    """
+    identifier=(trade.get("id") or "").strip()
+    required={"TradeType","Envelope",data_tag}
+    if (not identifier or set(trade.attrib)!={"id"} or len(trade)!=len(required)
+            or {child.tag for child in trade}!=required
+            or any(child.attrib for child in trade)
+            or len(trade.find("TradeType"))):
+        raise UnsupportedInputError(f"unsupported or duplicate source {product} trade fields in {identifier!r}")
+    if text(trade,"TradeType")!=product:
+        raise UnsupportedInputError(f"source trade {identifier!r} is not {product}")
+    envelope=trade.find("Envelope")
+    if envelope is None:
+        raise UnsupportedInputError(f"source {product} trade {identifier!r} requires an Envelope")
+    names=[child.tag for child in envelope]
+    if (len(set(names))!=len(names)
+            or not {"CounterParty","NettingSetId"}<=set(names)
+            or set(names)-{"CounterParty","NettingSetId","AdditionalFields"}
+            or (envelope.text or "").strip()
+            or any(child.attrib or len(child) for child in envelope if child.tag!="AdditionalFields")):
+        raise UnsupportedInputError(f"unsupported source {product} Envelope in {identifier!r}")
+    for field in ("CounterParty","NettingSetId"):
+        text(envelope,field)
+    extras=envelope.find("AdditionalFields")
+    if extras is not None and (extras.attrib or (extras.text or "").strip() or len(extras)):
+        raise UnsupportedInputError(f"unsupported material source {product} AdditionalFields in {identifier!r}")
+
+
 @dataclass(frozen=True,slots=True)
 class FraTerms:
     currency: str
@@ -60,6 +92,7 @@ class FraTerms:
 
 
 def resolve_fra(trade: ET.Element)->FraTerms:
+    _validate_trade_envelope(trade,"ForwardRateAgreement","ForwardRateAgreementData")
     data=trade.find("ForwardRateAgreementData")
     required={"StartDate","EndDate","Currency","Index","LongShort","Strike","Notional"}
     if data is None or len(data)!=len(required) or {child.tag for child in data}!=required or any(child.attrib or len(child) for child in data):
@@ -104,6 +137,8 @@ class AverageLegTerms:
 
 
 def resolve_average_leg(leg: ET.Element)->AverageLegTerms:
+    if leg.attrib:
+        raise UnsupportedInputError("unsupported averaged overnight LegData attributes")
     kind=text(leg,"LegType")
     if kind not in {"Fixed","Floating"}:raise UnsupportedInputError("only fixed or averaged overnight swap legs supported")
     # Consume the one extra product term explicitly and validate all other
@@ -173,6 +208,7 @@ def resolve_average_leg(leg: ET.Element)->AverageLegTerms:
 
 
 def resolve_average_swap(trade: ET.Element):
+    _validate_trade_envelope(trade,"Swap","SwapData")
     data=trade.find("SwapData")
     if data is None or not len(data) or any(child.tag!="LegData" for child in data):
         raise UnsupportedInputError("averaged swap requires explicit simple LegData")
