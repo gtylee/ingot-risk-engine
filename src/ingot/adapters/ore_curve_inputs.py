@@ -121,14 +121,19 @@ def _tenor_basis_convention(
     root: ET.Element, identifier: str,
 ) -> ResolvedTenorBasisConventionSpec:
     node = _source_convention(root, "TenorBasisSwap", identifier)
+    pay = _source_required(node, "PayIndex", identifier)
+    receive = _source_required(node, "ReceiveIndex", identifier)
+    receive_terms = resolve_index(receive)
+    # Native TenorBasisSwapConvention::build defaults flags and frequency
+    # when omitted; the convention, not the quote label, determines the legs.
+    frequency = (node.findtext("ReceiveFrequency") or "").strip() or (
+        "1Y" if receive_terms.overnight else receive_terms.tenor)
     return ResolvedTenorBasisConventionSpec(
-        identifier=identifier,
-        pay_index=_source_required(node, "PayIndex", identifier),
-        receive_index=_source_required(node, "ReceiveIndex", identifier),
-        receive_frequency=_source_required(node, "ReceiveFrequency", identifier),
-        spread_on_receive=_source_bool(node, "SpreadOnRec", False, identifier),
+        identifier=identifier, pay_index=pay, receive_index=receive,
+        receive_frequency=frequency,
+        spread_on_receive=_source_bool(node, "SpreadOnRec", True, identifier),
         include_spread=_source_bool(node, "IncludeSpread", False, identifier),
-        subperiod_coupon_type=_source_required(node, "SubPeriodsCouponType", identifier))
+        subperiod_coupon_type=(node.findtext("SubPeriodsCouponType") or "").strip() or "Compounding")
 
 
 def _zero_convention(root: ET.Element, identifier: str) -> ZeroRateConventionSpec:
@@ -289,7 +294,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                 pay_tenor = resolve_index(pay_index).tenor
                 receive_tenor = resolve_index(receive_index).tenor
                 for quote_spec in segment_quote_specs:
-                    if quote_spec.basis_leg_tenors != (receive_tenor, pay_tenor):
+                    if quote_spec.basis_leg_tenors not in {(receive_tenor, pay_tenor), (pay_tenor, receive_tenor)}:
                         raise UnsupportedInputError(
                             f"basis quote {quote_spec.quote_id!r} leg tenors disagree "
                             "with its selected pay/receive convention")
