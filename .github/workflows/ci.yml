@@ -51,6 +51,8 @@ jobs:
         run: |
           python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
           echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
+      - name: Check architecture boundaries
+        run: python scripts/architecture/check_architecture.py
       - run: python scripts/run_unit_tests_parallel.py --shards 2 --output-dir /tmp/ingot-unit-shards tests/unit
 
   nonnative-integration:
