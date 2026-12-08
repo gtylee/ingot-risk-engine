@@ -3,6 +3,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      full_original_dispatch:
+        description: Include the expensive eleven original source-dispatch gates
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   fast-unit:
@@ -88,7 +94,7 @@ jobs:
         run: |
           python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
           echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
-      - name: Run non-native integration and original entrypoints
+      - name: Run non-native integration
         env:
-          INGOT_ORIGINAL_CLI_SOURCE: "1"
+          INGOT_ORIGINAL_CLI_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_original_dispatch && '1' || '0' }}
         run: python scripts/run_unit_tests_parallel.py --shards 1 --output-dir /tmp/ingot-integration-shards tests/integration

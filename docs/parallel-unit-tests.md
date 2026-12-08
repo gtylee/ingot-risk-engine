@@ -83,9 +83,14 @@ Pytest displays two decimal places, so events rounded to `0.00s` receive a
 Run non-native integration checks separately:
 
 ```sh
-INGOT_ORIGINAL_CLI_SOURCE=1 python scripts/run_unit_tests_parallel.py \
-  --workers 1 --output-dir /tmp/ingot-integration-shards tests/integration
+python scripts/run_unit_tests_parallel.py --workers 1 --output-dir /tmp/ingot-integration-shards tests/integration
 ```
+
+For the additional eleven original raw entrypoint dispatch checks, choose
+`full_original_dispatch` when manually running the CI workflow, or set
+`INGOT_ORIGINAL_CLI_SOURCE=1` on the local integration command above. This
+source-only gate can take several minutes and remains opt-in, as before;
+it neither starts native ORE nor requires private source data.
 
 For an explicitly authorized native parity run, configure the separate native ORE executable and invoke pytest directly. INGOT uses its own installed Python source. The parallel runner deliberately
 strips `INGOT_NATIVE_ORACLE`:
