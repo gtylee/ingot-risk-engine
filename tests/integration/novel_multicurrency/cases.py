@@ -246,7 +246,7 @@ def _rows(case, filename, keys):
     return result
 
 
-def _npv_compare(a, b, *, exclude=()):
+def _npv_compare(a, b):
     keys = ("#TradeId",)
     aa, bb = _rows(a, "npv.csv", keys), _rows(b, "npv.csv", keys)
     assert aa.keys() == bb.keys()
@@ -260,19 +260,16 @@ def _npv_compare(a, b, *, exclude=()):
         for col, tol in (("MaturityTime", 5.1e-7), ("Notional", .005001), ("Notional(Base)", .005001)):
             assert abs(float(x[col])-float(y[col])) <= tol
         errors[key[0]] = float(x["NPV(Base)"]) - float(y["NPV(Base)"])
-        if key[0] not in exclude:
-            assert abs(errors[key[0]]) <= 5.1e-7, (key, errors[key[0]])
-            assert abs(float(x["NPV"])-float(y["NPV"])) <= 5.1e-7
+        assert abs(errors[key[0]]) <= 5.1e-7, (key, errors[key[0]])
+        assert abs(float(x["NPV"])-float(y["NPV"])) <= 5.1e-7
     return errors
 
 
-def _matching_cells(a, b, filename, keys, tolerances, *, filter_row=lambda _r: True):
+def _matching_cells(a, b, filename, keys, tolerances):
     aa, bb = _rows(a, filename, keys), _rows(b, filename, keys)
     assert aa.keys() == bb.keys()
     for key, x in aa.items():
         assert x.keys() == bb[key].keys()
-        if not filter_row(x):
-            continue
         for col, actual in x.items():
             expected = bb[key][col]
             if actual == expected:

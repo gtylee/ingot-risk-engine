@@ -13,47 +13,15 @@ def test_treasury_three_currencies_and_two_forwards(original_sources, tmp_path):
     trades = _treasury(original_sources)
     a, b, run = _pair(tmp_path/"book", original_sources, "risk", trades, base="GBP")
     assert run.returncode == 0, run.stdout + run.stderr
-    errors = _npv_compare(a, b, exclude=("Treasury-GBP",))
+    errors = _npv_compare(a, b)
     # Full mixed forwards cashflow publication is not in the ordinary route.
     # Request the exact same three IRS alone rather than silently drop FX rows.
     a, b, run = _pair(tmp_path/"rates-only-cashflows", original_sources, "risk",
                       trades[:3], base="GBP", analytics=("npv", "cashflow"))
     assert run.returncode == 0, run.stdout + run.stderr
-    assert _npv_compare(a, b, exclude=("Treasury-GBP",)) == {k:v for k,v in errors.items() if k.startswith("Treasury")}
-    actual, expected = _matching_cells(a,b,"flows.csv",FLOW_KEYS,FLOW_TOL,
-        filter_row=lambda r: not (r["#TradeId"] == "Treasury-GBP" and r["LegNo"] == "1"))
+    assert _npv_compare(a, b) == {k:v for k,v in errors.items() if k.startswith("Treasury")}
+    actual, expected = _matching_cells(a,b,"flows.csv",FLOW_KEYS,FLOW_TOL)
     assert len(actual) == len(expected) == 86
-    if abs(errors["Treasury-GBP"]) > 5.1e-7:
-        # Preserve the precisely diagnosed gap, not a looser acceptance gate.
-        from ingot.adapters.ore_input import read_request
-        from ingot.adapters.ore_market_snapshot import load_market_snapshot
-        from ingot.market.build import build_market_from_snapshot
-        from ingot.market.contracts import compile_cashflow_specs
-        from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
-        from ingot.conventions.indices import make_index
-        import QuantLib as ql
-        request = read_request(a/"Input/ore.xml")
-        snap = load_market_snapshot(request)
-        market = build_market_from_snapshot(request, snap)
-        index = make_index("GBP-LIBOR-6M", override=snap.index_overrides.get("GBP-LIBOR-6M"))
-        assert index.fixingDays() == 0 and request.use_at_par_coupons_trades
-        settings = ql.Settings.instance()
-        old = settings.evaluationDate
-        settings.evaluationDate = ql.Date.from_date(request.context.asof)
-        try:
-            curve = market.forwarding_curves["GBP-LIBOR-6M"]
-            for spec in compile_cashflow_specs(request, index_overrides=snap.index_overrides):
-                if spec.trade_id != "Treasury-GBP" or spec.leg_no != 1:
-                    continue
-                start, end, accrual = ql_ibor_coupon_projection_period(index,
-                    ql.Date.from_date(spec.fixing_date), ql.Date.from_date(spec.accrual_end), fixing_days=2, at_par=True)
-                rate = (curve.discount(start)/curve.discount(end)-1)/accrual
-                assert abs(rate-float(expected[(spec.trade_id,"1",str(spec.cashflow_no))]["fixingValue"])) <= 5.1e-11
-        finally:
-            settings.evaluationDate = old
-        assert errors["Treasury-GBP"] == pytest.approx(-415.897606, abs=1e-5)
-        pytest.xfail("explicit coupon fixing lag differs from index lag: 10 GBP floating rows, £415.90 NPV")
-    _matching_cells(a,b,"flows.csv",FLOW_KEYS,FLOW_TOL)
 
 
 def test_treasury_inverse_spot_shock_does_not_move_disjoint_forward(original_sources, tmp_path):
@@ -98,14 +66,11 @@ def test_treasury_inverse_spot_shock_does_not_move_disjoint_forward(original_sou
     base,up,down=totals
     delta,gamma=(up-down)/2,up+down-2*base
     candidate=repriced.factors[0]
-    assert delta == pytest.approx(2102.0008065,abs=1e-6)
-    assert gamma == pytest.approx(-42.040015,abs=2e-6)
-    if abs(candidate.delta_pnl-delta)>3e-6 or abs(candidate.gamma_pnl-gamma)>5e-6:
-        assert candidate.delta_pnl == pytest.approx(-11835.82488249,abs=1e-6)
-        assert candidate.gamma_pnl == pytest.approx(236.71649765,abs=1e-6)
-        pytest.xfail("direct forward FX pair is pruned; disjoint EURUSD forward incorrectly responds to EURGBP quote")
-    assert candidate.delta_pnl == pytest.approx(delta,abs=3e-6)
-    assert candidate.gamma_pnl == pytest.approx(gamma,abs=5e-6)
+    assert delta == pytest.approx(2102.0008065,rel=0,abs=1e-6)
+    assert gamma == pytest.approx(-42.040015,rel=0,abs=2e-6)
+    assert repriced.base_npv == pytest.approx(base,rel=0,abs=3e-6)
+    assert candidate.delta_pnl == pytest.approx(delta,rel=0,abs=3e-6)
+    assert candidate.gamma_pnl == pytest.approx(gamma,rel=0,abs=5e-6)
 
 
 def test_new_reset_and_nonreset_funding_xva(original_sources,tmp_path):
