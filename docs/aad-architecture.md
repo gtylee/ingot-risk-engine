@@ -324,19 +324,110 @@ performance claim. For larger markets the next step is to replace this
 rebootstrap Jacobian with a reusable factorization of the calibrated
 residual system, as set out below.
 
+## Implicit calibration adjoint: one primal, reusable factorization
+
+For the native deposit / vanilla term-swap recipe family, the hybrid
+rebootstrap map now has a second implementation: differentiate the actual
+calibration residual equations. The existing QuantLib primal bootstrap
+still builds the exact same dated curves. A shared serial helper resolver
+uses the actual QuantLib deposit value/maturity dates and `SwapRateHelper`
+fixed/floating coupon schedules, named index, coupon convention, index
+forecast period and discount dependency to emit immutable numerical rows.
+No QuantLib object or mutable market handle enters the pricing graph.
+
+```python
+from ingot.aad_implicit import (
+    prepare_implicit_calibration_adjoint, differentiate_swap_implicit_quotes,
+)
+
+# Same raw MarketInputs, curve IDs and native pricing request as above.
+adjoint = prepare_implicit_calibration_adjoint(request.market, curve_ids=curve_ids)
+result = differentiate_swap_implicit_quotes(request, adjoint)
+
+print(result.method, result.delta_per_bp, result.solve_residual)
+print(adjoint.condition_number, adjoint.max_base_residual)
+```
+
+Define `F(x,q) = implied_rate(x) - q`, with `x` the physical calibrated
+continuous zero-rate nodes and `q` the ordered raw calibration rate
+quotes. The deposit equation uses its exact index start/end DFs and
+accrual. The swap equation divides the floating coupon PV by the fixed
+annuity, using the actual helper's distinct index and paid accruals and
+projecting/discounting with the correct physical curves. Fixed explicit
+curve dependencies are held constant. Each raw rate is solely its own
+additive target here; therefore `F_q = -I` exactly. A separate Torch
+Jacobian test verifies this statement.
+
+Torch differentiates `F` on the ordered full physical node vector. The
+calibrated block `F_x` must be square and nonsingular; its condition
+number must not exceed `1e8`. Both the NumPy and Torch residuals at the
+existing QL primal must reprice the raw quotes within `1e-10`. The
+factorization is a single float64 CPU QR of `F_x.T`. For a deterministic
+node-AAD price gradient `g=dV/dx`, solve `F_x.T lambda = g` using the
+cached orthogonal and triangular factors, checking the scaled residual
+against `1e-12`. The general formula is `V_q - F_q.T @ lambda`; for the
+current node-based swap NPV `V_q=0`, so the result is `lambda` in currency
+per decimal raw-rate quote. No inverse or per-trade refactorization.
+
+The source contract retains the actual calibrated node/quote axes and
+native receipts. Residual geometry is derived from those source helpers,
+not accepted as caller-supplied rows, and discount/forward points are
+checked against actual dated curves. The requested closure, raw market,
+curve sources and completed valuation plan must still match. Deposit
+settlement lags, indexed/at-par swap helper coupon modes, negative-rate
+curves, self-discount and externally discounted recipes, explicit dated
+fixed dependencies, and unpriced upstream calibration dependencies
+are verified. Non-live/unsupported helper coupons, nonstandard products,
+unknown/cyclic dependencies, changed provenance, singular/ill-conditioned
+systems and failed primitive/solve residuals fail closed. Torch remains
+optional for ordinary INGOT and NumPy-only residual-plan inspection.
+
+**Evidence:** independently constructed coupled GBP and EUR markets,
+each with seven raw rates. Every raw quote's native rebootstrap central
+bump was checked at `h=1e-5,1e-6,1e-7`, including the public native
+`run` for the coupled discount quote. Maximum fine/Richardson native
+quote-risk difference is **7.17e-7 currency per bp**; maximum difference
+from the independently prepared hybrid Jacobian is 5.35e-8 per bp.
+The product of `F_x` and the hybrid calibrated map differs from identity
+by at most 2.97e-10. Native curve residuals are below 6.43e-15 and the
+largest scaled adjoint solve residual is 1.33e-18. Both individual swaps
+and their combined portfolio reuse the same market factorization.
+
+Warm CPU setup benchmark (median of five alternating repeats; same raw
+market for both methods, both include the full QL primal and source
+validation; excludes cold Torch import and all trade valuation):
+
+| Raw quotes | Hybrid bootstrap states | Hybrid setup | Implicit states | Implicit setup | Speedup |
+|---:|---:|---:|---:|---:|---:|
+| 7 | 43 | 32.31 ms | 1 | 6.92 ms | 4.67x |
+| 25 | 151 | 437.33 ms | 1 | 55.83 ms | 7.83x |
+
+The larger constructed EUR market uses 14 deposit maturities from 1M to
+15Y and a separate 3M deposit plus ten 1Y–10Y swap quote helpers. The
+actual quote delta difference is at most 2.05e-8 currency/bp versus the
+hybrid map. This is a small controlled setup comparison, not a claim
+about end-to-end pricing or arbitrary calibration speed. Per-trade
+valuations are not timed here. The hybrid implementation remains available
+as a separate independent verification route.
+
+This is an **implicit calibration adjoint through resolved equations**,
+not AAD inside the QuantLib bootstrap. It supports deterministic native
+swap quote risk only; no volatility surface stripping, FX triangulation,
+model recalibration, scenario gradients or XVA AAD are certified by this
+slice. The ordinary native pricing path continues to use QuantLib.
+
 ## Staged roadmap (architecture review)
 
 1. Continue smooth cashflow kernels with OIS compounding and additional
    European Black/Bachelier products (e.g. swaptions). Resolve conventions and branch policies
    outside graphs; verify ordinary NumPy/Torch and native oracle parity
    before broadening scope.
-2. Keep QuantLib as the primal curve bootstrap. After the validated hybrid
-   map, implement the implicit quote adjoint using independently verified
-   resolved residual equations \(F(z,q)=0\), then
-   solve the adjoint system \(F_z^T\lambda=V_z\) and obtain
-   \(V_q-F_q^T\lambda\). An FD Jacobian is explicitly hybrid, not a claim
-   of fully differentiable bootstrap. Separate frozen-market, rebuilt-market
-   and model-recalibrated risk objectives.
+2. Extend the verified hybrid and implicit quote maps to additional helper
+   families, other deterministic product objectives and eventually distinct
+   raw volatility/model calibration chains. Preserve an independently
+   validated residual equation and derivative for each helper; keep QL as
+   the primal. Do not label a finite-difference Jacobian as a fully
+   differentiable bootstrap or market model recalibration.
 3. Construct graph-bearing paths with fixed common random numbers and
    frozen model parameters initially. Preserve ordered factor and source
    clocks, net *before* sign for CVA/DVA, and deflate once. Accumulate

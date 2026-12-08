@@ -14,10 +14,12 @@ from ingot.market.quote_jacobian_contracts import CalibrationJacobian, METHOD
 from ingot.market.quote_jacobian_source import market_identity
 from ingot.numerical.resolved_swap import ResolvedSwapNpv
 
+from ingot.numerical.implicit_calibration import IMPLICIT_METHOD, SOLVE_REL_TOL
+
 
 @dataclass(frozen=True, slots=True)
 class QuoteSensitivityResult:
-    """Hybrid first derivative of NPV under raw rate quote rebootstrap."""
+    """First derivative of NPV under raw rate quote calibration (typed method)."""
 
     snapshot_identity: str
     plan_identity: str
@@ -26,17 +28,22 @@ class QuoteSensitivityResult:
     quote_axis: RiskAxis
     values: tuple[float, ...]
     method: str = METHOD
+    solve_residual: float | None = None
 
     def __post_init__(self) -> None:
         values = tuple(float(x) for x in self.values)
-        if (not isinstance(self.objective,RiskObjective) or self.objective.derivative_method != "hybrid"
-                or self.objective.market_treatment != "rebuilt_market" or self.method != METHOD
+        methods = {METHOD: "hybrid", IMPLICIT_METHOD: "implicit"}
+        if (not isinstance(self.objective,RiskObjective) or self.method not in methods
+                or self.objective.derivative_method != methods[self.method]
+                or self.objective.market_treatment != "rebuilt_market"
+                or ((self.method == METHOD) != (self.solve_residual is None))
+                or (self.solve_residual is not None and (not isfinite(self.solve_residual) or not 0 <= self.solve_residual <= SOLVE_REL_TOL))
                 or not isinstance(self.quote_axis,RiskAxis) or len(values) != len(self.quote_axis.keys)
                 or any(k.kind != "CURVE_QUOTE" for k in self.quote_axis.keys)
                 or any(not isfinite(x) for x in (*values,self.npv))
                 or any(not isinstance(s,str) or len(s)!=64 or any(c not in "0123456789abcdef" for c in s)
                        for s in (self.snapshot_identity,self.plan_identity))):
-            raise ValueError("verified hybrid quote sensitivity identities and finite values required")
+            raise ValueError("verified quote sensitivity identities and finite values required")
         object.__setattr__(self,"values",values)
 
     @property
@@ -48,16 +55,14 @@ class QuoteSensitivityResult:
         return tuple(f"{self.objective.value_unit}/{d.unit}" for d in self.quote_axis.definitions)
 
 
-def project_swap_quote_risk(snapshot: CalibrationJacobian, plan: ResolvedSwapNpv,
-                            result: SwapNpvAadResult) -> QuoteSensitivityResult:
-    """Project authenticated same-market physical-node AAD via J-transpose g.
+def align_swap_node_gradient(snapshot, plan: ResolvedSwapNpv, result: SwapNpvAadResult) -> np.ndarray:
+    """Align authenticated same-market physical-node AAD with a calibration source.
 
     The plan may select a subset of the market closure. Every selected node
     must have exactly the same dated source and semantic definition as the
-    snapshot; unselected upstream nodes carry zero direct PV gradient. The
-    chain through their downstream calibrated nodes is retained in J.
+    snapshot; unselected upstream nodes carry zero direct PV gradient. They remain available to a later quote-chain calculation.
     """
-    if (not isinstance(snapshot,CalibrationJacobian) or not isinstance(plan,ResolvedSwapNpv)
+    if (not isinstance(plan,ResolvedSwapNpv)
             or not isinstance(result,SwapNpvAadResult) or result.plan_identity != plan.identity
             or result.trade_ids != plan.trade_ids or result.gradient.axis != plan.risk_axis):
         raise ValueError("quote sensitivity requires the exact completed swap node-AAD result")
@@ -78,6 +83,15 @@ def project_swap_quote_risk(snapshot: CalibrationJacobian, plan: ResolvedSwapNpv
         if definition.key not in positions or positions[definition.key][1] != definition:
             raise ValueError("physical node gradient axis differs from calibration snapshot")
         g[positions[definition.key][0]] = value
+    return g
+
+
+def project_swap_quote_risk(snapshot: CalibrationJacobian, plan: ResolvedSwapNpv,
+                            result: SwapNpvAadResult) -> QuoteSensitivityResult:
+    """Project authenticated physical node gradient via the hybrid J-transpose g."""
+    if not isinstance(snapshot, CalibrationJacobian):
+        raise TypeError("typed hybrid calibration Jacobian required")
+    g = align_swap_node_gradient(snapshot, plan, result)
     values = np.asarray(snapshot.jacobian,dtype=np.float64).T @ g
     objective = RiskObjective("portfolio_npv","currency_amount",plan.selection.measure,
                               "rebuilt_market","hybrid",plan.selection.valuation_currency)
