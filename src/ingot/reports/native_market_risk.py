@@ -4,13 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from math import isfinite
-from typing import Mapping
+from typing import Mapping, Protocol
 
 import numpy as np
 
 from ingot.reports.schema import currency, csv_report, format_number, name
 from ingot.risk_factors import RiskFactorKey
-from ingot.sensitivity.par_conversion import ParJacobian
 from ingot.sensitivity.repricing import RepricingResult
 from ingot.sensitivity.types import ResolvedShift
 
@@ -179,6 +178,41 @@ def render_native_rate_fx_scenarios(
     return csv_report(_SCENARIO_COLUMNS, rows)
 
 
+
+@dataclass(frozen=True, slots=True)
+class NativeRiskFactorState:
+    shift: ResolvedShift
+    base_value: float
+    actual_shift: float
+    reported_base: float
+    reported_shift: float
+
+    def __post_init__(self):
+        if (any(not isfinite(v) for v in (self.base_value, self.actual_shift, self.reported_base,
+                                           self.reported_shift))
+                or self.actual_shift <= 0 or self.reported_shift < 0):
+            raise ValueError("invalid native factor configuration state")
+
+
+def native_risk_factor_label(shift: ResolvedShift, *, bucket: bool = True) -> str:
+    return _label(shift, bucket=bucket)
+
+
+def render_native_risk_factor_states(states: tuple[NativeRiskFactorState, ...]) -> str:
+    if len({row.shift.key for row in states}) != len(states):
+        raise ValueError("native factor configuration requires unique semantic axes")
+    return csv_report(("Key", "Factor", "BaseValue", "ShiftSize"), [
+        (_label(row.shift, bucket=False), _label(row.shift),
+         format_number(row.reported_base, 8), format_number(row.reported_shift, 8))
+        for row in sorted(states, key=lambda row: _order(row.shift))])
+
+
+class NativeParMatrix(Protocol):
+    raw_keys: tuple[RiskFactorKey, ...]
+    par_keys: tuple[RiskFactorKey, ...]
+    values: tuple[tuple[float, ...], ...]
+
+
 def render_native_risk_factor_configuration(
     result: RepricingResult, base_nodes: Mapping[RiskFactorKey, float],
     *, reported_shift_overrides: Mapping[RiskFactorKey, float] | None = None,
@@ -187,15 +221,15 @@ def render_native_risk_factor_configuration(
     if (set(overrides) - {f.shift.key for f in result.factors}
             or any(not isfinite(v) or v < 0 for v in overrides.values())):
         raise ValueError("reported shift override does not match raw factor axes")
-    return csv_report(("Key", "Factor", "BaseValue", "ShiftSize"), [
-        (_label(factor.shift, bucket=False), _label(factor.shift),
-         format_number(base_nodes[factor.shift.key], 8),
-         format_number(overrides.get(factor.shift.key, factor.actual_shift), 8))
-        for factor in sorted(result.factors, key=lambda f: _order(f.shift))])
+    return render_native_risk_factor_states(tuple(
+        NativeRiskFactorState(factor.shift, base_nodes[factor.shift.key], factor.actual_shift,
+                              base_nodes[factor.shift.key],
+                              overrides.get(factor.shift.key, factor.actual_shift))
+        for factor in result.factors))
 
 
 def render_native_rate_fx_par_reports(
-    jacobian: ParJacobian, base_par: Mapping[RiskFactorKey, float],
+    jacobian: NativeParMatrix, base_par: Mapping[RiskFactorKey, float],
     shifts: tuple[ResolvedShift, ...], *, include_matrices: bool,
 ) -> dict[str, str]:
     by_key = {shift.key: shift for shift in shifts}

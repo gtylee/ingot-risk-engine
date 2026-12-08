@@ -366,3 +366,65 @@ partial; no stale output or native runtime is consumed.
 
 Fresh native verification:
 `INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_rates_fx.py`.
+
+### Combined original mixed-product MarketRisk reporting
+
+`reprice_combined_market_risk_scope(ore_xml)` resolves all currently verified
+product risk contributions on the same original raw source. It passes one
+aligned rate market to the FX-option lane and the actual coupled
+rate/credit par conversion. Independently selected equity pricing scopes
+and credit curves retain their native source identities. All ten source
+file hashes, reported factor labels, shift semantics, curve identities
+and shared raw node values must agree; incompatible or stale inputs
+fail closed.
+
+`build_combined_market_risk_reports(valuation)` returns native-schema
+CSV artifacts, a per-trade/per-factor coverage ledger and a source hash
+scope receipt. It never invokes native ORE or reads saved outputs. It
+does not claim complete NPV, cashflow or curve report publication, and
+does not manufacture values for unsupported products.
+
+The combined source contains the four previously verified linear trades,
+two FX options, two equity options, and two CDS trades (single-name and
+linear constituent basket): 10 of 24 actual portfolio trades. Fourteen
+remaining contracts are explicitly excluded. This is a bounded combined
+risk gate, not full original MarketRisk acceptance.
+
+Fresh native scratch invocation (only those ten actual original trades
+selected, unrelated curves reporting disabled, all quote/contract/risk
+inputs and original `parSensitivity=Y` retained) verifies:
+
+| Report | Result |
+| --- | --- |
+| sensitivity.csv | all 241 rows identical, ordering and all columns |
+| parsensitivity.csv | all 302 rows identical |
+| scenario.csv | all 5,418 rows identical |
+| scenario_par_rates.csv | all 161 rows identical at 12 decimals |
+| sensitivity_config.csv | all 193 selected rows identical; 243 other source axes not represented |
+| jacobi.csv | 2,142 identical sparse keys; max absolute difference 4.1e-12 |
+| jacobi_inverse.csv | max absolute difference 1.18e-9; omitted numerical zero entries at most 3e-12 |
+
+The full 161×161 par matrix consists of the actual coupled 145-axis
+rate/credit block (including the untouched 112-axis rate matrix) and the
+16-axis independent equity discount block. The configured equity helper
+set is single-curve DEP/IRS/OIS with no outside dependencies; the rate
+and credit closures use other explicit discount roles. Source dependency
+checks authorize the zero off-block entries; no incompatible Jacobians
+are spliced together.
+
+Native publishes a joint-UP scenario even when one factor has no economic
+dependency on the selected CDS trade. The CDS product consumes its coupon-
+currency discount curve and explicitly selected survival curves, not
+forwarding indexes. For these configured mixed scenarios the existing
+computed single-UP value is reused exactly; the coverage ledger identifies
+the absent axis as a source-proven invariant, rather than claiming a new
+pricing run. Four FX volatility factors have native report zero sentinels
+for base and shift size; actual positive volatilities and applied shifts
+remain in the typed result and coverage ledger.
+
+The combined original INGOT computation took 12 seconds in the focused
+run; native scoped run 3.39 seconds. The acceptance evidence is numerical,
+not a claim of performance advantage on this deterministic risk example.
+
+Fresh verification:
+`INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_combined.py`.

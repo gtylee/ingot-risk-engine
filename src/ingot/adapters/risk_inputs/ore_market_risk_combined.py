@@ -1,0 +1,166 @@
+"""Consolidated source-bound original MarketRisk, with honest mixed-product scope."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
+from ingot.adapters.risk_inputs.market_risk_combined_axes import merge_risk_axes, assemble_source_par_matrix
+from ingot.adapters.risk_inputs.market_risk_combined_credit import complete_credit_cross_scenarios
+from ingot.adapters.risk_inputs.market_risk_combined_types import (
+    CombinedRiskAxis, CombinedParMatrix, CombinedRiskTrade,
+)
+from ingot.adapters.risk_inputs.market_risk_fx_options import reprice_market_risk_fx_options
+from ingot.adapters.risk_inputs.market_risk_source_identity import assert_market_risk_sources_unchanged
+from ingot.adapters.risk_inputs.ore_market_risk_credit import reprice_market_risk_credit_scope
+from ingot.adapters.risk_inputs.ore_market_risk_credit_par import build_market_risk_credit_par
+from ingot.adapters.risk_inputs.ore_market_risk_equity import reprice_market_risk_equity_scope
+from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import reprice_market_risk_rates_fx_scope
+from ingot.risk_factors import RiskFactorKey
+from ingot.sensitivity.types import UnsupportedSensitivityError
+
+
+@dataclass(frozen=True, slots=True)
+class CombinedMarketRiskValuation:
+    entrypoint: Path
+    source_sha256: Mapping[str, str]
+    currency: str
+    threshold: float
+    source_controls: tuple[tuple[str, str], ...]
+    active_outputs: tuple[tuple[str, str], ...]
+    active_analytics: tuple[str, ...]
+    source_trades: tuple[tuple[str, str], ...]
+    excluded_trades: tuple[tuple[str, str], ...]
+    configured_factor_entries: tuple[tuple[str, str], ...]
+    axes: Mapping[RiskFactorKey, CombinedRiskAxis]
+    trades: tuple[CombinedRiskTrade, ...]
+    par_matrix: CombinedParMatrix
+
+
+_CREDIT_HASH_KEYS = {
+    "entrypoint": "ore_xml", "portfolioFile": "portfolio_file",
+    "pricingEnginesFile": "pricing_engines_file", "sensitivityFile": "sensitivity_file",
+    "simulationFile": "simulation_file", "curveConfigFile": "curve_config_file",
+    "conventionsFile": "conventions_file", "marketConfigFile": "market_config_file",
+    "marketDataFile": "market_data_file", "fixingDataFile": "fixing_data_file",
+}
+
+
+def _validate_credit_hashes(hashes, canonical):
+    if (set(k for k, _ in hashes) - _CREDIT_HASH_KEYS.keys()
+            or {_CREDIT_HASH_KEYS[k]: v for k, v in hashes} != dict(canonical)):
+        raise UnsupportedSensitivityError("credit scope source hashes differ from common rate axes")
+
+
+def _validate_fx_hashes(hashes, source):
+    for path, digest in hashes:
+        if digest not in source.values() or sha256(Path(path).read_bytes()).hexdigest() != digest:
+            raise UnsupportedSensitivityError("FX option scope source hash differs from common rate axes")
+
+
+def _configured_entries(path):
+    controls = {"ComputeGamma", "CrossGammaFilter", "UseSpreadedTermStructures",
+                "ParConversionExcludes", "ParSensiRemoveFixing", "ParConversionMatrixRegularisation"}
+    root = ET.parse(path).getroot()
+    return tuple((family.tag, ",".join(f"{key}={value}" for key, value in sorted(node.attrib.items())))
+                 for family in root if family.tag not in controls for node in family)
+
+
+def _contribution(scope, trade, shifts, *, deferred=()):
+    return CombinedRiskTrade(
+        scope, trade.trade_id, trade.trade_currency, trade.base_to_trade, trade.repricing,
+        trade.par_delta_pnl, tuple(s for s in shifts if s.key in trade.par_delta_pnl),
+        tuple(f.shift.key for f in trade.repricing.factors), deferred_dependencies=deferred)
+
+
+def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValuation:
+    """Build the verified rate/FX, equity and CDS contribution on one source.
+
+    Each product adapter retains its actual legal/market scope. The combined
+    pipeline rejects stale sources and incompatible common risk axes. It
+    publishes only verified par conversion blocks, with dependency evidence,
+    and does not imply other portfolio products or active reports succeeded.
+    """
+    entrypoint = Path(ore_xml).resolve()
+    rate = reprice_market_risk_rates_fx_scope(entrypoint)
+    source = rate.source_sha256
+    scope = rate.scope
+    role = resolve_pricing_configuration(scope.request.market_config_file, scope.request.market_configuration)
+    audit = audit_market_risk_entrypoint(entrypoint)
+    types = {kind for _, kind in audit.portfolio_trade_types}
+
+    axes, trades = {}, []
+    shifts_rate = scope.sensitivity.shifts
+    for trade in rate.trades:
+        merge_risk_axes(axes, scope="rates_fx_linear", role=role,
+                        repricing=trade.repricing, base_nodes=rate.base_nodes)
+        trades.append(_contribution("rates_fx_linear", trade, shifts_rate))
+
+    fx = reprice_market_risk_fx_options(entrypoint, aligned=rate) if "FxOption" in types else None
+    if fx:
+        if fx.aligned is not rate:
+            raise UnsupportedSensitivityError("FX option scope did not retain the common rate state")
+        _validate_fx_hashes(fx.source_sha256, source)
+        for surface in fx.volatility:
+            _validate_fx_hashes(surface.source_sha256, source)
+        display = fx.reported_shift_overrides
+        for trade in fx.trades:
+            merge_risk_axes(axes, scope="fx_option", role=role, repricing=trade.repricing,
+                            base_nodes=fx.base_nodes,
+                            reported_shift_overrides=display, reported_base_overrides=display)
+            trades.append(_contribution("fx_option", trade, fx.shifts))
+
+    equity = reprice_market_risk_equity_scope(entrypoint) if "EquityOption" in types else ()
+    for value in equity:
+        if dict(value.source.source_sha256) != dict(source):
+            raise UnsupportedSensitivityError("equity scope source hashes differ from common rate axes")
+        value.source.require_current()
+        merge_risk_axes(axes, scope="equity_option", role=role,
+                        repricing=value.pricing.repricing, base_nodes=value.base_nodes)
+        trades.append(_contribution("equity_option", value.pricing, value.shifts,
+                                    deferred=value.deferred_dependencies))
+
+    credit = (reprice_market_risk_credit_scope(entrypoint) if
+              {"CreditDefaultSwap", "IndexCreditDefaultSwap"} & types else ())
+    # The mixed market fixture includes credit helpers; when absent the
+    # combined result uses the same actual rate matrix without inventing credit.
+    if credit:
+        for value in credit:
+            _validate_credit_hashes(value.source_sha256, source)
+            merge_risk_axes(axes, scope="cds", role=role, repricing=value.pricing.result,
+                            base_nodes=value.base_nodes)
+        credit_par = build_market_risk_credit_par(entrypoint, rates=rate, credit=credit)
+        _validate_credit_hashes(credit_par.source_sha256, source)
+        for value in credit:
+            trade_id, = value.pricing.trade_ids
+            augmented, invariant = complete_credit_cross_scenarios(
+                value.pricing.result, value.currency, axes, scope.sensitivity.cross_pairs,
+                compute_gamma=scope.sensitivity.compute_gamma)
+            if value.currency != scope.request.context.base_currency:
+                raise UnsupportedSensitivityError("credit reporting conversion not established")
+            trades.append(CombinedRiskTrade(
+                "cds", trade_id, value.currency, 1., augmented,
+                credit_par.par_delta_pnl[trade_id], credit_par.shifts,
+                tuple(f.shift.key for f in value.pricing.result.factors), invariant))
+    else:
+        credit_par = None
+
+    par_matrix = assemble_source_par_matrix(rate, credit_par, equity, axes)
+    selected = {trade.trade_id for trade in trades}
+    if len(selected) != len(trades) or not selected <= {trade for trade, _ in audit.portfolio_trade_types}:
+        raise UnsupportedSensitivityError("combined risk contains duplicate or unbound source trade IDs")
+    excluded = tuple((trade, f"source {kind} outside verified combined product scope")
+                     for trade, kind in audit.portfolio_trade_types if trade not in selected)
+    entries = _configured_entries(scope.sensitivity_file)
+    assert_market_risk_sources_unchanged(rate)
+
+    return CombinedMarketRiskValuation(
+        entrypoint, MappingProxyType(dict(source)), scope.request.context.base_currency,
+        scope.threshold, scope.sensitivity_controls, scope.active_outputs, audit.active_analytics,
+        audit.portfolio_trade_types, excluded, entries,
+        MappingProxyType(axes), tuple(trades), par_matrix)

@@ -33,12 +33,15 @@ class NativeEquityMarketSelection:
     discount_curve_id: str
     dividend_curve_id: str
     provenance: str
+    forecast_curve_id: str | None = None
 
     def __post_init__(self):
         for name in ("configuration_id", "discount_curve_id", "dividend_curve_id", "provenance"):
             object.__setattr__(self, name, _text(getattr(self, name), name))
-        if self.discount_curve_id == self.dividend_curve_id:
-            raise ValueError("equity discount and dividend curve IDs must be distinct")
+        if self.forecast_curve_id is not None:
+            object.__setattr__(self, "forecast_curve_id", _text(self.forecast_curve_id, "equity forecast curve ID"))
+        if self.discount_curve_id == self.dividend_curve_id or self.forecast_curve_id == self.dividend_curve_id:
+            raise ValueError("equity funding and dividend curve IDs must be distinct")
         if not isinstance(self.spot, EquitySpotQuote):
             raise TypeError("typed selected equity spot is required")
         points = tuple(self.volatility_points)
@@ -72,7 +75,8 @@ class NativeEquityMarketSelection:
                 built_curves: Mapping[str, DatedCurve]) -> EquityOptionMarket:
         return EquityOptionMarket(
             self.configuration_id, self.spot, built_curves[self.discount_curve_id],
-            built_curves[self.dividend_curve_id], self.volatility_for(contract), self.provenance)
+            built_curves[self.dividend_curve_id], self.volatility_for(contract), self.provenance,
+            forecast_curve=built_curves[self.forecast_curve_id] if self.forecast_curve_id else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +138,8 @@ class NativeConvertibleSettings:
 
     def resolve(self, contract: ConvertibleBondContract, equity: NativeEquityMarketSelection,
                 built_curves: Mapping[str, DatedCurve]) -> ConvertibleBondMarket:
+        if equity.forecast_curve_id not in {None, equity.discount_curve_id}:
+            raise ValueError("convertible CRR model requires the equity forecast and discount curve to agree")
         volatility = equity.volatility_by_quote_id(self.volatility_quote_id)
         return ConvertibleBondMarket(
             self.configuration_id, equity.spot, built_curves[equity.discount_curve_id],
@@ -225,6 +231,8 @@ class NativeProductMarketInputs:
             if contract.bond.reference_curve_id != selected.discount_curve_id:
                 raise ValueError("convertible bond reference and selected equity discount curve must agree")
             curve_id(selected.dividend_curve_id, "convertible dividend")
+            if selected.forecast_curve_id not in {None, selected.discount_curve_id}:
+                raise ValueError("convertible CRR model requires the equity forecast and discount curve to agree")
             if any(row.security_id == contract.security_id for row in self.bond_security):
                 raise ValueError("convertible uses selected issuer spread, not ordinary security spread settings")
         elif isinstance(contract, BondContract):
@@ -245,6 +253,8 @@ class NativeProductMarketInputs:
                 raise ValueError("equity market asof differs from native market asof")
             curve_id(selected.discount_curve_id, "equity discount")
             curve_id(selected.dividend_curve_id, "equity dividend")
+            if selected.forecast_curve_id is not None:
+                curve_id(selected.forecast_curve_id, "equity forecast")
 
 
 __all__ = ["NativeEquityMarketSelection", "NativeBondSecuritySettings", "NativeProductMarketInputs",

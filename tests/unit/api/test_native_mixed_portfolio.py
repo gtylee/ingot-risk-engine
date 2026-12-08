@@ -185,3 +185,22 @@ def test_product_specific_missing_role_and_mismatched_currency_fail_closed():
     product_only = replace(request, portfolio=Portfolio((option,bond)),
                            market_configuration=MarketConfiguration("products-only", {}, {}))
     assert set(run(product_only).pricing.npvs) == {"call", "bond"}
+
+
+def test_native_equity_forecast_binding_is_explicit_and_separate():
+    request = build_request()
+    selected = replace(request.product_market.equities[0], forecast_curve_id="projection")
+    request = replace(request, product_market=replace(request.product_market, equities=(selected,)))
+    result = run(request)
+    option = result.pricing.equity_options[0]
+    common = {curve.curve_id: curve for curve in result.market.built_curves}
+    assert option.market.forecast_curve_id == "projection"
+    assert option.market.forecast_source_identity == common["projection"].resolve(request.context.asof).source_identity
+    assert option.market.forecast_curve_id != option.market.discount_curve_id
+    assert option.market.forward == pytest.approx(option.market.spot.value *
+        option.market.dividend_discount_factor / option.market.forecast_discount_factor)
+    assert option == price_equity_option(request.portfolio.trades[2],
+                                         selected.resolve(request.portfolio.trades[2], common))
+    missing = replace(selected, forecast_curve_id="unknown")
+    with pytest.raises(ValueError, match="equity forecast"):
+        run(replace(request, product_market=replace(request.product_market, equities=(missing,))))

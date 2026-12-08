@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import _build_curve_closure
@@ -25,6 +27,7 @@ from ingot.market_types import BuiltMarket
 from ingot.products.cds import price_midpoint_cds
 from ingot.market_graph.cache import stable_digest
 from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
+from ingot.risk_factors import RiskFactorKey
 from ingot.errors import UnsupportedInputError
 
 
@@ -36,6 +39,7 @@ class MarketRiskCreditValuation:
     currency: str
     source_sha256: tuple[tuple[str,str],...]
     par_gap: str | None
+    base_nodes: Mapping[RiskFactorKey, float]
 
 
 def _entry(root,section,tag,attribute,value,required=True):
@@ -141,7 +145,8 @@ def reprice_market_risk_credit_scope(ore_xml: Path) -> tuple[MarketRiskCreditVal
             compute_gamma=compute_gamma,evaluate=evaluate,cross_pairs=_cross_pairs(specs,sensitivity))
         result.append(MarketRiskCreditValuation(RawPricingSensitivity(source.asof,currency,
                     (contract.trade_id,),sensitivity_result),original,currency,source.source_sha256,
-                    "credit and rate par Jacobian conversion not independently reconciled" if par else None))
+                    "credit and rate par Jacobian conversion not independently reconciled" if par else None,
+                    MappingProxyType(dict(base))))
     source.assert_unchanged()
     return tuple(result)
 

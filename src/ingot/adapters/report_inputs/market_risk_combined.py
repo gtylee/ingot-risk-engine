@@ -1,0 +1,169 @@
+"""Native-format combined MarketRisk report bundle with per-source coverage."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+
+from ingot.adapters.risk_inputs.ore_market_risk_combined import CombinedMarketRiskValuation
+from ingot.reports.market_risk_sensitivity import MarketRiskSensitivityCoverageRow
+from ingot.reports.native_market_risk import (
+    NativeRateFxTradeRisk, NativeRiskFactorState, native_risk_factor_label,
+    render_native_rate_fx_par_reports, render_native_rate_fx_scenarios,
+    render_native_rate_fx_sensitivities, render_native_risk_factor_states,
+)
+from ingot.reports.publication import report_filename
+from ingot.reports.schema import csv_report
+
+
+@dataclass(frozen=True, slots=True)
+class CombinedMarketRiskReports:
+    files: Mapping[str, str]
+    coverage: tuple[MarketRiskSensitivityCoverageRow, ...]
+    source_sha256: Mapping[str, str]
+    active_analytics: tuple[str, ...]
+    complete: bool
+    scope_description: str
+
+    @property
+    def artifacts(self) -> tuple[Mapping[str, object], ...]:
+        """Directly compatible with the normal CLI generation manifest."""
+        return tuple({
+            "name": f"{row.category}:{row.identifier}",
+            "analytic": row.category,
+            "requested": True,
+            "status": row.status.upper(),
+            "output_files": (),
+            "row_count": None,
+            "blockers": (row.detail,) if row.status in {"partial", "deferred", "unsupported"} else (),
+        } for row in self.coverage if row.category != "trade_factor")
+
+
+_FAMILY_LABELS = {
+    "DiscountCurves": "DiscountCurve", "IndexCurves": "IndexCurve", "FxSpots": "FXSpot",
+    "FxVolatilities": "FXVolatility", "EquitySpots": "EquitySpot",
+    "EquityVolatilities": "EquityVolatility", "CreditCurves": "SurvivalProbability",
+}
+
+
+def build_combined_market_risk_reports(valuation: CombinedMarketRiskValuation) -> CombinedMarketRiskReports:
+    """Serialize only the source-verified scopes; leave other requested reports deferred."""
+    controls = dict(valuation.source_controls)
+    files: dict[str, str] = {}
+    reserved = {name.casefold() for kind, name in valuation.active_outputs if kind != "sensitivity"}
+    def add(name, content):
+        if (not report_filename(name) or name.casefold() in reserved | {k.casefold() for k in files}):
+            raise ValueError(f"unsafe or conflicting combined risk report filename {name!r}")
+        files[name] = content
+
+    native_trades = []
+    for trade in valuation.trades:
+        keys = ({f.shift.key for f in trade.repricing.factors} |
+                {s.key for s in trade.par_shifts})
+        overrides = {key: valuation.axes[key].reported_shift for key in keys
+                     if valuation.axes[key].reported_shift != valuation.axes[key].actual_shift}
+        native_trades.append(NativeRateFxTradeRisk(
+            trade.trade_id, trade.currency, trade.base_to_trade, trade.repricing, trade.par_deltas,
+            reported_shift_overrides=overrides, par_shifts=trade.par_shifts))
+    native_trades = tuple(native_trades)
+    if not native_trades:
+        raise ValueError("combined risk reports require actual computed trades")
+    ccy, threshold = valuation.currency, valuation.threshold
+    precision = int(controls.get("outputPrecision", "0"))
+    sensitivity = controls.get("sensitivityOutputFile", "sensitivity.csv")
+    add(sensitivity, render_native_rate_fx_sensitivities(
+        native_trades, ccy, threshold, par=False, output_precision=precision))
+    add(controls.get("parSensitivityOutputFile", "parsensitivity.csv"),
+        render_native_rate_fx_sensitivities(native_trades, ccy, threshold, par=True,
+                                            output_precision=precision))
+    add(controls.get("scenarioOutputFile", "scenario.csv"),
+        render_native_rate_fx_scenarios(native_trades, threshold))
+    add("sensitivity_config.csv", render_native_risk_factor_states(tuple(
+        NativeRiskFactorState(row.shift, row.base_value, row.actual_shift,
+                              row.reported_base, row.reported_shift) for row in valuation.axes.values())))
+    matrix = valuation.par_matrix
+    for name, result in render_native_rate_fx_par_reports(
+            matrix, matrix.par_rates, matrix.shifts,
+            include_matrices=controls.get("outputJacobi", "N").casefold() in {"y", "true", "1"}).items():
+        parameter = {"jacobi": "jacobiOutputFile", "jacobi_inverse": "jacobiInverseOutputFile"}.get(name)
+        add(controls.get(parameter, name + ".csv"), result)
+
+    coverage = []
+    def cover(category, identifier, status, detail):
+        coverage.append(MarketRiskSensitivityCoverageRow(category, identifier, status, detail))
+
+    for trade in valuation.trades:
+        computed, invariant = set(trade.computed_raw_keys), set(trade.source_invariant_keys)
+        par = {shift.key for shift in trade.par_shifts}
+        cover("trade", trade.trade_id, "partial" if trade.deferred_dependencies else "computed",
+              f"{trade.scope}; {len(computed)} repriced axes, {len(invariant)} proven invariant cross axes, "
+              f"{len(par)} par axes")
+        for item in trade.deferred_dependencies:
+            cover("trade_dependency", trade.trade_id, "deferred", item)
+        for key, axis in valuation.axes.items():
+            label = native_risk_factor_label(axis.shift)
+            identifier = f"{trade.trade_id}/{label}"
+            if key in computed:
+                cover("trade_factor", identifier, "computed",
+                      "repriced; par delta represented" if key in par else "repriced raw risk")
+            elif key in invariant:
+                cover("trade_factor", identifier, "source_invariant",
+                      "source product has no factor dependency; combined scenario equals computed live UP state")
+            elif key in par:
+                cover("trade_factor", identifier, "par_dependency",
+                      "source par Jacobian dependency; raw trade axis omitted")
+            else:
+                cover("trade_factor", identifier, "deferred", "not evaluated for this scoped trade")
+    for trade, reason in valuation.excluded_trades:
+        cover("trade", trade, "unsupported", reason)
+    for key, row in valuation.axes.items():
+        label = native_risk_factor_label(row.shift)
+        cover("risk_factor", label, "computed",
+              f"source key {row.shift.source_key.value}; scopes {', '.join(row.scopes)}; "
+              f"actual base {row.base_value:.15g}; actual shift {row.actual_shift:.15g}" +
+              ("; native display sentinel" if row.reported_shift != row.actual_shift else ""))
+    for family, identifier in valuation.configured_factor_entries:
+        ore_type = _FAMILY_LABELS.get(family)
+        qualifier = identifier.split("=", 1)[-1]
+        represented = sum(axis.shift.label.ore_type == ore_type and axis.shift.label.name == qualifier
+                          for axis in valuation.axes.values())
+        cover("configured_factor_entry", f"{family}/{identifier or 'configured'}",
+              "partial" if represented else "deferred",
+              f"{represented} selected axes; trade-level coverage recorded separately"
+              if represented else "not represented in selected product risk scope")
+    for block in matrix.blocks:
+        cover("par_block", block.scope, "computed",
+              f"{len(block.keys)} explicit axes; {block.dependency_proof}")
+    for name, digest in valuation.source_sha256.items():
+        cover("source", name, "verified", f"SHA-256 {digest}")
+    for analytic, name in valuation.active_outputs:
+        cover("analytic_output", f"{analytic}/{name}", "partial" if name in files else "deferred",
+              "source-verified selected trade/factor rows only" if name in files else "not produced by combined risk slice")
+    for analytic in valuation.active_analytics:
+        cover("analytic", analytic, "partial" if analytic == "sensitivity" else "deferred",
+              "combined verified sensitivity scope; other product families remain excluded"
+              if analytic == "sensitivity" else "active non-risk output not produced")
+
+    path = Path(sensitivity)
+    coverage_name = path.with_name(f"{path.stem}_coverage.csv").as_posix()
+    add(coverage_name, csv_report(("Category", "Identifier", "Status", "Detail"),
+        [(row.category, row.identifier, row.status, row.detail) for row in coverage]))
+    scope_name = path.with_name(f"{path.stem}_scope.json").as_posix()
+    description = (f"combined source-bound risk covers {len(valuation.trades)}/{len(valuation.source_trades)} "
+                   f"trades, {len(valuation.axes)} raw axes and {len(matrix.raw_keys)} par axes")
+    add(scope_name, json.dumps({
+        "schema": "ingot-market-risk-combined-scope-v1",
+        "complete": False,
+        "scope": description,
+        "source_sha256": dict(valuation.source_sha256),
+        "trade_ids": sorted(trade.trade_id for trade in valuation.trades),
+        "excluded_trades": dict(valuation.excluded_trades),
+        "par_blocks": [{"scope": block.scope, "axis_count": len(block.keys),
+                        "dependency_proof": block.dependency_proof} for block in matrix.blocks],
+        "files": sorted((*files, scope_name)),
+    }, indent=2, sort_keys=True) + "\n")
+    return CombinedMarketRiskReports(
+        MappingProxyType(files), tuple(coverage), valuation.source_sha256,
+        valuation.active_analytics, False, description)
