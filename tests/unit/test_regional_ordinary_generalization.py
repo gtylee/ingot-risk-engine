@@ -161,3 +161,115 @@ def test_capfloor_snapshot_retains_only_selected_normal_vol_grid(tmp_path):
                    if "CAPFLOOR/RATE_NVOL/EUR/1Y/6M/0/0/0.01" not in line)+"\n")
     with pytest.raises(UnsupportedInputError,match="missing configured normal cap/floor quotes"):
         load_market_snapshot(request)
+
+
+def _mixed_foreign_fx_risk(tmp_path):
+    """Real source GBP reporting: USD swap, separate EUR/GBP forward and FX node."""
+    from ingot.adapters.risk_inputs.ore_sensitivity import resolve_sensitivity
+    from ingot.ore_definitions import parse_sensitivity_xml
+    from ingot.risk_factors import (OREFactorLabel, ORELayout, ORELayoutEntry, QuoteKey,
+                                    RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
+
+    entrypoint, shared = _stage(tmp_path, base="GBP")
+    file = entrypoint.parent / "regional_book.xml"
+    book = ET.parse(file)
+    forward = book.getroot().find("Trade[@id='FX-book-A']/FxForwardData")
+    for name, value in (("BoughtCurrency", "EUR"), ("BoughtAmount", "1750000"),
+                        ("SoldCurrency", "GBP"), ("SoldAmount", "1300000")):
+        forward.find(name).text = value
+    book.getroot().remove(book.getroot().find("Trade[@id='FX-book-B']"))
+    book.write(file)
+    key = RiskFactorKey("FX_SPOT", "GBP/EUR")
+    quote_id = "FX/RATE/EUR/GBP"  # source's inverse node orientation
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "spot", "quote_per_base", "GBP", "fx", QuoteKey(quote_id)),),
+        (ORELayout("raw-v1", (ORELayoutEntry(OREFactorLabel("FXSpot", "GBPEUR", 0), key),)),))
+    definitions = parse_sensitivity_xml("""<SensitivityAnalysis><FxSpots>
+        <FxSpot ccypair="GBPEUR"><ShiftType>Relative</ShiftType><ShiftSize>0.01</ShiftSize>
+        <ShiftScheme>Central</ShiftScheme></FxSpot></FxSpots></SensitivityAnalysis>""")
+    shifts = resolve_sensitivity(definitions, registry, "raw-v1").shifts
+    return entrypoint, shared, registry, shifts
+
+
+def test_fx_risk_view_retains_foreign_swap_conversion_unrelated_to_shifted_pair(tmp_path):
+    from dataclasses import replace
+    from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
+    from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
+    from ingot.market import compile_cashflow_specs, evaluate_cashflows
+    from ingot.market.build import build_market_from_snapshot
+    from ingot.pricing import price
+
+    entrypoint, _, registry, shifts = _mixed_foreign_fx_risk(tmp_path)
+    request = read_request(entrypoint)
+    snapshot = load_market_snapshot(request, risk_factor_keys=(shifts[0].key,))
+    assert set(snapshot.fx_spots) == {("EUR", "GBP"), ("GBP", "USD")}
+    result = reprice_raw_request(entrypoint, shifts=shifts, registry=registry,
+                                 layout_version="raw-v1", compute_gamma=True)
+    risk, bindings = load_fx_risk_market_snapshot(entrypoint, request, snapshot, shifts)
+    assert set(risk.fx_spots) == set(snapshot.fx_spots)
+    assert risk.fx_spots[("GBP", "USD")] == snapshot.fx_spots[("GBP", "USD")]
+    assert risk.fx_spot_references[("GBP", "USD")] == "FX/GBP/USD"
+    assert risk.fx_spot_conventions[("GBP", "USD")] == snapshot.fx_spot_conventions[("GBP", "USD")]
+    binding = bindings[shifts[0].key]
+    source_id = binding.source_key.value
+    node = binding.node_value_from_source(snapshot.quote_values[source_id])
+    factor = result.result.factors[0]
+
+    def independently_price(value):
+        raw = {**snapshot.quote_values, source_id: value}
+        spots = {pair: raw[f"FX/RATE/{pair[0]}/{pair[1]}"] for pair in snapshot.fx_spots}
+        market = build_market_from_snapshot(request, replace(snapshot, quote_values=raw, fx_spots=spots))
+        flows = evaluate_cashflows(request, compile_cashflow_specs(request), market)
+        return price(request.context, request.portfolio, flows, market).npvs
+
+    base = independently_price(binding.source_value_from_node(node))
+    up = independently_price(binding.source_value_from_node(node + factor.actual_shift))
+    down = independently_price(binding.source_value_from_node(node - factor.actual_shift))
+    # USD swap's own GBP conversion is unchanged by a disjoint EUR/GBP node.
+    assert up["Rates-book-A"] == pytest.approx(base["Rates-book-A"], abs=1e-9)
+    assert down["Rates-book-A"] == pytest.approx(base["Rates-book-A"], abs=1e-9)
+    assert base["Rates-book-A"] == pytest.approx(185584.474280, abs=1e-6)
+    assert result.result.base_npv == pytest.approx(sum(base.values()), abs=1e-8)
+    scale = factor.target_shift / factor.actual_shift
+    assert factor.delta_pnl != 0.0
+    assert factor.delta_pnl == pytest.approx((sum(up.values()) - sum(down.values())) / 2 * scale, abs=1e-8)
+    assert factor.gamma_pnl == pytest.approx((sum(up.values()) - 2 * sum(base.values()) + sum(down.values())) * scale**2, abs=1e-8)
+    # Independent native ORE ordinary repricings of the same three raw
+    # quote states (base, inverse node +1%, inverse node -1%).
+    assert result.result.base_npv == pytest.approx(382524.910435, rel=0, abs=1e-6)
+    assert factor.delta_pnl == pytest.approx(-13641.192666, rel=0, abs=1e-6)
+    assert factor.gamma_pnl == pytest.approx(272.823852, rel=0, abs=2e-6)
+
+
+def test_fx_risk_rejects_missing_foreign_swap_conversion_in_selected_sensitivity_role(tmp_path):
+    from ingot.adapters.risk_inputs.ore_market import reprice_raw_request
+    from ingot.sensitivity.types import UnsupportedSensitivityError
+
+    entrypoint, shared, registry, shifts = _mixed_foreign_fx_risk(tmp_path)
+    path = shared / "todaysmarket.xml"
+    tree = ET.parse(path)
+    root = tree.getroot()
+    source_spots = root.find("FxSpots[@id='default']")
+    pricing_spots = deepcopy(source_spots); pricing_spots.set("id", "pricing-regional")
+    root.append(pricing_spots)
+    source_spots.remove(source_spots.find("FxSpot[@pair='GBPUSD']"))
+    selected = root.find("Configuration[@id='collateral_inccy']")
+    ET.SubElement(selected, "FxSpotsId").text = "pricing-regional"
+    risk = deepcopy(selected);risk.set("id", "risk-regional")
+    risk.find("FxSpotsId").text = "default"
+    root.append(risk);tree.write(path)
+    tree = ET.parse(entrypoint)
+    selector = tree.getroot().find("Markets/Parameter[@name='sensitivity']")
+    if selector is None:
+        selector = ET.SubElement(tree.getroot().find("Markets"), "Parameter", name="sensitivity")
+    selector.text = "risk-regional"
+    tree.write(entrypoint)
+    request = read_request(entrypoint)
+    # Ordinary market remains complete; raw FX quote is present but is NOT
+    # selected under the risk role, so no pricing-role fallback is permitted.
+    snapshot = load_market_snapshot(request)
+    assert ("GBP", "USD") in snapshot.fx_spots
+    assert "FX/RATE/GBP/USD" in snapshot.quote_values
+    with pytest.raises(UnsupportedSensitivityError, match="sensitivity market lacks an FX conversion spot for USD"):
+        reprice_raw_request(entrypoint, shifts=shifts, registry=registry,
+                            layout_version="raw-v1", compute_gamma=True)

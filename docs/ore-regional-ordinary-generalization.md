@@ -53,3 +53,22 @@ raw XML pricing walkthrough both executed in clean Jupyter kernels.
 This checkpoint proves an alternate ordinary rates/FX configuration and
 nonbase report conversion, not unrestricted curve recipes, nonbase
 cap/floor, stochastic scenario, XVA or market-risk parity.
+
+## Reporting conversion during raw FX risk
+
+For a GBP reporting portfolio, keep the original USD swap and replace the
+mirrored GBP/USD forwards with one EUR/GBP forward buying EUR 1.75m and selling
+GBP 1.3m. Shift the GBP/EUR node by ±1% (the configured raw EUR/GBP quote
+is inverse), while retaining the independent configured GBP/USD conversion
+needed to value the swap in GBP. The GBP/USD conversion must remain present
+even though it is not itself shifted; the selected sensitivity role must
+provide it (a raw quote or pricing-role-only mapping is not a substitute).
+
+Three fresh native ORE ordinary NPV runs on independent raw-input copies
+gave portfolio GBP NPVs 382,524.910435 (base), 369,020.129695 (up) and
+396,302.515027 (down). The swap's GBP
+NPV is 185,584.474280 in all three states. The native raw-quote central
+delta and gamma P&L are GBP −13,641.192666 and 272.823852, respectively.
+INGOT reconciles base/delta/gamma within 9.84e−8 / 7.48e−8 / 1.32e−6.
+This is a three-state raw-quote repricing comparison, not a claim of full
+native built-node MarketRisk parity.

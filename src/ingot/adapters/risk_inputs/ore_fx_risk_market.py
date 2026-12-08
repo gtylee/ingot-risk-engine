@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_market_selection import resolve_market_roles
-from ingot.domain import FXForward, RunRequest
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.errors import MarketSelectionError, UnsupportedInputError
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.risk_factors import QuoteKey, RiskFactorKey
@@ -59,15 +59,16 @@ def _binding(node_pair: tuple[str, str], references: dict[tuple[str, str], str],
 
 
 def _conversion_currencies(request: RunRequest) -> set[str]:
+    """Exact local-to-reporting FX dependencies of the typed ordinary portfolio."""
     currencies: set[str] = set()
     for trade in request.portfolio:
-        if not isinstance(trade, FXForward):
-            continue
-        for currency in (trade.bought_currency, trade.sold_currency):
-            if currency == request.context.base_currency:
-                continue
-            currencies.add(currency)
-    return currencies
+        if isinstance(trade, FXForward):
+            currencies.update((trade.bought_currency, trade.sold_currency))
+        elif isinstance(trade, Swap):
+            currencies.update(leg.currency for leg in trade.legs)
+        elif isinstance(trade, CapFloorTrade):
+            currencies.add(trade.currency)
+    return currencies - {request.context.base_currency}
 
 
 def resolve_selected_fx_risk_bindings(
@@ -131,8 +132,10 @@ def load_fx_risk_market_snapshot(
 
     Non-FX market objects must match the pricing role so this adapter does not
     combine sensitivities from different curve selections. The returned
-    snapshot uses the selected sensitivity FX references and includes its risk
-    quote pairs for independent market rebuilds.
+    snapshot uses the selected sensitivity FX references and includes both
+    explicitly shifted nodes and every local-to-reporting conversion needed
+    by the ordinary portfolio, even when a rates trade's currency is
+    unrelated to the shifted FX node.
     """
     selected = resolve_selected_fx_risk_bindings(
         ore_xml, request.market_config_file, shifts, pricing_snapshot.quote_values,
