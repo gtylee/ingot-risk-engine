@@ -6,7 +6,7 @@ from math import isfinite
 from typing import Protocol
 
 from ingot.calibration.lgm.config import LgmCalibrationConfiguration
-from ingot.calibration.lgm.pro_rata import fit_pro_rata_lgm
+from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.calibration.lgm.types import SwaptionInstrument
 from ingot.calibration.minimal_setup.joint.types import MinimalSetupSourceLgmFit

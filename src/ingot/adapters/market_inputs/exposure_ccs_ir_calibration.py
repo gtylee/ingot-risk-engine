@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -13,8 +14,8 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
 from ingot.adapters.model_inputs.calibration_request_types import FactorCalibrationRequest
-from ingot.calibration.lgm.fit import calibrate_lgm
-from ingot.calibration.lgm.swaption import source_curve_digest
+from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm
+from ingot.calibration.lgm.swaption import normal_vol_from_price, source_curve_digest
 from ingot.calibration.lgm.types import CalibrationResult, LGMCalibrationSpec
 from ingot.curve_views import ContinuousCurveView
 from ingot.market_types import ResolvedMarketRole
@@ -36,6 +37,7 @@ class CcsIrCalibrationBasket:
     discount_curve_reference: str
     projection_curves: Mapping[str, ContinuousCurveView]
     projection_curve_references: tuple[str, ...]
+    float_spread_mapping: str
     spec: LGMCalibrationSpec
     source_sha256: tuple[tuple[str, str], ...]
 
@@ -47,12 +49,14 @@ class CcsIrCalibrationBasket:
                 or len(instruments) != len(self.request.targets)
                 or len(references) != len(instruments)
                 or set(projections) != {item.projection_curve_digest for item in instruments}
+                or not self.float_spread_mapping.strip()
                 or self.discount_curve_reference == ""
                 or self.spec.source_curve_digest != source_curve_digest(self.discount_curve)):
             raise ValueError("CCS IR calibration basket is incomplete or inconsistently bound")
         object.__setattr__(self, "instruments", instruments)
         object.__setattr__(self, "projection_curves", MappingProxyType(projections))
         object.__setattr__(self, "projection_curve_references", references)
+        object.__setattr__(self, "float_spread_mapping", self.float_spread_mapping.strip())
         object.__setattr__(self, "source_sha256", tuple(self.source_sha256))
 
 
@@ -79,7 +83,7 @@ def build_exposure_ccs_ir_calibration_inputs(
     role: ResolvedMarketRole,
     source_files: Mapping[str, Path],
     quadrature_order: int = 32,
-    bracket_steps: int = 32,
+    bracket_steps: int = 64,
 ) -> CcsIrCalibrationInputs:
     """Bind all selected source IR targets to ORE swap-index curve roles."""
     if role.role != "lgmcalibration":
@@ -211,7 +215,9 @@ def build_exposure_ccs_ir_calibration_inputs(
             )
             baskets[request.factor] = CcsIrCalibrationBasket(
                 request, tuple(instruments), discount_view, long_discount_index,
-                projections, tuple(projection_references), spec, source_hashes,
+                projections, tuple(projection_references),
+                model.value("FloatSpreadMapping", default="proRata"),
+                spec, source_hashes,
             )
     return CcsIrCalibrationInputs(baskets, role.role, source_hashes)
 
@@ -220,10 +226,70 @@ def fit_exposure_ccs_ir_basket(basket: CcsIrCalibrationBasket) -> CalibrationRes
     """Fit one source-bound CCS IR basket with the shared LGM calibrator."""
     if not isinstance(basket, CcsIrCalibrationBasket):
         raise TypeError("source-bound CCS IR calibration basket required")
-    result = calibrate_lgm(
-        basket.instruments, basket.spec, basket.discount_curve,
-        projection_curves=basket.projection_curves,
-    )
+    if basket.float_spread_mapping.casefold() == "prorata":
+        fitted = fit_pro_rata_lgm(
+            basket.instruments, basket.discount_curve,
+            model_clock=basket.spec.model_day_counter, kappa=basket.spec.kappa,
+            max_alpha=basket.spec.max_alpha, bracket_steps=basket.spec.bracket_steps,
+            projection_curves=basket.projection_curves,
+            float_spread_mapping=basket.float_spread_mapping,
+        )
+        instruments = tuple(basket.instruments)
+        price_residuals = tuple(fitted.price_residuals)
+        implied_vol_residuals = tuple(
+            normal_vol_from_price(
+                price, inst.forward, inst.quote.strike, inst.quote_expiry_time,
+                inst.annuity, inst.quote.payer,
+            ) - inst.quote.normal_volatility
+            if inst.quote.normal_volatility > 0.0 and inst.quote_expiry_time > 0.0
+            else None
+            for inst, price in zip(instruments, fitted.model_prices, strict=True)
+        )
+        quote_payload = tuple(
+            (inst.quote, inst.convention, inst.schedule, inst.floating_schedule,
+             inst.source_curve_digest, inst.projection_curve_digest)
+            for inst in instruments
+        )
+        quote_digest = sha256(repr(quote_payload).encode("utf-8")).hexdigest()
+        projection_digests = tuple(sorted(basket.projection_curves))
+        calibration_payload = (
+            basket.spec, basket.float_spread_mapping, quote_digest,
+            fitted.alpha_times, fitted.alpha_values, fitted.model_prices,
+            price_residuals, projection_digests,
+        )
+        calibration_digest = sha256(repr(calibration_payload).encode("utf-8")).hexdigest()
+        price_ok = all(
+            abs(residual) <= basket.spec.price_atol + basket.spec.price_rtol * abs(inst.target_price)
+            for inst, residual in zip(instruments, price_residuals, strict=True)
+        )
+        vol_ok = all(
+            residual is None or abs(residual) <= basket.spec.implied_vol_tolerance
+            for residual in implied_vol_residuals
+        )
+        failures = []
+        if not price_ok:
+            failures.append("price residual tolerance exceeded")
+        if not vol_ok:
+            failures.append("implied normal volatility residual exceeded")
+        success = not failures
+        status = "converged" if success else "; ".join(failures)
+        result = CalibrationResult(
+            fitted.alpha_times, fitted.alpha_values, basket.spec.kappa,
+            basket.spec.asof, basket.spec.model_day_counter,
+            basket.spec.source_curve_digest, quote_digest, calibration_digest,
+            instruments, fitted.model_prices, price_residuals,
+            implied_vol_residuals, (0.0,) * len(instruments),
+            (0.0,) * len(instruments), success, status,
+            (f"INGOT analytic proRata LGM objective; source FloatSpreadMapping="
+             f"{basket.float_spread_mapping}; source_curve_sha256="
+             f"{basket.spec.source_curve_digest}; projection_curve_sha256="
+             f"{','.join(projection_digests)}; calibration_sha256={calibration_digest}"),
+            projection_curve_digests=projection_digests,
+        )
+    else:
+        raise ExposureCcsMarketError(
+            f"unsupported source FloatSpreadMapping {basket.float_spread_mapping!r}; "
+            "only the source-configured proRata objective is implemented")
     if not result.success:
         raise ArithmeticError(f"CCS IR fit failed for {basket.request.factor}: {result.status}")
     return result

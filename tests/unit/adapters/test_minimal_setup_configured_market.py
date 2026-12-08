@@ -301,7 +301,7 @@ def test_configured_usd_market_fits_synthetic_ccs_ir_quote_and_prices_named_coup
     basket = CcsIrCalibrationBasket(
         request, (instrument,), discount, discount_reference.object_reference,
         {instrument.projection_curve_digest: projection},
-        (projection_reference.object_reference,), spec, source_hashes,
+        (projection_reference.object_reference,), "proRata", spec, source_hashes,
     )
     calibration = fit_exposure_ccs_ir_basket(basket)
     assert calibration.success

@@ -66,6 +66,7 @@ def test_original_ccs_ir_baskets_bind_all_55_targets_and_selected_curve_roles(cc
     assert bound.target_count == 55
     assert set(bound.baskets) == {"IR:EUR", "IR:USD", "IR:GBP", "IR:CHF", "IR:JPY"}
     assert all(len(basket.instruments) == 11 for basket in bound.baskets.values())
+    assert {basket.float_spread_mapping for basket in bound.baskets.values()} == {"proRata"}
     assert all(basket.source_sha256 == tuple(sorted(market.source_sha256.items()))
                for basket in bound.baskets.values())
 
@@ -109,6 +110,14 @@ def test_original_normal_surface_targets_remain_bachelier_prices(ccs_ir_inputs):
                             item.quote_expiry_time, item.annuity, True),
             abs=2e-12,
         )
+
+
+def test_ccs_ir_fit_fails_closed_for_unimplemented_source_spread_mapping(ccs_ir_inputs):
+    _assembly, _role, _market, bound = ccs_ir_inputs
+    basket = bound.baskets["IR:EUR"]
+    unsupported = replace(basket, float_spread_mapping="nextCoupon")
+    with pytest.raises(ExposureCcsMarketError, match="unsupported source FloatSpreadMapping"):
+        fit_exposure_ccs_ir_basket(unsupported)
 
 
 def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):

@@ -247,10 +247,54 @@ the exact process clock. No native output was added to INGOT runtime or test
 fixtures. The native full-precision log and instrumented library are under
 `/private/tmp/ore-alpha-fullprec-20261208`.
 
-No source-derived code change is justified by this comparison. The remaining
-experiment needed to attribute the calibration pricing difference is to run
-the INGOT calibration objective against the same QL 1.41 library and resolved
-native helper construction. No QL 1.41 Python binding was available, and
-building a new binding or broader ORE target was outside this bounded task.
-Native XVA/report parity remains unclaimed; this work resolves the alpha and
-path-generation diagnosis only.
+The following source-configured `proRata` calibration follow-up supersedes the
+independent-alpha comparison above. The rows above remain a record of the
+previous calibration objective; they are not the result of the implementation
+described below. Native XVA/report parity remains unclaimed.
+
+## Source-configured `proRata` CCS calibration follow-up
+
+The selected LGM model configuration carries `FloatSpreadMapping`. INGOT now
+reads that setting from the resolved source model, includes it in calibration
+provenance, and dispatches only the explicitly implemented `proRata` objective;
+other mappings fail closed. Each helper is compiled against its own selected
+projection curve (bound by curve digest), while the basket retains its selected
+discount curve. The fitter therefore does not silently use one basket-wide
+projection curve or substitute one index curve for another. The implementation
+uses raw source targets only; it does not use native output as a runtime input.
+
+On the original CCS input, the source mapping resolved to `proRata` for all five
+IR factors. All 55 IR targets (11 per factor) fitted successfully; maximum
+absolute price residuals were `4.16e-17` (EUR), `5.56e-17` (USD), `1.11e-16`
+(GBP), and `6.94e-17` (CHF and JPY). The 24 dependent FX targets (six per pair)
+were recalibrated successfully, with maximum absolute price residual no larger
+than `4.45e-16`.
+
+For the 11 EUR alpha values in the full-precision native table above, the new
+source-derived fit differs by at most `2.53e-13`; no native alpha was supplied
+to the fitter. A fresh 1,000-path INGOT generation with the recalibrated IR/FX
+parameters was compared with the saved native EUR state capture on the exact
+243-date grid and path IDs. EUR state RMSE was `4.30e-13`, maximum absolute
+difference `1.97e-12`, and correlation `0.9999999999999971`. The QL 1.44 path
+generator and state transition therefore reproduce the saved native state
+under the raw-input calibration to numerical precision. The state capture was
+read from its existing temporary file; no native run or rebuild was performed.
+
+As a separate same-path check, the 1,000-path INGOT zero-MPOR diagnostic took
+`33.1s` and its 242,000 future raw-cube rows per trade were compared to the
+saved native raw cube (sample numbers 1–1000 map to INGOT path IDs 0–999).
+Material cube residuals remain:
+
+| Trade | Rows | RMSE | Max absolute difference | Correlation |
+| --- | ---: | ---: | ---: | ---: |
+| `CCSwap` | 242,000 | EUR 2.565m | EUR 42.625m | 0.8650 |
+| `XCCY_Swap_EUR_USD` | 242,000 | EUR 3.655m | EUR 73.368m | 0.9817 |
+| `XCCY_Swap_EUR_USD_RESET` | 242,000 | EUR 0.733m | EUR 18.008m | 0.9948 |
+
+The maximum ordinary-pricing versus INGOT cube time-zero difference in this
+run was EUR 19,733.18. These cube numbers are diagnostic against the already
+saved native output, not a new ORE run or an acceptance claim. The calibration
+and domestic-state gate is now supported by the raw-input/source-mapped fit;
+the scenario-date conditional curve mapping and pathwise pricing/cube gaps
+remain material and continue to block CCS XVA parity. The full-suite tests were
+not run for this bounded calibration change.

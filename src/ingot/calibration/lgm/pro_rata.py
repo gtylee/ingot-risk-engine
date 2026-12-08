@@ -4,7 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
-from math import erf, exp, isfinite, sqrt
+from math import erfc, exp, isfinite, sqrt
 
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.calibration.lgm.types import SwaptionInstrument
@@ -18,17 +18,6 @@ class ProRataCashflows:
     fixed_amount_corrections: tuple[float, ...]
     settlement_correction: float
     floating_to_fixed_ratio: int
-
-
-@dataclass(frozen=True, slots=True)
-class ProRataFitResult:
-    alpha_times: tuple[float, ...]
-    alpha_values: tuple[float, ...]
-    market_prices: tuple[float, ...]
-    model_prices: tuple[float, ...]
-    price_residuals: tuple[float, ...]
-    model_clock: str
-    kappa: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,9 +58,9 @@ def _compile_pricing_terms(inst: SwaptionInstrument, cashflows: ProRataCashflows
     coefficients = coefficients[:-1] + (coefficients[-1] + cashflows.fixed_discounts[-1],)
     constant = (1.0 + cashflows.settlement_correction) * cashflows.settlement_discount
     if (not isfinite(constant) or constant <= 0
-            or any(not isfinite(value) or value <= 0 for value in coefficients)
+            or any(not isfinite(value) for value in coefficients)
             or any(not isfinite(value) for value in loadings)):
-        raise ValueError("proRata exercise payoff requires positive finite bond coefficients")
+        raise ValueError("proRata exercise payoff requires finite bond coefficients and positive settlement value")
     return _ProRataPricingTerms(expiry, loadings, coefficients, constant,
                                 inst.quote.payer)
 
@@ -105,15 +94,43 @@ def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
             derivative -= loading * term
         return total - constant, derivative
 
+    # Preserve the established safeguarded-bisection bracket when it works.
+    # Mixed-sign multi-curve corrections can violate that global monotonicity
+    # assumption, so fall back to ORE's central Brent-search neighbourhood.
     width = max(0.1, 10.0 * sqrt(zeta))
     left, right = -width, width
+    f_left, f_right = signed_swap(left), signed_swap(right)
+    bracketed = f_left > 0.0 > f_right
+    source_bracket = bracketed
     for _ in range(24):
-        if signed_swap(left) > 0 > signed_swap(right):
+        if bracketed:
             break
         left *= 2.0
         right *= 2.0
-    else:
-        raise ArithmeticError("proRata exercise boundary is unbracketed")
+        f_left, f_right = signed_swap(left), signed_swap(right)
+        bracketed = f_left > 0.0 > f_right
+        source_bracket = bracketed
+    if not bracketed:
+        origin, f_origin = 0.0, signed_swap(0.0)
+        if f_origin == 0.0:
+            return origin
+        bracket = None
+        step = 0.01
+        for _ in range(20):
+            candidates = ((-step, signed_swap(-step)), (step, signed_swap(step)))
+            crossings = [(x, value) for x, value in candidates
+                         if (value > 0) != (f_origin > 0) or value == 0.0]
+            if crossings:
+                bracket = (crossings[0] if len(crossings) == 1 else
+                           min(crossings, key=lambda item: abs(item[0])))
+                break
+            step *= 2.0
+        if bracket is None:
+            raise ArithmeticError("proRata exercise boundary is unbracketed")
+        if bracket[0] < 0.0:
+            left, right, f_left, f_right = bracket[0], origin, bracket[1], f_origin
+        else:
+            left, right, f_left, f_right = origin, bracket[0], f_origin, bracket[1]
 
     # Positive bond coefficients and loadings guarantee a monotone decreasing
     # exercise function. Use safeguarded Newton only in that provable case;
@@ -127,10 +144,12 @@ def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
             value, derivative = value_and_derivative(state)
             if value == 0.0:
                 return state
-            if value > 0:
+            if (value > 0) == (f_left > 0):
                 left = state
+                f_left = value
             else:
                 right = state
+                f_right = value
             if not isfinite(derivative) or derivative >= 0.0:
                 break
             candidate = state - value / derivative
@@ -145,12 +164,18 @@ def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
     # introduced by the accelerated root solve.
     for _ in range(96):
         middle = 0.5 * (left + right)
-        if middle == left or middle == right:
-            break
-        if signed_swap(middle) > 0:
+        f_middle = signed_swap(middle)
+        if source_bracket:
+            if f_middle > 0.0:
+                left = middle
+            else:
+                right = middle
+        elif (f_middle > 0) == (f_left > 0):
             left = middle
+            f_left = f_middle
         else:
             right = middle
+            f_right = f_middle
     return 0.5 * (left + right)
 
 
@@ -260,65 +285,10 @@ def price_pro_rata_swaption(inst: SwaptionInstrument, cashflows: ProRataCashflow
         _alpha_zeta(terms.expiry, tuple(alpha_times), tuple(alpha_values)))
 
 
-def fit_pro_rata_lgm(instruments: tuple[SwaptionInstrument, ...], discount_curve,
-                     projection_curve, *, model_clock: str, kappa: float,
-                     max_alpha: float, bracket_steps: int) -> ProRataFitResult:
-    """Bootstrap a piecewise LGM alpha curve against resolved target prices."""
-    instruments = tuple(instruments)
-    if (not instruments or not isfinite(max_alpha) or max_alpha <= 0
-            or isinstance(bracket_steps, bool) or not isinstance(bracket_steps, int)
-            or bracket_steps < 24):
-        raise ValueError("proRata calibration requires instruments and positive solver bounds")
-    if len({inst.quote.quote_id for inst in instruments}) != len(instruments):
-        raise ValueError("proRata calibration quote identities must be unique")
-    if len({inst.asof for inst in instruments}) != 1:
-        raise ValueError("proRata calibration instruments require one valuation date")
-    if any(b.quote.expiry <= a.quote.expiry for a, b in zip(instruments, instruments[1:])):
-        raise ValueError("proRata calibration expiries must increase")
-    cashflows = tuple(compile_pro_rata_cashflows(inst, discount_curve, projection_curve)
-                      for inst in instruments)
-    clock_days = 360.0 if model_clock == "ACT/360" else 365.0 if model_clock == "ACT/365F" else None
-    if clock_days is None:
-        raise ValueError("unsupported explicit proRata model clock")
-    times = tuple((inst.quote.expiry - inst.asof).days / clock_days for inst in instruments)
-    if any(time <= 0 for time in times) or any(b <= a for a, b in zip(times, times[1:])):
-        raise ValueError("proRata expiry times must be positive and unique")
-    terms = tuple(_compile_pricing_terms(inst, flow, model_clock=model_clock, kappa=kappa)
-                  for inst, flow in zip(instruments, cashflows))
-    values: list[float] = []
-    for index, (inst, compiled) in enumerate(zip(instruments, terms)):
-        def price(alpha: float) -> float:
-            alpha_values = tuple(values + [alpha])
-            return _price_from_terms(compiled,
-                _alpha_zeta(compiled.expiry, times[:index], alpha_values))
-        low, high = price(0.0), price(max_alpha)
-        if low > inst.target_price + 1e-10 or high < inst.target_price - 1e-10:
-            raise ValueError(f"proRata alpha root is unbracketed at {inst.quote.quote_id}")
-        left, right = 0.0, max_alpha
-        for _ in range(bracket_steps):
-            middle = 0.5 * (left + right)
-            if price(middle) < inst.target_price:
-                left = middle
-            else:
-                right = middle
-        values.append(0.5 * (left + right))
-    alpha_times = times[:-1]
-    prices = tuple(_price_from_terms(compiled,
-        _alpha_zeta(compiled.expiry, alpha_times, tuple(values)))
-        for compiled in terms)
-    targets = tuple(inst.target_price for inst in instruments)
-    residuals = tuple(price - target for price, target in zip(prices, targets))
-    if not all(isfinite(x) for x in (*values, *prices, *residuals)) or max(map(abs, residuals)) > 1e-8:
-        raise ArithmeticError("proRata calibration price residual exceeds 1e-8")
-    return ProRataFitResult(alpha_times, tuple(values), targets, prices, residuals,
-                            model_clock, kappa)
-
-
 def _normal_cdf(value: float) -> float:
-    return 0.5 * (1.0 + erf(value / sqrt(2.0)))
+    return 0.5 * erfc(-value / sqrt(2.0))
 
 
 __all__ = [
-    "ProRataCashflows", "ProRataFitResult", "compile_pro_rata_cashflows",
-    "fit_pro_rata_lgm", "price_pro_rata_swaption",
+    "ProRataCashflows", "compile_pro_rata_cashflows", "price_pro_rata_swaption",
 ]
