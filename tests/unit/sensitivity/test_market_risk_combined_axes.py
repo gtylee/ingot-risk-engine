@@ -48,6 +48,30 @@ def test_shared_axis_rejects_conflicting_source_id_base_value_and_shift():
             base_nodes={shift.key:.02})
 
 
+@pytest.mark.parametrize("index", [0, "0"])
+def test_common_axes_reject_native_label_collision_before_mutating(index):
+    shift = _shift()
+    other = replace(shift, key=RiskFactorKey("DISCOUNT_CURVE", "GBP", {"pillar": "2Y"}),
+                    label=OREFactorLabel("DiscountCurve", "GBP", index),
+                    source_key=BuiltNodeKey("discount-curve/gbp/GBP/2Y"))
+    axes = {}
+    merge_risk_axes(axes, scope="first", role=_role(), repricing=_result(shift),
+                    base_nodes={shift.key: .02})
+    original = dict(axes)
+    # Full factor labels differ by tenor, but native Key/ParKey would collide.
+    with pytest.raises(UnsupportedSensitivityError, match="native risk label collision"):
+        merge_risk_axes(axes, scope="collision", role=_role(), repricing=_result(other),
+                        base_nodes={other.key: .03})
+    assert axes == original
+
+    # A semantic axis may not silently remap to a second native triplet.
+    remapped = replace(shift, label=OREFactorLabel("DiscountCurve", "GBP", 1))
+    with pytest.raises(UnsupportedSensitivityError, match="multiple native labels"):
+        merge_risk_axes(axes, scope="collision", role=_role(), repricing=_result(remapped),
+                        base_nodes={remapped.key: .02})
+    assert axes == original
+
+
 def test_path_digest_receipt_cannot_substitute_equal_bytes(tmp_path, monkeypatch):
     from ingot.adapters.risk_inputs import market_risk_source_identity as identity
 

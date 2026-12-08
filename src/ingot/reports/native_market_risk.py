@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import chain
 from types import MappingProxyType
 from math import isfinite
-from typing import Mapping, Protocol
+from typing import Iterable, Mapping, Protocol
 
 import numpy as np
 
 from ingot.reports.schema import currency, csv_report, format_number, name
-from ingot.risk_factors import RiskFactorKey
+from ingot.risk_factors import OREFactorLabel, RiskFactorKey
 from ingot.sensitivity.repricing import RepricingResult
 from ingot.sensitivity.types import ResolvedShift
 
@@ -69,6 +70,35 @@ def _label(shift: ResolvedShift, *, bucket: bool = True) -> str:
     return value
 
 
+def validate_native_risk_factor_labels(shifts: Iterable[ResolvedShift]) -> None:
+    """Prove semantic identity is bijective with native triplets and report labels.
+
+    Distinct typed labels can stringify to the same native key (for example,
+    integer 0 and string "0"). Check both native text forms, not merely typed
+    equality or the bucket suffix. Repeated identical axes across trade and
+    par scopes are valid; source identity remains the adapter's responsibility.
+    """
+    by_key: dict[RiskFactorKey, OREFactorLabel] = {}
+    native_keys: dict[str, RiskFactorKey] = {}
+    rendered_labels: dict[str, RiskFactorKey] = {}
+    for shift in shifts:
+        key = shift.key
+        previous = by_key.setdefault(key, shift.label)
+        if previous != shift.label:
+            raise ValueError(f"semantic risk key maps to multiple native labels: {key}")
+        for seen, value in ((native_keys, _label(shift, bucket=False)),
+                            (rendered_labels, _label(shift))):
+            previous_key = seen.setdefault(value, key)
+            if previous_key != key:
+                raise ValueError(f"native risk label collision: {value!r} maps to {previous_key} and {key}")
+
+
+def _validate_trade_labels(trades: tuple[NativeRateFxTradeRisk, ...]) -> None:
+    validate_native_risk_factor_labels(
+        shift for trade in trades
+        for shift in chain((factor.shift for factor in trade.result.factors), trade.par_shifts or ()))
+
+
 def _native_number(value: float | None, precision: int) -> str:
     """Native reports suppress signed zero at the displayed precision."""
     result = format_number(value, precision)
@@ -118,6 +148,7 @@ def render_native_rate_fx_sensitivities(
     *, par: bool, output_precision: int = 0,
 ) -> str:
     """Serialize native 14-column risk rows; FX spot is passed through in par mode."""
+    _validate_trade_labels(trades)
     ccy = currency(report_currency)
     if not isfinite(threshold) or threshold < 0:
         raise ValueError("risk report threshold must be finite and nonnegative")
@@ -168,6 +199,7 @@ def render_native_rate_fx_sensitivities(
 def render_native_rate_fx_scenarios(
     trades: tuple[NativeRateFxTradeRisk, ...], threshold: float,
 ) -> str:
+    _validate_trade_labels(trades)
     rows = []
     directions = {"up": "Up", "down": "Down", "joint_up": "Cross"}
     for trade in sorted(trades, key=lambda t: t.trade_id):
@@ -217,6 +249,7 @@ def native_risk_factor_label(shift: ResolvedShift, *, bucket: bool = True) -> st
 def render_native_risk_factor_states(states: tuple[NativeRiskFactorState, ...]) -> str:
     if len({row.shift.key for row in states}) != len(states):
         raise ValueError("native factor configuration requires unique semantic axes")
+    validate_native_risk_factor_labels(row.shift for row in states)
     return csv_report(("Key", "Factor", "BaseValue", "ShiftSize"), [
         (_label(row.shift, bucket=False), _label(row.shift),
          format_number(row.reported_base, 8), format_number(row.reported_shift, 8))
@@ -248,6 +281,7 @@ def render_native_rate_fx_par_reports(
     jacobian: NativeParMatrix, base_par: Mapping[RiskFactorKey, float],
     shifts: tuple[ResolvedShift, ...], *, include_matrices: bool,
 ) -> dict[str, str]:
+    validate_native_risk_factor_labels(shifts)
     by_key = {shift.key: shift for shift in shifts}
     if set(jacobian.par_keys) != set(base_par):
         raise ValueError("par report axes must exactly match published par rates")

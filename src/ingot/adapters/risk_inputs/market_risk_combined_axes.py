@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import chain
 from math import isclose
 from typing import Mapping
 from xml.etree import ElementTree as ET
@@ -13,6 +14,7 @@ from ingot.adapters.risk_inputs.market_risk_combined_types import (
     CombinedParBlockEvidence, CombinedParMatrix, CombinedRiskAxis,
 )
 from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import MarketRiskRatesFxValuation
+from ingot.reports.native_market_risk import validate_native_risk_factor_labels
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey
 from ingot.sensitivity.repricing import RepricingResult
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
@@ -46,8 +48,14 @@ def merge_risk_axes(axes: dict[RiskFactorKey, CombinedRiskAxis], *, scope: str, 
     shift_overrides = dict(reported_shift_overrides or {})
     base_overrides = dict(reported_base_overrides or {})
     expected = {f.shift.key for f in repricing.factors}
-    if expected != set(base_nodes) or (set(shift_overrides) | set(base_overrides)) - expected:
+    if (len(expected) != len(repricing.factors) or expected != set(base_nodes)
+            or (set(shift_overrides) | set(base_overrides)) - expected):
         raise UnsupportedSensitivityError("source lane factor states do not match raw risk axes")
+    try:
+        validate_native_risk_factor_labels(
+            chain((axis.shift for axis in axes.values()), (factor.shift for factor in repricing.factors)))
+    except ValueError as exc:
+        raise UnsupportedSensitivityError(str(exc)) from exc
     for factor in repricing.factors:
         key, value = factor.shift.key, base_nodes[factor.shift.key]
         row = CombinedRiskAxis(
