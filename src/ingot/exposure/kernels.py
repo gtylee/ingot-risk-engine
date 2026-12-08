@@ -379,10 +379,25 @@ def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) ->
     return XvaResult(cva, dva)
 
 
-def cva_dva_endpoint_values(epe, ene, credit: CreditInputs):
-    """Shared endpoint arithmetic for already-deflated profiles (including graphs)."""
+def cva_dva_endpoint_range(epe, ene, credit: CreditInputs, *, date_start: int):
+    """Contiguous endpoint contributions on the original global credit grid.
+
+    The first local date is credit-bearing unless it is the global as-of.
+    No additional discount is applied to already-deflated exposures.
+    """
+    if (type(date_start) is not int or date_start < 0 or len(epe) != len(ene)
+            or not len(epe) or date_start + len(epe) > len(credit.dates)):
+        raise ValueError("exposure slice must align to the original credit dates")
     cva = dva = 0.0
-    for i in range(1, len(credit.dates)):
-        cva = cva + (1 - credit.counterparty_recovery) * epe[i] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
-        dva = dva + (1 - credit.own_recovery) * ene[i] * (credit.own_survival[i-1] - credit.own_survival[i])
+    for local in range(1 if date_start == 0 else 0, len(epe)):
+        i = date_start + local
+        cva = cva + (1 - credit.counterparty_recovery) * epe[local] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
+        dva = dva + (1 - credit.own_recovery) * ene[local] * (credit.own_survival[i-1] - credit.own_survival[i])
     return cva, dva
+
+
+def cva_dva_endpoint_values(epe, ene, credit: CreditInputs):
+    """Shared full-grid endpoint arithmetic for already-deflated profiles."""
+    if len(epe) != len(credit.dates) or len(ene) != len(credit.dates):
+        raise ValueError("full exposure profile must match credit dates")
+    return cva_dva_endpoint_range(epe, ene, credit, date_start=0)

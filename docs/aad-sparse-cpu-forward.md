@@ -1,5 +1,8 @@
 # Stage A: bounded, ordered, sparse LGM forwards
 
+This document records the forward-only gate; the separate later opt-in
+[Stage B sparse adjoint](aad-sparse-cpu-adjoint.md) does not change its default routing.
+
 **Opt-in engineering candidate.** The reviewed `97dd252` fixed-CRN AAD
 checkpoint is the baseline. This slice uses the same single-currency unsecured
 indexed term-IBOR swap source, native Sobol state, conditional bond/forward

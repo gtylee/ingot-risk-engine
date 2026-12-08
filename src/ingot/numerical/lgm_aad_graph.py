@@ -7,7 +7,7 @@ from datetime import date
 import numpy as np
 
 from ingot.cashflows.amounts import simple_forward_from_discounts
-from ingot.exposure.kernels import cva_dva_endpoint_values
+from ingot.exposure.kernels import cva_dva_endpoint_range
 from ingot.numerical.backend import NumericalBackend
 from ingot.numerical.log_discount import interpolate_discounts, log_discount_nodes
 from ingot.scenario_pricing.lgm_swap_paths import iter_swap_path_contributions
@@ -113,9 +113,14 @@ def evaluate_lgm_graph(plan, *, backend: NumericalBackend, zero_rates=None,
     return complete_lgm_graph(plan,backend,raw,numeraires,start,stop)
 
 
-def complete_lgm_graph(plan,backend,raw,numeraires,start,stop):
-    """Shared graph output/netting/profiles; raw mark producer is replaceable."""
+def complete_lgm_graph(plan,backend,raw,numeraires,start,stop,*,date_start=0):
+    """Shared output/profile and exact endpoint contributions for a date slice."""
     n=len(plan.path_ids)
+    date_stop=date_start+raw.shape[2]
+    if (type(date_start) is not int or not 0<=date_start<date_stop<=len(plan.dates)
+            or raw.shape!=(len(plan.assignments.trade_ids),stop-start,date_stop-date_start)
+            or numeraires.shape!=(stop-start,date_stop-date_start)):
+        raise ValueError("LGM marks/numeraires must match exact path/date axes")
     deflated=raw/numeraires[None,:,:]
     backend.validate(deflated)
     raw_epe,raw_ene,depe,dene,cvas,dvas,net_marks=[],[],[],[],[],[],[]
@@ -129,11 +134,11 @@ def complete_lgm_graph(plan,backend,raw,numeraires,start,stop):
             deflated_net=deflated_net+deflated[i]
         pe,ne=_profile(raw_net,backend,n)
         dpe,dne=_profile(deflated_net,backend,n)
-        cva,dva=cva_dva_endpoint_values(dpe,dne,credit[net])
+        cva,dva=cva_dva_endpoint_range(dpe,dne,credit[net],date_start=date_start)
         raw_epe.append(pe);raw_ene.append(ne);depe.append(dpe);dene.append(dne)
         cvas.append(backend.array(cva));dvas.append(backend.array(dva));net_marks.append(deflated_net)
-    npv=backend.array(backend.sum(raw[:,:,0])/n)
-    return LgmGraphValues(plan.identity,plan.scenario_identity,plan.assignments.trade_ids,plan.dates,
+    npv=backend.array(backend.sum(raw[:,:,0])/n if date_start==0 else 0.0)
+    return LgmGraphValues(plan.identity,plan.scenario_identity,plan.assignments.trade_ids,plan.dates[date_start:date_stop],
             plan.path_ids[start:stop],raw,numeraires,deflated,nets,
             backend.stack(raw_epe),backend.stack(raw_ene),backend.stack(depe),backend.stack(dene),
             tuple(net_marks),npv,backend.stack(cvas),backend.stack(dvas),n)

@@ -180,7 +180,8 @@ class SparseLgmForwardCpu:
             ("_workspace",workspace_bytes),("_path_limit",path_batch_size or len(plan.path_ids))):
             object.__setattr__(self,name,value)
 
-    def _block_marks(self,block,logs,states,raw):
+    def _block_values(self,block,logs,states,paths):
+        """Shared exact graph-capable conditional vectors and ordered term batches."""
         cpu,ops=self._cpu,self.backend
         b=block.bonds
         ds=cpu.discount(logs,b.starts)[:,None]
@@ -194,24 +195,35 @@ class SparseLgmForwardCpu:
         if forwards is not None:
             ops.validate(forwards)
         # Bound the largest per-ordinal temporary matrices separately.
-        paths=raw.shape[1]
         width=max(1,(self._workspace//2)//(8*5*paths))
         for ordinal in block.ordinals:
             for term in ordinal:
                 for lo in range(0,term.count,width):
                     hi=min(lo+width,term.count)
-                    targets=term.target[lo:hi]
                     payment=cpu.take(bonds,term.payment[lo:hi])
                     scale=term.scale[lo:hi]
                     amount=scale
                     if term.forward is not None:
                         amount=scale*(cpu.take(forwards,term.forward[lo:hi])+term.spread[lo:hi])
-                    value=amount*payment
-                    if term.target_start is not None:
-                        raw[term.target_start+lo:term.target_start+hi]+=value
-                    else:
-                        cpu.add_at(raw,targets,value)
-        ops.validate(raw)
+                    yield term,lo,hi,amount*payment
+
+    def _block_marks(self,block,logs,states,raw):
+        for term,lo,hi,value in self._block_values(block,logs,states,raw.shape[1]):
+            if term.target_start is not None:
+                raw[term.target_start+lo:term.target_start+hi]+=value
+            else:
+                self._cpu.add_at(raw,term.target[lo:hi],value)
+        self.backend.validate(raw)
+
+    def _numeraires(self,logs,date_start,date_stop,path_start,path_stop):
+        cpu,ops=self._cpu,self.backend
+        # Slice immutable physical interpolation and model maps along exact dates.
+        points=_Points(*(x[date_start:date_stop] for x in self._num_points))
+        df=cpu.discount(logs,points)[:,None]
+        nums=lgm_numeraire_value(df,self._num_h[date_start:date_stop],self._num_z[date_start:date_stop],
+                    self._state[date_start:date_stop,path_start:path_stop],exp_fn=cpu.module.exp).T
+        ops.validate_positive(nums)
+        return nums
 
     def _evaluate(self,rates,start,stop):
         p,ops,cpu=self.plan,self.backend,self._cpu
@@ -236,10 +248,7 @@ class SparseLgmForwardCpu:
         raw=raw.reshape((d,n_trades,n))
         raw=raw.transpose(1,2,0) if not cpu.torch else raw.permute(1,2,0)
         # State numeraires need all dates but are much smaller than trade cubes.
-        df=cpu.discount(logs,self._num_points)[:,None]
-        nums=lgm_numeraire_value(df,self._num_h,self._num_z,self._state[:,start:stop],
-                                exp_fn=cpu.module.exp).T
-        ops.validate_positive(nums)
+        nums=self._numeraires(logs,0,d,start,stop)
         return complete_lgm_graph(p,ops,raw,nums,start,stop)
 
     def evaluate(self, *, zero_rates=None, start=0, stop=None):

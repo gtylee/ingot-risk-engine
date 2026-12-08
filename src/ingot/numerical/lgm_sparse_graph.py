@@ -1,0 +1,98 @@
+"""Graph-preserving sparse LGM date/path blocks, CPU float64 only."""
+from __future__ import annotations
+
+from ingot.numerical.lgm_aad_graph import complete_lgm_graph
+from ingot.numerical.lgm_sparse_forward import SparseLgmForwardCpu
+from ingot.numerical.log_discount import log_discount_nodes
+
+
+def sparse_graph_bytes_per_path(bound, block, date_count):
+    """Conservative saved-tensor/working-shape estimate, not RSS accounting.
+
+    Includes retained coupon gather values, bond/forward intermediates, raw
+    and deflated block arrays, exposure/gradient buffers. Immutable maps,
+    full CRNs, library allocator and autograd metadata are not included.
+    """
+    trades=len(bound.plan.assignments.trade_ids)
+    nets=len(set(bound.plan.assignments.netting_sets))
+    targets=trades*date_count
+    if block is None:
+        bonds=forwards=terms=0
+    else:
+        bonds=block.bonds.count
+        forwards=block.forwards.count if block.forwards is not None else 0
+        terms=sum(term.count for ordinal in block.ordinals for term in ordinal)
+    return 8*(7*bonds+7*forwards+6*terms+8*targets+8*nets*date_count)
+
+
+def sparse_graph_path_cap(bound,block,date_count,graph_workspace_bytes):
+    if type(graph_workspace_bytes) is not int or graph_workspace_bytes<1024**2:
+        raise ValueError("graph workspace estimate must be at least 1 MiB")
+    per_path=sparse_graph_bytes_per_path(bound,block,date_count)
+    cap=graph_workspace_bytes//per_path
+    if cap<1:
+        raise ValueError("one date/path graph exceeds the estimated workspace; choose smaller date blocks")
+    if block is not None:
+        f=block.forwards
+        native_scratch=8*(5*block.bonds.count+4*(f.count if f is not None else 0))
+        scratch_cap=(bound.workspace_bytes//2)//max(1,native_scratch)
+        if scratch_cap<1:
+            raise ValueError("one date/path graph exceeds sparse pricing scratch")
+        cap=min(cap,scratch_cap)
+    return min(cap,bound.path_batch_size or len(bound.plan.path_ids))
+
+
+def _date_block(bound,date_start):
+    p=bound.plan
+    if (type(date_start) is not int or not 0<=date_start<len(p.dates)
+            or date_start%p.date_block_size):
+        raise ValueError("date start must be an exact prepared sparse block boundary")
+    stop=min(date_start+p.date_block_size,len(p.dates))
+    block=next((b for b in bound._blocks if b.start==date_start),None)
+    if block is not None and block.stop!=stop:
+        raise ValueError("prepared sparse date range differs from source grid")
+    return stop,block
+
+
+def evaluate_sparse_lgm_graph_block(bound: SparseLgmForwardCpu, *, zero_rates,
+                                    date_start: int, path_start: int, path_stop: int,
+                                    graph_workspace_bytes: int=128*1024**2):
+    """One complete trade/net/date block on contiguous paths, with a global N.
+
+    The output is deliberately graph-bearing; callers must release it before
+    moving to the next block. The normal Stage A evaluator remains no-grad.
+    """
+    if not isinstance(bound,SparseLgmForwardCpu) or bound.backend.identity.name!="torch":
+        raise TypeError("a prepared CPU Torch sparse evaluator is required")
+    import torch
+    ops=bound.backend
+    ops.validate(zero_rates,requires_grad=True)
+    if not torch.is_grad_enabled():
+        raise ValueError("graph block evaluation requires enabled autograd")
+    p=bound.plan
+    if (type(path_start) is not int or type(path_stop) is not int
+            or not 0<=path_start<path_stop<=len(p.path_ids)):
+        raise ValueError("nonempty contiguous prepared path range required")
+    date_stop,block=_date_block(bound,date_start)
+    dates=date_stop-date_start
+    paths=path_stop-path_start
+    if paths>sparse_graph_path_cap(bound,block,dates,graph_workspace_bytes):
+        raise ValueError("graph path slab exceeds configured workspace/path budget")
+    logs=log_discount_nodes(zero_rates,p.node_times,ops)
+    trades=len(p.assignments.trade_ids)
+    flat=torch.zeros((dates*trades,paths),dtype=torch.float64,device="cpu")
+    if block is not None:
+        states=bound._state[:,path_start:path_stop]
+        for term,lo,hi,value in bound._block_values(block,logs,states,paths):
+            targets=term.target[lo:hi]
+            # Functional read/add/write on UNIQUE targets; no unordered
+            # repeated-index accumulation and no mutation of graph values.
+            if term.target_start is not None:
+                left,right=term.target_start+lo,term.target_start+hi
+                flat=torch.cat((flat[:left],flat[left:right]+value,flat[right:]),dim=0)
+            else:
+                flat=flat.index_copy(0,targets,flat.index_select(0,targets)+value)
+        ops.validate(flat)
+    raw=flat.reshape(dates,trades,paths).permute(1,2,0)
+    numeraires=bound._numeraires(logs,date_start,date_stop,path_start,path_stop)
+    return complete_lgm_graph(p,ops,raw,numeraires,path_start,path_stop,date_start=date_start)
