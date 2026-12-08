@@ -1,4 +1,4 @@
-"""Exact frozen-model FX carry shift and graph numeraire diagnostics."""
+"""Exact frozen-model FX carry shifts and graph numeraire diagnostics."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -17,26 +17,25 @@ class FxCarryInputs:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BoundFxCarry:
-    """Prebound exact native base state, physical carry and foreign numeraire.
+    """Exact native base states and each explicitly oriented FX carry.
 
-    In cross_asset_transition the ONLY initial-market dependence of the FX
-    transition mean is log(P_f(end)/P_f(start)*P_d(start)/P_d(end)).
-    Under fixed model/vol/correlation, the ordered innovations and all rate
-    states and other means are unchanged. The carry shifts telescope;
-    retain the exact native base log path and add the graph change of the
-    two model-bound log discounts and the oriented initial log spot.
+    For each FX factor, cross_asset_transition's only initial-market
+    dependence of the mean is log(P_f(b)/P_f(a)*P_d(a)/P_d(b)).
+    Under fixed model/vol/correlation, ordered innovations and all rate
+    states and other means are unchanged. The carry shifts telescope.
+    Native base log state rows and graph carries retain native FX order.
     """
     plan: object
     cpu: object
     ops: object = field(init=False,repr=False)
     base_rates: object = field(init=False,repr=False)
-    base_spot: float = field(init=False)
+    base_spots: object = field(init=False,repr=False)
     base_log: object = field(init=False,repr=False)
     domestic: object = field(init=False,repr=False)
-    foreign: object = field(init=False,repr=False)
-    foreign_num_points: object = field(init=False,repr=False)
-    foreign_h: object = field(init=False,repr=False)
-    foreign_zeta: object = field(init=False,repr=False)
+    foreign: tuple = field(init=False,repr=False)
+    foreign_num_points: tuple = field(init=False,repr=False)
+    foreign_h: tuple = field(init=False,repr=False)
+    foreign_zeta: tuple = field(init=False,repr=False)
 
     def __post_init__(self):
         plan,cpu=self.plan,self.cpu
@@ -44,25 +43,30 @@ class BoundFxCarry:
         ng=plan.foreign_numeraire_geometry
         for name,value in (
             ("ops",ops),("base_rates",ops.array(plan.zero_rates)),
-            ("base_spot",plan.request.spot.rate),
+            ("base_spots",ops.array(tuple(spot.rate for spot in plan.request.spots))),
             ("base_log",ops.array(np.array(plan.base_fx_log.array,copy=True))),
-            ("domestic",cpu.points(tuple(g.domestic for g in plan.carry_geometry))),
-            ("foreign",cpu.points(tuple(g.foreign for g in plan.carry_geometry))),
-            ("foreign_num_points",cpu.points(tuple(g.discount for g in ng))),
-            ("foreign_h",cpu.values(g.h for g in ng)[:,None]),
-            ("foreign_zeta",cpu.values(g.zeta for g in ng)[:,None])):
+            ("domestic",cpu.points(tuple(g.domestic for g in plan.carry_geometry[0]))),
+            ("foreign",tuple(cpu.points(tuple(g.foreign for g in rows))
+                             for rows in plan.carry_geometry)),
+            ("foreign_num_points",tuple(cpu.points(tuple(g.discount for g in rows)) for rows in ng)),
+            ("foreign_h",tuple(cpu.values(g.h for g in rows)[:,None] for rows in ng)),
+            ("foreign_zeta",tuple(cpu.values(g.zeta for g in rows)[:,None] for rows in ng))):
             object.__setattr__(self,name,value)
 
+    @property
+    def count(self):
+        return len(self.foreign)
+
     def logs(self,factors):
-        if factors.shape!=(len(self.plan.zero_rates)+1,):
-            raise ValueError("cross-currency factors require physical zero nodes and one oriented spot")
-        rates,spot=factors[:-1],factors[-1:]
-        # Keep positive oriented spot a physical leaf. At the exact base
-        # the delta nodes and spot ratio are exactly zero/one, respectively.
-        self.ops.validate_positive(spot)
+        n=len(self.plan.zero_rates)
+        if factors.shape!=(n+self.count,):
+            raise ValueError("cross-currency factors require physical zero nodes and every oriented spot")
+        rates,spots=factors[:n],factors[n:]
+        # At exact base, shifts are exactly zero and spot ratios one.
+        self.ops.validate_positive(spots)
         logs=log_discount_nodes(rates,self.plan.node_times,self.ops)
         delta=log_discount_nodes(rates-self.base_rates,self.plan.node_times,self.ops)
-        shift=self.cpu.module.log(spot/self.base_spot)
+        shift=self.cpu.module.log(spots/self.base_spots)
         return logs,FxCarryInputs(delta,shift)
 
     @staticmethod
@@ -70,11 +74,16 @@ class BoundFxCarry:
         return type(points)(*(x[start:stop] for x in points))
 
     def log_spots(self,carry,date_start,date_stop,path_start,path_stop):
+        """Block-local FX-factor × date rows, then contiguous paths."""
         cpu=self.cpu
+        n=len(self.plan.dates)
         domestic=cpu.log_discount(carry.delta_logs,self._slice(self.domestic,date_start,date_stop))
-        foreign=cpu.log_discount(carry.delta_logs,self._slice(self.foreign,date_start,date_stop))
-        shift=(foreign-domestic)[:,None]+carry.spot_log_shift
-        values=self.base_log[date_start:date_stop,path_start:path_stop]+shift
+        rows=[]
+        for j,points in enumerate(self.foreign):
+            foreign=cpu.log_discount(carry.delta_logs,self._slice(points,date_start,date_stop))
+            shift=(foreign-domestic)[:,None]+carry.spot_log_shift[j]
+            rows.append(self.base_log[j*n+date_start:j*n+date_stop,path_start:path_stop]+shift)
+        values=(cpu.module.cat(rows,dim=0) if cpu.torch else np.concatenate(rows,axis=0))
         self.ops.validate(values)
         return values
 
@@ -83,12 +92,13 @@ class BoundFxCarry:
         self.ops.validate_positive(values)
         return values
 
-    def foreign_numeraires(self,logs,states,date_start,date_stop,path_start,path_stop):
+    def foreign_numeraires(self,logs,states,pair_index,date_start,date_stop,path_start,path_stop):
         n=len(self.plan.dates)
-        points=self._slice(self.foreign_num_points,date_start,date_stop)
+        points=self._slice(self.foreign_num_points[pair_index],date_start,date_stop)
         discount=self.cpu.discount(logs,points)[:,None]
-        nums=lgm_numeraire_value(discount,self.foreign_h[date_start:date_stop],
-                   self.foreign_zeta[date_start:date_stop],
-                   states[n+date_start:n+date_stop,path_start:path_stop],exp_fn=self.cpu.module.exp)
+        offset=(pair_index+1)*n
+        nums=lgm_numeraire_value(discount,self.foreign_h[pair_index][date_start:date_stop],
+                   self.foreign_zeta[pair_index][date_start:date_stop],
+                   states[offset+date_start:offset+date_stop,path_start:path_stop],exp_fn=self.cpu.module.exp)
         self.ops.validate_positive(nums)
         return nums.T

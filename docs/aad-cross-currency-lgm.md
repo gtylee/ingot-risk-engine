@@ -1,4 +1,11 @@
-# Two-currency frozen-model LGM and FX adjoints
+# Two-currency frozen-model LGM and FX adjoints (baseline proof)
+
+The original isolated two-currency result at commit `2ec8959` is the
+proof documented below. Its current generic descendant uses the ordered
+`spots` tuple and explicit diagnostic `pair`; see
+[multicurrency extension](aad-multicurrency-lgm.md) for current API and scope.
+The historical boundaries and benchmark figures here refer to the reviewed
+two-currency baseline, not the wider candidate.
 
 This opt-in increment extends the existing sparse CPU float64 evaluator to
 a correlated rates/FX book. It is a **native typed INGOT** source and an
@@ -102,7 +109,7 @@ from ingot.numerical.backend import NumericalBackend
 
 # Construct request from existing native typed context, portfolio, market,
 # market configuration, model configuration, scenario and credit objects,
-# and one explicitly oriented dated FxSpotQuote.
+# and one explicitly oriented dated FxSpotQuote (now an ordered spots tuple).
 plan = PreparedCrossCurrencyLgm(request, date_block_size=3)
 
 bound = SparseLgmForwardCpu(plan, backend=NumericalBackend.numpy())
@@ -115,7 +122,7 @@ print(risk.npv_delta_per_bp)
 print(risk.npv_spot_delta_per_unit)
 ```
 
-The full physical risk vector has ordered zero-rate nodes followed by the
+The original two-currency physical risk vector has ordered zero-rate nodes followed by the
 single oriented spot. `*_delta_per_bp` includes only the rate nodes;
 `*_spot_delta_per_unit` returns the typed spot key and derivative per one
 physical quote unit (not per bp or per relative percent). The graph-block

@@ -1,4 +1,4 @@
-"""Explicit two-currency native LGM source for opt-in frozen-model risk.
+"""Explicit multicurrency native LGM source for opt-in frozen-model risk.
 
 This does not relax the ordinary AnalyticsRequest/run product scope.
 """
@@ -22,11 +22,11 @@ from ingot.scenario_pricing.lgm_swap_paths import price_lgm_swap_path_marks
 
 @dataclass(frozen=True, slots=True)
 class CrossCurrencyLgmRequest:
-    """Two-currency event-grid local swaps/contract-date FX forwards, static XVA.
+    """Ordered multicurrency event-grid local swaps/contract-date FX forwards, static XVA.
 
-    The spot is quote/reporting units per one foreign unit. FX settlement
+    Each spot is quote/reporting units per one foreign unit, in model FX order. FX settlement
     is the explicit contractual maturity; no settlement-calendar inference.
-    Both selected discount curves are the model's own curves.
+    Selected discount curves are the model's own curves.
     """
     context: ValuationContext
     portfolio: Portfolio
@@ -35,26 +35,31 @@ class CrossCurrencyLgmRequest:
     model: ModelConfiguration
     scenario: NativeScenarioConfiguration
     credit: NativeCreditConfiguration
-    spot: FxSpotQuote
+    spots: tuple[FxSpotQuote, ...]
     settings: ValuationSettings = ValuationSettings()
 
     def __post_init__(self):
         for obj,cls in ((self.context,ValuationContext),(self.portfolio,Portfolio),
                         (self.market,MarketInputs),(self.market_configuration,MarketConfiguration),
                         (self.model,ModelConfiguration),(self.scenario,NativeScenarioConfiguration),
-                        (self.credit,NativeCreditConfiguration),(self.spot,FxSpotQuote),
+                        (self.credit,NativeCreditConfiguration),
                         (self.settings,ValuationSettings)):
             if not isinstance(obj,cls):
                 raise TypeError("explicit typed cross-currency native source required")
         ccy=self.context.base_currency
         codes=self.model.currencies
-        if (len(codes)!=2 or codes[0]!=ccy or self.model.measure_currency!=ccy
-                or len(self.model.fx_factors)!=1):
-            raise UnsupportedAnalyticsError("cross-currency AAD requires exactly two ordered LGM currencies and one foreign/reporting FX factor")
-        foreign=codes[1]
-        if (self.spot.base_currency,self.spot.quote_currency)!=(foreign,ccy):
-            raise ValueError("spot quote must match the modeled foreign/reporting orientation")
-        if (self.context.asof!=self.market.asof or self.spot.asof!=self.context.asof
+        if (len(codes)<2 or codes[0]!=ccy or self.model.measure_currency!=ccy
+                or len(self.model.fx_factors)!=len(codes)-1):
+            raise UnsupportedAnalyticsError("cross-currency AAD requires ordered LGM currencies and one modeled foreign/reporting FX factor per foreign currency")
+        spots=tuple(self.spots)
+        if any(not isinstance(spot,FxSpotQuote) for spot in spots):
+            raise TypeError("each spot must be an explicitly oriented native FxSpotQuote")
+        expected=tuple((factor.base_currency,factor.quote_currency) for factor in self.model.fx_factors)
+        supplied=tuple((spot.base_currency,spot.quote_currency) for spot in spots)
+        if supplied!=expected:
+            raise ValueError("spot quotes must match the modeled foreign/reporting orientation and order")
+        object.__setattr__(self,"spots",spots)
+        if (self.context.asof!=self.market.asof or any(spot.asof!=self.context.asof for spot in spots)
                 or self.scenario.observation_dates[0]!=self.context.asof):
             raise ValueError("cross-currency source dates must share exact as-of")
         if (self.settings.include_settlement_date_flows or self.settings.use_at_par_coupons_trades):
@@ -65,7 +70,7 @@ class CrossCurrencyLgmRequest:
         discounts=dict(self.market_configuration.discount_curves)
         projections=dict(self.market_configuration.projection_curves)
         if set(discounts)!=set(codes) or discounts!=dict(self.model.model_discount_curves):
-            raise ValueError("pricing and model discount roles must match both currencies exactly")
+            raise ValueError("pricing and model discount roles must match all currencies exactly")
         for code,ref in discounts.items():
             if ref not in curves or curves[ref].currency!=code:
                 raise ValueError("discount curve currency/source differs from model")
@@ -82,8 +87,8 @@ class CrossCurrencyLgmRequest:
                             not leg.index.startswith(leg.currency+"-")):
                         raise ValueError("swap named index must use its exact local projection curve")
             elif isinstance(trade,FXForward):
-                if {trade.bought_currency,trade.sold_currency}!=set(codes):
-                    raise UnsupportedAnalyticsError("deliverable FX pair must match the two modeled currencies")
+                if not {trade.bought_currency,trade.sold_currency}<=set(codes):
+                    raise UnsupportedAnalyticsError("deliverable FX legs must use modeled currencies")
             else:
                 raise UnsupportedAnalyticsError("only local swaps and plain deliverable FX forwards are supported")
 
@@ -102,9 +107,9 @@ def resolve_cross_currency_source(request: CrossCurrencyLgmRequest):
             f.index is not None and f.fixing_date==asof and f.pay_date>asof for f in flows):
         raise UnsupportedAnalyticsError("cross-currency AAD requires observed today fixing or strictly future fixing")
     curves={c.curve_id:c.resolve(asof) for c in request.market.curves}
-    factor=request.model.fx_factors[0]
     market,samples=build_native_lgm_market(request,flows,curves,
-        initial_fx_spots={factor.pair:request.spot.rate},
+        initial_fx_spots={factor.pair:spot.rate for factor,spot in
+                          zip(request.model.fx_factors,request.spots,strict=True)},
         additional_payment_dates=tuple(t.maturity for t in forwards))
     bindings=_bindings(request,flows,market) if flows else None
     return market,samples,bindings,forwards

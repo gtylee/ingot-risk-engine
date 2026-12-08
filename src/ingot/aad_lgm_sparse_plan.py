@@ -31,7 +31,7 @@ class ConstantTerm(NamedTuple):
     target: int
     payment_bond: int
     amount: float
-    conversion_row: int | None = None
+    conversion_row: int | None = None  # block-local FX factor × date row
 
 
 class FloatingTerm(NamedTuple):
@@ -40,7 +40,7 @@ class FloatingTerm(NamedTuple):
     forward: int
     signed_nominal_accrual: float
     spread: float
-    conversion_row: int | None = None
+    conversion_row: int | None = None  # block-local FX factor × date row
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +101,7 @@ class _BlockCompiler:
         self.discount_ids=({resolver.market.measure_currency:discount_id}
                            if isinstance(discount_id,str) else dict(discount_id))
         self.trade_ids = {t: i for i, t in enumerate(assignments.trade_ids)}
+        self.fx_index={f.base_currency:j for j,f in enumerate(resolver.market.spec.fx_factors)}
         self.bond_ids, self.bonds = {}, []
         self.forward_ids, self.forwards = {}, []
         self.ordinals = {}
@@ -126,11 +127,18 @@ class _BlockCompiler:
                 period.accrual))
         return self.forward_ids[source]
 
+    def conversion(self,currency,row):
+        if currency==self.resolver.market.measure_currency:
+            return None
+        # Native market has one explicit direct FX conversion factor per
+        # foreign currency; retain that factor and actual observation date.
+        return self.fx_index[currency]*(self.stop-self.start)+(row-self.start)
+
     def add(self, term):
         f = term.flow
         target = (term.row-self.start)*len(self.trade_ids)+self.trade_ids[f.trade_id]
         payment = self.bond(self.discount_ids[f.currency], self.dates[term.row], f.pay_date)
-        conversion=term.row if f.currency!=self.resolver.market.measure_currency else None
+        conversion=self.conversion(f.currency,term.row)
         constants, floating = self.ordinals.setdefault(term.ordinal, ([], []))
         scale=f.notional*f.accrual
         if isinstance(term.rate, ResolvedForwardSource):
@@ -146,7 +154,7 @@ class _BlockCompiler:
             return
         target=(row-self.start)*len(self.trade_ids)+self.trade_ids[trade_id]
         payment=self.bond(self.discount_ids[currency],self.dates[row],payment_date)
-        conversion=row if currency!=self.resolver.market.measure_currency else None
+        conversion=self.conversion(currency,row)
         constants,_=self.ordinals.setdefault(ordinal,([],[]))
         constants.append(ConstantTerm(target,payment,float(amount),conversion))
 

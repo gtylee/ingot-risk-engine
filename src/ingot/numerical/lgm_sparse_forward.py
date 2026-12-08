@@ -122,12 +122,12 @@ class _Cpu:
                          self.indices(tuple(f.end_bond for f in forwards)),
                          self.values(f.accrual for f in forwards)[:,None],len(forwards))
 
-    def terms(self,rows, floating, date_start):
+    def terms(self,rows, floating):
         if not rows:
             return None
         targets=tuple(t.target for t in rows)
         contiguous=targets[0] if all(x==targets[0]+i for i,x in enumerate(targets)) else None
-        conversion=(self.indices(tuple(t.conversion_row-date_start for t in rows))
+        conversion=(self.indices(tuple(t.conversion_row for t in rows))
                     if rows[0].conversion_row is not None else None)
         return _Terms(self.indices(targets),
                       self.indices(tuple(t.payment_bond for t in rows)),
@@ -145,7 +145,7 @@ class _Cpu:
                 for converted in (False,True):
                     selected=tuple(t for t in rows if (t.conversion_row is not None)==converted)
                     if selected:
-                        terms.append(self.terms(selected,floating,block.start))
+                        terms.append(self.terms(selected,floating))
             ordinals.append(tuple(terms))
         return _BoundBlock(block.start,block.stop,self.bonds(block.bonds,state_rows),
                            self.forwards(block.forwards),tuple(ordinals))
@@ -259,7 +259,7 @@ class SparseLgmForwardCpu:
         if zero_rates is not None and factor_values is not None:
             raise ValueError("choose one explicit factor vector")
         if self._fx is not None and zero_rates is not None:
-            raise ValueError("cross-currency risk uses factor_values including oriented spot")
+            raise ValueError("cross-currency risk uses factor_values including oriented spots")
         values=factor_values if factor_values is not None else zero_rates
         return self._rates if values is None else values
 
@@ -280,7 +280,7 @@ class SparseLgmForwardCpu:
             # worth of raw+deflated is returned separately, not workspace.
             forward_count=block.forwards.count if block.forwards is not None else 0
             bytes_per_path=8*(5*block.bonds.count+4*forward_count+
-                              (3*(block.stop-block.start) if self._fx is not None else 0))
+                              (3*self._fx.count*(block.stop-block.start) if self._fx is not None else 0))
             cap=(self._workspace//2)//max(1,bytes_per_path)
             if cap<1:
                 raise ValueError("one date block exceeds the sparse workspace budget")

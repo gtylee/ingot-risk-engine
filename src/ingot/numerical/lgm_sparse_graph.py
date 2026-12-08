@@ -23,7 +23,7 @@ def sparse_graph_bytes_per_path(bound, block, date_count):
         terms=sum(term.count for ordinal in block.ordinals for term in ordinal)
     converted=(sum(term.count for ordinal in block.ordinals for term in ordinal
                    if term.conversion_rows is not None) if block is not None else 0)
-    fx_shapes=(4*converted+8*date_count) if bound._fx is not None else 0
+    fx_shapes=(4*converted+8*bound._fx.count*date_count) if bound._fx is not None else 0
     return 8*(7*bonds+7*forwards+6*terms+8*targets+8*nets*date_count+fx_shapes)
 
 
@@ -37,7 +37,7 @@ def sparse_graph_path_cap(bound,block,date_count,graph_workspace_bytes):
     if block is not None:
         f=block.forwards
         native_scratch=8*(5*block.bonds.count+4*(f.count if f is not None else 0)+
-                          (3*date_count if bound._fx is not None else 0))
+                          (3*bound._fx.count*date_count if bound._fx is not None else 0))
         scratch_cap=(bound.workspace_bytes//2)//max(1,native_scratch)
         if scratch_cap<1:
             raise ValueError("one date/path graph exceeds sparse pricing scratch")

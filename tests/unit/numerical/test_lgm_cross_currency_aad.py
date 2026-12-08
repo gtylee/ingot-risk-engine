@@ -41,7 +41,7 @@ def cross_request(reporting="GBP", *, paths=64):
     market=replace(dom.market,curves=curves+foreign_curves)
     return CrossCurrencyLgmRequest(dom.context,Portfolio((local,other,fx1,fx2)),market,
                 MarketConfiguration("two-currency",discount_ids,projections),model,
-                replace(dom.scenario,path_count=paths),dom.credit,spot)
+                replace(dom.scenario,path_count=paths),dom.credit,(spot,))
 
 
 from ingot.aad_lgm_cross_currency import (
@@ -70,19 +70,23 @@ def _compare_all(plan,bound,paths,ex,xva,*,factors=None):
                           ("deflated_epe",ex.deflated_profiles[net].epe),
                           ("deflated_ene",ex.deflated_profiles[net].ene)):
             np.testing.assert_allclose(getattr(values,key)[i],native,atol=1e-7,rtol=1e-12)
-    pair=plan.request.model.fx_factors[0].pair
-    for d0 in range(0,len(plan.dates),plan.date_block_size):
-        d1=min(d0+plan.date_block_size,len(plan.dates))
-        slice_=evaluate_cross_currency_path_slice(bound,factor_values=factors,date_start=d0,
-                                           path_start=0,path_stop=len(plan.path_ids))
-        assert slice_.crn_source_identity==plan.scenario_identity
-        assert slice_.dates==plan.dates[d0:d1] and slice_.pair==pair
-        np.testing.assert_allclose(slice_.spot,paths.fx_spots[pair][d0:d1].T,atol=1e-12,rtol=1e-12)
-        np.testing.assert_allclose(slice_.log_spot,np.log(paths.fx_spots[pair][d0:d1]).T,atol=1e-12,rtol=1e-12)
-        np.testing.assert_allclose(slice_.domestic_numeraire,paths.numeraires[plan.currencies[0]][d0:d1].T,
-                                   atol=1e-12,rtol=1e-12)
-        np.testing.assert_allclose(slice_.foreign_numeraire,paths.numeraires[plan.currencies[1]][d0:d1].T,
-                                   atol=1e-12,rtol=1e-12)
+    for factor in plan.request.model.fx_factors:
+        pair=factor.pair
+        for d0 in range(0,len(plan.dates),plan.date_block_size):
+            d1=min(d0+plan.date_block_size,len(plan.dates))
+            slab=bound.path_batch_size or len(plan.path_ids)
+            for lo in range(0,len(plan.path_ids),slab):
+                hi=min(lo+slab,len(plan.path_ids))
+                slice_=evaluate_cross_currency_path_slice(bound,pair=pair,factor_values=factors,date_start=d0,
+                                                   path_start=lo,path_stop=hi)
+                assert slice_.crn_source_identity==plan.scenario_identity
+                assert slice_.dates==plan.dates[d0:d1] and slice_.pair==pair
+                np.testing.assert_allclose(slice_.spot,paths.fx_spots[pair][d0:d1,lo:hi].T,atol=1e-12,rtol=1e-12)
+                np.testing.assert_allclose(slice_.log_spot,np.log(paths.fx_spots[pair][d0:d1,lo:hi]).T,atol=1e-12,rtol=1e-12)
+                np.testing.assert_allclose(slice_.domestic_numeraire,paths.numeraires[plan.currencies[0]][d0:d1,lo:hi].T,
+                                           atol=1e-12,rtol=1e-12)
+                np.testing.assert_allclose(slice_.foreign_numeraire,paths.numeraires[factor.base_currency][d0:d1,lo:hi].T,
+                                           atol=1e-12,rtol=1e-12)
     return values
 
 
@@ -113,7 +117,8 @@ def bumped_cross_request(req,plan,i,shift):
     from math import exp
     key=plan.risk_axis.keys[i]
     if key.kind=="FX_SPOT":
-        return replace(req,spot=replace(req.spot,rate=req.spot.rate+shift))
+        return replace(req,spots=tuple(replace(spot,rate=spot.rate+shift)
+               if spot.definition.key==key else spot for spot in req.spots))
     day=date.fromisoformat(key.coordinate_value("date"))
     curves=tuple(replace(c,knots=tuple((d,exp(-(plan.zero_rates[i]+shift)*plan.node_times[i]) if d==day else df)
                        for d,df in c.knots)) if c.curve_id==key.qualifier else c for c in req.market.curves)
@@ -157,13 +162,13 @@ def test_actual_native_shifted_curve_and_spot_paths_and_aad(reporting):
                     (wide.npv_gradient,wide.cva_gradient,wide.dva_gradient),strict=True):
         np.testing.assert_allclose(a.values,b.values,atol=1e-7,rtol=1e-10)
     assert len(results.npv_delta_per_bp)==len(plan.zero_rates)
-    assert results.npv_spot_delta_per_unit[0][0]==req.spot.definition.key
+    assert results.npv_spot_delta_per_unit[0][0]==req.spots[0].definition.key
     assert results.npv_spot_delta_per_unit[0][1]==grads[0,-1]
     assert results.npv_gradient.axis.definitions[-1].unit==f"{reporting}_per_{plan.currencies[1]}"
     # Expose direct graph spot and both numeraires at a future path/date.
     d0=3
     z=ops.array(plan.factor_values,requires_grad=True)
-    diag=evaluate_cross_currency_path_slice(bound,factor_values=z,date_start=d0,path_start=0,path_stop=64)
+    diag=evaluate_cross_currency_path_slice(bound,pair=req.model.fx_factors[0].pair,factor_values=z,date_start=d0,path_start=0,path_stop=64)
     diags=(diag.spot[3,0],diag.domestic_numeraire[3,0],diag.foreign_numeraire[3,0])
     diag_grads=np.stack([torch.autograd.grad(v,z,retain_graph=j<2)[0].detach().numpy()
                           for j,v in enumerate(diags)])
@@ -210,7 +215,7 @@ def test_actual_native_shifted_curve_and_spot_paths_and_aad(reporting):
 def test_scope_rejects_wrong_spot_orientation_and_cross_currency_swap():
     req=cross_request()
     with pytest.raises(ValueError,match="orientation"):
-        replace(req,spot=FxSpotQuote("GBP","USD",1./req.spot.rate,"wrong orientation",ASOF))
+        replace(req,spots=(FxSpotQuote("GBP","USD",1./req.spots[0].rate,"wrong orientation",ASOF),))
     local=req.portfolio.trades[0]
     mixed=replace(local,legs=(replace(local.legs[0],currency="USD"),local.legs[1]))
     with pytest.raises(UnsupportedAnalyticsError,match="local-currency"):

@@ -1,4 +1,4 @@
-"""Sparse two-currency source plan with explicit frozen-state FX carry leaves."""
+"""Sparse multicurrency source plan with explicit frozen-state FX carry leaves."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -31,7 +31,7 @@ class FxCarryGeometry:
 
 @dataclass(frozen=True, slots=True)
 class PreparedCrossCurrencyLgm:
-    """Immutable two-currency sparse fixed-CRN plan, explicitly oriented spot.
+    """Immutable multicurrency sparse fixed-CRN plan and oriented spot axes.
 
     Native full rate states are frozen under the stated model parameters,
     FX volatility and correlations. FX log spot retains the exact base
@@ -43,18 +43,18 @@ class PreparedCrossCurrencyLgm:
     selection: ValuationIR = field(init=False)
     node_times: tuple[float,...] = field(init=False)
     zero_rates: tuple[float,...] = field(init=False)
-    currencies: tuple[str,str] = field(init=False)
+    currencies: tuple[str,...] = field(init=False)
     scenario_identity: ScenarioIdentity = field(init=False)
     dates: tuple[date,...] = field(init=False)
     path_ids: tuple[int,...] = field(init=False)
     state: Float64Array = field(init=False,repr=False) # [currency*date,path], reporting first
     base_fx_log: Float64Array = field(init=False,repr=False)
-    carry_geometry: tuple[FxCarryGeometry,...] = field(init=False)
+    carry_geometry: tuple[tuple[FxCarryGeometry,...],...] = field(init=False)
     assignments: NettingAssignments = field(init=False)
     credits: tuple[tuple[str,CreditInputs],...] = field(init=False)
     blocks: tuple[CouponDateBlock,...] = field(init=False,repr=False)
     numeraire_geometry: tuple[NumeraireGeometry,...] = field(init=False)
-    foreign_numeraire_geometry: tuple[NumeraireGeometry,...] = field(init=False)
+    foreign_numeraire_geometry: tuple[tuple[NumeraireGeometry,...],...] = field(init=False)
     identity: str = field(init=False)
 
     def __post_init__(self):
@@ -65,7 +65,8 @@ class PreparedCrossCurrencyLgm:
             raise ValueError("positive contiguous date block size required")
         market,samples,bindings,fx_trades=resolve_cross_currency_source(r)
         codes=r.model.currencies
-        dom,foreign=codes
+        dom=codes[0]
+        foreign=codes[1:]
         path=market.paths
         dates,paths=path.grid.calendar_dates,path.path_ids
         discounts={code:b.reference for code,b in market.discount_curves.items()}
@@ -75,7 +76,7 @@ class PreparedCrossCurrencyLgm:
             for name,ref in projections.items())
         selection,physical,times,rates=prepare_physical_curves(
             r.context,r.market,r.market_configuration.configuration_id,roles,
-            extra_definitions=(r.spot.definition,),measure="LGM")
+            extra_definitions=tuple(spot.definition for spot in r.spots),measure="LGM")
         assignments=_netting(r)
         credits=native_credit_inputs(r,dates,path.grid.model_clock,
                                      tuple(dict.fromkeys(assignments.netting_sets)))
@@ -107,8 +108,10 @@ class PreparedCrossCurrencyLgm:
         nums={code:tuple(NumeraireGeometry(day,i,resolver.h(t,code),resolver.zeta(t,code),
                             resolver.point(discounts[code],day)) for i,(day,t) in
                             enumerate(zip(dates,path.grid.model_times,strict=True))) for code in codes}
-        carry=tuple(FxCarryGeometry(day,resolver.point(discounts[dom],day),
-                                         resolver.point(discounts[foreign],day)) for day in dates)
+        # FX factor order is exactly the foreign currency order in the
+        # native spec, with one direct oriented domestic conversion per factor.
+        carry=tuple(tuple(FxCarryGeometry(day,resolver.point(discounts[dom],day),
+                          resolver.point(discounts[code],day)) for day in dates) for code in foreign)
         # Authenticate the exact process-time carry evaluations against the
         # native source dated/log-linear curve points used by the graph.
         log_nodes=(0.0,*(-t*z for t,z in zip(times,rates,strict=True)))
@@ -116,17 +119,20 @@ class PreparedCrossCurrencyLgm:
             left,right=log_nodes[point.left],log_nodes[point.right]
             return exp(left+point.weight*(right-left))
         model_curves=dict(market.spec.rate_curves)
-        for row,(g,t) in enumerate(zip(carry,path.grid.model_times,strict=True)):
-            for code,point in ((dom,g.domestic),(foreign,g.foreign)):
-                if not np.isclose(df(point),model_curves[code].discount(t),rtol=1e-12,atol=1e-12):
-                    raise ValueError("physical FX carry point differs from native process curve")
+        for i,code in enumerate(foreign):
+            for g,t in zip(carry[i],path.grid.model_times,strict=True):
+                for ccy,point in ((dom,g.domestic),(code,g.foreign)):
+                    if not np.isclose(df(point),model_curves[ccy].discount(t),rtol=1e-12,atol=1e-12):
+                        raise ValueError("physical FX carry point differs from native process curve")
         state=Float64Array.from_values(np.vstack([path.rate_states[code] for code in codes]),
-                       (len(codes)*len(dates),len(paths)),name="frozen ordered two-currency rates")
-        log_fx=Float64Array.from_values(samples.fx_log_spot(r.model.fx_factors[0].pair),
-                                      (len(dates),len(paths)),name="native base FX log path")
-        if not np.array_equal(np.exp(log_fx.array),path.fx_spots[r.model.fx_factors[0].pair]):
+                       (len(codes)*len(dates),len(paths)),name="frozen ordered rate states")
+        log_fx_rows=tuple(samples.fx_log_spot(f.pair) for f in r.model.fx_factors)
+        if any(not np.array_equal(np.exp(logs),path.fx_spots[f.pair])
+               for logs,f in zip(log_fx_rows,r.model.fx_factors,strict=True)):
             raise ValueError("base log FX path differs from the native modeled spot source")
-        payload=(selection.identity,path.identity,r.spot,r.model,r.scenario,r.portfolio,
+        log_fx=Float64Array.from_values(np.vstack(log_fx_rows),
+                        (len(foreign)*len(dates),len(paths)),name="ordered native base FX log paths")
+        payload=(selection.identity,path.identity,r.spots,r.model,r.scenario,r.portfolio,
                  flows,tuple(bindings.observed_fixings.items()) if bindings else (),
                  tuple(bindings.index_periods.items()) if bindings else (),
                  tuple(bindings.index_backfills.items()) if bindings else (),
@@ -140,7 +146,7 @@ class PreparedCrossCurrencyLgm:
             ("scenario_identity",path.identity),("dates",dates),("path_ids",paths),
             ("state",state),("base_fx_log",log_fx),("carry_geometry",carry),
             ("assignments",assignments),("credits",tuple(credits.items())),("blocks",blocks),
-            ("numeraire_geometry",nums[dom]),("foreign_numeraire_geometry",nums[foreign]),
+            ("numeraire_geometry",nums[dom]),("foreign_numeraire_geometry",tuple(nums[code] for code in foreign)),
             ("identity",digest.hexdigest())):
             object.__setattr__(self,name,value)
 
@@ -150,11 +156,17 @@ class PreparedCrossCurrencyLgm:
 
     @property
     def factor_values(self):
-        """Physical zero rates followed by one oriented quote-per-base spot."""
-        return (*self.zero_rates,self.request.spot.rate)
+        """Physical zero rates followed by oriented spots in native FX order."""
+        return (*self.zero_rates,*(spot.rate for spot in self.request.spots))
 
     def rate_state(self,currency):
         """Exact frozen state rows in the selected model currency order."""
         i=self.currencies.index(currency)
         n=len(self.dates)
         return self.state.array[i*n:(i+1)*n]
+
+    def fx_log_path(self,pair):
+        """Exact native log path in the explicitly modeled pair orientation."""
+        i=tuple(f.pair for f in self.request.model.fx_factors).index(pair)
+        n=len(self.dates)
+        return self.base_fx_log.array[i*n:(i+1)*n]

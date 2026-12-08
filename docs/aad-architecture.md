@@ -542,3 +542,8 @@ The optional native two-currency rates/FX frozen-model implementation
 extends the shared sparse path compiler and objective adjoint.
 [Scope, FX carry derivation and independent checks](aad-cross-currency-lgm.md).
 This does not implement calibration adjoints or expand ORE XML support.
+
+The subsequent [multicurrency extension](aad-multicurrency-lgm.md) replaces
+the two-currency source limit with an explicitly ordered native LGM/FX
+model and direct oriented quotes. See the newly tested scope and source
+identity checks, not a claim of unrestricted original XML parity.
