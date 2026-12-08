@@ -245,13 +245,10 @@ and recenters the mean, but slightly worsens the maximum error. The state
 standard-deviation ratio is unchanged to the reported precision. Alpha and
 zeta calibration therefore explain a small mean component, not the remaining
 pathwise dispersion. The evidence localizes the unresolved residual to the
-stochastic state/coordinate path or the native numeraire-generation path,
-rather than a wrong kappa, alpha-knot schedule, H formula or clock mapping.
-The saved native scenario file publishes the numeraire but not the latent EUR
-LGM state or its Brownian innovations, so this evidence cannot distinguish
-Sobol coordinate mapping from the state transition's variance application.
-The next discriminating observation would be the native EUR `ir_state` and
-standard-normal transition coordinate at the same date and sample IDs.
+stochastic state path, rather than a wrong kappa, alpha-knot schedule, H
+formula or clock mapping. The native scenario CSV omits latent states, so a
+separate path-data export is used below to compare generated states, Brownian
+coordinates and the numeraire on identical sample IDs.
 
 Finally, the current raw CCS adapter entrypoint
 `build_original_exposure_ccs_xva(ore_ccs.xml)` completed on the unchanged
@@ -261,3 +258,94 @@ same-source INGOT EUR rate array by at most `1.33e-15`, confirming the earlier
 path artifact is reproducible to floating-point roundoff through the entrypoint.
 No code or model parameters were changed; no native outputs were used at
 runtime and no native-parity claim is added.
+
+## Direct native state, Sobol and numeraire replay
+
+The native scenario CSV does not contain LGM states. To expose them, one more
+run used the existing ORE diagnostic executable and a separate copy of the
+original `Examples/Exposure/Input` and `Examples/Input` trees. The only input
+change was an `amcPathDataOutput` destination under the simulation analytic;
+`ore_ccs.xml` otherwise retained its source analytics, while
+`simulation_ccs.xml` remained byte-identical to the pinned input
+(`e2d7c6c321514c654616b55c562689436d3030b79ce886ddf4a6dd5a96b9fe8e`). The
+original pinned `ore_ccs.xml` SHA-256 was
+`d2e4f19e20ef226f4b197471bb40be35a02df6fd3631384a4923db7c37429ed4`; its
+temporary copy adds only the path-data output destination. The
+run took 33.28 seconds. The ordinary scenario-data output is byte-identical to
+the previous native artifact (SHA-256
+`fec9268d8a2721031ed5119387932f9c9229856a97bbb7e6aa3a508c57fc269d`). The
+optional Boost `PathData` archive is outside the repository at
+`/private/tmp/ingot-native-state-capture-20261208/Examples/Exposure/Output/ccs/amc-path-data.bin`
+with SHA-256 `6b15351a210e5e57712f71124bcab6ba7f4950d83f4df70441929ea5196b4a2b`.
+It contains five direct IR state arrays, 243 dates including time zero and
+1,000 samples. Native sample slots 0 through 999 match INGOT path IDs 0 through
+999. No native data was added to INGOT runtime or test fixtures.
+
+The run used the same existing binary described above: pinned ORE source HEAD
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`, with local diagnostic-print
+changes in the working tree, dynamically linked to QuantLib 1.41. No native
+rebuild was performed. The raw-source INGOT curve and Sobol replay used
+QuantLib 1.44. This checks the path mapping and formulas across the existing
+binary/library boundary; it is not a same-library native calibration replay.
+
+Source configuration and call path determine the replay dimensions:
+`simulation_ccs.xml` orders factors `IR:EUR`, `IR:USD`, `IR:GBP`, `IR:CHF`,
+`IR:JPY`, `FX:USDEUR`, `FX:GBPEUR`, `FX:CHFEUR`, `FX:JPYEUR`; it requests
+Sobol Brownian bridge, seed 42 and 1,000 samples. ORE defaults missing
+ordering to `Steps` and direction integers to Joe-Kuo D7. The omitted process
+day counter defaults to Actual/Actual ISDA.
+`TimeStepsPerYear` is absent, so `ScenarioGeneratorBuilder` builds the minimum
+process grid and merges the 242 configured valuation dates, giving 242
+transitions. The first process state/factor is EUR IR. Under the configured
+LGM measure its drift is zero; exact discretization uses the covariance square
+root, whose first Cholesky row loads only Brownian coordinate zero. The source
+relation for each transition is therefore
+`epsilon[step,path] = (x[step+1,path] - x[step,path]) / sqrt(delta_zeta)`.
+The source trace is the pinned engine's `ScenarioGeneratorData` defaults and
+XML parsing (`OREAnalytics/orea/scenario/scenariogeneratordata.hpp:54-57`,
+`scenariogeneratordata.cpp:102-134`), merged process grid
+(`OREAnalytics/orea/scenario/scenariogeneratorbuilder.cpp:58-66`), Brownian
+bridge generation (`QuantLib/ql/models/marketmodels/browniangenerators/sobolbrowniangenerator.cpp:133-190`,
+`QuantLib/ql/methods/montecarlo/brownianbridge.hpp:107-140`), exact covariance
+root (`QuantExt/qle/processes/crossassetstateprocess.cpp:631-650` and
+`784+`; `QuantExt/qle/models/crossassetanalytics.cpp:210-215`), and LGM
+numeraire (`QuantExt/qle/models/lgm.hpp:205-210`).
+
+| Same-path comparison | Result |
+| --- | ---: |
+| Direct native EUR state vs saved INGOT EUR state, RMSE | `7.428459e-5` |
+| Direct native EUR state vs saved INGOT EUR state, max abs | `9.669723e-4` |
+| Direct native EUR state vs saved INGOT EUR state, correlation | `0.9999982711` |
+| Recovered native normal vs QL 1.44 Sobol factor 0, correlation | `0.9999999999981` |
+| Recovered normal vs QL 1.44 stream, RMSE / max abs | `2.7273e-6 / 1.7587e-5` |
+| QL bridge replay with native logged alpha vs direct native state, RMSE / max abs | `1.1536e-7 / 5.1091e-7` |
+| QL bridge replay with INGOT alpha vs direct native state, RMSE / max abs | `7.4438e-5 / 9.6697e-4` |
+
+The native alpha schedule available from the debug log is rounded to six
+significant digits. That rounding accounts for the recovered-normal residual:
+using those printed alphas, a direct replay of the first EUR state is within
+`5.11e-7` at worst. Using INGOT's independently fitted QL 1.44 alpha schedule
+with the same QL Sobol coordinates reproduces the observed native-to-INGOT
+state difference. The random stream, first-factor ordering, Brownian bridge
+mapping and EUR LGM state transition therefore match; no correction to that
+coordinate mapping or state transition is supported.
+
+The native `PathData` state was also checked against ORE's numeraire saved in
+the scenario CSV using the pinned LGM identity
+`N(t,x) = exp(H(t) x + 0.5 H(t)^2 zeta(t)) / D(t)`. `D(t)` came from the raw
+source-selected EUR simulation curve independently rebuilt by INGOT. With the
+six-significant-digit native alpha log, formula residuals are relative RMSE
+`5.84e-7` and maximum `1.31e-6`; inversion of native numeraire recovers the
+direct native state with RMSE `4.51e-8` and maximum `8.68e-8`. This closes the
+earlier uncertainty about numeraire generation to the precision available
+from the rounded alpha log and the QL 1.44 curve rebuild.
+
+The remaining direct state residual is attributable to the different fitted
+alpha schedules, not state generation. Native used ORE's swaption-helper
+bootstrap with QuantLib 1.41; INGOT fitted the same raw source basket with
+QuantLib 1.44 and its analytic calibration kernel. The evidence cannot
+separate library-version effects from calibration-engine differences. The
+next decisive comparison is a full-precision native alpha/parameter dump and
+a same-QuantLib calibration replay on the exact source-selected market. No
+state-derived fit, parameter adjustment or tolerance change was made, and no
+native outputs were fed back into INGOT.
