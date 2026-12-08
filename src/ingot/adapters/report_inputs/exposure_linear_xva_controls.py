@@ -1,0 +1,132 @@
+"""Source preflight for the bounded static rates/FX XVA report contract."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+from ingot.errors import UnsupportedInputError
+
+
+FUNDING_FIELDS = ("FBA","FCA","FBAexOwnSP","FCAexOwnSP","FBAexAllSP","FCAexAllSP")
+_ADJUSTMENT_FIELDS = {"CVA":("CVA",),"DVA":("DVA",),"FVA":FUNDING_FIELDS}
+
+
+def _flag(params: Mapping[str,str], name: str, *, default=False) -> bool:
+    if name not in params or not params[name].strip():
+        return default
+    token=params[name].strip().casefold()
+    if token in {"y","yes","true","1"}:
+        return True
+    if token in {"n","no","false","0"}:
+        return False
+    raise UnsupportedInputError(f"invalid source XVA boolean {name}={params[name]!r}")
+
+
+def requested_linear_adjustments(params: Mapping[str,str]) -> tuple[str,...]:
+    """Resolve actual requests; names may additionally activate native fields."""
+    return tuple(name.upper() for name in ("cva","dva","fva") if _flag(params,name))
+
+
+def require_requested_adjustments_computed(requested, computed) -> None:
+    """Only a complete set of native funding fields satisfies an FVA request."""
+    requested,computed=tuple(requested),tuple(computed)
+    if "CVA" not in requested or len(set(requested))!=len(requested):
+        raise UnsupportedInputError("static XVA requires a unique requested CVA calculation")
+    available=set(computed)
+    missing=[name for name in requested if name not in _ADJUSTMENT_FIELDS
+             or not set(_ADJUSTMENT_FIELDS[name])<=available]
+    if missing:
+        raise UnsupportedInputError("requested source XVA adjustments not computed: "+", ".join(missing))
+    supported={"CVA","DVA",*FUNDING_FIELDS}
+    if (len(available)!=len(computed) or available-supported
+            or (available & set(FUNDING_FIELDS) and not set(FUNDING_FIELDS)<=available)):
+        raise UnsupportedInputError("computed XVA adjustment fields differ from supported native contract")
+
+
+@dataclass(frozen=True, slots=True)
+class LinearXvaSourceControls:
+    params: Mapping[str,str]
+    csa_path: Path
+    csa_digest: str
+    csa_active_flags: Mapping[str,str]
+
+
+def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceControls:
+    """Reject unrepresented economics before model/credit computation.
+
+    Pinned native ORE PostProcess can compute DVA/funding from names even
+    when the reporting flags are off. Conversely MVA, KVA and DIM are
+    separate economic calculations: a zero column is not coverage.
+    """
+    entrypoint=Path(ore_xml).resolve()
+    root=ET.fromstring(entrypoint.read_bytes())
+    if root.tag!="ORE":
+        raise UnsupportedInputError("source linear XVA requires an ORE request")
+    analytic=root.findall("./Analytics/Analytic[@type='xva']")
+    if len(analytic)!=1:
+        raise UnsupportedInputError("linear XVA requires a single selected analytic")
+    nodes=analytic[0].findall("./Parameter")
+    params={node.get("name"):(node.text or "").strip() for node in nodes}
+    if (len(params)!=len(nodes) or None in params or params.get("active")!="Y"
+            or not params.get("baseCurrency") or params.get("cva")!="Y"
+            or params.get("allocationMethod","None")!="None"
+            or params.get("calculationType","Symmetric")!="Symmetric"):
+        raise UnsupportedInputError("unsupported source static credit analytic")
+    # Native oreapp.cpp parses these independently. Reject active mechanisms
+    # whose economic/report semantics are not represented by static credit.
+    unsupported=tuple(name for name in (
+        "mva","kva","dim","colva","collateralFloor","dynamicCredit",
+        "cvaSensi","creditMigration","flipViewXVA","exerciseNextBreak",
+        "fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
+        "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner",
+    ) if _flag(params,name))
+    if unsupported:
+        raise UnsupportedInputError("unsupported active source XVA controls: "+", ".join(unsupported))
+    if params.get("mporDays","0") not in {"","0"} or params.get("mporCashFlowMode","None") not in {"","None"}:
+        raise UnsupportedInputError("unsupported nonzero or nondefault source XVA MPOR control")
+    if any(params.get(name) for name in (
+        "deterministicInitialMarginFile","creditMigrationConfig",
+        "correlationInputFile","timeAveragedNettedExposureOutputFile",
+    )):
+        raise UnsupportedInputError("unsupported source XVA margin/credit/output input")
+    for name in ("exposureProfiles","exposureProfilesByTrade","writeIndividualExposureReports"):
+        if not _flag(params,name,default=True):
+            raise UnsupportedInputError(f"unsupported disabled static exposure report control {name}")
+    # Named curves drive the native calculations independently of flags.
+    if _flag(params,"dva") and not params.get("dvaName"):
+        raise UnsupportedInputError("requested DVA requires a selected own-credit dvaName")
+    borrow,lend=params.get("fvaBorrowingCurve"),params.get("fvaLendingCurve")
+    if bool(borrow)!=bool(lend) or (_flag(params,"fva") and not (borrow and lend)):
+        raise UnsupportedInputError("requested FVA requires both configured lending and borrowing curves")
+    for item in root.findall("./Analytics/Analytic[@type='initialMargin']"):
+        fields=item.findall("./Parameter[@name='active']")
+        if len(fields)!=1 or _flag({"initialMargin":fields[0].text or ""},"initialMargin"):
+            raise UnsupportedInputError("active or ambiguous initialMargin analytic is unsupported")
+
+    csa_name=params.get("csaFile","")
+    if not csa_name or Path(csa_name).name!=csa_name:
+        raise UnsupportedInputError("linear XVA requires selected local CSA file")
+    path=entrypoint.parent/csa_name
+    if path.is_symlink() or not path.is_file():
+        raise UnsupportedInputError("selected CSA file must be a regular file")
+    raw=path.read_bytes()
+    csa={}
+    netting_root=ET.fromstring(raw)
+    if netting_root.tag!="NettingSetDefinitions":
+        raise UnsupportedInputError("source netting definitions root is unsupported")
+    for node in netting_root.findall("./NettingSet"):
+        net=(node.findtext("./NettingSetId") or "").strip()
+        if not net or net in csa:
+            raise UnsupportedInputError("invalid source netting definitions")
+        csa[net]=(node.findtext("./ActiveCSAFlag") or "").strip().lower()
+        # Explicit margin application requires a represented IM ledger,
+        # even if this bounded route otherwise handles only inactive CSA.
+        margin=node.findall("./CSADetails/ApplyInitialMargin")
+        if (len(margin)>1 or any(item.attrib or len(item) for item in margin)
+                or (margin and _flag({"ApplyInitialMargin":margin[0].text or ""},"ApplyInitialMargin"))):
+            raise UnsupportedInputError(f"unsupported source ApplyInitialMargin for netting set {net}")
+    return LinearXvaSourceControls(MappingProxyType(params),path,sha256(raw).hexdigest(),MappingProxyType(csa))

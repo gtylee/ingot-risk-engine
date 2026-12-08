@@ -13,6 +13,10 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
+    FUNDING_FIELDS, read_linear_xva_source_controls, requested_linear_adjustments,
+    require_requested_adjustments_computed,
+)
 from ingot.adapters.report_inputs.exposure_linear_funding import (
     funding_adjustments, resolve_funding_views,
 )
@@ -60,6 +64,7 @@ class ExposureLinearLgmXvaRun:
     credit_provenance: str
 
     def __post_init__(self):
+        require_requested_adjustments_computed(self.requested_adjustments,self.computed_adjustments)
         identity = self.source.calibrated_run.generated_paths.scenarios.identity
         if (self.raw_cube.identity != identity or self.discounted_cube.identity != identity
                 or self.raw_cube.trade_ids != self.discounted_cube.trade_ids
@@ -86,30 +91,11 @@ class ExposureLinearLgmXvaRun:
 def _source_binding(source: ExposureLinearCalibratedRun):
     assembly = source.assembly
     market = source.calibrated_run.pricing_market
-    root = ET.fromstring(assembly.entrypoint.read_bytes())
-    analytic = root.findall("./Analytics/Analytic[@type='xva']")
-    if len(analytic) != 1:
-        raise UnsupportedInputError("linear XVA requires a single selected analytic")
-    nodes = analytic[0].findall("./Parameter")
-    params = {node.get("name"): (node.text or "").strip() for node in nodes}
-    if (len(params) != len(nodes) or params.get("active") != "Y"
-            or params.get("baseCurrency") != market.measure_currency or params.get("cva") != "Y"
-            or params.get("allocationMethod", "None") != "None"
-            or params.get("dynamicCredit", "N") == "Y"):
-        raise UnsupportedInputError("unsupported source static credit analytic")
-    csa_name = params.get("csaFile", "")
-    if not csa_name or Path(csa_name).name != csa_name:
-        raise UnsupportedInputError("linear XVA requires selected local CSA file")
-    path = assembly.entrypoint.parent / csa_name
-    if path.is_symlink() or not path.is_file():
-        raise UnsupportedInputError("selected CSA file must be a regular file")
-    csa_raw = path.read_bytes()
-    csa = {}
-    for node in ET.fromstring(csa_raw).findall("./NettingSet"):
-        net = (node.findtext("./NettingSetId") or "").strip()
-        if not net or net in csa:
-            raise UnsupportedInputError("invalid source netting definitions")
-        csa[net] = (node.findtext("./ActiveCSAFlag") or "").strip().lower()
+    controls=read_linear_xva_source_controls(assembly.entrypoint)
+    params=controls.params
+    if params["baseCurrency"]!=market.measure_currency:
+        raise UnsupportedInputError("source static credit base differs from calibrated measure")
+    path,csa=controls.csa_path,controls.csa_active_flags
     portfolio = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
     bindings = {}
     expired = []
@@ -130,13 +116,14 @@ def _source_binding(source: ExposureLinearCalibratedRun):
     for net, cp in bindings.values():
         if cp_by_net.setdefault(net, cp) != cp:
             raise UnsupportedInputError("one static credit netting set cannot mix counterparties")
-    return params, bindings, tuple(expired), cp_by_net, path, sha256(csa_raw).hexdigest()
+    return params, bindings, tuple(expired), cp_by_net, path, controls.csa_digest
 
 
 def build_original_exposure_linear_lgm_xva(
     ore_xml: str | Path, *, path_count: int | None = None,
 ) -> ExposureLinearLgmXvaRun:
     """Calibrate and price source FX/FRA/CapFloor, then net and integrate static credit."""
+    read_linear_xva_source_controls(ore_xml)
     source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     assembly = source.assembly
     paths = source.calibrated_run.generated_paths.scenarios
@@ -190,10 +177,10 @@ def build_original_exposure_linear_lgm_xva(
                for net, profile in net_profiles.items()}
     trade_xva = {key: compute_cva_dva(profile, credit_by_net[bindings[key][0]])
                  for key, profile in trade_profiles.items()}
-    requested = tuple(name.upper() for name in ("cva", "dva", "fva", "colva", "mva", "kva")
-                      if params.get(name) == "Y")
+    requested = requested_linear_adjustments(params)
     computed = ("CVA", "DVA") if own else ("CVA",)
-    unsupported = ["active CVA sensitivity", "active COLVA or collateral floor"]
+    unsupported = ["active CVA sensitivity", "active COLVA or collateral floor",
+                   "MVA, KVA, DIM or initial margin", "dynamic credit or migrated credit"]
     views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
     numeraires = paths.numeraires[paths.measure_currency].T
 
@@ -209,7 +196,8 @@ def build_original_exposure_linear_lgm_xva(
                                counterparties[net]) for net in net_profiles}
     trade_funding = {key: funding(marks[key].T, bindings[key][1]) for key in ids}
     if views is not None:
-        computed += ("FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP")
+        computed += FUNDING_FIELDS
+    require_requested_adjustments_computed(requested,computed)
     base = paths.measure_currency
     role = assembly.roles["pricing"]
     discount_ref = role.selector.objects["DiscountingCurves"].values.get(base)

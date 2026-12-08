@@ -5,6 +5,7 @@ from collections import defaultdict
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import ExposureLinearLgmXvaRun
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import require_requested_adjustments_computed
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -14,6 +15,7 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
     """Render the native static-credit and named-funding reports."""
     if not isinstance(run, ExposureLinearLgmXvaRun):
         raise TypeError("resolved original linear LGM XVA run is required")
+    require_requested_adjustments_computed(run.requested_adjustments,run.computed_adjustments)
     trade_to_net = dict(zip(run.assignments.trade_ids, run.assignments.netting_sets))
     by_net = defaultdict(list)
     for trade, maturity in run.maturity_by_trade.items():

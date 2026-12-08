@@ -81,3 +81,27 @@ is explicitly incomplete (255): ordinary NPV/cashflows and all supported
 simulation/XVA artifacts remain complete, but no additional-results file
 is published and the manifest marks it unsupported. Historical cashflow
 publication is also explicitly outside this active-book scope.
+
+### Static XVA request coverage gate
+
+Zero-valued native report fields are not evidence that a requested
+adjustment was calculated. The shared source preflight now runs before
+calibration and validates active adjustment, credit, margin, exposure-mode,
+closeout and allocation controls. Unsupported MVA, KVA, DIM/IM application,
+COLVA/floor, dynamic credit and other active mechanisms reject before
+publishing misleading totals. Requested DVA requires a selected own-credit
+name; requested FVA requires both selected lending and borrowing curves.
+Native name-driven DVA/funding remains supported even when their report
+flags are N. The typed run and renderer both enforce actual requested-field
+coverage: FVA means all six native funding result fields, not an invented
+single CSV field or a zero placeholder.
+
+Six raw mixed CLI source mutations (MVA, KVA, DIM, FVA without names,
+DVA without its own-credit name, ApplyInitialMargin) now return 255 in
+approximately 0.35s, with no computed report files. A separate native
+four-trade FRA/overnight source with explicitly requested DVA and FVA and
+valid source names completes both engines: all six XVA rows reconcile
+exactly, every native funding field is nonzero somewhere, and the scope
+receipt explicitly maps the three requested adjustments to the computed
+native fields. 42 focused semantic/request guards pass; architecture
+findings zero.
