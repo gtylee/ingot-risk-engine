@@ -20,6 +20,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.calibration.lgm.types import CalibrationResult
 from ingot.calibration.minimal_setup.fx_fit import (
@@ -134,7 +135,9 @@ def build_exposure_ccs_fx_calibration_inputs(
     if simulation_path is None:
         raise ExposureCcsMarketError("CCS FX calibration requires the selected simulationFile")
     try:
-        model = parse_ore_simulation_model(simulation_path.read_bytes())
+        raw_simulation = simulation_path.read_bytes()
+        model = (resolve_rates_fx_marginal(raw_simulation).model if market.rates_fx_marginal
+                 else parse_ore_simulation_model(raw_simulation))
     except (OSError, ValueError) as exc:
         raise ExposureCcsMarketError(f"selected CCS simulation model is invalid: {exc}") from exc
     cross_asset = model.cross_asset

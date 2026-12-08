@@ -1,0 +1,85 @@
+"""Calibrate original rates/FX Exposure inputs on their full-dimensional stream."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
+    build_exposure_ccs_calibration_market,
+)
+from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
+    build_exposure_ccs_ir_calibration_inputs, fit_exposure_ccs_ir_basket,
+)
+from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
+    build_exposure_ccs_fx_calibration_inputs, fit_exposure_ccs_fx_basket,
+)
+from ingot.adapters.model_inputs.rates_fx_marginal import (
+    RatesFxMarginal, resolve_rates_fx_marginal,
+)
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
+    ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
+)
+from ingot.errors import UnsupportedInputError
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureLinearCalibratedRun:
+    """Source-bound first-nine-or-more-factor marginal, not full mixed-asset state."""
+
+    assembly: ExposureMarketAssembly
+    projection: RatesFxMarginal
+    calibrated_run: ExposureCCSLgmRun
+
+    def __post_init__(self) -> None:
+        generated = self.calibrated_run.generated_paths
+        if (generated.full_factor_order != self.projection.full_factor_order
+                or dict(generated.source_sha256).get("simulation_xml")
+                != self.assembly.simulation_source.source_sha256
+                or dict(generated.source_sha256).get("rates_fx_marginal_projection_xml")
+                != self.projection.projected_xml_sha256):
+            raise ValueError("calibrated paths differ from selected marginal source")
+
+
+def build_exposure_linear_calibrated_run(
+    ore_xml: str | Path, *, path_count: int | None = None,
+) -> ExposureLinearCalibratedRun:
+    """Resolve source IR/FX baskets, fit and generate the unmodified grid.
+
+    Does not simulate trailing EQ or COM factors, but retains their Sobol
+    coordinates. This marginal is explicit and only available when all
+    portfolio products are rates/FX. Native equality is independently tested,
+    never inferred from calibration alone.
+    """
+    assembly = assemble_exposure_market(Path(ore_xml), include_simulation_index_curves=True)
+    supported = frozenset({"FxForward", "FxOption", "ForwardRateAgreement", "Swap", "CapFloor"})
+    if not assembly.product_types or not set(assembly.product_types) <= supported:
+        raise UnsupportedInputError("rates/FX marginal requires a supported rates/FX portfolio")
+    files = assembly.source_files
+    projection = resolve_rates_fx_marginal(files["simulationFile"].read_bytes())
+    calibration = build_exposure_ccs_calibration_market(
+        simulation_file=files["simulationFile"], curve_config_file=files["curveConfigFile"],
+        conventions_file=files["conventionsFile"], market_config_file=files["marketConfigFile"],
+        market_data_file=files["marketDataFile"], asof=assembly.asof,
+        fixing_data_file=files["fixingDataFile"],
+        market_roles={name: role.selector for name, role in assembly.roles.items()},
+        existing_curves=assembly.available_curves, rates_fx_marginal=True,
+    )
+    assembly = replace(assembly, ccs_calibration_market=calibration)
+    ir_inputs = build_exposure_ccs_ir_calibration_inputs(
+        market=calibration, role=assembly.roles["lgmcalibration"].selector,
+        source_files=files,
+    )
+    ir_results = {factor: fit_exposure_ccs_ir_basket(basket)
+                  for factor, basket in ir_inputs.baskets.items()}
+    if any(not result.success for result in ir_results.values()):
+        raise UnsupportedInputError("one or more source-selected marginal IR targets failed")
+    fx_inputs = build_exposure_ccs_fx_calibration_inputs(
+        market=calibration, source_files=files, ir_inputs=ir_inputs, ir_results=ir_results,
+    )
+    fx_results = {factor: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
+                  for factor, basket in fx_inputs.baskets.items()}
+    calibrated = generate_exposure_ccs_calibrated_run(
+        assembly, ir_inputs, ir_results, fx_results, path_count=path_count)
+    return ExposureLinearCalibratedRun(assembly, projection, calibrated)

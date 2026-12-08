@@ -1,0 +1,97 @@
+# Original FX, cap/floor and FRA source-bound LGM XVA
+
+The original Exposure FX, cap/floor and FRA entry points share a mixed-asset
+simulation recipe. This route evaluates their rates/FX products from the
+original XML and raw market data, rather than substituting a simplified
+simulation or saved native output.
+
+## Native-path dimension contract
+
+The source includes five IR LGM and four FX lognormal components, two equity
+Black-Scholes components and one CommoditySchwartz component. The latter three
+components occur *after* the IR/FX states in the pinned native
+`CrossAssetModelBuilder` and each has exactly one Brownian coordinate and no
+auxiliary coordinate. The retained IR/FX states are autonomous under the
+specified exact LGM measure, and the lower-triangular covariance square root
+preserves its leading block. Therefore the calculation only evolves the
+nine rates/FX states but allocates all twelve dimensions in the original
+SobolBrownianBridge Steps JoeKuoD7 stream. Reducing the random stream to nine
+dimensions would not preserve native seeded paths.
+
+The explicit opt-in projection retains the original source SHA-256 and records
+the projected configuration digest and full factor order. It ignores credit
+correlations for inactive credit declarations, as the native
+`CorrelationMatrixBuilder::correlationMatrix(processInfo)` only resolves
+active factors. Active credit, inflation, unsupported component shapes and
+nonzero correlations involving trailing components fail closed in this
+bounded route. The default mixed-factor rejection remains unchanged.
+
+## Running the source adapters
+
+Use the unmodified original `ore_fx.xml`, `ore_capfloor.xml`, or `ore_fra.xml`:
+
+```python
+from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
+    build_original_exposure_linear_lgm_xva,
+)
+from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
+    render_original_exposure_linear_lgm_reports,
+)
+
+run = build_original_exposure_linear_lgm_xva(ore_xml)
+reports = render_original_exposure_linear_lgm_reports(run)
+```
+
+The model provider uses configured calibration baskets and simulation-market
+curves, including all selected index curves. FX forward marks reprice the
+actual currency cashflows; FX options and cap/floor optionlets use the source's
+unchanged ConstantVariance market vol surfaces, not model-conditional option
+formulas. Rate fixings use the native FixingManager convention, where the
+first later scenario date backfills required past fixing dates with the
+current index forecast. FRA uses advance settlement and named-index fixing;
+averaged overnight coupons use QuantExt's Takada log-discount approximation
+for the remaining accrual and pseudo daily historical fixings for the elapsed
+accrual. The exact original path grid is not augmented by product dates.
+
+Results expose the typed raw and float32-stored deflated cubes, netting and
+trade exposure profiles, CVA/DVA and all six FBA/FCA funding variants, and
+source and path identities. Netting is applied before positive/negative exposure.
+The source inactive CSA permits uncollateralized endpoint valuation only;
+active CSA, MPOR closeout, other mixed-asset products, and side/cube-report
+publication are not supported by this route. The two original FX trades that
+mature on the reference date are excluded from the source cube as in ORE.
+Native's static credit and funding calculators use the explicit own-default
+and funding names even when the corresponding FRA analytic flags are N.
+Both the requested and actually computed adjustment sets remain explicit.
+
+## Fresh independent native comparison (2026-12-08)
+
+Native ORE was run separately from a byte-for-byte copy of the original
+Exposure and shared Examples/Input directories. No reference files are used by
+the runtime. All runs used 1,000 samples, 81 future dates, seed 42, full
+12-coordinate Steps/JoeKuoD7 Brownian bridge and the unchanged raw XML.
+The check can be repeated against a separately generated native output folder:
+
+```sh
+python scripts/validate_linear_lgm_xva.py /path/to/ore_fx.xml /path/to/native/Output/fx
+```
+
+| Source | Native runtime | All native cube rows checked | Maximum absolute cube error (EUR, includes CSV decimal rounding) | CVA/DVA/funding max absolute before cent rounding |
+|---|---:|---:|---:|---:|
+| FX | 9.35 s | 243,003 | 0.01565 | 0.003529 |
+| Cap/floor | 18.36 s | 243,003 | 0.00005 | 0.004201 |
+| FRA + averaged OIS | 11.68 s | 324,004 | 0.03130 | 0.005224 |
+
+Every row is inside one native float32 ULP plus CSV rounding. The native
+FX USD/EUR scenario values and domestic numeraire across all 81,000
+observations agree to maximum absolute errors 5.28e-11 and 2.63e-10.
+Netting-set CVAs (EUR): FX CPTY_A 29,383.59; cap/floor CPTY_A 1,258.14,
+CPTY_B 643.72; FRA CPTY_A 69,358.25. FRA DVA 167,799.42, FBA 81,687.52,
+FCA -11,196.78. Calculated credit/funding rows agree to a cent; a single
+FRA trade funding value straddles the cent-rounding boundary. Trade profile
+differences are at the whole-unit reporting/FloatNPVCube precision
+(max 0.67 EUR); netting profile differences max 0.20 EUR on multimillion
+notionals. All reported time axes and time-weighted Basel columns match the
+tested comparison. The status is economic agreement for this specific
+static-credit exposure scope, not a claim of full CLI/side-report or
+mixed-asset parity.

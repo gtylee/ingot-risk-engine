@@ -17,6 +17,7 @@ from ingot.adapters.model_inputs.cross_asset import (
     OreSimulationModelInput, parse_ore_simulation_model,
 )
 from ingot.adapters.ore_exposure_source import classify_unsupported_factor_families
+from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
@@ -164,6 +165,7 @@ def load_ore_exposure_model(
     calibrated_rate_params: Mapping[str, LGMParams] | None = None,
     calibrated_fx_factors: Mapping[str, FxLgmFactor] | None = None,
     calibration_source_sha256: Mapping[str, str] | None = None,
+    rates_fx_marginal: bool = False,
 ) -> OreExposureModelSource:
     """Resolve ORE model inputs, optionally binding validated active calibrations."""
     candidate = Path(ore_xml)
@@ -188,10 +190,11 @@ def load_ore_exposure_model(
     asof = parse_source_date(_parameter(setup, "asofDate"), "asof")
     raw_simulation = simulation_path.read_bytes()
     unsupported = classify_unsupported_factor_families(raw_simulation)
-    if unsupported:
+    if unsupported and not rates_fx_marginal:
         raise UnsupportedInputError(
             "ORE cross-asset input declares unsupported factor families: " + ", ".join(unsupported))
-    parsed = parse_ore_simulation_model(raw_simulation)
+    marginal = resolve_rates_fx_marginal(raw_simulation) if rates_fx_marginal else None
+    parsed = marginal.model if marginal is not None else parse_ore_simulation_model(raw_simulation)
     cross = parsed.cross_asset
     if cross.measure != "LGM" or cross.discretization != "Exact" or parsed.process.scenario != "Simple":
         raise UnsupportedInputError("Exposure model adapter supports Exact Simple LGM scenarios")
@@ -313,10 +316,13 @@ def load_ore_exposure_model(
         raise UnsupportedInputError("resolved ORE model clock differs from the source process clock")
     grid = SimulationGrid(resolved_grid.dates, resolved_grid.model_times, process.day_counter)
     stream = SobolBridgeStream(process.seed, grid.model_times, cross.factor_order,
-        tuple(range(process.samples)), "domestic_cross_asset")
+        tuple(range(process.samples)), "domestic_cross_asset",
+        full_factor_order=None if marginal is None else marginal.full_factor_order)
     hashes = [("ore_xml", sha256(raw_ore).hexdigest()),
               ("simulation_xml", model_digest),
               ("market_config_xml", sha256(market_path.read_bytes()).hexdigest())]
+    if marginal is not None:
+        hashes.append(("rates_fx_marginal_projection_xml", marginal.projected_xml_sha256))
     if raw_adjustments is not None:
         hashes.append(("calendar_adjustments_xml", sha256(raw_adjustments).hexdigest()))
     return OreExposureModelSource(

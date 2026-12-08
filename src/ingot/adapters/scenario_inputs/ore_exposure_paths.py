@@ -74,8 +74,13 @@ class OreExposureGeneratedPaths:
     forward_references: tuple[tuple[str, str], ...]
     fx_spot_bindings: tuple[FxSpotBinding, ...]
     market_role_configurations: tuple[tuple[str, str], ...]
+    full_factor_order: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
+        full = self.factor_order if self.full_factor_order is None else tuple(self.full_factor_order)
+        if full[:len(self.factor_order)] != self.factor_order or len(set(full)) != len(full):
+            raise ValueError("full native factor order requires the retained factor prefix")
+        object.__setattr__(self, "full_factor_order", full)
         currencies = tuple(self.scenarios.rate_states)
         pairs = tuple(self.scenarios.fx_spots)
         expected = tuple(f"IR:{currency}" for currency in currencies)
@@ -334,6 +339,8 @@ def generate_ore_exposure_paths(
         tuple(source.grid.calendar_dates), tuple(source.grid.model_times),
         factor_paths.path_ids,
     )
+    if source.stream.full_factor_order != source.stream.factor_order:
+        content += (source.stream.full_factor_order,)
     model_spec_fingerprint = sha256(repr(content).encode("utf-8")).hexdigest()
     if run_id is not None and not run_id.strip():
         raise ValueError("scenario run_id must be nonempty")
@@ -360,6 +367,7 @@ def generate_ore_exposure_paths(
         source.fx_spot_bindings,
         tuple(sorted((role, resolved.selected_configuration)
                      for role, resolved in source.market_roles.items())),
+        source.stream.full_factor_order,
     )
 
 

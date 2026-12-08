@@ -17,6 +17,7 @@ from ingot.adapters.model_inputs.calibration_request_types import (
 )
 from ingot.adapters.model_inputs.calibration_requests import resolve_calibration_requests
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
     build_ccs_source_yield_curve,
@@ -51,6 +52,7 @@ class ExposureCcsCalibrationMarket:
     target_surface_volatilities: Mapping[str, tuple[float, ...]]
     quote_key_sha256: Mapping[str, str]
     source_sha256: Mapping[str, str]
+    rates_fx_marginal: bool = False
 
     def __post_init__(self) -> None:
         swaps, fxvols, spots, curves, blockers, curve_quote_hashes, curve_residuals = (
@@ -328,6 +330,7 @@ def build_exposure_ccs_calibration_market(
     fixing_data_file: Path | None = None,
     market_roles: Mapping[str, ResolvedMarketRole],
     existing_curves: Mapping[str, ql.YieldTermStructure] | None = None,
+    rates_fx_marginal: bool = False,
 ) -> ExposureCcsCalibrationMarket:
     """Build selected CCS surfaces/spot quotes and expose every curve outcome."""
     if isinstance(asof, datetime) or not isinstance(asof, date):
@@ -341,7 +344,9 @@ def build_exposure_ccs_calibration_market(
         source_paths["fixingDataFile"] = Path(fixing_data_file)
     source_hashes = _source_hashes(source_paths)
     try:
-        model = parse_ore_simulation_model(source_paths["simulationFile"].read_bytes())
+        raw_simulation = source_paths["simulationFile"].read_bytes()
+        model = (resolve_rates_fx_marginal(raw_simulation).model if rates_fx_marginal
+                 else parse_ore_simulation_model(raw_simulation))
         requests = resolve_calibration_requests(model, asof=asof, market_roles=market_roles)
         config_root = ET.fromstring(source_paths["curveConfigFile"].read_bytes())
     except (OSError, ET.ParseError, ValueError) as exc:
@@ -364,6 +369,7 @@ def build_exposure_ccs_calibration_market(
     return ExposureCcsCalibrationMarket(
         requests, swaps, fxvols, spots, curves, references, blockers,
         curve_quote_hashes, curve_residuals, target_values, quote_hashes, source_hashes,
+        rates_fx_marginal,
     )
 
 

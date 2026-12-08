@@ -1,0 +1,231 @@
+"""Resolved FX, FRA and cap/floor LGM exposure and static credit adjustment inputs."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import QuantLib as ql
+
+from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
+from ingot.adapters.report_inputs.exposure_linear_funding import (
+    funding_adjustments, resolve_funding_views,
+)
+from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
+    ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
+)
+from ingot.adapters.scenario_inputs.exposure_linear_lgm_capfloor import price_exposure_lgm_capfloor
+from ingot.adapters.scenario_inputs.exposure_linear_lgm_fra import price_exposure_lgm_fra
+from ingot.adapters.scenario_inputs.exposure_linear_lgm_fx import price_exposure_lgm_fx
+from ingot.errors import UnsupportedInputError
+from ingot.exposure import (
+    CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments,
+    TradeMarkCube, XvaResult, aggregate_exposures, compute_cva_dva, deflate_marks,
+    numeraire_paths_from_scenario,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureLinearLgmXvaRun:
+    """Original configured market, native-storage deflated cube and credit result.
+
+    Only the retained IR/FX model marginal and inactive-CSA static credit
+    exposure are evaluated; side analytics are listed explicitly as gaps.
+    """
+
+    source: ExposureLinearCalibratedRun
+    raw_cube: TradeMarkCube
+    discounted_cube: DiscountedMarkCube
+    profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
+    profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
+    adjustments_by_netting_set: Mapping[str, XvaResult]
+    adjustments_by_trade: Mapping[str, XvaResult]
+    funding_by_netting_set: Mapping[str, Mapping[str, float]]
+    funding_by_trade: Mapping[str, Mapping[str, float]]
+    assignments: NettingAssignments
+    maturity_by_trade: Mapping[str, date]
+    excluded_expired_trades: tuple[str, ...]
+    base_currency_discount_factors: tuple[float, ...]
+    base_currency_discount_reference: str
+    source_sha256: tuple[tuple[str, str], ...]
+    requested_adjustments: tuple[str, ...]
+    computed_adjustments: tuple[str, ...]
+    unsupported_outputs: tuple[str, ...]
+    credit_provenance: str
+
+    def __post_init__(self):
+        identity = self.source.calibrated_run.generated_paths.scenarios.identity
+        if (self.raw_cube.identity != identity or self.discounted_cube.identity != identity
+                or self.raw_cube.trade_ids != self.discounted_cube.trade_ids
+                or self.assignments.trade_ids != self.raw_cube.trade_ids
+                or set(self.maturity_by_trade) != set(self.raw_cube.trade_ids)
+                or set(self.profiles_by_trade) != set(self.raw_cube.trade_ids)
+                or set(self.adjustments_by_trade) != set(self.raw_cube.trade_ids)
+                or set(self.profiles_by_netting_set) != set(self.assignments.netting_sets)
+                or set(self.adjustments_by_netting_set) != set(self.assignments.netting_sets)
+                or set(self.funding_by_netting_set) != set(self.assignments.netting_sets)
+                or set(self.funding_by_trade) != set(self.raw_cube.trade_ids)
+                or len(self.base_currency_discount_factors) != len(self.raw_cube.dates)):
+            raise ValueError("linear XVA run does not share source identity or axes")
+        for name in ("maturity_by_trade", "profiles_by_netting_set", "profiles_by_trade",
+                     "adjustments_by_netting_set", "adjustments_by_trade"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+        for name in ("funding_by_trade", "funding_by_netting_set"):
+            object.__setattr__(self, name, MappingProxyType({
+                key: MappingProxyType(dict(value)) for key, value in getattr(self, name).items()
+            }))
+
+
+def _source_binding(source: ExposureLinearCalibratedRun):
+    assembly = source.assembly
+    market = source.calibrated_run.pricing_market
+    root = ET.fromstring(assembly.entrypoint.read_bytes())
+    analytic = root.findall("./Analytics/Analytic[@type='xva']")
+    if len(analytic) != 1:
+        raise UnsupportedInputError("linear XVA requires a single selected analytic")
+    nodes = analytic[0].findall("./Parameter")
+    params = {node.get("name"): (node.text or "").strip() for node in nodes}
+    if (len(params) != len(nodes) or params.get("active") != "Y"
+            or params.get("baseCurrency") != market.measure_currency or params.get("cva") != "Y"
+            or params.get("allocationMethod", "None") != "None"
+            or params.get("dynamicCredit", "N") == "Y"):
+        raise UnsupportedInputError("unsupported source static credit analytic")
+    csa_name = params.get("csaFile", "")
+    if not csa_name or Path(csa_name).name != csa_name:
+        raise UnsupportedInputError("linear XVA requires selected local CSA file")
+    path = assembly.entrypoint.parent / csa_name
+    if path.is_symlink() or not path.is_file():
+        raise UnsupportedInputError("selected CSA file must be a regular file")
+    csa_raw = path.read_bytes()
+    csa = {}
+    for node in ET.fromstring(csa_raw).findall("./NettingSet"):
+        net = (node.findtext("./NettingSetId") or "").strip()
+        if not net or net in csa:
+            raise UnsupportedInputError("invalid source netting definitions")
+        csa[net] = (node.findtext("./ActiveCSAFlag") or "").strip().lower()
+    portfolio = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
+    bindings = {}
+    expired = []
+    asof = assembly.asof
+    for trade in portfolio.findall("./Trade"):
+        key = trade.get("id")
+        cp = (trade.findtext("./Envelope/CounterParty") or "").strip()
+        net = (trade.findtext("./Envelope/NettingSetId") or "").strip()
+        if not key or not cp or not net or key in bindings or csa.get(net) != "false":
+            raise UnsupportedInputError("source static credit requires unique inactive-CSA trade binding")
+        bindings[key] = (net, cp)
+        # FX trade source expired on as-of is excluded by ORE's portfolio build.
+        expiry = trade.findtext("./FxForwardData/ValueDate") or trade.findtext(
+            "./FxOptionData/OptionData/ExerciseDates/ExerciseDate")
+        if expiry and date.fromisoformat(expiry) <= asof:
+            expired.append(key)
+    cp_by_net = {}
+    for net, cp in bindings.values():
+        if cp_by_net.setdefault(net, cp) != cp:
+            raise UnsupportedInputError("one static credit netting set cannot mix counterparties")
+    return params, bindings, tuple(expired), cp_by_net, path, sha256(csa_raw).hexdigest()
+
+
+def build_original_exposure_linear_lgm_xva(
+    ore_xml: str | Path, *, path_count: int | None = None,
+) -> ExposureLinearLgmXvaRun:
+    """Calibrate and price source FX/FRA/CapFloor, then net and integrate static credit."""
+    source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
+    assembly = source.assembly
+    paths = source.calibrated_run.generated_paths.scenarios
+    params, bindings, expired, counterparties, csa_path, csa_digest = _source_binding(source)
+    products = set(assembly.product_types)
+    if products == {"FxForward", "FxOption"}:
+        marks = price_exposure_lgm_fx(source)
+    elif products == {"CapFloor"}:
+        marks = price_exposure_lgm_capfloor(source)
+    elif products == {"ForwardRateAgreement", "Swap"}:
+        marks = price_exposure_lgm_fra(source)
+    else:
+        raise UnsupportedInputError("selected rates/FX portfolio combination is unsupported")
+    if (marks.identity != paths.identity or marks.model_spec_fingerprint != paths.model_spec_fingerprint
+            or set(marks) != set(bindings) or any(np.any(marks[key]) for key in expired)):
+        raise UnsupportedInputError("source conditional values do not cover exactly the live trades")
+    ids = tuple(key for key in bindings if key not in expired)
+    dates = paths.grid.calendar_dates
+    raw_cube = TradeMarkCube(
+        ids, dates, np.stack([marks[key].T for key in ids]),
+        paths.base_currency, paths.grid.model_clock, paths.path_ids, paths.identity,
+    )
+    assignments = NettingAssignments(ids, tuple(bindings[key][0] for key in ids))
+    deflated = deflate_marks(raw_cube, numeraire_paths_from_scenario(paths, paths.measure_currency))
+    stored = replace(deflated, values=np.asarray(deflated.values, dtype=np.float32))
+    quantile = float(params.get("quantile", "0.95"))
+    net_profiles = aggregate_exposures(stored, assignments, quantile=quantile)
+    trade_profiles = aggregate_exposures(
+        stored, NettingAssignments(ids, ids), quantile=quantile)
+    own = params.get("dvaName", "")
+    # Native StaticCreditXvaCalculator is passed dvaName by PostProcess even
+    # when the report's dva flag is N. Explicit name triggers own credit;
+    # without a name, native has no own credit loss.
+    obligors = tuple(sorted({*counterparties.values(), *([own] if own else [])}))
+    survival, recovery, references, credit_digest = build_selected_ccs_credit(
+        assembly, obligors, dates)
+
+    def adjustment(profile, counterparty: str):
+        reference = references[counterparty]
+        own_reference = references.get(own)
+        credit = CreditInputs(
+            dates, survival[reference],
+            survival[own_reference] if own_reference else (1.0,) * len(dates),
+            recovery[reference], recovery[own_reference] if own_reference else 0.0,
+            paths.grid.model_clock, credit_digest,
+        )
+        return compute_cva_dva(profile, credit)
+
+    net_xva = {net: adjustment(profile, counterparties[net])
+               for net, profile in net_profiles.items()}
+    trade_xva = {key: adjustment(profile, bindings[key][1])
+                 for key, profile in trade_profiles.items()}
+    requested = tuple(name.upper() for name in ("cva", "dva", "fva", "colva", "mva", "kva")
+                      if params.get(name) == "Y")
+    computed = ("CVA", "DVA") if own else ("CVA",)
+    unsupported = ["native cube publication, CVA sensitivity, COLVA"]
+    views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
+    numeraires = paths.numeraires[paths.measure_currency].T
+
+    def funding(raw_marks, counterpart):
+        own_ref = references.get(own)
+        return funding_adjustments(
+            views=views, identity=paths.identity, dates=dates,
+            signed_marks=raw_marks, numeraires=numeraires,
+            counterparty_survival=survival[references[counterpart]],
+            own_survival=survival[own_ref] if own_ref else (1.0,) * len(dates))
+
+    net_funding = {net: funding(sum(marks[key].T for key in ids if bindings[key][0] == net),
+                               counterparties[net]) for net in net_profiles}
+    trade_funding = {key: funding(marks[key].T, bindings[key][1]) for key in ids}
+    if views is not None:
+        computed += ("FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP")
+    base = paths.measure_currency
+    role = assembly.roles["pricing"]
+    discount_ref = role.selector.objects["DiscountingCurves"].values.get(base)
+    if discount_ref != assembly.roles["simulation"].selector.objects["DiscountingCurves"].values.get(base):
+        raise UnsupportedInputError("exposure report needs shared pricing and simulation discount role")
+    curve = assembly.available_curves.get(discount_ref)
+    if curve is None:
+        curve = assembly.ccs_calibration_market.curve_objects.get(discount_ref)
+    if curve is None:
+        raise UnsupportedInputError("configured base discount curve unavailable")
+    factors = tuple(float(curve.discount(ql.Date.from_date(day))) for day in dates)
+    if sha256(csa_path.read_bytes()).hexdigest() != csa_digest:
+        raise UnsupportedInputError("source CSA file changed during XVA")
+    assembly.assert_sources_unchanged()
+    hashes = dict(assembly.source_sha256)
+    hashes.update(dict(source.calibrated_run.generated_paths.source_sha256))
+    hashes.update({"nettingFile": csa_digest, "creditSelection": credit_digest})
+    return ExposureLinearLgmXvaRun(
+        source, raw_cube, stored, net_profiles, trade_profiles,
+        net_xva, trade_xva, net_funding, trade_funding, assignments,
+        {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
+        tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest)

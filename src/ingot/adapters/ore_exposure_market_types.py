@@ -106,7 +106,10 @@ class ExposureMarketAssembly:
             if (dict(ccs_market.source_sha256) != expected_ccs_sources
                     or ccs_market.requests.source_sha256 != self.simulation_source.source_sha256
                     or ccs_market.requests.factor_order != self.simulation_source.factor_order
-                    or self.entrypoint.stem != "ore_ccs"):
+                    or (not ccs_market.rates_fx_marginal and self.entrypoint.stem != "ore_ccs")
+                    or (ccs_market.rates_fx_marginal
+                        and not set(self.product_types) <= {"FxForward", "FxOption",
+                            "ForwardRateAgreement", "Swap", "CapFloor"})):
                 raise ValueError("CCS calibration market sources differ from Exposure assembly")
             for reference, curve in ccs_market.curve_objects.items():
                 if reference in available and available[reference] is not curve:
