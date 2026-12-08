@@ -7,7 +7,7 @@ Build market curves, value contractual cashflows, calibrate and simulate
 LGM/FX factors, and calculate exposure, XVA and market risk for implemented
 source configurations. INGOT uses QuantLib for mature financial conventions
 and numerical primitives; its own typed, vectorized valuation and scenario
-layers are independent of both ORE and PythonORE.
+layers do not require the native ORE executable.
 
 The eleven selected original ORE examples have economically accepted results
 **within their documented scopes**. That is not complete ORE compatibility,
@@ -99,23 +99,16 @@ python scripts/architecture/check_architecture.py
 ```
 
 Use a new output directory for the parallel runner. Native comparisons are
-opt-in and use an independent ORE executable as an external oracle. For the
-three-engine comparison script, supply an independent PythonORE checkout and
-interpreter as well:
+opt-in and use an independent ORE executable as an external oracle:
 
 ```sh
-python scripts/compare_native.py \
-  --fixture tests/fixtures/minimal_eur_swap \
-  --native-ore /path/to/ORE \
-  --pythonore-root /path/to/PythonOreRunner \
-  --pythonore-python /path/to/pythonore-venv/bin/python \
-  --provenance-output /tmp/ingot-native-comparison.json
+INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_oracle.py
 ```
 
-The comparator stages independent input-only copies, completes both runs,
-then compares explicit schemas, row identities, numeric tolerances and source
-hashes. No native reference result is supplied to INGOT. The unit suite is
-not a native-oracle comparison; see the [evidence labels](docs/current-status.md#how-to-read-evidence).
+The native comparison stages independent input-only copies, then compares
+explicit schemas, row identities, numeric tolerances and source hashes.
+No native reference result is supplied to INGOT. The unit suite is not a
+native-oracle comparison; see the [evidence labels](docs/current-status.md#how-to-read-evidence).
 
 INGOT is a developer-stage engine. Validate your own product and market
 configurations against an independent reference before relying on them in
