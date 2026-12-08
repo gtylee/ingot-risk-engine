@@ -126,11 +126,22 @@ def test_zero_vol_limit_matches_independent_deterministic_ccs(zero_vol_path_valu
     assert paths.identity.measure == DOMESTIC_BANK_ACCOUNT
 
 
-def test_deterministic_report_population_reuses_bound_path_marks(setup, monkeypatch):
+@pytest.fixture(scope="module")
+def stochastic_reset_path_values(setup):
+    # The report-population identity check has no dependence on a particular
+    # path count/volatility. Share the actual nonzero reset coupon scenario
+    # with its independent pathwise valuation test instead of rebuilding
+    # the same configured source closure merely to test object identity.
     book, curves, projections, market, spot, _ = setup
-    models, paths = _paths(setup, alpha=0.004, fx_vol=0.04, count=2)
+    models, paths = _paths(setup, alpha=0.004, fx_vol=0.08, count=8)
     values = _price_ccs(book, paths, models, curves, projections,
                                       initial_fx_spot=spot, source_market=market)
+    return models, paths, values
+
+
+def test_deterministic_report_population_reuses_bound_path_marks(setup, stochastic_reset_path_values, monkeypatch):
+    book, curves, projections, market, spot, _ = setup
+    _, _, values = stochastic_reset_path_values
     import ingot.adapters.report_inputs.exposure_ccs_report as report_module
     price = report_module.price_original_exposure_ccs
 
@@ -183,11 +194,9 @@ def test_original_ccs_path_values_feed_resolved_active_csa_closeout(zero_vol_pat
     assert result.identity == values.identity
 
 
-def test_reset_coupon_and_principal_use_path_fx_fixing(setup):
+def test_reset_coupon_and_principal_use_path_fx_fixing(setup, stochastic_reset_path_values):
     book, curves, projections, market, spot, _ = setup
-    models, paths = _paths(setup, alpha=0.004, fx_vol=0.08, count=8)
-    values = _price_ccs(book, paths, models, curves, projections,
-                                      initial_fx_spot=spot, source_market=market)
+    models, paths, values = stochastic_reset_path_values
     trade = "XCCY_Swap_EUR_USD_RESET"
     first_reset = next(c for c in book.contracts[2].coupons
                        if c.leg_no == 1 and c.number == 2)
