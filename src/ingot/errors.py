@@ -7,3 +7,7 @@ class UnsupportedInputError(ValueError):
 
 class MarketSelectionError(ValueError):
     """A selected ORE market role is ambiguous or lacks a declared object."""
+
+
+class UnsupportedAnalyticsError(ValueError):
+    """A native request selects an analytic outside the implemented scope."""

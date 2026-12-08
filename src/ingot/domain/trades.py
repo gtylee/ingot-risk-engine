@@ -33,6 +33,12 @@ class SwapLeg:
     fixing_days: int = 2
     fixing_days_explicit: bool = True
     payment_convention: str | None = None
+    schedule_rule: str = "Forward"
+    end_of_month: bool = False
+    payment_lag: int = 0
+    payment_calendar: str | None = None
+    first_date: date | None = None
+    next_to_last_date: date | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.payer, bool):
@@ -57,6 +63,27 @@ class SwapLeg:
         payment_convention = self.convention if self.payment_convention is None else self.payment_convention
         object.__setattr__(self, "payment_convention",
                            _text(payment_convention, "payment_convention"))
+        object.__setattr__(self, "schedule_rule", _text(
+            self.schedule_rule, "schedule_rule").title())
+        if self.schedule_rule not in {"Forward", "Backward"}:
+            raise ValueError("schedule_rule must be Forward or Backward")
+        if not isinstance(self.end_of_month, bool):
+            raise ValueError("end_of_month must be bool")
+        if (isinstance(self.payment_lag, bool) or not isinstance(self.payment_lag, int)
+                or self.payment_lag < 0):
+            raise ValueError("payment_lag must be a non-negative integer")
+        payment_calendar = self.calendar if self.payment_calendar is None else self.payment_calendar
+        object.__setattr__(self, "payment_calendar",
+                           _text(payment_calendar, "payment_calendar"))
+        for name in ("first_date", "next_to_last_date"):
+            value = getattr(self, name)
+            if value is not None:
+                _date(value, name)
+                if not self.start < value < self.end:
+                    raise ValueError(f"{name} must be strictly inside the swap schedule")
+        if (self.first_date is not None and self.next_to_last_date is not None
+                and self.first_date >= self.next_to_last_date):
+            raise ValueError("first_date must precede next_to_last_date")
         if self.fixed_rate is not None:
             _finite(self.fixed_rate, "fixed_rate")
         if kind == "fixed" and self.fixed_rate is None:
