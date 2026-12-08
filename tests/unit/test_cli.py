@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import os
 from pathlib import Path
 import shutil
@@ -16,11 +18,9 @@ from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-NATIVE_EXAMPLE_INPUT = Path(
-    "/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51/Input")
-NATIVE_SHARED_INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Input")
-NATIVE_MINIMAL_SETUP_INPUT = Path(
-    "/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+NATIVE_EXAMPLE_INPUT = NATIVE_ROOT / 'Examples/Legacy/Example_51/Input'
+NATIVE_SHARED_INPUT = NATIVE_ROOT / 'Examples/Input'
+NATIVE_MINIMAL_SETUP_INPUT = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
 MINIMAL_SETUP_FILES = (
     "ore.xml", "simulation.xml", "curveconfig.xml", "conventions.xml",
     "todaysmarket.xml", "market_20160205_flat.txt", "fixings_20160205.txt",

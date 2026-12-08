@@ -1,10 +1,11 @@
 """Reproduce pinned PythonORE/GSR price diagnostics (Python only; no ORE binary).
 
 Run with the task venv:
-  PYTHONPATH=src /private/tmp/pythonore-venv/bin/python \
+  PYTHONPATH=src python \
     tests/unit/calibration/diagnose_pythonore_gsr_price.py
 """
 from __future__ import annotations
+
 
 import argparse
 import json
@@ -146,7 +147,8 @@ print(json.dumps({"pin":sys.argv[2],"source_blob":source_blob,"pythonore_engine_
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--reference-repo",default="/private/tmp/pythonore-e2dff507c")
+    parser.add_argument("--reference-repo", required=True,
+                        help="historical PythonORE Git checkout at the diagnostic pin")
     args=parser.parse_args()
     repo=Path(args.reference_repo)
     found=subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()

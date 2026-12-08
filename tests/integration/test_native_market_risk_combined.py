@@ -1,6 +1,8 @@
 """Expanded original combined scoped native MarketRisk run, independently verified."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import ORE_GIT_ROOT
+
 import csv
 from io import BytesIO, StringIO
 import json
@@ -17,7 +19,7 @@ from ingot.adapters.risk_inputs.ore_market_risk_combined import reprice_combined
 from ingot.adapters.report_inputs.market_risk_combined import build_combined_market_risk_reports
 
 
-_SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", "/Users/gordonlee/Documents/Engine"))
+_SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", str(ORE_GIT_ROOT)))
 _COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 _TRADES = ("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y",
            "FX_CALL_OPTION", "FX_PUT_OPTION", "EquityOption1", "EquityOption2", "CDS", "INDEX_CDS",

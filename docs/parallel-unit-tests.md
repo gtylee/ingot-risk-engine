@@ -14,6 +14,41 @@ The repository's ordinary `python -m pytest` command uses pytest's importlib
 mode so duplicate test module names do not collide. It also adds `src/` and the
 provenance test helpers to the import path. No optional pytest plugin is needed.
 
+## Reproduce CI's pinned ORE fixtures
+
+The unit suite includes source-backed numerical regressions. The public
+[ORE Engine repository](https://github.com/OpenSourceRisk/Engine) supplies the
+exact source data used by those tests; no private checkout or native binary is
+required. CI checks out commit `0b2fc17a0baa908f883808edb7b250f8c262d783`,
+a public ancestor of the original historical ORE pin. To prepare the same
+corpus locally:
+
+```sh
+git clone --filter=blob:none --no-checkout https://github.com/OpenSourceRisk/Engine.git /tmp/ingot-ore-fixtures
+python scripts/stage_test_sources.py --ore-repo /tmp/ingot-ore-fixtures
+```
+
+The script extracts only the manifest-listed public Git blobs into
+`.test-sources/` (or an explicit new `--output` directory). It verifies
+all 374 raw source and 12 recorded reference file digests against
+`tests/fixtures/ore_source_manifest.json`. The historical PythonORE
+MinimalSetup `default`-market selector is reconstructed from the public
+entrypoint and verified against its original SHA-256. All other source files are extracted unchanged from the public pin. The
+public Products portfolio is not the later private historical Products
+variant; wider-currency native comparisons use their own exact historical
+checkout instead. Unused private-only PythonORE examples are not required.
+Recorded public `ExpectedOutput` reports
+are kept in a separate tree; they are historical diagnostic evidence, not
+fresh native runs or runtime inputs.
+
+Install the test extras (including matplotlib and pandas, imported by the
+unchanged ORE example launcher) with `python -m pip install -e ".[test]"`.
+For a non-default destination, set `INGOT_TEST_SOURCE_ROOT` to the staged
+directory before running tests. A configured corpus requires a matching
+receipt; CI also runs a full digest recheck. The fresh independent native
+oracle remains separately opt-in with the pinned historical Git checkout and
+compatible executable. No native oracle is executed merely by staging data.
+
 ## Parallel unit run
 
 The standard-library runner starts one isolated pytest process per test module.
@@ -48,14 +83,16 @@ Pytest displays two decimal places, so events rounded to `0.00s` receive a
 Run non-native integration checks separately:
 
 ```sh
-python scripts/run_unit_tests_parallel.py --workers 1 --output-dir /tmp/ingot-integration-shards tests/integration
+INGOT_ORIGINAL_CLI_SOURCE=1 python scripts/run_unit_tests_parallel.py \
+  --workers 1 --output-dir /tmp/ingot-integration-shards tests/integration
 ```
 
 For an explicitly authorized native parity run, configure the separate native ORE executable and invoke pytest directly. INGOT uses its own installed Python source. The parallel runner deliberately
 strips `INGOT_NATIVE_ORACLE`:
 
 ```sh
-INGOT_NATIVE_ORACLE=1 INGOT_ORE_EXECUTABLE=/path/to/ORE \
+INGOT_NATIVE_ORACLE=1 INGOT_PINNED_ENGINE_SOURCE=/path/to/historical/ORE \
+  INGOT_ORE_EXECUTABLE=/path/to/ORE \
   python -m pytest tests/integration/test_native_oracle.py
 ```
 

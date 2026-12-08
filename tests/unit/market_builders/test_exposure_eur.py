@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from collections import Counter
 from datetime import date
 from hashlib import sha256
@@ -16,7 +18,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 
-RAW = Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+RAW = PYTHONORE_ROOT / 'Examples/Input'
 SOURCES = ExposureEurSources(RAW/'curveconfig.xml',RAW/'conventions.xml',RAW/'market_20160205.txt')
 
 
@@ -157,7 +159,7 @@ def test_hostile_global_date_coupon_mode_and_fixings():
 from pathlib import Path
 import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources,build_exposure_eur_closure
-p=Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+p = Path(__import__("os").environ["INGOT_TEST_SOURCE_ROOT"]) / "pythonore/Examples/Input"
 s=ExposureEurSources(p/'curveconfig.xml',p/'conventions.xml',p/'market_20160205.txt')
 a=build_exposure_eur_closure(s)
 ql.Settings.instance().evaluationDate=ql.Date(1,1,2025)

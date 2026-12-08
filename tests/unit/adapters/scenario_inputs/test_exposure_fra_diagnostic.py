@@ -1,4 +1,6 @@
 """Deterministic original Exposure FRA portfolio, with independent QL coupon check."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from collections import Counter
 from datetime import date
 from math import log
@@ -10,7 +12,7 @@ import QuantLib as ql
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
 
 
-ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+ORIGINAL = NATIVE_ROOT / 'Examples/Exposure/Input/ore_fra.xml'
 
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned ORE source unavailable")

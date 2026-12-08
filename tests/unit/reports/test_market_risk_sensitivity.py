@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
 from io import StringIO
 from pathlib import Path
@@ -9,8 +11,8 @@ from ingot.adapters.risk_inputs.market_risk_scope import reprice_market_risk_nod
 from ingot.reports.market_risk_sensitivity import render_market_risk_sensitivity_report
 
 
-PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
-NATIVE = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+PINNED = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+NATIVE = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
 
 
 def _rows(content: str):
@@ -35,7 +37,7 @@ def test_market_risk_report_publishes_typed_rows_and_explicit_coverage():
     fx_row = next(row for row in rows if row["Factor_1"] == "FXSpot/USDEUR/0/spot")
     assert float(fx_row["ShiftSize_1"]) == pytest.approx(0.01)
 
-    native_path = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+    native_path = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
     with native_path.open(newline="", encoding="utf-8-sig") as stream:
         native_rows = [row for row in csv.DictReader(stream)
                        if row["#TradeId"] == "FXFWD_EURUSD_10Y"]

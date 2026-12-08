@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -15,7 +17,7 @@ from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
 
 
-EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples/Input")
+EXAMPLES = NATIVE_ROOT / 'Examples/Input'
 ASOF = date(2016, 2, 5)
 
 

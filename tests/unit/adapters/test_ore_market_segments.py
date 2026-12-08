@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from hashlib import sha256
 import os
@@ -12,7 +14,7 @@ from ingot.adapters.ore_market_segments import (
 )
 
 
-ENGINE = Path(os.environ.get("INGOT_PINNED_ORE_ENGINE", Path.home() / "Documents/Engine"))
+ENGINE = Path(os.environ.get("INGOT_PINNED_ORE_ENGINE", NATIVE_ROOT))
 SOURCE = ENGINE / "OREData/test/input/yieldcurve/mm_future/before_ibor_start"
 ROOT = Path(__file__).resolve().parents[3]
 PINNED_HASHES = {

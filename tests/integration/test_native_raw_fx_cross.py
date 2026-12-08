@@ -1,6 +1,8 @@
 """Native raw FX states prove traded spot and reporting spot are independent."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import ORE_GIT_ROOT
+
 import csv
 from datetime import date
 import os
@@ -14,7 +16,7 @@ from ingot.adapters.scenario_inputs.raw_fx import price_raw_gbpusd_forward_scena
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 _EXEC = Path(os.environ.get("INGOT_ORE_EXECUTABLE", str(
-    Path.home() / "Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ORE")))
+    ORE_GIT_ROOT / 'build/apple-make-relwithdebinfo-arm64/App/ORE')))
 
 
 def _native_raw(case: Path, fixture: str, *, shock=False):

@@ -1,21 +1,19 @@
 from __future__ import annotations
 
-from io import BytesIO
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import json
 import math
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
-import tarfile
 
 import pytest
 
 
-_ORE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
-_ORE_SOURCE = Path(os.environ.get(
-    "INGOT_PINNED_ENGINE_SOURCE", "/Users/gordonlee/Documents/Engine"))
 _RAW_PATHS = (
     "Examples/ore_examples_helper.py",
     "Examples/Input",
@@ -25,22 +23,18 @@ _RAW_PATHS = (
 
 
 def _archive_pinned_raw_tree(destination: Path) -> None:
-    probe = subprocess.run(
-        ["git", "-C", str(_ORE_SOURCE), "cat-file", "-e", f"{_ORE_COMMIT}^{{commit}}"],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if probe.returncode != 0:
-        pytest.skip(f"pinned ORE source commit {_ORE_COMMIT} is unavailable")
-    archive = subprocess.run(
-        ["git", "-C", str(_ORE_SOURCE), "archive", _ORE_COMMIT, *_RAW_PATHS],
-        capture_output=True,
-        check=True,
-    ).stdout
-    destination.mkdir(parents=True)
-    with tarfile.open(fileobj=BytesIO(archive), mode="r:") as source_archive:
-        source_archive.extractall(destination, filter="data")
+    # These exact launcher/input blobs match the historic ORE pin and are
+    # staged from the public ancestor by scripts/stage_test_sources.py.
+    if not NATIVE_ROOT.is_dir():
+        pytest.skip("staged raw ORE source unavailable; run scripts/stage_test_sources.py")
+    for relative in _RAW_PATHS:
+        source = NATIVE_ROOT / relative
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copyfile(source, target)
 
 
 def test_unchanged_pinned_example_launcher_and_output_consumers(tmp_path):
@@ -68,6 +62,14 @@ def test_unchanged_pinned_example_launcher_and_output_consumers(tmp_path):
     old_pythonpath = environment.get("PYTHONPATH")
     environment["PYTHONPATH"] = source_root if not old_pythonpath else (
         f"{source_root}{os.pathsep}{old_pythonpath}")
+    # The unchanged upstream helper imports matplotlib even for this no-plot
+    # example. Initialise its font cache once, in a private test directory:
+    # first-run cache messages must not be confused with INGOT stderr.
+    environment["MPLCONFIGDIR"] = str(tmp_path / "matplotlib")
+    subprocess.run(
+        [sys.executable, "-c", "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot"],
+        env=environment, text=True, capture_output=True, check=True,
+    )
     launcher = subprocess.run(
         [sys.executable, "run.py"],
         cwd=case,

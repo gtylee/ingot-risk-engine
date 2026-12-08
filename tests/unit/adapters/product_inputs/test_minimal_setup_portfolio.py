@@ -1,4 +1,6 @@
 """Original MinimalSetup diagnostic and adversarial QuantLib coupon dates."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from datetime import date
 from pathlib import Path
 from shutil import copy2
@@ -15,8 +17,8 @@ from ingot.adapters.minimal_setup_market import (
 from ingot.errors import UnsupportedInputError
 
 
-NATIVE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
-PYTHONORE = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+NATIVE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PYTHONORE = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def test_original_portfolio_has_source_bound_deterministic_ledger():

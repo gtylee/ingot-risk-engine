@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -21,7 +23,7 @@ from ingot.simulation import (LGMParams, MultiCcyLgmParams, SimulationConfig,
                               SimulationGrid, simulate)
 
 
-ORE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_capfloor.xml')
+ORE = NATIVE_EXAMPLES / 'Exposure/Input/ore_capfloor.xml'
 
 
 @pytest.fixture(scope='module')

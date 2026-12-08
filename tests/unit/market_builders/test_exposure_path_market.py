@@ -1,4 +1,6 @@
 """Original Exposure stochastic market adapters consume resolved role identity."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from shutil import copy2
 
@@ -10,7 +12,7 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 
 
-INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
+INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
 _SIMULATION_SHA256 = "bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22"
 
 

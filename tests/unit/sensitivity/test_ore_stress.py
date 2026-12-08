@@ -1,7 +1,8 @@
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from dataclasses import replace
 from copy import deepcopy
 from pathlib import Path
-import subprocess
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -23,7 +24,7 @@ from ingot.sensitivity.types import UnsupportedSensitivityError
 ROOT = Path(__file__).resolve().parents[2] / "fixtures"
 SWAP = ROOT / "minimal_eur_swap/Input/ore.xml"
 FX = ROOT / "fx_gbp_usd/Input/ore.xml"
-PINNED_PYTHONORE = Path("/private/tmp/pythonore-e2dff507c")
+PINNED_PYTHONORE = PYTHONORE_ROOT
 PINNED_MARKETRISK_SENSITIVITY = (
     PINNED_PYTHONORE / "Examples/MarketRisk/Input/SensiSmile/sensitivity.xml")
 
@@ -194,10 +195,15 @@ def test_pinned_marketrisk_source_audit_and_capfloor_bump_dimensions():
     from ingot.ore_definitions import (RiskDefinitionError, parse_sensitivity_xml,
                                        parse_stress_xml)
 
-    revision = subprocess.run(
-        ["git", "-C", str(PINNED_PYTHONORE), "rev-parse", "HEAD"],
-        check=True, capture_output=True, text=True).stdout.strip()
-    assert revision == "e2dff507ce68d30a8f23aa067f4a7112270bf635"
+    # The raw MarketRisk files are byte-identical between the historic
+    # PythonORE example and the public ORE ancestor. Verify the source blob,
+    # rather than requiring a private historical repository's HEAD.
+    import json
+    from hashlib import sha256
+    manifest = json.loads((ROOT / "ore_source_manifest.json").read_text())
+    relative = PINNED_MARKETRISK_SENSITIVITY.relative_to(PINNED_PYTHONORE).as_posix()
+    assert sha256(PINNED_MARKETRISK_SENSITIVITY.read_bytes()).hexdigest() == (
+        manifest["files_sha256"][relative])
     audit = audit_market_risk_entrypoint(
         PINNED_PYTHONORE / "Examples/MarketRisk/Input/ore_sensi.xml")
     assert audit.active_analytics == ("npv", "cashflow", "curves", "sensitivity")

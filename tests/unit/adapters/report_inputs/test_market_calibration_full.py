@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -17,7 +19,7 @@ from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 from ingot.adapters.report_inputs.minimal_setup_calibration_manifest import MinimalCalibrationManifest
 
 
-SOURCE = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input/todaysmarket.xml")
+SOURCE = NATIVE_ROOT / 'Examples/MinimalSetup/Input/todaysmarket.xml'
 
 
 def _row(curve="EUR1D"):
@@ -52,8 +54,8 @@ def test_raw_minimal_setup_manifest_and_complete_report_from_actual_inputs():
             ir_vol_metadata={key: object() for key in manifest.ir_vol_ids},
             helper_cashflows={key: object() for key in manifest.yield_curve_ids},
         )
-    engine = "/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input"
-    gbp = "/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input"
+    engine = str(NATIVE_ROOT / 'Examples/MinimalSetup/Input')
+    gbp = str(PYTHONORE_ROOT / 'Examples/MinimalSetup/Input')
     evaluation_date = ql.Settings.instance().evaluationDate
     report = build_minimal_setup_default_calibration_reports(engine, gbp)
     request = resolve_minimal_setup_request(

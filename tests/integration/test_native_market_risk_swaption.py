@@ -1,4 +1,6 @@
 """Independent opt-in fresh native pricing, scenario, zero/par swaption risk oracle."""
+
+from tests.fixtures.test_source_roots import ORE_GIT_ROOT
 import os
 from pathlib import Path
 import shutil
@@ -10,7 +12,7 @@ import pytest
 from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk_swaptions
 from tests.unit.sensitivity.test_market_risk_swaptions import compare_rows
 
-SOURCE = Path.home() / "Documents/Engine"
+SOURCE = ORE_GIT_ROOT
 
 
 @pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",

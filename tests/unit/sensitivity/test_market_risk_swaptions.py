@@ -1,4 +1,6 @@
 """Raw MarketRisk swaption and ATM matrix sensitivity regression."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
 from pathlib import Path
 
@@ -10,8 +12,8 @@ from ingot.adapters.risk_inputs.market_risk_swaption_volatility import build_mar
 from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk_swaptions
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
-SOURCE = Path.home() / "Documents/Engine/Examples/MarketRisk/Input/ore_sensi.xml"
-REFERENCE = SOURCE.parent.parent / "ExpectedOutput/Sensi"
+SOURCE = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+REFERENCE = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi"
 
 
 def label(shift):

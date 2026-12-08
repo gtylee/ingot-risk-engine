@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
+
 from dataclasses import replace
 from datetime import date
 from math import log
@@ -38,8 +40,8 @@ from ingot.adapters.scenario_inputs.minimal_setup_joint_xva import run_minimal_s
 from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 
 
-ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
-GBP_PIN = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+ENGINE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+GBP_PIN = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 @pytest.fixture(scope="module")

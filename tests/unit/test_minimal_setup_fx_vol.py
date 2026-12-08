@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from datetime import date
 from hashlib import sha256
 from math import erf, log, sqrt
@@ -11,8 +13,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.adapters.market_inputs.minimal_setup_fx_vol import build_minimal_setup_eurgbp_fx_vol
 
 
-ENGINE = Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-GBP_PIN = Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+ENGINE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+GBP_PIN = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 @pytest.fixture(scope='module')

@@ -1,4 +1,6 @@
 """Source-selected FX option risk against independent native report evidence."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -12,8 +14,8 @@ from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, OREFactorLabel
 from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
-SOURCE = Path.home() / "Documents/Engine/Examples/MarketRisk/Input/ore_sensi.xml"
-REFERENCE = SOURCE.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+SOURCE = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+REFERENCE = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
 
 
 @pytest.fixture(scope="module")

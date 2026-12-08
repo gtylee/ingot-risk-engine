@@ -1,4 +1,6 @@
 """Manifest the deterministic report files available for raw Exposure FX."""
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from csv import DictReader
 from dataclasses import replace
 from datetime import date
@@ -28,7 +30,7 @@ from ingot.reports.additional_result_serialization import ADDITIONAL_RESULTS_FIL
 from ingot.reports.ore_csv_schema import NPV_COLUMNS
 
 
-ORE = Path("/private/tmp/pythonore-e2dff507c/Examples/Exposure/Input/ore_fx.xml")
+ORE = PYTHONORE_ROOT / 'Examples/Exposure/Input/ore_fx.xml'
 
 
 @pytest.fixture(scope="module")

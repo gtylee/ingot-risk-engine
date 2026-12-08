@@ -1,4 +1,6 @@
 """Original normal optionlet source grid and native cap/floor risk parity."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 from pathlib import Path
 import csv
 
@@ -6,8 +8,8 @@ import pytest
 
 from ingot.adapters.risk_inputs.market_risk_capfloor import reprice_market_risk_capfloor
 
-SOURCE=Path.home()/"Documents/Engine/Examples/MarketRisk/Input/ore_sensi.xml"
-REFERENCE=SOURCE.parent.parent/"ExpectedOutput/Sensi/sensitivity.csv"
+SOURCE=NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+REFERENCE=RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
 pytestmark=pytest.mark.skipif(not SOURCE.is_file() or not REFERENCE.is_file(),reason="raw source/native reference unavailable")
 
 

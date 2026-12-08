@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 import csv
 import io
 import math
@@ -15,7 +17,7 @@ from ingot.adapters.report_inputs.exposure_european_swaption_types import (
 )
 
 
-INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
+INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
 SOURCE = INPUT / "ore_swaption.xml"
 
 

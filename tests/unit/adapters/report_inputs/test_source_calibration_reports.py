@@ -1,6 +1,8 @@
 """A raw-only companion is evidence, not a synthetic completion of ORE reports."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import csv
 import json
 import os
@@ -17,7 +19,7 @@ from ingot.adapters.report_inputs.source_calibration_reports import (
 from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 
-EXAMPLES = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples"))
+EXAMPLES = Path(os.environ.get("INGOT_ORE_EXAMPLES", NATIVE_ROOT / 'Examples'))
 
 
 @pytest.fixture(scope="module")

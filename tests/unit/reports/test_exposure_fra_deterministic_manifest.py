@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 import csv
 from hashlib import sha256
 from io import StringIO
@@ -17,10 +19,7 @@ from ingot.adapters.report_inputs.exposure_fra_types import ExposureFraReportErr
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 
 
-ORE = Path(
-    "/private/tmp/pythonore-native-coverage-20261204-final/"
-    "exposure_capfloor_xva/native/Examples/Exposure/Input/ore_fra.xml"
-)
+ORE = NATIVE_EXAMPLES / 'Exposure/Input/ore_fra.xml'
 
 
 @pytest.fixture(scope="module")

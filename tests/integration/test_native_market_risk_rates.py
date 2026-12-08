@@ -7,6 +7,8 @@ the same parSensitivity flag in both raw-input copies.
 """
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import ORE_GIT_ROOT
+
 import csv
 from io import BytesIO
 import os
@@ -25,7 +27,7 @@ from ingot.adapters.risk_inputs.ore_index_sensitivity_market import ore_index_ze
 from ingot.adapters.risk_inputs.ore_sensitivity_market import ore_discount_zero_rate
 
 
-_SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", "/Users/gordonlee/Documents/Engine"))
+_SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", str(ORE_GIT_ROOT)))
 _COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 _TRADES = ("SWAP_EUR", "SWAP_EUR_12Y")
 _REPORT_TOLERANCE = 0.005001  # native default precision is two decimals

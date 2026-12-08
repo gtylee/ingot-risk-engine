@@ -1,21 +1,21 @@
 """Original ORE Exposure CCS contract structure and independent principal arithmetic."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from pathlib import Path
-import subprocess
 
 import pytest
 
 from ingot.adapters.product_inputs.ore_ccs import UnsupportedCCSContract, compile_exposure_ccs
 
 
-ORE = Path("/Users/gordonlee/Documents/Engine")
-PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+ORE = NATIVE_ROOT
 
 
 def _source(path: str) -> bytes:
     if not ORE.exists():
         pytest.skip("pinned ORE source checkout unavailable")
-    return subprocess.check_output(["git", "-C", str(ORE), "show", f"{PIN}:{path}"])
+    return (ORE / path).read_bytes()
 
 
 @pytest.fixture(scope="module")

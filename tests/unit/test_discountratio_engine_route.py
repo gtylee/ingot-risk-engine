@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
@@ -11,7 +13,7 @@ from ingot import engine
 from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability
 
 
-_EXAMPLES = Path("/Users/gordonlee/Documents/Engine/Examples")
+_EXAMPLES = NATIVE_ROOT / 'Examples'
 _CURVE_INPUT = _EXAMPLES / "CurveBuilding/Input"
 _SHARED_INPUT = _EXAMPLES / "Input"
 _ENTRYPOINT = _CURVE_INPUT / "ore_discountratio_eur.xml"

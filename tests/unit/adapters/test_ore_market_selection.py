@@ -1,4 +1,6 @@
 """Pinned ORE selector fallback and per-role dependency checks."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -9,7 +11,7 @@ from ingot.adapters.ore_market_selection import (resolve_market_roles,
 from ingot.errors import MarketSelectionError
 
 
-ENGINE = Path("/Users/gordonlee/Documents/Engine/Examples")
+ENGINE = NATIVE_ROOT / 'Examples'
 
 
 def _original(case):

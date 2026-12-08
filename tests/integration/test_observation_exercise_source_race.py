@@ -1,6 +1,8 @@
 """Opt-in mutation after initial market identity check must fail closed."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +15,7 @@ from ingot.adapters.scenario_inputs import exposure_observation_exercise as sour
 @pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_RACE") != "1",
                     reason="set INGOT_EXERCISE_RACE=1 for the raw-source race regression")
 def test_changed_simulation_decay_after_initial_source_check(tmp_path, monkeypatch):
-    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples"))
+    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", NATIVE_ROOT / 'Examples'))
     if not (examples / "Exposure/Input/ore_swaption.xml").exists():
         pytest.skip("raw ORE source unavailable")
     target = tmp_path / "Examples"

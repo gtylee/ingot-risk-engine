@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from math import exp
 from pathlib import Path
@@ -13,7 +15,7 @@ from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index_dates
 
 
-PINNED_ORE_INPUT = Path("/private/tmp/engine-ore-diag-bf4232/Examples/Input")
+PINNED_ORE_INPUT = NATIVE_ROOT / 'Examples/Input'
 
 
 ASOF = date(2016, 2, 5)

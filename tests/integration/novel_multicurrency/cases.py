@@ -7,6 +7,8 @@ all contracts; unexpected errors or mismatches fail rather than count as passes.
 """
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import ORE_GIT_ROOT
+
 import csv
 from copy import deepcopy
 from hashlib import sha256
@@ -24,7 +26,7 @@ import pytest
 
 PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", Path.home()/"Documents/Engine"))
+SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", ORE_GIT_ROOT))
 ORACLE = Path(os.environ.get("INGOT_ORE_EXECUTABLE", SOURCE/"build/apple-make-relwithdebinfo-arm64/App/ORE"))
 
 

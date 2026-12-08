@@ -1,4 +1,6 @@
 """Unchanged original Exposure market stage, independent of analytics."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from shutil import copy2
 from dataclasses import replace
@@ -11,7 +13,7 @@ from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 
 
-INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
+INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")

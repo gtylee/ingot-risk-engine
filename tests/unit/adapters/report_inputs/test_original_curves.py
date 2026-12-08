@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_OUTPUT_ROOT, NATIVE_ROOT, PYTHONORE_ROOT
 from datetime import date
 from pathlib import Path
 
@@ -11,8 +13,8 @@ from ingot.reports.curves import render_curves_csv
 from ingot.ore_definitions.curves import UnsupportedCurvesReport
 
 
-ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
-PYTHONORE_EXAMPLES = Path("/private/tmp/pythonore-e2dff507c/Examples")
+ENGINE_EXAMPLES = NATIVE_ROOT / 'Examples'
+PYTHONORE_EXAMPLES = PYTHONORE_ROOT / 'Examples'
 SUPPORTED = (
     "CHF", "EUR", "GBP", "JPY", "USD",
     "BANK_EUR_BORROW", "BANK_EUR_LEND", "BENCHMARK_EUR", "BOND_YIELD_EUR",
@@ -78,8 +80,7 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
             # Saved native reports are optional external verification fixtures,
             # never given to the source assembly above.
             name = Path(case_id).stem.removeprefix("ore_")
-            native_prefix = (Path("/private/tmp/ingot-ccs-native-diagnosis-20261207-a")
-                             if name == "ccs" else Path("/private/tmp/ingot-linear-native-1208"))
+            native_prefix = NATIVE_OUTPUT_ROOT / ("ccs" if name == "ccs" else "linear")
             native_root = native_prefix / "Examples/Exposure"
             native_file = native_root / "Output" / name / "curves.csv"
             native_input = native_root / "Input" / f"ore_{name}.xml"

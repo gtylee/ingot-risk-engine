@@ -1,8 +1,10 @@
 """Expected capability ownership for original raw ORE source entrypoints."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 import os
 from pathlib import Path
 
-ORE_ROOT = Path(os.environ.get("INGOT_ORE_ROOT", Path.home() / "Documents/Engine"))
+ORE_ROOT = Path(os.environ.get("INGOT_ORE_ROOT", NATIVE_ROOT))
 ORIGINAL_ENTRYPOINTS = (
     "Examples/Legacy/Example_51/Input/ore.xml",
     "Examples/CurveBuilding/Input/ore_discountratio_eur.xml",

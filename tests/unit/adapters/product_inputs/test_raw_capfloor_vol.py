@@ -1,4 +1,6 @@
 """Original Exposure selectors, source curves, and all selected vol quotes."""
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES, PYTHONORE_ROOT
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
@@ -12,9 +14,9 @@ from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_cas
 from ingot.adapters.product_inputs.raw_capfloor_vol import build_raw_usd_normal_optionlets
 
 
-EXPOSURE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples')
+EXPOSURE = NATIVE_EXAMPLES
 ORE = EXPOSURE / 'Exposure/Input/ore_capfloor.xml'
-OTHER_PIN = Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+OTHER_PIN = PYTHONORE_ROOT / 'Examples/Input'
 
 
 @pytest.fixture(scope='module')

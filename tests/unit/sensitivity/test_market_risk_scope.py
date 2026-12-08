@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -22,8 +24,8 @@ from ingot.pricing import price
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
-PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
-NATIVE_FX_NPV = PINNED.parent.parent / "ExpectedOutput/SMRC/smrcdetail.csv"
+PINNED = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+NATIVE_FX_NPV = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/SMRC/smrcdetail.csv"
 
 
 def _fx_shifts(scope):
@@ -220,7 +222,7 @@ def test_ore_sensitivity_grid_and_configured_rate_fx_bumps_diagnose_smrc_base_ga
         curve_state = bump_ore_discount_curve(sensitivity_market, bump)
         curve_npvs[currency] = trade_npv(curve_state.market)
 
-    sensitivity_path = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+    sensitivity_path = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
     with sensitivity_path.open(newline="", encoding="utf-8-sig") as stream:
         rows = csv.DictReader(stream)
         references = {row["Factor_1"]: row for row in rows
@@ -281,7 +283,7 @@ def test_market_risk_source_discount_and_fx_rows_use_independent_node_repricing(
          label(next(item.shift for item in result.factors if item.shift.key == second))): cross
         for cross in result.crosses for first, second in (cross.factors,)
     }
-    sensitivity_file = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+    sensitivity_file = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
     with sensitivity_file.open(newline="", encoding="utf-8-sig") as stream:
         native = [row for row in csv.DictReader(stream)
                   if row["#TradeId"] == "FXFWD_EURUSD_10Y"]

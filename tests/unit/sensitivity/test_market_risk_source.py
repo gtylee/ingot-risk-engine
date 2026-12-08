@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -12,7 +14,7 @@ from ingot.sensitivity.types import ResolvedShift
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
-PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
+PINNED = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
 LOCAL = Path(__file__).resolve().parents[2] / "fixtures/minimal_eur_swap/Input/ore.xml"
 
 

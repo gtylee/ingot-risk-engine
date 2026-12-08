@@ -1,4 +1,6 @@
 """Native-format base/delta/gamma evidence for additional swap source risk."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
 from pathlib import Path
 
@@ -8,8 +10,8 @@ from ingot.adapters.risk_inputs.market_risk_basis_swaps import reprice_market_ri
 from ingot.adapters.risk_inputs.market_risk_ccs import reprice_market_risk_ccs
 from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import reprice_market_risk_rates_fx_scope
 
-SOURCE = Path.home() / "Documents/Engine/Examples/MarketRisk/Input/ore_sensi.xml"
-REFERENCE = SOURCE.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+SOURCE = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+REFERENCE = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
 
 
 @pytest.fixture(scope="module")

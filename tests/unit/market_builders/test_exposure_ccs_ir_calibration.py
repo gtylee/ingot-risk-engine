@@ -1,6 +1,8 @@
 """Source-selected CCS IR calibration inputs and the generic LGM fitter boundary."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 from dataclasses import replace
 from math import sqrt
 from pathlib import Path
@@ -44,7 +46,7 @@ from ingot.calibration.lgm.swaption import bachelier_price
 from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_marks
 
 
-INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
+INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
 ORE = INPUT / "ore_ccs.xml"
 SHARED = INPUT.parent.parent / "Input"
 

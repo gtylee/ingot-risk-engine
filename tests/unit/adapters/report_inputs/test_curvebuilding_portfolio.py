@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
+
 import csv
 from collections import Counter
 from pathlib import Path
@@ -23,9 +25,9 @@ from ingot.cashflows.schedules import compile_schedule, notional_exchange_paymen
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS
 
 
-ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
+ENGINE_EXAMPLES = NATIVE_ROOT / 'Examples'
 ENTRYPOINT = ENGINE_EXAMPLES / "CurveBuilding/Input/ore_consistency_ois.xml"
-NATIVE_NPV = ENGINE_EXAMPLES / "CurveBuilding/ExpectedOutput/consistency/ois/npv.csv"
+NATIVE_NPV = RECORDED_EXAMPLES / "CurveBuilding/ExpectedOutput/consistency/ois/npv.csv"
 
 
 def test_fra_parser_fails_closed_on_unpriced_fields():
@@ -226,7 +228,7 @@ def test_original_curvebuilding_supported_swaps_and_fras_match_saved_npv_rows():
     }
     assert not scoped.complete_for_raw_request
 
-    saved_ois_dir = ENGINE_EXAMPLES / "CurveBuilding/ExpectedOutput/consistency/ois"
+    saved_ois_dir = RECORDED_EXAMPLES / "CurveBuilding/ExpectedOutput/consistency/ois"
     assert not (saved_ois_dir / "flows.csv").exists()
     assert not (saved_ois_dir / "curves.csv").exists()
     assert not (saved_ois_dir / "todaysmarketcalibration.csv").exists()

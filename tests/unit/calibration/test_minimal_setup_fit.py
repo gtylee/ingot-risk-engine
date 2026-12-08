@@ -1,4 +1,6 @@
 """The source adapter resolves MinimalSetup; the fit accepts typed inputs only."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from dataclasses import replace
 from datetime import date
 from math import exp
@@ -16,7 +18,7 @@ from ingot.calibration.minimal_setup.lgm_fit import LgmCalibrationInput, fit_lgm
 from ingot.curve_views import ContinuousCurveView
 
 
-SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+SOURCE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
 ASOF = date(2016, 2, 5)
 
 

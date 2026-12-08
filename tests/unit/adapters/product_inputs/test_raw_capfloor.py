@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
@@ -12,7 +14,7 @@ from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_cas
 from ingot.products.capfloor import price_capfloor, SuppliedCapFloorMarketRoles
 
 
-ORIGINAL = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples")
+ORIGINAL = NATIVE_EXAMPLES
 ORE = ORIGINAL / "Exposure/Input/ore_capfloor.xml"
 
 

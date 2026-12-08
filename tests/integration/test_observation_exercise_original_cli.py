@@ -1,6 +1,8 @@
 """Opt-in actual original XML CLI publication with a raw-only staged source."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import csv
 import json
 import os
@@ -17,7 +19,7 @@ from ingot.cli import main
 @pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_CLI") != "1",
                     reason="set INGOT_EXERCISE_CLI=1 for the raw-source CLI gate")
 def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
-    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples"))
+    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", NATIVE_ROOT / 'Examples'))
     if not (examples / "Exposure/Input/ore_swaption.xml").exists():
         pytest.skip("raw ORE source unavailable")
     target = tmp_path / "Examples"

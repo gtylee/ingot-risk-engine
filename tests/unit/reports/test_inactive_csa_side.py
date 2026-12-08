@@ -1,4 +1,6 @@
 """Native inactive side files are valid only after explicit source validation."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
@@ -30,7 +32,7 @@ def test_inactive_only_side_schema_and_dates():
             replace(inputs, **settings)
 
 
-SOURCE = Path.home()/"Documents/Engine/Examples/Exposure/Input/ore_fx.xml"
+SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input/ore_fx.xml'
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned source unavailable")

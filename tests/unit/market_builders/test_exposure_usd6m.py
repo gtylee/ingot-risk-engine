@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
@@ -17,7 +19,7 @@ from ingot.market_builders.tenor_basis import fair_tenor_basis_quote
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 
 
-INPUT = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Input')
+INPUT = NATIVE_EXAMPLES / 'Input'
 SOURCES = ExposureUsdSources(INPUT/'curveconfig.xml', INPUT/'conventions.xml',
                              INPUT/'market_20160205.txt')
 

@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from datetime import date
 from hashlib import sha256
 from math import exp, log
@@ -9,7 +11,7 @@ import pytest
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.market_inputs.minimal_setup_credit import build_minimal_setup_credit_funding_closure
 
-SOURCE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+SOURCE=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def test_pinned_roles_quotes_proxy_and_survival_nodes():

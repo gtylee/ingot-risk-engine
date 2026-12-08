@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -13,8 +15,8 @@ from ingot.simulation.lgm import LGM1F, LGMParams
 from ingot.simulation.paths import _grid_fingerprint
 
 
-NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-PYTHONORE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PYTHONORE=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def _run(n):

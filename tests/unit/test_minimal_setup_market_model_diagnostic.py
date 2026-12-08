@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from datetime import date
 from hashlib import sha256
 from math import fsum
@@ -9,8 +11,8 @@ import pytest
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.scenario_inputs.minimal_setup_diagnostic import run_minimal_setup_market_model_diagnostic
 
-NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PINNED=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 @pytest.fixture(scope='module')

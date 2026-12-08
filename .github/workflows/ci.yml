@@ -15,6 +15,36 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e '.[test]'
+      # Public pinned raw inputs and separately staged recorded reports.
+      # No native executable or private PythonORE checkout in CI.
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenSourceRisk/Engine
+          ref: 0b2fc17a0baa908f883808edb7b250f8c262d783
+          path: .ci-ore-source
+          persist-credentials: false
+          sparse-checkout: |
+            Examples/Input
+            Examples/Legacy/Example_51/Input
+            Examples/Legacy/Example_51/run.py
+            Examples/ore_examples_helper.py
+            Examples/MinimalSetup/Input
+            Examples/CurveBuilding/Input
+            Examples/Exposure/Input
+            Examples/ExposureWithCollateral/Input
+            Examples/MarketRisk/Input
+            Examples/Products/Input
+            OREData/test/input/yieldcurve/mm_future/before_ibor_start
+            Examples/CurveBuilding/ExpectedOutput/consistency/ois
+            Examples/Exposure/ExpectedOutput/fra
+            Examples/Legacy/Example_51/ExpectedOutput
+            Examples/MarketRisk/ExpectedOutput/Sensi
+            Examples/MarketRisk/ExpectedOutput/SMRC
+          sparse-checkout-cone-mode: false
+      - name: Prepare and verify pinned raw-source fixtures
+        run: |
+          python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
+          echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
       - run: python scripts/run_unit_tests_parallel.py --shards 2 --output-dir /tmp/ingot-unit-shards tests/unit
 
   nonnative-integration:
@@ -28,4 +58,37 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e '.[test]'
-      - run: python scripts/run_unit_tests_parallel.py --shards 1 --output-dir /tmp/ingot-integration-shards tests/integration
+      # Public pinned raw inputs and separately staged recorded reports.
+      # No native executable or private PythonORE checkout in CI.
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenSourceRisk/Engine
+          ref: 0b2fc17a0baa908f883808edb7b250f8c262d783
+          path: .ci-ore-source
+          persist-credentials: false
+          sparse-checkout: |
+            Examples/Input
+            Examples/Legacy/Example_51/Input
+            Examples/Legacy/Example_51/run.py
+            Examples/ore_examples_helper.py
+            Examples/MinimalSetup/Input
+            Examples/CurveBuilding/Input
+            Examples/Exposure/Input
+            Examples/ExposureWithCollateral/Input
+            Examples/MarketRisk/Input
+            Examples/Products/Input
+            OREData/test/input/yieldcurve/mm_future/before_ibor_start
+            Examples/CurveBuilding/ExpectedOutput/consistency/ois
+            Examples/Exposure/ExpectedOutput/fra
+            Examples/Legacy/Example_51/ExpectedOutput
+            Examples/MarketRisk/ExpectedOutput/Sensi
+            Examples/MarketRisk/ExpectedOutput/SMRC
+          sparse-checkout-cone-mode: false
+      - name: Prepare and verify pinned raw-source fixtures
+        run: |
+          python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
+          echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
+      - name: Run non-native integration and original entrypoints
+        env:
+          INGOT_ORIGINAL_CLI_SOURCE: "1"
+        run: python scripts/run_unit_tests_parallel.py --shards 1 --output-dir /tmp/ingot-integration-shards tests/integration

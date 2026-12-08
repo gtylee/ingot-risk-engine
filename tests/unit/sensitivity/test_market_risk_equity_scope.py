@@ -1,4 +1,6 @@
 """Explicit original equity source node selection, independent of native output."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 
 import pytest
@@ -9,7 +11,7 @@ from ingot.adapters.risk_inputs.ore_equity_risk_nodes import resolve_equity_risk
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
-SOURCE = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
+SOURCE = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
 
 
 @pytest.mark.skipif(not SOURCE.exists(), reason="pinned input unavailable")

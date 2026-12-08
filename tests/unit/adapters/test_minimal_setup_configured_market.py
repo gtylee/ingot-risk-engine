@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
+
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date
@@ -38,7 +40,7 @@ from ingot.simulation import (
 )
 
 
-SOURCE_INPUT = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+SOURCE_INPUT = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def _write_xml(path: Path, root: ET.Element) -> None:

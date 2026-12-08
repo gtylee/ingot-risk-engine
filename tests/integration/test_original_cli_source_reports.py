@@ -1,6 +1,8 @@
 """Full original CLI publication from unchanged pinned raw inputs; opt-in integration."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
+
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ from ingot.cli import main
 pytestmark = pytest.mark.skipif(os.environ.get("INGOT_ORIGINAL_CLI_SOURCE") != "1",
     reason="full original raw CLI source publication is an opt-in integration gate")
 
-EXAMPLES = Path(os.environ.get("INGOT_ORIGINAL_CLI_EXAMPLES", "/private/tmp/pythonore-e2dff507c/Examples"))
+EXAMPLES = Path(os.environ.get("INGOT_ORIGINAL_CLI_EXAMPLES", str(PYTHONORE_ROOT / 'Examples')))
 
 
 def _stage(tmp_path: Path, relative: str) -> Path:

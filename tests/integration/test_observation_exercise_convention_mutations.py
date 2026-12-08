@@ -1,6 +1,8 @@
 """Opt-in real-source unsupported convention mutations must fail closed."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import os
 from pathlib import Path
 import shutil
@@ -21,7 +23,7 @@ from ingot.adapters.report_inputs.exposure_exercise_ordinary import build_pricin
     ("curves","useAtParCouponsCurves=N"),
 ])
 def test_altered_exercise_source_cannot_report_default_pricing(tmp_path, kind, expected):
-    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples"))
+    examples = Path(os.environ.get("INGOT_ORE_EXAMPLES", NATIVE_ROOT / 'Examples'))
     if not (examples / "Exposure/Input/ore_swaption.xml").exists():
         pytest.skip("raw ORE source unavailable")
     target = tmp_path / "Examples"

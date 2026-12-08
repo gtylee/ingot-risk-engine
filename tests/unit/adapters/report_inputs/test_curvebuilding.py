@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from hashlib import sha256
 import json
@@ -17,7 +19,7 @@ from ingot.reports.curves import render_curves_csv
 from ingot.ore_definitions.curves import UnsupportedCurvesReport
 
 
-ENGINE_EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
+ENGINE_EXAMPLES = NATIVE_ROOT / 'Examples'
 
 EXPECTED = {
     "ore_discountratio_eur.xml": (

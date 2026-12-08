@@ -1,4 +1,6 @@
 """Opt-in source-grid European and callable exercise diagnostic."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 import csv
 import json
 import os
@@ -15,7 +17,7 @@ from ingot.adapters.scenario_inputs.exposure_observation_exercise import build_o
 @pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_SOURCE") != "1",
                     reason="set INGOT_EXERCISE_SOURCE=1 to run original source-calibrated exercise diagnostic")
 def test_original_observation_grid_physical_european_bermudan_and_cva():
-    ore = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home()/"Documents/Engine/Examples"))
+    ore = Path(os.environ.get("INGOT_ORE_EXAMPLES", NATIVE_ROOT / 'Examples'))
     paths = int(os.environ.get("INGOT_EXERCISE_PATHS", "128"))
     result = build_observation_exercise_exposure(ore/"Exposure/Input/ore_swaption.xml", path_count=paths)
     assert len(result.dates) == 82

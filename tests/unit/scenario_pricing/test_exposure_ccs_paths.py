@@ -1,8 +1,9 @@
 """Stochastic source CCS path economics and domestic-measure gain checks."""
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES, NATIVE_ROOT
 from datetime import date, timedelta
 from dataclasses import replace
 from pathlib import Path
-import subprocess
 
 import numpy as np
 import pytest
@@ -30,9 +31,8 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.simulation.random_streams import RandomStreamSpec
 
 
-ENTRY = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_ccs.xml")
-ORE = Path("/Users/gordonlee/Documents/Engine")
-PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
+ENTRY = NATIVE_EXAMPLES / 'Exposure/Input/ore_ccs.xml'
+ORE = NATIVE_ROOT
 ASOF = date(2016, 2, 5)
 
 
@@ -44,7 +44,7 @@ def _price_ccs(book, paths, models, curves, projections, *, initial_fx_spot, sou
 
 
 def _raw(path: str) -> bytes:
-    return subprocess.check_output(["git", "-C", str(ORE), "show", f"{PIN}:{path}"])
+    return (ORE / path).read_bytes()
 
 
 @pytest.fixture(scope="module")

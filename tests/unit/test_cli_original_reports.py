@@ -1,6 +1,8 @@
 """Fast raw-source CLI selector and report generation/ownership contracts."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
+
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -17,7 +19,7 @@ from ingot.cli import main
 from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
 
 
-EXAMPLES = Path("/private/tmp/pythonore-e2dff507c/Examples")
+EXAMPLES = PYTHONORE_ROOT / 'Examples'
 
 
 def _stage(tmp_path: Path, relative: str) -> Path:

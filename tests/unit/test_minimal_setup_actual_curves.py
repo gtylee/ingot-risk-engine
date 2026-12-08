@@ -1,4 +1,6 @@
 """Actual pinned MinimalSetup direct-zero EUR curve and 11-target acceptance."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from hashlib import sha256
 from math import exp, log, sqrt
@@ -15,7 +17,7 @@ from ingot.adapters.minimal_setup_market import (build_minimal_setup_eur_closure
 from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_actual_eur_basket
 
 
-SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+SOURCE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
 ASOF = date(2016, 2, 5)
 THROUGH = date(2040, 2, 5)
 FILES = ("ore.xml", "todaysmarket.xml", "curveconfig.xml", "conventions.xml",

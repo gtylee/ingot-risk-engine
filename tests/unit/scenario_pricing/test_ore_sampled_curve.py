@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from datetime import date
 from pathlib import Path
 
@@ -13,8 +15,8 @@ from ingot.adapters.scenario_inputs.minimal_setup_sobol_observation import run_m
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 
-NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-PYTHONORE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PYTHONORE=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def test_source_tenor_nodes_and_log_interpolation_are_distinct_from_direct_bond():

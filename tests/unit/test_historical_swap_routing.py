@@ -1,4 +1,6 @@
 """Original Example 51 through ordinary ore.xml contract and report route."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 from datetime import date
 from hashlib import sha256
 from io import StringIO
@@ -19,7 +21,7 @@ from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 from ingot.adapters.ore_eur_swap_curves import build_eur_swap_curve_closure
 
 
-CASE = Path("/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51")
+CASE = NATIVE_ROOT / 'Examples/Legacy/Example_51'
 ORE = CASE / "Input/ore.xml"
 RAW_DIGEST = "f658a50a81789f18c8f3578fee8e8c8732342aa1296aa74a1dfeca1e502f06ca"
 
@@ -72,7 +74,7 @@ def test_original_recorded_output_has_no_unexplained_mismatches(result):
     rendered = render_ore_swap_reports(result)
     for analytic, filename in (("npv", "npv.csv"), ("cashflow", "flows.csv")):
         actual = list(csv.DictReader(StringIO(rendered[analytic])))
-        expected = list(csv.DictReader((CASE / "ExpectedOutput" / filename).open()))
+        expected = list(csv.DictReader((RECORDED_EXAMPLES / "Legacy/Example_51/ExpectedOutput" / filename).open()))
         assert len(actual) == len(expected)
         mismatches = []
         for number, (left, right) in enumerate(zip(actual, expected)):

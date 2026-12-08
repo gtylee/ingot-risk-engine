@@ -1,4 +1,6 @@
 """Source-backed raw Exposure EUR/USD additional-results report adapter."""
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date
@@ -29,8 +31,8 @@ from ingot.adapters.report_inputs.exposure_fx_types import (
 from ingot.reports.additional_result_serialization import render_configured_additional_results
 
 
-RAW_INPUT = Path("/private/tmp/pythonore-e2dff507c/Examples/Input")
-RAW_EXPOSURE = Path("/private/tmp/pythonore-e2dff507c/Examples/Exposure/Input")
+RAW_INPUT = PYTHONORE_ROOT / 'Examples/Input'
+RAW_EXPOSURE = PYTHONORE_ROOT / 'Examples/Exposure/Input'
 ASOF = date(2016, 2, 5)
 
 

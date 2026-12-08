@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -16,10 +18,7 @@ from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
 )
 
 
-ORE = Path(
-    "/private/tmp/pythonore-native-coverage-20261204-final/"
-    "exposure_capfloor_xva/native/Examples/Exposure/Input/ore_capfloor.xml"
-)
+ORE = NATIVE_EXAMPLES / 'Exposure/Input/ore_capfloor.xml'
 
 
 @pytest.fixture(scope="module")

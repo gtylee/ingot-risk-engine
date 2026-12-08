@@ -1,4 +1,6 @@
 """Raw original source LGM marginal integration and full Sobol dimension checks."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -15,7 +17,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
 
-SOURCE = Path.home() / "Documents/Engine/Examples/Exposure/Input"
+SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input'
 
 
 def test_sobol_prefix_is_full_dimensional_not_reduced_stream():

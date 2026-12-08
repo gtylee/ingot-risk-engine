@@ -1,6 +1,8 @@
 """Selected raw market closure for the original multi-currency CCS example."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -21,7 +23,7 @@ from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.market_types import ResolvedMarketRole
 
 
-INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
+INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
 SHARED = INPUT.parent.parent / "Input"
 ORE = INPUT / "ore_ccs.xml"
 

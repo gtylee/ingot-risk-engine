@@ -1,4 +1,6 @@
 """Bounded source-resampled FRA cashflows on supplied EUR domestic paths."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from dataclasses import replace
 from xml.etree import ElementTree as ET
@@ -28,7 +30,7 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.simulation.random_streams import RandomStreamSpec
 
 
-SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input/ore_fra.xml'
 
 
 def _price_fra(source, paths, curves, models):

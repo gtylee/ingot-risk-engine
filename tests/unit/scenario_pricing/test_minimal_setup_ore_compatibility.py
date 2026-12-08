@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -18,8 +20,8 @@ from ingot.adapters.scenario_inputs.minimal_setup_sobol_observation import _obse
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 
-NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PINNED=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def _run(count):

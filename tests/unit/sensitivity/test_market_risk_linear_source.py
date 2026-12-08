@@ -1,4 +1,6 @@
 """Raw-input assembly checks for the bounded MarketRisk linear-product audit."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
 from math import isfinite
 from pathlib import Path
@@ -17,9 +19,9 @@ from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.coupon_mode import coupon_mode
 
 
-PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
-NATIVE_SMRC = PINNED.parent.parent / "ExpectedOutput/SMRC/smrcdetail.csv"
-NATIVE_SENSITIVITY = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+PINNED = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+NATIVE_SMRC = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/SMRC/smrcdetail.csv"
+NATIVE_SENSITIVITY = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
 
 
 @pytest.mark.skipif(not PINNED.exists() or not NATIVE_SMRC.exists()

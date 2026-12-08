@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES, PYTHONORE_ROOT
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,8 +12,8 @@ from ingot.adapters.product_inputs.raw_capfloor import read_raw_usd_capfloor_cas
 from ingot.adapters.product_inputs.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
 
 
-EXPOSURE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples')
-RAW = Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+EXPOSURE = NATIVE_EXAMPLES
+RAW = PYTHONORE_ROOT / 'Examples/Input'
 
 
 @pytest.fixture(scope='module')

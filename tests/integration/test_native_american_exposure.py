@@ -1,4 +1,6 @@
 """Independent selective native American FD simulation and XVA evidence."""
+
+from tests.fixtures.test_source_roots import ORE_GIT_ROOT
 import csv
 import os
 from pathlib import Path
@@ -11,7 +13,7 @@ import pytest
 
 from ingot.adapters.scenario_inputs.exposure_observation_exercise import build_observation_exercise_exposure
 
-SOURCE = Path.home() / "Documents/Engine"
+SOURCE = ORE_GIT_ROOT
 IDS = {"AmericanSwaptionCash", "AmericanSwaptionPhysical"}
 
 

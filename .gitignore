@@ -11,3 +11,7 @@ dist/
 tests/fixtures/**/Output/
 tests/fixtures/**/ExpectedOutput/
 native-comparison.json
+
+# Public, pinned raw-source test checkout and staged fixture corpus.
+.ci-ore-source/
+.test-sources/

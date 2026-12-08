@@ -1,4 +1,6 @@
 """Analytic and source-binding tests for MinimalSetup XVA post-processing."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -43,8 +45,8 @@ DATES = (ASOF, date(2016, 8, 5), date(2017, 2, 6),
          date(2036, 2, 5), date(2036, 8, 5))
 PATH_IDS = (10, 20, 30)
 CLOCK = "ACT/365F"
-NATIVE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
-PYTHONORE = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+NATIVE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PYTHONORE = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 @pytest.fixture

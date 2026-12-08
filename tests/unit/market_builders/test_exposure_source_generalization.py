@@ -1,4 +1,6 @@
 """Configured source identity, including valid edits and alternate market currencies."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from shutil import copy2
 from hashlib import sha256
@@ -11,7 +13,7 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 
 
-INPUT = Path.home() / "Documents/Engine/Examples/Exposure/Input"
+INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
 
 
 def _stage(tmp_path, case):

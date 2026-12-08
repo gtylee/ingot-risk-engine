@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from math import erf, exp, pi, sqrt
 from pathlib import Path
@@ -17,7 +19,7 @@ from ingot.adapters.model_inputs.minimal_setup_eur import build_minimal_setup_ac
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 
-SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
+SOURCE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def _fixed96_exercise_boundary(terms, zeta):

@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 import csv
 from io import StringIO
 from pathlib import Path
@@ -11,8 +13,8 @@ from ingot.adapters.report_inputs.minimal_setup_reports import (
 from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 
 
-NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PINNED=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def _rows(text):

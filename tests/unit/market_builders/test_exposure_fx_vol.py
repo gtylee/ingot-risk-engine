@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from dataclasses import replace
 from datetime import date, timedelta
 from hashlib import sha256
@@ -10,7 +12,7 @@ from ingot.adapters.market_inputs.exposure_fx_vol import (
     ExposureFxVolSources, ExposureFxVolSourceError, build_exposure_fx_vol)
 
 
-BASE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples')
+BASE = NATIVE_EXAMPLES
 SOURCES = ExposureFxVolSources(BASE/'Exposure/Input/ore_capfloor.xml',
     BASE/'Input/curveconfig.xml', BASE/'Input/todaysmarket.xml',
     BASE/'Input/market_20160205.txt')

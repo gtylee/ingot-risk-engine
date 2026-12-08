@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 import csv
 from copy import deepcopy
 import hashlib
@@ -19,8 +21,8 @@ from ingot.engine import (
 from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 
 
-NATIVE=Path('/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input')
-PINNED=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+PINNED=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 _SOURCE_FILES=("ore.xml","simulation.xml","curveconfig.xml","conventions.xml",
                "todaysmarket.xml","market_20160205_flat.txt","fixings_20160205.txt",
                "netting.xml","portfolio_swap.xml","pricingengine.xml")
@@ -38,7 +40,7 @@ def _relocated_case(tmp_path, *, aliases=False, selector='libor', disabled=False
     shared.mkdir(parents=True)
     for name in _SOURCE_FILES:
         shutil.copyfile(NATIVE/name,input_dir/name)
-    shared_engine=Path('/Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml')
+    shared_engine=NATIVE_ROOT / 'Examples/Input/pricingengine.xml'
     shutil.copyfile(shared_engine,shared/'pricingengine.xml')
     ore=ET.parse(input_dir/'ore.xml').getroot()
     if aliases:

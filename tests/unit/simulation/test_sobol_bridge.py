@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -19,7 +21,7 @@ def _stream():
 
 
 def _minimal_parameters():
-    source = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input/simulation.xml")
+    source = NATIVE_ROOT / 'Examples/MinimalSetup/Input/simulation.xml'
     root = ET.parse(source).getroot()
     params = root.find("Parameters")
     assert params is not None

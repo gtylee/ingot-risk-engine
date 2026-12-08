@@ -1,4 +1,6 @@
 """Source-bound report rows for the original Exposure FRA request."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 import csv
 import shutil
 from hashlib import sha256
@@ -20,7 +22,7 @@ from ingot.adapters.report_inputs.exposure_fra_types import (
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 
 
-ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
+ORIGINAL = NATIVE_ROOT / 'Examples/Exposure/Input/ore_fra.xml'
 
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned raw FRA source unavailable")

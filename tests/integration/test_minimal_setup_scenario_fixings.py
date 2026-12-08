@@ -1,6 +1,8 @@
 """Pinned ORE ScenarioSimMarket index-curve fixing regression."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_OUTPUT_ROOT, NATIVE_ROOT, PYTHONORE_ROOT
+
 import json
 from datetime import date
 from hashlib import sha256
@@ -16,11 +18,9 @@ from ingot.adapters.report_inputs.minimal_setup_simulation import _ORE_SOURCE_CO
 _ROOT = Path(__file__).resolve().parents[2]
 _PIN = json.loads((_ROOT / "tests/oracle_records/minimal_setup_scenario_fixings.json")
                   .read_text())
-_ENGINE_INPUT = Path("/Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input")
-_PYTHONORE_INPUT = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
-_NATIVE_REPORT = Path(
-    "/private/tmp/ingot-minimal-native-bf4232-20261206-run2/Examples/MinimalSetup/Output"
-    "/scenariodata.csv.gz")
+_ENGINE_INPUT = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+_PYTHONORE_INPUT = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
+_NATIVE_REPORT = NATIVE_OUTPUT_ROOT / "minimalsetup/Examples/MinimalSetup/Output/scenariodata.csv.gz"
 _HAS_PINNED_INPUTS = _ENGINE_INPUT.is_dir() and _PYTHONORE_INPUT.is_dir()
 
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
+
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +15,7 @@ from ingot.adapters.minimal_setup_market import build_minimal_setup_run_market_c
 from ingot.adapters.minimal_setup_request import resolve_minimal_setup_request
 
 
-SOURCE_CASE = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup")
+SOURCE_CASE = PYTHONORE_ROOT / 'Examples/MinimalSetup'
 SOURCE_EXAMPLES = SOURCE_CASE.parent
 
 

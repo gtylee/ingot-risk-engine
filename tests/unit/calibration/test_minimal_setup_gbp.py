@@ -1,4 +1,6 @@
 """Pinned GBP normal-swaption basket and independent target repricing."""
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from datetime import date
 from pathlib import Path
 from shutil import copytree
@@ -14,7 +16,7 @@ from ingot.calibration.lgm.types import LGMCalibrationSpec
 from ingot.simulation.lgm import LGMParams
 
 
-PINNED = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+PINNED = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def test_pinned_gbp_basket_reprices_all_eleven_targets():

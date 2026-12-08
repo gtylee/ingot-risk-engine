@@ -1,4 +1,6 @@
 """Original Exposure cap/floor pricing diagnostic; saved outputs are not inputs."""
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -13,7 +15,7 @@ from ingot.adapters.product_inputs.raw_capfloor_pricing import (
 )
 
 
-ORE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_capfloor.xml')
+ORE = NATIVE_EXAMPLES / 'Exposure/Input/ore_capfloor.xml'
 
 
 @pytest.fixture(scope='module')

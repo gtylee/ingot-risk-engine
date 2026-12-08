@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -12,7 +14,7 @@ from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 
-RAW=Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+RAW=PYTHONORE_ROOT / 'Examples/Input'
 SOURCES=ExposureUsdInEurSources(RAW/'curveconfig.xml',RAW/'conventions.xml',RAW/'market_20160205.txt')
 
 
@@ -109,7 +111,7 @@ def test_ambient_quantlib_state_cannot_change_discount_nodes():
 from pathlib import Path
 import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_usd_in_eur import ExposureUsdInEurSources,build_exposure_usd_in_eur_closure
-p=Path('/private/tmp/pythonore-e2dff507c/Examples/Input')
+p = Path(__import__("os").environ["INGOT_TEST_SOURCE_ROOT"]) / "pythonore/Examples/Input"
 s=ExposureUsdInEurSources(p/'curveconfig.xml',p/'conventions.xml',p/'market_20160205.txt')
 a=build_exposure_usd_in_eur_closure(s)
 ql.Settings.instance().evaluationDate=ql.Date(1,1,2025)

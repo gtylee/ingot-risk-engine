@@ -1,4 +1,6 @@
 """Native simulation-volatility selection must not silently become static."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
@@ -17,7 +19,7 @@ from ingot.errors import UnsupportedInputError
 
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures/ore_exposure_model"
-ORIGINAL = Path.home() / "Documents/Engine/Examples"
+ORIGINAL = NATIVE_ROOT / 'Examples'
 FAMILIES = ("FxVolatilities", "CapFloorVolatilities")
 
 

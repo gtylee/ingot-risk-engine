@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from collections import Counter
 from datetime import date
 from hashlib import sha256
@@ -15,7 +17,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw import (
 from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 
 
-EXAMPLES = Path("/private/tmp/engine-ore-diag-bf4232/Examples")
+EXAMPLES = NATIVE_ROOT / 'Examples'
 SHARED = EXAMPLES / "Input"
 RATIO_CONFIG = EXAMPLES / "CurveBuilding" / "Input" / "curveconfig_discountratio.xml"
 

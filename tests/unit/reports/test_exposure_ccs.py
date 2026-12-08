@@ -1,6 +1,8 @@
 """Original Exposure CCS deterministic report contracts."""
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
+
 import csv
 from datetime import date
 from io import StringIO
@@ -18,10 +20,7 @@ from ingot.reports.ore_cashflow import OreCashflowReportRow
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS
 
 
-ENTRY = Path(
-    "/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/"
-    "Examples/Exposure/Input/ore_ccs.xml"
-)
+ENTRY = NATIVE_EXAMPLES / 'Exposure/Input/ore_ccs.xml'
 
 
 @pytest.mark.skipif(not ENTRY.is_file(), reason="pinned raw Exposure CCS entrypoint unavailable")

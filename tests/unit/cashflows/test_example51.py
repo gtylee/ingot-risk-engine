@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date
@@ -17,7 +19,7 @@ from ingot.cashflows.schedules import ScheduleTerms
 from ingot.conventions.daycounts import day_counter
 
 
-ENGINE = Path("/Users/gordonlee/Documents/Engine")
+ENGINE = NATIVE_ROOT
 PORTFOLIO = ENGINE / "Examples/Legacy/Example_51/Input/portfolio_swap.xml"
 GLOBAL = ENGINE / "Examples/Input/fixings_20160205.txt"
 ASOF = date(2016, 2, 5)

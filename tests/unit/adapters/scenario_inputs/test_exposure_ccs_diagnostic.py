@@ -1,4 +1,6 @@
 """Raw source CCS valuation diagnostics without native output replay."""
+
+from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -10,7 +12,7 @@ from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
 
 
-ENTRY = Path("/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples/Exposure/Input/ore_ccs.xml")
+ENTRY = NATIVE_EXAMPLES / 'Exposure/Input/ore_ccs.xml'
 
 
 @pytest.fixture(scope="module")

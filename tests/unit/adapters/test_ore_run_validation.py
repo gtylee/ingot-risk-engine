@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from hashlib import sha256
 import shutil
@@ -56,7 +58,7 @@ def test_missing_named_market_selector_uses_ore_default_fallback(tmp_path):
 
 
 def test_original_example51_run_settings_are_accepted_without_editing_source():
-    original = Path("/Users/gordonlee/Documents/Engine/Examples/Legacy/Example_51/Input/ore.xml")
+    original = NATIVE_ROOT / 'Examples/Legacy/Example_51/Input/ore.xml'
     if not original.is_file():
         pytest.skip("pinned original Example 51 checkout is unavailable")
     raw = original.read_bytes()

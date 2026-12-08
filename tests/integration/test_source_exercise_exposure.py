@@ -1,4 +1,6 @@
 """Opt-in raw-only source-calibrated exercise/linear subset diagnostic."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 import os
 from pathlib import Path
 from datetime import date
@@ -12,7 +14,7 @@ from ingot.adapters.scenario_inputs.exposure_exercise_source import build_source
 @pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_SOURCE") != "1",
                     reason="set INGOT_EXERCISE_SOURCE=1 to run original source-calibrated exercise diagnostic")
 def test_original_source_exercise_exposure_and_cva():
-    ore = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home()/"Documents/Engine/Examples"))
+    ore = Path(os.environ.get("INGOT_ORE_EXAMPLES", NATIVE_ROOT / 'Examples'))
     result = build_source_exercise_exposure(ore/"Exposure/Input/ore_swaption.xml",
                                            training_count=128, evaluation_count=128)
     assert len(result.observation_dates) == 82

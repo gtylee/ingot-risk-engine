@@ -1,4 +1,6 @@
 """Expanded source selection remains explicit and currency neutral."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -10,7 +12,7 @@ from ingot.adapters.risk_inputs.ore_par_cross_currency import resolve_cross_curr
 from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
-PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
+PINNED = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
 
 
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned source inputs unavailable")

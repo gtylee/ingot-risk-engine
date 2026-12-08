@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_ROOT
 from pathlib import Path
 from dataclasses import replace
 
@@ -11,8 +13,8 @@ from ingot.adapters.report_inputs.minimal_setup_volatility import (
 )
 
 
-ENGINE = Path("/private/tmp/engine-ore-diag-bf4232/Examples/MinimalSetup/Input")
-GBP = Path("/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input")
+ENGINE = NATIVE_ROOT / 'Examples/MinimalSetup/Input'
+GBP = PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def test_raw_minimal_setup_volatility_rows_from_computed_source_targets():

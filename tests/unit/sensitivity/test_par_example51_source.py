@@ -1,4 +1,6 @@
 """Selected source-built Example 51 EUR1D/EUR6M node-to-par comparison."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from datetime import date
 from math import exp, log
 from pathlib import Path
@@ -13,7 +15,7 @@ from ingot.risk_factors import BuiltNodeKey, RiskFactorDefinition, RiskFactorKey
 from ingot.sensitivity.par_conversion import convert_zero_to_par, extract_par_jacobian
 
 
-SOURCE = Path.home() / "Documents/Engine/Examples/Input"
+SOURCE = NATIVE_ROOT / 'Examples/Input'
 ASOF = date(2016, 2, 5)
 QIDS = ("IR_SWAP/RATE/EUR/2D/1D/1Y", "IR_SWAP/RATE/EUR/2D/1D/3Y",
         "MM/RATE/EUR/2D/6M", "IR_SWAP/RATE/EUR/2D/6M/2Y")

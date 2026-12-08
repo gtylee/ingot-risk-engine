@@ -1,4 +1,6 @@
 """Source-bound cap/floor and FX products on supplied domestic paths."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -34,7 +36,7 @@ from ingot.simulation.multicurrency import MultiCcyLgmParams
 from ingot.simulation.random_streams import RandomStreamSpec
 
 
-SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input")
+SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input'
 
 
 def _price(market, paths, models, **kwargs):

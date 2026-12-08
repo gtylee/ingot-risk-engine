@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import csv
 from collections import Counter
 from datetime import date
@@ -19,8 +21,8 @@ from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOW_CO
 
 
 _EXAMPLES = next((path for path in (
-    Path("/private/tmp/engine-ore-diag-bf4232/Examples"),
-    Path("/Users/gordonlee/Documents/Engine/Examples"),
+    NATIVE_ROOT / 'Examples',
+    NATIVE_ROOT / 'Examples',
 ) if path.is_dir()), None)
 _CURVE_IDS = {
     "EUR1D", "EUR3M", "GBP1D", "GBP3M", "GBP6M", "EUR-IN-USD",

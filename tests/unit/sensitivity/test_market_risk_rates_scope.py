@@ -1,4 +1,6 @@
 """Source-bound rates-only market-risk repricing from original ORE XML."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
 from pathlib import Path
 
@@ -13,8 +15,8 @@ from ingot.pricing import price
 from ingot.sensitivity.coupon_mode import coupon_mode
 
 
-PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
-NATIVE_SENSITIVITY = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
+PINNED = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
+NATIVE_SENSITIVITY = RECORDED_EXAMPLES / "MarketRisk/ExpectedOutput/Sensi/sensitivity.csv"
 
 
 @pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE MarketRisk input unavailable")

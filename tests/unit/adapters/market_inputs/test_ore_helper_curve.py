@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -10,7 +12,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _period
 
 
-RAW = Path("/private/tmp/pythonore-e2dff507c/Examples/Input")
+RAW = PYTHONORE_ROOT / 'Examples/Input'
 ASOF = date(2016, 2, 5)
 
 

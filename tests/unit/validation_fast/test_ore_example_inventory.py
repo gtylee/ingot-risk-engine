@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 import csv
 from hashlib import sha256
 import importlib.util
@@ -130,8 +132,8 @@ class MemorySource:
 
 
 def test_minimal_setup_pythonore_reference_view_is_explicit_and_pinned(tmp_path):
-    source_input = Path(runner.DEFAULT_ORE_ROOT) / "Examples/MinimalSetup/Input"
-    source_examples = Path(runner.DEFAULT_ORE_ROOT) / "Examples"
+    source_input = NATIVE_ROOT / "Examples/MinimalSetup/Input"
+    source_examples = NATIVE_ROOT / "Examples"
     examples = tmp_path / "Examples"
     case_root = examples / "MinimalSetup"
     entrypoint = case_root / "Input" / "alternate-entrypoint.xml"
@@ -339,7 +341,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path,monk
     from hashlib import sha256
     from ingot.cli import main
 
-    source_input = Path(runner.DEFAULT_ORE_ROOT) / "Examples/MinimalSetup/Input"
+    source_input = NATIVE_ROOT / "Examples/MinimalSetup/Input"
     source_files = _minimal_setup_source_files(source_input)
     if not source_files or any(not path.is_file() for path in source_files.values()):
         pytest.skip("pinned raw MinimalSetup input is not available")
@@ -352,7 +354,7 @@ def test_minimal_setup_partial_reports_validate_real_cli_artifacts(tmp_path,monk
     shutil.copyfile(source_input / "ore.xml", entrypoint)
     shared_engine = examples / "Input" / "pricingengine.xml"
     shared_engine.parent.mkdir(parents=True)
-    shared_engine.write_bytes((Path(runner.DEFAULT_ORE_ROOT) / "Examples/Input/pricingengine.xml").read_bytes())
+    shared_engine.write_bytes((NATIVE_ROOT / "Examples/Input/pricingengine.xml").read_bytes())
     monkeypatch.chdir(entrypoint.parent.parent)
     assert main([str(entrypoint)]) == 255
 
@@ -661,7 +663,7 @@ def test_fx_forward_settlement_na_is_limited_to_nonapplicable_fields():
 def test_curve_report_schema_uses_active_selected_market_header(tmp_path):
     from ingot.validation.fast import REPORT_SCHEMAS
 
-    source_root = Path(runner.DEFAULT_ORE_ROOT) / "Examples"
+    source_root = NATIVE_ROOT / "Examples"
     case_root = source_root / "CurveBuilding"
     entrypoint = case_root / "Input" / "ore_discountratio_eur.xml"
     if not entrypoint.is_file():

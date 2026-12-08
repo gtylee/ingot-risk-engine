@@ -1,4 +1,6 @@
 """Source-bound t0 simulation curves for unchanged Exposure FRA input."""
+
+from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 from csv import DictReader
 from pathlib import Path
 
@@ -11,8 +13,8 @@ from ingot.adapters.ore_exposure_simulation_market import (
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
 
 
-SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
-RECORDED = SOURCE.parent.parent / "ExpectedOutput" / "fra"
+SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input/ore_fra.xml'
+RECORDED = RECORDED_EXAMPLES / "Exposure/ExpectedOutput/fra"
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")

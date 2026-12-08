@@ -1,3 +1,5 @@
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
 from datetime import date
 from hashlib import sha256
 from math import exp, log
@@ -9,7 +11,7 @@ import pytest
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.minimal_setup_market import build_minimal_setup_gbp_fx_closure
 
-SOURCE=Path('/private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input')
+SOURCE=PYTHONORE_ROOT / 'Examples/MinimalSetup/Input'
 
 
 def test_pinned_gbp_roles_quotes_and_direct_zero_repricing():

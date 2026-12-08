@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.fixtures.test_source_roots import NATIVE_ROOT
+
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -15,7 +17,7 @@ from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
 
 
-ENGINE_EXAMPLES = Path("/Users/gordonlee/Documents/Engine/Examples")
+ENGINE_EXAMPLES = NATIVE_ROOT / 'Examples'
 
 
 def _original_ccs():

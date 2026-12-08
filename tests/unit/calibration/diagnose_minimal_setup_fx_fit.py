@@ -1,6 +1,6 @@
 """Reproduce the pinned six-target CrossCcyLGM FX fit without native ORE.
 
-Run with PYTHONPATH=src /private/tmp/pythonore-venv/bin/python and two explicit
+Run with PYTHONPATH=src python and two explicit
 source directories. This deliberately recalibrates both INGOT rate models.
 """
 from __future__ import annotations
