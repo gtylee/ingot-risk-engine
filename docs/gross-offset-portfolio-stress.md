@@ -102,3 +102,24 @@ and grouped exposure reduction, avoid materialising unrequested report cubes,
 then benchmark the fixed native-validated portfolio by phase before considering
 path chunking. Exact PFE order statistic must not silently become a per-chunk
 quantile average.
+
+The corrected 128-path core-only measurement completed in 78.46s, peak
+resident memory 499,384,320 bytes (476 MiB). Core has 2,612,736 entries
+(including t0 on all paths, unlike sparse CSV). Inclusive phase timings:
+
+| Phase | Seconds |
+|---|---:|
+| Conditional portfolio marks | 63.86 |
+| FX calibration | 5.28 |
+| Market assembly | 4.93 |
+| Scenario generation | 1.21 |
+| Net and trade exposure aggregation | 1.00 |
+| IR calibration fits | 0.49 |
+| Deflation | 0.34 |
+
+Thus 8x path count increased observed core runtime only 1.50x; the major
+low-path stress bottleneck is conditional valuation, not serialization or
+random-number generation. Profile CCS and IRS mark loops separately before
+choosing an optimisation; investigate reuse of market conditional-curve
+queries and coupon scheduling among repeated dates/contract terms. Compact
+cube storage removes a separate scaling constraint at higher path counts.
