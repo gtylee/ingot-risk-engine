@@ -276,7 +276,8 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
                         domestic_currency=currency, fx_base_currency=fx_convention.base_currency,
                         fx_quote_currency=fx_convention.quote_currency)
                 fixed_notional = notional if fx_reset is None else None
-                fixing = _py(ibor.fixingDate(left)) if ibor is not None else None
+                fixing = (_py(ibor.fixingCalendar().advance(left, -ibor.fixingDays(), ql.Days, ql.Preceding))
+                          if ibor is not None else None)
                 accrual = float(day_counter.yearFraction(left, right))
                 spec = (CashflowSpec(trade_id, leg_no, number, payment, accrual_start,
                                      accrual_end, accrual, notional, payer, currency,

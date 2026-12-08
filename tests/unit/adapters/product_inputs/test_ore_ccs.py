@@ -121,3 +121,21 @@ def test_explicit_index_declaration_is_not_silent(original, tag, index):
     ET.SubElement(changed, "FixingDays").text = "3"
     with pytest.raises(UnsupportedCCSContract, match=f"explicit {tag} overrides"):
         compile_exposure_ccs(portfolio, ET.tostring(root))
+
+
+def test_ccs_zero_lag_cross_calendar_coupon_fixes_preceding(original):
+    from xml.etree import ElementTree as ET
+    source,conventions,_=original
+    root=ET.fromstring(source)
+    trade=root.find("Trade[@id='XCCY_Swap_EUR_USD']")
+    for leg in trade.findall("SwapData/LegData"):
+        if leg.findtext("Currency")=="USD":
+            leg.find("Currency").text="GBP"
+            leg.find("FloatingLegData/Index").text="GBP-LIBOR-6M"
+            leg.find("FloatingLegData/FixingDays").text="0"
+        for key,value in (("StartDate","20160505"),("EndDate","20220505"),("Calendar","TARGET")):
+            leg.find(f"ScheduleData/Rules/{key}").text=value
+    book=compile_exposure_ccs(ET.tostring(root),conventions,trade_ids=("XCCY_Swap_EUR_USD",))
+    coupon=next(c for c in book.contracts[0].coupons
+        if c.currency=="GBP" and c.accrual_start==date(2018,5,7))
+    assert coupon.fixing_date==date(2018,5,4)

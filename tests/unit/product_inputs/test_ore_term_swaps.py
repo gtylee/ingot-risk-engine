@@ -81,3 +81,17 @@ def test_mixed_source_cannot_ignore_configured_indexed_coupon_mode(tmp_path, fla
         assert_sources_unchanged=lambda: None)
     with pytest.raises(UnsupportedInputError, match=flag+"=N"):
         compile_exposure_swap_portfolio(context)
+
+
+def test_ibor_coupon_zero_lag_cross_calendar_fixes_preceding(tmp_path):
+    root=ET.parse(PORTFOLIO).getroot()
+    trade=root.find("Trade[@id='Swap_1']")
+    trade.remove(trade.find("TradeActions"))
+    for leg in trade.findall("SwapData/LegData"):
+        for key,value in (("StartDate","20160505"),("EndDate","20220505"),("Calendar","TARGET"),("FirstDate","")):
+            leg.find(f"ScheduleData/Rules/{key}").text=value
+    target=tmp_path/"book.xml"
+    ET.ElementTree(root).write(target)
+    source=compile_ore_term_swap_portfolio(target,FIXINGS,ASOF,conventions_file=CONVENTIONS,trade_ids=("Swap_1",))
+    flow=next(f for f in source.cashflows if f.index and f.accrual_start==date(2018,5,7))
+    assert flow.fixing_date==date(2018,5,4)

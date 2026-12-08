@@ -185,10 +185,10 @@ def compile_ore_term_swap_portfolio(
                 accrual = float(coupon_dc.yearFraction(_date(start), _date(end)))
                 fixing_date = value_date = maturity_date = index_accrual = index_day_count = None
                 if selected_index is not None:
-                    fixing_qld = (selected_index.fixingDate(_date(start))
-                                  if resolved_fixing_days == selected_index.fixingDays()
-                                  else selected_index.fixingCalendar().advance(
-                                      _date(start), -resolved_fixing_days, ql.Days, ql.Preceding))
+                    # FloatingRateCoupon uses Preceding even for a zero
+                    # coupon lag on a different contractual schedule calendar.
+                    fixing_qld = selected_index.fixingCalendar().advance(
+                        _date(start), -resolved_fixing_days, ql.Days, ql.Preceding)
                     fixing_date = _pydate(fixing_qld)
                     named = resolve_index_dates(leg.index, fixing_date)
                     value_date, maturity_date = named.value_date, named.maturity_date
