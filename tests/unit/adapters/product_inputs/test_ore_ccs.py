@@ -82,17 +82,30 @@ def test_hand_calculated_principal_ledger_with_synthetic_fx(original):
 
 @pytest.mark.parametrize("old,new", [
     (b"FX-ECB-EUR-USD", b"FX-ECB-EUR-GBP"),
-    (b"88312931.57", b"88312931.58"),
     (b"<NotionalInitialExchange>true", b"<NotionalInitialExchange>false"),
+    (b"<Spread>0.0</Spread>", b"<Spread>0.0</Spread><Gearings><Gearing>2</Gearing></Gearings>"),
 ])
-def test_changed_portfolio_is_rejected(original, old, new):
+def test_unsupported_source_terms_are_rejected(original, old, new):
     portfolio, conventions, _ = original
     assert old in portfolio
-    with pytest.raises(UnsupportedCCSContract, match="pinned ORE revision"):
+    with pytest.raises(UnsupportedCCSContract):
         compile_exposure_ccs(portfolio.replace(old, new, 1), conventions)
 
 
-def test_changed_fx_convention_is_rejected(original):
+def test_valid_notional_and_counterparty_changes_are_compiled(original):
+    portfolio, conventions, before = original
+    changed = portfolio.replace(b"88312931.57", b"88312931.58", 1).replace(b"CPTY_A", b"CPTY_B")
+    after = compile_exposure_ccs(changed, conventions)
+    assert after.source_sha256 != before.source_sha256
+    assert after.contracts[1].coupons[20].fixed_notional == pytest.approx(88312931.58)
+    assert all(contract.counterparty == "CPTY_B" for contract in after.contracts)
+
+
+def test_selected_fx_lag_inconsistent_with_reset_is_rejected(original):
+    from xml.etree import ElementTree as ET
     portfolio, conventions, _ = original
-    with pytest.raises(UnsupportedCCSContract, match="pinned ORE revision"):
-        compile_exposure_ccs(portfolio, conventions.replace(b"<SpotDays>2", b"<SpotDays>1", 1))
+    root = ET.fromstring(conventions)
+    selected = next(n for n in root.findall(".//FX") if n.findtext("Id") == "FX-ECB-EUR-USD")
+    selected.find("SpotDays").text = "1"
+    with pytest.raises(UnsupportedCCSContract, match="FX reset terms"):
+        compile_exposure_ccs(portfolio, ET.tostring(root))

@@ -109,9 +109,9 @@ def _source_day_counters(portfolio_xml: bytes, book: CCSContractBook
 def _coupon_notional(coupon: CCSCoupon, flow: CCSValuedFlow) -> float:
     if coupon.fixed_notional is not None:
         return coupon.fixed_notional
-    if coupon.reset_notional is None or flow.source_fx_usd_per_eur is None:
+    if coupon.reset_notional is None or flow.source_fx_quote is None:
         raise ExposureCCSReportError(f"missing computed FX reset notional for {flow.flow_id}")
-    value = coupon.reset_notional.amount(flow.source_fx_usd_per_eur)
+    value = coupon.reset_notional.amount(flow.source_fx_quote)
     if not isfinite(value) or value <= 0:
         raise ExposureCCSReportError(f"invalid computed FX reset notional for {flow.flow_id}")
     return value
@@ -128,10 +128,13 @@ def _principal_fixing(event: CCSPrincipalEvent, flow: CCSValuedFlow
                       ) -> tuple[date | None, float | None]:
     if event.reset_notional is None:
         return None, None
-    if flow.source_fx_usd_per_eur is None or flow.source_fx_usd_per_eur <= 0:
+    if flow.source_fx_quote is None or flow.source_fx_quote <= 0:
         raise ExposureCCSReportError(f"missing positive reset FX value for {flow.flow_id}")
-    # ORE resolves the source USD-per-EUR quote to FX-ECB-USD-EUR (EUR per USD).
-    return event.reset_notional.fixing_date, 1.0 / flow.source_fx_usd_per_eur
+    # Native FX reset rows report the resolved foreign-to-domestic index.
+    reset = event.reset_notional
+    resolved = (flow.source_fx_quote if reset.fx_base_currency == reset.foreign_currency
+                else 1.0 / flow.source_fx_quote)
+    return reset.fixing_date, resolved
 
 def _additional_result_manifest(leg_types: Mapping[int, str]) -> dict[str, str]:
     """Exact pinned Trade::additionalData keys and scalar types for original CCS swaps."""

@@ -55,14 +55,14 @@ def test_independent_first_coupon_and_fx_reset_orientation(diagnostic):
     first = by_id["XCCY_Swap_EUR_USD_RESET:1:1:coupon"]
     second = by_id["XCCY_Swap_EUR_USD_RESET:1:2:coupon"]
     reset_principal = by_id["XCCY_Swap_EUR_USD_RESET:1:2:start"]
-    assert first.source_fx_usd_per_eur is None
-    assert second.source_fx_usd_per_eur is not None
-    assert second.source_fx_usd_per_eur > 0
+    assert first.source_fx_quote is None
+    assert second.source_fx_quote is not None
+    assert second.source_fx_quote > 0
     assert reset_principal.signed_amount_local == pytest.approx(
-        100_000_000 / second.source_fx_usd_per_eur, abs=1e-7)
+        100_000_000 / second.source_fx_quote, abs=1e-7)
     assert second.rate is not None
     assert second.signed_amount_local == pytest.approx(
-        -(100_000_000 / second.source_fx_usd_per_eur) * second.rate * (185 / 360),
+        -(100_000_000 / second.source_fx_quote) * second.rate * (185 / 360),
         rel=1e-12)
 
 

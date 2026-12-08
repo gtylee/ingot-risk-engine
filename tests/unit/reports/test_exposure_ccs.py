@@ -95,7 +95,7 @@ def test_source_bound_reports_cover_every_unpaid_original_flow(population):
     }
     assert len(additional) == sum(len(item.trade_data) for item in population.additional_results)
     assert dict(population.source_sha256)["oreXml"]
-    assert dict(population.source_sha256)["portfolio_ccs.xml"]
+    assert dict(population.source_sha256)["portfolioFile"]
     assert population.scenario_limitation.startswith("Existing resettable ExposureCCSPathValues")
     assert rendered == render_original_exposure_ccs_reports(population)
 
@@ -189,7 +189,7 @@ def test_cashflow_signs_numbers_fixings_and_accrued_amount(population):
     assert reset_start["PayDate"] == "2016-08-05"
     assert reset_start["fixingDate"] == "2016-08-03"
     assert float(reset_start["fixingValue"]) == pytest.approx(
-        1 / next(flow.source_fx_usd_per_eur for flow in population.diagnostic.flows
+        1 / next(flow.source_fx_quote for flow in population.diagnostic.flows
                  if flow.flow_id == "XCCY_Swap_EUR_USD_RESET:1:2:start"),
         abs=5e-11,
     )

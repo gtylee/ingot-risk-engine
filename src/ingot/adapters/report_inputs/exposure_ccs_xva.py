@@ -143,17 +143,19 @@ def _source_indices(book: CCSContractBook, asof: date):
 
 
 def _build_ccs_bindings(assembly, market_run: ExposureCCSLgmRun, book: CCSContractBook):
-    raw_fixings, _digest, _path = _source_fixings(assembly)
+    raw_fixings, _digest, _path = _source_fixings(assembly, book)
     indices = _source_indices(book, assembly.asof)
+    fx_indices = {coupon.reset_notional.source_fx_index for contract in book.contracts
+                  for coupon in contract.coupons if coupon.reset_notional}
     return build_lgm_ccs_path_bindings(
         book, market_run.pricing_market,
         ibor_indices={name: _index(name) for name in indices},
         fx_conventions=resolve_ore_fx_fixing_conventions(
-            assembly.source_files["conventionsFile"].read_bytes(), {"FX-ECB-EUR-USD"}),
+            assembly.source_files["conventionsFile"].read_bytes(), fx_indices) if fx_indices else {},
         observed_fixings={key: value for key, value in raw_fixings.items()
-                          if key[0] != "FX-ECB-EUR-USD"},
+                          if key[0] not in fx_indices},
         observed_fx_fixings={key: value for key, value in raw_fixings.items()
-                             if key[0] == "FX-ECB-EUR-USD"},
+                             if key[0] in fx_indices},
         source_sha256=tuple(sorted(assembly.source_sha256.items())),
     )
 

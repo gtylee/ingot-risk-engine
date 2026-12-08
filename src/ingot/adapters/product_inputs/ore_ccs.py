@@ -1,4 +1,4 @@
-"""Pinned ORE CCS product-input adapter for the original Exposure sample."""
+"""Source-selected ORE CCS product-input adapter for supported contract terms."""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -11,15 +11,13 @@ import QuantLib as ql
 from ingot.products.ccs import (CCSCoupon, CCSContract, CCSContractBook,
     CCSPrincipalEvent, ResetNotional)
 from ingot.domain.cashflows import CashflowSpec
+from ingot.conventions.indices import make_index
+from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import resolve_ore_fx_fixing_conventions
 
 
 class UnsupportedCCSContract(ValueError):
     pass
 
-
-# ORE bf423b2bfe863914618ff8062a28c58038a0d0ab raw source bytes.
-_PORTFOLIO_SHA256 = "42d5eebd7d8ec7926571312009419703968c983d4b595c003f6dfcbfa1cdde73"
-_CONVENTIONS_SHA256 = "50fd8c8dfb6a100f98a09eb4d9fcd05f5fedb954d787283a667ae5e0bcf76eef"
 
 
 def _date(text: str) -> date:
@@ -79,46 +77,55 @@ def _convention(text: str) -> int:
         raise UnsupportedCCSContract(f"unsupported convention {text!r}") from exc
 
 
-def _fx_calendar() -> ql.Calendar:
-    # FX-ECB-EUR-USD convention: TARGET,US,UK, SpotDays=2.
-    return ql.JointCalendar(ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement),
-                            ql.UnitedKingdom())
 
-
-def _fx_convention(xml: bytes) -> str:
-    root = ET.fromstring(xml)
-    matches = [node for node in root.iter() if node.findtext("Id") == "FX-ECB-EUR-USD"]
-    if len(matches) != 1 or matches[0].tag != "FX":
-        raise UnsupportedCCSContract("FX-ECB-EUR-USD convention is missing or duplicate")
-    fields = {child.tag: (child.text or "").strip() for child in matches[0]}
-    expected = {"Id": "FX-ECB-EUR-USD", "SpotDays": "2", "SourceCurrency": "EUR",
-                "TargetCurrency": "USD", "PointsFactor": "10000",
-                "AdvanceCalendar": "TARGET,US, UK", "SpotRelative": "true"}
-    if fields != expected:
-        raise UnsupportedCCSContract("FX reset convention differs from pinned source")
-    return sha256(xml).hexdigest()
+def _fields(node: ET.Element, allowed: set[str], *, repeated: set[str] = frozenset()):
+    """Reject originally unrepresented economics instead of ignoring XML."""
+    tags = [child.tag for child in node]
+    if set(tags) - allowed or any(tags.count(tag) > 1 for tag in set(tags) - repeated):
+        raise UnsupportedCCSContract(f"unsupported or duplicate field in {node.tag}")
 
 
 def _index(name: str) -> ql.IborIndex:
-    return {"EUR-EURIBOR-3M": ql.Euribor3M,
-            "EUR-EURIBOR-6M": ql.Euribor6M,
-            "USD-LIBOR-6M": lambda: ql.USDLibor(ql.Period("6M"))}[name]()
-
+    try:
+        index = make_index(name)
+    except ValueError as exc:
+        raise UnsupportedCCSContract(f"unsupported CCS floating index {name!r}") from exc
+    if isinstance(index, ql.OvernightIndex):
+        raise UnsupportedCCSContract("overnight CCS accrual is unsupported")
+    return index
 
 def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSContractBook:
-    """Compile only the three original Exposure CCS swaps, without market values."""
-    if (sha256(portfolio_xml).hexdigest() != _PORTFOLIO_SHA256 or
-            sha256(conventions_xml).hexdigest() != _CONVENTIONS_SHA256):
-        raise UnsupportedCCSContract("raw Exposure CCS source differs from pinned ORE revision")
-    convention_sha = _fx_convention(conventions_xml)
+    """Compile source CCS swaps with explicit supported schedules and reset terms."""
+    convention_sha = sha256(conventions_xml).hexdigest()
     root = ET.fromstring(portfolio_xml)
     if root.tag != "Portfolio":
         raise UnsupportedCCSContract("Portfolio root required")
+    _fields(root, {"Trade"}, repeated={"Trade"})
+    containers = {"Portfolio", "Trade", "Envelope", "AdditionalFields", "SwapData",
+                  "LegData", "Notionals", "Exchanges", "FXReset", "FixedLegData",
+                  "FloatingLegData", "Rates", "Spreads", "ScheduleData", "Rules"}
+    for node in root.iter():
+        if node.tag not in containers and len(node):
+            raise UnsupportedCCSContract(f"unsupported nested CCS source field {node.tag}")
+        if node.attrib and (node.tag != "Trade" or set(node.attrib) != {"id"}):
+            raise UnsupportedCCSContract(f"unsupported CCS source attributes on {node.tag}")
     contracts = []
+    ids = set()
     for trade in root.findall("./Trade"):
+        _fields(trade, {"TradeType", "Envelope", "SwapData"})
         trade_id = trade.get("id", "")
-        if not trade_id or _text(trade, "./TradeType") != "Swap":
+        if not trade_id or trade_id in ids or _text(trade, "./TradeType") != "Swap":
             raise UnsupportedCCSContract("named Swap trade required")
+        ids.add(trade_id)
+        envelope = trade.find("./Envelope")
+        swap = trade.find("./SwapData")
+        if envelope is None or swap is None:
+            raise UnsupportedCCSContract("CCS envelope and SwapData required")
+        _fields(envelope, {"CounterParty", "NettingSetId", "AdditionalFields"})
+        _fields(swap, {"LegData"}, repeated={"LegData"})
+        additional = envelope.find("AdditionalFields")
+        if additional is not None and (len(additional) or (additional.text or "").strip()):
+            raise UnsupportedCCSContract("CCS additional envelope fields are unsupported")
         counterparty = _text(trade, "./Envelope/CounterParty")
         netting = _text(trade, "./Envelope/NettingSetId")
         legs = trade.findall("./SwapData/LegData")
@@ -127,28 +134,56 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
         coupons: list[CCSCoupon] = []
         principal: list[CCSPrincipalEvent] = []
         currencies = []
+        reset_count = 0
         for leg_no, leg in enumerate(legs):
+            _fields(leg, {"LegType", "Payer", "Currency", "Notionals", "DayCounter",
+                          "PaymentConvention", "PaymentLag", "NotionalPaymentLag", "PaymentCalendar",
+                          "FixedLegData", "FloatingLegData", "ScheduleData"})
             kind = _text(leg, "./LegType")
             if kind not in {"Fixed", "Floating"}:
                 raise UnsupportedCCSContract("only fixed and floating CCS legs are supported")
             payer = _bool(leg, "./Payer")
             currency = _text(leg, "./Currency")
-            if currency not in {"EUR", "USD"}:
-                raise UnsupportedCCSContract("only source EUR/USD legs are supported")
+            if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+                raise UnsupportedCCSContract("explicit CCS leg currency is required")
+            currency = currency.upper()
             currencies.append(currency)
+            notionals = leg.find("./Notionals")
+            if notionals is None:
+                raise UnsupportedCCSContract("CCS notionals are required")
+            _fields(notionals, {"Notional", "Exchanges", "FXReset"})
             notional = _number(_text(leg, "./Notionals/Notional"), "notional", positive=True)
             exchanges = leg.find("./Notionals/Exchanges")
+            if exchanges is not None:
+                _fields(exchanges, {"NotionalInitialExchange", "NotionalFinalExchange",
+                                    "NotionalAmortizingExchange"})
             if (exchanges is None or not _bool(exchanges, "./NotionalInitialExchange")
                     or not _bool(exchanges, "./NotionalFinalExchange")
                     or _optional(exchanges, "./NotionalAmortizingExchange")):
                 raise UnsupportedCCSContract("only initial/final source principal exchanges are supported")
             reset_node = leg.find("./Notionals/FXReset")
+            fx_convention = None
             if reset_node is not None:
-                if (currency != "EUR" or _text(reset_node, "./ForeignCurrency") != "USD"
-                        or _text(reset_node, "./FXIndex") != "FX-ECB-EUR-USD"
-                        or _text(reset_node, "./FixingDays") != "2"
-                        or _optional(reset_node, "./StartDate")):
+                reset_count += 1
+                _fields(reset_node, {"ForeignCurrency", "ForeignAmount", "FXIndex",
+                                     "FixingDays", "StartDate"})
+                foreign_currency = _text(reset_node, "./ForeignCurrency").upper()
+                fx_reference = _text(reset_node, "./FXIndex")
+                try:
+                    fx_convention = resolve_ore_fx_fixing_conventions(
+                        conventions_xml, {fx_reference})[fx_reference]
+                    fixing_days = int(_text(reset_node, "./FixingDays"))
+                except (ValueError, KeyError) as exc:
+                    raise UnsupportedCCSContract(f"unsupported selected FX reset convention: {exc}") from exc
+                if ({currency, foreign_currency} != {fx_convention.base_currency,
+                                                      fx_convention.quote_currency}
+                        or fixing_days != fx_convention.settlement_days
+                        or _optional(reset_node, "./StartDate") or reset_count > 1):
                     raise UnsupportedCCSContract("unsupported FX reset terms")
+                source_tokens = fx_reference.split("-")
+                if source_tokens[-2:] != [fx_convention.base_currency, fx_convention.quote_currency]:
+                    raise UnsupportedCCSContract("FX index name differs from selected currency convention")
+                resolved_fx_reference = "-".join((*source_tokens[:-2], foreign_currency, currency))
                 foreign_amount = _number(_text(reset_node, "./ForeignAmount"),
                                          "foreign amount", positive=True)
             else:
@@ -156,6 +191,9 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
             rules = leg.find("./ScheduleData/Rules")
             if rules is None:
                 raise UnsupportedCCSContract("rule schedule required")
+            _fields(leg.find("./ScheduleData"), {"Rules"})
+            _fields(rules, {"Calendar", "Rule", "StartDate", "EndDate", "Tenor", "Convention",
+                            "TermConvention", "FirstDate", "LastDate", "EndOfMonth"})
             if (_text(rules, "./Calendar") != "TARGET" or
                     _text(rules, "./Rule") != "Forward" or
                     any(_optional(rules, f"./{field}") for field in ("FirstDate", "LastDate", "EndOfMonth"))):
@@ -176,30 +214,47 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
                 raise UnsupportedCCSContract("unsupported CCS coupon day counter")
             day_counter = ql.Actual360() if dc == "A360" else ql.ActualActual(ql.ActualActual.ISDA)
             if kind == "Fixed":
+                fixed = leg.find("./FixedLegData")
+                if fixed is None or leg.find("./FloatingLegData") is not None:
+                    raise UnsupportedCCSContract("fixed CCS leg data differs from its type")
+                _fields(fixed, {"Rates"})
+                rates = fixed.find("./Rates")
+                if rates is None:
+                    raise UnsupportedCCSContract("fixed CCS rate required")
+                _fields(rates, {"Rate"})
                 fixed_rate = _number(_text(leg, "./FixedLegData/Rates/Rate"), "fixed rate")
                 index_name, spread, ibor = None, 0.0, None
             else:
+                floating = leg.find("./FloatingLegData")
+                if floating is None or leg.find("./FixedLegData") is not None:
+                    raise UnsupportedCCSContract("floating CCS leg data differs from its type")
+                _fields(floating, {"Index", "Spreads", "IsInArrears", "FixingDays"})
+                spreads = floating.find("./Spreads")
+                if spreads is None:
+                    raise UnsupportedCCSContract("floating CCS spread required")
+                _fields(spreads, {"Spread"})
                 index_name = _text(leg, "./FloatingLegData/Index")
-                if index_name not in {"EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M"}:
-                    raise UnsupportedCCSContract("unsupported CCS floating index")
                 ibor = _index(index_name)
+                if ibor.currency().code() != currency:
+                    raise UnsupportedCCSContract("floating index currency differs from leg")
                 spread = _number(_text(leg, "./FloatingLegData/Spreads/Spread"), "spread")
                 fixed_rate = None
                 if _optional(leg, "./FloatingLegData/IsInArrears").lower() not in {"", "false"}:
                     raise UnsupportedCCSContract("in-arrears CCS leg is unsupported")
-                if _optional(leg, "./FloatingLegData/FixingDays") not in {"", "2"}:
+                if _optional(leg, "./FloatingLegData/FixingDays") not in {"", str(ibor.fixingDays())}:
                     raise UnsupportedCCSContract("floating fixing lag differs from named index")
             for number, (left, right) in enumerate(zip(schedule, schedule[1:]), 1):
                 accrual_start, accrual_end = _py(left), _py(right)
                 payment = _py(ql.TARGET().advance(right, 0, ql.Days, payment_convention))
                 fx_reset = None
                 if reset_node is not None and number > 1:
-                    fx_fixing = _py(_fx_calendar().advance(left, -2, ql.Days))
-                    fx_reset = ResetNotional(foreign_currency="USD",
-                        foreign_amount=foreign_amount, source_fx_index="FX-ECB-EUR-USD",
-                        resolved_fx_index="FX-ECB-USD-EUR", fixing_date=fx_fixing,
-                        domestic_currency="EUR", fx_base_currency="EUR",
-                        fx_quote_currency="USD")
+                    assert fx_convention is not None
+                    fx_fixing = _py(fx_convention.fixing_calendar.advance(left, -fixing_days, ql.Days))
+                    fx_reset = ResetNotional(foreign_currency=foreign_currency,
+                        foreign_amount=foreign_amount, source_fx_index=fx_reference,
+                        resolved_fx_index=resolved_fx_reference, fixing_date=fx_fixing,
+                        domestic_currency=currency, fx_base_currency=fx_convention.base_currency,
+                        fx_quote_currency=fx_convention.quote_currency)
                 fixed_notional = notional if fx_reset is None else None
                 fixing = _py(ibor.fixingDate(left)) if ibor is not None else None
                 accrual = float(day_counter.yearFraction(left, right))
@@ -229,11 +284,13 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes) -> CCSCon
                                                  last.kind, _py(schedule[-1]), last.currency,
                                                  last.payer, last.leg_direction,
                                                  last.fixed_notional, last.reset_notional)
-        if set(currencies) != {"EUR", "USD"}:
-            raise UnsupportedCCSContract("CCS legs must have distinct EUR and USD currencies")
+        if len(set(currencies)) != 2:
+            raise UnsupportedCCSContract("CCS legs must have distinct currencies")
+        if any({coupon.reset_notional.foreign_currency, coupon.currency} != set(currencies)
+               for coupon in coupons if coupon.reset_notional is not None):
+            raise UnsupportedCCSContract("FX reset currencies must match both CCS legs")
         contracts.append(CCSContract(trade_id, counterparty, netting, tuple(coupons),
                                      tuple(principal), tuple(currencies)))
-    if len(contracts) != 3 or {item.trade_id for item in contracts} != {
-            "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET"}:
-        raise UnsupportedCCSContract("only the three original Exposure CCS trades are accepted")
+    if not contracts:
+        raise UnsupportedCCSContract("CCS portfolio must contain source trades")
     return CCSContractBook(tuple(contracts), sha256(portfolio_xml).hexdigest(), convention_sha)

@@ -7,8 +7,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from ingot.adapters.market_inputs.exposure_fx_vol import (
-    ExposureFxVolSources, ExposureFxVolSourceError, build_exposure_eurusd_fx_vol)
-import ingot.adapters.market_inputs.exposure_fx_vol as fx_module
+    ExposureFxVolSources, ExposureFxVolSourceError, build_exposure_fx_vol)
 
 
 BASE = Path('/private/tmp/pythonore-native-coverage-20261204-final/exposure_capfloor_xva/native/Examples')
@@ -21,7 +20,7 @@ SOURCES = ExposureFxVolSources(BASE/'Exposure/Input/ore_capfloor.xml',
 def closure():
     if not SOURCES.ore.exists():
         pytest.skip('pinned original Exposure snapshot unavailable')
-    return build_exposure_eurusd_fx_vol(SOURCES)
+    return build_exposure_fx_vol(SOURCES, "EURUSD")
 
 
 def test_exact_selected_atm_quotes_and_source_identity(closure):
@@ -64,25 +63,23 @@ def test_independent_total_variance_interpolation_and_extrapolation(closure):
         closure.volatility(date(2016,2,4))
 
 
-def test_changed_raw_bytes_rejected_even_if_unselected(tmp_path):
+def test_unselected_raw_path_is_rejected(tmp_path):
     if not SOURCES.ore.exists():
         pytest.skip('pinned original Exposure snapshot unavailable')
     changed = tmp_path/'market_20160205.txt'
     changed.write_bytes(SOURCES.market.read_bytes() + b'\n# changed\n')
-    with pytest.raises(ExposureFxVolSourceError, match='market differs from pinned'):
-        build_exposure_eurusd_fx_vol(replace(SOURCES, market=changed))
+    with pytest.raises(ExposureFxVolSourceError, match='configured raw source path'):
+        build_exposure_fx_vol(replace(SOURCES, market=changed), "EURUSD")
 
 
-def test_mutated_selector_and_dimension_fail_closed(tmp_path, monkeypatch):
+def test_resolved_role_and_renamed_entrypoint_and_dimension_guard(tmp_path):
     if not SOURCES.ore.exists():
-        pytest.skip('pinned original Exposure snapshot unavailable')
-    # Test the semantic guard with a locally repinned mutated copy. Production
-    # still requires the fixed original hashes above.
-    copied = tmp_path/'Examples/Exposure/Input'
-    shared = tmp_path/'Examples/Input'
+        pytest.skip('source snapshot unavailable')
+    copied = tmp_path/'CustomBook/Input'
+    shared = tmp_path/'Input'
     copied.mkdir(parents=True)
     shared.mkdir()
-    ore = copied/'ore_capfloor.xml'
+    ore = copied/'renamed.xml'
     ore.write_bytes(SOURCES.ore.read_bytes())
     paths = {}
     for field in ('curveconfig','todaysmarket','market'):
@@ -91,19 +88,20 @@ def test_mutated_selector_and_dimension_fail_closed(tmp_path, monkeypatch):
         paths[field] = p
     local = ExposureFxVolSources(ore,paths['curveconfig'],paths['todaysmarket'],paths['market'])
     tree = ET.parse(ore)
-    tree.getroot().find("./Markets/Parameter[@name='fxcalibration']").text = 'default'
+    tree.getroot().find("./Markets/Parameter[@name='pricing']").text = 'collateral_inccy'
     tree.write(ore)
-    monkeypatch.setitem(fx_module._PINNED_ENTRYPOINTS, 'capfloor', sha256(ore.read_bytes()).hexdigest())
-    with pytest.raises(ExposureFxVolSourceError, match='calibration/pricing selector'):
-        build_exposure_eurusd_fx_vol(local)
-    ore.write_bytes(SOURCES.ore.read_bytes())
-    monkeypatch.setitem(fx_module._PINNED_ENTRYPOINTS, 'capfloor', sha256(ore.read_bytes()).hexdigest())
+    result = build_exposure_fx_vol(local, "EURUSD")
+    assert result.spot == pytest.approx(1.132337)
+    assert dict(result.source_sha256)["ore"] == sha256(ore.read_bytes()).hexdigest()
+    # A valid source file change is tracked by actual digest, never a fixture pin.
+    paths['market'].write_bytes(paths['market'].read_bytes() + b"\n# source comment\n")
+    changed = build_exposure_fx_vol(local, "EURUSD")
+    assert changed.source_sha256 != result.source_sha256
+    assert changed.pillars == result.pillars
     tree = ET.parse(paths['curveconfig'])
     node = next(n for n in tree.getroot().findall('./FXVolatilities/FXVolatility')
                 if n.findtext('CurveId') == 'EURUSD')
     node.find('Dimension').text = 'Smile'
     tree.write(paths['curveconfig'])
-    monkeypatch.setitem(fx_module._PINNED, 'curveconfig',
-                        sha256(paths['curveconfig'].read_bytes()).hexdigest())
-    with pytest.raises(ExposureFxVolSourceError, match='convention/curve role'):
-        build_exposure_eurusd_fx_vol(local)
+    with pytest.raises(ExposureFxVolSourceError, match='must be ATM'):
+        build_exposure_fx_vol(local, "EURUSD")

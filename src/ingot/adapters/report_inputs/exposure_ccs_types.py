@@ -70,8 +70,8 @@ class ExposureCCSReportPopulation:
             if (self.path_values.scope != "source_ccs_gaussian_path_exposure_no_native_xva_acceptance"
                     or self.path_values.dates[0] != date(2016, 2, 5)
                     or set(self.path_values.marks_eur) != ids
-                    or path_source.get("portfolio_ccs.xml") != dict(source).get("portfolio_ccs.xml")
-                    or path_source.get("fx_conventions.xml") != dict(source).get("conventionsFile")):
+                    or path_source.get("portfolioFile") != dict(source).get("portfolioFile")
+                    or path_source.get("conventionsFile") != dict(source).get("conventionsFile")):
                 raise ExposureCCSReportError("path marks do not match the original CCS source identity")
         object.__setattr__(self, "source_sha256", source)
         object.__setattr__(self, "additional_results", results)

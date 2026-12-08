@@ -42,7 +42,7 @@ def test_fx_pricing_and_calibration_use_distinct_usd_curves():
     assert len(result.source_sha256["marketDataFile"]) == 64
     assert len(result.curve_quote_key_sha256["USD-IN-EUR"]) == 64
     assert "curves: requested todays-market calibration report is unavailable" in result.curve_report_blockers
-    assert any("unbuilt discount object CHF" in issue for issue in result.curve_report_blockers)
+    assert "Yield/CHF/CHF-IN-EUR" in result.available_curves
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fra.xml").is_file(), reason="pinned ORE source unavailable")
@@ -101,7 +101,7 @@ def test_capfloor_binds_usd_index_and_reports_vol_dependency():
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")
-def test_changed_pricing_selector_is_outside_pinned_diagnostic_scope(tmp_path):
+def test_valid_changed_pricing_selector_resolves_actual_roles(tmp_path):
     source = INPUT / "ore_fx.xml"
     root = ET.parse(source).getroot()
     for node in root.findall("./Setup/Parameter"):
@@ -112,12 +112,14 @@ def test_changed_pricing_selector_is_outside_pinned_diagnostic_scope(tmp_path):
     root.find("./Markets/Parameter[@name='pricing']").text = "collateral_inccy"
     altered = tmp_path / "ore_fx.xml"
     ET.ElementTree(root).write(altered)
-    with pytest.raises(ExposureMarketAssemblyError, match="modified or unsupported Exposure entrypoint or input source"):
-        assemble_exposure_market(altered)
+    result = assemble_exposure_market(altered)
+    assert result.roles["pricing"].selector.requested_configuration == "collateral_inccy"
+    assert result.roles["pricing"].discount_curves["USD"] is result.available_curves[
+        result.roles["pricing"].selector.objects["DiscountingCurves"].values["USD"]]
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")
-def test_changed_engine_source_is_outside_pinned_diagnostic_scope(tmp_path):
+def test_changed_engine_source_is_retained_and_checked_after_assembly(tmp_path):
     exposure_input = tmp_path / "Examples/Exposure/Input"
     shared_input = tmp_path / "Examples/Input"
     exposure_input.mkdir(parents=True)
@@ -130,8 +132,12 @@ def test_changed_engine_source_is_outside_pinned_diagnostic_scope(tmp_path):
     copy2(INPUT / "simulation.xml", exposure_input / "simulation.xml")
     engine = shared_input / "pricingengine.xml"
     engine.write_bytes(engine.read_bytes() + b"\n<!-- changed -->\n")
-    with pytest.raises(ExposureMarketAssemblyError, match="modified or unsupported Exposure entrypoint or input source"):
-        assemble_exposure_market(exposure_input / "ore_fx.xml")
+    result = assemble_exposure_market(exposure_input / "ore_fx.xml")
+    from hashlib import sha256
+    assert result.source_sha256["pricingEnginesFile"] == sha256(engine.read_bytes()).hexdigest()
+    engine.write_bytes(engine.read_bytes() + b"\n<!-- changed after binding -->")
+    with pytest.raises(ExposureMarketAssemblyError, match="source changed: pricingEnginesFile"):
+        result.assert_sources_unchanged()
 
 
 @pytest.mark.skipif(not (INPUT / "ore_ccs.xml").is_file(), reason="pinned ORE source unavailable")

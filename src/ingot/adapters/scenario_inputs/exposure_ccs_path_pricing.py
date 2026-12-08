@@ -85,6 +85,6 @@ def price_exposure_ccs_paths(
         paths.model_spec_fingerprint, paths.model_fingerprints, paths.curve_fingerprints,
         projection_fingerprints, _path_arrays_fingerprint(paths), paths.domestic_deflator,
         tuple(sorted({**source_market.source_sha256,
-                      "portfolio_ccs.xml": book.source_sha256,
-                      "fx_conventions.xml": book.fx_convention_sha256,
-                      "fixings_20160205.txt": fixing_source_sha256}.items())))
+                      "portfolioFile": book.source_sha256,
+                      "conventionsFile": book.fx_convention_sha256,
+                      "fixingDataFile": fixing_source_sha256}.items())))

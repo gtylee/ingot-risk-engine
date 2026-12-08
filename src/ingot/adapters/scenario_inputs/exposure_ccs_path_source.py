@@ -14,13 +14,12 @@ from ingot.curve_views import curve_fingerprint
 from ingot.adapters.ore_exposure_market_types import (
     ExposureMarketAssembly, ExposureMarketAssemblyError,
 )
-from ingot.adapters.ore_exposure_market import _PINNED_FIXINGS_SHA256
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.domestic_transition import DomesticGaussianSpec
 from ingot.simulation.lgm import DiscountCurve, parameter_fingerprint
 from ingot.simulation.multicurrency import MultiCcyLgmParams, model_spec_fingerprint
 from ingot.products.ccs import CCSContractBook
-from ingot.adapters.product_inputs.ore_ccs import _CONVENTIONS_SHA256, _PORTFOLIO_SHA256
+from ingot.adapters.product_inputs.ore_ccs import _index
 
 from ingot.adapters.scenario_inputs.exposure_ccs_path_types import ExposureCCSPathError
 from ingot.scenario_pricing.ccs import CCSProjectionPeriod
@@ -30,15 +29,6 @@ def _qd(day: date) -> ql.Date:
 
 def _py(day: ql.Date) -> date:
     return date(day.year(), day.month(), day.dayOfMonth())
-
-def _index(name: str):
-    constructors = {"EUR-EURIBOR-3M": ql.Euribor3M,
-                    "EUR-EURIBOR-6M": ql.Euribor6M,
-                    "USD-LIBOR-6M": lambda: ql.USDLibor(ql.Period("6M"))}
-    try:
-        return constructors[name]()
-    except KeyError as exc:
-        raise ExposureCCSPathError(f"unsupported floating index {name}") from exc
 
 def _projection_periods(book: CCSContractBook, projections: Mapping[str, DiscountCurve],
                         asof: date
@@ -54,7 +44,7 @@ def _projection_periods(book: CCSContractBook, projections: Mapping[str, Discoun
             fixing = _qd(coupon.fixing_date)
             value_date = index.valueDate(fixing)
             next_fixing = index.fixingCalendar().advance(
-                _qd(coupon.accrual_end), -2, ql.Days)
+                _qd(coupon.accrual_end), -index.fixingDays(), ql.Days)
             projection_end = index.fixingCalendar().advance(
                 next_fixing, index.fixingDays(), ql.Days)
             value = _py(value_date)
@@ -69,30 +59,33 @@ def _projection_periods(book: CCSContractBook, projections: Mapping[str, Discoun
             result[key] = period
     return result
 
-def _source_fixings(source_market: ExposureMarketAssembly
+
+def _source_fixings(source_market: ExposureMarketAssembly, book: CCSContractBook
                     ) -> tuple[dict[tuple[str, date], float], str, Path]:
-    input_dir = (source_market.entrypoint.parent / "../../Input").resolve()
-    path = input_dir / "fixings_20160205.txt"
+    path = source_market.source_files["fixingDataFile"]
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise ExposureCCSPathError("pinned Exposure fixing file is unavailable") from exc
+        raise ExposureCCSPathError("selected historical fixing file is unavailable") from exc
     digest = sha256(raw).hexdigest()
-    if (digest != _PINNED_FIXINGS_SHA256
-            or source_market.source_sha256.get("fixingDataFile") != digest):
-        raise ExposureCCSPathError("Exposure historical fixings differ from pinned raw source")
+    if source_market.source_sha256.get("fixingDataFile") != digest:
+        raise ExposureCCSPathError("selected historical fixing source changed after assembly")
+    selected = {coupon.index for contract in book.contracts for coupon in contract.coupons
+                if coupon.index}
+    selected.update(coupon.reset_notional.source_fx_index for contract in book.contracts
+                    for coupon in contract.coupons if coupon.reset_notional)
     result = {}
     for line in raw.decode("utf-8").splitlines():
         fields = line.split()
-        if len(fields) != 3 or fields[1] not in {
-                "EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M",
-                "FX-ECB-EUR-USD"}:
+        if len(fields) < 2 or fields[1] not in selected:
             continue
+        if len(fields) != 3:
+            raise ExposureCCSPathError("malformed selected historical fixing")
         try:
             key = (fields[1], date.fromisoformat(fields[0]))
             value = float(fields[2])
         except ValueError as exc:
-            raise ExposureCCSPathError("malformed pinned historical fixing") from exc
+            raise ExposureCCSPathError("malformed selected historical fixing") from exc
         if key in result or key[1] > source_market.asof or not isfinite(value):
             raise ExposureCCSPathError(f"duplicate, future or invalid raw fixing {key}")
         result[key] = value
@@ -121,20 +114,10 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
             or paths.fx_pair != "USD/EUR" or set(curves) != {"EUR", "USD"}
             or set(projections) != {"EUR-EURIBOR-3M", "EUR-EURIBOR-6M", "USD-LIBOR-6M"}):
         raise ExposureCCSPathError("original EUR/USD CCS and domestic EUR/USD paths are required")
-    expected = {"CCSwap": (105, 4), "XCCY_Swap_EUR_USD": (40, 4),
-                "XCCY_Swap_EUR_USD_RESET": (40, 42)}
-    if (len(book.contracts) != 3
-            or len({c.trade_id for c in book.contracts}) != 3
-            or {c.trade_id: (len(c.coupons), len(c.principal_events)) for c in book.contracts} != expected):
-        raise ExposureCCSPathError("the pinned three-trade Exposure CCS contract book is required")
-    if (book.source_sha256 != _PORTFOLIO_SHA256
-            or book.fx_convention_sha256 != _CONVENTIONS_SHA256):
-        raise ExposureCCSPathError("the pinned ORE Exposure CCS source hashes are required")
-    if (source_market.entrypoint.stem != "ore_ccs"
-            or source_market.asof != paths.grid.calendar_dates[0]
+    if (not book.contracts or source_market.asof != paths.grid.calendar_dates[0]
             or source_market.source_sha256.get("portfolioFile") != book.source_sha256
             or source_market.source_sha256.get("conventionsFile") != book.fx_convention_sha256):
-        raise ExposureCCSPathError("pinned raw Exposure CCS market inputs are required")
+        raise ExposureCCSPathError("resolved raw CCS market and contract identities differ")
     try:
         source_market.assert_sources_unchanged()
     except ExposureMarketAssemblyError as exc:
@@ -149,7 +132,7 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
             or usd6m.usd3m is not source_market.available_curves.get("Yield/USD/USD3M")
             or source_market.curve_quote_key_sha256.get("USD6M") != usd6m.quote_key_sha256):
         raise ExposureCCSPathError("Exposure CCS selected USD6M projection dependencies differ")
-    observed_fixings, fixing_source_sha256, _ = _source_fixings(source_market)
+    observed_fixings, fixing_source_sha256, _ = _source_fixings(source_market, book)
     if (paths.model_spec_fingerprint != model_spec_fingerprint(models)
             or paths.model_fingerprints != tuple(parameter_fingerprint(models.ir_params[c])
                                                    for c in ("EUR", "USD"))):

@@ -334,7 +334,7 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         "CCSwap", "XCCY_Swap_EUR_USD", "XCCY_Swap_EUR_USD_RESET",
     }
     assert checkpoint.cashflow_ledger
-    assert any(row.source_fx_usd_per_eur is not None
+    assert any(row.source_fx_quote is not None
                for row in checkpoint.cashflow_ledger)
     assert checkpoint.scope == "original_exposure_ccs_lgm_asof_marks_checkpoint_only"
     assert any("no pathwise CCS marks" in item for item in checkpoint.limitations)
@@ -343,7 +343,7 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         assembly.source_files["portfolioFile"].read_bytes(),
         assembly.source_files["conventionsFile"].read_bytes(),
     )
-    raw_fixings, fixing_digest, _fixing_path = _source_fixings(assembly)
+    raw_fixings, fixing_digest, _fixing_path = _source_fixings(assembly, book)
     observed_indices = {key: value for key, value in raw_fixings.items()
                         if key[0] != "FX-ECB-EUR-USD"}
     observed_fx = {key: value for key, value in raw_fixings.items()

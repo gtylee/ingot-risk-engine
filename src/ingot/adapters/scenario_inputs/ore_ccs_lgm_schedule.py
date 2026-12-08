@@ -121,8 +121,8 @@ def resolve_ore_fx_fixing_conventions(
             "Id", "SpotDays", "SourceCurrency", "TargetCurrency",
             "AdvanceCalendar", "SpotRelative",
         }
-        if (not required.issubset(fields) or fields["Id"] != name
-                or fields["SpotRelative"].lower() != "true"):
+        if (not required.issubset(fields) or set(fields) - (required | {"PointsFactor"})
+                or fields["Id"] != name or fields["SpotRelative"].lower() != "true"):
             raise ValueError(f"unsupported ORE FX fixing convention fields: {name}")
         try:
             settlement_days = int(fields["SpotDays"])

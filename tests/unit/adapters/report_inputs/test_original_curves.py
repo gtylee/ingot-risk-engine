@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from ingot.adapters.report_inputs.original_curves import (
-    ORE_SOURCE_COMMIT, ORIGINAL_CURVES_CASES, CurvesColumnCoverage,
+    ORE_SOURCE_COMMIT, CurvesColumnCoverage,
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.reports.curves import render_curves_csv
@@ -21,6 +21,11 @@ SUPPORTED = (
     "GBP-LIBOR-3M", "GBP-LIBOR-6M", "GBP-SONIA", "JPY-LIBOR-6M", "JPY-TONAR",
     "USD-FedFunds", "USD-LIBOR-3M", "USD-LIBOR-6M", "USD-SIFMA",
     "BANK", "BOND_YIELD_EUR_OVER_OIS", "CPTY_A", "CPTY_B", "CPTY_C",
+)
+ORIGINAL_CURVES_CASES = (
+    "Exposure/ore_fx.xml", "Exposure/ore_fra.xml", "Exposure/ore_capfloor.xml",
+    "Exposure/ore_ccs.xml", "Exposure/ore_swaption.xml",
+    "ExposureWithCollateral/ore_mpor.xml",
 )
 EXPECTED_SUPPORTED = {case: SUPPORTED if case.startswith("Exposure/") else ()
                       for case in ORIGINAL_CURVES_CASES}

@@ -13,6 +13,7 @@ from typing import Mapping
 import xml.etree.ElementTree as ET
 import QuantLib as ql
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import (
     CCSValuedFlow,
     ExposureCCSDiagnostic,
@@ -43,8 +44,9 @@ def build_original_exposure_ccs_reports(
         root = ET.fromstring(entrypoint.read_bytes())
         report_request = _source_analytics(root)
         asof = _source_asof(root)
-        portfolio_xml = (entrypoint.parent / "portfolio_ccs.xml").read_bytes()
-        conventions_xml = (entrypoint.parent / "../../Input/conventions.xml").resolve().read_bytes()
+        market = market or assemble_exposure_market(entrypoint)
+        portfolio_xml = market.source_files["portfolioFile"].read_bytes()
+        conventions_xml = market.source_files["conventionsFile"].read_bytes()
         book = compile_exposure_ccs(portfolio_xml, conventions_xml)
     except OSError as exc:
         raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
@@ -59,7 +61,7 @@ def build_original_exposure_ccs_reports(
 
     hashes = dict(diagnostic.source_sha256)
     if (hashes.get("oreXml") is None
-            or hashes.get("portfolio_ccs.xml") != book.source_sha256
+            or hashes.get("portfolioFile") != book.source_sha256
             or hashes.get("conventionsFile") != book.fx_convention_sha256):
         raise ExposureCCSReportError("computed CCS values and raw report sources do not share the same hashes")
     day_counters = _source_day_counters(portfolio_xml, book)

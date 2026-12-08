@@ -22,7 +22,7 @@ from ingot.reports.ore_request import OreReportRequest
 
 
 class ExposureMarketAssemblyError(ValueError):
-    """A raw entrypoint cannot be represented by the pinned Exposure market stage."""
+    """A raw entrypoint cannot be represented by the selected Exposure market stage."""
 
 
 @dataclass(frozen=True)
@@ -38,17 +38,21 @@ class ExposureRoleMarket:
         for name in ("discount_curves", "index_curves", "fx_spots", "fx_volatilities"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
 
-    def local_to_eur(self, currency: str) -> float:
-        """ORE local-to-EUR factor from the selected source spot orientation."""
-        currency = currency.upper()
-        if currency == "EUR":
+    def local_to(self, currency: str, base_currency: str) -> float:
+        """Convert local currency to the requested source-selected base."""
+        currency, base_currency = currency.upper(), base_currency.upper()
+        if currency == base_currency:
             return 1.0
-        pair, reverse = "EUR" + currency, currency + "EUR"
+        pair, reverse = base_currency + currency, currency + base_currency
         if pair in self.fx_spots:
             return 1.0 / self.fx_spots[pair]
         if reverse in self.fx_spots:
             return self.fx_spots[reverse]
-        raise ExposureMarketAssemblyError(f"source FX conversion {currency}/EUR is unavailable")
+        raise ExposureMarketAssemblyError(f"source FX conversion {currency}/{base_currency} is unavailable")
+
+    def local_to_eur(self, currency: str) -> float:
+        """Explicit EUR conversion used by bounded EUR-valued product adapters."""
+        return self.local_to(currency, "EUR")
 
 
 @dataclass(frozen=True)
@@ -106,7 +110,7 @@ class ExposureMarketAssembly:
             if (dict(ccs_market.source_sha256) != expected_ccs_sources
                     or ccs_market.requests.source_sha256 != self.simulation_source.source_sha256
                     or ccs_market.requests.factor_order != self.simulation_source.factor_order
-                    or (not ccs_market.rates_fx_marginal and self.entrypoint.stem != "ore_ccs")
+                    or (not ccs_market.rates_fx_marginal and set(self.product_types) != {"Swap"})
                     or (ccs_market.rates_fx_marginal
                         and not set(self.product_types) <= {"FxForward", "FxOption",
                             "ForwardRateAgreement", "Swap", "CapFloor", "Swaption", "CallableSwap"})):

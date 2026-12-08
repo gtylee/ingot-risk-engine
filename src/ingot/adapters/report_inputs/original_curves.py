@@ -1,4 +1,4 @@
-"""Source-bound curves-report coverage for six pinned original ORE cases.
+"""Source-selected curves-report coverage for represented ORE markets.
 
 This module samples market curves from the full selected source report closure.
 A complete curves.csv is available only when every object in
@@ -30,14 +30,6 @@ from ingot.reports.curves import (
 
 
 ORE_SOURCE_COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
-ORIGINAL_CURVES_CASES = (
-    "Exposure/ore_fx.xml",
-    "Exposure/ore_fra.xml",
-    "Exposure/ore_capfloor.xml",
-    "Exposure/ore_ccs.xml",
-    "Exposure/ore_swaption.xml",
-    "ExposureWithCollateral/ore_mpor.xml",
-)
 _MPOR_ORE_SHA256 = "c126695d4d6bccd15d071c04b480182fd0fda237221f4ed8e30726f525cdf305"
 
 
@@ -90,8 +82,8 @@ class OriginalCurvesReportCoverage:
     market_calibration_blocker: str = ""
 
     def __post_init__(self) -> None:
-        if self.case_id not in ORIGINAL_CURVES_CASES or not isinstance(self.request, CurvesRequest):
-            raise ValueError("coverage must identify one pinned original curves request")
+        if not self.case_id or not isinstance(self.request, CurvesRequest):
+            raise ValueError("coverage must identify the configured source curves request")
         grid = tuple(self.grid)
         columns = tuple(self.columns)
         hashes = tuple(self.source_hashes)
@@ -187,8 +179,6 @@ def inspect_original_curves_report(
     entrypoint = (assembly.entrypoint if assembly is not None
                   else Path(ore_xml_path).resolve())
     case_id = f"{entrypoint.parent.parent.name}/{entrypoint.name}"
-    if case_id not in ORIGINAL_CURVES_CASES:
-        raise UnsupportedCurvesReport("entrypoint is outside the six pinned original curves cases")
     if assembly is None and case_id != "ExposureWithCollateral/ore_mpor.xml":
         assembly = assemble_exposure_market(entrypoint)
         return inspect_original_curves_report(assembly)
@@ -289,7 +279,7 @@ def render_original_curve_diagnostics(coverage: OriginalCurvesReportCoverage) ->
 
 
 __all__ = [
-    "ORE_SOURCE_COMMIT", "ORIGINAL_CURVES_CASES", "CurvesColumnCoverage",
+    "ORE_SOURCE_COMMIT", "CurvesColumnCoverage",
     "OriginalCurvesReportCoverage", "inspect_original_curves_report",
     "render_original_curve_diagnostics",
 ]
