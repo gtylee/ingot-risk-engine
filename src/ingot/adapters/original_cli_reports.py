@@ -132,6 +132,8 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         # Route by supported product family and requested analytics. The
         # source adapter validates every resolved contract, not its count.
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
+    if linear_lgm and product_kinds == {"capfloor", "swap"}:
+        return "exposure_linear_lgm_original"
     if product_kinds == {"capfloor"} and "npv" in analytics:
         if linear_lgm:
             return "exposure_linear_lgm_original"
@@ -308,6 +310,12 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         ordinary = _build_fx(source, native_live=True)
     elif kinds == {"capfloor"}:
         ordinary = _build_capfloor(source)
+    elif kinds == {"capfloor", "swap"}:
+        from ingot.adapters.report_inputs.exposure_mixed_capfloor_ordinary import build_mixed_capfloor_cli_artifacts
+        reports, artifacts, active = build_mixed_capfloor_cli_artifacts(source)
+        return _bundle("exposure_linear_lgm_original", source, active, reports,
+            all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
+            "selected vanilla cap/floor and term IRS shared paths and static credit", artifacts)
     elif "forwardrateagreement" in kinds:
         ordinary = _build_fra(source)
     else:

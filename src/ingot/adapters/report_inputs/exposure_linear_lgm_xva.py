@@ -146,6 +146,9 @@ def build_original_exposure_linear_lgm_xva(
         marks = price_exposure_lgm_fx(source)
     elif products == {"CapFloor"}:
         marks = price_exposure_lgm_capfloor(source)
+    elif products == {"CapFloor", "Swap"}:
+        from ingot.adapters.scenario_inputs.exposure_mixed_capfloor_marks import price_exposure_mixed_capfloor
+        marks = price_exposure_mixed_capfloor(source)
     elif "ForwardRateAgreement" in products and products <= {"ForwardRateAgreement", "Swap"}:
         marks = price_exposure_lgm_fra(source)
     else:

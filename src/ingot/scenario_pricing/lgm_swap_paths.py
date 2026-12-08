@@ -12,6 +12,8 @@ from typing import Mapping, Sequence
 import numpy as np
 import QuantLib as ql
 
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+
 from ingot.domain.cashflows import CashflowSpec
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 from ingot.scenario_identity import ScenarioIdentity
@@ -173,18 +175,14 @@ def _index_period(index: ql.IborIndex, fixing_date: date) -> IndexPeriod:
 
 
 def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int) -> IndexPeriod:
-    """Resolve the IborCoupon reference period, including short schedule stubs."""
     if flow.fixing_date is None:
         raise ValueError("floating swap cashflow has no fixing date")
-    fixing = _qdate(flow.fixing_date)
-    if not index.isValidFixingDate(fixing):
-        raise ValueError(f"invalid source fixing date {flow.fixing_date} for {index.name()}")
-    value = index.valueDate(fixing)
-    calendar = index.fixingCalendar()
-    next_fixing = calendar.advance(_qdate(flow.accrual_end), -fixing_days, ql.Days)
-    maturity = calendar.advance(next_fixing, fixing_days, ql.Days)
-    maturity = max(maturity, value + 1)
-    accrual = float(index.dayCounter().yearFraction(value, maturity))
+    # Match the native IborCouponPricer: value-date lag is the INDEX lag,
+    # while next fixing derives from the explicit coupon lag. These differ
+    # for e.g. a 2-day coupon on a 0-day index. Reuse deterministic convention.
+    value, maturity, accrual = ql_ibor_coupon_projection_period(
+        index, _qdate(flow.fixing_date), _qdate(flow.accrual_end),
+        fixing_days=fixing_days, at_par=True)
     return IndexPeriod(_pydate(value), _pydate(maturity), accrual)
 
 

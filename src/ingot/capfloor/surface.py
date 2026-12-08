@@ -23,11 +23,14 @@ class NormalOptionletSurface:
     provenance: str
     _adapter: object
     day_counter: str = "A365F"
+    allow_extrapolation: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.index, str) or not self.index.strip():
             raise ValueError("surface index must be non-empty")
         object.__setattr__(self, "index", self.index.strip().upper())
+        if type(self.allow_extrapolation) is not bool:
+            raise ValueError("optionlet extrapolation must be explicit")
         n = len(self.fixing_dates)
         if not n or not (len(self.fixing_times) == len(self.strikes) == len(self.volatilities) == len(self.quote_ids) == n):
             raise ValueError("optionlet surface rows must be non-empty and have matching lengths")
@@ -65,21 +68,22 @@ class NormalOptionletSurface:
         return (nearest[1],)
 
     def volatility(self, fixing_date: date, strike: float) -> float:
-        """Return stripped normal vol, rejecting any expiry/strike extrapolation."""
+        """Query stripped vol; extrapolate only for an explicitly bound source."""
         if isinstance(fixing_date, datetime) or not isinstance(fixing_date, date):
             raise ValueError("fixing_date must be a calendar date")
         if not isfinite(strike):
             raise ValueError("strike must be finite")
-        if fixing_date < self.fixing_dates[0] or fixing_date > self.fixing_dates[-1]:
+        if not self.allow_extrapolation and (fixing_date < self.fixing_dates[0] or fixing_date > self.fixing_dates[-1]):
             raise UnsupportedInputError(f"fixing date {fixing_date} is outside calibrated optionlet dates for {self.index}")
         hi = next((i for i, node in enumerate(self.fixing_dates) if node >= fixing_date), len(self.fixing_dates) - 1)
         lo = max(0, hi - 1)
         strike_min = max(self.strikes[lo][0], self.strikes[hi][0])
         strike_max = min(self.strikes[lo][-1], self.strikes[hi][-1])
-        if strike < strike_min - 1e-14 or strike > strike_max + 1e-14:
+        if not self.allow_extrapolation and (strike < strike_min - 1e-14 or strike > strike_max + 1e-14):
             raise UnsupportedInputError(f"strike {strike:g} is outside calibrated optionlet range for {self.index} on {fixing_date}")
         try:
-            value = float(self._adapter.volatility(_qldate(fixing_date), float(strike)))
+            kwargs = {"extrapolate": True} if self.allow_extrapolation else {}
+            value = float(self._adapter.volatility(_qldate(fixing_date), float(strike), **kwargs))
         except UnsupportedInputError:
             raise
         except Exception as exc:

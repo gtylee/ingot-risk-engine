@@ -8,7 +8,7 @@ from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import (
     render_lgm_simulation_artifacts,
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
-    build_original_exposure_linear_lgm_xva,
+    ExposureLinearLgmXvaRun, build_original_exposure_linear_lgm_xva,
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
@@ -30,14 +30,17 @@ def _safe(value: str | None, fallback: str) -> str:
     return value
 
 
-def build_linear_cli_path_artifacts(source: Path):
+def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRun | None = None):
     """Return native report contents plus complete and explicitly blocked artifacts.
 
     All valuation runs before report serialization. The native schemas and
     configured filenames are shared with CCS; only the source adapter differs.
     """
-    run = build_original_exposure_linear_lgm_xva(source)
+    run = run or build_original_exposure_linear_lgm_xva(source)
     assembly = run.source.assembly
+    if assembly.entrypoint != Path(source).resolve():
+        raise ValueError("linear path run differs from source entrypoint")
+    assembly.assert_sources_unchanged()
     active = assembly.report_request.active_by_name
     sim, xva = active["simulation"], active["xva"]
     cube_name = _safe(sim.parameter("cubeFile"), "cube.csv.gz")
@@ -104,4 +107,5 @@ def build_linear_cli_path_artifacts(source: Path):
          "computed_adjustments": run.computed_adjustments,
          "requested_adjustments": run.requested_adjustments,
          "source_sha256": dict(run.source_sha256)})
+    assembly.assert_sources_unchanged()
     return reports, tuple(artifacts)

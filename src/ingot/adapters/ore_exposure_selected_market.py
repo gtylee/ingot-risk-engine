@@ -80,6 +80,22 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     }
     config = ET.parse(paths["curveConfigFile"]).getroot()
     _validate_selected_curve_roles(config, roles, tuple(sorted(refs)))
+    if "CapFloor" in requirements.kinds:
+        # Resolve independent stripping yield dependencies from the selected
+        # cap/floor index, not the trade's collateral discount curve.
+        from ingot.adapters.ore_capfloor_vol import capfloor_stripping_discount_reference
+        for trade in ET.parse(paths["portfolioFile"]).getroot().findall("./Trade"):
+            if trade.findtext("TradeType") != "CapFloor":
+                continue
+            leg = trade.find("./CapFloorData/LegData")
+            currency = (leg.findtext("Currency") or "").strip()
+            index = (leg.findtext("./FloatingLegData/Index") or "").strip()
+            ref = roles["pricing"].objects["CapFloorVolatilities"].values.get(currency, "")
+            nodes = [node for node in config.findall("./CapFloorVolatilities/CapFloorVolatility")
+                     if node.findtext("CurveId") == ref.rsplit("/", 1)[-1]]
+            if len(nodes) != 1 or nodes[0].findtext("IborIndex") != index:
+                raise ExposureMarketAssemblyError("selected cap/floor volatility/stripping dependency differs")
+            refs.add(capfloor_stripping_discount_reference(config, nodes[0], currency))
     report_refs = {ref for role, _, ref in report_columns if role in {"discount", "index"}}
     definitions = {node.findtext("CurveId"): node.findtext("Currency")
                    for node in config.findall("./YieldCurves/YieldCurve")}
@@ -98,7 +114,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     # The existing resettable cross-currency helper is selected only when its
     # exact configured reference is required. Generic QL basis helpers cannot
     # yet represent this resettable recipe or the tenor-payment override.
-    if special_projection in refs or special_cross in refs or "CapFloor" in requirements.kinds:
+    if special_projection in refs or special_cross in refs:
         source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
                                     paths["marketDataFile"], asof)
         try:

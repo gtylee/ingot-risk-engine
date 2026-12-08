@@ -36,7 +36,11 @@ class CubicOptionletGrid:
 
     def volatility(self, fixing_date: ql.Date, strike: float, *, extrapolate: bool = False) -> float:
         t = self.day_counter.yearFraction(self.asof, fixing_date)
-        if t < 0 or not isfinite(strike):
+        return self.volatility_at_time(t, strike, extrapolate=extrapolate)
+
+    def volatility_at_time(self, t: float, strike: float, *, extrapolate: bool = False) -> float:
+        """Query the original surface on its explicit source volatility clock."""
+        if not isfinite(t) or t < 0 or not isfinite(strike):
             raise ValueError("invalid optionlet fixing date or strike")
         if not extrapolate and (not self.fixing_times[0] <= t <= self.fixing_times[-1]
                                 or not self.strikes[0] <= strike <= self.strikes[-1]):
