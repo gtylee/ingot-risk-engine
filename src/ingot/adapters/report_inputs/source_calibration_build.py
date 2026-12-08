@@ -16,18 +16,16 @@ from ingot.adapters.market_inputs.curvebuilding_raw_secondary import (
 from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_source_yield_curve
-from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure
-from ingot.adapters.market_inputs.exposure_usd6m import build_exposure_usd6m_closure
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurSources, build_exposure_usd_in_eur_closure,
-)
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements
 from ingot.adapters.ore_exposure_selected_market import build_selected_exposure_market
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
-from ingot.adapters.report_inputs.source_calibration_resettable import resettable_calibration_cashflows
+from ingot.adapters.report_inputs.source_calibration_resettable import resettable_calibration_evidence
+from ingot.adapters.report_inputs.source_calibration_compounded import compounded_basis_calibration_evidence
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import _convention, _one
+from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import _bool
 from ingot.adapters.report_inputs.source_calibration_yield import (
     YieldReportSelection, match_built_curve,
 )
@@ -42,85 +40,38 @@ class CurveCalibrationEvidence:
     cashflow_blocker: str = ""
 
 
-def _normalize_pillars(pillars, *, fx_points_factor: float | None = None):
-    def residual(p):
-        if getattr(p, "kind", "") == "FX Forward" and fx_points_factor is not None:
-            return p.residual * fx_points_factor
-        return p.residual
-    return tuple(HelperPillar(
-        getattr(p, "quote_key", None) or p.key, p.quote, p.maturity,
-        (p.implied_quote if hasattr(p, "implied_quote") else p.quote + residual(p)),
-        residual(p),
-    ) for p in pillars)
+def _segment_evidence_builder(node, conventions):
+    """Choose bounded special ledger capture by represented segment economics."""
+    segments = node.findall("./Segments/*")
+    types = tuple(segment.findtext("Type") for segment in segments)
+    if len(types) == 3 and set(types) == {"Deposit", "FRA", "Tenor Basis Swap"}:
+        return compounded_basis_calibration_evidence
+    if types == ("FX Forward", "Cross Currency Basis Swap"):
+        convention = _convention(conventions, "CrossCurrencyBasis", _one(segments[1], "Conventions"))
+        if _bool(convention, "IsResettable", default=False):
+            return resettable_calibration_evidence
+    return None
 
 
-def _special_evidence(paths, asof, curves, spots) -> dict[str, CurveCalibrationEvidence]:
-    """Reuse the already verified specialized market recipes as selected by raw role."""
-    result = {}
-    # These existing recipes have narrowly validated source contracts and are
-    # not selected merely from a currency name. Ordinary curve builds remain
-    # generic. If the recipes reject mutated source, retain an explicit blocker.
-    source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
-                                paths["marketDataFile"], asof)
-    if "Yield/USD/USD6M" in curves:
-        try:
-            base = build_exposure_usd_closure(source)
-            reason = ""
-            for capture in (True, False):
-                try:
-                    built = build_exposure_usd6m_closure(
-                        source, base=base, usd3m=curves["Yield/USD/USD3M"],
-                        capture_cashflows=capture)
-                    result["Yield/USD/USD6M"] = CurveCalibrationEvidence(
-                        built.usd6m, _normalize_pillars(built.pillars), built.cashflows,
-                        cashflow_blocker=reason)
-                    break
-                except (ValueError, RuntimeError, ArithmeticError, KeyError) as exc:
-                    reason = str(exc)
-                    if not capture:
-                        raise
-        except (ValueError, RuntimeError, ArithmeticError, KeyError):
-            pass
-    if "Yield/USD/USD-IN-EUR" in curves:
-        try:
-            built = build_exposure_usd_in_eur_closure(ExposureUsdInEurSources(
-                source.curveconfig, source.conventions, source.market, asof))
-            reference = "Yield/USD/USD-IN-EUR"
-            config = ET.parse(paths["curveConfigFile"]).getroot()
-            curve_id = reference.rsplit("/", 1)[-1]
-            node = next(n for n in config.findall("./YieldCurves/YieldCurve")
-                        if n.findtext("CurveId") == curve_id)
-            fx_id = next(n.findtext("Conventions") for n in node.findall("./Segments/CrossCurrency")
-                         if n.findtext("Type") == "FX Forward")
-            conventions = ET.parse(paths["conventionsFile"]).getroot()
-            fx_node = next(n for n in conventions.findall("./FX")
-                           if n.findtext("Id") == fx_id)
-            pillars = _normalize_pillars(built.pillars, fx_points_factor=float(
-                fx_node.findtext("PointsFactor")))
-            reason = ""
-            try:
-                flows = resettable_calibration_cashflows(
-                    reference=reference, curve=built.usd_in_eur, pillars=pillars,
-                    asof=asof, paths=paths, available_curves=curves, selected_spots=spots)
-            except (ValueError, RuntimeError, ArithmeticError, KeyError) as exc:
-                flows, reason = (), str(exc)
-            result[reference] = CurveCalibrationEvidence(
-                built.usd_in_eur, pillars, flows, cashflow_blocker=reason)
-        except (ValueError, RuntimeError, ArithmeticError, KeyError, StopIteration):
-            pass
-    return result
-
-
-def _ordinary_evidence(selection, paths, asof, selected, special):
+def _ordinary_evidence(selection, paths, asof, selected, definition, conventions):
     reference, curve_id = selection.reference, selection.curve_id
     actual = selected.curves.get(reference)
     reasons = []
     if actual is None:
         raise ValueError(selected.blockers.get(reference, "selected rate curve was not built"))
-    if reference in special:
-        evidence = special[reference]
-        match_built_curve(actual, evidence.curve, evidence.pillars)
-        return evidence
+    builder = _segment_evidence_builder(definition, conventions)
+    if builder is not None:
+        kwargs = dict(reference=reference, curve=actual, asof=asof, paths=paths,
+                      available_curves=selected.curves)
+        if builder is resettable_calibration_evidence:
+            kwargs["selected_spots"] = selected.spots
+        for capture in (True, False):
+            try:
+                pillars, flows = builder(capture_cashflows=capture, **kwargs)
+                return CurveCalibrationEvidence(actual, pillars, flows,
+                    cashflow_blocker="" if flows else "; ".join(dict.fromkeys(reasons)))
+            except (ValueError, RuntimeError, ArithmeticError, KeyError, StopIteration) as exc:
+                reasons.append(str(exc))
     source_kwargs = dict(asof=asof, curve_config_file=paths["curveConfigFile"],
                          conventions_file=paths["conventionsFile"],
                          market_file=paths["marketDataFile"])
@@ -177,7 +128,7 @@ def build_source_calibration_evidence(
     selected = build_selected_exposure_market(
         paths, asof, {"pricing": role},
         ExposurePortfolioRequirements(empty, empty, empty, empty, empty, False), ())
-    special = _special_evidence(paths, asof, selected.curves, selected.spots)
+    conventions = ET.parse(paths["conventionsFile"]).getroot()
     results, blockers = {}, {}
     for selection in selections:
         node = definitions.get(selection.curve_id)
@@ -212,7 +163,7 @@ def build_source_calibration_evidence(
                     evidence = CurveCalibrationEvidence(
                         built.curves[selection.curve_id], (), helper_free=True)
                 else:
-                    evidence = _ordinary_evidence(selection, paths, asof, selected, special)
+                    evidence = _ordinary_evidence(selection, paths, asof, selected, node, conventions)
                 results[selection.reference] = evidence
         except (ValueError, RuntimeError, ArithmeticError, KeyError) as exc:
             blockers[selection.reference] = str(exc)

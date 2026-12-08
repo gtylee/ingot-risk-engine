@@ -165,3 +165,83 @@ def test_explicitly_disabled_companion_does_not_call_builder(tmp_path, monkeypat
 
     monkeypatch.setattr(publication, "build_requested_source_calibration_reports", fail)
     assert publication.attach_source_calibration_reports(bundle) is bundle
+
+
+def test_special_helper_capture_uses_segment_roles_not_curve_names(raw_source, tmp_path):
+    """Rename actual selected curve IDs without changing their helper economics.
+
+    This specifically tests report capture from resolved live curves. It does
+    not assert the legacy selected-market bootstrap can yet build renamed
+    compounded/resettable recipes.
+    """
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+    from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements
+    from ingot.adapters.ore_exposure_selected_market import build_selected_exposure_market
+    from ingot.adapters.report_inputs.source_calibration_build import _ordinary_evidence, _segment_evidence_builder
+    from ingot.adapters.report_inputs.source_calibration_resettable import resettable_calibration_evidence
+    from ingot.adapters.report_inputs.source_calibration_reports import _bound_sources
+    from ingot.adapters.report_inputs.source_calibration_yield import YieldReportSelection
+
+    _, asof, paths = _bound_sources(raw_source, raw_source.read_bytes())
+    role = resolve_pricing_configuration(paths["marketConfigFile"], "default")
+    empty = frozenset()
+    selected = build_selected_exposure_market(paths, asof, {"pricing": role},
+        ExposurePortfolioRequirements(empty,empty,empty,empty,empty,False), ())
+    original_tree = ET.parse(paths["curveConfigFile"])
+    conventions = ET.parse(paths["conventionsFile"]).getroot()
+    renamed_ids = {"USD6M": "renamed-compounded-projection",
+                   "USD-IN-EUR": "renamed-resettable-discount"}
+    renamed_tree = ET.parse(paths["curveConfigFile"])
+    for node in renamed_tree.getroot().iter():
+        if node.text in renamed_ids:
+            node.text = renamed_ids[node.text]
+    renamed_file = tmp_path / "renamed-config.xml"
+    renamed_tree.write(renamed_file)
+    new_paths = dict(paths, curveConfigFile=renamed_file)
+    renamed_curves = {ref.rsplit("/",1)[0] + "/" + renamed_ids.get(ref.rsplit("/",1)[-1],
+                      ref.rsplit("/",1)[-1]): curve for ref, curve in selected.curves.items()}
+    renamed_market = SimpleNamespace(curves=renamed_curves, spots=selected.spots, blockers={})
+
+    def definition(tree, key):
+        return next(node for node in tree.getroot().findall("./YieldCurves/YieldCurve")
+                    if node.findtext("CurveId") == key)
+
+    for old, new in renamed_ids.items():
+        ref = f"Yield/USD/{old}"
+        selection = YieldReportSelection("YieldCurves", old, ref)
+        evidence = _ordinary_evidence(selection, paths, asof, selected,
+            definition(original_tree, old), conventions)
+        new_selection = replace(selection, market_key=new, reference=f"Yield/USD/{new}")
+        actual = _ordinary_evidence(new_selection, new_paths, asof, renamed_market,
+            definition(renamed_tree, new), conventions)
+        assert actual.curve is evidence.curve
+        assert actual.pillars == evidence.pillars
+        assert actual.cashflows
+        assert actual.cashflows == tuple(replace(group, curve_id=new) for group in evidence.cashflows)
+
+
+        # A source quote mutation cannot be hidden by relabelling selected
+        # curve evidence. Repricing the same live object must fail closed.
+        key = evidence.pillars[-1].quote_key
+        lines = paths["marketDataFile"].read_text().splitlines()
+        changed = 0
+        for i, line in enumerate(lines):
+            fields = line.split()
+            if len(fields) == 3 and fields[1] == key:
+                fields[2] = str(float(fields[2]) + 1e-4)
+                lines[i] = " ".join(fields)
+                changed += 1
+        assert changed == 1
+        changed_market = tmp_path / (new + "-market.txt")
+        changed_market.write_text("\n".join(lines) + "\n")
+        builder = _segment_evidence_builder(definition(renamed_tree, new), conventions)
+        kwargs = dict(reference=new_selection.reference, curve=actual.curve, asof=asof,
+            paths=dict(new_paths, marketDataFile=changed_market), available_curves=renamed_curves,
+            capture_cashflows=False)
+        if builder is resettable_calibration_evidence:
+            kwargs["selected_spots"] = selected.spots
+        with pytest.raises(ValueError, match="does not reprice"):
+            builder(**kwargs)
