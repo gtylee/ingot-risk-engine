@@ -7,6 +7,7 @@ import re
 
 import QuantLib as ql
 
+from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.domain import FXForward, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_identity import canonical_day_counter
@@ -74,10 +75,11 @@ def _calendar(name: str) -> ql.Calendar:
         return ql.UnitedStates(ql.UnitedStates.Settlement)
     if normalized in {"UK", "UNITEDKINGDOM"}:
         return ql.UnitedKingdom()
-    if normalized in {"WEEKENDSONLY", "NULL"}:
-        return ql.NullCalendar()
+    simple = resolve_simple_calendar(name)
+    if simple is not None:
+        return simple
     raise UnsupportedInputError(
-        f"unsupported calendar {name!r}; supported calendars are TARGET, US, and UK")
+        f"unsupported calendar {name!r}; supported calendars are TARGET, US, UK, WeekendsOnly, and NullCalendar")
 
 
 def _source_calendar(name: str | None, *, fallback: ql.Calendar | None = None) -> ql.Calendar | None:

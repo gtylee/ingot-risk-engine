@@ -7,6 +7,8 @@ from typing import Callable
 
 import QuantLib as ql
 
+from ingot.conventions.calendars import resolve_simple_calendar
+
 
 def _date(value: date) -> ql.Date:
     if isinstance(value, datetime) or not isinstance(value, date):
@@ -122,12 +124,13 @@ def _override_calendar(name: str) -> ql.Calendar:
     calendars = []
     for raw in name.split(","):
         key = raw.strip().upper().replace(" ", "")
-        if key == "TARGET":
+        simple = resolve_simple_calendar(raw)
+        if simple is not None:
+            calendars.append(simple)
+        elif key == "TARGET":
             calendars.append(ql.TARGET())
         elif key in {"UK", "UNITEDKINGDOM"}:
             calendars.append(ql.UnitedKingdom())
-        elif key in {"WEEKENDSONLY", "NULL"}:
-            calendars.append(ql.NullCalendar())
         else:
             raise ValueError(f"unsupported index fixing calendar {raw.strip()!r}")
     if not calendars:

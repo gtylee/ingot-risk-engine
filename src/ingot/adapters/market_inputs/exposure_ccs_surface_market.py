@@ -12,6 +12,7 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationRequestSet
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.market.ql_conventions import _bday, _day_counter, _period
 from ingot.market_types import ResolvedMarketRole
 
@@ -142,8 +143,10 @@ def _calendar_token(name: str) -> ql.Calendar:
         "USD": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
         "CHF": ql.Switzerland, "ZUB": ql.Switzerland,
         "JPY": ql.Japan, "JP": ql.Japan,
-        "WEEKENDSONLY": ql.NullCalendar, "NULL": ql.NullCalendar,
     }
+    simple = resolve_simple_calendar(name)
+    if simple is not None:
+        return simple
     key = name.strip().upper().replace(" ", "")
     try:
         return calendars[key]()

@@ -11,6 +11,7 @@ except ImportError as exc:
 
 from ingot.errors import UnsupportedInputError
 from ingot.market.direct_zero_curve import build_direct_zero_curve
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.conventions.indices import (IndexOverrideSpec, make_index,
                                        make_overnight_index, resolve_index)
@@ -280,15 +281,21 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
         evidence = tuple(evidence_rows)
         if any(abs(item.residual) > 1e-8 for item in evidence):
             raise ArithmeticError(f"{curve_id} helper failed independent quote repricing")
-        return curve, evidence
-    return curve
+    # Relative-date helpers observe QuantLib's process-global Settings. Even
+    # a piecewise curve constructed with a fixed reference date reboots its
+    # helpers when evaluationDate changes. Freeze the *actual calibrated node
+    # grid* before the caller restores that date; a fixed log-linear discount
+    # curve has exactly the same interpolation, day count and extrapolation.
+    frozen = DiscountCurveNodes.from_quantlib(curve.dates(), curve.data()).to_quantlib(
+        curve.dayCounter(), extrapolate=curve.allowsExtrapolation())
+    return (frozen, evidence) if with_evidence else frozen
 
 
 def build_helper_curve_with_evidence(
     asof: date, spec: SelectedCurveSpec, quote_values: Mapping[str, float], *,
     dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
-    """Build one resolved helper curve with independently repriced quote evidence."""
+    """Return fixed calibrated nodes and independently repriced helper evidence."""
     settings = ql.Settings.instance()
     previous = settings.evaluationDate
     settings.evaluationDate = _date(asof)

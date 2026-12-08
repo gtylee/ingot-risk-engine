@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.domain import FXForward, Trade
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import FXSpotConventionSpec
@@ -67,12 +68,13 @@ def _calendar(name: str) -> ql.Calendar:
     calendars = []
     for raw in name.split(","):
         key = raw.strip().upper().replace(" ", "")
-        if key == "TARGET":
+        simple = resolve_simple_calendar(raw)
+        if simple is not None:
+            calendars.append(simple)
+        elif key == "TARGET":
             calendars.append(ql.TARGET())
         elif key in {"UK", "UNITEDKINGDOM"}:
             calendars.append(ql.UnitedKingdom())
-        elif key in {"WEEKENDSONLY", "NULL"}:
-            calendars.append(ql.NullCalendar())
         elif key in {"US", "US-SET"}:
             calendars.append(ql.UnitedStates(ql.UnitedStates.Settlement))
         else:
