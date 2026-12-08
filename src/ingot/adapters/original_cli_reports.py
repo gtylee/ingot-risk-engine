@@ -121,7 +121,7 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
     linear_lgm = {"npv", "simulation", "xva"} <= analytics
-    if (linear_lgm and "swaption" in product_kinds
+    if (linear_lgm and product_kinds & {"swaption", "callableswap"}
             and product_kinds <= {"swap", "swaption", "callableswap"}):
         return "exposure_observation_exercise"
     if ("fxoption" in product_kinds and product_kinds.issubset({"fxoption", "fxforward"})

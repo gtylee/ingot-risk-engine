@@ -334,3 +334,16 @@ def test_complete_and_partial_ordinary_reporting_independent_of_xva(source, monk
     assert statuses["observation_exercise"] == "PARTIAL"
     assert statuses["npv"] == statuses["cashflow"] == "COMPLETE"
     assert statuses["additional_results"] == "PARTIAL"
+
+
+def test_callable_only_book_uses_exercise_route(source):
+    portfolio = source.parent / "positions.xml"
+    tree = ET.parse(portfolio)
+    for trade_type in tree.findall("./Trade/TradeType"):
+        trade_type.text = "CallableSwap"
+    tree.write(portfolio)
+    assert select_original_cli_capability(source) == "exposure_observation_exercise"
+    root = ET.parse(source)
+    root.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']").text = "N"
+    root.write(source)
+    assert select_original_cli_capability(source) is None
