@@ -6,7 +6,7 @@ from hashlib import sha256
 
 import QuantLib as ql
 
-from ingot.domain.analytics import AnalyticsRequest, AnalyticsSelection, Portfolio, ValuationSettings
+from ingot.domain.analytics_request import AnalyticsRequest, AnalyticsSelection, Portfolio, ValuationSettings
 from ingot.domain.requests import RunRequest
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError

@@ -6,14 +6,19 @@ from math import isfinite
 
 from ingot.cashflows.ore_swap import SwapLegInput, evaluate_ore_swap_leg
 from ingot.cashflows.native_swaps import native_swap_schedule
-from ingot.domain.analytics import (
-    AnalyticsRequest, AnalyticsResult, MarketResult, NativeCashflowValuation,
+from ingot.domain.analytics_request import AnalyticsRequest
+from ingot.domain.analytics_results import (
+    AnalyticsResult, MarketResult, NativeCashflowValuation,
     NativePricingResult, NativeTradeValuation,
 )
 from ingot.domain.trades import Swap
 from ingot.domain.equity_option import EquityOptionContract
 from ingot.products.bond_terms import BondContract
-from ingot.native_product_pricing import price_native_bond, price_native_equity
+from ingot.products.callable_bond_terms import CallableBondContract
+from ingot.products.convertible_terms import ConvertibleBondContract
+from ingot.native_product_pricing import (
+    price_native_bond, price_native_equity, price_native_callable, price_native_convertible,
+)
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
 from ingot.native_scenarios import run_native_scenario
@@ -40,9 +45,21 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
     }
     cashflows: list[NativeCashflowValuation] = []
     trade_results: list[NativeTradeValuation] = []
-    bond_values, equity_values = [], []
+    bond_values, equity_values, callable_values, convertible_values = [], [], [], []
     resolved_market = replace(request.market, curves=tuple(built.values()), fixings=fixing_history)
     for trade in request.portfolio.trades:
+        if isinstance(trade, CallableBondContract):
+            value = price_native_callable(request, trade, resolved_market)
+            callable_values.append(value)
+            trade_results.append(NativeTradeValuation(
+                trade.trade_id, trade.currency, value.signed_npv, "CallableBond"))
+            continue
+        if isinstance(trade, ConvertibleBondContract):
+            value = price_native_convertible(request, trade, built)
+            convertible_values.append(value)
+            trade_results.append(NativeTradeValuation(
+                trade.trade_id, trade.currency, value.signed_npv, "ConvertibleBond"))
+            continue
         if isinstance(trade, BondContract):
             value = price_native_bond(request, trade, resolved_market)
             bond_values.append(value if cashflows_requested else replace(value, cashflows=()))
@@ -96,7 +113,8 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
         trade_results.append(NativeTradeValuation(
             trade.trade_id, request.context.base_currency, npv))
     return NativePricingResult(request.context, tuple(trade_results), tuple(cashflows),
-                               tuple(bond_values), tuple(equity_values))
+                               tuple(bond_values), tuple(equity_values),
+                               tuple(callable_values), tuple(convertible_values))
 
 
 def run(request: AnalyticsRequest) -> AnalyticsResult:
@@ -113,15 +131,20 @@ def run(request: AnalyticsRequest) -> AnalyticsResult:
         raise UnsupportedAnalyticsError("native LGM calibration requests are not yet available")
     scenario_requested = analytics.simulation or analytics.exposure or analytics.xva
     unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
-                        if not isinstance(trade, (Swap, BondContract, EquityOptionContract)))
+                        if not isinstance(trade, (Swap, BondContract, EquityOptionContract,
+                                                  CallableBondContract, ConvertibleBondContract)))
     if unsupported:
         raise UnsupportedAnalyticsError(
             "native deterministic pricing does not support these trades: " + ", ".join(unsupported))
     non_swaps = tuple(trade.trade_id for trade in request.portfolio.trades if not isinstance(trade, Swap))
     if non_swaps and (scenario_requested or analytics.sensitivity):
         raise UnsupportedAnalyticsError(
-            "native bond/equity products support deterministic pricing only, not selected "
+            "native non-swap products support deterministic pricing only, not selected "
             "simulation, exposure, XVA or sensitivity analytics: " + ", ".join(non_swaps))
+    if request.settings.include_settlement_date_flows and any(
+            isinstance(trade, (CallableBondContract, ConvertibleBondContract))
+            for trade in request.portfolio.trades):
+        raise UnsupportedAnalyticsError("callable/convertible bond pricing requires ex-payment marks")
     if scenario_requested and (request.model is None or request.scenario is None):
         raise UnsupportedAnalyticsError("simulation requires explicit native model and scenario configuration")
     if analytics.xva and request.credit is None:

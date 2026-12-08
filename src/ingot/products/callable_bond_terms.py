@@ -90,6 +90,18 @@ class CallableBondContract:
             raise ValueError("exercise dates must precede contractual bond maturity and not precede issue")
         object.__setattr__(self, "exercises", tuple(sorted(exercises, key=lambda e: e.exercise_date)))
 
+    @property
+    def trade_id(self) -> str:
+        return self.bond.trade_id
+
+    @property
+    def security_id(self) -> str:
+        return self.bond.security_id
+
+    @property
+    def currency(self) -> str:
+        return self.bond.currency
+
 
 @dataclass(frozen=True, slots=True)
 class HullWhiteCallableModel:

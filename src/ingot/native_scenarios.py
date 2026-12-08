@@ -12,7 +12,7 @@ from ingot.cashflows.schedules import compile_schedule
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.curve_views import curve_fingerprint
-from ingot.domain.analytics import AnalyticsRequest
+from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
 from ingot.domain.native_analytics import NativeExposureResult, NativeXvaResult
 from ingot.domain.trades import Swap

@@ -7,7 +7,7 @@ import pytest
 from ingot import (AnalyticsRequest, AnalyticsSelection, DatedCurve, MarketConfiguration,
                    MarketInputs, Portfolio, Swap, SwapLeg, ValuationContext,
                    ValuationSettings, ModelConfiguration, run)
-from ingot.domain.analytics import NativePricingResult
+from ingot.domain.analytics_results import NativePricingResult
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market

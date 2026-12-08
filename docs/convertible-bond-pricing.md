@@ -91,6 +91,16 @@ independent market bumps, and check high-step convergence to a straight
 spread-discounted bond when conversion is deeply out of the money and to
 the European terminal-conversion limit with zero issuer spread. These
 comparisons establish the specified QL model and units, not native ORE
-convertible parity. Native portfolio/ORE XML routing, ORE's configurable
+convertible parity.
+
+The general deterministic `ingot.run(AnalyticsRequest(...))` native
+portfolio route now also accepts the convertible contract.
+`NativeConvertibleSettings` selects the issuer spread and exact volatility
+quote ID plus CRR steps; the underlying's spot, dividend and shared
+risk-free curve roles come from the common equity selection.
+`pricing.convertible_bonds` retains the original typed
+`ConvertibleBondPrice` with no fictitious realised cashflows.
+See `examples/native_optional_bonds.py` for a mixed portfolio sharing the
+equity market with a European option. ORE XML routing, ORE's configurable
 convertible engine, sensitivities, realised conversion lifecycle and XVA
 remain separate work.

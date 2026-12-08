@@ -96,6 +96,17 @@ PythonOreRunner's documented callable-bond LGM implementation are convention
 and architecture references, not runtime dependencies. No FastRisk code or
 native ORE output is used for pricing.
 
+## Native portfolio entrypoint
+
+The general `ingot.run(AnalyticsRequest(...))` deterministic native portfolio
+accepts callable bond contracts alongside swaps, cash bonds, convertibles and
+equity options. `NativeCallableBondModelSelection` binds the explicit model
+to a security ID, and `NativeProductMarketInputs` selects security spreads
+against the common curve inventory. The result's `pricing.callable_bonds`
+contains the original typed `CallableBondPrice` result. See
+`examples/native_optional_bonds.py`. This is native pricing orchestration,
+not ORE XML/model calibration, XVA or sensitivity support.
+
 ## Scope guards
 
 The underlying must be a constant-face coupon-bearing fixed-rate bond with a

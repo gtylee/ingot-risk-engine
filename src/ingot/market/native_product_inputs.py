@@ -18,7 +18,10 @@ from ingot.market.equity_option import (
     EquityBlackVolatilityPoint, EquityOptionMarket, EquitySpotQuote,
 )
 from ingot.market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
+from ingot.market.convertible_bond import ConvertibleBondMarket, IssuerCreditSpreadQuote
 from ingot.products.bond_terms import BondContract, BondCreditTerms
+from ingot.products.callable_bond_terms import CallableBondContract, HullWhiteCallableModel
+from ingot.products.convertible_terms import ConvertibleBondContract
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +62,12 @@ class NativeEquityMarketSelection:
             raise ValueError("equity option requires its exact expiry/strike volatility point")
         return matches[0]
 
+    def volatility_by_quote_id(self, quote_id: str) -> EquityBlackVolatilityPoint:
+        matches = [row for row in self.volatility_points if row.quote_id == quote_id]
+        if len(matches) != 1:
+            raise ValueError(f"missing explicitly selected volatility quote {quote_id!r}")
+        return matches[0]
+
     def resolve(self, contract: EquityOptionContract,
                 built_curves: Mapping[str, DatedCurve]) -> EquityOptionMarket:
         return EquityOptionMarket(
@@ -89,11 +98,57 @@ class NativeBondSecuritySettings:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeCallableBondModelSelection:
+    """Explicit fixed-bond exercise model for one identified security."""
+    security_id: str
+    model: HullWhiteCallableModel
+
+    def __post_init__(self):
+        object.__setattr__(self, "security_id", _text(self.security_id, "security ID"))
+        if not isinstance(self.model, HullWhiteCallableModel):
+            raise TypeError("typed HullWhiteCallableModel required")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeConvertibleSettings:
+    """Bind one security to its selected issuer spread, volatility and CRR steps.
+
+    Equity spot, dividend and risk-free curves are selected through the same
+    underlying inventory as equity options; no duplicate curve/spot inputs.
+    The volatility quote is explicit, since the convertible consumes a
+    constant coefficient at maturity rather than inferring a smile point.
+    """
+    configuration_id: str
+    issuer_spread: IssuerCreditSpreadQuote
+    volatility_quote_id: str
+    time_steps: int
+    provenance: str
+
+    def __post_init__(self):
+        for field in ("configuration_id", "volatility_quote_id", "provenance"):
+            object.__setattr__(self, field, _text(getattr(self, field), field))
+        if not isinstance(self.issuer_spread, IssuerCreditSpreadQuote):
+            raise TypeError("typed convertible issuer spread required")
+        if type(self.time_steps) is not int or self.time_steps < 2:
+            raise ValueError("CRR time_steps must be integer >= 2")
+
+    def resolve(self, contract: ConvertibleBondContract, equity: NativeEquityMarketSelection,
+                built_curves: Mapping[str, DatedCurve]) -> ConvertibleBondMarket:
+        volatility = equity.volatility_by_quote_id(self.volatility_quote_id)
+        return ConvertibleBondMarket(
+            self.configuration_id, equity.spot, built_curves[equity.discount_curve_id],
+            built_curves[equity.discount_curve_id], built_curves[equity.dividend_curve_id],
+            volatility, self.issuer_spread, f"{self.provenance}; equity:{equity.provenance}")
+
+
+@dataclass(frozen=True, slots=True)
 class NativeProductMarketInputs:
     """Selected product-specific market data alongside common yield curve inputs."""
     bond_credit: tuple[BondCreditTerms, ...] = ()
     bond_security: tuple[NativeBondSecuritySettings, ...] = ()
     equities: tuple[NativeEquityMarketSelection, ...] = ()
+    callable_models: tuple[NativeCallableBondModelSelection, ...] = ()
+    convertibles: tuple[NativeConvertibleSettings, ...] = ()
 
     def __post_init__(self):
         for name, cls, identity in (
@@ -101,6 +156,8 @@ class NativeProductMarketInputs:
             ("bond_security", NativeBondSecuritySettings, lambda value: value.security_id),
             ("equities", NativeEquityMarketSelection,
              lambda value: (value.spot.underlying_id, value.spot.currency)),
+            ("callable_models", NativeCallableBondModelSelection, lambda value: value.security_id),
+            ("convertibles", NativeConvertibleSettings, lambda value: value.issuer_spread.security_id),
         ):
             values = tuple(getattr(self, name))
             if (any(not isinstance(value, cls) for value in values)
@@ -120,12 +177,26 @@ class NativeProductMarketInputs:
         return next((row for row in self.bond_security if row.security_id == contract.security_id),
                     NativeBondSecuritySettings(contract.security_id, 0.0))
 
-    def equity_for(self, contract: EquityOptionContract) -> NativeEquityMarketSelection:
+    def equity_for(self, contract: EquityOptionContract | ConvertibleBondContract) -> NativeEquityMarketSelection:
         matches = [row for row in self.equities if
                    (row.spot.underlying_id, row.spot.currency) ==
                    (contract.underlying_id, contract.currency)]
         if len(matches) != 1:
             raise ValueError(f"missing equity market for {contract.underlying_id!r}")
+        return matches[0]
+
+    def callable_model_for(self, contract: CallableBondContract) -> HullWhiteCallableModel:
+        matches = [row.model for row in self.callable_models
+                   if row.security_id == contract.security_id]
+        if len(matches) != 1:
+            raise ValueError(f"missing callable model for {contract.security_id!r}")
+        return matches[0]
+
+    def convertible_for(self, contract: ConvertibleBondContract) -> NativeConvertibleSettings:
+        matches = [row for row in self.convertibles
+                   if row.issuer_spread.security_id == contract.security_id]
+        if len(matches) != 1:
+            raise ValueError(f"missing convertible model/issuer spread for {contract.security_id!r}")
         return matches[0]
 
     def validate_trade(self, contract, market: MarketInputs, configuration: MarketConfiguration) -> None:
@@ -136,7 +207,27 @@ class NativeProductMarketInputs:
             if value not in supplied or supplied[value].currency != contract.currency:
                 raise ValueError(f"{label} curve {value!r} does not match a supplied currency curve")
 
-        if isinstance(contract, BondContract):
+        if isinstance(contract, CallableBondContract):
+            self.validate_trade(contract.bond, market, configuration)
+            self.callable_model_for(contract)
+            if ql.Period(self.security_for(contract.bond).recovery_timestep) != ql.Period("3M"):
+                raise ValueError("callable tree does not support security recovery timestep settings")
+        elif isinstance(contract, ConvertibleBondContract):
+            self.validate_trade(contract.bond, market, configuration)
+            selected = self.equity_for(contract)
+            settings = self.convertible_for(contract)
+            point = selected.volatility_by_quote_id(settings.volatility_quote_id)
+            if point.expiry != contract.exercise_date:
+                raise ValueError("convertible volatility quote must match exercise maturity")
+            if (selected.spot.asof != market.asof or settings.issuer_spread.asof != market.asof
+                    or settings.issuer_spread.currency != contract.currency):
+                raise ValueError("convertible issuer/equity market currency or asof differs")
+            if contract.bond.reference_curve_id != selected.discount_curve_id:
+                raise ValueError("convertible bond reference and selected equity discount curve must agree")
+            curve_id(selected.dividend_curve_id, "convertible dividend")
+            if any(row.security_id == contract.security_id for row in self.bond_security):
+                raise ValueError("convertible uses selected issuer spread, not ordinary security spread settings")
+        elif isinstance(contract, BondContract):
             curve_id(contract.reference_curve_id, "bond reference")
             curve_id(contract.income_curve_id or contract.reference_curve_id, "bond income")
             if contract.coupon_terms is not None and contract.coupon_terms.index_name is not None:
@@ -156,4 +247,5 @@ class NativeProductMarketInputs:
             curve_id(selected.dividend_curve_id, "equity dividend")
 
 
-__all__ = ["NativeEquityMarketSelection", "NativeBondSecuritySettings", "NativeProductMarketInputs"]
+__all__ = ["NativeEquityMarketSelection", "NativeBondSecuritySettings", "NativeProductMarketInputs",
+           "NativeCallableBondModelSelection", "NativeConvertibleSettings"]

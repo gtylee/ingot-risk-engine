@@ -72,10 +72,36 @@ does not publish a fictitious fixed expiry cashflow. Setting
 `cashflows=False` suppresses both swap coupon and bond cashflow details
 while retaining product-level values.
 
-This deterministic mixed portfolio capability does **not** enable bond or
-equity simulation, exposure, XVA, sensitivity, callable/convertible bonds,
-equity exercise beyond European or FX conversion. Requests combining those
-products with unsupported analytics reject before market pricing.
+Two model-specific optional bond contracts also join the deterministic
+portfolio:
+
+- `CallableBondContract` wraps an ordinary fixed bond and explicit
+  unconditional full-principal Bermudan exercise rights. A
+  `NativeCallableBondModelSelection` provides the security's
+  `HullWhiteCallableModel` mean reversion, volatility and lattice steps.
+  The same common reference/income curves and security spread settings
+  are selected; there is no implied calibration or credit-risky tree.
+- `ConvertibleBondContract` wraps a fixed coupon bond with European whole
+  physical conversion at the final adjusted payment date. Its
+  `NativeConvertibleSettings` select the security's
+  `IssuerCreditSpreadQuote`, one exact maturity volatility quote ID and
+  CRR step count. The selected equity spot, dividend and risk-free
+  market is shared with equity options. The QL TF-CRR lane requires one
+  flat reference/equity risk-free curve and a flat dividend curve, on the
+  same model clock as the volatility, and settlement equal to as-of.
+  A separate ordinary security spread is rejected.
+
+The result retains `CallableBondPrice` and `ConvertibleBondPrice` under
+`pricing.callable_bonds` and `pricing.convertible_bonds`, including model
+identity, exercise/issuer terms, clean/dirty quotations and signed amounts.
+Optional payments cannot be represented as certain realised cashflows;
+neither model emits such rows. The two models require ex-payment marks;
+requesting same-day settlement flows is rejected.
+
+This deterministic mixed portfolio capability does **not** enable non-swap
+simulation, exposure, XVA or sensitivity, broader ORE callable/convertible
+engines, equity exercise beyond European or FX conversion. Requests combining
+those products with unsupported analytics reject before market pricing.
 
 ## Single-currency LGM scenario and credit
 
@@ -139,6 +165,7 @@ failure.
 python examples/native_python_pricing.py
 python examples/native_python_xva.py
 python examples/native_mixed_portfolio.py
+python examples/native_optional_bonds.py
 ```
 
 All use explicitly constructed sample inputs, not market data. The XVA

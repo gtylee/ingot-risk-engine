@@ -1,8 +1,9 @@
 """Public INGOT package surface."""
 
 from .api import run
-from .domain.analytics import (AnalyticsRequest, AnalyticsResult, AnalyticsSelection,
-                               ModelConfiguration, Portfolio, ValuationSettings)
+from .domain.analytics_request import (AnalyticsRequest, AnalyticsSelection,
+                                       ModelConfiguration, Portfolio, ValuationSettings)
+from .domain.analytics_results import AnalyticsResult
 from .domain.context import ValuationContext
 from .domain.native_analytics import (NativeScenarioConfiguration, NativeCreditConfiguration,
     NativeNettingCredit, NativeSensitivityConfiguration, NativeExposureResult, NativeXvaResult)
@@ -12,9 +13,16 @@ from .domain.trades import CapFloorTrade, FXForward, Swap, SwapLeg
 from .domain.equity_option import EquityOptionContract
 from .products.bond_terms import BondContract, BondCreditTerms, BondPrice
 from .products.equity_option import EquityOptionPrice
+from .products.callable_bond_terms import (
+    BondExercise, CallableBondContract, CallableBondPrice, HullWhiteCallableModel,
+)
+from .products.convertible_terms import ConvertibleBondContract
+from .products.convertible_bond import ConvertibleBondPrice
+from .market.convertible_bond import IssuerCreditSpreadQuote
 from .market.equity_option import EquitySpotQuote, EquityBlackVolatilityPoint
 from .market.native_product_inputs import (
     NativeProductMarketInputs, NativeBondSecuritySettings, NativeEquityMarketSelection,
+    NativeCallableBondModelSelection, NativeConvertibleSettings,
 )
 from .market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
 
@@ -30,4 +38,7 @@ __all__ = [
     "BondContract", "BondCreditTerms", "BondPrice", "EquityOptionContract",
     "EquityOptionPrice", "EquitySpotQuote", "EquityBlackVolatilityPoint",
     "NativeProductMarketInputs", "NativeBondSecuritySettings", "NativeEquityMarketSelection",
+    "BondExercise", "CallableBondContract", "CallableBondPrice", "HullWhiteCallableModel",
+    "ConvertibleBondContract", "ConvertibleBondPrice", "IssuerCreditSpreadQuote",
+    "NativeCallableBondModelSelection", "NativeConvertibleSettings",
 ]

@@ -7,7 +7,7 @@ from math import exp, log
 from typing import Callable, Mapping
 
 from ingot.conventions.daycounts import year_fraction
-from ingot.domain.analytics import AnalyticsRequest
+from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.market.native_inputs import DatedCurve, MarketInputs
 from ingot.market.native_recipe_types import NativeCurveRecipe
 from ingot.risk_factors import RiskFactorKey

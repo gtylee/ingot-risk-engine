@@ -1,12 +1,16 @@
 """Native product dispatch onto the independently validated product kernels."""
 from __future__ import annotations
 
-from ingot.domain.analytics import AnalyticsRequest
+from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.equity_option import EquityOptionContract
 from ingot.market.native_inputs import MarketInputs
 from ingot.products.bond import price_bond
 from ingot.products.bond_terms import BondContract, BondPrice
 from ingot.products.equity_option import EquityOptionPrice, price_equity_option
+from ingot.products.callable_bond import price_callable_bond
+from ingot.products.callable_bond_terms import CallableBondContract, CallableBondPrice
+from ingot.products.convertible_bond import ConvertibleBondPrice, price_convertible_bond
+from ingot.products.convertible_terms import ConvertibleBondContract
 
 
 def price_native_bond(
@@ -36,3 +40,23 @@ def price_native_equity(
     """Bind the exact volatility point; reuse the existing equity Black kernel."""
     selection = request.product_market.equity_for(contract)
     return price_equity_option(contract, selection.resolve(contract, built_curves))
+
+def price_native_callable(
+    request: AnalyticsRequest, contract: CallableBondContract, resolved_market: MarketInputs,
+) -> CallableBondPrice:
+    """Bind the explicit Hull-White tree and the common security/curve market."""
+    settings = request.product_market.security_for(contract.bond)
+    return price_callable_bond(
+        contract, resolved_market, request.product_market.callable_model_for(contract),
+        security_spread=settings.security_spread,
+        spread_on_income_curve=settings.spread_on_income_curve)
+
+
+def price_native_convertible(
+    request: AnalyticsRequest, contract: ConvertibleBondContract, built_curves,
+) -> ConvertibleBondPrice:
+    """Use the existing QL TF-CRR engine on its selected constant coefficients."""
+    selected = request.product_market
+    config = selected.convertible_for(contract)
+    market = config.resolve(contract, selected.equity_for(contract), built_curves)
+    return price_convertible_bond(contract, market, time_steps=config.time_steps)
