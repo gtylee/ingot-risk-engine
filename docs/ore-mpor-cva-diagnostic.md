@@ -46,16 +46,16 @@ generated horizon end, last supported closeout date, and each omitted
 default/closeout date pair. The adapter does not extend or extrapolate marks past
 the generated horizon.
 
-Each generated cube carries the versioned `ore-mpor-predecessor-cubes-v1`
+Each generated cube carries the versioned `ore-mpor-predecessor-cubes-v2`
 lineage. It binds scenario identity and ordered path IDs, exact grid and daily
 date axes, trade/netting assignments, factor and stream order, model/grid/curve
-fingerprints, and the raw source SHA-256 closure. The configuration digest
-binds those inputs to the generated model specification; the artifact digest
-checks the complete lineage metadata. The consumer reconstructs this identity
-from its selected source run and rejects a cube with changed dates, paths,
-factors, or configuration even when its `ScenarioIdentity` label happens to
-match. These digests identify source/configuration and axes; they are not a
-checksum of the numerical mark arrays.
+fingerprints, and the raw source SHA-256 closure. A canonical big-endian float64
+content digest covers the grid and daily raw/deflated marks and daily numeraires;
+the artifact digest includes that numerical digest. Cube construction and
+consumer validation recompute it, rejecting a changed mark array even when all
+source files, labels and axes are unchanged. The consumer also reconstructs the
+source/configuration identity from the selected run. This is an integrity
+checksum, not independent proof that the generated marks match native ORE.
 
 The source requests CVA only; DVA and FVA are rejected if enabled. DVA, FVA,
 COLVA, trade marginal allocation, and the full Basel exposure report remain
@@ -104,7 +104,9 @@ absolute price residual was `3.5311198409715416e-12`; the 24 FX target maximum
 absolute price residual was `2.220446049250313e-16`. The stream identity was
 `ql-sobol-bridge-steps-joekuo-d7-v1`, seed `42`. The final supported default
 was 5 March 2027 with closeout on 19 March 2027. One terminal two-week default
-interval is omitted because no later scenario mark exists.
+interval is omitted because no later scenario mark exists. That omission remains
+explicit in the diagnostic; we do not flat-extrapolate terminal exposure or
+claim full-horizon CVA coverage without matching source/native evidence.
 
 The raw source provenance digest for that run was
 `954c7ec363aa989c971e80babf7f703a9b46dac8356e4d40d0ab0ddeafa18a96`. The full
