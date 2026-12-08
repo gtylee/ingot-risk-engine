@@ -6,8 +6,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.ore_index_inputs import index_override
-from ingot.adapters.ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
+from ingot.adapters.ore_trade_input import _parse_portfolio
 from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio, compile_ore_term_swap_portfolio
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.domain import CapFloorTrade
@@ -36,9 +36,7 @@ class MixedCapFloorPortfolio:
 def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
     """Use one raw portfolio, validated vanilla cap/floor and term IRS compilers."""
     assembly.assert_sources_unchanged()
-    setup = ET.fromstring(assembly.entrypoint.read_bytes()).find("Setup")
-    if not _use_at_par_coupons_trades(setup):
-        raise UnsupportedInputError("mixed cap/floor exposure requires source at-par trade coupons")
+    validate_standard_index_conventions(assembly, lane="mixed cap/floor and term IRS lane")
     # Both today's and simulated pricing use the explicit ordinary engines.
     engine = ET.fromstring(assembly.source_files["pricingEnginesFile"].read_bytes())
     kinds = {"CapFloor": ("IborCapModel", "IborCapEngine"),
@@ -81,14 +79,12 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
     if not cap_ids or not swap_ids:
         raise UnsupportedInputError("mixed exposure needs both cap/floor and ordinary IRS trades")
     caps = _parse_portfolio(portfolio, trade_ids=tuple(cap_ids))
-    conventions = ET.fromstring(assembly.source_files["conventionsFile"].read_bytes())
     contracts, canonical_caps = [], []
     for trade in caps:
         if not isinstance(trade, CapFloorTrade):
             raise UnsupportedInputError("invalid source cap/floor partition")
         convention = resolve_index(trade.index, tenor=trade.index_period)
-        override = index_override(conventions, convention.name)
-        index = make_index(convention.name, override=override)
+        index = make_index(convention.name)
         days = trade.fixing_days if trade.fixing_days_explicit else index.fixingDays()
         if (convention.currency != trade.currency or convention.overnight or days != index.fixingDays()
                 or trade.gearing != 1.0 or trade.spread != 0.0):
@@ -100,10 +96,12 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
             trade.strike if trade.option_type == "floor" else None, trade.currency, convention.name,
             trade.index_period, _calendar(trade.calendar), index.fixingCalendar(), _bday(trade.convention),
             _bday(trade.term_convention), _bday(trade.convention), ql.DateGeneration.Forward, False,
-            day_counter(trade.coupon_day_count), days, trade.gearing, trade.spread, override))
+            day_counter(trade.coupon_day_count), days, trade.gearing, trade.spread))
     swaps = compile_ore_term_swap_portfolio(portfolio, assembly.source_files["fixingDataFile"], assembly.asof,
+                                            conventions_file=assembly.source_files["conventionsFile"],
                                             trade_ids=tuple(swap_ids))
-    if any(assembly.source_sha256.get(key) != value for key, value in swaps.source_sha256):
+    if (swaps.conventions_sha256 != assembly.source_sha256["conventionsFile"]
+            or any(assembly.source_sha256.get(key) != value for key, value in swaps.source_sha256)):
         raise UnsupportedInputError("mixed source swap identity changed")
     assembly.assert_sources_unchanged()
     return MixedCapFloorPortfolio(tuple(canonical_caps), tuple(contracts), swaps, tuple(ids))

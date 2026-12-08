@@ -49,3 +49,30 @@ def test_mixed_optionlet_source_rejects_unsupported_simulation_decay(tmp_path,si
         roles={"pricing":role,"simulation":role},source_files={"simulationFile":simulation,"curveConfigFile":config})
     with pytest.raises((ValueError,UnsupportedInputError),match="[Ss]imulat|ConstantVariance"):
         resolve_exposure_optionlets(source,())
+
+
+@pytest.mark.parametrize("setup,override,error", [
+    ('<Parameter name="useAtParCouponsCurves">N</Parameter>', "", "useAtParCouponsCurves=N"),
+    ('<Parameter name="useAtParCouponsTrades">N</Parameter>', "", "useAtParCouponsTrades=N"),
+    ("", "<IborIndex><Id>GBP-LIBOR-6M</Id></IborIndex>", "explicit IborIndex overrides"),
+    ("", "<OvernightIndex><Id>GBP-SONIA</Id></OvernightIndex>", "explicit OvernightIndex overrides"),
+])
+def test_mixed_capfloor_and_irs_guard_precedes_compilation_and_calibration(tmp_path, monkeypatch, setup, override, error):
+    from hashlib import sha256
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_mixed_capfloor_portfolio
+    from ingot.adapters.scenario_inputs import exposure_linear_calibrated as linear
+    ore = tmp_path / "ore.xml"
+    conventions = tmp_path / "conventions.xml"
+    ore.write_text(f"<ORE><Setup>{setup}</Setup></ORE>")
+    conventions.write_text(f"<Conventions>{override}</Conventions>")
+    assembly = SimpleNamespace(entrypoint=ore, source_files={"conventionsFile": conventions},
+        source_sha256={"oreXml": sha256(ore.read_bytes()).hexdigest(),
+                       "conventionsFile": sha256(conventions.read_bytes()).hexdigest()},
+        product_types=("CapFloor", "Swap"), assert_sources_unchanged=lambda: None)
+    monkeypatch.setattr(linear, "assemble_exposure_market", lambda *a, **k: assembly)
+    monkeypatch.setattr(linear, "build_exposure_ccs_calibration_market",
+                        lambda *a, **k: pytest.fail("unsupported source reached calibration"))
+    with pytest.raises(UnsupportedInputError, match=error):
+        compile_mixed_capfloor_portfolio(assembly)
+    with pytest.raises(UnsupportedInputError, match=error):
+        linear.build_exposure_linear_calibrated_run(ore)

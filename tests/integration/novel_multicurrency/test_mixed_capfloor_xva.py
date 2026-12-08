@@ -100,3 +100,17 @@ def test_new_optionlet_and_foreign_irs_cross_product_xva(original_sources,tmp_pa
     assert receipt["complete"]
     assert {"npv.csv","flows.csv","rawcube.csv","netcube.csv","cube.csv.gz",
             "scenariodata.csv.gz","xva.csv"}<=set(receipt["computed_report_files"])
+
+
+def test_mixed_capfloor_irs_rejects_non_at_par_curve_source(original_sources,tmp_path):
+    case=_mixed_stage(original_sources,tmp_path/"changed")
+    entrypoint=case/"Input/ore.xml"
+    tree=ET.parse(entrypoint)
+    ET.SubElement(tree.getroot().find("Setup"),"Parameter",name="useAtParCouponsCurves").text="N"
+    tree.write(entrypoint)
+    result=_execute(case)
+    assert result.returncode!=0
+    assert "useAtParCouponsCurves=N" in result.stdout+result.stderr
+    assert not (case/"Output/npv.csv").exists()
+    receipt=json.loads((case/"Output/ingot_original_report_manifest.json").read_text())
+    assert not receipt["complete"] and receipt["computed_report_files"]==[]

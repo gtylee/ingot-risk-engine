@@ -23,7 +23,10 @@ discount curve; the latter need not be the trade's discount curve. Normal
 absolute-strike bicubic term-vol stripping reuses the existing verified core
 kernel. Dynamic optionlet volatility follows the selected static ConstantVariance
 roll-down on the original volatility clock. Unsupported modes, missing curve
-roles and non-represented contract terms fail closed.
+roles and non-represented contract terms fail closed. The mixed route uses
+standard source index declarations and at-par trade/curve coupons; the
+SHA-bound source guard rejects explicit index overrides and non-at-par modes
+until the full calibration and IRS dependency graph supports them.
 
 The ordinary NPV and cashflow report separately values the identical source
 contracts on today's pricing curves, not the moved, simulated time-zero market.
