@@ -1,0 +1,124 @@
+"""Bind source-configured LGM scenario metadata and aggregation reports."""
+from __future__ import annotations
+
+from datetime import date
+import gzip
+from hashlib import sha256
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import QuantLib as ql
+
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
+from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.exposure.kernels import DiscountedMarkCube
+from ingot.conventions.indices import make_index
+from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_tokens, _day_counter
+from ingot.reports.minimal_setup_simulation import (
+    AggregationScenarioReportValues, render_aggregation_scenario_data_report,
+)
+from ingot.reports.ore_cube import render_ore_serialized_cube
+
+
+def _generator_xml(raw: bytes, process) -> str:
+    aliases = _calendar_name_from_ore_tokens(process.calendar)
+    if aliases is None:
+        raise ValueError("unresolved source process calendar")
+    names = tuple(_calendar(token).name() for token in aliases.split(","))
+    calendar = names[0] if len(names) == 1 else f"JoinHolidays({', '.join(names)})"
+    simulation = ET.Element("Simulation")
+    parameters = ET.SubElement(simulation, "Parameters")
+    source_parameters = ET.fromstring(raw).find("./Parameters")
+    if source_parameters is None:
+        raise ValueError("source simulation parameters are missing")
+    if (source_parameters.findtext("storeFlows", "N").strip().upper() != "N"
+            or source_parameters.findtext("storeCreditStateNPVs", "0").strip() != "0"):
+        raise ValueError("depth-one scenario publication requires no stored flows or credit states")
+    for key, value in (
+        ("Calendar", calendar), ("DayCounter", _day_counter(process.day_counter).name()),
+        ("Grid", process.grid), ("Sequence", process.sequence), ("Seed", str(process.seed)),
+        ("Samples", str(process.samples)), ("Ordering", process.ordering),
+        ("DirectionIntegers", process.direction_integers),
+        ("MporMode", source_parameters.findtext("MporMode", "ActualDate").strip()),
+    ):
+        ET.SubElement(parameters, key).text = value
+    return ET.tostring(simulation, encoding="unicode")
+
+
+def _unique_names(root, path):
+    values = tuple((node.text or "").strip() for node in root.findall(path))
+    if any(not name for name in values) or len(set(values)) != len(values):
+        raise ValueError("aggregation scenario source selection must be unique and nonempty")
+    return values
+
+
+def _pydate(value: ql.Date) -> date:
+    return date(value.year(), value.month(), value.dayOfMonth())
+
+
+def _aggregation_values(market, raw: bytes) -> AggregationScenarioReportValues:
+    paths = market.paths
+    dates = paths.grid.calendar_dates[1:]
+    root = ET.fromstring(raw)
+    names = _unique_names(root, "./Market/AggregationScenarioDataIndices/Index")
+    codes = _unique_names(root, "./Market/AggregationScenarioDataCurrencies/Currency")
+    if set(names) - set(market.projection_curves):
+        raise ValueError("aggregation scenario index is not bound to a selected projection role")
+    values = {}
+    keys = []
+    # ORE AggregationScenarioData keys have type/qualifier sorted ordering.
+    for name in sorted(names):
+        index = make_index(name)
+        rows = []
+        for day in dates:
+            fixing = index.fixingCalendar().adjust(ql.Date.from_date(day), ql.Following)
+            if not index.isValidFixingDate(fixing):
+                raise ValueError(f"configured aggregation index has nonstandard fixing date {name}")
+            value_date = index.valueDate(fixing)
+            maturity = index.maturityDate(value_date)
+            accrual = index.dayCounter().yearFraction(value_date, maturity)
+            rows.append(market.forward_rate(name, day, _pydate(value_date), _pydate(maturity), accrual))
+        keys.append((0, name))
+        values[name] = np.vstack(rows)
+    for currency in sorted(set(codes) - {market.measure_currency}):
+        keys.append((1, currency))
+        values[currency] = np.vstack([
+            market.fx_spot(currency, market.measure_currency, day) for day in dates])
+    keys.append((2, ""))
+    values[""] = paths.numeraires[market.measure_currency][1:]
+    return AggregationScenarioReportValues(
+        dates, paths.path_ids, tuple(keys), tuple(values.items()))
+
+
+def render_lgm_simulation_artifacts(
+    generated: OreExposureGeneratedPaths,
+    market: LgmScenarioMarket,
+    cube: DiscountedMarkCube,
+    assembly: ExposureMarketAssembly,
+    *, process=None,
+) -> tuple[bytes, bytes]:
+    """Bind source-selected LGM paths and serialize their native depth-one cube.
+
+    A source-validated marginal supplies its resolved process metadata, since
+    the strict ordinary model parser rejects active trailing asset factors.
+    In either case raw source hashes and path identities must match.
+    """
+    raw = assembly.source_files["simulationFile"].read_bytes()
+    digest = sha256(raw).hexdigest()
+    paths = market.paths
+    if (assembly.simulation_source.source_sha256 != digest
+            or dict(generated.source_sha256).get("simulation_xml") != digest
+            or generated.scenarios is not paths):
+        raise ValueError("scenario artifacts differ from computed source LGM run")
+    if process is None:
+        process = parse_ore_simulation_model(raw).process
+    if (cube.identity != paths.identity or cube.dates != paths.grid.calendar_dates
+            or len(cube.path_ids) != process.samples or cube.path_ids != paths.path_ids
+            or process.seed != generated.stream_seed
+            or process.day_counter != paths.grid.model_clock):
+        raise ValueError("source LGM simulation reports require the complete configured sample axis")
+    text = render_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
+    aggregation = render_aggregation_scenario_data_report(_aggregation_values(market, raw))
+    return gzip.compress(text.encode("utf-8"), compresslevel=1, mtime=0), aggregation

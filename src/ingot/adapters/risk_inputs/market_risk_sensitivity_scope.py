@@ -17,6 +17,7 @@ from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayo
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_sensitivity import ResolvedSensitivity, resolve_sensitivity
+from ingot.conventions.indices import resolve_index
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,9 +30,11 @@ class MarketRiskSensitivitySelection:
 
 
 def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
-                              needed_pairs: set[frozenset[str]]) -> tuple[
+                              needed_pairs: set[frozenset[str]],
+                              selected_indices: set[str] | None = None) -> tuple[
                                   SensitivityDefinitions, tuple[str, ...], tuple[str, ...]]:
-    """Keep selected discount/spot nodes; retain all omitted inputs in inventory."""
+    """Keep only selected curve/spot nodes; retain omitted inputs in inventory."""
+    selected_indices = set(selected_indices or ())
     source_root = ET.parse(path).getroot()
     if source_root.tag != "SensitivityAnalysis":
         raise UnsupportedSensitivityError("active sensitivity config must have SensitivityAnalysis root")
@@ -72,7 +75,7 @@ def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
             if child.tag in {"ShiftType", "ShiftSize", "ShiftScheme"} and child.get("key"):
                 if child.get("key") != "IR_FD":
                     raise UnsupportedSensitivityError(
-                        f"selected FX-forward discount risk has unsupported keyed override {child.get('key')!r}")
+                        f"selected discount risk has unsupported keyed override {child.get('key')!r}")
                 selected.remove(child)
                 inventory.append(f"DiscountCurves/ccy={currency}/key=IR_FD")
             elif child.tag == "ParConversion":
@@ -82,21 +85,47 @@ def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
         raise UnsupportedSensitivityError("active sensitivity config has no selected discount curve factors")
     scoped_root.append(scoped_discounts)
 
-    fx_section = source_root.find("./FxSpots")
-    if fx_section is None:
-        raise UnsupportedSensitivityError("active sensitivity config has no FxSpots section")
-    scoped_fx = ET.Element("FxSpots")
-    for node in fx_section.findall("./FxSpot"):
-        pair = (node.get("ccypair") or "").strip().upper()
-        pair_key = frozenset((pair[:3], pair[3:])) if len(pair) == 6 else frozenset()
-        if pair_key in needed_pairs:
-            scoped_fx.append(deepcopy(node))
-    if not list(scoped_fx):
-        raise UnsupportedSensitivityError("active sensitivity config has no selected FX spot factors")
-    scoped_root.append(scoped_fx)
-
     prefixes = tuple(f"DiscountCurve/{ccy}" for ccy in selected_currencies)
-    prefixes += tuple(f"FXSpot/{(node.get('ccypair') or '').strip().upper()}" for node in scoped_fx)
+    index_section = source_root.find("./IndexCurves")
+    if selected_indices:
+        if index_section is None:
+            raise UnsupportedSensitivityError("active sensitivity config has no IndexCurves section")
+        scoped_indices = ET.Element("IndexCurves")
+        for node in index_section.findall("./IndexCurve"):
+            index_name = (node.get("index") or "").strip()
+            if index_name not in selected_indices:
+                continue
+            selected = deepcopy(node)
+            for child in tuple(selected):
+                if child.tag in {"ShiftType", "ShiftSize", "ShiftScheme"} and child.get("key"):
+                    if child.get("key") != "IR_FD":
+                        raise UnsupportedSensitivityError(
+                            f"selected projection risk has unsupported keyed override {child.get('key')!r}")
+                    selected.remove(child)
+                    inventory.append(f"IndexCurves/index={index_name}/key=IR_FD")
+                elif child.tag == "ParConversion":
+                    selected.remove(child)
+            scoped_indices.append(selected)
+        if not list(scoped_indices):
+            raise UnsupportedSensitivityError("active sensitivity config has no selected index-curve factors")
+        scoped_root.append(scoped_indices)
+        prefixes += tuple(f"IndexCurve/{index}" for index in selected_indices)
+
+    if needed_pairs:
+        fx_section = source_root.find("./FxSpots")
+        if fx_section is None:
+            raise UnsupportedSensitivityError("active sensitivity config has no FxSpots section")
+        scoped_fx = ET.Element("FxSpots")
+        for node in fx_section.findall("./FxSpot"):
+            pair = (node.get("ccypair") or "").strip().upper()
+            pair_key = frozenset((pair[:3], pair[3:])) if len(pair) == 6 else frozenset()
+            if pair_key in needed_pairs:
+                scoped_fx.append(deepcopy(node))
+        if not list(scoped_fx):
+            raise UnsupportedSensitivityError("active sensitivity config has no selected FX spot factors")
+        scoped_root.append(scoped_fx)
+        prefixes += tuple(f"FXSpot/{(node.get('ccypair') or '').strip().upper()}"
+                          for node in scoped_fx)
     cross_source = source_root.find("./CrossGammaFilter")
     if cross_source is not None:
         selected_cross = ET.Element("CrossGammaFilter")
@@ -120,18 +149,25 @@ def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
 def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
                                           request: RunRequest,
                                           needed_pairs: set[frozenset[str]],
-                                          needed_currencies: set[str]
+                                          needed_currencies: set[str],
+                                          needed_indices: set[str] | None = None
                                           ) -> MarketRiskSensitivitySelection:
+    needed_indices = set(needed_indices or ())
     definitions, families, inventory = _parse_scoped_sensitivity(
-        Path(path), needed_currencies, needed_pairs)
+        Path(path), needed_currencies, needed_pairs, needed_indices)
     source_spots = {spot.risk_pair: spot for spot in audit.spots}
     selected_spots: dict[frozenset[str], object] = {}
     selected_discounts: dict[str, object] = {}
+    selected_indices: dict[str, object] = {}
     for shift in definitions.shifts:
         if shift.family == "DiscountCurves":
             if shift.qualifier in selected_discounts:
                 raise UnsupportedSensitivityError("duplicate selected discount risk entry")
             selected_discounts[shift.qualifier] = shift
+        elif shift.family == "IndexCurves":
+            if shift.qualifier in selected_indices:
+                raise UnsupportedSensitivityError("multiple selected index curves cover one projection dependency")
+            selected_indices[shift.qualifier] = shift
         elif shift.family == "FxSpots":
             pair = frozenset((shift.qualifier[:3].upper(), shift.qualifier[3:].upper()))
             if pair in selected_spots:
@@ -147,19 +183,22 @@ def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
         raise UnsupportedSensitivityError(
             f"active sensitivity config lacks a discount curve node for {sorted(missing_currencies)[0]}")
     if definitions.use_spreaded_term_structures or definitions.par_sensi_remove_fixing is not None:
-        raise UnsupportedSensitivityError("global sensitivity controls alter the selected FX valuation context")
+        raise UnsupportedSensitivityError("global sensitivity controls alter the selected valuation context")
     if definitions.par_conversion_matrix_regularisation != "Silent":
-        raise UnsupportedSensitivityError("non-default par conversion regularisation is outside this FX scope")
+        raise UnsupportedSensitivityError("non-default par conversion regularisation is outside this node-risk scope")
 
     rate_keys = tuple(RiskFactorKey("DISCOUNT_CURVE", currency, {"pillar": tenor})
                       for currency, shift in selected_discounts.items() for tenor in shift.tenors)
-    _role, curve_ids, _forwards, _spots = _selected_mappings(request, risk_factor_keys=rate_keys)
+    projection_keys = tuple(RiskFactorKey("INDEX_CURVE", index, {"tenor": tenor})
+                            for index, shift in selected_indices.items() for tenor in shift.tenors)
+    _role, curve_ids, forward_ids, _spots = _selected_mappings(
+        request, risk_factor_keys=rate_keys + projection_keys)
     missing_curves = needed_currencies.difference(curve_ids)
     if missing_curves:
         raise UnsupportedInputError(
             f"selected pricing configuration has no discount curve for {sorted(missing_curves)[0]}")
 
-    selected_shifts = list(selected_discounts.values())
+    selected_shifts = [*selected_discounts.values(), *selected_indices.values()]
     registry_definitions = []
     layout_entries = []
     for currency, shift in selected_discounts.items():
@@ -169,6 +208,26 @@ def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
                 key, "zero_rate", "decimal", currency, "interest_rate",
                 BuiltNodeKey(f"discount-curve/{curve_ids[currency]}/{currency}/{tenor}")))
             layout_entries.append(ORELayoutEntry(OREFactorLabel("DiscountCurve", currency, position), key))
+
+    missing_indices = needed_indices.difference(selected_indices)
+    if missing_indices:
+        raise UnsupportedSensitivityError(
+            f"active sensitivity config lacks an index curve node for {sorted(missing_indices)[0]}")
+    for index, shift in selected_indices.items():
+        curve_id = forward_ids.get(index)
+        if not curve_id:
+            raise UnsupportedInputError(
+                f"selected pricing configuration has no forwarding curve for {index}")
+        try:
+            currency = resolve_index(index).currency
+        except ValueError as exc:
+            raise UnsupportedInputError(f"selected index {index!r} has unsupported conventions") from exc
+        for position, tenor in enumerate(shift.tenors):
+            key = RiskFactorKey("INDEX_CURVE", index, {"tenor": tenor})
+            registry_definitions.append(RiskFactorDefinition(
+                key, "zero_rate", "decimal", currency, "interest_rate",
+                BuiltNodeKey(f"index-curve/{curve_id}/{index}/{tenor}")))
+            layout_entries.append(ORELayoutEntry(OREFactorLabel("IndexCurve", index, position), key))
 
     selected_pairs = []
     for source_shift in selected_spots.values():
@@ -184,7 +243,7 @@ def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
         selected_shifts.append(source_shift)
         selected_pairs.append(pair_text)
 
-    layout_version = "market-risk-rates-fx-scope-v1"
+    layout_version = "market-risk-configured-nodes-v1"
     registry = RiskFactorRegistry(registry_definitions,
                                   (ORELayout(layout_version, layout_entries),))
     scoped = replace(definitions, shifts=tuple(selected_shifts))

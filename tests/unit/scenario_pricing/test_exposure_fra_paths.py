@@ -16,6 +16,10 @@ from ingot.adapters.scenario_inputs.exposure_product_closeout import (
     fra_closeout_inputs, closeout_with_selected_csa,
     domestic_bank_account_numeraire,
 )
+from ingot.adapters.scenario_inputs.exposure_endpoint_xva import (
+    build_endpoint_xva_report, read_ore_netting_assignments,
+)
+from ingot.exposure import CreditInputs
 from ingot.collateral import CsaTerms, CloseoutSchedule, MarginEventSchedule
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
 from ingot.simulation.grid import SimulationGrid
@@ -119,6 +123,29 @@ def test_original_fra_path_values_feed_resolved_active_csa_closeout():
     assert result.frozen_collateral[0] == pytest.approx((frozen,) * len(expected))
     assert result.currency == "EUR"
     assert result.identity == values.identity
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_original_fra_path_values_feed_endpoint_xva_report():
+    source, curves, models, paths = _case(0.1, 16)
+    values = _price_fra(source, paths, curves, models)
+    portfolio = source.market.entrypoint.parent / "portfolio_fra.xml"
+    assignments = read_ore_netting_assignments(
+        portfolio, tuple(source.npv_eur),
+        expected_sha256=source.market.source_sha256["portfolioFile"],
+    )
+    dates = (values.dates[0], values.dates[len(values.dates)//2])
+    credit = CreditInputs(
+        dates, (1.0, 0.96), (1.0, 0.98), 0.4, 0.4,
+        paths.grid.model_clock, "synthetic:test-only",
+    )
+    report = build_endpoint_xva_report(
+        values, paths, assignments, credit,
+        netting_set=assignments.netting_sets[0], fra_source=source,
+    )
+    assert report.adjustment.cva == pytest.approx(sum(report.cva_by_interval), abs=1e-10)
+    assert report.adjustment.dva == pytest.approx(sum(report.dva_by_interval), abs=1e-10)
+    assert report.scope == "supplied_paths_uncollateralized_endpoint_no_mpor"
 
 
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")

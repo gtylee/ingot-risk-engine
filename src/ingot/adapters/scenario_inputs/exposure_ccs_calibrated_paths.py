@@ -243,6 +243,7 @@ def _resolve_exposure_ccs_model_market(
             assembly.entrypoint, calibrated_rate_params=rate_params,
             calibrated_fx_factors=fx_factors,
             calibration_source_sha256=market.source_sha256,
+            rates_fx_marginal=market.rates_fx_marginal,
         )
         # ORE calibrates the LGM parameters on lgmcalibration curves, then
         # CrossAssetModelBuilder relinks the finished model to the simulation

@@ -74,14 +74,17 @@ class ScenarioCurveGrid:
         node_discounts: np.ndarray,
         day_counter: ql.DayCounter,
         *,
+        asof: date,
         allow_extrapolation: bool,
     ) -> np.ndarray:
         """Interpolate pathwise discounts on a curve rebuilt at valuation date.
 
         Each row of ``node_discounts`` is ``P(t,t)`` followed by the model
-        implied values at ``valuation_date + tenor``. Log-linear interpolation
-        is done in the selected market curve's day-count coordinate, matching
-        ScenarioSimMarket's curve reconstruction after the model curve moves.
+        implied values at ``valuation_date + tenor``. ScenarioSimMarket
+        creates its interpolation-time vector once from the initial as-of
+        tenor dates; only the quotes and curve reference date move. Preserve
+        that vector rather than recomputing the tenor year fractions at each
+        scenario date (which changes month lengths and leap-year fractions).
         """
         dates = self.node_dates(valuation_date)
         values = np.asarray(node_discounts, dtype=float)
@@ -89,14 +92,15 @@ class ScenarioCurveGrid:
                 or not np.isfinite(values).all() or np.any(values <= 0.0)
                 or not np.allclose(values[:, 0], 1.0, rtol=0.0, atol=1e-14)):
             raise ValueError("moving curve nodes must be a positive path-by-tenor discount matrix")
-        if maturity_date < valuation_date:
+        if maturity_date < valuation_date or valuation_date < asof:
             raise ValueError("moving curve maturity must not precede its valuation date")
-        ql_dates = tuple(ql.Date(day.day, day.month, day.year) for day in dates)
-        origin = ql_dates[0]
-        times = np.asarray([float(day_counter.yearFraction(origin, item))
+        ql_dates = tuple(ql.Date(day.day, day.month, day.year)
+                         for day in self.node_dates(asof))
+        times = np.asarray([float(day_counter.yearFraction(ql_dates[0], item))
                             for item in ql_dates], dtype=float)
         target = float(day_counter.yearFraction(
-            origin, ql.Date(maturity_date.day, maturity_date.month, maturity_date.year)))
+            ql.Date(valuation_date.day, valuation_date.month, valuation_date.year),
+            ql.Date(maturity_date.day, maturity_date.month, maturity_date.year)))
         if (not np.isfinite(times).all() or np.any(np.diff(times) <= 0.0)
                 or not np.isfinite(target) or target < 0.0):
             raise ValueError("moving curve tenor coordinates must strictly increase")

@@ -235,17 +235,47 @@ as-of; that produced the large mismatch.
 
 With the corrected source sampling and both curve roles rebuilt, common raw
 repricing gives -37.052624 EUR for `SWAP_EUR` and 164,622.830859 EUR for
-`SWAP_EUR_12Y`. Residuals against saved Sensi bases are +294.437376 EUR and
--98.629141 EUR, so the swap base gate remains open. ORE's `IborCoupon` forecasts
-through `IborIndex::forecastFixing` with the coupon's fixing value date, fixing
-end date and spanning time. INGOT's current at-par cashflow evaluator uses the
-contractual accrual-period discount ratio; its coupon dates and forward formula
-still need to reconcile against that ORE path before publishing node risk.
+`SWAP_EUR_12Y`. Residuals against the older saved Sensi bases are +294.437376 EUR and
+-98.629141 EUR. A fresh, independently staged native run establishes that
+these saved values are stale for the pinned source and executable, not
+residuals in the current selected swap valuation.
+
+The fresh native comparison uses ORE source `bf423b2bfe863914618ff8062a28c58038a0d0ab`
+and executable SHA-256 `4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4`.
+Only the scratch native copy's portfolio selection and two analytic controls
+(`curves.active=N`, `sensitivity.parSensitivity=N`) change.
+The original `ore_sensi.xml` SHA-256 is
+`7212da4215ee52006c6986cc1d4996c04acaf4bcfb057b23a527d4f9839d14a7`.
+The source pricing/sensitivity market, curve definitions, fixing history,
+simulation grid, quote inputs and shifts are unchanged. INGOT consumes the
+unmodified entrypoint from a separate raw-input-only copy. Native outputs
+are used solely for comparison.
+
+| Source trade | INGOT Sensi base (EUR) | Fresh native (EUR) | Published raw rows | Published cross rows |
+| --- | ---: | ---: | ---: | ---: |
+| SWAP_EUR | -37.052624125 | -37.05 | 25 | 79 |
+| SWAP_EUR_12Y | 164622.830858664 | 164622.83 | 21 | 65 |
+
+All 46 published raw deltas and gammas and all 144 published cross-gammas
+reconcile to native's two-decimal reporting precision (maximum absolute
+differences EUR 0.004878, 0.004627 and 0.004994 respectively). The 18
+unpublished raw factors are exactly zero. All unpublished cross pairs are
+below the source publication threshold of EUR 0.000001. This is fresh
+source-bound evidence for these two vanilla swaps and their 32 configured
+discount/projection nodes, not the full mixed-asset MarketRisk gate.
+
+Reproduce with
+`INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_rates.py`
+and set `INGOT_PINNED_ENGINE_SOURCE` and `INGOT_ORE_EXECUTABLE` if the defaults
+do not locate the pinned source and executable. The native run took 2.70s
+wall time on the measured machine. The old saved report remains unchanged
+and is not an acceptance reference for this slice.
 
 The configured par instruments also need their source-bound OIS, IRS, FXF and
 cross-currency basis builders wired into the existing Jacobian/conversion
 kernels. Zero-node sensitivity and par-node sensitivity remain separate;
-neither swap sensitivity nor par/Jacobian output is claimed here.
+raw swap risk is validated above; par/Jacobian and complete original entrypoint
+report publication are still out of scope.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not

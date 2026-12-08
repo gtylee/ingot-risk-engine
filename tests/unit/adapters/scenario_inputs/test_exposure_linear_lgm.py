@@ -1,0 +1,98 @@
+"""Raw original source LGM marginal integration and full Sobol dimension checks."""
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import pytest
+
+from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
+from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
+    build_original_exposure_linear_lgm_xva,
+)
+from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.report_inputs.exposure_linear_lgm_reports import render_original_exposure_linear_lgm_reports
+from ingot.errors import UnsupportedInputError
+from ingot.simulation.sobol_bridge import SobolBridgeStream
+from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
+
+SOURCE = Path.home() / "Documents/Engine/Examples/Exposure/Input"
+
+
+def test_sobol_prefix_is_full_dimensional_not_reduced_stream():
+    retained = ("IR:CAD", "IR:AUD", "FX:AUDCAD")
+    full = retained + ("EQ:equity", "COM:commodity")
+    times = (0.0, 0.25, 0.5, 1.0)
+    ids = tuple(range(8))
+    stream = SobolBridgeStream(7, times, retained, ids, "domestic_cross_asset",
+                               full_factor_order=full)
+    oracle = SobolBridgeStream(7, times, full, ids, "domestic_cross_asset")
+    reduced = SobolBridgeStream(7, times, retained, ids, "domestic_cross_asset")
+    draws = stream.draws()
+    assert np.array_equal(draws, oracle.draws()[:, :len(retained), :])
+    assert not np.array_equal(draws, reduced.draws())
+
+    matrix = np.array([[2, .2, -.1, 0, 0], [.2, 1, .3, .4, 0],
+                       [-.1, .3, 2, .2, -.1], [0, .4, .2, 1, .15],
+                       [0, 0, -.1, .15, 1]])
+    full_factor = _ore_exact_covariance_factor(matrix)
+    prefix_factor = _ore_exact_covariance_factor(matrix[:3,:3])
+    np.testing.assert_array_equal(full_factor[:3,:3], prefix_factor)
+    np.testing.assert_array_equal(full_factor[:3,3:], 0.0)
+    np.testing.assert_allclose((full_factor @ oracle.draws()[0])[:3],
+                               prefix_factor @ draws[0], atol=1e-15, rtol=0)
+    with pytest.raises(ValueError, match="prefix"):
+        SobolBridgeStream(7, times, retained, ids, "domestic_cross_asset",
+                          full_factor_order=full[::-1])
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original source unavailable")
+def test_original_model_projection_retains_full_dimensions_and_rejects_unsupported():
+    raw = (SOURCE / "simulation.xml").read_bytes()
+    projection = resolve_rates_fx_marginal(raw)
+    assert len(projection.model.cross_asset.factor_order) == 9
+    assert len(projection.full_factor_order) == 12
+    assert len(projection.ignored_inactive_correlations) == 2
+    assert len(projection.omitted_factors) == 3
+    with pytest.raises(UnsupportedInputError, match="unsupported factor"):
+        load_ore_exposure_model(SOURCE / "ore_fx.xml")
+
+    root = ET.fromstring(raw)
+    node = ET.SubElement(root.find("./CrossAssetModel"), "CreditNames")
+    ET.SubElement(node, "CreditName").text = "BANK"
+    with pytest.raises(ValueError, match="active CreditNames"):
+        resolve_rates_fx_marginal(ET.tostring(root))
+
+
+@pytest.mark.parametrize("case,trade_count,net_count", [
+    ("fx", 3, 1), ("capfloor", 3, 2), ("fra", 4, 1),
+])
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original source unavailable")
+def test_original_rates_fx_calibrates_and_integrates_static_credit(case, trade_count, net_count):
+    run = build_original_exposure_linear_lgm_xva(SOURCE / f"ore_{case}.xml", path_count=8)
+    generated = run.source.calibrated_run.generated_paths
+    assert len(generated.full_factor_order) == 12
+    assert len(generated.factor_order) == 9
+    assert generated.stream_seed == 42
+    assert len(run.raw_cube.dates) == 82
+    assert len(run.raw_cube.trade_ids) == trade_count
+    assert len(run.profiles_by_netting_set) == net_count
+    assert len(run.raw_cube.path_ids) == 8
+    assert np.allclose(np.asarray(run.raw_cube.marks)[:, :, 0],
+                       np.asarray(run.raw_cube.marks)[:, 0:1, 0], rtol=0, atol=1e-9)
+    assert all(v.cva >= 0 and v.dva >= 0 for v in run.adjustments_by_netting_set.values())
+    assert run.requested_adjustments == ("CVA",)
+    if case == "fra":
+        assert run.computed_adjustments == (
+            "CVA", "DVA", "FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP",
+            "FBAexAllSP", "FCAexAllSP")
+        assert any(value["FBA"] > 0 for value in run.funding_by_netting_set.values())
+    else:
+        assert run.computed_adjustments == ("CVA",)
+        assert all(value["FBA"] == 0 for value in run.funding_by_netting_set.values())
+    reports = render_original_exposure_linear_lgm_reports(run)
+    assert "xva.csv" in reports
+    assert all(f"exposure_trade_{key}.csv" in reports for key in run.raw_cube.trade_ids)
+    if case == "fx":
+        assert len(run.excluded_expired_trades) == 2
+    else:
+        assert not run.excluded_expired_trades

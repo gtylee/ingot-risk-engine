@@ -17,6 +17,7 @@ from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import (
     ExposureCCSDiagnostic,
     price_original_exposure_ccs,
 )
+from ingot.conventions.indices import make_index
 from ingot.products.ccs import (
     CCSContract,
     CCSContractBook,
@@ -219,7 +220,10 @@ def _additional_results(
     start_date = min(coupon.accrual_start for coupon in contract.coupons)
     put("startDate", "string", start_date.isoformat())
     put("isdaAssetClass", "string", "Interest Rate")
-    put("isdaBaseProduct", "string", "Cross Currency")
+    # Native Swap::build sets taxonomy before classifying leg currencies;
+    # the initial isXCCY_ flag is false. Preserve that report wire contract,
+    # not the initial label as the pricing-engine product classification.
+    put("isdaBaseProduct", "string", "IR Swap")
     subtype = "Basis" if set(source_leg_types.values()) == {"Floating"} else "Fixed Float"
     put("isdaSubProduct", "string", subtype)
     put("isdaTransaction", "string", "")
@@ -251,7 +255,7 @@ def _additional_results(
         put(f"currentNotional[{label}]", "double", notional)
         put(f"rate[{label}]", "double", coupon_flow.rate)
         if coupon.index is not None:
-            put(f"index[{label}]", "string", coupon.index)
+            put(f"index[{label}]", "string", make_index(coupon.index).name())
             put(f"spread[{label}]", "double", coupon.spread)
 
         original_coupons = [c for c in contract.coupons if c.leg_no == leg_no]

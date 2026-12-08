@@ -4,9 +4,44 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun, _RUN_SCOPE
-from ingot.reports.exposure import rows_from_raw_profile
+from ingot.exposure.kernels import CreditInputs, NettingAssignments
+from ingot.reports.exposure import rows_from_deflated_profile
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
+from ingot.reports.native_exposure_xva import (
+    NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
+)
 from ingot.reports.xva import XVA_FIELDS, XvaRow
+
+
+def render_original_exposure_ccs_native_reports(
+    run: ExposureCCSXvaRun, credit: CreditInputs,
+) -> Mapping[str, str]:
+    """Bind raw source-validated CCS CVA results to generic native reports."""
+    if (not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE
+            or run.requested_adjustments != ("CVA",)
+            or not isinstance(credit, CreditInputs)
+            or credit.provenance != run.credit_provenance):
+        raise ValueError("native-compatible CCS reports require source-bound CVA-only results")
+    contracts = run.trade_book.contracts
+    assignments = NettingAssignments(run.discounted_cube.trade_ids,
+                                    tuple(contract.netting_set for contract in contracts))
+    maturities = {
+        contract.trade_id: max(flow.payment_date for flow in
+                               (*contract.coupons, *contract.principal_events))
+        for contract in contracts
+    }
+    inputs = NativeInactiveCsaXvaReportInputs(
+        discounted_cube=run.discounted_cube, assignments=assignments,
+        profiles_by_netting_set=run.profiles_by_netting_set,
+        profiles_by_trade=run.profiles_by_trade,
+        netting_maturities={run.netting_set: run.portfolio_maturity},
+        trade_maturities=maturities,
+        discount_factors=run.base_currency_discount_factors,
+        discount_reference=run.base_currency_discount_reference,
+        credit_by_netting_set={run.netting_set: credit},
+        active_adjustments=run.requested_adjustments,
+    )
+    return render_native_inactive_csa_xva_reports(inputs)
 
 
 def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[str, str]:
@@ -15,7 +50,7 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
         raise TypeError("source-bound CCS zero-MPOR XVA result is required")
     profile = run.profiles_by_netting_set[run.netting_set]
     asof = profile.dates[0]
-    net_rows, basel = rows_from_raw_profile(
+    net_rows, basel = rows_from_deflated_profile(
         profile, discount_factors=run.base_currency_discount_factors,
         discount_reference=run.base_currency_discount_reference,
         contract_maturity=run.portfolio_maturity, key=run.netting_set,
@@ -23,7 +58,7 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
     )
     trade_rows = {}
     for trade_id, trade_profile in run.profiles_by_trade.items():
-        rows, _ = rows_from_raw_profile(
+        rows, _ = rows_from_deflated_profile(
             trade_profile, discount_factors=run.base_currency_discount_factors,
             discount_reference=run.base_currency_discount_reference,
             contract_maturity=run.portfolio_maturity, key=trade_id, netting=False,
@@ -64,4 +99,4 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
     )
 
 
-__all__ = ["render_original_exposure_ccs_xva_reports"]
+__all__ = ["render_original_exposure_ccs_native_reports", "render_original_exposure_ccs_xva_reports"]

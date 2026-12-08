@@ -9,7 +9,7 @@ import pytest
 
 from ingot.adapters.scenario_inputs.ore_mpor_artifact import (
     OreMporPredecessorCubes, build_ore_mpor_artifact_lineage,
-    expected_cube_source_hashes,
+    expected_cube_source_hashes, numerical_content_sha256,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_xva import build_ore_mpor_predecessor_xva
 from ingot.errors import UnsupportedInputError
@@ -31,6 +31,9 @@ def _lineage(run, cubes, *, source_sha256=None, generated=None):
         daily_dates=cubes.lineage.daily_dates,
         trade_ids=cubes.grid_raw.trade_ids,
         assignments=cubes.assignments,
+        numerical_content_sha256=numerical_content_sha256(
+            cubes.grid_raw, cubes.grid_deflated, cubes.daily_raw,
+            cubes.daily_deflated, cubes.daily_numeraires),
     )
 
 
@@ -39,7 +42,7 @@ def test_generated_cube_carries_full_source_model_axis_lineage(predecessor_run_a
     lineage = cubes.lineage
     lineage.assert_compatible(run, cubes)
 
-    assert lineage.schema_version == "ore-mpor-predecessor-cubes-v1"
+    assert lineage.schema_version == "ore-mpor-predecessor-cubes-v2"
     assert lineage.scenario_identity == run.generated.scenarios.identity
     assert lineage.scenario_identity.path_ids == cubes.grid_raw.path_ids
     assert lineage.grid_dates == run.generated.scenarios.grid.calendar_dates
@@ -92,6 +95,20 @@ def test_consumer_rejects_cube_with_different_factor_order(predecessor_run_and_c
         build_ore_mpor_predecessor_xva(
             run, netting_set_id="CPTY_A", cubes=changed_cubes,
         )
+
+
+def test_consumer_rejects_changed_numeric_marks_with_identical_axes(predecessor_run_and_cubes):
+    run, cubes = predecessor_run_and_cubes
+    altered_marks = tuple(
+        tuple((path[0] + (1.0 if trade_index == 0 and path_index == 0 else 0.0), *path[1:])
+              for path_index, path in enumerate(trade))
+        for trade_index, trade in enumerate(cubes.daily_raw.marks)
+    )
+    altered_raw = replace(cubes.daily_raw, marks=altered_marks)
+    assert altered_raw.dates == cubes.daily_raw.dates
+    assert altered_raw.path_ids == cubes.daily_raw.path_ids
+    with pytest.raises(ValueError, match="lineage"):
+        replace(cubes, daily_raw=altered_raw)
 
 
 def test_terminal_closeout_omission_and_unsupported_analytics_are_reported(

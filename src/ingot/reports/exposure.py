@@ -52,7 +52,7 @@ def _render(asof: date, maturity: date, reporting_currency: str, rows: Sequence[
         values = []
         for field in fields:
             value = number(row.values[field], field, nonnegative=field != "ExpectedCollateral")
-            precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else None
+            precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else 0
             values.append(format_number(value, precision))
         output.append((key, row.date.isoformat(), format_number(time, 6), *values))
     for key, group in grouped.items():

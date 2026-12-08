@@ -6,15 +6,38 @@ from datetime import date, timedelta
 from hashlib import sha256
 import json
 
+import numpy as np
+
 from ingot.exposure.kernels import DiscountedMarkCube, NumerairePaths, TradeMarkCube
 from ingot.scenario_identity import ScenarioIdentity
 
 
-SCHEMA_VERSION = "ore-mpor-predecessor-cubes-v1"
+SCHEMA_VERSION = "ore-mpor-predecessor-cubes-v2"
 
 
 def _digest(value: object) -> str:
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def numerical_content_sha256(
+    grid_raw: TradeMarkCube, grid_deflated: DiscountedMarkCube,
+    daily_raw: TradeMarkCube, daily_deflated: DiscountedMarkCube,
+    daily_numeraires: NumerairePaths,
+) -> str:
+    """Hash canonical float64 bytes for every published numerical path array."""
+    digest = sha256()
+    for name, values in (
+        ("grid_raw", grid_raw.marks),
+        ("grid_deflated", grid_deflated.values),
+        ("daily_raw", daily_raw.marks),
+        ("daily_deflated", daily_deflated.values),
+        ("daily_numeraires", daily_numeraires.values),
+    ):
+        digest.update(name.encode("ascii") + b"\0")
+        array = np.asarray(values, dtype=">f8", order="C")
+        digest.update(np.asarray(array.shape, dtype=">u8").tobytes())
+        digest.update(array.tobytes(order="C"))
+    return digest.hexdigest()
 
 
 def expected_cube_source_hashes(run) -> tuple[tuple[str, str], ...]:
@@ -79,6 +102,7 @@ class OreMporArtifactLineage:
     curve_fingerprints: tuple[tuple[str, str], ...]
     source_sha256: tuple[tuple[str, str], ...]
     configuration_sha256: str
+    numerical_content_sha256: str
     artifact_sha256: str
 
     def __post_init__(self) -> None:
@@ -115,6 +139,7 @@ class OreMporArtifactLineage:
                 or any(len({key for key, _ in pairs}) != len(pairs)
                        for pairs in (model_hashes, curve_hashes, source_hashes))
                 or not self._is_sha256(self.configuration_sha256)
+                or not self._is_sha256(self.numerical_content_sha256)
                 or not self._is_sha256(self.artifact_sha256)):
             raise ValueError("MPOR predecessor artifact lineage is incomplete or malformed")
         object.__setattr__(self, "grid_dates", grid_dates)
@@ -146,6 +171,9 @@ class OreMporArtifactLineage:
             daily_dates=expected_daily_dates(grid_dates),
             trade_ids=tuple(cubes.grid_raw.trade_ids),
             assignments=tuple(cubes.assignments),
+            numerical_content_sha256=numerical_content_sha256(
+                cubes.grid_raw, cubes.grid_deflated, cubes.daily_raw,
+                cubes.daily_deflated, cubes.daily_numeraires),
         )
         if self != expected:
             raise ValueError("MPOR cube lineage does not match the consumer's source/configuration")
@@ -172,6 +200,7 @@ def build_ore_mpor_artifact_lineage(
     run, source_sha256: tuple[tuple[str, str], ...], *,
     grid_dates: tuple[date, ...], daily_dates: tuple[date, ...],
     trade_ids: tuple[str, ...], assignments: tuple[tuple[str, str], ...],
+    numerical_content_sha256: str,
 ) -> OreMporArtifactLineage:
     generated = run.generated
     scenarios = generated.scenarios
@@ -207,6 +236,7 @@ def build_ore_mpor_artifact_lineage(
         "curve_fingerprints": tuple(sorted(scenarios.curve_fingerprints.items())),
         "source_sha256": sources,
         "configuration_sha256": configuration_sha256,
+        "numerical_content_sha256": numerical_content_sha256,
         "artifact_sha256": "",
     }
     values["artifact_sha256"] = _artifact_digest_values(values)
@@ -258,7 +288,10 @@ class OreMporPredecessorCubes:
                 or self.lineage.daily_dates != self.daily_numeraires.dates
                 or self.lineage.trade_ids != self.grid_raw.trade_ids
                 or self.lineage.assignments != assignments
-                or self.lineage.source_sha256 != sources):
+                or self.lineage.source_sha256 != sources
+                or self.lineage.numerical_content_sha256 != numerical_content_sha256(
+                    self.grid_raw, self.grid_deflated, self.daily_raw,
+                    self.daily_deflated, self.daily_numeraires)):
             raise ValueError("predecessor cube source lineage or provenance is inconsistent")
         object.__setattr__(self, "assignments", assignments)
         object.__setattr__(self, "source_sha256", sources)
@@ -281,6 +314,7 @@ def _artifact_digest(lineage: OreMporArtifactLineage) -> str:
         "curve_fingerprints": lineage.curve_fingerprints,
         "source_sha256": lineage.source_sha256,
         "configuration_sha256": lineage.configuration_sha256,
+        "numerical_content_sha256": lineage.numerical_content_sha256,
     })
 
 
@@ -310,6 +344,7 @@ def _artifact_digest_values(values: dict[str, object]) -> str:
         "curve_fingerprints": [list(value) for value in values["curve_fingerprints"]],
         "source_sha256": [list(value) for value in values["source_sha256"]],
         "configuration_sha256": values["configuration_sha256"],
+        "numerical_content_sha256": values["numerical_content_sha256"],
     }
     return _digest(payload)
 
@@ -317,5 +352,6 @@ def _artifact_digest_values(values: dict[str, object]) -> str:
 __all__ = [
     "OreMporArtifactLineage", "OreMporPredecessorCubes", "SCHEMA_VERSION",
     "build_ore_mpor_artifact_lineage", "expected_cube_source_hashes",
+    "numerical_content_sha256",
     "expected_trade_assignments",
 ]

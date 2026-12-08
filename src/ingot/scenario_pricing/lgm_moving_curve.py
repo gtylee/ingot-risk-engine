@@ -50,26 +50,34 @@ class MovingLgmCurveGrid:
         self.conditional_discount_curves = conditional_discount_curves
         self.conditional_projection_curves = conditional_projection_curves
         self.grid = grid
-        self._cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, int, int, bool], np.ndarray] = OrderedDict()
 
     def _binding(self, currency: str, curve: object | None) -> _CurveBinding:
         code = currency.upper()
         if curve is None:
             return self.discount_curves[code]
         for key, binding in self.discount_curves.items():
-            if binding.currency == code and (
-                    curve is binding.curve or curve is self.conditional_discount_curves.get(key)):
+            if binding.currency == code and curve is self.conditional_discount_curves.get(key):
                 return binding
         for key, binding in self.projection_curves.items():
-            if binding.currency == code and (
-                    curve is binding.curve or curve is self.conditional_projection_curves.get(key)):
+            if binding.currency == code and curve is self.conditional_projection_curves.get(key):
                 return binding
+        discount = self.discount_curves[code]
+        projections = [binding for binding in self.projection_curves.values()
+                       if binding.currency == code and curve is binding.curve]
+        if curve is discount.curve:
+            if projections:
+                raise ValueError("shared source curve requires an explicit conditional role view")
+            return discount
+        if projections:
+            return projections[0]
         raise ValueError(f"curve is not a selected ScenarioSimMarket role for {code}")
 
     @staticmethod
-    def _source_discount(curve: object, value_date: date, time: float) -> float:
-        discount_at_date = getattr(curve, "discount_at_date", None)
-        value = discount_at_date(value_date) if callable(discount_at_date) else curve.discount(time)
+    def _source_discount(term_structure: object, time: float) -> float:
+        # Native implied curves pass numeric relative time into the target
+        # term structure, even if its own date clock differs from the model.
+        value = term_structure.discount(time, term_structure.allowsExtrapolation())
         result = float(value)
         if not isfinite(result) or result <= 0.0:
             raise ValueError("conditional bond source discounts must be finite and positive")
@@ -80,16 +88,18 @@ class MovingLgmCurveGrid:
         grid = self.grid
         if grid is None:
             raise ValueError("moving curve nodes require a configured scenario grid")
-        key = (id(binding.curve), row)
+        projection = any(binding is candidate for candidate in self.projection_curves.values())
+        key = (binding.currency, id(binding.curve), row, projection)
         cached = self._cache.get(key)
         if cached is not None:
             self._cache.move_to_end(key)
             return cached
-        source = binding.curve
+        model_curves = dict(self.spec.rate_curves)
+        source = binding.curve if projection else model_curves[binding.currency]
         source_term = getattr(source, "term_structure", None)
         if source_term is None:
             raise ValueError(f"selected curve lacks its source term structure: {binding.reference}")
-        domestic = self.discount_curves[self.spec.domestic_currency].curve
+        domestic = model_curves[self.spec.domestic_currency]
         domestic_term = getattr(domestic, "term_structure", None)
         if domestic_term is None:
             raise ValueError("selected domestic simulation curve lacks its QuantLib day counter")
@@ -101,19 +111,19 @@ class MovingLgmCurveGrid:
             self.paths.identity.clock_reference_date.year,
         )
         curve_time = time
-        if any(binding is candidate for candidate in self.projection_curves.values()):
+        if projection:
             curve_time = float(generator_clock.yearFraction(q_asof, q_valuation))
 
         model = LGM1F(dict(self.spec.rate_params)[binding.currency])
         state = self.paths.rate_states[binding.currency][row]
-        p0_t = self._source_discount(source, valuation_date, curve_time)
+        p0_t = self._source_discount(source_term, curve_time)
         h_t, zeta_t = model.H(curve_time), model.zeta(curve_time)
         nodes = [np.ones(len(self.paths.path_ids), dtype=float)]
         for maturity_date in grid.node_dates(valuation_date)[1:]:
             q_maturity = ql.Date(
                 maturity_date.day, maturity_date.month, maturity_date.year)
             maturity = curve_time + generator_clock.yearFraction(q_valuation, q_maturity)
-            p0_maturity = self._source_discount(source, maturity_date, maturity)
+            p0_maturity = self._source_discount(source_term, maturity)
             h_maturity = model.H(maturity)
             nodes.append(np.asarray(
                 (p0_maturity / p0_t)
@@ -150,7 +160,8 @@ class MovingLgmCurveGrid:
         return grid.interpolate_moving_discounts(
             valuation_date, maturity_date,
             self._nodes(binding, row, valuation_date, time),
-            source.dayCounter(), allow_extrapolation=bool(source.allowsExtrapolation()),
+            source.dayCounter(), asof=self.paths.identity.clock_reference_date,
+            allow_extrapolation=bool(source.allowsExtrapolation()),
         )
 
 

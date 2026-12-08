@@ -74,8 +74,13 @@ class OreExposureGeneratedPaths:
     forward_references: tuple[tuple[str, str], ...]
     fx_spot_bindings: tuple[FxSpotBinding, ...]
     market_role_configurations: tuple[tuple[str, str], ...]
+    full_factor_order: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
+        full = self.factor_order if self.full_factor_order is None else tuple(self.full_factor_order)
+        if full[:len(self.factor_order)] != self.factor_order or len(set(full)) != len(full):
+            raise ValueError("full native factor order requires the retained factor prefix")
+        object.__setattr__(self, "full_factor_order", full)
         currencies = tuple(self.scenarios.rate_states)
         pairs = tuple(self.scenarios.fx_spots)
         expected = tuple(f"IR:{currency}" for currency in currencies)
@@ -119,15 +124,14 @@ class OreExposureGeneratedPaths:
 
 
 class _GridCurveView:
-    """Date-preserving source curve view on the ORE process event grid.
+    """Source curve view on the ORE process event grid.
 
     CrossAssetStateProcess queries this view only at configured event dates,
-    which are retained exactly for the scenario identity. Pricing can also
-    request an exact source term-structure discount by date through
-    ``discount_at_date``; that delegates date interpolation to QuantLib and
-    does not interpolate scenario states. ``day_counter`` identifies the
-    calibrated model parameter clock, while path discounts remain keyed by
-    the explicit source process grid.
+    which are retained exactly for the scenario identity. ORE passes the
+    numeric process time directly into the selected term structure: its
+    day counter need not be the DateGrid clock. Using a dated lookup here
+    would silently change the FX carry and LGM numeraire. Dated lookups for
+    contractual pricing remain available separately through discount_at_date.
     """
 
     def __init__(self, reference: str, curve, source: OreExposureModelSource,
@@ -153,26 +157,33 @@ class _GridCurveView:
             raise UnsupportedInputError(
                 f"market curve {reference} lacks explicit source extrapolation metadata") from exc
         grid_end = _qdate(self._dates[-1])
-        if source_max_date < grid_end and not source_extrapolation:
+        source_max_time = curve.dayCounter().yearFraction(
+            curve.referenceDate(), source_max_date)
+        exceeds_source_horizon = (source_max_date < grid_end
+                                  or self._times[-1] > source_max_time)
+        if exceeds_source_horizon and not source_extrapolation:
             raise UnsupportedInputError(f"market curve {reference} does not cover the ORE simulation grid")
         self._source_allows_extrapolation = source_extrapolation
         source_policy = "enabled" if source_extrapolation else "disabled"
         horizon_policy = (
             ";event-grid-uses-source-extrapolation"
-            if source_max_date < grid_end else ";event-grid-within-source-horizon"
+            if exceeds_source_horizon else ";event-grid-within-source-horizon"
         )
         self.extrapolation_policy = (
             f"event-grid-bounded;source-extrapolation-{source_policy}{horizon_policy};"
             "source-max-date="
             f"{date(source_max_date.year(), source_max_date.month(), source_max_date.dayOfMonth()).isoformat()}"
         )
-        discounts = tuple(self._source_discount(day) for day in self._dates)
+        discounts = tuple(self._source_time_discount(time) for time in self._times)
         if not all(isfinite(value) and value > 0 for value in discounts):
             raise UnsupportedInputError(f"market curve {reference} has invalid grid discounts")
         self._discounts = discounts
 
     def _source_discount(self, value_date: date) -> float:
         return float(self._curve.discount(_qdate(value_date), self._source_allows_extrapolation))
+
+    def _source_time_discount(self, time: float) -> float:
+        return float(self._curve.discount(float(time), self._source_allows_extrapolation))
 
     def time_from_date(self, value_date: date) -> float:
         return float(self._day_counter.yearFraction(_qdate(self.reference_date), _qdate(value_date)))
@@ -328,6 +339,8 @@ def generate_ore_exposure_paths(
         tuple(source.grid.calendar_dates), tuple(source.grid.model_times),
         factor_paths.path_ids,
     )
+    if source.stream.full_factor_order != source.stream.factor_order:
+        content += (source.stream.full_factor_order,)
     model_spec_fingerprint = sha256(repr(content).encode("utf-8")).hexdigest()
     if run_id is not None and not run_id.strip():
         raise ValueError("scenario run_id must be nonempty")
@@ -354,6 +367,7 @@ def generate_ore_exposure_paths(
         source.fx_spot_bindings,
         tuple(sorted((role, resolved.selected_configuration)
                      for role, resolved in source.market_roles.items())),
+        source.stream.full_factor_order,
     )
 
 

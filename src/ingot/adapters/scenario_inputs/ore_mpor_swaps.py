@@ -31,7 +31,7 @@ from ingot.scenario_pricing.lgm_swap_paths import (
     price_lgm_swap_path_marks,
 )
 from .ore_mpor_artifact import (
-    OreMporPredecessorCubes, build_ore_mpor_artifact_lineage,
+    OreMporPredecessorCubes, build_ore_mpor_artifact_lineage, numerical_content_sha256,
 )
 from .ore_mpor_predecessor import OreMporPredecessorRun
 
@@ -311,6 +311,8 @@ def build_ore_mpor_predecessor_cubes(
         run, cube_sources, grid_dates=raw_grid.dates,
         daily_dates=raw_daily.dates, trade_ids=raw_grid.trade_ids,
         assignments=assignments,
+        numerical_content_sha256=numerical_content_sha256(
+            raw_grid, deflated_grid, raw_daily, deflated_daily, numeraires_daily),
     )
     run.assert_sources_unchanged()
     return OreMporPredecessorCubes(

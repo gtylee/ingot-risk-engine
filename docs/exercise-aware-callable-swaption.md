@@ -86,14 +86,49 @@ terms. Post-exercise marks require explicit historical fixings and cover the
 represented fixed/Ibor coupon obligations; they do not replay exercise
 decisions or unrepresented principal, collateral, or contingent cashflows.
 
-It does not add simulation, exposure profiles, CVA/DVA/FVA, CSA/MPOR, or a
-whole-portfolio ORE report. To consume the six-event product in pathwise XVA,
-the simulation layer would need to expose each path's notice-date state,
-value the remaining fixed/Ibor coupons and event-specific fee bond at that
-state, compare exercise against a backward continuation policy, and record an
-explicit exercise outcome per path. After exercise, the pathwise cube would
-replace the option with the signed unpaid swap and fee cashflows on their
-contractual dates. This product slice supplies the deterministic valuation
-semantics only; it does not implement the scenario policy or cube bridge. No
-native ORE executable is run. Focused validation uses QuantLib 1.44 and
-dedicated product and input adapter tests.
+## Independently trained stochastic policy and controlled XVA bridge
+
+`price_lgm_exercise_paths(..., training_market=...)` now fits the continuation
+on independent same-model/same-market LGM training paths, using realized
+stopping payoffs in deflated units. It applies this policy to a separately
+identified evaluation run without refitting on those paths. Exact repeated
+training/evaluation path columns are rejected. Omitting the training market
+remains an explicitly labelled in-sample diagnostic; this cannot enter the
+integrated exposure adapter.
+
+Exercise requires strictly positive intrinsic and nonnegative continuation.
+After exercise, signed unpaid coupons and fees replace the option mark, with
+paid coupon and fee matrices recorded separately. Selected stopping payoff
+values reconcile with the exercise-day mark and contemporaneous payments.
+
+`exercise_exposure_xva()` consumes these held-out results with explicit netting
+assignments and survival curves. It emits raw EPE/ENE/PFE, deflated EPE/ENE/PFE,
+unilateral CVA/DVA, and the common paid-cashflow ledger. This ledger is also
+exercised through the existing selected-CSA closeout and bound-credit kernels
+with an explicit controlled numeraire-ratio gap rule; this is not native CSA
+remuneration or MPOR evidence.
+
+The stochastic regression uses a synthetic GBP single-factor, flat-curve,
+two-notice physical Bermudan with a contractual exercise fee, zero reversion
+and constant 1% volatility (an exact LGM/GSR parameter match in this case).
+The independent training and test samples contain 16,384 paths apiece. Results:
+
+| Metric | GBP |
+|---|---:|
+| QuantLib Gaussian1d reference | 140,271.745507 |
+| Held-out stopping-policy mean payoff | 140,066.907807 |
+| Held-out standard error | 1,302.143017 |
+| Training-fitted time-zero mark | 141,423.312770 |
+
+An additional held-out 512-path check verifies opposite positions' signed
+coupon and fee ledgers, nonzero standalone long CVA/DVA, exact zero netted
+opposite-position exposure and XVA, and independent cashflow accumulation and
+survival-decrement checks through the common closeout route.
+
+The independently trained one-state slice requires no future stochastic
+fixing before notice for a retained coupon; such configurations need a
+fixing-state-aware conditional regression or another exercise engine. Partial
+exercise, cash settlement, American exercise, nonrepresented lifecycle terms,
+whole CallableSwap live-leg integration, original source-calibrated swaption
+portfolio and native report parity remain outside this validated slice. No
+native ORE executable is invoked.

@@ -31,6 +31,8 @@ from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import (
 from ingot.adapters.product_inputs.ore_ccs import _index, compile_exposure_ccs
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.conventions.indices import make_index
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import source_netting_contract
 from ingot.adapters.scenario_inputs.ore_exposure_paths import generate_ore_exposure_paths
@@ -110,6 +112,36 @@ def test_original_normal_surface_targets_remain_bachelier_prices(ccs_ir_inputs):
                             item.quote_expiry_time, item.annuity, True),
             abs=2e-12,
         )
+
+
+def test_original_usd_source_basket_reprices_independent_ql_helpers(ccs_ir_inputs):
+    assembly, _role, market, bound = ccs_ir_inputs
+    basket = bound.baskets["IR:USD"]
+    discount = ql.YieldTermStructureHandle(
+        market.curve_objects[basket.discount_curve_reference])
+    # Native SwaptionHelper uses IborCouponPricer's at-par period, not
+    # standalone index.valueDate() on the USD Libor joint calendar.
+    with source_curve_ql_state(assembly.asof, at_par_coupons=True):
+        for instrument, projection_ref, vol in zip(
+            basket.instruments, basket.projection_curve_references,
+            market.target_surface_volatilities[basket.request.factor], strict=True,
+        ):
+            convention = instrument.convention
+            index = make_index(
+                convention.profile.floating_index_name,
+                forwarding_curve=market.curve_objects[projection_ref])
+            helper = ql.SwaptionHelper(
+                ql.Date.from_date(instrument.quote.expiry),
+                ql.Date.from_date(instrument.quote.swap_end),
+                ql.QuoteHandle(ql.SimpleQuote(vol)), index,
+                ql.Period(convention.fixed_frequency),
+                ql.Thirty360(ql.Thirty360.USA),
+                index.dayCounter(), discount,
+                ql.BlackCalibrationHelper.PriceError, ql.nullDouble(), 1.0,
+                ql.ShiftedLognormal,
+            )
+            assert instrument.forward == pytest.approx(helper.swaptionStrike(), abs=2e-13)
+            assert instrument.target_price == pytest.approx(helper.marketValue(), abs=2e-12)
 
 
 def test_ccs_ir_fit_fails_closed_for_unimplemented_source_spread_mapping(ccs_ir_inputs):
@@ -281,14 +313,13 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         cal_quote = selected_market.discount_curves[calibration_refs[quote]]
         initial = np.log(simulation_paths.fx_spots[factor.pair][0, 0]
                          / calibration_paths.fx_spots[factor.pair][0, 0])
-        for index, value_date in enumerate(scenarios.grid.calendar_dates):
-            qdate = ql.Date(value_date.day, value_date.month, value_date.year)
+        for index, process_time in enumerate(scenarios.grid.model_times):
             simulation_carry = np.log(
-                sim_base.discount(qdate) / sim_base.discount(ql_asof)
-                * sim_quote.discount(ql_asof) / sim_quote.discount(qdate))
+                sim_base.discount(process_time) / sim_base.discount(0.0)
+                * sim_quote.discount(0.0) / sim_quote.discount(process_time))
             calibration_carry = np.log(
-                cal_base.discount(qdate) / cal_base.discount(ql_asof)
-                * cal_quote.discount(ql_asof) / cal_quote.discount(qdate))
+                cal_base.discount(process_time) / cal_base.discount(0.0)
+                * cal_quote.discount(0.0) / cal_quote.discount(process_time))
             observed = np.log(
                 simulation_paths.fx_spots[factor.pair][index]
                 / calibration_paths.fx_spots[factor.pair][index])

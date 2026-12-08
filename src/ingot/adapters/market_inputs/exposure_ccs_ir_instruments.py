@@ -8,6 +8,7 @@ from math import isfinite, sqrt
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.model_inputs.calibration_request_types import FactorCalibrationRequest
@@ -184,10 +185,13 @@ def _target_curve_query_dates(schedule: _TargetSchedule) -> tuple[date, ...]:
             [1.0], float_schedule, index, paymentConvention=convention):
         coupon = ql.as_floating_rate_coupon(cashflow)
         fixing = coupon.fixingDate()
-        value_date = index.valueDate(fixing)
+        value_date, projection_end, _ = ql_ibor_coupon_projection_period(
+            index, fixing, coupon.accrualEndDate(),
+            fixing_days=coupon.fixingDays(), at_par=True,
+        )
         maturity_date = index.maturityDate(value_date)
         dates.update(_pydate(value) for value in (
-            fixing, value_date, maturity_date, cashflow.date(),
+            fixing, value_date, maturity_date, projection_end, cashflow.date(),
             coupon.accrualStartDate(), coupon.accrualEndDate(),
         ))
     return tuple(sorted(dates))

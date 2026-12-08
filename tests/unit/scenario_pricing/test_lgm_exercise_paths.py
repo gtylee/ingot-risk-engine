@@ -20,8 +20,9 @@ from ingot.products.swap_leg_builder import (
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_exercise_paths import (
-    _conditional_fit, _exercise_decisions, price_lgm_exercise_paths,
+    price_lgm_exercise_paths,
 )
+from ingot.scenario_pricing.lgm_exercise_policy import conditional_fit, exercise_decisions
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.grid import SimulationGrid
@@ -40,11 +41,11 @@ FEES = (-10_000.0, -9_000.0, -15_000.0, -15_000.0, -3_000.0, -2_500.0)
 def test_negative_regression_continuation_never_exercises_zero_payoff():
     states = np.arange(-2.0, 3.0)
     future_values = np.array([0.0, 0.0, 0.0, 1.0, 0.0])
-    continuation = _conditional_fit(states, future_values, states)
+    continuation = conditional_fit(states, future_values, states)
     assert continuation[0] < 0.0
-    decisions = _exercise_decisions(np.zeros_like(states), continuation)
+    decisions = exercise_decisions(np.zeros_like(states), continuation)
     assert not decisions.any()
-    assert _exercise_decisions(np.array([1.0]), np.array([0.5])).tolist() == [True]
+    assert exercise_decisions(np.array([1.0]), np.array([0.5])).tolist() == [True]
 
 
 class _Curve:

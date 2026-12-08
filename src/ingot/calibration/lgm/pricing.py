@@ -111,12 +111,9 @@ def _prepare_pricing_context(
     )
     floating_payments = []
     for coupon in inst.floating_schedule:
-        maturity_date = (coupon.accrual_end if inst.convention.coupon_projection == "at_par"
-                         else coupon.index_maturity_date)
-        accrual = (coupon.coupon_accrual if inst.convention.coupon_projection == "at_par"
-                   else coupon.index_accrual)
-        coupon_scale = (1.0 if inst.convention.coupon_projection == "at_par"
-                        else coupon.coupon_accrual / coupon.index_accrual)
+        maturity_date = coupon.projection_maturity_date
+        accrual = coupon.projection_accrual
+        coupon_scale = coupon.coupon_accrual / accrual
         p_value = discount(curve, coupon.value_date)
         p_maturity = discount(curve, maturity_date)
         p_payment = discount(curve, coupon.payment_date)

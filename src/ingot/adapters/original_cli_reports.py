@@ -23,7 +23,7 @@ class OriginalCliReportBundle:
     entrypoint: Path
     source_sha256: str
     requested_analytics: tuple[str, ...]
-    reports: Mapping[str, str]
+    reports: Mapping[str, str | bytes]
     complete: bool
     scope: str
     artifacts: tuple[Mapping[str, object], ...] = ()
@@ -37,7 +37,7 @@ class OriginalCliReportBundle:
                 or len(set(self.requested_analytics)) != len(self.requested_analytics)
                 or len(canonical_names) != len(set(canonical_names))
                 or any(not name or Path(name).name != name or Path(name).is_absolute()
-                       or ".." in Path(name).parts or not isinstance(text, str)
+                       or ".." in Path(name).parts or not isinstance(text, (str, bytes))
                        for name, text in reports.items()
                        )
                 or (not self.complete and MANIFEST_FILENAME in reports)):
@@ -48,7 +48,7 @@ class OriginalCliReportBundle:
                                                      for row in self.artifacts))
 
     @property
-    def publication_contents(self) -> Mapping[str, str]:
+    def publication_contents(self) -> Mapping[str, str | bytes]:
         contents = dict(self.reports)
         if not self.complete:
             if MANIFEST_FILENAME in contents:
@@ -85,10 +85,10 @@ def _active_analytics(root: ET.Element) -> tuple[str, ...]:
     return tuple(read_ore_report_request(root).active_by_name)
 
 
-def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
+def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
     setup = root.find("./Setup")
     if setup is None:
-        return ()
+        return None
     values = {node.get("name"): (node.text or "").strip()
               for node in setup.findall("./Parameter")}
     input_dir = Path(values.get("inputPath") or "Input")
@@ -96,15 +96,30 @@ def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
         input_dir = _case_root(source) / input_dir
     portfolio_name = values.get("portfolioFile", "")
     if not portfolio_name:
-        return ()
+        return None
     portfolio = Path(portfolio_name)
     if not portfolio.is_absolute():
         portfolio = input_dir / portfolio
     portfolio_root = ET.parse(portfolio.resolve()).getroot()
     if portfolio_root.tag != "Portfolio":
+        return None
+    return portfolio_root
+
+
+def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
+    portfolio = _portfolio_root(source, root)
+    if portfolio is None:
         return ()
     return tuple((node.findtext("./TradeType") or "").strip().casefold()
-                 for node in portfolio_root.findall("./Trade"))
+                 for node in portfolio.findall("./Trade"))
+
+
+def _cross_currency_swap_portfolio(source: Path, root: ET.Element) -> bool:
+    portfolio = _portfolio_root(source, root)
+    return portfolio is not None and any(
+        len({(leg.findtext("Currency") or "").strip().upper()
+             for leg in trade.findall("./SwapData/LegData")}) > 1
+        for trade in portfolio.findall("./Trade"))
 
 
 def select_original_cli_capability(ore_xml: str | Path) -> str | None:
@@ -121,14 +136,20 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         return None
     if "sensitivity" in analytics:
         return "market_risk_sensitivity"
+    if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
+            and _cross_currency_swap_portfolio(source, root)):
+        return "exposure_ccs_original"
+    linear_lgm = {"npv", "simulation", "xva"} <= analytics
     if ("fxoption" in product_kinds and product_kinds.issubset({"fxoption", "fxforward"})
             and "npv" in analytics):
-        return "exposure_fx_deterministic"
+        return "exposure_linear_lgm_original" if linear_lgm else "exposure_fx_deterministic"
     if (trade_types.count("forwardrateagreement") == 1
             and product_kinds.issubset({"forwardrateagreement", "swap"})
             and len(trade_types) <= 4 and "npv" in analytics):
-        return "exposure_fra_deterministic"
+        return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
     if product_kinds == {"capfloor"} and "npv" in analytics:
+        if linear_lgm:
+            return "exposure_linear_lgm_original"
         if analytics.intersection({"curves", "simulation", "xva"}):
             return "exposure_capfloor_deterministic"
         root = ET.parse(source).getroot()
@@ -170,7 +191,7 @@ def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
     )
 
 
-def _build_fx(source: Path) -> OriginalCliReportBundle:
+def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBundle:
     from dataclasses import replace
 
     from ingot.adapters.ore_exposure_market import assemble_exposure_market
@@ -228,6 +249,25 @@ def _build_fx(source: Path) -> OriginalCliReportBundle:
     manifest = build_original_exposure_fx_deterministic_manifest(
         source, assembly=assembly, forward_population=forwards,
         option_population=options)
+    if native_live:
+        from ingot.adapters.report_inputs.exposure_fx_native_ordinary import build_native_fx_ordinary_reports
+
+        reports, flows, live = build_native_fx_ordinary_reports(
+            manifest, config, request, forwards.market, files["pricingEnginesFile"])
+        artifacts = [_artifact_row(item) for item in manifest.artifacts]
+        for row in artifacts:
+            if row["name"] == "npv":
+                row["row_count"] = len(live)
+            elif row["name"] == "additional_results" and row["requested"]:
+                row["row_count"] = len(reports["additional_results.csv"].splitlines()) - 1
+            elif row["analytic"] == "cashflow" and row["requested"]:
+                filename, = row["output_files"]
+                reports[filename] = flows
+                row.update(status="COMPLETE", blockers=(),
+                           row_count=len(flows.splitlines())-1)
+        return _bundle("exposure_fx_deterministic", source,
+                       manifest.requested_analytics, reports, False,
+                       "native-live original FX ordinary reports", artifacts)
     return _bundle("exposure_fx_deterministic", source,
                    manifest.requested_analytics, manifest.reports,
                    manifest.requested_artifacts_complete, manifest.scope,
@@ -262,6 +302,51 @@ def _build_capfloor(source: Path) -> OriginalCliReportBundle:
                    manifest.requested_artifacts_complete, manifest.scope,
                    manifest.artifacts)
 
+
+def _build_ccs(source: Path) -> OriginalCliReportBundle:
+    from ingot.adapters.report_inputs.exposure_ccs_manifest import (
+        build_original_exposure_ccs_cli_manifest,
+    )
+
+    manifest = build_original_exposure_ccs_cli_manifest(source)
+    return _bundle("exposure_ccs_original", source, manifest.requested_analytics,
+                   manifest.reports, manifest.requested_artifacts_complete,
+                   manifest.scope, manifest.artifacts)
+
+
+
+def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
+    from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
+
+    kinds = set(_portfolio_types(source, ET.parse(source).getroot()))
+    if "fxoption" in kinds:
+        ordinary = _build_fx(source, native_live=True)
+    elif kinds == {"capfloor"}:
+        ordinary = _build_capfloor(source)
+    elif "forwardrateagreement" in kinds:
+        ordinary = _build_fra(source)
+    else:
+        raise ValueError("unsupported original linear LGM product set")
+    reports = dict(ordinary.reports)
+    artifacts = [dict(row) for row in ordinary.artifacts
+                 if row["analytic"] not in {"simulation", "xva"}]
+    try:
+        computed, path_artifacts = build_linear_cli_path_artifacts(source)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        for analytic in ("simulation", "xva"):
+            artifacts.append({"name": analytic, "analytic": analytic,
+                "requested": True, "status": "UNSUPPORTED",
+                "output_files": (), "row_count": None, "blockers": (str(exc),)})
+    else:
+        if set(reports) & set(computed):
+            raise ValueError("native linear and ordinary report filenames collide")
+        reports.update(computed)
+        artifacts.extend(path_artifacts)
+    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    return _bundle("exposure_linear_lgm_original", source, ordinary.requested_analytics,
+                   reports, complete,
+                   "original raw FX/FRA/capfloor inactive-CSA static credit and named funding",
+                   artifacts)
 
 def _build_market_risk(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.market_risk_sensitivity import (
@@ -299,6 +384,8 @@ def build_original_cli_reports(
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,
         "market_risk_sensitivity": _build_market_risk,
+        "exposure_ccs_original": _build_ccs,
+        "exposure_linear_lgm_original": _build_linear_lgm,
     }
     try:
         return builders[capability](source)
@@ -329,8 +416,12 @@ def publish_original_cli_reports(
             descriptor, temporary = tempfile.mkstemp(
                 prefix=f".{target.name}.", suffix=".tmp", dir=output_dir)
             temporary_path = Path(temporary)
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
-                stream.write(text)
+            if isinstance(text, bytes):
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(text)
+            else:
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+                    stream.write(text)
             staged.append((temporary_path, target))
         for temporary, target in staged:
             os.replace(temporary, target)

@@ -116,8 +116,8 @@ class _QuantLibCurveView:
         return (value_date - self.reference_date).days / 360.0
 
     def discount(self, time):
-        days = round(float(time) * 360.0)
-        return self.discount_at_date(self.reference_date + timedelta(days=days))
+        return float(self.term_structure.discount(
+            time, self.term_structure.allowsExtrapolation()))
 
     def discount_at_date(self, value_date):
         qdate = ql.Date(value_date.day, value_date.month, value_date.year)
@@ -209,14 +209,14 @@ def _expected_moving_nodes(market, params, view, currency, row, grid,
             ql.Date(ASOF.day, ASOF.month, ASOF.year), valuation)
     state = market.paths.rate_states[currency][row]
     p0_t = view.term_structure.discount(
-        valuation, view.term_structure.allowsExtrapolation())
+        time, view.term_structure.allowsExtrapolation())
     dates = tuple(ql.Date(day.day, day.month, day.year)
                   for day in grid.node_dates(valuation_date))
     nodes = [np.ones(len(state))]
     for maturity_date in dates[1:]:
         maturity = time + native_clock.yearFraction(valuation, maturity_date)
         p0_maturity = view.term_structure.discount(
-            maturity_date, view.term_structure.allowsExtrapolation())
+            maturity, view.term_structure.allowsExtrapolation())
         nodes.append((p0_maturity / p0_t) * np.exp(
             -(model.H(maturity) - model.H(time)) * state
             - 0.5 * (model.H(maturity) ** 2 - model.H(time) ** 2)
@@ -224,15 +224,16 @@ def _expected_moving_nodes(market, params, view, currency, row, grid,
     return dates, np.column_stack(nodes)
 
 
-def _reconstructed_discount(view, dates, node_values, maturity_date, path):
-    curve_dates = list(dates)
-    discounts = [float(value) for value in node_values[path]]
-    curve = ql.DiscountCurve(curve_dates, discounts,
-                             view.term_structure.dayCounter())
-    if view.term_structure.allowsExtrapolation():
-        curve.enableExtrapolation()
-    q_maturity = ql.Date(maturity_date.day, maturity_date.month, maturity_date.year)
-    return float(curve.discount(q_maturity, curve.allowsExtrapolation()))
+def _reconstructed_discount(view, dates, node_values, maturity_date, path, grid):
+    dc = view.term_structure.dayCounter()
+    asof_dates = [ql.Date.from_date(day) for day in grid.node_dates(ASOF)]
+    times = np.array([dc.yearFraction(asof_dates[0], day) for day in asof_dates])
+    target = dc.yearFraction(dates[0], ql.Date.from_date(maturity_date))
+    upper = min(len(times) - 1, int(np.searchsorted(times, target, side="right")))
+    lower = upper - 1
+    weight = (target - times[lower]) / (times[upper] - times[lower])
+    return float(np.exp((1 - weight) * np.log(node_values[path, lower])
+                        + weight * np.log(node_values[path, upper])))
 
 
 def test_conditional_bond_uses_native_process_time_and_keeps_model_clock_separate():
@@ -278,7 +279,7 @@ def test_conditional_bonds_rebuild_each_nonflat_curve_at_scenario_date():
             expected = np.array([
                 _reconstructed_discount(
                     views[currency], node_dates, expected_nodes,
-                    maturity_date, path)
+                    maturity_date, path, grid)
                 for path in range(len(market.paths.path_ids))
             ])
             actual = market.conditional_bond(
@@ -331,12 +332,12 @@ def test_projection_forward_uses_its_own_moving_curve_role():
         move_by_date=True)
     start = np.array([
         _reconstructed_discount(
-            views["USD-LIBOR-3M"], dates, nodes, value_date, path)
+            views["USD-LIBOR-3M"], dates, nodes, value_date, path, grid)
         for path in range(len(market.paths.path_ids))
     ])
     finish = np.array([
         _reconstructed_discount(
-            views["USD-LIBOR-3M"], dates, nodes, end_date, path)
+            views["USD-LIBOR-3M"], dates, nodes, end_date, path, grid)
         for path in range(len(market.paths.path_ids))
     ])
     np.testing.assert_allclose(forward, (start / finish - 1.0) / 0.25,
@@ -346,6 +347,36 @@ def test_projection_forward_uses_its_own_moving_curve_role():
         / market.conditional_bond("USD", valuation_date, end_date) - 1.0
     ) / 0.25
     assert np.max(np.abs(forward - discount_curve_forward)) > 1e-5
+
+
+def test_shared_source_curve_caches_distinct_discount_and_projection_clocks():
+    grid = ScenarioCurveGrid(
+        ("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+        sha256(b"shared-curve-moving-grid-source").hexdigest())
+    base, params, views = _market_with_moving_grid(grid)
+    ref = "Yield/USD/USD3M"
+    shared_view = views["USD"]
+    projections = {
+        "USD-LIBOR-3M": LgmCurveBinding("USD", ref, shared_view)
+    }
+    fingerprints = dict(base.paths.curve_fingerprints)
+    fingerprints[ref] = curve_fingerprint(shared_view, DATES, PROCESS_TIMES)
+    sampled = _QuantLibCurveView(ref, grid.sample(shared_view.term_structure, ASOF))
+    sampled.source_curve_fingerprint = fingerprints[ref]
+    sampled.scenario_curve_grid_sha256 = grid.digest
+    market = replace(
+        base, paths=replace(base.paths, curve_fingerprints=fingerprints),
+        projection_curves=projections,
+        conditional_projection_curves={"USD-LIBOR-3M": sampled})
+    row = 2
+    discount = market.moving_curve_discount_nodes("USD", DATES[row])
+    projection = market.moving_curve_discount_nodes("USD", DATES[row], curve=sampled)
+    _, expected = _expected_moving_nodes(
+        market, params, shared_view, "USD", row, grid, move_by_date=True)
+    np.testing.assert_allclose(projection, expected, rtol=0, atol=1e-14)
+    assert not np.array_equal(discount, projection)
+    with pytest.raises(ValueError, match="explicit conditional role"):
+        market.moving_curve_discount_nodes("USD", DATES[row], curve=shared_view)
 
 
 def test_projection_forwards_fx_orientation_and_fx_forward_use_moved_curves():

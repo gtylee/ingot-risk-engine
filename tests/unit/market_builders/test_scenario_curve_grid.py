@@ -74,7 +74,7 @@ def test_moving_curve_interpolation_uses_curve_clock_and_flat_forward_tail():
     target = ql.Date(5, ql.November, 2016)
     actual = grid.interpolate_moving_discounts(
         valuation, date(target.year(), target.month(), target.dayOfMonth()),
-        matrix, dc, allow_extrapolation=True)
+        matrix, dc, asof=valuation, allow_extrapolation=True)
     left = dc.yearFraction(qnodes[2], target) / dc.yearFraction(qnodes[2], qnodes[3])
     expected = np.exp(np.log(matrix[:, 2])
                       + left * (np.log(matrix[:, 3]) - np.log(matrix[:, 2])))
@@ -84,7 +84,23 @@ def test_moving_curve_interpolation_uses_curve_clock_and_flat_forward_tail():
     with pytest.raises(ValueError, match="beyond its configured tenor horizon"):
         grid.interpolate_moving_discounts(
             valuation, date(beyond.year(), beyond.month(), beyond.dayOfMonth()),
-            matrix, dc, allow_extrapolation=False)
+            matrix, dc, asof=valuation, allow_extrapolation=False)
+
+    # ORE's SSM moves its reference date and node quotes while retaining the
+    # numeric tenor coordinates established at asof. A different month length
+    # must not move the interpolation knots themselves.
+    moved = date(2016, 3, 7)
+    maturity = date(2016, 6, 7)
+    q_moved = ql.Date.from_date(moved)
+    q_maturity = ql.Date.from_date(maturity)
+    target_time = dc.yearFraction(q_moved, q_maturity)
+    times = [dc.yearFraction(qnodes[0], value) for value in qnodes]
+    weight = (target_time - times[1]) / (times[2] - times[1])
+    expected = np.exp(np.log(matrix[:, 1])
+                      + weight * (np.log(matrix[:, 2]) - np.log(matrix[:, 1])))
+    np.testing.assert_allclose(grid.interpolate_moving_discounts(
+        moved, maturity, matrix, dc, asof=valuation, allow_extrapolation=True),
+        expected, rtol=0, atol=1e-14)
 
 
 def test_moving_nodes_apply_the_pinned_ore_discount_floor_before_reconstruction():

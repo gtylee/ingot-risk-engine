@@ -101,7 +101,8 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                     raise UnsupportedSensitivityError(
                         "FX source quote must explicitly map directly or inversely to the ORE risk pair") from exc
             source_type_supported = isinstance(definition.source_key, QuoteKey) or (
-                kind == "DISCOUNT_CURVE" and isinstance(definition.source_key, BuiltNodeKey))
+                kind in {"DISCOUNT_CURVE", "INDEX_CURVE"}
+                and isinstance(definition.source_key, BuiltNodeKey))
             if (definition.representation not in profile.representations or definition.unit != profile.unit
                     or definition.domain != profile.domain or not source_type_supported):
                 raise UnsupportedSensitivityError("unsupported representation, unit, domain, or source identity")

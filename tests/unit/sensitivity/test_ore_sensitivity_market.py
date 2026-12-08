@@ -7,8 +7,11 @@ import QuantLib as ql
 import pytest
 
 from ingot.adapters.risk_inputs.ore_sensitivity_market import (
-    OREDiscountCurveBump, OREIndexCurveGrid, OREFxSpotBump, build_ore_sensitivity_market,
-    bump_ore_discount_curve, bump_ore_fx_spot,
+    OREDiscountCurveBump, OREFxSpotBump,
+    build_ore_sensitivity_market, bump_ore_discount_curve, bump_ore_fx_spot,
+)
+from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
+    OREIndexCurveBump, OREIndexCurveGrid, bump_ore_index_curve, ore_index_zero_rate,
 )
 from ingot.conventions.indices import make_index
 from ingot.market_types import BuiltMarket
@@ -170,6 +173,46 @@ def test_required_projection_dependency_fails_closed_when_source_curve_is_missin
         build_ore_sensitivity_market(
             simulation, _market(date(2024, 2, 29)), curve_coupon_mode=True,
             required_index_names=("USD-LIBOR-3M",))
+
+
+def test_ore_index_curve_bump_is_source_grid_bound_and_leaves_other_roles_unchanged(tmp_path):
+    asof = date(2024, 2, 29)
+    ql_asof = ql.Date(asof.day, asof.month, asof.year)
+    projection = ql.DiscountCurve(
+        [ql_asof, ql_asof + ql.Period("30Y")], (1.0, 0.75),
+        ql.Actual365Fixed(), ql.TARGET())
+    projection.enableExtrapolation()
+    source = replace(_market(asof), forwarding_curves={"USD-LIBOR-3M": projection})
+    state = build_ore_sensitivity_market(
+        _simulation_xml(tmp_path / "simulation.xml"), source,
+        curve_coupon_mode=True, required_index_names=("USD-LIBOR-3M",))
+    grid = state.index_curve_grids["USD-LIBOR-3M"]
+    original_discount_curve = state.market.discount_curves["USD"]
+    other_forward_curve = ql.DiscountCurve(
+        [ql_asof, ql_asof + ql.Period("30Y")], (1.0, 0.70),
+        ql.Actual365Fixed(), ql.TARGET())
+    other_forward_curve.enableExtrapolation()
+    state = replace(state, market=replace(
+        state.market, forwarding_curves={
+            **state.market.forwarding_curves, "USD-LIBOR-6M": other_forward_curve,
+        }))
+
+    before = ore_index_zero_rate(state, "USD-LIBOR-3M", "10Y")
+    bumped = bump_ore_index_curve(
+        state, OREIndexCurveBump("USD-LIBOR-3M", "10Y", ("2Y", "10Y", "15Y"),
+                                 0.0001, "absolute", "up"))
+    after = ore_index_zero_rate(bumped, "USD-LIBOR-3M", "10Y")
+    assert after - before == pytest.approx(0.0001)
+    five_year = grid.tenors.index("5Y")
+    two_year_time = grid.times[grid.tenors.index("2Y")]
+    ten_year_time = grid.times[grid.tenors.index("10Y")]
+    expected_weight = (grid.times[five_year] - two_year_time) / (ten_year_time - two_year_time)
+    before_5y = -log(grid.discounts[five_year]) / grid.times[five_year]
+    after_5y = ore_index_zero_rate(bumped, "USD-LIBOR-3M", "5Y")
+    assert after_5y - before_5y == pytest.approx(0.0001 * expected_weight)
+    assert bumped.market.discount_curves["USD"] is original_discount_curve
+    assert bumped.market.forwarding_curves["USD-LIBOR-6M"] is other_forward_curve
+    assert bumped.market.forwarding_curves["USD-LIBOR-3M"].calendar().name() == grid.fixing_calendar.name()
 
 
 def test_simulation_market_fingerprint_tracks_xml_and_resolved_index_grids(tmp_path):

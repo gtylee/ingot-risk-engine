@@ -120,6 +120,7 @@ def _curves_report_blockers(
 
 def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
+    include_simulation_index_curves: bool = False,
 ) -> ExposureMarketAssembly:
     """Build supported source curves, then bind required objects per ORE role.
 
@@ -190,6 +191,12 @@ def assemble_exposure_market(
         role.objects["IndexForwardingCurves"].values.get(index) == usd6m_reference
         for role in roles.values() for index in required_indexes
     )
+    if include_simulation_index_curves:
+        # The configured LGM run needs the full resolved simulation market,
+        # not only indices in this portfolio. Reuse the existing bounded
+        # source recipe when the selected configuration requires it.
+        usd6m_selected = usd6m_selected or usd6m_reference in (
+            roles["simulation"].objects["IndexForwardingCurves"].values.values())
     if usd6m_selected:
         if (type(usd.usd3m) is not type(cross.usd3m)
                 or tuple(usd.usd3m.nodes()) != tuple(cross.usd3m.nodes())):

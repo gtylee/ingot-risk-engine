@@ -57,6 +57,7 @@ def _raw_metadata(root: ET.Element, source: ExposureFraPricingDiagnostic):
             leg_kind = ("fra",)
             leg_rates = (float((data.findtext("Strike") or "nan").strip()),)
             leg_spreads = (0.0,)
+            leg_indices, fixing_lags = (None,), (None,)
         elif trade_type == "Swap":
             leg_data = trade.findall("./SwapData/LegData")
             if not leg_data:
@@ -71,18 +72,25 @@ def _raw_metadata(root: ET.Element, source: ExposureFraPricingDiagnostic):
             leg_kind_values: list[str] = []
             rate_values: list[float] = []
             spread_values: list[float] = []
+            index_values = []
+            lag_values = []
             for leg in leg_data:
                 kind = (leg.findtext("LegType") or "").strip()
                 leg_kind_values.append(kind)
                 if kind == "Fixed":
                     rate_values.append(float((leg.findtext("./FixedLegData/Rates/Rate") or "nan").strip()))
                     spread_values.append(0.0)
+                    index_values.append(None)
+                    lag_values.append(None)
                 elif kind == "Floating":
                     rate_values.append(float("nan"))
                     spread_values.append(float((leg.findtext("./FloatingLegData/Spreads/Spread") or "nan").strip()))
+                    index_values.append((leg.findtext("./FloatingLegData/Index") or "").strip())
+                    lag_values.append(int(leg.findtext("./FloatingLegData/FixingDays")))
                 else:
                     raise ExposureFraReportError(f"{trade_id} has unsupported leg type {kind!r}")
             leg_kind, leg_rates, leg_spreads = tuple(leg_kind_values), tuple(rate_values), tuple(spread_values)
+            leg_indices, fixing_lags = tuple(index_values), tuple(lag_values)
             # ORE Swap::build sets maturity to the last adjusted payment date.
             dated = [row.payment_date for row in source.cashflows if row.trade_id == trade_id]
             if not dated:
@@ -95,6 +103,7 @@ def _raw_metadata(root: ET.Element, source: ExposureFraPricingDiagnostic):
             "maturity": maturity, "counterparty": cp, "netting_set": netting,
             "leg_count": leg_count, "leg_kind": leg_kind,
             "leg_rates": leg_rates, "leg_spreads": leg_spreads,
+            "leg_indices": leg_indices, "fixing_lags": fixing_lags,
         }
     if set(metadata) != set(source.npv_eur):
         raise ExposureFraReportError("raw portfolio trades differ from the priced source ledger")

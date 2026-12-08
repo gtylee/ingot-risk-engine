@@ -19,6 +19,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
 )
@@ -32,8 +33,8 @@ from ingot.exposure.closeout import (
     CloseoutCreditAdjustment, DeflatedCloseoutPaths, integrate_closeout_credit,
 )
 from ingot.exposure.kernels import (
-    DiscountedMarkCube, ExposureProfiles, NettingAssignments,
-    TradeMarkCube, aggregate_raw_exposures, deflate_marks,
+    DiscountedMarkCube, DeflatedExposureProfiles, NettingAssignments,
+    TradeMarkCube, aggregate_exposures, deflate_marks,
     numeraire_paths_from_scenario,
 )
 from ingot.products.ccs import CCSContractBook
@@ -61,8 +62,8 @@ class ExposureCCSXvaRun:
     raw_marks: LgmCCSPathMarks
     raw_cube: TradeMarkCube
     discounted_cube: DiscountedMarkCube
-    profiles_by_netting_set: Mapping[str, ExposureProfiles]
-    profiles_by_trade: Mapping[str, ExposureProfiles]
+    profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
+    profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
     closeout: CloseoutCreditAdjustment
     base_currency_discount_factors: tuple[float, ...]
     base_currency_discount_reference: str
@@ -109,7 +110,7 @@ class ExposureCCSXvaRun:
                 or not self.base_currency_discount_reference):
             raise ValueError("CCS XVA result must retain one complete source/path/netting identity")
         for value in (*profiles.values(), *trade_profiles.values()):
-            if (not isinstance(value, ExposureProfiles)
+            if (not isinstance(value, DeflatedExposureProfiles)
                     or value.identity != identity or value.dates != self.raw_cube.dates
                     or value.currency != self.raw_cube.currency
                     or value.path_ids != self.raw_cube.path_ids):
@@ -198,7 +199,14 @@ def _deflated_closeout(stored: DiscountedMarkCube, netting_set: str,
     )
 
 
-def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
+def _native_cube_storage(cube: DiscountedMarkCube) -> DiscountedMarkCube:
+    """FloatNPVCube's native storage, including setT0(), after deflation."""
+    return replace(cube, values=np.asarray(cube.values, dtype=np.float32))
+
+
+def build_original_exposure_ccs_xva(
+    ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
+) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
     This bounded route accepts the source's inactive EUR CSA and 0W MPOR. All
@@ -206,7 +214,10 @@ def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
     settlement cashflow enters the closeout interval. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity.
     """
-    assembly = assemble_exposure_market(Path(ore_xml))
+    assembly = market or assemble_exposure_market(Path(ore_xml))
+    if assembly.entrypoint != Path(ore_xml).resolve():
+        raise UnsupportedInputError("CCS market assembly differs from source entrypoint")
+    assembly.assert_sources_unchanged()
     netting_path, xva_params, book, counterparty, netting_set, netting_digest = (
         source_netting_contract(assembly))
     ccs_market = assembly.ccs_calibration_market
@@ -269,38 +280,20 @@ def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
         cube_values = np.asarray(discounted_cube.values[raw_cube.trade_ids.index(trade)], dtype=float).T
         if not np.array_equal(observed, cube_values):
             raise UnsupportedInputError("generic exposure deflation differs from the bound native LGM numeraire")
-    # Keep the closeout diagnostic's stored, deflated snapshot separate from
-    # the raw exposure profiles used by the ORE report contract below.
-    stored = DiscountedMarkCube(
-        discounted_cube.trade_ids, discounted_cube.dates,
-        tuple(tuple(tuple(value if d == 0 else float(np.float32(value))
-                          for d, value in enumerate(path))
-                    for path in trade)
-              for trade in discounted_cube.values),
-        discounted_cube.currency, discounted_cube.clock_id,
-        discounted_cube.path_ids, discounted_cube.identity,
-    )
-    # Native exposure statistics read FloatNPVCube raw NPVs. Preserve its
-    # future-date storage precision before aggregating EPE/ENE/PFE; t0 remains
-    # binary64, and this raw snapshot is distinct from the closeout cube.
-    stored_raw = TradeMarkCube(
-        raw_cube.trade_ids, raw_cube.dates,
-        tuple(tuple(tuple(value if d == 0 else float(np.float32(value))
-                        for d, value in enumerate(path))
-                    for path in trade)
-              for trade in raw_cube.marks),
-        raw_cube.currency, raw_cube.clock_id, raw_cube.path_ids, raw_cube.identity,
-    )
+    # Pinned NPVCalculator::npv divides NPV*FX by the numeraire before
+    # storing it. ORE's rawcube report is a dump of that deflated cube;
+    # ExposureCalculator reads its default values directly.
+    stored = _native_cube_storage(discounted_cube)
     assignments = NettingAssignments(
         tuple(contract.trade_id for contract in book.contracts),
         tuple(netting_set for _contract in book.contracts),
     )
-    net_profiles = aggregate_raw_exposures(stored_raw, assignments, quantile=0.95)
+    net_profiles = aggregate_exposures(stored, assignments, quantile=0.95)
     trade_assignments = NettingAssignments(
         tuple(contract.trade_id for contract in book.contracts),
         tuple(f"Trade:{contract.trade_id}" for contract in book.contracts),
     )
-    trade_groups = aggregate_raw_exposures(stored_raw, trade_assignments, quantile=0.95)
+    trade_groups = aggregate_exposures(stored, trade_assignments, quantile=0.95)
     trade_profiles = {
         contract.trade_id: trade_groups[f"Trade:{contract.trade_id}"]
         for contract in book.contracts

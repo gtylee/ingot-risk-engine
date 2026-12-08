@@ -1,0 +1,84 @@
+# Original Exposure CCS CLI publication
+
+The ordinary CLI selects the bounded raw-swap exposure route when the source
+portfolio contains a multi-currency swap and active NPV, simulation and XVA
+analytics. The deterministic and simulated markets are constructed from
+unchanged XML, quotes and historical fixings, not from saved ORE reports. The
+source adapter validates its supported inactive-CSA, CVA-only contract.
+
+## Raw-only exercise
+
+Stage the original Exposure CCS case's raw Input files and its referenced
+shared Input files in a new directory, without copying any native Output
+files. From an installed INGOT environment, run:
+
+```sh
+ingot /path/to/Examples/Exposure/Input/ore_ccs.xml
+```
+
+The CLI publishes NPV, additional results, cashflows, native sparse simulation
+cube, aggregation scenario data, dense raw and netting cube CSVs, trade/netting
+exposure profiles, and XVA CSV. The two simulation intermediates use gzip
+transport; the independently saved native build wrote the same text format
+without compression despite the .gz suffix.
+
+The request remains **incomplete** (nonzero exit status, 255) because complete
+curves and today's-market calibration reports are not implemented for the
+entire requested market. It writes the ordinary original report manifest
+identifying those unavailable artifacts, rather than writing fake or
+incomplete curve reports. Diagnostic DVA is not part of original CVA-only
+output; native inactive fields remain zero or N/A as appropriate.
+
+## Independent output comparison
+
+One thousand paths, 242 future dates, three trades. Reference: independently
+saved native Exposure CCS output, not accessible to the raw-only run.
+Report column names, row counts, and key ordering match on the following:
+
+| Artifact | Rows | Maximum absolute numerical difference |
+|---|---:|---:|
+| NPV | 3 | 2.20e-5 |
+| Cashflows | 226 | PV 3.83e-6; amount 1e-4; fixing 5.86e-7 |
+| Additional results | 94 | 2.16e-5 |
+| Raw cube | 726,003 | 4 (float32 stored marks) |
+| Net cube | 242,001 | 4 (float32 stored marks) |
+| Sparse serialized cube | 478,003 | 4, RMSE 0.01013 |
+| Dense aggregation scenario data | 1,210,000 | 3.81e-10, RMSE 4.90e-12 |
+| Three trade exposures | 729 | 1 (integer reporting units) |
+| Netting exposure | 243 | 0.01 |
+| XVA | 4 | Byte-identical |
+
+Both simulation text artifacts have exactly equal metadata (including the
+source-resolved scenario-generator XML) and ordered row keys. CVA is
+€210,959.66 at netting-set level and €87,265.72, €195,456.61 and €10,511.64
+at trade level. Trade CVAs are standalone, so need not sum to netted CVA.
+
+ORE's Swap::build sets ISDA taxonomy before classifying leg currencies.
+The native report wire label is therefore IR Swap on the initial build,
+even though the pricing engine product is CrossCurrencySwap. Likewise,
+native index labels use the QuantLib index name rather than the ORE
+source identifier. Preserve the report convention without changing the
+contract or pricing classification.
+
+This is scoped economic/rounded report reconciliation. It is neither a
+claim of byte-identical cube files nor complete original-entrypoint parity.
+No fresh native execution or runtime oracle input is required.
+
+## Reusable native inactive-CSA output contract
+
+The source adapter binds a `NativeInactiveCsaXvaReportInputs` from
+`ingot.reports.native_exposure_xva`. It contains the once-deflated stored
+trade cube, exact netting assignments, typed per-trade and per-netting
+exposure profiles, independently resolved maturities, discount factors
+and provenance, and selected credit inputs for each netting set.
+`render_native_inactive_csa_xva_reports` produces the same wire files
+irrespective of trade type.
+
+The effective active adjustment set includes any computed amounts
+produced due to the source's own obligor or funding-curve configuration,
+even if the nominal analytic XML flag is disabled. Credit adjustments
+can be calculated from the typed credit curves and stored EPE/ENE;
+every effective funding adjustment must be explicitly supplied for
+each applicable trade and netting set. Missing active funding numbers
+are rejected, not silently published as zero. This bounded renderer
+supports inactive CSA, zero MPOR and allocation method None only.
