@@ -205,10 +205,37 @@ def test_report_pins_at_par_coupon_mode_and_restores_caller_quantlib_state():
          else ql.IborCoupon.createIndexedCoupons)()
 
 
+def _relocated_source(tmp_path, *, missing_curve_config=False):
+    root = ET.parse(SOURCE).getroot()
+    input_path = root.find("./Setup/Parameter[@name='inputPath']")
+    assert input_path is not None
+    input_path.text = str(INPUT)
+    root.append(ET.Comment("non-economic entrypoint edit"))
+    if missing_curve_config:
+        curve_config = root.find("./Setup/Parameter[@name='curveConfigFile']")
+        assert curve_config is not None
+        curve_config.text = str(tmp_path / "missing_curve_config.xml")
+    altered = tmp_path / "renamed_run.xml"
+    ET.ElementTree(root).write(altered, encoding="utf-8", xml_declaration=True)
+    return altered
+
+
 @pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
-def test_mutated_entrypoint_is_rejected_before_pricing(tmp_path):
-    altered = tmp_path / "ore_swaption.xml"
-    altered.write_bytes(SOURCE.read_bytes() + b"\n<!-- local mutation -->\n")
+def test_relocated_entrypoint_preserves_source_economics(tmp_path, report):
+    altered = _relocated_source(tmp_path)
+    relocated_report = build_exposure_european_swaption_report(altered)
+    assert relocated_report.npv_csv == report.npv_csv
+    assert relocated_report.cashflows_csv == report.cashflows_csv
+    assert relocated_report.additional_results_csv == report.additional_results_csv
+    assert relocated_report.source_sha256["oreXml"] != report.source_sha256["oreXml"]
+    assert {key: value for key, value in relocated_report.source_sha256.items() if key != "oreXml"} == {
+        key: value for key, value in report.source_sha256.items() if key != "oreXml"
+    }
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="pinned ORE source unavailable")
+def test_missing_selected_curve_config_is_rejected_before_pricing(tmp_path):
+    altered = _relocated_source(tmp_path, missing_curve_config=True)
     settings = ql.Settings.instance()
     caller_date = settings.evaluationDate
     caller_mode = bool(ql.IborCoupon.usingAtParCoupons())
@@ -216,7 +243,8 @@ def test_mutated_entrypoint_is_rejected_before_pricing(tmp_path):
     try:
         settings.evaluationDate = marker_date
         ql.IborCoupon.createIndexedCoupons()
-        with pytest.raises(ExposureEuropeanSwaptionError, match="source oreXml differs"):
+        with pytest.raises(ExposureEuropeanSwaptionError,
+                           match="curveConfigFile is missing or not a regular file"):
             build_exposure_european_swaption_report(altered)
         assert settings.evaluationDate == marker_date
         assert not ql.IborCoupon.usingAtParCoupons()
