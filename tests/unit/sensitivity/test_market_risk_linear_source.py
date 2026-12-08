@@ -1,4 +1,5 @@
 """Raw-input assembly checks for the bounded MarketRisk linear-product audit."""
+import csv
 from math import isfinite
 from pathlib import Path
 
@@ -15,26 +16,36 @@ from ingot.sensitivity.coupon_mode import coupon_mode
 
 
 PINNED = Path("/private/tmp/pythonore-fixing-base-20261205/Examples/MarketRisk/Input/ore_sensi.xml")
+NATIVE_SMRC = PINNED.parent.parent / "ExpectedOutput/SMRC/smrcdetail.csv"
+NATIVE_SENSITIVITY = PINNED.parent.parent / "ExpectedOutput/Sensi/sensitivity.csv"
 
 
-@pytest.mark.skipif(not PINNED.exists(), reason="pinned PythonORE MarketRisk source checkout unavailable")
-def test_original_market_risk_swap_uses_configured_discount_and_index_curves():
-    """Check source assembly only; saved ORE NPV parity remains an open gate."""
+@pytest.mark.skipif(not PINNED.exists() or not NATIVE_SMRC.exists()
+                    or not NATIVE_SENSITIVITY.exists(),
+                    reason="pinned PythonORE MarketRisk source or saved evidence unavailable")
+def test_original_market_risk_swaps_reconcile_to_smrc_on_configured_curve_roles():
+    """Source-market pricing matches SMRC; sensitivity bases are a separate gate."""
     request = read_request(PINNED, analytic_scope=frozenset({"npv"}),
-                           trade_ids=("SWAP_EUR",))
+                           trade_ids=("SWAP_EUR", "SWAP_EUR_12Y"))
     trade = request.portfolio[0]
     fixed = next(leg for leg in trade.legs if leg.leg_type == "fixed")
     floating = next(leg for leg in trade.legs if leg.leg_type == "float")
     assert (fixed.convention, fixed.payment_convention) == ("MF", "F")
 
-    keys = (
-        RiskFactorKey("DISCOUNT_CURVE", fixed.currency, {"pillar": "10Y"}),
-        RiskFactorKey("INDEX_CURVE", floating.index, {"tenor": "10Y"}),
-    )
+    keys = tuple(sorted({
+        RiskFactorKey("DISCOUNT_CURVE", leg.currency, {"pillar": "10Y"})
+        for item in request.portfolio for leg in item.legs if leg.leg_type == "fixed"
+    } | {
+        RiskFactorKey("INDEX_CURVE", leg.index, {"tenor": "10Y"})
+        for item in request.portfolio for leg in item.legs
+        if leg.leg_type == "float" and leg.index
+    }, key=lambda key: key.sort_key))
     snapshot = load_market_snapshot(request, risk_factor_keys=keys)
     assert snapshot.currency_discount_curves == {"EUR": "EUR1D"}
     assert snapshot.index_forward_curves == {"EUR-EURIBOR-6M": "EUR6M"}
     assert snapshot.currency_discount_curves["EUR"] != snapshot.index_forward_curves[floating.index]
+    assert _coupon_policy(PINNED, "useAtParCouponsCurves") is True
+    assert _coupon_policy(PINNED, "useAtParCouponsTrades") is True
 
     with coupon_mode(_coupon_policy(PINNED, "useAtParCouponsCurves")):
         market = build_market_from_snapshot(request, snapshot)
@@ -43,5 +54,26 @@ def test_original_market_risk_swap_uses_configured_discount_and_index_curves():
         cashflows = evaluate_cashflows(request, cashflow_specs, market)
     result = price(request.context, request.portfolio, cashflows, market)
 
-    assert len(cashflows) == 60
-    assert isfinite(result.npvs[trade.trade_id])
+    assert {trade_id: sum(flow.trade_id == trade_id for flow in cashflows)
+            for trade_id in ("SWAP_EUR", "SWAP_EUR_12Y")} == {
+                "SWAP_EUR": 60, "SWAP_EUR_12Y": 36,
+            }
+    assert sum(flow.fixing_value is not None for flow in cashflows) == 64
+    assert all(isfinite(result.npvs[trade_id])
+               for trade_id in ("SWAP_EUR", "SWAP_EUR_12Y"))
+    with NATIVE_SMRC.open(newline="", encoding="utf-8") as stream:
+        native = {row["#TradeId"]: row for row in csv.DictReader(stream)
+                  if row["#TradeId"] in {"SWAP_EUR", "SWAP_EUR_12Y"}}
+    assert set(native) == {"SWAP_EUR", "SWAP_EUR_12Y"}
+    for trade_id in native:
+        assert result.npvs[trade_id] == pytest.approx(float(native[trade_id]["NPV"]), abs=0.01)
+    with NATIVE_SENSITIVITY.open(newline="", encoding="utf-8-sig") as stream:
+        sensitivity_bases = {}
+        for row in csv.DictReader(stream):
+            trade_id = row["#TradeId"]
+            if trade_id in native and trade_id not in sensitivity_bases:
+                sensitivity_bases[trade_id] = float(row["Base NPV"])
+    assert sensitivity_bases == {"SWAP_EUR": -331.49, "SWAP_EUR_12Y": 164721.46}
+    assert result.npvs["SWAP_EUR"] - sensitivity_bases["SWAP_EUR"] == pytest.approx(331.49, abs=0.01)
+    assert result.npvs["SWAP_EUR_12Y"] - sensitivity_bases["SWAP_EUR_12Y"] == pytest.approx(
+        16100.67901675772, abs=0.01)

@@ -207,22 +207,38 @@ build the selected `EUR1D` discount and `EUR6M` projection curves through the
 common market builder. This source path also skips unselected raw quote rows
 before duplicate checks, ignores configured helper sections with no quotes,
 reads ORE's ISO-form fixing dates, and builds curve dependencies in order. A
-focused input test verifies distinct configured discount and index roles. This
-is assembly coverage only; it does not add swap rows to the MarketRisk report.
+focused source regression verifies the distinct configured curve roles and
+ordinary SMRC pricing; it does not add swap rows to the MarketRisk report.
 
-The common raw valuation does not yet reproduce the saved ORE swap bases. At
-the pinned as-of date, it gives approximately 0.00 EUR for `SWAP_EUR` versus
--331.49 EUR saved, and 180,822.14 EUR for `SWAP_EUR_12Y` versus 164,721.46 EUR
-saved. The residuals are +331.49 EUR and +16,100.68 EUR. Regridding only the
-discount curve while leaving projection unchanged moves the 20Y swap to
--57,446.71 EUR. That confirms the FX-only simulation-market adapter is
-insufficient for floating-rate trades: the selected projection curve needs its
-own ORE grid, zero-rate reconstruction and bump semantics before swap
-sensitivities can be reported. The configured par instruments also need their
-source-bound OIS, IRS, FXF and cross-currency basis builders wired into the
-existing Jacobian/conversion kernels. Zero-node sensitivity and par-node
-sensitivity remain separate; neither swap sensitivity nor par/Jacobian output
-is claimed by this checkpoint.
+The original source-market valuation now reconciles to saved SMRC evidence.
+With the selected `EUR1D` discount curve, separate `EUR6M` index curve, source
+fixings, and the default `useAtParCouponsCurves=true` /
+`useAtParCouponsTrades=true` policy, `SWAP_EUR` prices at approximately 0.00
+EUR and `SWAP_EUR_12Y` at 180,822.139 EUR. Saved SMRC values are 0.00 and
+180,822.14 EUR. The focused regression also checks the 60 and 36 contractual
+cashflows and all 64 floating reset values.
+
+The previously reported +331.49 EUR and +16,100.68 EUR differences compared
+those source-market SMRC values with the saved Sensi `Base NPV` values
+(-331.49 and 164,721.46 EUR). They are different valuation states: ORE's
+sensitivity path first constructs `ScenarioSimMarket`. Its C++
+`ScenarioSimMarket::addYieldCurve` resamples each configured index's actual
+`iborIndex(...)->forwardingTermStructure()` on the simulation grid, using that
+index's day counter and fixing calendar, then clones the index onto the rebuilt
+curve. INGOT's current simulation-market adapter reconstructs discount curves
+only. Applying that discount grid alone gives -57,446.71 EUR for `SWAP_EUR`
+and 168,287.12 EUR for `SWAP_EUR_12Y`, so it cannot support swap sensitivity
+rows. A direct QuantLib reconstruction of the projection grid also failed the
+saved sensitivity bases substantially and is not accepted as an ORE-equivalent
+implementation.
+
+Thus ordinary source pricing is reconciled, while the swap sensitivity base
+gate remains open. Closing it needs a tested, source-bound index-curve rebuild
+and compatible coupon valuation on the rebuilt simulation market. The
+configured par instruments also need their source-bound OIS, IRS, FXF and
+cross-currency basis builders wired into the existing Jacobian/conversion
+kernels. Zero-node sensitivity and par-node sensitivity remain separate;
+neither swap sensitivity nor par/Jacobian output is claimed here.
 
 This path does not run stochastic scenarios, XVA, model calibration or native
 ORE. It requires an explicit `layout_version`; the current raw fixtures do not
