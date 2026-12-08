@@ -99,6 +99,10 @@ def _resolve_leg(request, trade, leg_number, leg, geometries):
     flows = []
     for coupon in coupons:
         payment = coupon.payment_date
+        # Match the native IBOR coupon contract before filtering payments:
+        # settled coupons are still validated by the ordinary QL worker.
+        if index is not None and payment < coupon.accrual_end:
+            raise ValueError("native term IBOR requires payment no earlier than accrual end")
         settled = payment < asof or (payment == asof and not request.settings.include_settlement_date_flows)
         fixing, history = None, None
         if index is not None:

@@ -433,3 +433,21 @@ def test_native_ibor_payment_preceding_its_accrual_remains_outside_scope():
         run(request)
     with pytest.raises(ValueError, match="term IBOR requires payment"):
         prepare_swap_npv(request)
+
+
+def test_settled_ibor_preceding_payment_still_fails_native_contract():
+    request = _preceding_payment_request()
+    trade = request.portfolio.trades[0]
+    floating = replace(trade.legs[1], payment_calendar="US", payment_convention="Preceding")
+    trade = replace(trade, legs=(trade.legs[0], floating))
+    asof = date(2025, 7, 7)
+    fixing = compile_schedule(native_swap_schedule(floating))[0].index_dates.fixing_date
+    curves = tuple(replace(c, knots=((asof, 1.), (date(2026, 7, 7), .95)))
+                   for c in request.market.curves)
+    request = replace(request, context=ValuationContext(asof, "USD"),
+        portfolio=Portfolio((trade,)), market=replace(request.market, asof=asof,
+            curves=curves, fixings={(floating.index, fixing): .02}))
+    with pytest.raises(ValueError, match="invalid accrual/payment dates"):
+        run(request)
+    with pytest.raises(ValueError, match="term IBOR requires payment"):
+        prepare_swap_npv(request)
