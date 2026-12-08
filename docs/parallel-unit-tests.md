@@ -35,7 +35,7 @@ module times for a later run:
 
 ```sh
 python scripts/run_unit_tests_parallel.py --workers 24 --output-dir /tmp/ingot-unit-shards tests/unit
-python scripts/run_unit_tests_parallel.py --shards 24 --profile-in /tmp/ingot-unit-shards/module-durations.json --output-dir /tmp/ingot-unit-shards-profiled tests/unit
+python scripts/run_unit_tests_parallel.py --workers 24 --profile-in /tmp/ingot-unit-shards/module-durations.json --output-dir /tmp/ingot-unit-shards-profiled tests/unit
 ```
 
 The run writes `summary.json`, a full collected-node list, one log per module,
@@ -51,15 +51,19 @@ Run non-native integration checks separately:
 python scripts/run_unit_tests_parallel.py --workers 1 --output-dir /tmp/ingot-integration-shards tests/integration
 ```
 
-For an explicitly authorized native parity run, configure the ORE and INGOT
-native executables and invoke pytest directly. The parallel runner deliberately
+For an explicitly authorized native parity run, configure the separate native ORE executable and invoke pytest directly. INGOT uses its own installed Python source. The parallel runner deliberately
 strips `INGOT_NATIVE_ORACLE`:
 
 ```sh
-INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration
+INGOT_NATIVE_ORACLE=1 INGOT_ORE_EXECUTABLE=/path/to/ORE \
+  python -m pytest tests/integration/test_native_oracle.py
 ```
 
-## Timing evidence and target
+## Current verification checkpoint
+
+At exact `0de5f0a9acadf71504177cd5c4b0836ad3786024`, the 24-process unit run collected 2,384 outcomes across 270 modules: **2,383 passed, 1 skipped, zero failures**. Collection 4.362 seconds, execution 132.023 seconds; total **136.385 seconds**. The 180s target was met. Architecture findings zero. The longest modules were CCS paths (132.022s), CurveBuilding portfolio (90.340s), and FRA paths (61.641s), which overlap with other workers. Such durations are machine- and checkout-specific. The native oracle was disabled. Earlier timing comparisons below are historical, not reruns of this checkpoint.
+
+## Historical timing evidence and target
 
 A previous full run on a risk branch completed 1,213 passed and 11 skipped
 in 1,093.17 seconds. A historical 12-process run on 1,211 nodes (1,200 passed

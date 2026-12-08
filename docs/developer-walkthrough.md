@@ -1,7 +1,7 @@
 # INGOT developer walkthrough
 
 This guide follows one request from raw files through deterministic valuation,
-then describes the bounded scenario and exposure path. It focuses on the
+then describes scenario, exposure and closeout contracts. The formula examples below explain individual kernels; [current status](current-status.md) records the broader source configurations actually implemented. It focuses on the
 contracts that are easy to break: date clocks, rate conventions, payer signs,
 path order, and the point at which discounting occurs.
 
@@ -11,7 +11,7 @@ path order, and the point at which discounting occurs.
 | --- | --- | --- |
 | Add or reject a pricing XML feature | `src/ingot/adapters/ore_input.py` | Convert supported input into domain values; do not price in the adapter. |
 | Parse ORE simulation definitions | `src/ingot/ore_definitions/` | Preserve XML fields as immutable definitions and report capability blockers; do not imply parsed XML is executable. |
-| Add an immutable request/result field | `src/ingot/domain.py` | Validate units, dates and mutually exclusive contract fields. |
+| Add an immutable request/result field | `src/ingot/domain/` | Validate units, dates and mutually exclusive contract fields. |
 | Add a market mapping or supported curve recipe | `src/ingot/adapters/ore_market_snapshot.py`, `src/ingot/market/` | Resolve source roles and quote provenance in the adapter; keep typed curve construction in the market layer. |
 | Change deterministic signed amounts | `src/ingot/pricing.py` | Operate on evaluated flows and explicit context only. |
 | Change cap/floor stripping or valuation | `src/ingot/capfloor/` | Keep term quotes distinct from optionlet vols and keep index/coupon accrual separate. |
@@ -21,8 +21,8 @@ path order, and the point at which discounting occurs.
 | Change pathwise swap lifecycle | `src/ingot/scenario_pricing/` | Include event dates, retain fixed coupons after fixing, remove paid coupons from remaining value. |
 | Change netting or CVA/DVA kernels | `src/ingot/exposure/kernels.py` | Keep raw and deflated types separate; net before applying positive/negative parts. |
 | Change CSA margin or closeout | `src/ingot/collateral/` | Keep exact event grids, raw currency amounts, ordered path identity and default-date mechanics explicit. |
-| Accumulate paid cash through MPOR | `src/ingot/collateral/gap.py`, `types.py` | Require an identified payment ledger and explicit `[default,payment,path]` accumulation factors/policy. |
-| Deflate collateralized closeout | `src/ingot/exposure/closeout.py` | Divide raw values once by `N(tau)` on exact closeout dates; preserve default mass on `t`; do not feed this type to the general CVA kernel. |
+| Accumulate paid cash through MPOR | `src/ingot/collateral/gap.py` and collateral types | Require an identified payment ledger and explicit `[default,payment,path]` accumulation factors/policy. |
+| Deflate collateralized closeout | `src/ingot/exposure/closeout.py` | Divide raw values once by `N(tau)` on exact closeout dates; preserve default mass on `t`; do not feed this type to the ordinary endpoint CVA kernel. |
 | Maintain fast external validation | `src/ingot/validation/fast/`, `scripts/compare_pythonore.py`, `scripts/benchmark_pythonore.py` | Keep pinned PythonORE lanes, schemas, provenance and benchmark checks outside pricing/runtime. |
 
 Normal deterministic flow is `read_request -> load_market_snapshot ->
@@ -47,9 +47,7 @@ The contractual spread is added to that index rate. The signed cash amount is
 `amount = sign * notional * coupon * a_coupon`, where `sign = -1` for a payer
 leg and `+1` for a receiver leg. Its local PV is `amount * P_d(0,pay_date)`.
 If local currency differs from the reporting base, the explicit conversion
-factor is applied to the local PV exactly once. The current deterministic
-swap acceptance slice is single currency; cross-currency swap cashflows are
-rejected.
+factor is applied to the local PV exactly once. The elementary formula applies to one leg. Source-selected plain and resettable cross-currency swaps have separate principal, FX reset and currency conversion rules; see [CCS conditional pricing](ccs-lgm-conditional-pricing.md).
 
 The market layer rolls a spot-settlement FX quote back to valuation date using
 the configured currency discount factors:
@@ -58,8 +56,7 @@ $$S_{asof}^{A/B} = S_{spot}^{A/B}\frac{P_B(asof,spotDate)}{P_A(asof,spotDate)},$
 
 where the stored pair `(A,B)` means units of B per unit of A. An FX forward is
 valued as the bought currency's discounted amount translated to base minus the
-sold currency's discounted amount translated to base. The orientation is
-explicit; a missing pair is not inferred from a different market quote.
+sold currency's discounted amount translated to base. The traded orientation is explicit. A configured direct/inverse pair takes precedence; only an absent direct source allows an unambiguous selected graph path.
 
 ### Cap/floor units and calculation path
 
@@ -77,8 +74,7 @@ rate is `(F-K) Phi(d) + sigma sqrt(T) phi(d)` with
 `d=(F-K)/(sigma sqrt(T))`. A put uses the corresponding put payoff. Gearing
 changes both the effective strike `(strike-spread)/gearing` and payoff sign
 when negative. The paid amount is `position * notional * coupon_accrual *
-option_rate`; discounting is once at the pay date. The surface deliberately
-rejects expiry or strike extrapolation.
+option_rate`; discounting is once at the pay date. The introductory surface rejects unsupported expiry or strike extrapolation. Broader source-specific normal optionlet interpolation/stripping has separate evidence in [cap/floor risk](market-risk-capfloor.md).
 
 ## 3. Continuous curves, clocks and path identity
 
@@ -133,67 +129,61 @@ The implemented numeraire is
 
 $$N_t=\frac{\exp(H(t)x_t+\tfrac12H(t)^2\zeta(t))}{P(0,t)}.$$
 
-The initial pathwise numeraire is normalized by its own time-zero value, so
-the exposure adapter enforces `N(0)=1` for every path. The simulation supports
-one stochastic LGM currency. The FX path supports one quote-per-base pair with
-deterministic rate curves under quote-currency measure, using log drift
-`f_quote - f_base`. Stochastic cross-currency rate/FX dynamics are rejected.
-The implementation uses NumPy PCG64 or MT19937 and optional antithetic draws;
-it does not claim PythonORE custom RNG or Sobol path parity.
+The initial pathwise numeraire is normalized by its own time-zero value,
+so the exposure adapter enforces `N(0)=1` for every path. This formula
+illustrates the one-factor LGM kernel. The implemented source-file route
+also fits named IR/FX model baskets and generates ordered correlated
+multi-currency Gaussian factors under an explicit measure and process clock.
+The native in-memory swap route instead accepts caller-supplied parameters.
 
-The factor output is not a scenario market. It has no pathwise discount or
-forward curve factory and no general calibrated model. Avoid using an LGM
-factor as if it were itself a curve or a fixing.
+The deterministic-rate FX quote-measure kernel and the multi-currency
+stochastic domestic/cross-asset LGM kernels are distinct. PCG64/MT19937
+streams support isolated deterministic replay; the configured native-style
+Sobol Brownian bridge is separately tested. Do not assume random-sequence
+identity for extra omitted factors. A scoped rate/FX marginal preserves
+its ordered source coordinates and records what was omitted.
+
+Factor paths alone are not a market: source-marginal adapters bind them to
+selected calibration and simulation curves, and conditional curve views
+reconstruct the moving scenario market. See [simulation kernels](simulation-kernels.md),
+[scenario market](scenario-market-foundation.md), and [source calibrated paths](exposure-model-path-adapter.md).
 
 ## 5. Pathwise swap fixing and payment lifecycle
 
-`price_swap_paths` accepts one trade's contractual `CashflowSpec`s, actual
-`ScenarioPaths`, a curve mapping containing the explicit EUR
-`ContinuousCurveView`, matching LGM parameters, and optional historical
-fixings. Floating coupons also require the explicit
-`CONTRACTUAL_PERIOD_FORWARD` convention. Its curve/model fingerprints must
-match the ones bound into the paths. Active future accrual, fixing and payment
-dates must be on-grid. Already-started unpaid coupons require raw historical
-index fixings before spread. The EURIBOR fixing must be on or before accrual
-start, payment must be on accrual end, and payment/index accruals must agree.
-Before fixing, the projected coupon uses conditional bonds:
+A floating coupon has a known or projected **index fixing**, an independent
+coupon accrual, and a payment date. Before fixing, the projected index is
+computed from the selected forwarding curve. In a represented conditional
+LGM market this has the same forward shape as deterministic pricing:
 
-```python
-price_swap_paths(specs, paths, {"EUR": curve}, params,
-                 observed_fixings=history,
-                 rate_projection_convention=CONTRACTUAL_PERIOD_FORWARD)
-```
+$$L_t=\frac{P_f(t,t_0)/P_f(t,t_1)-1}{a_{index}}.$$
 
-and the index component is
+Use the resolved index/coupon forecast interval (including fixing calendar,
+at-par or indexed coupon policy, and any reference-period stub). Add the
+contractual spread after obtaining the index rate; discount the signed
+cashflow to its actual payment date on its selected discount curve. Never
+replace the forwarding role with an economically different discount curve.
 
-$$L_t=\frac{P(t,t_0)/P(t,t_1)-1}{a_{coupon}}+spread.$$
+On the fixing date, the path-specific index rate is frozen. Every later
+valuation reuses that realised rate; past fixing history must be supplied
+or loaded from the selected raw source with its explicit today policy.
+The ex-payment mark excludes paid coupon and principal amounts. A
+contractual-date lifecycle may record their signed amounts separately, so
+closeout gap cashflows do not double count remaining value.
 
-This first slice requires coupon accrual to equal the contractual period used
-for the forward. It does not replace an irregular contractual end with the
-standard EURIBOR maturity: the compiled schedule carries `index_maturity_date`,
-and output records any date mismatch.
+There are two deliberately distinct timing policies. The native Python
+exact-event lane enriches the observation grid with actual contractual
+fixing/payment dates. The ORE source observation lane follows the selected
+native monthly/quarterly grid, fixing backfills, moving implied surfaces,
+and native exercise observations; its path IDs and calibration are retained.
+Selected source IRS, FRA, overnight, optionlet, FX and CCS components now
+compose in a common unsecured portfolio. Exercise and CSA have additional
+source scope restrictions. Read [heterogeneous exposure](heterogeneous-exposure-marks.md),
+[exercise lifecycle](exercise-aware-callable-swaption.md) and the
+[original MPOR source contract](ore-mpor-cli.md) before extending those lanes.
 
-For a raw input run, `price_raw_eur_swap_scenarios` reads a copied
-`Input/ore.xml` tree, checks that EUR discounting and EURIBOR-6M share the
-explicit configured curve, loads only observed historical fixings, unions
-caller observation dates with the contractual event dates, creates a
-source-knot-preserving curve view, and delegates to simulation and valuation.
-It writes no ORE output. The model parameters are explicit inputs; they are
-not calibrated from the file market.
-
-On the fixing date the path-specific index rate is frozen. Every later
-valuation date reuses that realized rate; historical fixings must be supplied
-explicitly before spread is added. The paid amount is accumulated in a separate
-signed ledger on the payment date, while the ex-dividend mark excludes it. This
-separates remaining value from realized cash and yields zero mark after all
-cashflows mature.
-
-The first slice requires EURIBOR index accrual and coupon accrual to agree
-within tolerance. It is not an implementation of arbitrary index conventions,
-multiple currencies, collateral discounting, or general scenario revaluation.
-The pathwise tests include deterministic zero-volatility reconstruction and
-seeded sampling checks; statistical moment checks are not native pathwise
-parity.
+The original caller-supplied EUR swap example is preserved as a lower-level
+[component diagnostic](scenario-pricing.md); do not mistake its restrictions
+for the current engine-wide product list.
 
 ## 6. Exposure, netting and CVA/DVA
 
@@ -230,6 +220,8 @@ closeout, credit calibration, wrong-way risk or regulatory XVA stack. Synthetic
 cube examples demonstrate the arithmetic only.
 
 ## 7. Discrete collateral and closeout
+
+The following explains the separate exact-contractual-date synthetic/lower-level ledger. The ORE `calculationType=Symmetric` stored-cube path instead follows the represented native default/observation conventions, including selected active same- and foreign-currency CSA terms. It does not use the contractual-date policy as a silent substitute. See [active CSA native diagnostics](active-csa-mixed-swap-validation.md) and [MPOR CLI producer/consumer](ore-mpor-cli.md).
 
 The collateral package accepts raw `TradeMarkCube` values, exact schedules and
 an expected `ScenarioIdentity`. Its adapter nets only the named netting set and
@@ -279,13 +271,12 @@ consumes raw `CollateralizedCloseoutPaths`, exact-grid `NumerairePaths`, and
 `DeflatedCloseoutPaths` with values `E_raw(t,tau,p) / N_p(tau)`; each division
 uses the closeout-date numeraire exactly once, while the default probability
 remains indexed at `t`. It does not convert the result to
-`DeflatedExposureProfiles` or integrate CVA/DVA, so `compute_cva_dva` still
-cannot consume collateralized closeout output.
+`DeflatedExposureProfiles`, so `compute_cva_dva` cannot consume it. The separate
+`integrate_closeout_credit` consumes `DeflatedCloseoutPaths`, taking positive and
+negative parts pathwise and weighting by the independent default increments at
+`t`, with recoveries and no extra discount.
 
-`CsaTerms` describes terms for a CSA already selected by the caller. The
-package has no active/inactive CSA switch, directional MTA, initial margin,
-independent amount, haircut, cross-currency collateral or account-closure
-policy. The optional `initial_vm` argument defaults to zero. See
+`CsaTerms` describes terms for a CSA already selected by the caller. This lower-level introductory ledger does not itself define all source switches or collateral/account controls. The scoped source Symmetric adapter additionally represents directional MTA and eligible foreign cash collateral. Unsupported initial margin and other controls remain guarded. The optional `initial_vm` argument defaults to zero. See
 [`collateral-mechanics.md`](collateral-mechanics.md) for the full event-order,
 gap-cashflow and closeout-deflation contract and input limitations.
 
@@ -321,7 +312,7 @@ Before extending a feature:
    the exact limitation. Do not turn synthetic or historical evidence into a
    broader parity claim.
 
-For the complete public API boundary and validation setup see
+For the current public API, see [native Python API](native-python-api.md). The component contracts and validation setup are in
 [`architecture.md`](architecture.md), [`scenario-pricing.md`](scenario-pricing.md),
 [`simulation-kernels.md`](simulation-kernels.md), and
 [`exposure-kernels.md`](exposure-kernels.md).

@@ -1,5 +1,7 @@
 # MinimalSetup EUR source-convention LGM fit
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `fit_minimal_eur_ore_convention` is a separate pricing and calibration path
 for the original eleven MinimalSetup EUR swaption targets. It uses the same
 source-built EUR1D discount and EUR6M forwarding curves and the previously

@@ -8,7 +8,7 @@ active future accrual, fixing and payment dates. It accepts one trade's compiled
 curve mapping containing the continuous EUR curve view whose model/curve
 fingerprints match the scenario run. Floating coupons require the explicit
 `CONTRACTUAL_PERIOD_FORWARD` convention. It does not load files or alter
-QuantLib global settings.
+QuantLib global settings. This retained component example is not the full scenario-pricing layer; see [current status](current-status.md) for calibrated multi-currency, mixed-product and exercise-aware source routes.
 
 Floating coupons are projected from conditional LGM bonds until fixing, using
 the raw index rate before spread. Fixings are keyed by

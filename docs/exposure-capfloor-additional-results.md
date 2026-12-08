@@ -72,7 +72,7 @@ based on the pinned source implementations of `CapFloor::additionalData`,
 The source checks and typed allowlist are enforced in
 [`exposure_capfloor_additional_results.py`](../src/ingot/adapters/report_inputs/exposure_capfloor_additional_results.py). The raw valuation and its
 optionlet-level ledger are in
-[`raw_capfloor_pricing.py`](../src/ingot/products/raw_capfloor_pricing.py).
+[`raw_capfloor_pricing.py`](../src/ingot/adapters/product_inputs/raw_capfloor_pricing.py).
 
 ## Current deterministic result
 

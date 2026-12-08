@@ -1,5 +1,7 @@
 # Original ORE 11-entrypoint matrix
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 ## Run and interpretation
 
 This raw-only matrix used the original examples tree at ORE commit

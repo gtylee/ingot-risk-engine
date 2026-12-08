@@ -16,7 +16,7 @@ Parsing and execution eligibility are separate. A valid Simulation/Market
 section can be parsed on its own for deterministic-risk input. The reader
 reports scenario execution blockers in
 definitions.execution_capability.reasons; its can_execute_simulation_xml
-flag remains false until an XML-to-scenario execution adapter exists.
+flag describes this parser-only capability, not the entire engine. Higher-level source adapters assemble executable, validated subsets; see [current status](current-status.md).
 
 ## Resolved fields from the synthetic example
 

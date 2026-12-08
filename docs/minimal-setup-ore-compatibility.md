@@ -1,5 +1,7 @@
 # MinimalSetup source-clock path and recorded EUR cube compatibility
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The source-bound MinimalSetup path keeps the process and source-curve clocks
 separate. Original ORE `simulation.xml` omits `DayCounter`, so
 `ScenarioGeneratorData` uses Actual/Actual ISDA for its 81 process steps. EUR

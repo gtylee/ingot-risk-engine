@@ -1,5 +1,7 @@
 # MinimalSetup GBP swaption targets
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `build_minimal_gbp_swaption_basket` reads the pinned PythonORE MinimalSetup
 inputs and validates the selected default GBP discount, forwarding, swap-index,
 and swaption-volatility roles. The raw market contains one GBP ATM normal-vol

@@ -1,5 +1,7 @@
 # MinimalSetup recorded cube comparison
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The existing 50-path diagnostic was run and serialized to
 `/private/tmp/ingot-minimal-50-before-expected.npz` and its companion JSON
 before reading any recorded output. The pinned native files were then read

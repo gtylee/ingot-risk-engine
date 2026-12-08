@@ -6,7 +6,7 @@ PythonORE commit `e2dff507c`, particularly
 a formula and test reference. Runtime code imports neither PythonORE nor ORE
 and reads no reference outputs.
 
-## Supported dynamics
+## Basic simulator: supported dynamics
 
 The simulator supports single-currency one-factor LGM under that currency's
 LGM measure, and one FX pair when both rate curves are deterministic. FX is
@@ -17,12 +17,11 @@ piecewise FX volatility applies the `-0.5 * sigma**2` log drift correction.
 Every volatility knot inside an output interval creates an internal transition
 boundary.
 
-Stochastic multi-currency LGM and stochastic IR/FX hybrid dynamics fail closed.
+This basic simulator fails closed on stochastic multi-currency LGM and stochastic IR/FX hybrid dynamics. Separate [calibrated multi-currency](stochastic-multicurrency.md) and [domestic-measure](domestic-simulation.md) kernels implement broader, explicitly selected configurations.
 The generic integrated cross-variance helper computes
 `rho * integral(alpha_i * alpha_j)` over the union of both factors' volatility
 knots, which is not in general the product of marginal standard deviations.
-The simulator does not claim that a domestic-measure multi-currency transition
-has been implemented or verified.
+This basic entrypoint is not the general multi-currency transition.
 
 ## Clocks, measures, and output
 
@@ -56,9 +55,7 @@ numeraire identities.
 Supported RNGs are NumPy `PCG64` and `MT19937`; optional antithetic paths are
 available. The kernel does not claim parity with PythonORE's custom
 Mersenne-Twister or Sobol sequences. Factor paths are not scenario discount
-curves or a market cube. The limited EUR swap valuation and numeraire-to-
-exposure adapter are described separately; general market calibration,
-scenario revaluation and production XVA are not implemented.
+curves or a market cube. The basic EUR swap valuation and numeraire-to-exposure adapter are described separately. Calibrated market paths and supported source-bound scenario revaluation/XVA are assembled by higher-level adapters; see [current status](current-status.md).
 
 ## Validation
 

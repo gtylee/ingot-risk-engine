@@ -1,5 +1,7 @@
 # Native Python pricing and analytics
 
+This is the feature guide for direct `ingot.run(AnalyticsRequest(...))` calls, not a description of all ORE-file routes. Those have a different, broader source scope; compare [current status](current-status.md). Start with the examples and [notebooks](../notebooks/README.md).
+
 INGOT exposes a native, in-memory pricing and analytics entrypoint. Callers
 provide typed portfolio contracts, market inputs, fixing history, selected
 market bindings and optional scenario, credit and risk configuration. The
@@ -31,7 +33,7 @@ built curve. Quote bootstraps and deterministic coupons restore the caller's
 QuantLib settings and do not read arbitrary global fixing history.
 
 The deterministic lane prices fixed and registered term-IBOR or overnight
-swaps. All legs must be in the reporting currency. Overnight coupons use
+swaps. Exported `FXForward` and `CapFloorTrade` types are not a guarantee that this native analytics dispatcher accepts them; those products currently use the represented source-file lanes. All legs must be in the reporting currency. Overnight coupons use
 their explicitly selected named-index forwarding curve, including when it
 differs from the discount curve. Each swap leg has explicit schedule rule,
 stub dates, EOM, payment lag, calendar and day-count terms. `NativePricingResult`

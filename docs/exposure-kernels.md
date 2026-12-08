@@ -1,7 +1,7 @@
 # Exposure kernels
 
 The `ingot.exposure` package contains pure numerical operations on immutable,
-typed tuples. It neither prices trades nor generates scenarios. The canonical
+typed data. Dense mark and numeraire storage uses read-only float64 buffers. It neither prices trades nor generates scenarios. The canonical
 cube layout is `[trade, path, date]`; numeraire paths use `[path, date]`.
 `numeraire_paths_from_date_path` adapts a simulator matrix in `[date, path]`
 layout. Each object carries a currency, clock identifier, and ordered path IDs;
@@ -51,7 +51,9 @@ for discrete cash VM and frozen-collateral closeout. `exposure.closeout` adds a
 separate `deflate_closeout_paths` step: it divides each raw closeout path by
 `N_p(tau)` on the exact closeout date while carrying default-probability mass
 keyed by default date `t`. It returns `DeflatedCloseoutPaths`, which is distinct
-from `DeflatedExposureProfiles` and is not accepted by `compute_cva_dva`; there
-is still no collateralized closeout CVA/DVA integrator. See
+from `DeflatedExposureProfiles` and is not accepted by `compute_cva_dva`; the
+separate `integrate_closeout_credit` consumes that type, averages positive and
+negative pathwise values, and integrates the default-date probability increments
+with the supplied recoveries. It does not apply another discount. See
 [`collateral-mechanics.md`](collateral-mechanics.md) for the exact date, default,
 gap-cashflow, and deflation conventions.

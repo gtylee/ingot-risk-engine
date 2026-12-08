@@ -1,5 +1,7 @@
 # MinimalSetup single-swap pathwise integration contract
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 This is an integration boundary for a future **actual raw-input** single EUR
 fixed/EURIBOR-6M swap run. It does not mark the original `ore.xml` analytics as
 supported. The assembled portfolio/model candidates are awaiting independent

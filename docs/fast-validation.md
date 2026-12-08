@@ -1,5 +1,7 @@
 # Fast validation and PythonORE comparisons
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `src/ingot/validation/fast/` contains versioned result records, report schemas, and analytic checks. It is not imported by INGOT's valuation path. The NPV and cashflow schemas use the ordered fields emitted by `ingot.reports.ore_csv`; units and per-field tolerances are explicit and inherited from `scripts/compare_native.py::REPORTS`. The gate does not infer numeric columns or use a fallback tolerance. A changed header, including a new numeric field, fails. Identity keys preserve numeric-looking trade IDs as exact identifiers; missing, changed, or duplicate keys fail. Row order is immaterial.
 
 ## PythonORE reference lanes
@@ -19,7 +21,7 @@ For every engine, the runner stages a fresh raw `Input/` tree, rejects symlinks 
 
 Statuses aggregate by severity independent of case order: `PASS < UNSUPPORTED < DIAGNOSTIC_ONLY < ENVIRONMENT_BLOCKED < EXECUTION_FAILURE < FAIL`. An unsupported unrelated case cannot hide a failure in a supported case. A supported case raising `NotImplementedError` is a regression `FAIL`. Schema and numeric mismatches also fail.
 
-## Current six-swap gate
+## Recorded six-swap gate
 
 At PythonORE commit `79525e96ba022b4a15893132bcf72ef634cf1c9d`, all six process pairs exited successfully and passed the exact schema, row identity, and baseline per-field numeric tolerance gates. Combined cashflow coverage is **261 rows**:
 
@@ -40,7 +42,7 @@ The historical lane was also run independently for the minimal EUR swap and pass
 
 ## Imported raw XML seeds and provenance
 
-The six directories under `tests/fixtures/fast_validation/pythonore_ported/` are **imported seeds**, not runnable validation cases. Their manifest includes the original entrypoint, dependency closure, PythonORE and ORE commit pins, per-file SHA-256, and a separate runnable matrix. Their coverage is EUR swap, EUR swaption, GBP/USD forward, cap/floor/collar, mixed rates/FX without CSA, and active CSA with sticky-date 2W MPOR. CSA/MPOR remain future-gated. The EUR swap product is supported, but its unmodified seed XML also requests active curves, simulation, and XVA analytics; a parser test confirms the fast path rejects that full request explicitly instead of stripping those analytics. Supported EUR swap NPV/cashflow pricing is exercised in the separate six-swap matrix.
+The six directories under `tests/fixtures/fast_validation/pythonore_ported/` are **imported seeds**, not runnable validation cases. Their manifest includes the original entrypoint, dependency closure, PythonORE and ORE commit pins, per-file SHA-256, and a separate runnable matrix. Their coverage is EUR swap, EUR swaption, GBP/USD forward, cap/floor/collar, mixed rates/FX without CSA, and active CSA with sticky-date 2W MPOR. CSA/MPOR were future-gated at this checkpoint; later source lanes are documented separately. The EUR swap product is supported, but its unmodified seed XML also requests active curves, simulation, and XVA analytics; a parser test confirms the fast path rejects that full request explicitly instead of stripping those analytics. Supported EUR swap NPV/cashflow pricing is exercised in the separate six-swap matrix.
 
 `raw_eur_component_manifest.json` records a separate INGOT raw EUR single-curve scenario, with hashes for its seven input files. The raw orchestration tests directly verify its as-of date, EUR discount/forwarding mappings, four quoted zero rates, two observed fixings, single swap identity, and a finite deterministic scenario price. This is a component verification only; it does not assert PythonORE or native ORE parity, or generated ORE reports.
 

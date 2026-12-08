@@ -4,16 +4,16 @@ This note separates implementation references from native ORE acceptance evidenc
 
 ## PythonORE implementation references
 
-Exact implementation reference: [PythonORE checkout at e2dff507c](file:///private/tmp/pythonorerunner-input-only-fx) (commit `e2dff507ce68d30a8f23aa067f4a7112270bf635`). Its [`_stripped_optionlet_surface`](file:///private/tmp/pythonorerunner-input-only-fx/src/pythonore/runtime/lgm/products/capfloor_market.py#L395) uses QuantLib `OptionletStripper1` and `StrippedOptionletAdapter`; [`_stripped_optionlet_volatility`](file:///private/tmp/pythonorerunner-input-only-fx/src/pythonore/runtime/lgm/products/capfloor_market.py#L521) applies Kruger cubic interpolation. The same module's [`_market_capfloor_terms`](file:///private/tmp/pythonorerunner-input-only-fx/src/pythonore/runtime/lgm/products/capfloor_market.py#L586) and [`market_capfloor_t0_value`](file:///private/tmp/pythonorerunner-input-only-fx/src/pythonore/runtime/lgm/products/capfloor_market.py#L831) are useful product/valuation references. That implementation is not the configured native `OptionletVolatilities` Linear/Linear algorithm described below.
+Exact implementation reference: PythonORE repository at `e2dff507c` (commit `e2dff507ce68d30a8f23aa067f4a7112270bf635`). Its `_stripped_optionlet_surface` (`src/pythonore/runtime/lgm/products/capfloor_market.py#L395`) uses QuantLib `OptionletStripper1` and `StrippedOptionletAdapter`; `_stripped_optionlet_volatility` (`src/pythonore/runtime/lgm/products/capfloor_market.py#L521`) applies Kruger cubic interpolation. The same module's `_market_capfloor_terms` (`src/pythonore/runtime/lgm/products/capfloor_market.py#L586`) and `market_capfloor_t0_value` (`src/pythonore/runtime/lgm/products/capfloor_market.py#L831`) are useful product/valuation references. That implementation is not the configured native `OptionletVolatilities` Linear/Linear algorithm described below.
 
-The pin's regression references include [`tests/test_lgm_ir_options.py`](file:///private/tmp/pythonorerunner-input-only-fx/tests/test_lgm_ir_options.py) and [`tests/test_benchmark_ore_ir_options.py`](file:///private/tmp/pythonorerunner-input-only-fx/tests/test_benchmark_ore_ir_options.py). They provide PythonORE regression coverage, not proof of parity for this INGOT fixture.
+The pin's regression references include `tests/test_lgm_ir_options.py` and `tests/test_benchmark_ore_ir_options.py`. They provide PythonORE regression coverage, not proof of parity for this INGOT fixture.
 
 ## Native ORE convention references
 
 The local native examples document the OIS conventions used in the acceptance fixtures:
 
-- [`Example 4 curve configuration`](../../Engine/Examples/ORE-Python/Notebooks/Example_4/Input/curveconfig.xml) and [`Example 4 conventions`](../../Engine/Examples/ORE-Python/Notebooks/Example_4/Input/conventions.xml) show OIS helper recipes and index conventions.
-- [`ORE-API conventions`](../../Engine/Examples/ORE-API/Input/conventions.xml) includes the EUR-EONIA, GBP-SONIA, and USD-FedFunds convention definitions. OIS helper settings consumed by INGOT include spot lag, fixed day count and frequency, payment lag/convention, schedule rule, and EOM.
+- `Example 4 curve configuration` (`Examples/ORE-Python/Notebooks/Example_4/Input/curveconfig.xml`) and `Example 4 conventions` (`Examples/ORE-Python/Notebooks/Example_4/Input/conventions.xml`) show OIS helper recipes and index conventions.
+- `ORE-API conventions` (`Examples/ORE-API/Input/conventions.xml`) includes the EUR-EONIA, GBP-SONIA, and USD-FedFunds convention definitions. OIS helper settings consumed by INGOT include spot lag, fixed day count and frequency, payment lag/convention, schedule rule, and EOM.
 - INGOT's [`EUR OIS fixture`](../tests/fixtures/eur_ois_bootstrap/Input/curveconfig.xml) uses a 0D overnight deposit plus `IR_SWAP/RATE/EUR/2D/1D/<tenor>` OIS quotes. [`GBP/USD OIS fixture`](../tests/fixtures/gbp_usd_ois_bootstrap/Input/curveconfig.xml) uses `IR_SWAP/RATE/GBP/0D/1D/<tenor>` and `IR_SWAP/RATE/USD/2D/1D/<tenor>`.
 
 ## Native oracle diagnostics

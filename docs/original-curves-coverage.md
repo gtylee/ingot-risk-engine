@@ -1,5 +1,7 @@
 # Original ORE curves-report coverage
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The parser reads the active `curves` analytic parameters from the original
 `ore.xml`, including configuration, grid, calendar, output filename, and
 today's-market calibration options. It follows the pinned ORE `ReportWriter`

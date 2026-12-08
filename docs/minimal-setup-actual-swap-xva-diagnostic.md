@@ -1,5 +1,7 @@
 # Original MinimalSetup swap: bounded INGOT path/XVA diagnostic
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 Run from the local INGOT checkout with QuantLib 1.44 installed:
 
 ```bash

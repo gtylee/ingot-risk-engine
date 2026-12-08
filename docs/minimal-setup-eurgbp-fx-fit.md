@@ -1,5 +1,7 @@
 # MinimalSetup EURGBP FX calibration inputs
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The pinned FX market adapter resolves one observed EURGBP 1Y ATM Black vol
 (`0.129775`) as a constant surface and independently prices the six configured
 GBPEUR option targets. The targets are Black premiums in EUR per GBP with

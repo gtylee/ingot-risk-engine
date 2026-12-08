@@ -1,5 +1,7 @@
 # MinimalSetup source-clock EUR comparison
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `run_minimal_setup_native_coordinate_eur` prices the unchanged original
 `Swap_20y` on the raw EUR1D discount and EUR6M projection curves. Its EUR LGM
 volatility is fitted to eleven raw swaption targets with the pinned ORE

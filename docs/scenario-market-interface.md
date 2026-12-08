@@ -1,13 +1,13 @@
 # Scenario-market interface (broader design)
 
-**Status:** Partial implementation. INGOT has scenario identities, continuous
-source-curve views, a one-factor LGM simulator, a raw single-curve EUR swap
-scenario adapter, and exposure/CVA/DVA bridge types. These narrow APIs do not
-form a general scenario market and do not claim calibrated scenario curves or
-full XVA parity. This note defines the future calibrated-market boundary;
-INGOT does not yet calibrate LGM from market instruments or generate calibrated
-scenario-market cubes. PythonORE and native ORE remain references/oracles, not
-runtime dependencies.
+**Historical design proposal.** This document defines intended boundaries and
+illustrative interfaces from before later calibrated-market work. Its API names
+and implementation gaps describe that earlier design, not the current engine.
+Implemented calibrated IR/FX paths and original source observation-grid
+adapters now exist for bounded configurations; not all proposed generic
+scenario market behavior has been implemented. See
+[current status](current-status.md) and [architecture](architecture.md).
+PythonORE and native ORE remain references/oracles, not runtime dependencies.
 
 ## Source reference
 

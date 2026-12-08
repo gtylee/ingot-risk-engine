@@ -1,5 +1,7 @@
 # Adapter coupling audit (`da1de7b`)
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 Scope: every Python file under `src/ingot/adapters/` at baseline `da1de7b` was
 counted through an AST/import/source-reference scan (151 files including
 package initializers), with manual review of the highest-coupling groups below.

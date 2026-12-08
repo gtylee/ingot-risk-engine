@@ -1,4 +1,4 @@
-# Native API convergence task
+# Historical native API convergence task
 
 This checklist accompanies the native deterministic pricing candidate.
 Implement it after integrating the active product, MPOR, risk, and exercise

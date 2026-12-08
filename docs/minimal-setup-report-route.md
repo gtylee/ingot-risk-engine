@@ -1,5 +1,7 @@
 # Original MinimalSetup deterministic report bundle
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `render_original_minimal_setup_reports(request)` takes the parsed
 `MinimalSetupRequest` and uses its exact resolved file references and market
 role mappings to build source-bound market and portfolio closures. It does not

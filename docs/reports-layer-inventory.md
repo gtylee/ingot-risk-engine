@@ -1,5 +1,7 @@
 # Report and source-adapter inventory
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The report package now owns reusable value schemas, CSV formatting, and
 analytics over computed inputs. Pinned ORE XML and portfolio interpretation
 lives under `ingot.adapters.report_inputs`. The old `reports.*` implementation

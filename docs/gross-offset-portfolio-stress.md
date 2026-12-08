@@ -123,3 +123,16 @@ random-number generation. Profile CCS and IRS mark loops separately before
 choosing an optimisation; investigate reuse of market conditional-curve
 queries and coupon scheduling among repeated dates/contract terms. Compact
 cube storage removes a separate scaling constraint at higher path counts.
+
+## Subsequent measured performance checkpoint
+
+The moving-curve geometry, bounded cache reuse and dense immutable cube
+work described as future priorities above has since been measured on the
+same 84-swap, 1,024-path source projection. The original baseline
+`6f93d58` took 112.318s with peak RSS 3.249 GiB; first wave `52d4cec` took
+32.671s / 1.562 GiB; second-wave candidate `cd44eeb` took
+15.148s / 1.417 GiB. All 20,901,888 raw and stored marks, net/trade profiles,
+XVA values and source digests were exactly equal across the compared
+checkpoints. See [performance](performance.md) for full measurement boundaries
+and phase evidence. These are core-only INGOT-to-INGOT results, not native
+CLI comparisons or evidence of the unsupported 128-trade mixed stress.

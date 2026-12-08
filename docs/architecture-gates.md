@@ -39,14 +39,18 @@ Frozen baseline counts:
 
 These are recorded violations, not accepted architecture. In particular, the direct-reference count is per exact module and literal; it does not permit additional identifiers in those modules.
 
-## Integrated candidate status
+## Historical architecture cleanup
 
-At baseline `460f5ac`, the market-builder pass resolved 55 exact findings by moving Exposure and CurveBuilding source selection, XML validation, and pinned recipe details into `adapters/market_inputs`. A follow-up ownership correction keeps the resolved helper construction and coupon cashflows in adapters, while reusable dated-node construction, explicit-as-of helper bootstrapping, compounded and resettable basis valuation, and bracketed root solving live in `market_builders`. The helper bootstrap receives its as-of date, day counter, and extrapolation policy explicitly. The current gate has 42 inherited findings, with no new or stale entries.
+At baseline `460f5ac`, the market-builder pass resolved 55 exact findings by moving Exposure and CurveBuilding source selection, XML validation, and pinned recipe details into `adapters/market_inputs`. A follow-up ownership correction keeps the resolved helper construction and coupon cashflows in adapters, while reusable dated-node construction, explicit-as-of helper bootstrapping, compounded and resettable basis valuation, and bracketed root solving live in `market_builders`. The helper bootstrap receives its as-of date, day counter, and extrapolation policy explicitly. At that checkpoint the gate had 42 inherited findings, with no new or stale entries.
+
+## Verified current checkpoint
+
+At exact `0de5f0a9acadf71504177cd5c4b0836ad3786024`, the architecture gate passed with **zero current, zero new and zero stale findings**. The baseline is empty. This is a static dependency / source discipline check, not numeric or production certification. See [current status](current-status.md) and [AGENTS ownership rules](../AGENTS.md).
 
 ## Focused tests
 
 ```sh
-/private/tmp/pythonore-venv/bin/python scripts/run_unit_tests_parallel.py tests/unit/architecture --shards 1
+python scripts/run_unit_tests_parallel.py tests/unit/architecture --workers 1
 ```
 
 The focused suite exercises direct and transitive imports, `TYPE_CHECKING`, cycle and facade mutations, exact example detection, strict size boundaries, currency relabeling, alternate curve/convention identity, and baseline wildcard rejection. It does not run the native ORE oracle or establish fresh pricing parity.

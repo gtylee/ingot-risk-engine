@@ -1,5 +1,7 @@
 # MinimalSetup GBP and EURGBP market closure
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 This bounded closure reads the original `Examples/MinimalSetup/Input` files at PythonORE commit `e2dff507ce68d30a8f23aa067f4a7112270bf635`. It pins whole-file SHA-256 digests for `ore.xml`, `curveconfig.xml`, `conventions.xml`, `todaysmarket.xml`, and `market_20160205_flat.txt`. It resolves the source's `default` market selection and checks every GBP and EURGBP role before returning curves.
 
 GBP1D has the single direct quote `ZERO/RATE/GBP/GBP1D/A365F/1Y = 0.025`; GBP6M has `ZERO/RATE/GBP/GBP6M/A365F/1Y = 0.026`. The pinned GBP zero convention is tenor based, TARGET, zero spot lag, following, ACT/365F, and continuous compounding. The `Daily` frequency field does not change continuous compounding. Native ORE `YieldCurve::buildZeroCurve` at commit `bf423b2bfe863914618ff8062a28c58038a0d0ab` inserts the as-of zero rate and discounts the dated quote using that convention. The one-year date is 6 February 2017; its discount factor is `exp(-r × ACT/365F(2016-02-05, 2017-02-06))`. The source omits interpolation fields, and native `yieldcurveconfig.cpp` supplies discount/log-linear/ACT365 defaults. With one quote, log-linear discount extrapolation extends the same continuously compounded rate beyond the pillar.

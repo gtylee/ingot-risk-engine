@@ -1,6 +1,6 @@
 # Original ORE Examples coverage
 
-The current bounded acceptance rerun on `be1b549`, including the accepted original Example 51 pricing reports, is in [ore-example-acceptance-be1b549.md](ore-example-acceptance-be1b549.md). The earlier outcomes below are historical to their stated baseline.
+This is a historical source inventory and prioritization snapshot. The earlier bounded acceptance rerun on `be1b549` is documented in [ore-example-acceptance-be1b549.md](ore-example-acceptance-be1b549.md). For later verified gates, start with [current status](current-status.md); classifications below retain their original meaning.
 
 ## Source and method
 

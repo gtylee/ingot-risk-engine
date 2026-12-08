@@ -1,5 +1,7 @@
 # Original-grid MinimalSetup EUR observation diagnostic
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `run_minimal_setup_sobol_observation` uses the unchanged original
 `simulation.xml`: 81 six-month observations, ACT/360 model time,
 `SobolBrownianBridge`, `Steps`, `JoeKuoD7`, seed 42, and three process factors

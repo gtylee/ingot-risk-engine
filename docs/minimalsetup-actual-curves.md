@@ -1,5 +1,7 @@
 # Original MinimalSetup EUR zero curves
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `build_minimal_setup_eur_closure` reads unchanged pinned MinimalSetup
 `ore.xml`, `todaysmarket.xml`, `curveconfig.xml`, `conventions.xml`, and
 `market_20160205_flat.txt`. The selected `libor` market configuration falls

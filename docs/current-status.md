@@ -1,0 +1,124 @@
+# Current capability and verification status
+
+**8 December 2026 · documentation snapshot `0de5f0a`**
+
+INGOT is a usable developer-stage Python engine with two distinct entry
+surfaces. Use the [native API](native-python-api.md) for typed in-memory
+requests, or the [ORE XML CLI](cli-compatibility.md) for source compatibility.
+Both share numerical components; the implemented source configurations and
+product/analytic combinations differ. Neither surface is a blanket promise
+of support for every product, convention, calibration or report.
+
+## How to read evidence
+
+| Evidence label | What it means |
+| --- | --- |
+| **Strict bounded pass** | Every declared key/schema, text field and numerical tolerance passed for the specific report comparison. Not necessarily byte equality of every file. |
+| **Economic agreement** | The tested monetary and risk results agree within explicitly reviewed economic scale/rounding; remaining residuals or transport differences are recorded. Not strict stochastic parity. |
+| **Partial / diagnostic** | A named product, analytic, source configuration or report subset was implemented and tested. The rest of the request remains incomplete. |
+| **Component / synthetic test** | Unit, mathematical or deliberately constructed test; not an independent native reference run. |
+| **Unsupported** | The configuration, requested feature or dependency is not represented. It must reject, not silently emit a zero or substitute another configuration. |
+
+A green Python test suite is an important regression gate, **not** fresh
+native ORE parity. Evidence belongs to a particular commit, input hashes,
+executable, requested analytics, path count, grid and tolerance. Native ORE
+and PythonORE run in separate input-only processes; no native output is a
+pricing input. See [validation infrastructure](validation-infrastructure.md).
+
+## Supported lanes at a glance
+
+| Capability | ORE source-file route | Native Python request (`run`) |
+| --- | --- | --- |
+| Curve construction | Configured direct zero, discount/projection OIS/IBOR helpers, selected FRA, tenor-basis, FX-forward/basis and ratio recipes, credit and inflation curves for bounded sources. | Dated log-linear discount curves and typed deposit/swap quote recipes with named dependencies. |
+| Ordinary pricing | Selected fixed/term and overnight IRS, FRA, deliverable forwards, FX options, CCS including reset notionals, caps/floors/collars, swaption/callable and other named source slices; not all combinations. | Same reporting-currency fixed/term and overnight swaps; fixed/FRN, callable and convertible bonds and European equity options for selected deterministic contracts. |
+| Simulation | Source-fitted multi-currency LGM/FX, calibrated market roles, exact/moving implied curves and selected Sobol coordinates; scoped trailing-factor projections are identified. | Explicit caller-supplied single-currency term-swap LGM parameters and event-date grid, with distinct discount/projection curves and clocks. |
+| Conditional product marks | Named term IRS, averaged/compounded overnight, FRA, FX products, CCS and optionlet/exercise lanes; see actual composable subset below. | Fixed/term-IBOR indexed swap coupon path marks. No native non-swap XVA. |
+| Static credit / XVA | Source-bound survival/recovery, netting, once-deflated exposure, unilateral/bilateral CVA/DVA, and explicitly selected funding fields on represented routes. | Static bilateral uncollateralized CVA/DVA over exact netting-set credit configurations. |
+| Exercise | Original physical/cash European, Bermudan and supported American observation conventions, callable swap, source physical Bermudan broken coupons and penalties. | Deterministic selected callable/convertible bonds, not native swaption/XVA integration. |
+| Collateral / MPOR | Exact selected Symmetric predecessor/default-cube source reports and scoped active same/foreign-currency CSA diagnostics. | Lower-level typed cash margin/closeout components; not exposed as a complete native `run` CSA/MPOR workflow. |
+| Sensitivity and stress | Selected configured raw and built-node risk, par conversion/Jacobian, delta/gamma/cross-gamma, stress on represented raw factors; mixed MarketRisk source results are partial. | Quote and zero-node NPV bump/rebuild risk on swaps, not XVA Greeks or model calibration. |
+
+These are **source capabilities**, not a Cartesian product of all rows in
+the table. A contract and configured market must resolve their actual
+historical fixings, index/calendar/day-count, currency/FX roles, model and
+credit dependencies. An unsupported analytic can make an otherwise valid
+pricing request incomplete.
+
+## The eleven original ORE acceptance goals
+
+The selected original examples (ORE source pin
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`) were economically accepted within
+their agreed, independently tested scopes. This is not eleven fully complete
+original-flag/side-report manifests, and no aggregate strict-pass count is
+asserted here. Older matrix and blocker files are historical snapshots.
+
+| Original XML | Economic evidence | Important remaining boundary |
+| --- | --- | --- |
+| `Legacy/Example_51/Input/ore.xml` | [Strict requested NPV/flows](cli-compatibility.md): 2 trades, 308 flows, unchanged launcher. | Native unrequested auxiliary files are not all reproduced. |
+| `MinimalSetup/Input/ore.xml` | [Matched source pricing, exposures and XVA](original-ore-11-entrypoint-matrix.md): 1,000 paths, CVA €19,958.58, DVA €24,672.55 at printed precision. | Cube/scenario and Basel residuals; the original receipt still distinguishes diagnostic from strict pathwise acceptance. |
+| `CurveBuilding/Input/ore_discountratio_eur.xml` | [Ten configured curves](curvebuilding-curves-report.md), both forwards and [calibration-helper evidence](market-calibration-report.md); economic residuals are rounding-scale. | Exact byte equality is not asserted; retain original reported field precision. |
+| `CurveBuilding/Input/ore_consistency_ois.xml` | [All 37 curve columns computed](curvebuilding-curves-report.md) including six native inflation series; core in-scope rate curves agree closely. | BANK credit survival gap, deferred/duplicate portfolio rows and incomplete calibration companion; not a full report gate. |
+| `Exposure/Input/ore_ccs.xml` | [Source calibration and path marks](ccs-xva-zero-mpor-diagnostic.md), 726,000 future marks; net CVA €210,959.66. | Economic storage-scale comparison, not a universal collateral or strict complete side-report gate. |
+| `Exposure/Input/ore_fx.xml` | [Live FX marks, ordinary pricing and CVA](exposure-linear-lgm-xva.md): scoped 1,000-path native comparison; CVA €29,383.59. | Expired trades deliberately excluded; selected curves/calibration side reports remain separately scoped. |
+| `Exposure/Input/ore_fra.xml` | [FRA/averaged OIS stochastic and funding](exposure-linear-lgm-xva.md): CVA €69,358.25, DVA €167,799.42, FBA/FCA. | One funding cent residual and broader side-report completeness. |
+| `Exposure/Input/ore_capfloor.xml` | [Calibrated normal optionlet path marks](exposure-linear-lgm-xva.md), 129 cashflows and 1,624 additional-result rows. | Specific optionlet strips, fixing/settlement terms and requested side-report scope. |
+| `Exposure/Input/ore_swaption.xml` | [Original observation exercise families](exercise-aware-callable-swaption.md), separately validated physical/cash and callable lifecycle, plus the new source fees/broken-coupon case. | Economic, not strict stochastic equality; native observation wrapper differs from contractual-date economic fee/coupon ledger. |
+| `ExposureWithCollateral/Input/ore_mpor.xml` | [Owned precursor, Symmetric MPOR and marginal allocation](ore-mpor-cli.md): CVA €14,631.75, DVA €24,385.14, named funding and collateral. | Source-specific predecessor lineage, marginal rounding/loader residuals, partial report coverage; no general collateral mode. |
+| `MarketRisk/Input/ore_sensi.xml` | [21-trade combined slice](bounded-sensitivity.md): 879 raw and 667 par risk rows exact, 15,473 scenario keys; 2 joint scenarios differ by one cent. | Credit tranche, index CDS option and source SIFMA missing simulation index excluded; ordinary NPV/flows/curves still deferred. |
+
+The [older original 11-entrypoint matrix](original-ore-11-entrypoint-matrix.md)
+and [previous blocker audit](original-entrypoint-blocker-audit.md) retain the
+original errors and times for reproducibility; do not use those earlier
+static classifications as the current feature list.
+
+## Broader portfolio tests: beyond the original examples
+
+These cases deliberately change the original trade economics and validate
+new combinations rather than simply replaying the accepted examples.
+
+| Independent source case | Observed result |
+| --- | --- |
+| 12-trade heterogeneous unsecured book (EUR/USD/GBP; IRS, plain/reset CCS, FX forwards, cap/collar, FRA, averaged/compounded ON) | [Actual original CLI](heterogeneous-exposure-marks.md) completes with 12 NPVs, 298 flows, 15,564 raw/3,891 net marks at 16 paths, 15 XVA rows matching native print precision. |
+| 84-swap, 5-netting-set near-offset projection, 128 paths, monthly grid | [Stress projection](gross-offset-portfolio-stress.md): 2,602,068 reported raw marks, 154,885 net marks, all 89 XVA rows byte-identical at its tested baseline. |
+| 32-swap active CSA/MPOR, 5 currencies, 128-path EUR and 16-path GBP CSA variants | [Net CVA diagnostic](active-csa-mixed-swap-validation.md): €21,128.85 and €22,213.73 at native display precision respectively. Foreign collateral is converted along the selected scenario FX paths. Missing trade allocation/collateral side reports remain explicit. |
+| Three-currency market risk, five trades | [Multi-pair source risk](market-risk-additional-swaps.md): 120 raw, 137 par and 1,907 scenario rows exact, 144 par rates, 146 selected factor rows. |
+| Ordinary pricing, six currencies | [Wider currency source](wider-source-currency-validation.md): 12 IRS and five FX forwards independently reconciled. Modern 14-currency fixture is native-valid but still rejected by INGOT. |
+| Source physical Bermudan and callable fees, 8 paths | [Broken-coupon/penalty case](exercise-aware-callable-swaption.md): byte-identical ordinary NPV, 98 flows, 1,298 keyed marks, net CVA €119,566.59 vs €119,568.59 (0.00167%). |
+
+**The full mixed 128-trade stress book is not supported.** Native ORE
+successfully priced 60 IRS, 24 CCS, 20 FX forwards, 16 collars and 8 exercise
+contracts in five legal netting agreements with EUR/USD/GBP CSA terms. Its
+128 NPVs, 3,086 flows, 1,327,232 raw marks and 133 XVA rows are a new
+independent target, not INGOT evidence. The smaller portfolio projections
+above preserve their own explicit terms and distinguish static unsecured,
+active collateral diagnostic, and exercise-aware lanes. No result from a
+projection counts as acceptance of the full original stressed book.
+
+## Not yet a general ORE replacement
+
+- Full source-file analytics and report coverage for every configuration,
+  including the 128-trade heterogeneous active-collateral/exercise stress.
+- General dynamic credit, wrong-way risk, initial margin/MVA, KVA, regulatory
+  capital, collateral security selection and every CSA/MPOR convention.
+- All exercise histories and settlements, arbitrary fractional-notional
+  exercise, exotic/structured products, every volatility and curve recipe,
+  arbitrary inflation/credit/commodity/equity joint dynamics, and 14-currency
+  modern source configuration coverage.
+- General native Python multi-currency calibration/XVA or bond/equity risk.
+  The file-based source lanes have broader tested features than the public
+  in-memory `AnalyticsRequest` route.
+- XVA Greeks, PyTorch/AAD and broad production performance/sign-off.
+
+## Engineering checkpoint
+
+At exact `0de5f0a9acadf71504177cd5c4b0836ad3786024`, the 24-process unit suite
+passed 2,383 tests (1 skipped, no failures) in 132.023s plus 4.362s of
+collection, across 270 modules. The architecture gate reported zero current,
+new or stale findings. That is an exact candidate regression receipt, not a
+new 11-example native rerun. [Performance evidence](performance.md) records
+matched computation improvements with separately pinned commits and verifies
+unchanged numerical outputs; later candidate figures are identified there.
+
+For the corresponding calculations and constraints, use the
+[documentation index](README.md). For running the engine, start at the
+[repository README](../README.md).

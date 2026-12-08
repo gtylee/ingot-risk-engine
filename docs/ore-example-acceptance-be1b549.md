@@ -1,5 +1,7 @@
 # Original ORE Examples acceptance on `be1b549`
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The validation source is the committed original ORE tree at `bf423b2bfe863914618ff8062a28c58038a0d0ab`. The 11 selected `ore*.xml` entrypoints were staged from hash-checked raw dependencies only. The ordinary `python -m ingot` CLI ran with `INGOT_NATIVE_ORACLE` unset, `PYTHONPATH` pointing only to INGOT source, and no staged `ExpectedOutput`, cache, or PythonORE source. Recorded output was read from the pinned ORE commit only **after** the CLI finished. No native ORE executable ran.
 
 ## Original requested analytics

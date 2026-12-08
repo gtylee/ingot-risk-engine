@@ -1,5 +1,7 @@
 # Configured currency markets in MinimalSetup
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 `build_minimal_setup_configured_market()` resolves a two-currency model from
 `simulation.xml`, then builds the discount, forwarding, and FX spot roles from
 the selected ORE market configuration. Currency order, index names, curve IDs,

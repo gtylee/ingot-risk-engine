@@ -1,5 +1,7 @@
 # Original ORE entrypoint blocker audit (2026-12-07)
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 Scope: unchanged XML and portfolio sources at ORE `bf423b2bfe863914618ff8062a28c58038a0d0ab`; implementation inspected at INGOT `dc248f6`. This is a source and code inventory, not a fresh end-to-end numerical run. Native output is never a runtime input. Economic acceptance and strict exact-output evidence are separate.
 
 | Original entrypoint | Actual source portfolio / requested analytics | Next blocking work |

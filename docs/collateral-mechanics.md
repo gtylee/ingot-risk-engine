@@ -74,9 +74,10 @@ is added once at closeout. The only accepted deflation status is `raw`; already
 numeraire-deflated gap cashflows are rejected. Identity, currency, dates and
 path order must match the raw values and closeout schedule exactly.
 
-## Input limits
+## Basic cash-ledger input limits
 
-The kernel accepts terms for an active cash VM CSA in one currency with scalar
+This introductory ledger is narrower than the source-active CSA diagnostic and
+Symmetric MPOR adapters; see [current status](current-status.md). The kernel accepts terms for an active cash VM CSA in one currency with scalar
 received/posted thresholds, one symmetric MTA, calendar-day settlement lag and
 scalar effective annual remuneration rate. CSA active/inactive selection is
 outside this kernel; inactive CSA treatment and directional MTAs are unsupported.
@@ -93,6 +94,8 @@ separate typed handoff, `exposure.closeout.deflate_closeout_paths` requires
 by `N_p(tau)` once and returns `DeflatedCloseoutPaths`, preserving default
 probability mass at `t`. The caller supplies both inputs; this result is not
 `DeflatedExposureProfiles` and `compute_cva_dva` does not integrate it.
+The distinct `integrate_closeout_credit` consumes the typed closeout result
+with recovery assumptions and default-date probability increments.
 
 ## Independent reference status
 

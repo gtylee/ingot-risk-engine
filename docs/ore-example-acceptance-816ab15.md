@@ -1,5 +1,7 @@
 # Original ORE example acceptance at INGOT `816ab15`
 
+> **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
+
 The source is the original ORE `Examples` Git tree at `bf423b2bfe863914618ff8062a28c58038a0d0ab`. The inventory reads committed blobs, and each execution lane stages only its hash-checked raw dependency closure. No original XML, quotes, fixings, or source portfolio was changed. No C++ ORE was run.
 
 ## Bounded original matrix
