@@ -143,3 +143,35 @@ allowed when it remains inside the output folder. These checks happen before
 valuation and before any existing destination can be replaced. MinimalSetup
 dispatch resolves its relative input files from the same XML case root, even
 when the command is launched from another working directory.
+
+## Original report generation receipt
+
+The original-ORE report routes publish
+`ingot_original_report_manifest.json` on **every** committed report
+generation, including complete runs. Its v2 schema retains request coverage,
+source identity, completeness, errors and artifact metadata, and records
+`generation_id`, `computed_report_files` and SHA-256 digests of exactly the
+current report bytes. Native report filenames and ordinary CLI exit codes
+remain unchanged.
+
+Reusing an `outputPath` retires obsolete outputs only when the preceding v2
+receipt owns those filenames and the files still match their recorded
+digests. A user-modified file or symlink is not removed and appears in
+`retained_unowned_report_files`; consumers must use the current receipt's
+computed filenames, not infer coverage from other files in the directory.
+An unmanifested output or legacy v1 receipt has no content-verified
+ownership, so unrelated or legacy files are preserved. Explicitly
+requested current report destinations may still replace existing regular
+files.
+
+Publication stages all new contents before modifying destinations and
+uses a transaction reservation to prevent concurrent publishers. The old
+receipt is moved aside before any report changes; the new receipt is
+installed last. Recoverable publication failures restore the previous
+generation, including previously existing current-target files. A computed
+failure (with an empty or partial report bundle) commits a new incomplete
+receipt and retires its predecessor's obsolete owned reports. If an
+unrecoverable filesystem failure interrupts rollback or the process is
+terminated mid-publication, an uncommitted staging directory and reservation
+may remain; no complete receipt is exposed for a mixed generation. Such a
+reservation is not automatically removed by a later publisher.

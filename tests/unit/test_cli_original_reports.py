@@ -166,8 +166,62 @@ def test_cli_marks_a_complete_prepared_bundle_complete(tmp_path, monkeypatch, ca
 
     assert main([str(ore_xml)]) == 0
     output_dir = tmp_path / "Published"
-    assert {path.name for path in output_dir.iterdir()} == {"price.csv", "log.txt"}
+    assert {path.name for path in output_dir.iterdir()} == {
+        "price.csv", "log.txt", "ingot_original_report_manifest.json"}
+    receipt = json.loads((output_dir / "ingot_original_report_manifest.json").read_text())
+    assert receipt["complete"] is True
+    assert receipt["computed_report_files"] == ["price.csv"]
     log = (output_dir / "log.txt").read_text(encoding="utf-8")
     assert "status: complete" in log
     assert "planned reports: price.csv" in log
+    assert capsys.readouterr().err == ""
+
+
+def test_cli_same_output_path_complete_partial_complete(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "ore.xml"
+    source.write_text(
+        "<ORE><Setup><Parameter name='outputPath'>Published</Parameter></Setup></ORE>",
+        encoding="utf-8",
+    )
+    output = tmp_path / "Published"
+    output.mkdir()
+    (output / "keep.txt").write_text("not owned by INGOT")
+    receipt_name = "ingot_original_report_manifest.json"
+
+    def dispatch(reports, complete, error=None):
+        prepared = OriginalCliReportBundle(
+            "test_capability", source.resolve(), "a" * 64, ("npv", "xva"),
+            reports, complete, "test report generation", error=error)
+        monkeypatch.setattr(
+            cli_module, "dispatch_ore_capability",
+            lambda *_args, **_kwargs: EngineCapabilityDispatch(
+                "original_cli_reports", EngineCapabilityStatus.RESOLVED,
+                prepared_result=prepared),
+        )
+
+    dispatch({"npv.csv": "NPV\n1\n", "xva.csv": "CVA\n1\n"}, True)
+    assert main([str(source)]) == 0
+    first = json.loads((output / receipt_name).read_text())
+    assert first["complete"] is True
+    assert (output / "xva.csv").exists()
+
+    dispatch({"npv.csv": "NPV\n2\n"}, False, "XVA unsupported")
+    assert main([str(source)]) == 255
+    second = json.loads((output / receipt_name).read_text())
+    assert second["complete"] is False
+    assert second["generation_id"] != first["generation_id"]
+    assert second["computed_report_files"] == ["npv.csv"]
+    assert not (output / "xva.csv").exists()
+    assert "status: incomplete" in (output / "log.txt").read_text()
+
+    dispatch({"npv.csv": "NPV\n3\n", "xva.csv": "CVA\n3\n"}, True)
+    assert main([str(source)]) == 0
+    third = json.loads((output / receipt_name).read_text())
+    assert third["complete"] is True
+    assert third["generation_id"] != second["generation_id"]
+    assert third["computed_report_files"] == ["npv.csv", "xva.csv"]
+    assert third["error"] is None
+    assert (output / "xva.csv").read_text() == "CVA\n3\n"
+    assert (output / "keep.txt").read_text() == "not owned by INGOT"
+    assert "status: complete" in (output / "log.txt").read_text()
     assert capsys.readouterr().err == ""

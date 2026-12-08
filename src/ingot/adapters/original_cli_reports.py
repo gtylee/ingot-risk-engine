@@ -3,16 +3,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import tempfile
 from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.reports.publication import (
+    publish_report_generation, render_generation_receipt, report_filename,
+)
+
 
 MANIFEST_FILENAME = "ingot_original_report_manifest.json"
+_MANIFEST_SCHEMA = "ingot-original-cli-report-manifest-v2"
+_LEGACY_SCHEMA = "ingot-original-cli-report-manifest-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,16 +34,15 @@ class OriginalCliReportBundle:
 
     def __post_init__(self) -> None:
         reports = dict(self.reports)
-        canonical_names = tuple(name.casefold() for name in reports)
+        canonical_names = tuple(name.casefold() for name in reports if isinstance(name, str))
         if (not self.capability or not self.scope or len(self.source_sha256) != 64
                 or not self.entrypoint.is_absolute()
                 or len(set(self.requested_analytics)) != len(self.requested_analytics)
                 or len(canonical_names) != len(set(canonical_names))
-                or any(not name or Path(name).name != name or Path(name).is_absolute()
-                       or ".." in Path(name).parts or not isinstance(text, (str, bytes))
-                       for name, text in reports.items()
-                       )
-                or (not self.complete and MANIFEST_FILENAME in reports)):
+                or any(not report_filename(name)
+                       or name.casefold() == MANIFEST_FILENAME.casefold()
+                       or not isinstance(text, (str, bytes)) for name, text in reports.items())
+                or type(self.complete) is not bool):
             raise ValueError("original CLI report bundle has invalid identity or outputs")
         object.__setattr__(self, "reports", MappingProxyType(reports))
         object.__setattr__(self, "requested_analytics", tuple(self.requested_analytics))
@@ -48,31 +50,37 @@ class OriginalCliReportBundle:
                                                      for row in self.artifacts))
 
     @property
+    def generation_metadata(self) -> Mapping[str, object]:
+        return {
+            "capability": self.capability,
+            "scope": self.scope,
+            "source_entrypoint": str(self.entrypoint),
+            "source_entrypoint_sha256": self.source_sha256,
+            "requested_analytics": self.requested_analytics,
+            "complete": self.complete,
+            "error": self.error,
+            "artifacts": [dict(row) for row in self.artifacts],
+        }
+
+    @property
+    def publication_names(self) -> tuple[str, ...]:
+        return (*self.reports, MANIFEST_FILENAME)
+
+    @property
     def publication_contents(self) -> Mapping[str, str | bytes]:
         contents = dict(self.reports)
-        if not self.complete:
-            if MANIFEST_FILENAME in contents:
-                raise ValueError("diagnostic manifest collides with a computed report")
-            contents[MANIFEST_FILENAME] = json.dumps({
-                "schema": "ingot-original-cli-report-manifest-v1",
-                "capability": self.capability,
-                "scope": self.scope,
-                "source_entrypoint": str(self.entrypoint),
-                "source_entrypoint_sha256": self.source_sha256,
-                "requested_analytics": self.requested_analytics,
-                "computed_report_files": tuple(self.reports),
-                "complete": False,
-                "error": self.error,
-                "artifacts": [dict(row) for row in self.artifacts],
-            }, sort_keys=True, indent=2) + "\n"
+        contents[MANIFEST_FILENAME] = render_generation_receipt(
+            self.reports, manifest_name=MANIFEST_FILENAME, schema=_MANIFEST_SCHEMA,
+            metadata=self.generation_metadata)
         return MappingProxyType(contents)
 
     @property
     def diagnostic(self) -> str:
         if self.error:
             return self.error
-        return ("one or more requested analytics are unsupported or partial; see "
-                f"{MANIFEST_FILENAME}")
+        return "" if self.complete else (
+            "one or more requested analytics are unsupported or partial; see "
+            f"{MANIFEST_FILENAME}")
 
 
 def _case_root(source: Path) -> Path:
@@ -403,34 +411,15 @@ def build_original_cli_reports(
 def publish_original_cli_reports(
     bundle: OriginalCliReportBundle, output_dir: Path,
 ) -> dict[str, object]:
-    """Atomically publish computed reports and an incomplete-request manifest."""
+    """Publish the current generation and retire only its predecessors' owned files."""
     output_dir = Path(output_dir).resolve()
-    contents = bundle.publication_contents
-    staged: list[tuple[Path, Path]] = []
-    try:
-        for filename, text in contents.items():
-            target = output_dir / filename
-            if target.is_symlink() or (target.exists() and not target.is_file()):
-                raise ValueError(f"report destination must be a regular file: {target}")
-            output_dir.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(
-                prefix=f".{target.name}.", suffix=".tmp", dir=output_dir)
-            temporary_path = Path(temporary)
-            if isinstance(text, bytes):
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(text)
-            else:
-                with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
-                    stream.write(text)
-            staged.append((temporary_path, target))
-        for temporary, target in staged:
-            os.replace(temporary, target)
-    finally:
-        for temporary, _target in staged:
-            temporary.unlink(missing_ok=True)
+    names = publish_report_generation(
+        bundle.reports, output_dir, manifest_name=MANIFEST_FILENAME,
+        schema=_MANIFEST_SCHEMA, legacy_schema=_LEGACY_SCHEMA,
+        metadata=bundle.generation_metadata)
     return {
         "ordinary_request_complete": bundle.complete,
-        "published_report_names": tuple(contents),
+        "published_report_names": names,
         "output_path": str(output_dir),
         "diagnostic": bundle.diagnostic,
     }

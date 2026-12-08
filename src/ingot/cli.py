@@ -173,7 +173,7 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
         raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
 
     if dispatch.capability == "original_cli_reports":
-        report_names = tuple(dispatch.prepared_result.publication_contents)
+        report_names = dispatch.prepared_result.publication_names
     elif dispatch.capability == "curvebuilding_discount_ratio":
         from ingot.adapters.curvebuilding_discountratio_cli import available_report_contents
 
