@@ -433,3 +433,35 @@ not a claim of performance advantage on this deterministic risk example.
 
 Fresh verification:
 `INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_combined.py`.
+
+### Consolidated caps/floors and European swaption
+
+The common source rate state now feeds both the source-normal cubic cap/floor
+surfaces and the configured ATM normal European swaption matrix. The cap/floor
+term-volatility par helpers are integrated as a triangular extension of the
+existing rate/credit block: the common rate matrix and base quotes must be
+identical, each optionlet helper may depend only on its named rate discount,
+projection and own-currency volatility axes, and credit/swaption/equity factors
+are absent from those helpers. Swaption volatility axes are direct raw/par
+passthrough, not fabricated flat-cap-volatility helpers. Native scenario order
+is the scenario generator ordering (not the risk-factor enum ordering).
+
+Independent fresh source-only native selected 19-trade run (4.47s):
+
+| Report | Comparison |
+|---|---|
+| sensitivity.csv | all 784 rows identical |
+| parsensitivity.csv | all 618 rows identical |
+| scenario.csv | all 14,239 keys; two reset CCS joint NPVs differ by one reporting cent |
+| sensitivity_config.csv | all 281 selected native rows identical |
+| scenario_par_rates.csv | all 237 quotes; max 3.11e-12 |
+| jacobi.csv | max absolute difference 9.43e-8; nonmatching sparse entries at most 3.4e-11 |
+| jacobi_inverse.csv | max absolute difference 4.94e-7; missing sparse values at most 3e-12 |
+
+The residual matrix differences are in the native cap implied-volatility
+finite-difference block, not the monetary sensitivity output. No reference
+rounding or correction is applied at runtime. The original `ore_sensi.xml`
+CLI invokes this consolidated pipeline and writes all seven native risk
+reports, the explicit scope/coverage receipt and original generation manifest.
+The CLI correctly returns incomplete while requested ordinary NPV/cashflow/
+curves artifacts or portfolio types remain beyond the implemented scope.

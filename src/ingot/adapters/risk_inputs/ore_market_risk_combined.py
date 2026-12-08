@@ -1,7 +1,7 @@
 """Consolidated source-bound original MarketRisk, with honest mixed-product scope."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -11,6 +11,9 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.market_risk_basis_swaps import reprice_market_risk_basis_swaps
 from ingot.adapters.risk_inputs.market_risk_ccs import reprice_market_risk_ccs
+from ingot.adapters.risk_inputs.market_risk_capfloor import reprice_market_risk_capfloor
+from ingot.adapters.risk_inputs.market_risk_capfloor_par import build_market_risk_capfloor_par
+from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk_swaptions
 from ingot.adapters.risk_inputs.market_risk_scope import _parameters, _safe_input_file
 from ingot.adapters.risk_inputs.market_risk_combined_axes import merge_risk_axes, assemble_source_par_matrix
 from ingot.adapters.risk_inputs.market_risk_combined_credit import complete_credit_cross_scenarios
@@ -138,6 +141,35 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
                             reported_shift_overrides=display, reported_base_overrides=display)
             trades.append(_contribution("fx_option", trade, fx.shifts))
 
+    # Caps/floors share the selected rate state but have actual coupled
+    # flat-term-volatility par helpers, not the rate-only raw placeholder.
+    cap = reprice_market_risk_capfloor(entrypoint, aligned=rate) if "CapFloor" in types else None
+    cap_par = None
+    if cap:
+        if cap.aligned is not rate:
+            raise UnsupportedSensitivityError("cap/floor scope does not retain the common rate state")
+        assert_market_risk_source_subset(rate, cap.source_sha256)
+        cap_par = build_market_risk_capfloor_par(cap)
+        if dict(cap_par.source_sha256) != dict(source):
+            raise UnsupportedSensitivityError("cap/floor par source receipt differs from common rate state")
+        for trade in cap.trades:
+            merge_risk_axes(axes, scope="capfloor", role=role, repricing=trade.repricing,
+                            base_nodes=cap.base_nodes, reported_shift_overrides=cap.reported_shift_overrides,
+                            reported_base_overrides=cap.reported_base_overrides)
+            trades.append(_contribution("capfloor", replace(trade,
+                par_delta_pnl=cap_par.par_delta_pnl[trade.trade_id]), cap.shifts))
+
+    swaption = reprice_market_risk_swaptions(entrypoint, aligned=rate) if "Swaption" in types else None
+    if swaption:
+        if swaption.aligned is not rate:
+            raise UnsupportedSensitivityError("swaption scope does not retain the common rate state")
+        assert_market_risk_source_subset(rate, swaption.source_sha256)
+        for trade in swaption.trades:
+            merge_risk_axes(axes, scope="swaption", role=role, repricing=trade.repricing,
+                            base_nodes=swaption.base_nodes, reported_shift_overrides=swaption.reported_shift_overrides,
+                            reported_base_overrides=swaption.reported_shift_overrides)
+            trades.append(_contribution("swaption", trade, swaption.shifts))
+
     equity = reprice_market_risk_equity_scope(entrypoint) if "EquityOption" in types else ()
     for value in equity:
         if dict(value.source.source_sha256) != dict(source):
@@ -173,7 +205,7 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
     else:
         credit_par = None
 
-    par_matrix = assemble_source_par_matrix(rate, credit_par, equity, axes)
+    par_matrix = assemble_source_par_matrix(rate, credit_par, equity, axes, capfloor_par=cap_par)
     selected = {trade.trade_id for trade in trades}
     if len(selected) != len(trades) or not selected <= {trade for trade, _ in audit.portfolio_trade_types}:
         raise UnsupportedSensitivityError("combined risk contains duplicate or unbound source trade IDs")

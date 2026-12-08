@@ -330,29 +330,10 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
                    artifacts)
 
 def _build_market_risk(source: Path) -> OriginalCliReportBundle:
-    from ingot.adapters.report_inputs.market_risk_sensitivity import (
-        build_market_risk_sensitivity_report,
-    )
-    from ingot.adapters.risk_inputs.market_risk_scope import reprice_market_risk_node_scope
-    from ingot.reports.market_risk_sensitivity import render_market_risk_sensitivity_report
+    from ingot.adapters.report_inputs.market_risk_cli import build_market_risk_cli_reports
 
-    valuation = reprice_market_risk_node_scope(source)
-    report = build_market_risk_sensitivity_report(valuation)
-    artifacts = render_market_risk_sensitivity_report(report)
-    coverage = tuple({
-        "name": f"{row.category}:{row.identifier}",
-        "analytic": row.category,
-        "requested": True,
-        "status": row.status.upper(),
-        "output_files": (),
-        "row_count": None,
-        "blockers": (row.detail,) if row.status not in {"computed", "applied"} else (),
-    } for row in report.coverage)
-    active = valuation.scope.active_analytics
-    fully_covered = all(row.status == "computed" for row in report.coverage
-                        if row.category == "analytic")
-    return _bundle("market_risk_sensitivity", source, active, artifacts.files,
-                   fully_covered, valuation.scope.scope_description, coverage)
+    reports, active, complete, description, artifacts = build_market_risk_cli_reports(source)
+    return _bundle("market_risk_sensitivity", source, active, reports, complete, description, artifacts)
 
 
 def _build_mpor(source: Path) -> OriginalCliReportBundle:

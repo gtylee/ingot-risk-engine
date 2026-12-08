@@ -66,7 +66,7 @@ def merge_risk_axes(axes: dict[RiskFactorKey, CombinedRiskAxis], *, scope: str, 
 
 
 def assemble_source_par_matrix(rates: MarketRiskRatesFxValuation, credit_par,
-                               equity: tuple, axes: Mapping[RiskFactorKey, CombinedRiskAxis]) -> CombinedParMatrix:
+                               equity: tuple, axes: Mapping[RiskFactorKey, CombinedRiskAxis], *, capfloor_par=None) -> CombinedParMatrix:
     """Combine only disjoint blocks whose source helper dependencies are proved.
 
     The coupled credit block is already an actual finite-difference matrix
@@ -99,6 +99,43 @@ def assemble_source_par_matrix(rates: MarketRiskRatesFxValuation, credit_par,
         blocks = [CombinedParBlockEvidence(
             "coupled_rates_credit", keys,
             "source rate Jacobian preserved; credit helpers use only the selected configured rate discounts")]
+    if capfloor_par is not None:
+        # Optionlet-vol helpers depend on the explicit own-currency rate
+        # curves, and not credit or another asset family's market. The raw
+        # rate block must match exactly; the credit/optionlet interaction is
+        # zero by the separate source contract/helper dependency closures.
+        cap_keys = tuple(capfloor_par.raw_keys)
+        cap = np.asarray(capfloor_par.values)
+        n = len(rates.jacobian.raw_keys)
+        volume = cap_keys[n:]
+        if (dict(capfloor_par.source_sha256) != dict(rates.source_sha256)
+                or cap_keys[:n] != rates.jacobian.raw_keys or cap_keys != capfloor_par.par_keys
+                or not np.array_equal(cap[:n,:n], rate_matrix)
+                or np.any(cap[n:,:n] != 0.)
+                or not volume or set(volume) & set(keys)
+                or any(k.kind != "OPTIONLET_VOLATILITY" for k in volume)
+                or any(capfloor_par.par_rates[k] != rates.par_rates[k] for k in rates.par_rates)):
+            raise UnsupportedSensitivityError("cap/floor par block disagrees with common rate closure")
+        for column,key in enumerate(volume,start=n):
+            dependency = capfloor_par.optionlet_dependencies.get(key.qualifier)
+            if not dependency or dependency[0] not in covered_currencies:
+                raise UnsupportedSensitivityError("cap/floor par rate dependencies not present")
+            permitted = {k for k in rates.jacobian.raw_keys if
+                         (k.kind,k.qualifier) in {("DISCOUNT_CURVE",dependency[0]),("INDEX_CURVE",dependency[1])}}
+            if not any(k.kind=="INDEX_CURVE" for k in permitted) or any(
+                cap[i,column] != 0. for i,k in enumerate(cap_keys)
+                if k not in permitted and not (k.kind=="OPTIONLET_VOLATILITY" and k.qualifier==key.qualifier)):
+                raise UnsupportedSensitivityError("cap/floor par block contains unproved foreign dependency")
+        size = len(keys)
+        extended = np.zeros((size+len(volume),size+len(volume)))
+        extended[:size,:size] = matrix
+        extended[:n,size:] = cap[:n,n:]
+        extended[size:,size:] = cap[n:,n:]
+        matrix = extended
+        keys += volume
+        values.update({key: capfloor_par.par_rates[key] for key in volume})
+        blocks = [CombinedParBlockEvidence("coupled_rates_credit_optionlets" if credit_par else "coupled_rates_optionlets",
+            keys, "identical source rate closure; credit and cap helpers each use only their named rates plus own survival/volatility; credit/optionlet independent")]
     sensitivity = ET.parse(rates.scope.sensitivity_file).getroot()
     for contribution in equity:
         block = contribution.jacobian

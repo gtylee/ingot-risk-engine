@@ -127,8 +127,9 @@ def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_pa
 def test_raw_market_risk_publishes_sensitivity_and_scope_coverage(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "MarketRisk/Input/ore_sensi.xml")
     _assert_partial_cli(ore_xml, (
-        "sensitivity.csv", "sensitivity_coverage.csv",
-        "ingot_original_report_manifest.json",
+        "sensitivity.csv", "parsensitivity.csv", "scenario.csv", "sensitivity_config.csv",
+        "scenario_par_rates.csv", "jacobi.csv", "jacobi_inverse.csv",
+        "sensitivity_coverage.csv", "sensitivity_scope.json", "ingot_original_report_manifest.json",
     ), capsys)
     manifest = json.loads(
         (ore_xml.parent.parent / "Output/Sensi/ingot_original_report_manifest.json")

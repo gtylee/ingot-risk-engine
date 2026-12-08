@@ -43,7 +43,8 @@ class CombinedMarketRiskReports:
 
 _FAMILY_LABELS = {
     "DiscountCurves": "DiscountCurve", "IndexCurves": "IndexCurve", "FxSpots": "FXSpot",
-    "FxVolatilities": "FXVolatility", "EquitySpots": "EquitySpot",
+    "FxVolatilities": "FXVolatility", "SwaptionVolatilities": "SwaptionVolatility",
+    "CapFloorVolatilities": "OptionletVolatility", "EquitySpots": "EquitySpot",
     "EquityVolatilities": "EquityVolatility", "CreditCurves": "SurvivalProbability",
 }
 

@@ -55,9 +55,12 @@ def _label(shift: ResolvedShift, *, bucket: bool = True) -> str:
     if bucket:
         if shift.key.kind in {"FX_SPOT", "EQUITY_SPOT"}:
             coord = "spot"
-        elif shift.key.kind in {"FX_VOLATILITY", "EQUITY_VOLATILITY"}:
+        elif shift.key.kind in {"FX_VOLATILITY", "EQUITY_VOLATILITY", "OPTIONLET_VOLATILITY"}:
             expiry, strike = shift.key.coordinate_value("expiry"), shift.key.coordinate_value("strike")
             coord = f"{expiry}/{strike}" if expiry is not None and strike is not None else None
+        elif shift.key.kind == "SWAPTION_VOLATILITY":
+            expiry, term, strike = (shift.key.coordinate_value(v) for v in ("expiry", "term", "strike"))
+            coord = f"{expiry}/{term}/{strike}" if all(v is not None for v in (expiry,term,strike)) else None
         else:
             coord = shift.key.coordinate_value("pillar") or shift.key.coordinate_value("tenor")
         if coord is None:
@@ -84,6 +87,19 @@ def _order(shift: ResolvedShift):
         "YoYInflationCurve", "YoYInflationCapFloorVolatility", "CommodityCurve",
         "CommodityVolatility", "SecuritySpread", "Correlation", "CPR"))}
     return (ranks[shift.label.ore_type], shift.label.name, shift.label.index)
+
+
+def _scenario_order(shift: ResolvedShift):
+    """Native scenario generator ordering differs from native factor enum."""
+    kinds = (
+        "DiscountCurve", "IndexCurve", "YieldCurve", "FXSpot", "EquitySpot", "DividendYield",
+        "ZeroInflationCurve", "YoYInflationCurve", "YoYInflationCapFloorVolatility",
+        "ZeroInflationCapFloorVolatility", "FXVolatility", "EquityVolatility", "SwaptionVolatility",
+        "YieldVolatility", "OptionletVolatility", "SurvivalProbability", "CDSVolatility",
+        "BaseCorrelation", "CommodityCurve", "CommodityVolatility", "SecuritySpread",
+        "Correlation", "CPR", "SurvivalWeight", "RecoveryRate", "CreditState", "CPIIndex",
+    )
+    return kinds.index(shift.label.ore_type), shift.label.name, shift.label.index
 
 
 _SENSITIVITY_COLUMNS = (
@@ -163,12 +179,12 @@ def render_native_rate_fx_scenarios(
             if not scenario.factors or abs(difference) <= threshold:
                 continue
             factors = tuple(sorted((by_key[key] for key in scenario.factors),
-                                   key=lambda f: _order(f.shift)))
+                                   key=lambda f: _scenario_order(f.shift)))
             selected.append((scenario, factors, difference))
         for scenario, factors, difference in sorted(selected, key=lambda row: (
                 1 if len(row[1]) == 2 else 0,
-                _order(row[1][0].shift)[0], tuple(directions).index(row[0].direction),
-                tuple(_order(f.shift) for f in row[1]))):
+                _scenario_order(row[1][0].shift)[0], tuple(directions).index(row[0].direction),
+                tuple(_scenario_order(f.shift) for f in row[1]))):
             rows.append((trade.trade_id, ":".join(_label(f.shift) for f in factors),
                          directions[scenario.direction], _native_number(result.base_npv, 2),
                          _native_number(trade.reported_shift_overrides.get(factors[0].shift.key, factors[0].actual_shift), 6),
