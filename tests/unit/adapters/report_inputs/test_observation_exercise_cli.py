@@ -13,6 +13,7 @@ from ingot.adapters.original_cli_reports import (
     build_original_cli_reports, select_original_cli_capability,
 )
 from ingot.adapters.report_inputs import exposure_observation_exercise_cli as report_cli
+from ingot.adapters.report_inputs import exposure_exercise_ordinary_publication as ordinary
 from ingot.cli import main
 
 
@@ -55,6 +56,9 @@ def source(tmp_path):
 
 
 def _install_scope(monkeypatch):
+    def unavailable(_):
+        raise ValueError("ordinary pricing not represented in this test")
+    monkeypatch.setattr(ordinary, "build_pricing_market_exercise_reports", unavailable)
     def compute(path):
         return SimpleNamespace(
             source_sha256={"oreXml": sha256(path.read_bytes()).hexdigest()},
@@ -267,6 +271,9 @@ def test_source_change_after_valuation_never_publishes_mixed_generation(source, 
 
 @pytest.mark.parametrize("colliding_name,calibration", [
     ("additional_results.csv", False),
+    ("additional_results_pricing_scoped.csv", False),
+    ("prices_pricing_scoped.csv", False),
+    ("payments_pricing_scoped.csv", False),
     ("ADDITIONAL_RESULTS.CSV", False),
     ("exposure_trade_option.csv", False),
     ("cva_sensitivity_nettingset_complete.csv", False),
@@ -295,3 +302,35 @@ def test_native_and_scoped_report_names_reserved_before_computation(
     bundle = build_original_cli_reports(source, select_original_cli_capability(source))
     assert not bundle.complete and not bundle.reports
     assert "filenames collide" in bundle.error
+
+def test_complete_and_partial_ordinary_reporting_independent_of_xva(source, monkeypatch):
+    _install_scope(monkeypatch)
+    # Use real native schema serializers for small typed ordinary reports.
+    from datetime import date
+    from ingot.reports.ore_npv import OreNpvReportRow
+    from ingot.reports.additional_result_schema import NativeAdditionalResult, NativeAdditionalResultSet
+    row = OreNpvReportRow("option", "Swaption", date(2030, 1, 2), 5., 7., "GBP",
+        7., "GBP", 100., "GBP", 100., "complete", "cp")
+    addendum = NativeAdditionalResultSet("option", {}, {"delta":NativeAdditionalResult("double", 3.)})
+    result = SimpleNamespace(npv=(row,), cashflows=(), additional_results=(addendum,),
+                             excluded={"unsupported":"term unavailable"})
+    monkeypatch.setattr(ordinary, "build_pricing_market_exercise_reports", lambda _: result)
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert bundle.error is None
+    assert "prices_pricing_scoped.csv" in bundle.reports
+    assert "prices.csv" not in bundle.reports
+    assert "additional_results_pricing_scoped.csv" in bundle.reports
+    assert "additional_results.csv" not in bundle.reports
+    # Full coverage, independent of the existing partial simulation.
+    from dataclasses import replace
+    result.npv = tuple(replace(row, trade_id=tid)
+                       for tid in ("option", "callable", "unsupported"))
+    result.excluded = {}
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert bundle.error is None
+    assert "prices.csv" in bundle.reports and "payments.csv" in bundle.reports
+    assert "prices_pricing_scoped.csv" not in bundle.reports
+    statuses = {a["name"]:a["status"] for a in bundle.artifacts}
+    assert statuses["observation_exercise"] == "PARTIAL"
+    assert statuses["npv"] == statuses["cashflow"] == "COMPLETE"
+    assert statuses["additional_results"] == "PARTIAL"

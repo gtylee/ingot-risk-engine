@@ -13,7 +13,8 @@ from ingot.ore_definitions._grid import _parse_grid_input, _resolve_grid
 from ingot.scenario_pricing.lgm_fd import LgmFDSolver
 
 
-def fit_trade_american(assembly, market, item, maturity: date) -> tuple[TradeCoterminalCalibration, int]:
+def fit_trade_american(assembly, market, item, maturity: date, *,
+                        market_role: str = "simulation") -> tuple[TradeCoterminalCalibration, int]:
     """Native ATM co-terminal reference-grid calibration, frozen FD state mesher."""
     currency = item.underlying.currency
     tree = ET.parse(assembly.source_files["pricingEnginesFile"]).getroot()
@@ -40,7 +41,7 @@ def fit_trade_american(assembly, market, item, maturity: date) -> tuple[TradeCot
     steps=int(model["ExerciseTimeStepsPerYear"])
     if steps <= 0:
         raise ValueError("American numerical exercise grid must have positive step rate")
-    result=fit_trade_coterminal(assembly,market,item,maturity,basket,
+    result=fit_trade_coterminal(assembly,market,item,maturity,basket, market_role=market_role,
         kappa=float(model["Reversion"]),horizon_ratio=float(model.get("ShiftHorizon",".5")),
         solver_factory=lambda lgm,max_time:LgmFDSolver(lgm,max_time,int(engine["StateGridPoints"]),
             int(engine["TimeStepsPerYear"]),float(engine["MesherEpsilon"])))

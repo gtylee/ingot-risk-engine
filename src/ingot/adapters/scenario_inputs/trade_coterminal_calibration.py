@@ -64,7 +64,8 @@ def _parameters(selected, index, currency, *, engine="Grid"):
     return model, grid
 
 
-def fit_trade_bermudan(assembly, market, item, maturity: date) -> TradeCoterminalCalibration:
+def fit_trade_bermudan(assembly, market, item, maturity: date, *,
+                        market_role: str = "simulation") -> TradeCoterminalCalibration:
     """Use exact contractual expiry/end dates and the selected sampled market.
 
     The native simulation builds its pricing portfolio on ScenarioSimMarket and
@@ -77,14 +78,15 @@ def fit_trade_bermudan(assembly, market, item, maturity: date) -> TradeCotermina
     if product is None:
         raise ValueError("configured BermudanSwaption engine is missing")
     model, grid = _parameters(product, item.underlying.projection_index_id, currency)
-    return fit_trade_coterminal(assembly, market, item, maturity, notices,
+    return fit_trade_coterminal(assembly, market, item, maturity, notices, market_role=market_role,
         kappa=float(model["Reversion"]), horizon_ratio=float(model.get("ShiftHorizon",".5")),
         solver_factory=lambda lgm, max_time: LgmConvolution(lgm, float(grid["sx"]), int(grid["nx"]),
             float(grid["sy"]), int(grid["ny"])))
 
 
 def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
-                         kappa: float, horizon_ratio: float, solver_factory) -> TradeCoterminalCalibration:
+                         kappa: float, horizon_ratio: float, solver_factory,
+                         market_role: str = "simulation") -> TradeCoterminalCalibration:
     """Shared source-selected co-terminal calibration, with explicit exercise basket and solver."""
     currency = item.underlying.currency
     asof = assembly.asof
@@ -93,7 +95,9 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
         raise ValueError("trade calibration requires future co-terminal expiries")
     if kappa < 0 or horizon_ratio < 0 or not all(isfinite(v) for v in (kappa,horizon_ratio)):
         raise ValueError("invalid native trade-specific LGM model parameters")
-    role = assembly.roles["simulation"].selector
+    if market_role not in {"pricing", "simulation"} or (market_role == "simulation" and market is None):
+        raise ValueError("trade calibration requires explicit pricing or simulation market")
+    role = assembly.roles[market_role].selector
     calibration = assembly.ccs_calibration_market
     selected = role.objects["SwaptionVolatilities"].values[currency]
     surface = calibration.swaption_surfaces[selected]
@@ -109,18 +113,28 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
     index_group = _select_swap_index_curve_group(market_root, role)
     long_reference = _swap_index_discount_reference(surface.swap_index_base, index_group, role)
     # Resolve the discount of the selected swap index, not an assumed currency.
-    discount_indices = [key for key, binding in market.projection_curves.items()
-                        if binding.reference == long_reference]
-    if not discount_indices:
-        raise ValueError("selected calibration swap-index discount curve is not simulated")
-    discount_index = discount_indices[0]
     names = role.objects["IndexForwardingCurves"].values
+    discount_indices = ([key for key, binding in market.projection_curves.items()
+                         if binding.reference == long_reference] if market_role == "simulation"
+                        else [name for name, reference in names.items() if reference == long_reference])
+    if not discount_indices:
+        raise ValueError("selected calibration swap-index discount curve is unavailable")
+    discount_index = discount_indices[0]
     hashes = tuple(sorted(assembly.source_sha256.items()))
     qend = ql.Date.from_date(maturity)
     short_tenor = _period_years(ql.Period(surface.short_swap_index_base.rsplit("-",1)[-1]))
-    qdates = [ql.Date.from_date(d) for d in market.conditional_curve_grid.node_dates(asof)]
+    qdates = ([ql.Date.from_date(d) for d in market.conditional_curve_grid.node_dates(asof)]
+              if market_role == "simulation" else ())
 
-    def sampled(index):
+    def selected_curve(index):
+        if market_role == "pricing":
+            ref = names[index]
+            curve = assembly.available_curves.get(ref)
+            if curve is None:
+                curve = calibration.curve_objects.get(ref)
+            if curve is None or curve.referenceDate() != qasof:
+                raise ValueError(f"pricing-market calibration curve {ref} is unavailable")
+            return curve, curve.dayCounter()
         binding = market.projection_curves[index]
         role_curve = market.conditional_projection_curves.get(index, binding.curve)
         dc = binding.curve.term_structure.dayCounter()
@@ -131,7 +145,7 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
         return curve, dc
 
     with source_curve_ql_state(asof, at_par_coupons=True):
-        discount_curve, clock = sampled(discount_index)
+        discount_curve, clock = selected_curve(discount_index)
         instruments, projections, references, schedules = [], {}, [], []
         long_name = surface.swap_index_base
         long_index_name, _, _ = _swap_terms(long_name, conventions)
@@ -153,7 +167,7 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
         for ordinal, expiry, period, schedule, query_dates in schedules:
             qexpiry = schedule.expiry
             index_name = schedule.index_name
-            projection_q, _ = sampled(index_name)
+            projection_q, _ = selected_curve(index_name)
             projection_ref = names[index_name]
             projection = _curve_view(projection_q, projection_ref, hashes, role="projection",
                 through_date=max(_pydate(projection_q.maxDate()), max(query_dates)))

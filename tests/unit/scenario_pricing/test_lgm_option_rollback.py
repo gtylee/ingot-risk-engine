@@ -92,3 +92,26 @@ def test_broken_coupon_and_signed_penalty_numeric_engine_against_cash_payoff():
 
 def _date(q):
     return date(q.year(),q.month(),q.dayOfMonth())
+
+
+def test_direct_pricing_curves_zero_vol_payoff():
+    from ingot.scenario_pricing.lgm_option_rollback import price_lgm_option_on_curves
+    asof = date(2030, 1, 2)
+    notice = asof + timedelta(days=100)
+    start = notice + timedelta(days=7)
+    end = start + timedelta(days=365)
+    clock = ql.Actual365Fixed()
+    qasof = ql.Date.from_date(asof)
+    curve = ql.FlatForward(qasof, 0., clock)
+    index = ql.GBPLibor(ql.Period("3M"), ql.YieldTermStructureHandle(curve))
+    name = "GBP-LIBOR-3M"
+    fixing = _date(index.fixingDate(ql.Date.from_date(start)))
+    fixed = CashflowSpec("option",0,0,end,start,end,1.,1000.,False,"GBP",fixed_rate=.1)
+    floating = CashflowSpec("option",1,0,end,start,end,1.,1000.,True,"GBP",index=name,fixing_date=fixing)
+    model = LGM1F(LGMParams.constant(0.,.03))
+    solver = LgmConvolution(model,3.,10,3.,10)
+    args = dict(asof=asof,flows=(fixed,floating),index=index,discount_curve=curve,
+        projection_curve=curve,observed_fixings={},notices=(notice,),solver=solver,model_clock=clock)
+    assert price_lgm_option_on_curves(**args) == pytest.approx(100.,abs=1e-10)
+    with pytest.raises(ValueError, match="future notices"):
+        price_lgm_option_on_curves(**{**args,"notices":(asof,)})

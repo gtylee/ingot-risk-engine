@@ -50,13 +50,20 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
     assert simulation_scope["status"] == "COMPLETE"
     assert scope["path_count"] == 16 and scope["observation_count"] == 82
     assert all(not (output / name).exists() for name in (
-        "npv.csv", "flows.csv", "curves.csv", "rawcube_observation_scoped.csv",
+        "additional_results.csv", "calibration.csv", "curves.csv", "rawcube_observation_scoped.csv",
         "netcube_observation_scoped.csv", "xva_observation_scoped.csv"))
     assert all((output / name).is_file() for name in (
+        "npv.csv", "flows.csv", "additional_results_pricing_scoped.csv",
+        "calibration_rates_fx_scoped.csv",
         "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv", "xva.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_nettingset_CPTY_B.csv",
         "cva_sensitivity_nettingset_CPTY_A.csv", "cva_sensitivity_nettingset_CPTY_B.csv",
         "colva_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_B.csv"))
+    statuses = {a["name"]: a["status"] for a in manifest["artifacts"]}
+    assert statuses["npv"] == statuses["cashflow"] == "COMPLETE"
+    assert statuses["additional_results"] == statuses["calibration"] == "PARTIAL"
+    assert len(tuple(csv.DictReader((output / "npv.csv").open()))) == 13
+    assert len(tuple(csv.DictReader((output / "flows.csv").open()))) == 794
     assert all((output / name).is_file() for name in manifest["computed_report_files"])
     assert set(manifest["computed_report_files"]) == {
         path.name for path in output.iterdir()
@@ -79,6 +86,30 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
         # Independently generated native outputs are used only after CLI
         # completion, never copied into the raw source directory.
         native = Path(native_path)
+        assert (output / "npv.csv").read_bytes() == (native / "npv.csv").read_bytes()
+        def keyed(path, keys):
+            with path.open() as stream:
+                return {tuple(row[k] for k in keys): row for row in csv.DictReader(stream)}
+        flow_keys = ("#TradeId", "LegNo", "CashflowNo")
+        actual = keyed(output / "flows.csv", flow_keys)
+        expected = keyed(native / "flows.csv", flow_keys)
+        assert actual.keys() == expected.keys()
+        for key, row in actual.items():
+            for field, value in row.items():
+                if field in ("PresentValue", "PresentValue(Base)"):
+                    assert float(value) == pytest.approx(float(expected[key][field]), abs=1e-7)
+                else:
+                    assert value == expected[key][field]
+        add_keys = ("#TradeId", "ResultId", "ResultType")
+        actual = keyed(output / "additional_results_pricing_scoped.csv", add_keys)
+        expected = keyed(native / "additional_results.csv", add_keys)
+        assert len(actual) == 134 and actual.keys() <= expected.keys()
+        for key,row in actual.items():
+            if key[2] == "double":
+                assert float(row["ResultValue"]) == pytest.approx(
+                    float(expected[key]["ResultValue"]), abs=1e-7)
+            else:
+                assert row["ResultValue"] == expected[key]["ResultValue"]
         reference = cube(native / "rawcube.csv")
         assert set(rows) == set(reference)
         assert all(rows[key]["Date"] == reference[key]["Date"] for key in rows)

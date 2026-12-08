@@ -32,6 +32,10 @@ from ingot.adapters.scenario_inputs.exposure_observation_exercise import (
     build_observation_exercise_exposure,
 )
 from ingot.reports.publication import report_filename
+from ingot.adapters.report_inputs.exposure_exercise_ordinary_publication import (
+    ordinary_exercise_artifacts, pricing_scoped_name,
+    rates_fx_calibration_name, scoped_calibration_artifact,
+)
 
 
 _COVERAGE = "observation_exercise_coverage.json"
@@ -113,8 +117,14 @@ def build_observation_exercise_cli_artifacts(source: Path):
     for name in (raw_name, net_name):
         if name is not None:
             diagnostics.append(_scoped_filename(name))
+    for name in (npv_name, cashflow_name):
+        if name is not None:
+            diagnostics.append(pricing_scoped_name(name))
+    if calibration_name is not None:
+        diagnostics.append(rates_fx_calibration_name(calibration_name))
     if additional:
         configured.append("additional_results.csv")
+        diagnostics.append(pricing_scoped_name("additional_results.csv"))
     if individual and trade_exposure:
         configured.extend(f"exposure_trade_{tid}.csv" for tid in ids)
         diagnostics.extend(f"exposure_trade_{tid}{_SCOPED_SUFFIX}" for tid in ids)
@@ -263,20 +273,10 @@ def build_observation_exercise_cli_artifacts(source: Path):
             blockers=("Source-configured paths were used for supported trades, but incomplete "
                       "portfolio coverage prevents the configured native simulation transport.",)))
 
-    artifacts.append(_artifact("npv", "npv", "UNSUPPORTED", unavailable=(npv_name,),
-        blockers=("The observation t0 marks belong to the sampled simulation market, "
-                  "not a complete deterministic pricing-market NPV report.",)))
-    if additional:
-        artifacts.append(_artifact("additional_results", "npv", "UNSUPPORTED",
-            unavailable=("additional_results.csv",),
-            blockers=("Full source portfolio deterministic engine additional results are not published.",)))
-    for analytic, name, blocker in (
-        ("cashflow", cashflow_name, "Contractual payment ledger and deterministic flows are not published."),
-        ("calibration", calibration_name, "Whole-model calibration report schema is not published by this route."),
-    ):
-        if analytic in active:
-            artifacts.append(_artifact(analytic, analytic, "UNSUPPORTED",
-                unavailable=(name,), blockers=(blocker,)))
+    artifacts.extend(ordinary_exercise_artifacts(
+        run, raw, npv_name, cashflow_name, additional, publish))
+    if calibration_name is not None:
+        artifacts.append(scoped_calibration_artifact(run, raw, calibration_name, publish))
     if "curves" in active:
         # Selected-market curves are independent of whether every exercise
         # trade was supported. Reuse the assembly from the path run.
