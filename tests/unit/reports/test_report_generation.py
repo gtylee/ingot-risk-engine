@@ -238,3 +238,114 @@ def test_report_rename_with_different_case_retires_previous_name(tmp_path):
     publish_original_cli_reports(_bundle(tmp_path, new, complete=True), output)
     _assert_current(output, new, complete=True)
     assert {p.name for p in output.iterdir()} == {*new, MANIFEST_FILENAME}
+
+
+def test_streamed_generation_hashes_actual_once_and_captures_receipt_metadata(tmp_path):
+    from ingot.reports.chunks import ReportChunks
+
+    output = tmp_path / "output"
+    meta = {"complete": True, "scope": {"ids": ["before"]}}
+    expected = {"raw.csv": "id,value\nβ,12\n"}
+    calls = []
+
+    def stream():
+        calls.append(1)
+        assert (output / f".{MANIFEST_FILENAME}.publish.lock").exists()
+        meta["scope"]["ids"].append("after")
+        yield b"id,value\n"
+        yield "β,12\n".encode()
+
+    content = {"raw.csv": ReportChunks(stream)}
+    publication.publish_report_generation(
+        content, output, manifest_name=MANIFEST_FILENAME,
+        schema="ingot-original-cli-report-manifest-v2", metadata=meta)
+    receipt = _assert_current(output, expected, complete=True)
+    assert calls == [1]
+    assert receipt["scope"] == {"ids": ["before"]}
+    # The ownership receipt is identical to eager publication of the same bytes.
+    assert (output / MANIFEST_FILENAME).read_text() == publication.render_generation_receipt(
+        expected, manifest_name=MANIFEST_FILENAME, schema=receipt["schema"],
+        metadata={"complete": True, "scope": {"ids": ["before"]}})
+
+
+@pytest.mark.parametrize("failure", ["exception", "bad_type", "symlink"])
+def test_streaming_failure_leaves_previous_generation_and_user_files(tmp_path, failure):
+    from ingot.reports.chunks import ReportChunks
+
+    output = tmp_path / "output"
+    first = {"npv.csv": "previous", "obsolete.csv": b"prior"}
+    publish_original_cli_reports(_bundle(tmp_path, first, complete=True), output)
+    receipt = (output / MANIFEST_FILENAME).read_bytes()
+    outside = tmp_path / "user.txt"
+    outside.write_text("untouched")
+
+    def stream():
+        assert (output / MANIFEST_FILENAME).read_bytes() == receipt
+        yield b"partially staged"
+        assert (output / "npv.csv").read_text() == "previous"
+        if failure == "exception":
+            raise OSError("injected stream failure")
+        if failure == "bad_type":
+            yield bytearray(b"not immutable")
+        else:
+            # Destination changed externally while the stream was staged.
+            (output / "new.csv").symlink_to(outside)
+            yield b"complete"
+
+    with pytest.raises((OSError, ValueError), match="injected stream failure|chunks must be bytes|regular file"):
+        publish_original_cli_reports(_bundle(tmp_path, {
+            "npv.csv": "new", "new.csv": ReportChunks(stream)}, complete=True), output)
+    assert (output / MANIFEST_FILENAME).read_bytes() == receipt
+    _assert_current(output, first, complete=True)
+    assert outside.read_text() == "untouched"
+    assert (output / "new.csv").is_symlink() if failure == "symlink" else not (output / "new.csv").exists()
+
+
+def test_streaming_short_write_fails_before_commit(tmp_path, monkeypatch):
+    from ingot.reports.chunks import ReportChunks
+
+    output = tmp_path / "output"
+    first = {"npv.csv": "previous"}
+    publish_original_cli_reports(_bundle(tmp_path, first, complete=True), output)
+    old_receipt = (output / MANIFEST_FILENAME).read_bytes()
+    original_open = Path.open
+
+    class ShortWrite:
+        def __init__(self, stream):
+            self.stream = stream
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.stream.close()
+        def write(self, block):
+            self.stream.write(block[:1])
+            return 1
+
+    def short_open(path, *args, **kwargs):
+        result = original_open(path, *args, **kwargs)
+        if path.name == "raw.csv" and path.parent.name == "new":
+            return ShortWrite(result)
+        return result
+
+    monkeypatch.setattr(Path, "open", short_open)
+    with pytest.raises(OSError, match="short write"):
+        publish_original_cli_reports(_bundle(tmp_path, {
+            "raw.csv": ReportChunks(lambda: iter((b"longer",)))}, complete=True), output)
+    assert (output / MANIFEST_FILENAME).read_bytes() == old_receipt
+    _assert_current(output, first, complete=True)
+
+
+def test_streamed_owned_file_retired_only_when_matching_digest(tmp_path):
+    from ingot.reports.chunks import ReportChunks
+
+    output = tmp_path / "output"
+    chunks = ReportChunks(lambda: iter((b"zero", b"one")))
+    publish_original_cli_reports(_bundle(tmp_path, {
+        "owned.csv": chunks, "edited.csv": chunks}, complete=True), output)
+    (output / "edited.csv").write_bytes(b"user")
+    final = {"npv.csv": "new"}
+    publish_original_cli_reports(_bundle(tmp_path, final, complete=False), output)
+    receipt = _assert_current(output, final, complete=False)
+    assert not (output / "owned.csv").exists()
+    assert (output / "edited.csv").read_bytes() == b"user"
+    assert receipt["retained_unowned_report_files"] == ["edited.csv"]

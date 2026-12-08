@@ -14,8 +14,9 @@ from ingot.adapters.original_cli_source import (
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 
+from ingot.reports.chunks import ReportChunks, ReportContent
 from ingot.reports.publication import (
-    publish_report_generation, render_generation_receipt, report_filename,
+    publish_report_generation, report_filename,
 )
 
 
@@ -32,7 +33,7 @@ class OriginalCliReportBundle:
     entrypoint: Path
     source_sha256: str
     requested_analytics: tuple[str, ...]
-    reports: Mapping[str, str | bytes]
+    reports: Mapping[str, ReportContent]
     complete: bool
     scope: str
     artifacts: tuple[Mapping[str, object], ...] = ()
@@ -47,7 +48,7 @@ class OriginalCliReportBundle:
                 or len(canonical_names) != len(set(canonical_names))
                 or any(not report_filename(name)
                        or name.casefold() == MANIFEST_FILENAME.casefold()
-                       or not isinstance(text, (str, bytes)) for name, text in reports.items())
+                       or not isinstance(text, (str, bytes, ReportChunks)) for name, text in reports.items())
                 or type(self.complete) is not bool):
             raise ValueError("original CLI report bundle has invalid identity or outputs")
         object.__setattr__(self, "reports", MappingProxyType(reports))
@@ -71,14 +72,6 @@ class OriginalCliReportBundle:
     @property
     def publication_names(self) -> tuple[str, ...]:
         return (*self.reports, MANIFEST_FILENAME)
-
-    @property
-    def publication_contents(self) -> Mapping[str, str | bytes]:
-        contents = dict(self.reports)
-        contents[MANIFEST_FILENAME] = render_generation_receipt(
-            self.reports, manifest_name=MANIFEST_FILENAME, schema=_MANIFEST_SCHEMA,
-            metadata=self.generation_metadata)
-        return MappingProxyType(contents)
 
     @property
     def diagnostic(self) -> str:

@@ -17,6 +17,8 @@ import shutil
 import stat
 import tempfile
 
+from ingot.reports.chunks import ReportChunks, ReportContent
+
 
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -56,7 +58,15 @@ def render_generation_receipt(reports: Mapping[str, str | bytes], *,
                               metadata: Mapping[str, object],
                               retained_unowned: tuple[str, ...] = ()) -> str:
     """List and hash exactly the current generation's owned reports."""
-    _validate_names(reports, manifest_name=manifest_name)
+    return _render_receipt(
+        {name: sha256(_bytes(content)).hexdigest() for name, content in reports.items()},
+        manifest_name=manifest_name, schema=schema, metadata=metadata,
+        retained_unowned=retained_unowned)
+
+
+def _render_receipt(hashes: Mapping[str, str], *, manifest_name: str, schema: str,
+                    metadata: Mapping[str, object], retained_unowned: tuple[str, ...]) -> str:
+    _validate_names(hashes, manifest_name=manifest_name)
     receipt = dict(metadata)
     if type(receipt.get("complete")) is not bool or not isinstance(schema, str) or not schema:
         raise ValueError("generation receipt needs an explicit schema and completeness")
@@ -64,9 +74,8 @@ def render_generation_receipt(reports: Mapping[str, str | bytes], *,
                 "retained_unowned_report_files"}
     if reserved.intersection(receipt):
         raise ValueError("generation metadata collides with its ownership receipt")
-    receipt.update(schema=schema, computed_report_files=tuple(reports),
-                   report_sha256={name: sha256(_bytes(content)).hexdigest()
-                                  for name, content in reports.items()},
+    receipt.update(schema=schema, computed_report_files=tuple(hashes),
+                   report_sha256=dict(hashes),
                    retained_unowned_report_files=retained_unowned)
     receipt["generation_id"] = _identity(receipt)
     return json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n"
@@ -136,14 +145,21 @@ def _regular_destination(target: Path) -> None:
         raise ValueError(f"report destination must be a regular file: {target}")
 
 
-def _stage_file(path: Path, content: str | bytes) -> None:
+def _stage_file(path: Path, content: ReportContent) -> str:
+    """Write and hash in one pass, never materializing a streamed report."""
+    digest = sha256()
+    chunks = content.iter_bytes() if isinstance(content, ReportChunks) else (_bytes(content),)
     with path.open("xb") as stream:
-        stream.write(_bytes(content))
+        for block in chunks:
+            if stream.write(block) != len(block):
+                raise OSError("short write while staging report")
+            digest.update(block)
         stream.flush()
         os.fsync(stream.fileno())
+    return digest.hexdigest()
 
 
-def publish_report_generation(reports: Mapping[str, str | bytes], output_dir: Path, *,
+def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: Path, *,
                               manifest_name: str, schema: str,
                               metadata: Mapping[str, object],
                               legacy_schema: str | None = None) -> tuple[str, ...]:
@@ -160,6 +176,8 @@ def publish_report_generation(reports: Mapping[str, str | bytes], output_dir: Pa
     """
     reports = dict(reports)
     _validate_names(reports, manifest_name=manifest_name)
+    # Snapshot ownership metadata before invoking any report factories.
+    metadata = json.loads(json.dumps(dict(metadata), allow_nan=False))
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     lock = output_dir / f".{manifest_name}.publish.lock"
@@ -215,8 +233,8 @@ def publish_report_generation(reports: Mapping[str, str | bytes], output_dir: Pa
         backup = stage / "backup"
         new.mkdir()
         backup.mkdir()
-        for name, content in reports.items():
-            _stage_file(new / name, content)
+        staged_hashes = {name: _stage_file(new / name, content)
+                         for name, content in reports.items()}
         # Recheck retirement ownership immediately before committing. The
         # reservation excludes other publishers; external edits are retained.
         verified = []
@@ -225,8 +243,8 @@ def publish_report_generation(reports: Mapping[str, str | bytes], output_dir: Pa
                 verified.append(name)
             else:
                 retained.append(name)
-        receipt = render_generation_receipt(
-            reports, manifest_name=manifest_name, schema=schema, metadata=metadata,
+        receipt = _render_receipt(
+            staged_hashes, manifest_name=manifest_name, schema=schema, metadata=metadata,
             retained_unowned=tuple(sorted(set(retained))))
         _stage_file(new / manifest_name, receipt)
 
