@@ -22,6 +22,8 @@ OBJECTS = {
     "SwaptionVolatilities": ("SwaptionVolatility", "currency"),
     "CapFloorVolatilities": ("CapFloorVolatility", "currency"),
     "DefaultCurves": ("DefaultCurve", "name"),
+    "EquityCurves": ("EquityCurve", "name"),
+    "EquityVolatilities": ("EquityVolatility", "name"),
 }
 
 

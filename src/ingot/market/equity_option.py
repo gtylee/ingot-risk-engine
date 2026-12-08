@@ -100,6 +100,9 @@ class ResolvedEquityOptionMarket:
     volatility_time: float
     stddev: float
     source_identity: str
+    forecast_curve_id: str
+    forecast_source_identity: str
+    forecast_discount_factor: float
 
 
 def _discount_factor(curve: DatedCurve, expiry: date) -> float:
@@ -130,6 +133,9 @@ class EquityOptionMarket:
     volatility: EquityBlackVolatilityPoint
     provenance: str
     model: str = "BlackScholesMerton"
+    # None deliberately means the original explicit single funding-curve
+    # contract. Source adapters with separate carry use the named override.
+    forecast_curve: DatedCurve | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "configuration_id", _text(
@@ -148,15 +154,19 @@ class EquityOptionMarket:
             raise ValueError("equity spot and volatility identities must match")
         if self.spot.quote_id == self.volatility.quote_id:
             raise ValueError("equity spot and volatility quote IDs must be distinct")
-        for role, curve in (("discount", self.discount_curve), ("dividend", self.dividend_curve)):
+        forecast = self.discount_curve if self.forecast_curve is None else self.forecast_curve
+        for role, curve in (("discount", self.discount_curve), ("dividend", self.dividend_curve),
+                            ("forecast", forecast)):
             if not isinstance(curve, DatedCurve):
                 raise TypeError(f"equity market requires a typed {role} curve")
             if curve.currency != self.spot.currency:
                 raise ValueError(f"selected {role} curve currency differs from the equity currency")
             if curve.knots[0][0] != self.spot.asof:
                 raise ValueError(f"selected {role} curve must start on equity market asof")
-        if self.discount_curve.curve_id == self.dividend_curve.curve_id:
-            raise ValueError("discount and dividend curve role IDs must be distinct")
+        if self.discount_curve.curve_id == self.dividend_curve.curve_id or forecast.curve_id == self.dividend_curve.curve_id:
+            raise ValueError("funding and dividend curve role IDs must be distinct")
+        if forecast.curve_id == self.discount_curve.curve_id and forecast != self.discount_curve:
+            raise ValueError("equal funding curve IDs must identify identical content")
 
     @property
     def asof(self) -> date:
@@ -187,8 +197,11 @@ class EquityOptionMarket:
 
         discount = _discount_factor(self.discount_curve, expiry)
         dividend = _discount_factor(self.dividend_curve, expiry)
-        # Black-Scholes-Merton forward: carry and discount retain separate roles.
-        forward = self.spot.value * dividend / discount
+        forecast_curve = self.discount_curve if self.forecast_curve is None else self.forecast_curve
+        forecast = _discount_factor(forecast_curve, expiry)
+        # The equity forecast curve supplies carry; the payment discount
+        # discounts the Black payoff independently (ORE's engine contract).
+        forward = self.spot.value * dividend / forecast
         time = year_fraction(self.volatility.day_count, self.asof, expiry)
         _positive(time, "volatility time to expiry")
         stddev = self.volatility.volatility * sqrt(time)
@@ -196,12 +209,14 @@ class EquityOptionMarket:
             raise ValueError("equity forward and standard deviation must remain finite")
         discount_ref = self.discount_curve.resolve(self.asof)
         dividend_ref = self.dividend_curve.resolve(self.asof)
+        forecast_ref = forecast_curve.resolve(self.asof)
         payload = (
             self.configuration_id, self.provenance, self.model,
             self.underlying_id, self.currency, self.asof.isoformat(),
             self.spot.quote_id, self.spot.value,
             discount_ref.source_id, discount_ref.source_identity,
             dividend_ref.source_id, dividend_ref.source_identity,
+            forecast_ref.source_id, forecast_ref.source_identity,
             self.volatility.quote_id, expiry.isoformat(), float(strike),
             self.volatility.volatility_type, self.volatility.volatility,
             day_counter(self.volatility.day_count).name(),
@@ -212,4 +227,5 @@ class EquityOptionMarket:
             self.volatility, self.discount_curve.curve_id, discount_ref.source_identity,
             self.dividend_curve.curve_id, dividend_ref.source_identity, discount,
             dividend, forward, time, stddev, identity,
+            forecast_curve.curve_id, forecast_ref.source_identity, forecast,
         )

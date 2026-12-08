@@ -63,13 +63,13 @@ def _ql_reference(contract, market):
             ql.ActualActual(ql.ActualActual.ISDA))
         process = ql.BlackScholesMertonProcess(
             ql.QuoteHandle(ql.SimpleQuote(market.spot.value)),
-            handle(market.dividend_curve), handle(market.discount_curve),
+            handle(market.dividend_curve), handle(market.forecast_curve or market.discount_curve),
             ql.BlackVolTermStructureHandle(vol_surface))
         payoff = ql.PlainVanillaPayoff(
             ql.Option.Call if contract.option_type == "Call" else ql.Option.Put,
             contract.strike)
         instrument = ql.VanillaOption(payoff, ql.EuropeanExercise(qdate(contract.expiry)))
-        instrument.setPricingEngine(ql.AnalyticEuropeanEngine(process))
+        instrument.setPricingEngine(ql.AnalyticEuropeanEngine(process, handle(market.discount_curve)))
         return contract.position * contract.quantity * float(instrument.NPV())
     finally:
         settings.evaluationDate = original_date
@@ -284,3 +284,53 @@ def test_expiry_day_or_past_option_requires_settlement_observation(days):
     day = market.asof + timedelta(days=days)
     with pytest.raises(UnsupportedInputError, match="settlement observation"):
         price_equity_option(replace(contract, expiry=day, settlement_date=day), market)
+
+
+def test_independent_forecast_discount_curves_match_quantlib_and_bump_economic_risks():
+    contract, market = _case()
+    forecast = DatedCurve("separate-forecast", market.currency,
+                          ((market.asof, 1.0), (contract.expiry, .91)),
+                          day_count="A365")
+    market = replace(market, forecast_curve=forecast)
+    result = price_equity_option(contract, market)
+    expected_forward = market.spot.value * result.market.dividend_discount_factor / .91
+    expected = ql.blackFormula(ql.Option.Call, contract.strike, expected_forward,
+                               result.market.stddev, result.market.discount_factor) * contract.quantity
+    assert result.npv == pytest.approx(expected, rel=1e-13)
+    assert result.market.forecast_curve_id == forecast.curve_id
+    assert result.market.forecast_source_identity == forecast.resolve(market.asof).source_identity
+    assert result.market.forecast_discount_factor == pytest.approx(.91)
+
+    # Independently construct the actual QuantLib option engine with its
+    # separate forecasting process and payment discount handle.
+    qd = ql.Date.from_date
+    settings = ql.Settings.instance()
+    old_date = settings.evaluationDate
+    settings.evaluationDate = qd(market.asof)
+    try:
+        def handle(curve):
+            dc = ql.Actual360() if curve.day_count == "A360" else ql.Actual365Fixed()
+            return ql.YieldTermStructureHandle(ql.DiscountCurve(
+                [qd(d) for d, _ in curve.knots], [df for _, df in curve.knots], dc))
+
+        vol = ql.BlackConstantVol(qd(market.asof), ql.NullCalendar(),
+                                  market.volatility.volatility, ql.ActualActual(ql.ActualActual.ISDA))
+        process = ql.BlackScholesMertonProcess(ql.QuoteHandle(ql.SimpleQuote(market.spot.value)),
+            handle(market.dividend_curve), handle(forecast), ql.BlackVolTermStructureHandle(vol))
+        option = ql.VanillaOption(ql.PlainVanillaPayoff(ql.Option.Call, contract.strike),
+                                  ql.EuropeanExercise(qd(contract.expiry)))
+        option.setPricingEngine(ql.AnalyticEuropeanEngine(process, handle(market.discount_curve)))
+        assert contract.quantity * option.NPV() == pytest.approx(result.npv, rel=1e-13)
+    finally:
+        settings.evaluationDate = old_date
+
+    up_spot = replace(market, spot=replace(market.spot, value=market.spot.value * 1.01))
+    up_vol = replace(market, volatility=replace(market.volatility, volatility=market.volatility.volatility + .01))
+    up_dividend = replace(market, dividend_curve=replace(market.dividend_curve,
+        knots=tuple((d, df * exp(-.0001 * (d-market.asof).days/365)) for d, df in market.dividend_curve.knots)))
+    assert price_equity_option(contract, up_spot).npv > result.npv
+    assert price_equity_option(contract, up_vol).npv > result.npv
+    assert price_equity_option(contract, up_dividend).npv < result.npv
+    for bumped in (up_spot, up_vol, up_dividend):
+        assert price_equity_option(contract, bumped).npv == pytest.approx(
+            _ql_reference(contract, bumped), rel=1e-13)

@@ -77,3 +77,54 @@ Tests compare against a separately constructed QuantLib
 nonflat curves, check put-call parity, zero-volatility limits, position size,
 independent market bumps, and state isolation. These establish the stated
 pricing contract, not a fresh native ORE example parity claim.
+
+## Source-selected original MarketRisk equity scope
+
+The engine also accepts an explicitly named, independently resolved forecasting
+curve via `EquityOptionMarket(forecast_curve=...)`. In that case the equity
+forward uses
+`spot * dividend_df / forecast_df`, while the option payoff uses the separate
+payment discount factor. Unspecified forecasting retains the original
+single-funding-curve contract. Equality of curve IDs requires equality of
+their contents. Independent QuantLib tests verify both curve roles and
+non-degenerate spot, dividend and volatility shocks.
+
+The original ORE MarketRisk equity portfolio can now be repriced using
+`reprice_market_risk_equity_scope(ore_xml)`. It selects both actual European
+equity options from the unchanged raw portfolio, resolves the native market
+roles and builds the complete named payment/forecast raw curve dependencies
+with existing source helper and cross-currency builders. The source
+`ForwardPrice` dividend curve is built from its explicit single forward quote,
+the source spot, and configured forecasting rate; native ATM spot and
+12 total-variance expiry nodes use the configured shift grid. The explicit
+same-currency premium is discounted on its contractual pay date, not removed.
+The results preserve the ten source input hashes for independent report
+consolidation.
+
+This particular original source is **degenerate**: raw 6M forward quote
+12.75 for each equity against spots 7517.71 and 2415.07. Respecting those
+source quotes gives flat dividend rates 12.79947 and 10.52199 (decimal), so
+the FTSE long put reaches effectively its discounted strike limit, and the
+SPX call has zero value. No fitted change to source market data is made.
+A separate native scratch run (unchanged par-enabled configs, only the two
+equity trades selected and unrelated curves report disabled) verifies:
+
+- ordinary FTSE base NPV EUR 2,996,203.315147184, native 2,996,203.315147;
+- sensitivity base NPV EUR 2,996,193.00; SPX zero;
+- all three raw sensitivity rows, eight par sensitivity rows, and six
+  scenario rows exactly equal native output, including trade-currency amounts;
+- all 16 GBP par quotes match at 12 decimals, and both full 16×16 par
+  Jacobians (82 nonzero entries each) reconcile within 1.01e-12;
+- all 26 configured equity spot/ATM volatility configuration rows match
+  native, although their monetary P&L vanishes in this source.
+
+This scope does not claim nonzero equity sensitivity parity from these
+original data. The source sets dividend simulation false; dividend node
+shocks are not active. Separate forecast-index node risk is deferred (the
+forecast source curve is explicitly retained). Source model/market styles
+other than the named European BlackScholesMerton single-forward, flat-ATM
+contracts are rejected. Other original portfolio product families are
+outside this equity route. No oracle output participates in INGOT valuation.
+
+Fresh verification:
+`INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_equity.py`.

@@ -1,7 +1,8 @@
 """Source-agnostic native sensitivity, scenario, and par conversion reports."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from math import isfinite
 from typing import Mapping
 
@@ -21,21 +22,45 @@ class NativeRateFxTradeRisk:
     base_to_trade: float
     result: RepricingResult
     par_deltas: Mapping[RiskFactorKey, float]
+    # Native can publish zero as a sentinel for an unavailable shift-size
+    # description even when the actual semantic applied shift is positive.
+    reported_shift_overrides: Mapping[RiskFactorKey, float] = field(default_factory=dict)
+    # Conversion can create exposure on source dependency axes that had
+    # no raw trade-level sensitivity; retain those explicit axis identities.
+    par_shifts: tuple[ResolvedShift, ...] | None = None
 
     def __post_init__(self):
         name(self.trade_id, "risk trade ID")
         currency(self.trade_currency)
         if not isfinite(self.base_to_trade) or self.base_to_trade <= 0:
             raise ValueError("trade currency conversion must be positive and finite")
-        if set(self.par_deltas) != {f.shift.key for f in self.result.factors}:
-            raise ValueError("par P&L must contain exactly the raw risk axes")
+        raw_keys = {f.shift.key for f in self.result.factors}
+        par_keys = raw_keys if self.par_shifts is None else {s.key for s in self.par_shifts}
+        if (self.par_shifts is not None and len(par_keys) != len(self.par_shifts)
+                or set(self.par_deltas) != par_keys
+                or any(not isfinite(v) for v in self.par_deltas.values())):
+            raise ValueError("par P&L must contain exactly the explicit par risk axes")
+        if self.par_shifts is not None and any(
+                shift.key not in raw_keys and shift.kind == "relative" and shift.target_size is None
+                for shift in self.par_shifts):
+            raise ValueError("par-only relative axes require an explicit target shift")
+        overrides = dict(self.reported_shift_overrides)
+        if set(overrides) - (raw_keys | par_keys) or any(not isfinite(v) or v < 0 for v in overrides.values()):
+            raise ValueError("published shift overrides must be finite selected-factor values")
+        object.__setattr__(self, "reported_shift_overrides", MappingProxyType(overrides))
+
 
 
 def _label(shift: ResolvedShift, *, bucket: bool = True) -> str:
     value = f"{shift.label.ore_type}/{shift.label.name}/{shift.label.index}"
     if bucket:
-        coord = ("spot" if shift.key.kind == "FX_SPOT" else
-                 shift.key.coordinate_value("pillar") or shift.key.coordinate_value("tenor"))
+        if shift.key.kind in {"FX_SPOT", "EQUITY_SPOT"}:
+            coord = "spot"
+        elif shift.key.kind in {"FX_VOLATILITY", "EQUITY_VOLATILITY"}:
+            expiry, strike = shift.key.coordinate_value("expiry"), shift.key.coordinate_value("strike")
+            coord = f"{expiry}/{strike}" if expiry is not None and strike is not None else None
+        else:
+            coord = shift.key.coordinate_value("pillar") or shift.key.coordinate_value("tenor")
         if coord is None:
             raise ValueError("risk factor requires a configured bucket")
         value += f"/{coord}"
@@ -51,7 +76,14 @@ def _native_number(value: float | None, precision: int) -> str:
 
 
 def _order(shift: ResolvedShift):
-    ranks = {"DiscountCurve": 0, "IndexCurve": 1, "FXSpot": 2}
+    ranks = {name: order for order, name in enumerate((
+        "DiscountCurve", "YieldCurve", "IndexCurve", "SwaptionVolatility",
+        "YieldVolatility", "OptionletVolatility", "FXSpot", "FXVolatility",
+        "EquitySpot", "DividendYield", "EquityVolatility", "SurvivalProbability",
+        "SurvivalWeight", "RecoveryRate", "CreditState", "CDSVolatility",
+        "BaseCorrelation", "CPIIndex", "ZeroInflationCurve", "ZeroInflationCapFloorVolatility",
+        "YoYInflationCurve", "YoYInflationCapFloorVolatility", "CommodityCurve",
+        "CommodityVolatility", "SecuritySpread", "Correlation", "CPR"))}
     return (ranks[shift.label.ore_type], shift.label.name, shift.label.index)
 
 
@@ -91,10 +123,21 @@ def render_native_rate_fx_sensitivities(
                          amount(result.base_npv * fx), amount(delta * fx),
                          amount(None if gamma is None else gamma * fx)))
 
-        for factor in sorted(result.factors, key=lambda f: _order(f.shift)):
-            append(_label(factor.shift), factor.target_shift, "", 0.,
-                   trade.par_deltas[factor.shift.key] if par else factor.delta_pnl,
-                   None if par else factor.gamma_pnl)
+        def report_shift(factor):
+            return trade.reported_shift_overrides.get(factor.shift.key, factor.target_shift)
+
+        if par and trade.par_shifts is not None:
+            for shift in sorted(trade.par_shifts, key=_order):
+                factor = by_key.get(shift.key)
+                size = (factor.target_shift if factor is not None else
+                        shift.target_size if shift.target_size is not None else shift.size)
+                append(_label(shift), trade.reported_shift_overrides.get(shift.key, size), "", 0.,
+                       trade.par_deltas[shift.key], None)
+        else:
+            for factor in sorted(result.factors, key=lambda f: _order(f.shift)):
+                append(_label(factor.shift), report_shift(factor), "", 0.,
+                       trade.par_deltas[factor.shift.key] if par else factor.delta_pnl,
+                       None if par else factor.gamma_pnl)
         if not par:
             pairs = []
             for cross in result.crosses:
@@ -102,8 +145,8 @@ def render_native_rate_fx_sensitivities(
                                        key=lambda f: _order(f.shift))
                 pairs.append((first, second, cross.cross_gamma_pnl))
             for first, second, gamma in sorted(pairs, key=lambda p: (_order(p[0].shift), _order(p[1].shift))):
-                append(_label(first.shift), first.target_shift, _label(second.shift),
-                       second.target_shift, 0., gamma)
+                append(_label(first.shift), report_shift(first), _label(second.shift),
+                       report_shift(second), 0., gamma)
     return csv_report(_SENSITIVITY_COLUMNS, rows)
 
 
@@ -129,18 +172,25 @@ def render_native_rate_fx_scenarios(
                 tuple(_order(f.shift) for f in row[1]))):
             rows.append((trade.trade_id, ":".join(_label(f.shift) for f in factors),
                          directions[scenario.direction], _native_number(result.base_npv, 2),
-                         _native_number(factors[0].actual_shift, 6),
-                         _native_number(factors[1].actual_shift if len(factors) > 1 else None, 6),
+                         _native_number(trade.reported_shift_overrides.get(factors[0].shift.key, factors[0].actual_shift), 6),
+                         _native_number(trade.reported_shift_overrides.get(factors[1].shift.key, factors[1].actual_shift)
+                                        if len(factors) > 1 else None, 6),
                          _native_number(scenario.npv, 2), _native_number(difference, 2)))
     return csv_report(_SCENARIO_COLUMNS, rows)
 
 
 def render_native_risk_factor_configuration(
     result: RepricingResult, base_nodes: Mapping[RiskFactorKey, float],
+    *, reported_shift_overrides: Mapping[RiskFactorKey, float] | None = None,
 ) -> str:
+    overrides = dict(reported_shift_overrides or {})
+    if (set(overrides) - {f.shift.key for f in result.factors}
+            or any(not isfinite(v) or v < 0 for v in overrides.values())):
+        raise ValueError("reported shift override does not match raw factor axes")
     return csv_report(("Key", "Factor", "BaseValue", "ShiftSize"), [
         (_label(factor.shift, bucket=False), _label(factor.shift),
-         format_number(base_nodes[factor.shift.key], 8), format_number(factor.actual_shift, 8))
+         format_number(base_nodes[factor.shift.key], 8),
+         format_number(overrides.get(factor.shift.key, factor.actual_shift), 8))
         for factor in sorted(result.factors, key=lambda f: _order(f.shift))])
 
 
