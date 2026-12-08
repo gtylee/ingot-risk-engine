@@ -25,7 +25,7 @@ from ingot.conventions.indices import resolve_index
 from ingot.market_types import SelectedCurveSpec
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.root_finding import solve_bisection
-from ingot.market_builders.tenor_basis import fair_tenor_basis_quote, tenor_basis_helper_cashflows
+from ingot.market_builders.tenor_basis import prepare_tenor_basis_quote, tenor_basis_helper_cashflows
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 
 
@@ -206,17 +206,16 @@ def _build_with_verified_dependencies(
             # This reproduces the configured quote cashflows, but the pinned
             # QuantExt helper may choose a later latest-relevant-date pillar;
             # native off-pillar curve equality is not asserted here.
-            maturity = fair_tenor_basis_quote(
+            prepared = prepare_tenor_basis_quote(
                 tenor, _curve(dates, dfs), selected_usd3m, base.usd1d, asof,
-                terms, spec.index_overrides)[0]
+                terms, spec.index_overrides)
+            maturity = prepared.maturity
             if maturity <= dates[-1]:
                 raise ExposureUsd6mSourceError('basis pillar dates do not increase')
             lower,upper = -2.0,0.1
             def fair(log_df: float) -> float:
-                return fair_tenor_basis_quote(
-                    tenor, _curve(dates + [maturity], dfs + [exp(log_df)]),
-                    selected_usd3m, base.usd1d, asof, terms,
-                    spec.index_overrides)[1]
+                return prepared.implied_quote(
+                    _curve(dates + [maturity], dfs + [exp(log_df)]))
             try:
                 solved, _ = solve_bisection(
                     lambda log_df: fair(log_df) - quotes[key],

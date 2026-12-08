@@ -13,7 +13,7 @@ from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market_builders.root_finding import solve_bisection
-from ingot.market_builders.tenor_basis import fair_tenor_basis_quote
+from ingot.market_builders.tenor_basis import prepare_tenor_basis_quote
 from ingot.market_types import SelectedCurveSpec
 
 
@@ -76,14 +76,15 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
         if not products or any(k not in quotes and not by_quote[k].optional for k in basis_keys):
             raise ValueError("compounded tenor basis source quotes are incomplete")
         for tenor, key in products:
-            maturity, _ = fair_tenor_basis_quote(tenor, curve(dates, discounts), receive, discount,
-                                                asof_q, terms, spec.index_overrides)
+            prepared = prepare_tenor_basis_quote(tenor, curve(dates, discounts), receive, discount,
+                                                 asof_q, terms, spec.index_overrides)
+            maturity = prepared.maturity
             if maturity <= dates[-1]:
                 raise ValueError("compounded tenor basis pillars do not increase")
 
             def implied(log_df):
-                return fair_tenor_basis_quote(tenor, curve(dates + [maturity], discounts + [exp(log_df)]),
-                    receive, discount, asof_q, terms, spec.index_overrides)[1]
+                return prepared.implied_quote(
+                    curve(dates + [maturity], discounts + [exp(log_df)]))
 
             target = quotes[key]
             center = log(discounts[-1])

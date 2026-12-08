@@ -1,6 +1,7 @@
 """Reusable valuation of bounded, same-currency tenor-basis swap quotes."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Mapping
 from math import prod
 
@@ -20,7 +21,7 @@ from ingot.market_builders.rate_helper_cashflows import RateHelperCashflow, Rate
 
 def _resolved_tenor_basis(
     tenor: ql.Period,
-    projection_pay: ql.YieldTermStructure,
+    projection_pay: ql.YieldTermStructure | ql.YieldTermStructureHandle,
     projection_receive: ql.YieldTermStructure,
     discount: ql.YieldTermStructure,
     asof: ql.Date,
@@ -98,6 +99,45 @@ def _resolved_tenor_basis(
     return pay_schedule[-1], pay_leg, pay_cashflows, receive_coupons, receive_dates
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedTenorBasisQuote:
+    """One solver-local prepared instrument with fixed receive/discount terms.
+
+    The pay projection is the only trial-dependent curve. Relinking its handle
+    notifies the actual QL term coupons; no formula or schedule is substituted.
+    Keep this object within the source valuation-date/QL-settings scope used to
+    prepare it. Dependencies and fixing history must not change mid-bootstrap.
+    """
+    maturity: ql.Date
+    asof: ql.Date
+    _pay_handle: ql.RelinkableYieldTermStructureHandle
+    _pay_leg: tuple
+    _pay_discounts: tuple[float, ...]
+    _receive: tuple[CompoundedBasisCoupon, ...]
+
+    def implied_quote(self, projection_pay: ql.YieldTermStructure) -> float:
+        if projection_pay.referenceDate() != self.asof:
+            raise ValueError("tenor-basis trial curve differs from prepared as-of date")
+        self._pay_handle.linkTo(projection_pay)
+        payments = tuple(DiscountedCashflow(float(ql.as_floating_rate_coupon(cf).amount()), df)
+                         for cf, df in zip(self._pay_leg, self._pay_discounts))
+        return fair_compounded_basis_spread(payments, self._receive)
+
+
+def prepare_tenor_basis_quote(
+    tenor: ql.Period, projection_pay: ql.YieldTermStructure,
+    projection_receive: ql.YieldTermStructure, discount: ql.YieldTermStructure,
+    asof: ql.Date, terms: ResolvedTenorBasisConventionSpec,
+    index_overrides: Mapping[str, IndexOverrideSpec],
+) -> PreparedTenorBasisQuote:
+    """Resolve immutable schedule and receive-side values once per root solve."""
+    handle = ql.RelinkableYieldTermStructureHandle(projection_pay)
+    maturity, pay_leg, payments, receive, _ = _resolved_tenor_basis(
+        tenor, handle, projection_receive, discount, asof, terms, index_overrides)
+    return PreparedTenorBasisQuote(maturity, asof, handle, tuple(pay_leg),
+        tuple(row.discount_factor for row in payments), tuple(receive))
+
+
 def fair_tenor_basis_quote(
     tenor: ql.Period, projection_pay: ql.YieldTermStructure,
     projection_receive: ql.YieldTermStructure, discount: ql.YieldTermStructure,
@@ -146,4 +186,5 @@ def tenor_basis_helper_cashflows(
                                   ((currency, 1.),), quote_key, maturity.to_date(), tuple(rows))
 
 
-__all__ = ["fair_tenor_basis_quote", "tenor_basis_helper_cashflows"]
+__all__ = ["fair_tenor_basis_quote", "tenor_basis_helper_cashflows",
+           "PreparedTenorBasisQuote", "prepare_tenor_basis_quote"]

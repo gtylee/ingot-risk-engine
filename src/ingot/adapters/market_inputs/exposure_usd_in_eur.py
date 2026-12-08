@@ -17,9 +17,7 @@ from ingot.adapters.market_inputs.exposure_usd import (
     ExposureUsdSources, ExposureUsdClosure, build_exposure_usd_closure, _date,
     _PINNED_SHA256, _serialize_usd_closure, _deserialize_usd_closure,
 )
-from ingot.market_builders.basis_cashflows import (
-    ResettableBasisCoupon, fair_resettable_basis_spread,
-)
+from ingot.market_builders.prepared_resettable_basis import prepare_resettable_basis_quote
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import bootstrap_helper_curve
 from ingot.market_builders.root_finding import solve_bisection
@@ -124,39 +122,6 @@ def _calendar() -> ql.Calendar:
                             ql.UnitedKingdom())
 
 
-def _native_style_spread(eur_discount: ql.YieldTermStructure,
-                         usd_discount: ql.YieldTermStructure,
-                         eur_coupons: tuple, usd_coupons: tuple,
-                         reset_reference: ql.Date, calendar: ql.Calendar,
-                         spot_eur_usd: float) -> float:
-    """Cashflow PV with QuantExt FxIndex two-day value-date normalization.
-
-    The USD leg resets from EUR notional 1 at each accrual start; principal
-    exchanges occur at every start/end. The EUR leg has constant notional 1.
-    """
-    if len(eur_coupons) != len(usd_coupons) or not eur_coupons:
-        raise ExposureUsdInEurSourceError('basis legs have incompatible coupons')
-    E, D = eur_discount.discount, usd_discount.discount
-    initial, final = eur_coupons[0].accrualStartDate(), eur_coupons[-1].accrualEndDate()
-    resolved = []
-    for ec, uc in zip(eur_coupons,usd_coupons):
-        start, end = ec.accrualStartDate(), ec.accrualEndDate()
-        if (start, end) != (uc.accrualStartDate(), uc.accrualEndDate()):
-            raise ExposureUsdInEurSourceError('basis coupon dates differ')
-        fixing = calendar.advance(start,-2,ql.Days)
-        if calendar.advance(fixing,2,ql.Days) != start:
-            raise ExposureUsdInEurSourceError('FX reset value date differs from accrual start')
-        resolved.append(ResettableBasisCoupon(
-            float(ec.amount()), float(E(ec.date())), float(ec.accrualPeriod()),
-            float(uc.amount()), float(D(uc.date())), float(D(start)), float(D(end)),
-            float(E(start)), float(E(reset_reference)), float(D(reset_reference))))
-    try:
-        return fair_resettable_basis_spread(
-            spot_eur_usd, float(E(initial)), float(E(final)), resolved)
-    except ValueError as exc:
-        raise ExposureUsdInEurSourceError(str(exc)) from exc
-
-
 def _build(s: ExposureUsdInEurSources) -> tuple[ExposureUsdInEurClosure, ExposureUsdClosure]:
     quotes = _validate(s)
     source_args = (s.curveconfig, s.conventions, s.market, s.asof)
@@ -195,11 +160,12 @@ def _build(s: ExposureUsdInEurSources) -> tuple[ExposureUsdInEurClosure, Exposur
         eur_coupons = tuple(ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,eur_index))
         usd_coupons = tuple(ql.as_floating_rate_coupon(x) for x in ql.IborLeg([1.0],schedule,usd_index))
         maturity = schedule[-1]
+        prepared = prepare_resettable_basis_quote(
+            eur.eur1d, eur_coupons, usd_coupons, reset_reference, cal, settlement_days=2)
         def residual(last_df: float) -> float:
             trial = DiscountCurveNodes.from_quantlib(
                 dates+[maturity],dfs+[last_df]).to_quantlib(ql.Actual365Fixed())
-            return _native_style_spread(eur.eur1d,trial,eur_coupons,usd_coupons,
-                                        reset_reference,cal,quotes[_SPOT])-quotes[key]
+            return prepared.implied_quote(trial, quotes[_SPOT]) - quotes[key]
         lo, hi = 1e-6, 3.0
         try:
             solved, _ = solve_bisection(residual, lo, hi, iterations=75)

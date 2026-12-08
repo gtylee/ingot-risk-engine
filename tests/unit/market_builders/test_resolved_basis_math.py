@@ -60,3 +60,67 @@ def test_resolved_basis_cashflow_inputs_reject_invalid_discount_factors():
         DiscountedCashflow(1.0, 0.0)
     with pytest.raises(ValueError, match="compounded coupon"):
         CompoundedBasisCoupon((0.01,), (), 0.99, 0.25)
+
+
+def test_prepared_tenor_basis_relinks_trial_and_preserves_quote_order():
+    import QuantLib as ql
+    from ingot.market_builders.tenor_basis import (
+        fair_tenor_basis_quote, prepare_tenor_basis_quote,
+    )
+    from ingot.market_types import ResolvedTenorBasisConventionSpec
+    from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+    from datetime import date
+    asof = ql.Date(5, 2, 2016)
+    def curve(rate):
+        return ql.FlatForward(asof, rate, ql.Actual365Fixed())
+    terms = ResolvedTenorBasisConventionSpec('EUR-basis', 'EUR-EURIBOR-6M',
+        'EUR-EURIBOR-3M', '6M', True, False, 'Compounding')
+    receive, discount = curve(.015), curve(.009)
+    trials = (curve(.012), curve(.03), curve(-.003))
+    with source_curve_ql_state(date(2016,2,5)):
+        args = (receive, discount, asof, terms, {})
+        prepared = prepare_tenor_basis_quote(ql.Period('5Y'), trials[0], *args)
+        results = []
+        for trial in (*trials, trials[0]):
+            expected_date, quote = fair_tenor_basis_quote(ql.Period('5Y'), trial, *args)
+            assert prepared.maturity == expected_date
+            result = prepared.implied_quote(trial)
+            assert result == quote
+            results.append(result)
+        assert results[0] == results[-1] and len(set(results)) == 3
+
+
+def test_prepared_resettable_basis_matches_direct_resolved_kernel():
+    import QuantLib as ql
+    from datetime import date
+    from ingot.market_builders.prepared_resettable_basis import prepare_resettable_basis_quote
+    from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+    asof = ql.Date(5, 2, 2016)
+    def curve(rate):
+        return ql.FlatForward(asof, rate, ql.Actual365Fixed())
+    cal = ql.JointCalendar(ql.UnitedKingdom(), ql.UnitedStates(ql.UnitedStates.Settlement))
+    with source_curve_ql_state(date(2016,2,5)):
+        reference = cal.advance(asof, 2, ql.Days)
+        schedule = ql.Schedule(reference, reference + ql.Period('5Y'), ql.Period('3M'),
+            cal, ql.ModifiedFollowing, ql.ModifiedFollowing, ql.DateGeneration.Backward, False)
+        reference_curve, reset_curve = curve(.01), curve(.022)
+        a = ql.GBPLibor(ql.Period('3M'), ql.YieldTermStructureHandle(reference_curve))
+        b = ql.USDLibor(ql.Period('3M'), ql.YieldTermStructureHandle(reset_curve))
+        left = tuple(ql.as_floating_rate_coupon(cf) for cf in ql.IborLeg([1.], schedule, a))
+        right = tuple(ql.as_floating_rate_coupon(cf) for cf in ql.IborLeg([1.], schedule, b))
+        prepared = prepare_resettable_basis_quote(reference_curve, left, right, reference, cal, 2)
+        E = reference_curve.discount
+        quotes = []
+        for trial in (curve(.012), curve(.03), curve(-.002)):
+            D = trial.discount
+            direct = tuple(ResettableBasisCoupon(float(ec.amount()), float(E(ec.date())),
+                float(ec.accrualPeriod()), float(uc.amount()), float(D(uc.date())),
+                float(D(ec.accrualStartDate())), float(D(ec.accrualEndDate())),
+                float(E(ec.accrualStartDate())), float(E(reference)), float(D(reference)))
+                for ec, uc in zip(left, right))
+            expected = fair_resettable_basis_spread(1.35, float(E(schedule[0])),
+                float(E(schedule[-1])), direct)
+            quote = prepared.implied_quote(trial, 1.35)
+            assert quote == expected
+            quotes.append(quote)
+        assert len(set(quotes)) == 3
