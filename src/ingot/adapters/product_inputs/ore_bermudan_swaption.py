@@ -1,7 +1,8 @@
 """Bounded adapter for ORE CallableSwapData with simple fixed/Ibor legs.
 
 Supports rules-based fixed and floating schedules, scheduled notionals/rates,
-one explicit Ibor index, physical Bermudan exercise, and ORE ExerciseFees.
+one explicit Ibor index, physical European or Bermudan exercise, and ORE
+ExerciseFees. A single European date uses the same one-event Gaussian engine.
 Calendar, day-counter and index construction are caller-resolved dependencies.
 Other CallableSwapData features fail closed.
 """
@@ -264,14 +265,14 @@ def resolve_ore_callable_swaption(
         index_resolver: Callable[[str], ql.IborIndex]) -> BermudanSwaptionSpec:
     """Resolve supported raw ORE CallableSwapData to the Bermudan pricing contract."""
     data, option = _option_node(xml)
-    allowed_option = {"LongShort", "Style", "NoticePeriod", "NoticeCalendar", "NoticeConvention",
+    allowed_option = {"LongShort", "OptionType", "Style", "NoticePeriod", "NoticeCalendar", "NoticeConvention",
                       "Settlement", "SettlementMethod", "ExerciseFees", "ExerciseFeeSettlementPeriod",
                       "ExerciseFeeSettlementCalendar", "ExerciseFeeSettlementConvention", "ExerciseDates",
-                      "MidCouponExercise"}
+                      "MidCouponExercise", "PayOffAtExpiry"}
     _only_children(option, allowed_option)
     style = _text(option, "Style", required=False, default="Bermudan") or "Bermudan"
-    if style != "Bermudan":
-        raise ValueError("ORE adapter supports only Bermudan style")
+    if style not in {"European", "Bermudan"}:
+        raise ValueError("ORE CallableSwapData adapter supports only European or Bermudan style")
     exercise_node = _child(option, "ExerciseDates")
     assert exercise_node is not None
     raw_dates = exercise_node.findall("ExerciseDate")
@@ -280,6 +281,8 @@ def resolve_ore_callable_swaption(
     exercise_dates = tuple(sorted(_date(node.text or "") for node in raw_dates))
     if any(left == right for left, right in zip(exercise_dates, exercise_dates[1:])):
         raise ValueError("ORE exercise dates must be unique")
+    if style == "European" and len(exercise_dates) != 1:
+        raise ValueError("ORE European CallableSwapData requires exactly one exercise date")
 
     legs = data.findall("LegData")
     if len(legs) != 2:
