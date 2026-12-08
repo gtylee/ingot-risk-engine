@@ -25,17 +25,17 @@ def build_mixed_capfloor_ordinary_artifacts(source, *, assembly=None):
     if assembly.entrypoint != Path(source).resolve():
         raise UnsupportedInputError("mixed ordinary market differs from source entrypoint")
     result = compile_mixed_capfloor_portfolio(assembly)
-    selected = resolve_exposure_optionlets(assembly,result.path_contracts)
+    selected = resolve_exposure_optionlets(assembly,result.capfloor.path_contracts)
     role = assembly.roles["pricing"]
     context = ValuationContext(assembly.asof,assembly.report_request.base_currency)
     source_surfaces = {name:surface.ordinary_surface() for name,surface in selected.items()}
     cap_market = CapFloorMarket(source_surfaces,{name:surf.provenance for name,surf in source_surfaces.items()})
-    history = result.observed_fixings
-    overrides = {cap.index_name:cap.index_override for cap in result.path_contracts if cap.index_override is not None}
+    history = result.capfloor.observed_fixings
+    overrides = {cap.index_name:cap.index_override for cap in result.capfloor.path_contracts if cap.index_override is not None}
     market = BuiltMarket(context.asof,context.base_currency,role.discount_curves,role.index_curves,
         {(name[:3],name[3:]):spot for name,spot in role.fx_spots.items()},history,{},overrides)
     npv, flows = [], []
-    for components in result.caps:
+    for components in result.capfloor.caps:
         trade = components[0]
         terms = compile_capfloor_contracts(context, components, index_overrides=overrides)
         prices = {

@@ -12,7 +12,11 @@ import QuantLib as ql
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_trade_input import _parse_capfloor_components
-from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio, compile_ore_term_swap_portfolio
+from ingot.adapters.product_inputs.exposure_trade_partition import (
+    ExposureTradeKind, partition_exposure_portfolio, source_trade_nodes, require_exposure_engine,
+)
+from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio
+from ingot.adapters.product_inputs.exposure_term_swap_partition import compile_exposure_term_swap_partition
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.domain import CapFloorTrade
 from ingot.errors import UnsupportedInputError
@@ -22,54 +26,51 @@ from ingot.products.capfloor import CapFloorContract
 
 
 @dataclass(frozen=True, slots=True)
-class MixedCapFloorPortfolio:
+class ExposureCapFloorPartition:
+    """All scalar optionlet components and paths for selected source trades."""
     caps: tuple[tuple[CapFloorTrade, ...], ...]
     path_contracts: tuple[CapFloorContract, ...]
-    swaps: OreTermSwapPortfolio
-    trade_ids: tuple[str, ...]
     observed_fixings: Mapping[tuple[str, date], float]
+    source_sha256: str
+
+    @property
+    def trade_ids(self):
+        return tuple(group[0].trade_id for group in self.caps)
 
     def __post_init__(self):
         if any(not group or len(group) > 2
                or len({t.trade_id for t in group}) != 1
                or len({t.option_type for t in group}) != len(group)
                for group in self.caps):
-            raise UnsupportedInputError("invalid mixed optionlet-component partition")
-        cap_ids = tuple(group[0].trade_id for group in self.caps)
-        swap_ids = tuple(t.trade_id for t in self.swaps.trades)
-        if (not cap_ids or not swap_ids or cap_ids != tuple(t.trade_id for t in self.path_contracts)
-                or set(cap_ids) & set(swap_ids) or len(set(self.trade_ids)) != len(self.trade_ids)
-                or set(self.trade_ids) != set(cap_ids) | set(swap_ids)):
-            raise UnsupportedInputError("mixed cap/floor and IRS partitions must cover each source trade once")
+            raise UnsupportedInputError("invalid source optionlet-component partition")
+        ids = self.trade_ids
+        if (not ids or len(ids) != len(set(ids))
+                or ids != tuple(t.trade_id for t in self.path_contracts)
+                or not self.source_sha256):
+            raise UnsupportedInputError("optionlet components do not cover selected source trades")
         object.__setattr__(self,"observed_fixings",MappingProxyType(dict(self.observed_fixings)))
 
 
-def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
-    """Use one raw portfolio, validated scalar optionlet components and term IRS compilers."""
+@dataclass(frozen=True, slots=True)
+class MixedCapFloorPortfolio:
+    capfloor: ExposureCapFloorPartition
+    swaps: OreTermSwapPortfolio
+    trade_ids: tuple[str, ...]
+
+    def __post_init__(self):
+        cap_ids, swap_ids = self.capfloor.trade_ids, tuple(t.trade_id for t in self.swaps.trades)
+        if (not swap_ids or set(cap_ids) & set(swap_ids) or len(set(self.trade_ids)) != len(self.trade_ids)
+                or set(self.trade_ids) != set(cap_ids) | set(swap_ids)):
+            raise UnsupportedInputError("mixed cap/floor and IRS partitions must cover each source trade once")
+
+
+def compile_exposure_capfloor_partition(assembly, trade_ids: tuple[str, ...]) -> ExposureCapFloorPartition:
+    """Resolve source-selected scalar cap, floor and collar terms."""
     assembly.assert_sources_unchanged()
-    validate_standard_index_conventions(assembly, lane="mixed cap/floor and term IRS lane")
-    # Both today's and simulated pricing use the explicit ordinary engines.
-    engine = ET.fromstring(assembly.source_files["pricingEnginesFile"].read_bytes())
-    kinds = {"CapFloor": ("IborCapModel", "IborCapEngine"),
-             "Swap": ("DiscountedCashflows", "DiscountingSwapEngine")}
-    for kind, expected in kinds.items():
-        nodes = engine.findall(f"./Product[@type='{kind}']")
-        if (len(nodes) != 1 or (nodes[0].findtext("Model"), nodes[0].findtext("Engine")) != expected
-                or any(len(n) or (n.text or "").strip() for field in ("ModelParameters", "EngineParameters")
-                       for n in nodes[0].findall(field))):
-            raise UnsupportedInputError(f"unsupported selected {kind} market engine")
-    portfolio = assembly.source_files["portfolioFile"]
-    root = ET.fromstring(portfolio.read_bytes())
-    ids, cap_ids, swap_ids = [], [], []
-    for node in root:
-        tid = node.get("id", "")
-        kind = node.findtext("TradeType")
-        if (node.tag != "Trade" or not tid or tid in ids or kind not in kinds):
-            raise UnsupportedInputError("mixed cap/floor exposure requires unique named cap/floor and IRS trades")
-        ids.append(tid)
-        if kind == "Swap":
-            swap_ids.append(tid)
-            continue
+    validate_standard_index_conventions(assembly, lane="cap/floor lane")
+    require_exposure_engine(assembly, "CapFloor", "IborCapModel", "IborCapEngine")
+    nodes = source_trade_nodes(assembly, trade_ids, "CapFloor")
+    for node in nodes:
         if (set(node.attrib) != {"id"} or sorted(c.tag for c in node) != ["CapFloorData", "Envelope", "TradeType"]):
             raise UnsupportedInputError("unsupported mixed cap/floor lifecycle terms")
         data = node.find("CapFloorData")
@@ -84,16 +85,13 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
         envelope = node.find("Envelope")
         if (any(c.tag not in {"CounterParty", "NettingSetId", "AdditionalFields"} for c in envelope)
                 or any(len(envelope.findall(k)) != 1 for k in ("CounterParty", "NettingSetId"))
+                or len(envelope.findall("AdditionalFields"))>1 or envelope.attrib
+                or any(child.attrib or len(child) for child in envelope)
                 or any(len(c) or (c.text or "").strip() for c in envelope.findall("AdditionalFields"))):
             raise UnsupportedInputError("unsupported mixed cap/floor envelope")
-        cap_ids.append(tid)
-    if not cap_ids or not swap_ids:
-        raise UnsupportedInputError("mixed exposure needs both cap/floor and ordinary IRS trades")
     caps = tuple(_parse_capfloor_components(node, node.get("id"),
                    node.findtext("./Envelope/CounterParty"),
-                   node.findtext("./Envelope/NettingSetId"))
-                 for node in root.findall("Trade")
-                 if node.get("id") in cap_ids)
+                   node.findtext("./Envelope/NettingSetId")) for node in nodes)
     contracts, canonical_caps = [], []
     for components in caps:
         trade = components[0]
@@ -113,14 +111,19 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
             trade.index_period, _calendar(trade.calendar), index.fixingCalendar(), _bday(trade.convention),
             _bday(trade.term_convention), _bday(trade.convention), ql.DateGeneration.Forward, False,
             day_counter(trade.coupon_day_count), days, trade.gearing, trade.spread))
-    swaps = compile_ore_term_swap_portfolio(portfolio, assembly.source_files["fixingDataFile"], assembly.asof,
-                                            conventions_file=assembly.source_files["conventionsFile"],
-                                            trade_ids=tuple(swap_ids))
-    if (swaps.conventions_sha256 != assembly.source_sha256["conventionsFile"]
-            or any(assembly.source_sha256.get(key) != value for key, value in swaps.source_sha256)):
-        raise UnsupportedInputError("mixed source swap identity changed")
     observed = load_exposure_fixings(assembly)
-    swaps = replace(swaps, observed_fixings={key: value for key,value in swaps.observed_fixings.items()
-                                             if key in observed})
     assembly.assert_sources_unchanged()
-    return MixedCapFloorPortfolio(tuple(canonical_caps), tuple(contracts), swaps, tuple(ids), observed)
+    return ExposureCapFloorPartition(tuple(canonical_caps), tuple(contracts), observed,
+                                    assembly.source_sha256["portfolioFile"])
+
+
+def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
+    """Compose cap/floor and term IRS receipts from the original source IDs."""
+    validate_standard_index_conventions(assembly, lane="mixed cap/floor and term IRS lane")
+    selection = partition_exposure_portfolio(assembly)
+    if selection.kinds != {ExposureTradeKind.CAPFLOOR, ExposureTradeKind.TERM_SWAP}:
+        raise UnsupportedInputError("mixed exposure needs both cap/floor and ordinary IRS trades")
+    caps = compile_exposure_capfloor_partition(assembly, selection.select(ExposureTradeKind.CAPFLOOR))
+    swaps = compile_exposure_term_swap_partition(assembly, selection.select(ExposureTradeKind.TERM_SWAP))
+    assembly.assert_sources_unchanged()
+    return MixedCapFloorPortfolio(caps, swaps, selection.trade_ids)

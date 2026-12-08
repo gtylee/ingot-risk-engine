@@ -6,17 +6,19 @@ import QuantLib as ql
 from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_mixed_capfloor_portfolio
 from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
+from ingot.adapters.product_inputs.exposure_capfloor_terms import ExposureCapFloorPartition
+from ingot.adapters.scenario_inputs.exposure_portfolio_mark_composition import merge_exposure_partition_marks, price_exposure_term_swap_marks
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.lgm_capfloor import price_lgm_capfloor
 from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings, pydate
-from ingot.scenario_pricing.lgm_swap_paths import build_lgm_swap_path_bindings, price_lgm_swap_path_marks
 
 
-def price_exposure_mixed_capfloor(run):
+def price_exposure_capfloor_partition(run, book: ExposureCapFloorPartition):
     assembly = run.assembly
     market = run.calibrated_run.pricing_market
-    book = compile_mixed_capfloor_portfolio(assembly)
+    if book.source_sha256 != assembly.source_sha256["portfolioFile"]:
+        raise UnsupportedInputError("cap/floor partition differs from calibrated source")
     surfaces = resolve_exposure_optionlets(assembly, book.path_contracts)
     observed = book.observed_fixings
     by_index = {}
@@ -32,17 +34,14 @@ def price_exposure_mixed_capfloor(run):
             contract.term_convention, contract.schedule_rule, contract.end_of_month)
         maturities[contract.trade_id] = pydate(contract.calendar.adjust(schedule[-1],contract.payment_convention))
         result[contract.trade_id] = price_lgm_capfloor(contract,market,by_index[index],surfaces[index].stddev)
-    swap = book.swaps
-    local = price_lgm_swap_path_marks(build_lgm_swap_path_bindings(swap.cashflows,market,
-        ibor_indices=swap.ibor_indices, fixing_days_by_leg=swap.fixing_days_by_leg,
-        observed_fixings=swap.observed_fixings))
-    if (local.identity != market.paths.identity or local.dates != market.paths.grid.calendar_dates
-            or local.model_spec_fingerprint != market.paths.model_spec_fingerprint
-            or set(local.marks) & set(result)):
-        raise UnsupportedInputError("mixed cap/floor and IRS marks do not share one source identity")
-    result.update(local.marks)
-    maturities.update({trade.trade_id:max(row.pay_date for row in swap.cashflows if row.trade_id == trade.trade_id)
-                       for trade in swap.trades})
     assembly.assert_sources_unchanged()
-    return ExposureLinearPortfolioMarks({key:result[key] for key in book.trade_ids},maturities,
+    return ExposureLinearPortfolioMarks(result,maturities,
         market.paths.grid.calendar_dates, market.paths.identity, market.paths.model_spec_fingerprint)
+
+
+def price_exposure_mixed_capfloor(run):
+    book = compile_mixed_capfloor_portfolio(run.assembly)
+    return merge_exposure_partition_marks(run, book.trade_ids, (
+        price_exposure_capfloor_partition(run, book.capfloor),
+        price_exposure_term_swap_marks(run, book.swaps),
+    ))
