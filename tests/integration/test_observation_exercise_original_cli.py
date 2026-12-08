@@ -97,7 +97,7 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
         for key, row in actual.items():
             for field, value in row.items():
                 if field in ("PresentValue", "PresentValue(Base)"):
-                    assert float(value) == pytest.approx(float(expected[key][field]), abs=1e-7)
+                    assert float(value) == pytest.approx(float(expected[key][field]), abs=1e-7, rel=0.)
                 else:
                     assert value == expected[key][field]
         add_keys = ("#TradeId", "ResultId", "ResultType")
@@ -107,9 +107,13 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
         for key,row in actual.items():
             if key[2] == "double":
                 assert float(row["ResultValue"]) == pytest.approx(
-                    float(expected[key]["ResultValue"]), abs=1e-7)
+                    float(expected[key]["ResultValue"]), abs=1e-7, rel=0.)
             else:
                 assert row["ResultValue"] == expected[key]["ResultValue"]
+        # Native model serialization prints the first knot/value at six
+        # significant digits, subsequent values at full precision. Compare
+        # each independently generated retained schedule at its printed bound.
+        _assert_retained_calibrated_model(output, native)
         reference = cube(native / "rawcube.csv")
         assert set(rows) == set(reference)
         assert all(rows[key]["Date"] == reference[key]["Date"] for key in rows)
@@ -123,3 +127,32 @@ def test_original_exercise_cli_publishes_only_verified_scope(tmp_path, capsys):
         for row in xva:
             assert float(row["CVA"]) == pytest.approx(
                 ref_xva[row["#TradeId"], row["NettingSetId"]], rel=5e-4, abs=.01)
+
+
+def _assert_retained_calibrated_model(output, native):
+    actual = {}
+    with (output / "calibration_rates_fx_scoped.csv").open() as stream:
+        for row in csv.DictReader(stream):
+            actual.setdefault((row["#Factor"],row["Parameter"]), []).append(
+                (float(row["StartTime"]),float(row["Value"])))
+    with (native / "calibration.csv").open() as stream:
+        model = ET.fromstring(list(csv.reader(stream))[1][0])
+    def check(factor, parameter, branch):
+        times = [float(t.strip()) for t in branch.findtext("TimeGrid","").split(",") if t.strip()]
+        values = [float(t.strip()) for t in branch.findtext("InitialValue").split(",")]
+        observed = actual.pop((factor,parameter))
+        assert len(observed) == len(values) == len(times)+1
+        for i,((start,value),time,expected) in enumerate(zip(observed, (0.,*times),values)):
+            assert start == pytest.approx(time, rel=0., abs=1e-6 if i == 1 else 1e-14)
+            assert value == pytest.approx(expected, rel=0., abs=5e-7 if i == 0 else 1e-11)
+    for ir in model.findall("./InterestRateModels/LGM"):
+        factor = f"IR:{ir.get('key')}"
+        check(factor, "alpha", ir.find("Volatility"))
+        check(factor, "kappa", ir.find("Reversion"))
+        # The original source sets shift horizon zero and scaling one.
+        assert actual.pop((factor,"shift")) == [(0.,0.)]
+        assert actual.pop((factor,"scaling")) == [(0.,1.)]
+    for fx in model.findall("./ForeignExchangeModels/CrossCcyLGM"):
+        factor = f"FX:{fx.get('foreignCcy')}{fx.findtext('DomesticCcy')}"
+        check(factor, "sigma", fx.find("Sigma"))
+    assert not actual
