@@ -112,8 +112,8 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                 wrapper = ET.Element("NettingSetDefinitions")
                 wrapper.append(definition)
                 terms, = _parse_netting_sets(wrapper)
-                if terms.currency != base or terms.eligible_collateral_currencies != (base,):
-                    raise UnsupportedInputError("active CCS CSA currently requires reporting-currency cash collateral")
+                if terms.eligible_collateral_currencies != (terms.currency,):
+                    raise UnsupportedInputError("active CCS CSA requires cash collateral in the CSA currency")
                 if terms.independent_amount_held != 0 or terms.call_frequency != "1D" or terms.post_frequency != "1D":
                     raise UnsupportedInputError("active CCS CSA requires zero independent amount and daily margin")
                 if terms.margin_period_days <= 0 or not terms.bilateral:
@@ -121,6 +121,14 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                 active_terms[net] = terms
             elif active_csa.casefold() != "false" or mpor != "0W":
                 raise UnsupportedInputError("inactive CCS CSA requires zero MPOR")
+        if active_terms:
+            sim = ET.parse(assembly.source_files["simulationFile"]).getroot()
+            aggregation_indices = {(node.text or "").strip() for node in sim.findall(".//AggregationScenarioDataIndices/Index")}
+            aggregation_currencies = {(node.text or "").strip() for node in sim.findall(".//AggregationScenarioDataCurrencies/Currency")}
+            for terms in active_terms.values():
+                if (terms.remuneration_index not in aggregation_indices
+                        or (terms.currency != base and terms.currency not in aggregation_currencies)):
+                    raise UnsupportedInputError("source aggregation is missing the selected CSA index or FX")
         if active_terms and (params.get("collateralBalancesFile") or params.get("cvaSensi", "N") != "N"
                              or params.get("MporMode", "ActualDate") != "ActualDate"
                              or params.get("MporCashFlowMode", "BothPay") != "BothPay"):

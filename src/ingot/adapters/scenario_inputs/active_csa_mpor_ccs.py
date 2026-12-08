@@ -15,7 +15,7 @@ import json
 import xml.etree.ElementTree as ET
 
 from ingot.collateral.ore_request_types import NettingSetTerms
-from ingot.collateral.remuneration import PathwiseFixingLedger
+from ingot.collateral.remuneration import PathwiseFixingLedger, CollateralFxPaths
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
     OreSymmetricDefaultExposure, ore_symmetric_default_exposure,
 )
@@ -99,8 +99,6 @@ def build_active_csa_mpor_netting_result(
         raise UnsupportedInputError("active CSA requires exact source trade assignment/order agreement")
     if not isinstance(terms, NettingSetTerms) or not terms.active or not terms.bilateral:
         raise UnsupportedInputError("active bilateral CSA terms are required")
-    if terms.currency != cube.currency:
-        raise UnsupportedInputError("active CSA currency must equal the cube's reporting/measure currency")
     if terms.netting_set_id not in assignments.netting_sets:
         raise UnsupportedInputError("active CSA netting set has no assigned trade marks")
     if not isinstance(remuneration, PathwiseFixingLedger):
@@ -219,11 +217,15 @@ def _source_remuneration_ledger(market, terms: NettingSetTerms, *, fixing_file: 
         "model": market.paths.model_spec_fingerprint,
         "source_hashes": source_hashes,
     }, sort_keys=True).encode()).hexdigest()
+    fx = None
+    if terms.currency != market.paths.identity.base_currency:
+        base = market.paths.identity.base_currency
+        fx = CollateralFxPaths(terms.currency, dates, tuple(tuple(float(x) for x in market.fx_spot(terms.currency, base, day)) for day in dates), market.paths.identity)
     return PathwiseFixingLedger(
         index_name, terms.currency, index.dayCounter().name(), projection.reference,
         dates, tuple(fixing_dates), tuple(value_dates), tuple(maturity_dates),
         tuple(accruals), tuple(rates), market.paths.path_ids,
-        market.paths.identity, source_id,
+        market.paths.identity, source_id, fx,
     )
 
 

@@ -77,7 +77,7 @@ def ore_symmetric_default_exposure(
             or remuneration.identity != cube.identity
             or remuneration.update_dates != cube.dates
             or remuneration.currency != terms.currency
-            or terms.currency != cube.currency
+            or ((terms.currency != cube.currency) != (remuneration.collateral_fx is not None))
             or not np.isfinite(quantile) or not 0 <= quantile <= 1
             or type(maturity) is not date or maturity < cube.dates[0]):
         raise UnsupportedInputError("ORE symmetric source cube, CSA, rates or maturity axes differ")
@@ -102,6 +102,8 @@ def ore_symmetric_default_exposure(
     # Native FloatNPVCube storage precedes all collateral and exposure calculations.
     marks = np.sum(np.asarray(cube.values, dtype=np.float32)[trades], axis=0, dtype=float).T
     rates = np.asarray(remuneration.rates, dtype=float)
+    fx = (np.asarray(remuneration.collateral_fx.rates, dtype=float)
+          if remuneration.collateral_fx else np.ones_like(marks))
     if not np.all(marks[0] == marks[0, 0]):
         raise UnsupportedInputError("opening stored netting mark must be path-independent")
     asof, last = cube.dates[0], cube.dates[-1]
@@ -114,7 +116,16 @@ def ore_symmetric_default_exposure(
     pending = np.zeros(npaths)
     queue: dict[int, np.ndarray] = {}
     settled = np.zeros_like(marks)
-    settled[0] = vm
+    settled[0] = vm * fx[0]
+    # Native initializes account with base t0 PV, then issues t0 margin
+    # against PV converted to CSA units; settlement is lagged.
+    initial_target = (np.maximum(marks[0] / fx[0] - terms.threshold_receive, 0.)
+                      - np.maximum(-marks[0] / fx[0] - terms.threshold_pay, 0.))
+    initial_transfer = initial_target - vm
+    initial_mta = np.where(initial_transfer >= 0, terms.minimum_transfer_amount_receive, terms.minimum_transfer_amount_pay)
+    initial_transfer = np.where(np.abs(initial_transfer) >= initial_mta, initial_transfer, 0.)
+    queue[lag] = initial_transfer
+    pending += initial_transfer
     # Only run to the last sourced observation, even if the collateral account
     # would remain open beyond it. Subsequent transfers cannot affect this slice.
     for offset in range(1, days[-1] + 1):
@@ -131,8 +142,8 @@ def ore_symmetric_default_exposure(
         if due is not None:
             vm += due
             pending -= due
-        target = (np.maximum(marks[row] - terms.threshold_receive, 0.0)
-                  - np.maximum(-marks[row] - terms.threshold_pay, 0.0))
+        target = (np.maximum(marks[row] / fx[row] - terms.threshold_receive, 0.0)
+                  - np.maximum(-marks[row] / fx[row] - terms.threshold_pay, 0.0))
         transfer = target - vm - pending
         transfer_mta = np.where(transfer >= 0.0, terms.minimum_transfer_amount_receive,
                                 terms.minimum_transfer_amount_pay)
@@ -140,7 +151,7 @@ def ore_symmetric_default_exposure(
         queue[offset + lag] = transfer
         pending += transfer
         if offset in row_for_day:
-            settled[row_for_day[offset]] = vm
+            settled[row_for_day[offset]] = vm * fx[row]
     values = marks - settled
     # Native t0 report uses uncollateralised NPV in the absence of a supplied
     # opening balance, but its ExpectedCollateral column uses full t0 NPV.

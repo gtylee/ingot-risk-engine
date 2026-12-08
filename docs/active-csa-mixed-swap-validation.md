@@ -54,3 +54,33 @@ The source entrypoint generated `xva.csv` and
 `exposure_nettingset_CPTY_A.csv` from the new report adapter. No trade XVA
 allocations, full path-cube output, COLVA, or other funding/valuation
 adjustments are claimed by this slice.
+
+## Common publication and foreign-currency CSA extension
+
+The 128-path same-currency case was rerun through the common CCS source run
+and CLI manifest. The value remained EUR21,128.849621, and the manifest
+published eight computed files including `xva_diagnostic.csv` and
+`exposure_nettingset_CPTY_A_diagnostic.csv`. It correctly remained incomplete
+because the native net cube, trade allocation and collateral side reports
+are not yet implemented.
+
+A separate raw-only 16-path variant of the same 32-trade source changed
+the settlement CSA from EUR/EONIA to GBP/SONIA, including eligible GBP
+collateral, explicitly configured GBP-SONIA simulation and aggregation
+index and GBP aggregation FX currency. Separate native and INGOT copies
+used identical raw inputs, no native outputs were consumed by INGOT.
+The typed FX path carries GBP-to-EUR quotes and the same date/path/measure
+identity as the collateral index fixings. Native calculator semantics use
+base marks divided by CSA-to-base FX for daily margin calls and multiply
+the settled foreign-currency account by FX before subtracting it from
+the stored base cube. Native t0 initial account and lagged t0 FX-adjusted
+margin call are retained; no extra numeraire conversion is introduced.
+
+Both engines produced 243 net exposure dates. INGOT CVA EUR22,213.730823
+matches native EUR22,213.73 to cents. Basel EPE/EEPE EUR163,423.96/195,444.24
+match exactly; maximum date-level EPE/ENE/PFE/expected collateral report
+differences are EUR0.03/0.07/0.00/0.03 respectively, and all four Basel
+profile columns match. Foreign CSA needs one configured eligible currency
+and the explicitly selected aggregation FX and remuneration index. This is
+not a general multicurrency collateral choice or a full XVA publication
+claim.

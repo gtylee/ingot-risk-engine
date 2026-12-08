@@ -154,3 +154,39 @@ def test_common_active_publication_contains_only_scoped_diagnostic_reports():
     row = reports["xva_diagnostic.csv"].splitlines()[1]
     assert row.startswith(f",CPTY_A,{result.adjustments.cva:.2f},#N/A,")
     assert all("trade_" not in name for name in reports)
+
+
+def test_foreign_collateral_fx_paths_are_exactly_bound():
+    from dataclasses import replace
+    import pytest
+    from ingot.collateral.remuneration import CollateralFxPaths
+
+    profile = _synthetic_result().exposure.profiles
+    fx = CollateralFxPaths("GBP", profile.dates,
+        ((1.25, 1.25, 1.25), (1.2, 1.3, 1.4), (1.1, 1.2, 1.3)), profile.identity)
+    assert fx.currency == "GBP"
+    with pytest.raises(ValueError):
+        replace(fx, rates=((1.25, 1.2, 1.25), *fx.rates[1:]))
+    with pytest.raises(ValueError):
+        replace(fx, currency="EUR")
+
+
+def test_foreign_csa_converts_daily_margin_and_settled_balance():
+    from ingot.collateral.remuneration import CollateralFxPaths
+    from ingot.adapters.scenario_inputs.ore_mpor_symmetric import ore_symmetric_default_exposure
+    asof = date(2026, 1, 1)
+    dates = tuple(asof + timedelta(days=n) for n in (0, 1, 2))
+    identity = ScenarioIdentity("foreign-csa", "EUR", "EUR", "LGM", asof, "ACT/365", (0,))
+    cube = DiscountedMarkCube(("T",), dates, (((100., 100., 100.),),),
+                                "EUR", "ACT/365", (0,), identity)
+    assignments = NettingAssignments(("T",), ("A",))
+    terms = NettingSetTerms("A", "GBP", "GBP-SONIA", 0., 0., 0., 0., 0., "FIXED",
+                        "1D", "1D", "1D", 1, 0., 0., ("GBP",))
+    fx = CollateralFxPaths("GBP", dates, ((2.,), (2.,), (2.,)), identity)
+    ledger = PathwiseFixingLedger("GBP-SONIA", "GBP", "Actual/365 (Fixed)", "GBP-OIS",
+        dates, dates, dates, tuple(day + timedelta(days=1) for day in dates),
+        (1/365,) * 3, ((0.,),) * 3, (0,), identity, "source", fx)
+    result = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+                                            maturity=dates[-1], quantile=.95)
+    assert result.settled_collateral == ((100.,), (100.,))
+    assert result.stored_exposure == ((0.,), (0.,))

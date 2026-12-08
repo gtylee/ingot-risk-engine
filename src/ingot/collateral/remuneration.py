@@ -11,6 +11,27 @@ from ._validation import _matrix, _ordered_dates, _validate_identity_currency
 
 
 @dataclass(frozen=True, slots=True)
+class CollateralFxPaths:
+    """Reporting currency per unit of CSA currency, on exact source updates."""
+    currency: str
+    dates: tuple[date, ...]
+    rates: tuple[tuple[float, ...], ...]
+    identity: ScenarioIdentity
+
+    def __post_init__(self):
+        if (len(self.currency) != 3 or not self.currency.isascii() or not self.currency.isalpha()
+                or self.currency == self.identity.base_currency
+                or self.dates[0] != self.identity.clock_reference_date):
+            raise ValueError("foreign collateral FX requires its bound reporting identity")
+        dates = _ordered_dates(self.dates, "collateral FX dates")
+        values = _matrix(self.rates, len(dates), len(self.identity.path_ids), "collateral FX rates")
+        if any(value <= 0 for row in values for value in row) or len(set(values[0])) != 1:
+            raise ValueError("collateral FX rates must be positive and t0 path-independent")
+        object.__setattr__(self, "dates", dates)
+        object.__setattr__(self, "rates", values)
+
+
+@dataclass(frozen=True, slots=True)
 class PathwiseFixingLedger:
     """Configured index fixings observed at scenario updates, in ``[update,path]`` order.
 
@@ -34,13 +55,18 @@ class PathwiseFixingLedger:
     path_ids: tuple[int | str, ...]
     identity: ScenarioIdentity
     source_id: str
+    collateral_fx: CollateralFxPaths | None = None
 
     def __post_init__(self) -> None:
         index = self.index_name.strip().upper() if isinstance(self.index_name, str) else ""
         if not index or not isinstance(self.identity, ScenarioIdentity):
             raise ValueError("pathwise remuneration requires an index and ScenarioIdentity")
         code = self.currency.upper() if isinstance(self.currency, str) else ""
-        _validate_identity_currency(self.identity, code)
+        if self.collateral_fx is None:
+            _validate_identity_currency(self.identity, code)
+        elif (self.collateral_fx.currency != code or self.collateral_fx.identity != self.identity
+                or self.collateral_fx.dates != self.update_dates):
+            raise ValueError("foreign remuneration requires corresponding collateral FX paths")
         day_counter = self.index_day_counter.strip() if isinstance(self.index_day_counter, str) else ""
         curve_reference = (self.projection_curve_reference.strip()
                            if isinstance(self.projection_curve_reference, str) else "")
@@ -89,4 +115,4 @@ class PathwiseFixingLedger:
         return self.rates[row]
 
 
-__all__ = ["PathwiseFixingLedger"]
+__all__ = ["PathwiseFixingLedger", "CollateralFxPaths"]
