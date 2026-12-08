@@ -22,6 +22,12 @@ def test_expanded_par_trade_scope_and_source_risk_dependencies():
     assert len(scope.sensitivity.cross_pairs) == 3160
     assert {s.key.qualifier for s in scope.sensitivity.shifts if s.key.kind == "DISCOUNT_CURVE"} == {"EUR", "USD"}
     assert scope.align_pillars and scope.par_sensitivity
+    extensions = build_market_risk_rates_fx_scope(PINNED, include_swap_extensions=True)
+    previous = {s.key for s in scope.sensitivity.shifts}
+    added = {s.key for s in extensions.sensitivity.shifts} - previous
+    assert len(added) == 16 and {k.qualifier for k in added} == {"USD-LIBOR-6M"}
+    assert all(key.kind == "INDEX_CURVE" for key in added)
+    assert extensions.selected_trade_ids == scope.selected_trade_ids
     with pytest.raises(UnsupportedSensitivityError, match="unknown or duplicate"):
         build_market_risk_rates_fx_scope(PINNED, trade_ids=("UNKNOWN",))
 

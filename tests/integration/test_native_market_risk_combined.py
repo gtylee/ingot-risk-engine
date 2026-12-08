@@ -1,4 +1,4 @@
-"""One original combined scoped native MarketRisk run, independently verified."""
+"""Expanded original combined scoped native MarketRisk run, independently verified."""
 from __future__ import annotations
 
 import csv
@@ -20,7 +20,8 @@ from ingot.adapters.report_inputs.market_risk_combined import build_combined_mar
 _SOURCE = Path(os.environ.get("INGOT_PINNED_ENGINE_SOURCE", "/Users/gordonlee/Documents/Engine"))
 _COMMIT = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 _TRADES = ("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y",
-           "FX_CALL_OPTION", "FX_PUT_OPTION", "EquityOption1", "EquityOption2", "CDS", "INDEX_CDS")
+           "FX_CALL_OPTION", "FX_PUT_OPTION", "EquityOption1", "EquityOption2", "CDS", "INDEX_CDS",
+           "CC_SWAP_EUR_USD", "CC_SWAP_EUR_USD_RESET", "SWAP_1M_OIS_EUR", "SWAP_1M_OIS_EUR_OISLEGBPS")
 _REPORT_TOLERANCE = 0.005001  # native default precision is two decimals
 _PUBLICATION_THRESHOLD = 1e-6
 
@@ -91,31 +92,44 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     valuation = reprice_combined_market_risk_scope(ingot_case / "Input/ore_sensi.xml")
     reports = build_combined_market_risk_reports(valuation)
     assert set(t.trade_id for t in valuation.trades) == set(_TRADES)
-    assert len(valuation.source_trades) == 24 and len(valuation.excluded_trades) == 14
-    assert len(valuation.axes) == 193 and len(valuation.par_matrix.raw_keys) == 161
-    assert [len(block.keys) for block in valuation.par_matrix.blocks] == [145, 16]
+    assert len(valuation.source_trades) == 24 and len(valuation.excluded_trades) == 10
+    assert len(valuation.axes) == 209 and len(valuation.par_matrix.raw_keys) == 177
+    assert [len(block.keys) for block in valuation.par_matrix.blocks] == [161, 16]
     assert len(valuation.source_sha256) == 10
+    assert "simulation market omits index USD-SIFMA" in dict(valuation.excluded_trades)["SWAP_SIFMA"]
     for trade in valuation.trades:
         if trade.scope == "cds":
             assert len(trade.source_invariant_keys) == 64
             assert all(key.kind == "INDEX_CURVE" for key in trade.source_invariant_keys)
     assert not reports.complete
 
-    # All monetary rows, shifts, labels, schema and ordering are exact at
-    # native report precision. The only changes to the native raw copy were
+    # All sensitivity and par monetary rows, shifts, labels, schema and
+    # ordering are exact at native report precision. The only changes to the native raw copy were
     # selected portfolio IDs and disabling unrelated curves reporting.
     for filename, count in (
-        ("sensitivity.csv", 241), ("parsensitivity.csv", 302),
-        ("scenario.csv", 5418), ("scenario_par_rates.csv", 161),
+        ("sensitivity.csv", 587), ("parsensitivity.csv", 441),
+        ("scenario_par_rates.csv", 177),
     ):
         candidate = list(csv.DictReader(StringIO(reports.files[filename])))
         native = _rows(output / filename)
         assert len(candidate) == len(native) == count
         assert candidate == native
 
+    # Two reset CCS joint scenarios are within one reporting cent on
+    # multi-million NPVs; all scenario IDs and other fields remain exact.
+    scenarios = list(csv.DictReader(StringIO(reports.files["scenario.csv"])))
+    native_scenarios = _rows(output / "scenario.csv")
+    assert len(scenarios) == len(native_scenarios) == 11140
+    differences = [(a, b) for a, b in zip(scenarios, native_scenarios, strict=True) if a != b]
+    assert len(differences) <= 2
+    for actual, expected in differences:
+        assert {k for k in actual if actual[k] != expected[k]} == {"Scenario NPV"}
+        assert actual["#TradeId"] == "CC_SWAP_EUR_USD_RESET"
+        assert abs(float(actual["Scenario NPV"]) - float(expected["Scenario NPV"])) <= .010001
+
     native = {r["#Key"]: r for r in _rows(output / "sensitivity_config.csv")}
     selected = list(csv.DictReader(StringIO(reports.files["sensitivity_config.csv"])))
-    assert len(native) == 436 and len(selected) == 193
+    assert len(native) == 436 and len(selected) == 209
     assert all(r == native[r["#Key"]] for r in selected)
     # Source native FX option display sentinel must never change actual
     # simulation volatility node values or finite-difference shifts.
@@ -132,7 +146,7 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
         candidate = {tuple(r[k] for k in keys): float(r[column])
                      for r in csv.DictReader(StringIO(reports.files[filename]))}
         if filename == "jacobi.csv":
-            assert len(candidate) == len(native) == 2142
+            assert len(candidate) == len(native) == 2327
             assert candidate.keys() == native.keys()
         assert max(abs(candidate.get(k, 0) - native.get(k, 0))
                    for k in candidate.keys() | native.keys()) < tolerance

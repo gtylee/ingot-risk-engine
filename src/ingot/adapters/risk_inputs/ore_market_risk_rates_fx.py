@@ -54,10 +54,11 @@ class MarketRiskRatesFxValuation:
 
 def reprice_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
-    additional_index_names: tuple[str, ...] = (),
+    additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
 ) -> MarketRiskRatesFxValuation:
     scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
-                                          additional_index_names=additional_index_names)
+                                          additional_index_names=additional_index_names,
+                                          include_swap_extensions=include_swap_extensions)
     request = scope.request
     source_sha256 = market_risk_source_sha256(scope)
     specs = scope.sensitivity.shifts

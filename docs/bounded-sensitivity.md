@@ -371,7 +371,7 @@ Fresh native verification:
 
 `reprice_combined_market_risk_scope(ore_xml)` resolves all currently verified
 product risk contributions on the same original raw source. It passes one
-aligned rate market to the FX-option lane and the actual coupled
+aligned rate market to the CCS, floating-swaps and FX-option lanes and the actual coupled
 rate/credit par conversion. Independently selected equity pricing scopes
 and credit curves retain their native source identities. All ten source
 file hashes, reported factor labels, shift semantics, curve identities
@@ -384,28 +384,33 @@ scope receipt. It never invokes native ORE or reads saved outputs. It
 does not claim complete NPV, cashflow or curve report publication, and
 does not manufacture values for unsupported products.
 
-The combined source contains the four previously verified linear trades,
-two FX options, two equity options, and two CDS trades (single-name and
-linear constituent basket): 10 of 24 actual portfolio trades. Fourteen
-remaining contracts are explicitly excluded. This is a bounded combined
-risk gate, not full original MarketRisk acceptance.
+The combined source contains four linear swaps/forwards, two cross-currency
+swaps (including FX-reset notionals), two floating swaps (overnight/term
+basis and single geared overnight leg), two FX options, two equity options
+and two CDS trades (single-name and linear constituent basket): 14 of 24
+actual portfolio trades. Their extra source-declared USD six-month
+projection curve contributes 16 raw nodes and 16 par axes. The SIFMA
+floating swap is explicitly excluded because the original simulation
+market omits its index. The other nine remaining contracts are outside
+the verified combined scope. This is a bounded combined risk gate, not
+full original MarketRisk acceptance.
 
-Fresh native scratch invocation (only those ten actual original trades
+Fresh native scratch invocation (only those fourteen actual original trades
 selected, unrelated curves reporting disabled, all quote/contract/risk
 inputs and original `parSensitivity=Y` retained) verifies:
 
 | Report | Result |
 | --- | --- |
-| sensitivity.csv | all 241 rows identical, ordering and all columns |
-| parsensitivity.csv | all 302 rows identical |
-| scenario.csv | all 5,418 rows identical |
-| scenario_par_rates.csv | all 161 rows identical at 12 decimals |
-| sensitivity_config.csv | all 193 selected rows identical; 243 other source axes not represented |
-| jacobi.csv | 2,142 identical sparse keys; max absolute difference 4.1e-12 |
+| sensitivity.csv | all 587 rows identical, ordering and all columns |
+| parsensitivity.csv | all 441 rows identical |
+| scenario.csv | all 11,140 keys and ordering identical; 11,138 rows exact, two reset CCS joint scenarios differ by one cent on ~19.5m NPVs |
+| scenario_par_rates.csv | all 177 rows identical at 12 decimals |
+| sensitivity_config.csv | all 209 selected rows identical; 227 other source axes not represented |
+| jacobi.csv | 2,327 identical sparse keys; max absolute difference 4.1e-12 |
 | jacobi_inverse.csv | max absolute difference 1.18e-9; omitted numerical zero entries at most 3e-12 |
 
-The full 161×161 par matrix consists of the actual coupled 145-axis
-rate/credit block (including the untouched 112-axis rate matrix) and the
+The full 177×177 par matrix consists of the actual coupled 161-axis
+rate/credit block (including the expanded 128-axis rate matrix) and the
 16-axis independent equity discount block. The configured equity helper
 set is single-curve DEP/IRS/OIS with no outside dependencies; the rate
 and credit closures use other explicit discount roles. Source dependency
@@ -422,8 +427,8 @@ pricing run. Four FX volatility factors have native report zero sentinels
 for base and shift size; actual positive volatilities and applied shifts
 remain in the typed result and coverage ledger.
 
-The combined original INGOT computation took 12 seconds in the focused
-run; native scoped run 3.39 seconds. The acceptance evidence is numerical,
+The combined original INGOT computation took 17.7 seconds in the focused
+run; native scoped run 4.05 seconds. The acceptance evidence is numerical,
 not a claim of performance advantage on this deterministic risk example.
 
 Fresh verification:

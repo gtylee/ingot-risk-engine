@@ -1,5 +1,6 @@
 """Strict common risk identity and dependency-invariant scenario proofs."""
 from dataclasses import replace
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -45,6 +46,25 @@ def test_shared_axis_rejects_conflicting_source_id_base_value_and_shift():
         merge_risk_axes(axes, scope="bad", role=_role(), repricing=_result(
             replace(shift, source_key=BuiltNodeKey("discount-curve/other/GBP/1Y"))),
             base_nodes={shift.key:.02})
+
+
+def test_path_digest_receipt_cannot_substitute_equal_bytes(tmp_path, monkeypatch):
+    from ingot.adapters.risk_inputs import market_risk_source_identity as identity
+
+    source = tmp_path / "selected.xml"
+    duplicate = tmp_path / "unrelated.xml"
+    for path in (source, duplicate):
+        path.write_text("same bytes")
+    digest = sha256(source.read_bytes()).hexdigest()
+    scope = object()
+    monkeypatch.setattr(identity, "market_risk_source_paths", lambda s: {"portfolio": source})
+    valuation = SimpleNamespace(scope=scope, source_sha256={"portfolio": digest})
+    identity.assert_market_risk_source_subset(valuation, ((str(source), digest),))
+    with pytest.raises(UnsupportedSensitivityError, match="source differs"):
+        identity.assert_market_risk_source_subset(valuation, ((str(duplicate), digest),))
+    source.write_text("changed")
+    with pytest.raises(UnsupportedSensitivityError, match="source differs"):
+        identity.assert_market_risk_source_subset(valuation, ((str(source), digest),))
 
 
 def test_credit_cross_scenario_uses_source_proven_missing_projection_not_fitted():

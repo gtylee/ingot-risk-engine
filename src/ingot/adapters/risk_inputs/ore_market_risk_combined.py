@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -10,13 +9,18 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
+from ingot.adapters.risk_inputs.market_risk_basis_swaps import reprice_market_risk_basis_swaps
+from ingot.adapters.risk_inputs.market_risk_ccs import reprice_market_risk_ccs
+from ingot.adapters.risk_inputs.market_risk_scope import _parameters, _safe_input_file
 from ingot.adapters.risk_inputs.market_risk_combined_axes import merge_risk_axes, assemble_source_par_matrix
 from ingot.adapters.risk_inputs.market_risk_combined_credit import complete_credit_cross_scenarios
 from ingot.adapters.risk_inputs.market_risk_combined_types import (
     CombinedRiskAxis, CombinedParMatrix, CombinedRiskTrade,
 )
 from ingot.adapters.risk_inputs.market_risk_fx_options import reprice_market_risk_fx_options
-from ingot.adapters.risk_inputs.market_risk_source_identity import assert_market_risk_sources_unchanged
+from ingot.adapters.risk_inputs.market_risk_source_identity import (
+    assert_market_risk_source_subset, assert_market_risk_sources_unchanged,
+)
 from ingot.adapters.risk_inputs.ore_market_risk_credit import reprice_market_risk_credit_scope
 from ingot.adapters.risk_inputs.ore_market_risk_credit_par import build_market_risk_credit_par
 from ingot.adapters.risk_inputs.ore_market_risk_equity import reprice_market_risk_equity_scope
@@ -57,12 +61,6 @@ def _validate_credit_hashes(hashes, canonical):
         raise UnsupportedSensitivityError("credit scope source hashes differ from common rate axes")
 
 
-def _validate_fx_hashes(hashes, source):
-    for path, digest in hashes:
-        if digest not in source.values() or sha256(Path(path).read_bytes()).hexdigest() != digest:
-            raise UnsupportedSensitivityError("FX option scope source hash differs from common rate axes")
-
-
 def _configured_entries(path):
     controls = {"ComputeGamma", "CrossGammaFilter", "UseSpreadedTermStructures",
                 "ParConversionExcludes", "ParSensiRemoveFixing", "ParConversionMatrixRegularisation"}
@@ -87,7 +85,7 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
     and does not imply other portfolio products or active reports succeeded.
     """
     entrypoint = Path(ore_xml).resolve()
-    rate = reprice_market_risk_rates_fx_scope(entrypoint)
+    rate = reprice_market_risk_rates_fx_scope(entrypoint, include_swap_extensions=True)
     source = rate.source_sha256
     scope = rate.scope
     role = resolve_pricing_configuration(scope.request.market_config_file, scope.request.market_configuration)
@@ -101,13 +99,38 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
                         repricing=trade.repricing, base_nodes=rate.base_nodes)
         trades.append(_contribution("rates_fx_linear", trade, shifts_rate))
 
+    # Share the identical expanded simulation axes and par quotes across
+    # every rates/FX contribution, including reset-notional CCS indices.
+    setup = _parameters(ET.parse(entrypoint).getroot().find("./Setup"), "Setup")
+    portfolio = _safe_input_file(scope.request.input_dir, setup.get("portfolioFile", ""), "portfolio")
+    has_cross_currency = any(
+        row.findtext("TradeType") == "Swap" and
+        len({leg.findtext("Currency") for leg in row.findall("./SwapData/LegData")}) > 1
+        for row in ET.parse(portfolio).getroot().findall("./Trade"))
+    source_exclusions = {}
+    extensions = (
+        ("cross_currency_swap", reprice_market_risk_ccs(entrypoint, aligned=rate) if has_cross_currency else None),
+        ("floating_swap", reprice_market_risk_basis_swaps(entrypoint, aligned=rate) if "Swap" in types else None),
+    )
+    for name, extension in extensions:
+        if extension is None:
+            continue
+        if extension.aligned is not rate:
+            raise UnsupportedSensitivityError("swap risk extension did not retain the common rate state")
+        assert_market_risk_source_subset(rate, extension.source_sha256)
+        source_exclusions.update(extension.excluded_trades)
+        for trade in extension.trades:
+            merge_risk_axes(axes, scope=name, role=role,
+                            repricing=trade.repricing, base_nodes=rate.base_nodes)
+            trades.append(_contribution(name, trade, shifts_rate))
+
     fx = reprice_market_risk_fx_options(entrypoint, aligned=rate) if "FxOption" in types else None
     if fx:
         if fx.aligned is not rate:
             raise UnsupportedSensitivityError("FX option scope did not retain the common rate state")
-        _validate_fx_hashes(fx.source_sha256, source)
+        assert_market_risk_source_subset(rate, fx.source_sha256)
         for surface in fx.volatility:
-            _validate_fx_hashes(surface.source_sha256, source)
+            assert_market_risk_source_subset(rate, surface.source_sha256)
         display = fx.reported_shift_overrides
         for trade in fx.trades:
             merge_risk_axes(axes, scope="fx_option", role=role, repricing=trade.repricing,
@@ -154,7 +177,7 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
     selected = {trade.trade_id for trade in trades}
     if len(selected) != len(trades) or not selected <= {trade for trade, _ in audit.portfolio_trade_types}:
         raise UnsupportedSensitivityError("combined risk contains duplicate or unbound source trade IDs")
-    excluded = tuple((trade, f"source {kind} outside verified combined product scope")
+    excluded = tuple((trade, source_exclusions.get(trade, f"source {kind} outside verified combined product scope"))
                      for trade, kind in audit.portfolio_trade_types if trade not in selected)
     entries = _configured_entries(scope.sensitivity_file)
     assert_market_risk_sources_unchanged(rate)

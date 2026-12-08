@@ -106,7 +106,7 @@ def _cross_gamma_index_dependencies(sensitivity_file: Path, currencies: set[str]
 
 def build_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
-    additional_index_names: tuple[str, ...] = (),
+    additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
 ) -> MarketRiskRatesFxScope:
     """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
     entrypoint = Path(ore_xml).resolve()
@@ -157,6 +157,28 @@ def build_market_risk_rates_fx_scope(
                    for name in additional_index_names)):
         raise UnsupportedSensitivityError("additional risk indices must be source-declared for selected currencies")
     indices.update(additional_index_names)
+    if include_swap_extensions:
+        # The additional swap adapters consume only selected-currency
+        # cross-currency and all-floating swaps on the same simulation market.
+        # Resolve their source-declared indices before constructing the
+        # common par matrix. Missing source indices still fail closed in
+        # the extension; we never invent a fallback projection curve.
+        configured_indices = {
+            item.get("index") for item in ET.parse(sensitivity_file).getroot().findall("./IndexCurves/IndexCurve")
+        }
+        for trade in ET.parse(portfolio_path).getroot().findall("./Trade"):
+            if trade.findtext("TradeType") != "Swap":
+                continue
+            legs = trade.findall("./SwapData/LegData")
+            leg_currencies = {leg.findtext("Currency") for leg in legs}
+            types = {leg.findtext("LegType") for leg in legs}
+            if (not legs or not leg_currencies <= currencies
+                    or (len(leg_currencies) == 1 and types != {"Floating"})):
+                continue
+            needed = {leg.findtext("./FloatingLegData/Index") for leg in legs
+                      if leg.findtext("LegType") == "Floating"}
+            if needed <= declared_indices and needed <= configured_indices:
+                indices.update(needed)
     sim_base = sim_root.findtext("./Market/BaseCurrency")
     if sim_base != request.context.base_currency:
         raise UnsupportedSensitivityError("expanded rates/FX simulation base differs from reporting base")
