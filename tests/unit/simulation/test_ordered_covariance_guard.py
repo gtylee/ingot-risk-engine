@@ -51,6 +51,33 @@ def test_near_singular_valid_factor_retains_exact_existing_order(noise, monkeypa
     np.testing.assert_array_equal(factor_path._ore_exact_covariance_factor(np.zeros((9,9))),0.)
 
 
+def _monthly_scenario(spec):
+    dated = (ASOF, ASOF+timedelta(days=30))
+    grid = SimulationGrid(dated,(0.,1/12),"ACT/365F")
+    stream = SobolBridgeStream(17,grid.model_times,spec.factor_order,tuple(range(17)),"domestic_cross_asset")
+    return grid, stream
+
+
+def _simulate_monthly(spec, grid, stream):
+    return factor_path.simulate_cross_asset_paths(spec,grid,stream,17,
+        initial_rate_states=dict.fromkeys(CCYS,0.),initial_fx_spots=dict.fromkeys(
+            (f.pair for f in spec.fx_factors),1.))
+
+
+def _assert_monthly_paths_use_ordered_factor(spec, moments, exact):
+    # Actual simulator consumes the entire unchanged Sobol coordinate order
+    # and uses the validated factor without a spectral rotation or jitter.
+    grid,stream = _monthly_scenario(spec)
+    paths = _simulate_monthly(spec,grid,stream)
+    expected = np.asarray(moments.mean)[:,None]+exact@stream.draws(path_count=17)[0]
+    assert paths.factor_order == spec.factor_order
+    assert paths.path_ids == tuple(range(17))
+    for row, code in enumerate(CCYS):
+        np.testing.assert_array_equal(paths.rate(code)[1],expected[row])
+    for row, option in enumerate(spec.fx_factors,len(CCYS)):
+        np.testing.assert_array_equal(paths.fx_log_spot(option.pair)[1],expected[row])
+
+
 def test_exact_rank_one_monthly_no_artificial_fx_variance_or_path_rotation():
     spec = _spec()
     moments = cross_asset_transition(spec,0.,1/12)
@@ -58,29 +85,65 @@ def test_exact_rank_one_monthly_no_artificial_fx_variance_or_path_rotation():
     assert cov[7,7] == pytest.approx(.003333319452177337,rel=1e-12)
     assert np.linalg.eigvalsh(cov)[0]>=-1e-12*np.max(abs(cov))
     original = factor_path._python_ordered_covariance_factor(cov)
-    exact = factor_path._ore_exact_covariance_factor(cov)
+    # The mathematically singular transition is susceptible to last-bit
+    # cancellations in the native ordered Cholesky on different platforms.
+    # The source contract is a verified ordered factor OR explicit rejection;
+    # never accept a factor which adds fictitious FX variance.
     if factor_path._factor_reconstructs_covariance(original,cov):
-        # Platforms may differ in the last-bit cancellations. If the
-        # original arithmetic is valid it must remain bitwise unchanged.
-        np.testing.assert_array_equal(exact,original)
+        expected = original
     else:
-        np.testing.assert_array_equal(exact,factor_path._native_ordered_covariance_factor(cov))
+        try:
+            native = factor_path._native_ordered_covariance_factor(cov)
+        except (RuntimeError,ValueError):
+            native = None
+        if native is None or not factor_path._factor_reconstructs_covariance(native,cov):
+            msg = "ORE ordered covariance reconstruction failed.*native ordered fallback"
+            with pytest.raises(ValueError,match=msg):
+                factor_path._ore_exact_covariance_factor(cov)
+            grid,stream = _monthly_scenario(spec)
+            with pytest.raises(ValueError,match=msg):
+                _simulate_monthly(spec,grid,stream)
+            return
+        expected = native
+    exact = factor_path._ore_exact_covariance_factor(cov)
+    np.testing.assert_array_equal(exact,expected)
     np.testing.assert_array_equal(np.triu(exact,k=1),0.)
     assert (exact@exact.T)[7,7] == pytest.approx(cov[7,7],rel=1e-12)
     assert factor_path._factor_reconstructs_covariance(exact,cov)
-    # Actual simulator consumes the entire unchanged Sobol coordinate order
-    # and uses the validated factor without a spectral rotation or jitter.
-    dated = (ASOF, ASOF+timedelta(days=30))
-    grid = SimulationGrid(dated,(0.,1/12),"ACT/365F")
-    stream = SobolBridgeStream(17,grid.model_times,spec.factor_order,tuple(range(17)),"domestic_cross_asset")
-    paths = factor_path.simulate_cross_asset_paths(spec,grid,stream,17,
-        initial_rate_states=dict.fromkeys(CCYS,0.),initial_fx_spots=dict.fromkeys(
-            (f.pair for f in spec.fx_factors),1.))
-    expected = np.asarray(moments.mean)[:,None]+exact@stream.draws(path_count=17)[0]
-    for row, code in enumerate(CCYS):
-        np.testing.assert_array_equal(paths.rate(code)[1],expected[row])
-    for row, option in enumerate(spec.fx_factors,len(CCYS)):
-        np.testing.assert_array_equal(paths.fx_log_spot(option.pair)[1],expected[row])
+    _assert_monthly_paths_use_ordered_factor(spec,moments,exact)
+
+
+def test_near_singular_monthly_simulator_always_preserves_original_path_order(monkeypatch):
+    # The exact rank-one case may legitimately reject on a given platform.
+    # This full-rank control must always exercise the successful simulator
+    # assertion above without any native fallback, jitter or rotation.
+    spec = _spec(1e-10)
+    moments = cross_asset_transition(spec,0.,1/12)
+    cov = np.asarray(moments.covariance)
+    original = factor_path._python_ordered_covariance_factor(cov)
+    assert factor_path._factor_reconstructs_covariance(original,cov)
+    monkeypatch.setattr(factor_path,"_native_ordered_covariance_factor",_no_fallback)
+    _assert_monthly_paths_use_ordered_factor(spec,moments,original)
+
+
+def test_monthly_simulator_rejects_unverified_native_fallback(monkeypatch):
+    # Reproduce the platform-dependent failure deterministically without
+    # depending on the installed QuantLib build or machine precision.
+    spec = _spec()
+    covariance = np.asarray(cross_asset_transition(spec,0.,1/12).covariance)
+    bad = np.zeros_like(covariance)
+    assert not factor_path._factor_reconstructs_covariance(bad,covariance)
+    calls = []
+    def native(matrix):
+        np.testing.assert_array_equal(matrix,covariance)
+        calls.append(matrix.copy())
+        return bad
+    monkeypatch.setattr(factor_path,"_python_ordered_covariance_factor",lambda _:bad)
+    monkeypatch.setattr(factor_path,"_native_ordered_covariance_factor",native)
+    grid,stream = _monthly_scenario(spec)
+    with pytest.raises(ValueError,match="native ordered fallback also does not reconstruct"):
+        _simulate_monthly(spec,grid,stream)
+    assert len(calls)==1
 
 
 def test_row_aware_guard_falls_back_for_small_marginal_despite_global_tolerance(monkeypatch):
