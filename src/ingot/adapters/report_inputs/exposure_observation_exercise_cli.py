@@ -15,6 +15,13 @@ from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
     render_observation_exercise_scoped_reports,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.adapters.original_cli_source import _portfolio_root
+from ingot.adapters.report_inputs.source_calibration_reports import (
+    requested_source_calibration_spec, SCOPED_CALIBRATION_FILENAME,
+    SCOPED_HELPER_CASHFLOWS_FILENAME, CALIBRATION_COVERAGE_FILENAME,
+)
+from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
+from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import render_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.adapters.report_inputs.original_curves import (
@@ -63,7 +70,8 @@ def build_observation_exercise_cli_artifacts(source: Path):
     """Compute source observations and publish only represented report rows."""
     source = Path(source).resolve()
     raw = source.read_bytes()
-    active = read_ore_report_request(ET.fromstring(raw)).active_by_name
+    root = ET.fromstring(raw)
+    active = read_ore_report_request(root).active_by_name
     if not {"npv", "simulation", "xva"} <= set(active):
         raise ValueError("observation exercise CLI requires NPV, simulation and XVA source analytics")
     sim, xva = active["simulation"], active["xva"]
@@ -76,7 +84,7 @@ def build_observation_exercise_cli_artifacts(source: Path):
     individual = _flag(xva, "writeIndividualExposureReports", "Y")
     net_exposure = _flag(xva, "exposureProfiles", "N")
     trade_exposure = _flag(xva, "exposureProfilesByTrade", "N")
-    _flag(active["npv"], "additionalResults", "N")
+    additional = _flag(active["npv"], "additionalResults", "N")
     # Report destinations are validated before computation, including unavailable
     # native destinations: an invalid source request must not be partially run.
     npv_name = _safe(active["npv"].output_file("npv.csv"))
@@ -86,11 +94,52 @@ def build_observation_exercise_cli_artifacts(source: Path):
                    if "curves" in active else None)
     calibration_name = (_safe(active["calibration"].parameter("outputFile"), "calibration.csv")
                         if "calibration" in active else None)
+    portfolio = _portfolio_root(source, root)
+    if portfolio is None:
+        raise ValueError("observation report planning requires the selected portfolio")
+    trades = portfolio.findall("Trade")
+    ids = tuple((trade.get("id") or "").strip() for trade in trades)
+    nets = tuple(sorted({(trade.findtext("./Envelope/NettingSetId") or "").strip()
+                        for trade in trades}))
+    if not ids or any(not tid for tid in ids) or len(set(ids)) != len(ids) or not all(nets):
+        raise ValueError("observation report planning requires unique source trade and netting identities")
+
+    # Native fixed names and diagnostic suffixes form one namespace. Reserve
+    # all destinations up front, even if the later valuation is only partial.
     configured = [name for name in (
         cube, scenario, raw_name, net_name, npv_name, cashflow_name, curves_name,
         calibration_name, "xva.csv") if name is not None]
-    if len({name.casefold() for name in configured}) != len(configured):
-        raise ValueError("configured observation report filenames collide")
+    diagnostics = [_COVERAGE]
+    for name in (raw_name, net_name):
+        if name is not None:
+            diagnostics.append(_scoped_filename(name))
+    if additional:
+        configured.append("additional_results.csv")
+    if individual and trade_exposure:
+        configured.extend(f"exposure_trade_{tid}.csv" for tid in ids)
+        diagnostics.extend(f"exposure_trade_{tid}{_SCOPED_SUFFIX}" for tid in ids)
+    if individual and net_exposure:
+        configured.extend(f"exposure_nettingset_{net}.csv" for net in nets)
+        diagnostics.extend(f"exposure_nettingset_{net}{_SCOPED_SUFFIX}" for net in nets)
+        configured.extend(name for net in nets for name in (
+            f"cva_sensitivity_nettingset_{net}.csv", f"colva_nettingset_{net}.csv"))
+    diagnostics.append("xva" + _SCOPED_SUFFIX)
+    if curves_name:
+        diagnostics.extend((f"{Path(curves_name).stem}_supported.csv",
+                            f"{Path(curves_name).stem}_coverage.csv"))
+    if requested_source_calibration_spec(raw) is not None:
+        configured.extend((MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME))
+        diagnostics.extend((SCOPED_CALIBRATION_FILENAME, SCOPED_HELPER_CASHFLOWS_FILENAME,
+                            CALIBRATION_COVERAGE_FILENAME))
+    # Native ORE also writes these fixed ancillary names. The scoped engine
+    # does not publish them yet, but a configured cube must not masquerade
+    # as one of these independently owned outputs.
+    configured.extend(("marketdata.csv", "fixings.csv", "dividends.csv",
+                       "pricingstats.csv", "runtimes.csv"))
+    planned = configured + diagnostics
+    if (any(not report_filename(name) for name in planned)
+            or len({name.casefold() for name in planned}) != len(planned)):
+        raise ValueError("configured observation report filenames collide or are unsafe")
 
     run = build_observation_exercise_exposure(source)
     if (source.read_bytes() != raw
@@ -126,10 +175,12 @@ def build_observation_exercise_cli_artifacts(source: Path):
                         configured_native=full_portfolio)
         elif filename.startswith("exposure_trade_"):
             if individual and trade_exposure:
-                publish(native_name(filename) if full_portfolio else filename, value)
+                publish(native_name(filename) if full_portfolio else filename, value,
+                        configured_native=full_portfolio)
         elif filename.startswith("exposure_nettingset_"):
             if individual and net_exposure:
-                publish(native_name(filename) if full_portfolio else filename, value)
+                publish(native_name(filename) if full_portfolio else filename, value,
+                        configured_native=full_portfolio)
         elif filename == "xva" + _SCOPED_SUFFIX:
             publish("xva.csv" if full_portfolio else filename, value,
                     configured_native=full_portfolio)
@@ -168,7 +219,7 @@ def build_observation_exercise_cli_artifacts(source: Path):
                 blockers.append(f"Requested CVA sensitivity/COLVA companion reports: {exc}")
             else:
                 for name, value in side.items():
-                    publish(name, value)
+                    publish(name, value, configured_native=True)
         else:
             blockers.append("Full-portfolio CVA sensitivity and collateral companions remain unavailable")
     xva_unavailable = tuple(name for name in xva_expected if name not in reports)
@@ -215,7 +266,7 @@ def build_observation_exercise_cli_artifacts(source: Path):
     artifacts.append(_artifact("npv", "npv", "UNSUPPORTED", unavailable=(npv_name,),
         blockers=("The observation t0 marks belong to the sampled simulation market, "
                   "not a complete deterministic pricing-market NPV report.",)))
-    if _flag(active["npv"], "additionalResults", "N"):
+    if additional:
         artifacts.append(_artifact("additional_results", "npv", "UNSUPPORTED",
             unavailable=("additional_results.csv",),
             blockers=("Full source portfolio deterministic engine additional results are not published.",)))

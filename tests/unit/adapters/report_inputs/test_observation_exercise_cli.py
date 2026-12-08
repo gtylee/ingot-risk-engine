@@ -22,9 +22,9 @@ def source(tmp_path):
     folder.mkdir()
     portfolio = folder / "positions.xml"
     portfolio.write_text('''<Portfolio>
-      <Trade id="option"><TradeType>Swaption</TradeType></Trade>
-      <Trade id="callable"><TradeType>CallableSwap</TradeType></Trade>
-      <Trade id="unsupported"><TradeType>Swaption</TradeType></Trade>
+      <Trade id="option"><Envelope><NettingSetId>complete</NettingSetId></Envelope><TradeType>Swaption</TradeType></Trade>
+      <Trade id="callable"><Envelope><NettingSetId>complete</NettingSetId></Envelope><TradeType>CallableSwap</TradeType></Trade>
+      <Trade id="unsupported"><Envelope><NettingSetId>incomplete</NettingSetId></Envelope><TradeType>Swaption</TradeType></Trade>
     </Portfolio>''')
     path = folder / "renamed.xml"
     path.write_text('''<ORE><Setup>
@@ -263,3 +263,35 @@ def test_source_change_after_valuation_never_publishes_mixed_generation(source, 
     bundle = build_original_cli_reports(source, select_original_cli_capability(source))
     assert not bundle.complete and not bundle.reports
     assert "simulation source changed" in bundle.error
+
+
+@pytest.mark.parametrize("colliding_name,calibration", [
+    ("additional_results.csv", False),
+    ("ADDITIONAL_RESULTS.CSV", False),
+    ("exposure_trade_option.csv", False),
+    ("cva_sensitivity_nettingset_complete.csv", False),
+    ("fixings.csv", False),
+    ("xva_observation_scoped.csv", False),
+    ("todaysmarketcalibration.csv", True),
+    ("todaysmarketcalibration_cashflows.csv", True),
+    ("todaysmarketcalibration_rates_scoped.csv", True),
+    ("todaysmarketcalibration_coverage.json", True),
+])
+def test_native_and_scoped_report_names_reserved_before_computation(
+        source, monkeypatch, colliding_name, calibration):
+    root = ET.parse(source)
+    raw = root.find("./Analytics/Analytic[@type='xva']/Parameter[@name='rawCubeOutputFile']")
+    raw.text = colliding_name
+    if calibration:
+        analytic = ET.SubElement(root.find("Analytics"), "Analytic", type="curves")
+        ET.SubElement(analytic, "Parameter", name="active").text = "Y"
+        ET.SubElement(analytic, "Parameter", name="outputTodaysMarketCalibration").text = "Y"
+    root.write(source)
+
+    def reject(_):
+        pytest.fail("colliding source must be rejected before computing paths")
+
+    monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", reject)
+    bundle = build_original_cli_reports(source, select_original_cli_capability(source))
+    assert not bundle.complete and not bundle.reports
+    assert "filenames collide" in bundle.error
