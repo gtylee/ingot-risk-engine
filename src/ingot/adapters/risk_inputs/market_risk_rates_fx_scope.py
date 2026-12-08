@@ -187,8 +187,8 @@ def build_market_risk_rates_fx_scope(
     indices.update(par_indices)
     indices = _cross_gamma_index_dependencies(sensitivity_file, currencies, indices)
     pairs = {frozenset((sim_base, currency)) for currency in currencies if currency != sim_base}
-    if len(pairs) != 1:
-        raise UnsupportedSensitivityError("expanded par risk currently requires one configured FX pair")
+    if not pairs:
+        raise UnsupportedSensitivityError("expanded par risk requires configured FX pairs")
     risk = resolve_market_risk_sensitivity_scope(
         sensitivity_file, audit_market_risk_entrypoint(entrypoint), request,
         pairs, currencies, indices)

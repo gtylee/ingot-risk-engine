@@ -10,6 +10,7 @@ from ingot.domain import RunRequest
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_tenor_basis_curve
+from ingot.adapters.risk_inputs.plain_tenor_basis_curve import is_plain_tenor_basis, build_plain_tenor_basis_curve
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
@@ -70,7 +71,7 @@ def _required_dependencies(spec):
     needs = {spec.discount_curve_id} if spec.discount_curve_id else set()
     for segment in spec.helper_segments:
         if segment.segment_type == "Tenor Basis Swap":
-            needs.update((segment.projection_curve_pay, segment.projection_curve_receive))
+            needs.update(key for key in (segment.projection_curve_pay, segment.projection_curve_receive) if key)
     needs.discard(spec.curve_id)
     if None in needs or "" in needs:
         raise UnsupportedSensitivityError("selected helper curve lacks a configured dependency")
@@ -91,7 +92,9 @@ def build_dependencies(asof: date, specs, quote_values: Mapping[str, float]):
             dependencies = {key: curves[key] for key in required[curve_id]}
             configured_quotes = {item.quote_id: quote_values[item.quote_id]
                                  for item in spec.quote_specs if item.quote_id in quote_values}
-            if any(s.segment_type == "Tenor Basis Swap" for s in spec.helper_segments):
+            if is_plain_tenor_basis(spec):
+                curve, evidence = build_plain_tenor_basis_curve(asof,spec,configured_quotes,dependencies)
+            elif any(s.segment_type == "Tenor Basis Swap" for s in spec.helper_segments):
                 curve, evidence = build_compounded_tenor_basis_curve(asof, spec, configured_quotes, dependencies)
             else:
                 closure = build_helper_curve_with_cashflows(

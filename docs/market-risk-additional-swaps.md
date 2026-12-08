@@ -93,3 +93,65 @@ The opt-in fresh native regression
 `test_original_source_sifma_has_pricing_but_no_native_sensitivity`
 archives the original pinned raw inputs, verifies they were unmodified,
 and reproduces this boundary.
+
+## Independent foreign discounts and multiple FX risk pairs
+
+The aligned rates/FX lane no longer assumes exactly one foreign currency or
+one cross-currency discount curve. The raw quote closure builds each selected
+independent FX-forward/basis curve on its named dependencies, verifies the
+corresponding configured FX spot risk node, retains per-curve helper evidence,
+and then constructs a common simulated risk market. Resettable flat-leg and
+constant-notional foreign basis calibrations retain separate source recipes.
+The latter reuses the existing nonresettable curve engine. Ordinary tenor
+basis projection curves can bootstrap either pay or receive projection from
+native term-index frequency and spread direction, including a blank source
+projection ID (the curve being built). Native defaults in
+`TenorBasisSwapConvention::build` are honoured without inventing a currency
+rule: receive frequency = its index tenor, spread on receive, outside-spread
+compounding; unsupported nondefault pay frequency is rejected. Raw basis
+quote tenor order does not choose the spread leg; both tenor identities
+must match the declared convention.
+
+The constant-notional XBS par instrument uses the native backward schedules,
+principal exchanges, today's fixing policy, and latest relevant coupon
+fixing-end date in addition to maturity. Its fair spread is computed with
+local unit-notional legs: the source instantaneous spot makes the normalised
+notionals equal in reporting currency, cancelling the common scale from the
+spread equation. This is distinct from the resettable par formula and
+preserves the coupled rate Jacobian across all selected currencies.
+
+A new opt-in fresh source test retains the original MarketRisk pricing,
+simulation, sensitivity and helper configurations, but uses three original
+EUR/USD products and two new contracts: a GBP 7-year IRS (4m notional,
+1.7% fixed, original explicit coupon fixing lag retained) and an EUR/GBP
+forward (EUR 3.8m vs GBP 3.1m, 15 July 2024). The source selects EUR's
+collateral curve, USD's resettable FX/basis foreign discount and GBP's
+constant-notional FX/basis foreign discount. Native and INGOT run on
+separate identical input-only trees; source hashes are unchanged. The
+actual user-facing INGOT XML CLI publishes the risk reports. Native prices
+all five contracts. The results at native report precision:
+
+| Output | Independent comparison |
+|---|---|
+| Raw sensitivity | 120/120 matching rows |
+| Coupled par sensitivity | 137/137 matching rows |
+| Scenario NPV | 1,907/1,907 matching rows |
+| Base and bumped par quote | 144/144 matching rows |
+| Selected risk factors | 146/146 matching node config rows (2 FX spots, 144 rates) |
+| Jacobian | 1,782 nonzero keys; max absolute difference 4.00e-12 |
+| Inverse Jacobian | Max absolute difference 1.18e-9 over the union of sparse keys |
+
+For example, GBP IRS sensitivity-market base NPV is EUR 149,550.64
+(native GBP 121,425.85); EUR/GBP forward base NPV is EUR 147,355.51, and
+its GBPEUR spot delta EUR -35,738.09. All agree at native report precision.
+Measured independent executable runs took 11.32 seconds (INGOT) and
+3.34 seconds (ORE). INGOT's CLI correctly remains partial (exit 255):
+all requested trade risk rows in this slice reconcile, but ordinary
+NPV/cashflow publication and unrelated configured asset factors are still
+explicitly deferred. This does not establish full MarketRisk CLI parity,
+three-currency option or credit risk, arbitrary triangulated non-reporting
+FX crosses, coupled/cyclic cross-currency target-curve dependency graphs,
+or every tenor-basis or resettable convention.
+
+Run the test with `INGOT_NATIVE_ORACLE=1 pytest
+ tests/integration/novel_multicurrency/test_three_currency_risk.py -q`.

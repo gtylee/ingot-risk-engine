@@ -7,6 +7,7 @@ from typing import Literal, Mapping
 import QuantLib as ql
 
 from ingot.conventions.indices import IndexOverrideSpec, make_index
+from ingot.adapters.risk_inputs.nonresettable_par_basis import nonresettable_par_basis
 from ingot.market.fx import fx_spot_conversion_factor
 from ingot.market_builders.resettable_cross_currency import value_resettable_cross_currency_basis
 from ingot.risk_factors import RiskFactorKey
@@ -28,6 +29,7 @@ class CrossCurrencyParInstrument:
     roll: int = ql.Following
     spread_index: str | None = None
     flat_index: str | None = None
+    resettable: bool = True
 
 
 def cross_currency_par_rate_and_pillar(
@@ -58,7 +60,7 @@ def cross_currency_par_rate_and_pillar(
         return spot * source_curve.discount(maturity) / target_curve.discount(maturity), maturity
     if not at_par or spec.spread_index is None or spec.flat_index is None:
         raise ParConversionError("cross-currency par basis requires at-par term coupons")
-    if not value:
+    if not value and spec.resettable:
         return 0.0, maturity
     try:
         spread = make_index(spec.spread_index, forwarding_curve=projections[spec.spread_index],
@@ -67,6 +69,10 @@ def cross_currency_par_rate_and_pillar(
                           override=overrides.get(spec.flat_index))
     except (KeyError, ValueError) as exc:
         raise ParConversionError("cross-currency basis helper lacks configured projection indices") from exc
+    if not spec.resettable:
+        return nonresettable_par_basis(asof=asof,start=start,maturity=maturity,calendar=spec.calendar,
+            roll=spec.roll,spread=spread,flat=flat,spread_curve=source_curve,flat_curve=target_curve,
+            at_par=at_par,value=value)
     if spread.tenor() != flat.tenor():
         raise ParConversionError("unequal-tenor cross-currency reset schedule is outside this scope")
     with _without_todays_fixing(spread, asof), _without_todays_fixing(flat, asof):

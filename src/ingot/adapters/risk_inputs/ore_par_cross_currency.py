@@ -37,11 +37,12 @@ def resolve_cross_currency_par_instrument(
         calendar = _source_calendar(values.get("AdvanceCalendar"))
         days = int(values.get("SpotDays", "-1"))
         roll = _bday("F")  # native makeFxForward uses Calendar::advance defaults
-        spread, flat = None, None
+        spread, flat, resettable = None, None, False
     elif kind == "XBS":
         values = _convention(conventions, identifier, "CrossCurrencyBasis")
-        if not _flag(values.get("IsResettable", "")) or not _flag(values.get("FlatIndexIsResettable", "")):
-            raise UnsupportedSensitivityError("only resettable flat-index XBS par conventions are supported")
+        resettable = _flag(values.get("IsResettable", ""))
+        if resettable and not _flag(values.get("FlatIndexIsResettable", "")):
+            raise UnsupportedSensitivityError("only flat-index resettable XBS par conventions are supported")
         if set(values) - {"SettlementDays", "SettlementCalendar", "RollConvention",
                           "FlatIndex", "SpreadIndex", "IsResettable", "FlatIndexIsResettable", "EOM"}:
             raise UnsupportedSensitivityError("unsupported cross-currency par basis coupon controls")
@@ -60,7 +61,7 @@ def resolve_cross_currency_par_instrument(
         raise UnsupportedSensitivityError("cross-currency par convention differs from selected curve roles")
     return CrossCurrencyParInstrument(
         key, tenor, kind, identifier, currency, source, target, calendar, days,
-        roll, spread, flat)
+        roll, spread, flat, resettable)
 
 
 def cross_currency_par_dependencies(

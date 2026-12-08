@@ -136,7 +136,9 @@ def reprice_market_risk_cross_currency_scope(
         return float(sum(values[item] for item in selected_trades))
 
     base_npv = value_market(base_market)
-    curve_evidence = base_market.evidence
+    if len(base_market.curve_evidences) != 1:
+        raise UnsupportedSensitivityError("single-pair risk diagnostic requires exactly one cross-currency curve")
+    curve_evidence, = base_market.curve_evidences
     fx_bindings = base_market.fx_bindings
     source_hashes = tuple(sorted(base_market.risk_snapshot.source_sha256.items()))
     binding_identity = tuple(sorted(
@@ -218,7 +220,9 @@ def reprice_market_risk_simulation_nodes(
         curve_coupon_mode=curves_at_par,
         required_index_names=_selected_projection_dependencies(request, selected_trades))
     fx_bindings = dict(base_market.fx_bindings)
-    curve_evidence = base_market.evidence
+    if len(base_market.curve_evidences) != 1:
+        raise UnsupportedSensitivityError("single-pair risk diagnostic requires exactly one cross-currency curve")
+    curve_evidence, = base_market.curve_evidences
     market_provenance = base_market.market.provenance
     source_hashes = tuple(sorted(base_market.risk_snapshot.source_sha256.items()))
 

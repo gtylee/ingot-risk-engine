@@ -383,7 +383,7 @@ def test_market_risk_cross_currency_recipe_uses_selected_alternate_curve_id(tmp_
     assert eur_node.value == "discount-curve/EUR1D/EUR/10Y"
     built = build_market_risk_cross_currency_market(
         PINNED, alternate_request, _fx_shifts(scope))
-    assert built.evidence.curve_id == "USD-IN-EUR_ALT"
+    assert built.curve_evidences[0].curve_id == "USD-IN-EUR_ALT"
     assert "USD" in built.market.discount_curves
     assert built.market.provenance["discount:USD"]["curve_id"] == "USD-IN-EUR_ALT"
 
