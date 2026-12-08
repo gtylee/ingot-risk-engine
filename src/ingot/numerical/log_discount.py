@@ -114,3 +114,18 @@ def interpolate_discounts(log_nodes, points: Sequence[LogDiscountPoint],
     result = backend.exp(left + weight * (right - left))
     backend.validate_positive(result)
     return result
+
+
+def simple_forward_rates(log_nodes, start_points: Sequence[LogDiscountPoint],
+                         end_points: Sequence[LogDiscountPoint], index_accruals: Sequence[float],
+                         backend: NumericalBackend):
+    """Named-index simple forward rates on already-resolved projection periods."""
+    start_points, end_points, accruals = tuple(start_points), tuple(end_points), tuple(index_accruals)
+    if (len(start_points) != len(end_points) or len(start_points) != len(accruals)
+            or any(not isfinite(t) or t <= 0 for t in accruals)):
+        raise ValueError("forward points and positive index accruals must align")
+    start = interpolate_discounts(log_nodes, start_points, backend)
+    end = interpolate_discounts(log_nodes, end_points, backend)
+    result = (start / end - 1.0) / backend.array(accruals)
+    backend.validate(result)
+    return result

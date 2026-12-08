@@ -18,6 +18,7 @@ from ingot.domain import (
 
 
 from ingot.market.fx import fx_spot_conversion_factor
+from ingot.products.fx_forward import deliverable_fx_forward_value
 
 
 class UnsupportedConfiguration(ValueError):
@@ -91,9 +92,9 @@ def price(
             if evaluated.trade_id in fx_valuations:
                 raise ValueError(f"duplicate FX valuation for {evaluated.trade_id!r}")
             # These factors map one unit of each currency into base currency.
-            base_npv = (
-                trade.bought_amount * evaluated.bought_discount_factor * evaluated.bought_fx_to_base
-                - trade.sold_amount * evaluated.sold_discount_factor * evaluated.sold_fx_to_base
+            base_npv = deliverable_fx_forward_value(
+                trade.bought_amount, evaluated.bought_discount_factor, evaluated.bought_fx_to_base,
+                trade.sold_amount, evaluated.sold_discount_factor, evaluated.sold_fx_to_base,
             )
             factors = {
                 trade.bought_currency: evaluated.bought_fx_to_base,
@@ -116,9 +117,10 @@ def price(
                 # Native DiscountingFxForwardEngine values the exchange in
                 # sold currency using the actual traded pair, not two
                 # potentially independently shocked reporting conversions.
-                sold_npv = (trade.bought_amount * evaluated.bought_discount_factor
-                            * evaluated.traded_fx_spot
-                            - trade.sold_amount * evaluated.sold_discount_factor)
+                sold_npv = deliverable_fx_forward_value(
+                    trade.bought_amount, evaluated.bought_discount_factor, evaluated.traded_fx_spot,
+                    trade.sold_amount, evaluated.sold_discount_factor, 1.0,
+                )
                 local_npv = (sold_npv if evaluated.npv_currency == trade.sold_currency
                              else sold_npv / evaluated.traded_fx_spot)
                 base_npv = local_npv * local_factor

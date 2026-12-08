@@ -7,10 +7,11 @@ from hashlib import sha256
 from math import isfinite
 
 from ingot.domain.valuation_ir import ValuationIR
-from ingot.risk_factors.types import BuiltNodeKey
+from ingot.numerical.curve_contracts import validate_physical_curve_axis
 from ingot.numerical.backend import NumericalBackend
 from ingot.numerical.log_discount import (
     ASOF_POINT, LogDiscountPoint, PhysicalCurveNodes, interpolate_discounts, log_discount_nodes,
+    simple_forward_rates,
 )
 
 
@@ -109,48 +110,8 @@ class ResolvedSwapNpv:
             raise ValueError("resolved physical zero nodes and risk axis must align")
         if any(not isinstance(f, LinearCashflow) for f in flows):
             raise ValueError("resolved portfolio requires typed live cashflows")
-        # Risk identities must describe exactly the selected physical curve
-        # knots, not semantic role aliases or arbitrary unselected nodes.
-        definitions = self.selection.risk_axis.definitions
-        selected = {b.curve_id: b.currency for b in self.selection.curve_bindings}
-        positions = {curve_id: {0} for curve_id in selected}
-        axis_order = []
-        for i, definition in enumerate(definitions, start=1):
-            key = definition.key
-            if (key.kind != "ZERO_RATE" or key.qualifier not in selected
-                    or definition.currency != selected[key.qualifier]
-                    or definition.representation != "continuous_zero_rate"
-                    or definition.unit != "decimal_rate" or definition.domain != "built_curve_node"
-                    or key.coordinate_type("date") != "date" or len(key.coordinate) != 1
-                    or date.fromisoformat(key.coordinate_value("date")) <= self.selection.asof
-                    or not isinstance(definition.source_key, BuiltNodeKey)
-                    or definition.source_key.value != f"{key.qualifier}/{key.coordinate_value('date')}"):
-                raise ValueError("resolved axis must contain physical selected zero-rate knots")
-            axis_order.append((key.qualifier, key.coordinate_value("date")))
-            positions[key.qualifier].add(i)
-        if axis_order != sorted(axis_order) or any(len(v) < 2 for v in positions.values()):
-            raise ValueError("resolved node coordinate order or selected coverage differs")
         curves = tuple(self.physical_curves)
-        if any(not isinstance(c, PhysicalCurveNodes) for c in curves):
-            raise ValueError("resolved plan needs authenticated physical curve snapshots")
-        if tuple(c.curve_id for c in curves) != tuple(sorted(selected)):
-            raise ValueError("physical curve snapshots differ from selected curve order")
-        geometry = {c.curve_id: c for c in curves}
-        expected_times, expected_rates = [], []
-        expected_sources = dict(self.selection.curve_sources)
-        for curve in curves:
-            if (curve.currency != selected[curve.curve_id]
-                    or curve.knots[0][0] != self.selection.asof
-                    or curve.source_identity != expected_sources[curve.curve_id]
-                    or set(curve.positions) != positions[curve.curve_id]):
-                raise ValueError("physical curve snapshot differs from source identity or node axis")
-            for (day, _df), position in zip(curve.knots[1:], curve.positions[1:], strict=True):
-                if axis_order[position - 1] != (curve.curve_id, day.isoformat()):
-                    raise ValueError("physical knot date differs from ordered risk axis")
-            expected_times.extend(curve.times)
-            expected_rates.extend(curve.zero_rates)
-        if tuple(expected_times) != times or tuple(expected_rates) != rates:
-            raise ValueError("base node times and rates must retain source-bound curve values")
+        geometry = validate_physical_curve_axis(self.selection, curves, times, rates)
         object.__setattr__(self, "physical_curves", curves)
         discounts = [b for b in self.selection.curve_bindings if b.role == "discount"]
         if (len(discounts) != 1 or any(b.currency != self.selection.valuation_currency
@@ -158,7 +119,7 @@ class ResolvedSwapNpv:
             raise ValueError("fixed/IBOR NPV requires one reporting-currency discount binding")
         projection = {b.index: b.curve_id for b in self.selection.curve_bindings if b.role == "projection"}
         def bound(point, curve_id):
-            return point.left in positions[curve_id] and point.right in positions[curve_id]
+            return point.left in geometry[curve_id].positions and point.right in geometry[curve_id].positions
         keys = tuple((f.trade_id, f.leg_number, f.coupon_number) for f in flows)
         if len(keys) != len(set(keys)):
             raise ValueError("resolved coupon identities must be unique")
@@ -217,9 +178,9 @@ def evaluate_swap_npv(plan: ResolvedSwapNpv, *, backend: NumericalBackend,
     logs = log_discount_nodes(rates, plan.node_times, backend)
     flows = plan.cashflows
     payment = interpolate_discounts(logs, tuple(f.discount_point for f in flows), backend)
-    start = interpolate_discounts(logs, tuple(f.forward_start for f in flows), backend)
-    end = interpolate_discounts(logs, tuple(f.forward_end for f in flows), backend)
-    forward = (start / end - 1.0) / backend.array(tuple(f.index_accrual for f in flows))
+    forward = simple_forward_rates(
+        logs, tuple(f.forward_start for f in flows), tuple(f.forward_end for f in flows),
+        tuple(f.index_accrual for f in flows), backend)
     amount = (backend.array(tuple(f.known_signed_amount for f in flows))
               + backend.array(tuple(f.signed_nominal_accrual for f in flows))
               * (forward + backend.array(tuple(f.spread for f in flows))))

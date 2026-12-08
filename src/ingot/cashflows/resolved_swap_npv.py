@@ -13,18 +13,13 @@ from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.cashflows.native_swaps import native_swap_schedule
 from ingot.cashflows.ore_swap import _fixed_amount_accrued, _floating_day_count
 from ingot.cashflows.schedules import compile_schedule
-from ingot.conventions.daycounts import year_fraction
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.domain.analytics_request import AnalyticsRequest
-from ingot.domain.risk_objective import RiskAxis
 from ingot.domain.trades import Swap
-from ingot.domain.valuation_ir import CurveBinding, ValuationIR
+from ingot.domain.valuation_ir import CurveBinding
 from ingot.errors import UnsupportedAnalyticsError
-from ingot.market.native_inputs import DatedCurve
-from ingot.risk_factors.native_keys import native_zero_node_factor
-from ingot.numerical.log_discount import PhysicalCurveNodes
 from ingot.numerical.resolved_swap import LinearCashflow, ResolvedSwapNpv
-from ingot.risk_factors.types import BuiltNodeKey, RiskFactorDefinition
+from ingot.cashflows.resolved_curve_selection import prepare_physical_curves
 
 
 def _qdate(day: date) -> ql.Date:
@@ -53,38 +48,9 @@ def _selection(request: AnalyticsRequest):
                 if key in bindings and bindings[key] != binding:
                     raise ValueError("conflicting curve bindings for one canonical index")
                 bindings[key] = binding
-    selected = {b.curve_id for b in bindings.values()}
-    curves = {c.curve_id: c for c in request.market.curves}
-    definitions, times, rates, sources, geometries = [], [], [], [], {}
-    for curve_id in sorted(selected):
-        curve = curves[curve_id]
-        if not isinstance(curve, DatedCurve):
-            raise UnsupportedAnalyticsError("first AAD slice requires explicit dated nodes, not curve-quote risk")
-        positions = (0, *range(len(times) + 1, len(times) + len(curve.knots)))
-        geometry = PhysicalCurveNodes(curve_id, curve.currency, curve.day_count, curve.knots,
-                                      positions, curve.extrapolate, curve.provenance)
-        if geometry.times != tuple(year_fraction(curve.day_count, request.context.asof, day)
-                                   for day, _df in curve.knots[1:]):
-            raise ValueError("physical curve node clocks differ from QuantLib convention")
-        source_identity = curve.resolve(request.context.asof).source_identity
-        if geometry.source_identity != source_identity:
-            raise ValueError("physical curve snapshot differs from resolved native source")
-        sources.append((curve_id, source_identity))
-        times.extend(geometry.times)
-        rates.extend(geometry.zero_rates)
-        for day, _discount in curve.knots[1:]:
-            definitions.append(RiskFactorDefinition(
-                native_zero_node_factor(curve_id, day), "continuous_zero_rate",
-                "decimal_rate", curve.currency, "built_curve_node",
-                BuiltNodeKey(f"{curve_id}/{day.isoformat()}"),
-            ))
-        geometries[curve_id] = geometry
-    selection = ValuationIR(
-        request.context.asof, request.context.base_currency, "deterministic_present_value",
-        request.market_configuration.configuration_id,
-        tuple(bindings[key] for key in sorted(bindings)), tuple(sources), RiskAxis(tuple(definitions)),
-    )
-    return selection, geometries, tuple(times), tuple(rates)
+    return prepare_physical_curves(
+        request.context, request.market, request.market_configuration.configuration_id,
+        tuple(bindings[key] for key in sorted(bindings)))
 
 
 def _resolve_leg(request, trade, leg_number, leg, geometries):

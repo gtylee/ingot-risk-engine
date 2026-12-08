@@ -16,5 +16,13 @@ def fra_settlement_amount(notional: float, strike: float, forward: float,
     denominator = 1.0 + forward * accrual_fraction if settled_in_advance else 1.0
     if denominator <= 0 or not isfinite(denominator):
         raise ValueError("FRA settlement denominator must be positive and finite")
+    return fra_payoff(notional, strike, forward, accrual_fraction, denominator, long=long)
+
+
+def fra_payoff(notional, strike, forward, accrual_fraction, denominator, *, long: bool):
+    """Common arithmetic for scalar and graph-bearing inputs. Caller validates.
+
+    Denominator is one for end payment, or 1+forward*accrual for advance.
+    """
     sign = 1.0 if long else -1.0
     return sign * notional * (forward - strike) * accrual_fraction / denominator
