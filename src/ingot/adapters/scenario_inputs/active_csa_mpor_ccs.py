@@ -21,7 +21,9 @@ from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
 )
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
-from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
+from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
+    build_selected_ccs_credit, reject_unsupported_ccs_margin_credit,
+)
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import _next_fixing, _pydate
 from ingot.conventions.indices import make_overnight_index
 from ingot.errors import UnsupportedInputError
@@ -134,6 +136,7 @@ def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
     params = {node.get("name"): (node.text or "").strip() for node in nodes}
     if len(params) != len(nodes) or params.get("active") != "Y":
         raise UnsupportedInputError("one active ORE XVA analytic with unique parameters is required")
+    reject_unsupported_ccs_margin_credit(root, params)
     if params.get("writeIndividualExposureReports", "Y").strip().casefold() not in {"y", "yes", "true", "1"}:
         raise UnsupportedInputError("active CSA route requires writeIndividualExposureReports enabled")
     if params.get("firstMporCollateralAdjustment", "N").strip().casefold() not in {"n", "no", "false", "0"}:

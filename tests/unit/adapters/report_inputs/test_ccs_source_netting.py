@@ -133,3 +133,29 @@ def test_source_rejects_unsupported_mpor_or_individual_publication_mutations(sou
     root.write(assembly.entrypoint)
     with pytest.raises(UnsupportedInputError, match=flag):
         adapter.source_netting_contract(assembly)
+
+@pytest.mark.parametrize("field,value", [
+    ("creditMigration", "Y"), ("generateCorrelations", "true"),
+    ("deterministicInitialMarginFile", "im.xml"),
+    ("creditMigrationConfig", "migration.xml"),
+    ("correlationInputFile", "correlation.csv"),
+])
+def test_source_rejects_unsupported_margin_credit_controls(source, field, value):
+    assembly, _, _ = source
+    root = ET.parse(assembly.entrypoint)
+    ET.SubElement(root.find("./Analytics/Analytic"), "Parameter", name=field).text = value
+    root.write(assembly.entrypoint)
+    with pytest.raises(UnsupportedInputError, match=field):
+        adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("value", ["Y", "true", "", None])
+def test_source_rejects_enabled_or_ambiguous_initial_margin_analytic(source, value):
+    assembly, _, _ = source
+    root = ET.parse(assembly.entrypoint)
+    analytic = ET.SubElement(root.find("./Analytics"), "Analytic", type="initialMargin")
+    if value is not None:
+        ET.SubElement(analytic, "Parameter", name="active").text = value
+    root.write(assembly.entrypoint)
+    with pytest.raises(UnsupportedInputError, match="initialMargin"):
+        adapter.source_netting_contract(assembly)

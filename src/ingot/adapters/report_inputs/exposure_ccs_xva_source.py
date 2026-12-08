@@ -44,6 +44,20 @@ class SourceCCSNettingContract:
         object.__setattr__(self, "counterparty_by_netting_set", MappingProxyType(mappings))
 
 
+def reject_unsupported_ccs_margin_credit(root: ET.Element, params: Mapping[str, str]) -> None:
+    """Reject source controls whose native economic calculations are absent."""
+    for flag in ("creditMigration", "generateCorrelations"):
+        if params.get(flag, "N").strip().casefold() not in {"n", "no", "false", "0"}:
+            raise UnsupportedInputError(f"CCS {flag} is unsupported")
+    for field in ("deterministicInitialMarginFile", "creditMigrationConfig", "correlationInputFile"):
+        if params.get(field):
+            raise UnsupportedInputError(f"CCS {field} is unsupported")
+    for analytic in root.findall("./Analytics/Analytic[@type='initialMargin']"):
+        active = analytic.findall("./Parameter[@name='active']")
+        if len(active) != 1 or (active[0].text or "").strip().casefold() not in {"n", "no", "false", "0"}:
+            raise UnsupportedInputError("CCS active or ambiguous initialMargin analytic is unsupported")
+
+
 def source_netting_contract(assembly) -> SourceCCSNettingContract:
     """Resolve source netting sets, credit identities and scoped active CSA terms."""
     try:
@@ -53,6 +67,7 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                   for node in analytic.findall("./Parameter")}
         if len(params) != len(analytic.findall("./Parameter")):
             raise UnsupportedInputError("CCS XVA analytic has duplicate parameters")
+        reject_unsupported_ccs_margin_credit(root, params)
         base = assembly.report_request.base_currency
         if not base or params.get("active") != "Y" or params.get("baseCurrency") != base:
             raise UnsupportedInputError("CCS XVA requires active reporting in the configured NPV base")
