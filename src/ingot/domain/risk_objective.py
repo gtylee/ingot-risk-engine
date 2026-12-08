@@ -10,7 +10,7 @@ from ingot.risk_factors.types import RiskFactorDefinition, RiskFactorKey
 
 
 MarketTreatment = Literal["frozen_market", "rebuilt_market", "recalibrated_market"]
-DerivativeMethod = Literal["pathwise", "implicit", "finite_difference"]
+DerivativeMethod = Literal["pathwise", "implicit", "finite_difference", "hybrid"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +34,7 @@ class RiskObjective:
             "frozen_market", "rebuilt_market", "recalibrated_market"
         }:
             raise ValueError("unsupported market treatment")
-        if self.derivative_method not in {"pathwise", "implicit", "finite_difference"}:
+        if self.derivative_method not in {"pathwise", "implicit", "finite_difference", "hybrid"}:
             raise ValueError("unsupported derivative method")
         if self.value_currency is not None:
             currency = (self.value_currency.strip().upper()

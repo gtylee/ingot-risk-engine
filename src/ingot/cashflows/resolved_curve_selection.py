@@ -8,8 +8,8 @@ from ingot.domain.valuation_ir import CurveBinding, ValuationIR
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_inputs import DatedCurve, MarketInputs
 from ingot.numerical.log_discount import PhysicalCurveNodes
-from ingot.risk_factors.native_keys import native_zero_node_factor
-from ingot.risk_factors.types import BuiltNodeKey, RiskFactorDefinition
+from ingot.risk_factors.native_keys import native_zero_node_definition
+from ingot.risk_factors.types import RiskFactorDefinition
 
 
 def prepare_physical_curves(context: ValuationContext, market: MarketInputs,
@@ -44,11 +44,7 @@ def prepare_physical_curves(context: ValuationContext, market: MarketInputs,
         times.extend(geometry.times)
         rates.extend(geometry.zero_rates)
         for day, _discount in curve.knots[1:]:
-            definitions.append(RiskFactorDefinition(
-                native_zero_node_factor(curve_id, day), "continuous_zero_rate",
-                "decimal_rate", curve.currency, "built_curve_node",
-                BuiltNodeKey(f"{curve_id}/{day.isoformat()}"),
-            ))
+            definitions.append(native_zero_node_definition(curve_id, curve.currency, day))
         geometries[curve_id] = geometry
     selection = ValuationIR(
         context.asof, context.base_currency, "deterministic_present_value",

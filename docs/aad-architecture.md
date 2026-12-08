@@ -237,14 +237,102 @@ Both NumPy and Torch are verified; normal/Black tails are checked
 independently through 30 standard deviations, ATM delta/vega, shifted
 negative rates and tiny positive ATM Black stddev (down to 1e-14).
 
+## Market-quote risk: first hybrid calibration Jacobian
+
+The deterministic graph works on **built continuous zero rates**. Market
+quote PV01 is a different question: perturbing a raw deposit or swap
+quote rebuilds the curve and all calibrations that depend on it. A swap
+can therefore have quote risk in an upstream curve whose nodes it never
+prices on directly. INGOT now supplies an opt-in, reusable quote-to-node
+Jacobian for its existing typed deposit/term-swap curve recipes.
+
+The design follows the separation in OpenGamma Strata's
+[MarketQuoteSensitivityCalculator](https://strata.opengamma.io/apidocs/com/opengamma/strata/pricer/sensitivity/MarketQuoteSensitivityCalculator.html):
+calibration information maps parameter sensitivities to market-quote
+sensitivities. Strata is an architectural precedent only, not a runtime
+or validation dependency.
+
+```python
+from ingot.aad_quotes import prepare_quote_jacobian, differentiate_swap_market_quotes
+
+# request contains typed NativeCurveRecipe inputs, explicit market roles,
+# and a deterministic native Swap portfolio with pricing selected.
+curve_ids = tuple(dict.fromkeys((
+    *request.market_configuration.discount_curves.values(),
+    *request.market_configuration.projection_curves.values(),
+)))
+snapshot = prepare_quote_jacobian(request.market, curve_ids=curve_ids)
+result = differentiate_swap_market_quotes(request, snapshot)
+
+for quote, delta in zip(result.quote_axis.keys, result.delta_per_bp):
+    print(quote, delta)  # reporting currency per one-bp raw rate quote
+print(snapshot.condition_number, snapshot.max_bumped_residual)
+
+# Reuse the same snapshot for another deterministic portfolio/request
+# on the identical raw market: no new curve bootstrap is necessary.
+```
+
+**Method:** retain the existing QuantLib primal bootstrap unchanged.
+For each selected quote, resolve the entire declared calibration dependency
+closure at signed bumps of `1e-5`, `1e-6`, and `1e-7` decimal rates. Keep the
+actual asof, helper pillar/quote IDs, physical node dates and clocks, raw
+quote units and calibration evidence. Let `J = dz/dq` be the Richardson
+extrapolation of the coarse/middle central differences of the physical
+continuous zero nodes. Validate it against the fine central difference.
+Then, for existing AAD price gradient `g = dV/dz`, calculate `J.T @ g`.
+This is labelled **hybrid AAD/FD rebootstrap**, not differentiation through
+QuantLib or an implicit calibration adjoint. There is no matrix inverse.
+
+The snapshot's output axes are typed and ordered by the actual topological
+calibration order/helper pillars (quotes) and physical curve ID/date (nodes).
+It stores immutable dated QL outputs and helper-repricing receipts for the
+base and every signed bump, rejects changing axes, inconsistent quote
+sources, missing/cyclic dependencies, and unexpected changes to curves
+outside the bumped quote's descendant closure. Explicit dated dependency
+nodes are fixed, with zero quote derivative rows. A snapshot requires
+helper residuals no larger than `1e-10`, a square one-helper-per-calibrated-
+node block with condition number at most `1e8`, and three-step convergence.
+The refined-vs-fine (and middle-vs-fine) matrix error must satisfy an
+absolute `2e-6` plus relative `2e-5` tolerance; coarse-vs-middle is allowed
+the expected squared step-ratio multiple. Node plans and completed AAD
+results must carry the exact snapshot curve sources and physical identities.
+Only curves in the requested dependency closure are rebuilt; unrelated
+market inputs remain untouched.
+
+**Evidence:** two independently constructed coupled discount/projection
+markets (GBP and EUR), each seven actual raw rate quotes and 42 signed
+bootstrap receipts. Every quote was independently rebumped and repriced
+using native QL VanillaSwap instruments at all three step sizes, and the
+actual existing `ingot.run` path checked base PV and both directions of a
+coupled discount quote. The same snapshot was reused for two distinct
+individual swaps and their portfolio without additional bootstrap. A
+separate test retains upstream discount quote risk even when that curve
+has no direct priced nodes. Maximum two-swap PV difference is 3.64e-10
+currency units; fine/Richardson quote derivative error at most 7.23e-7
+currency per bp. Maximum bumped helper residual 6.78e-15, refined Jacobian
+error 3.65e-9, and condition number 1.24. The 3Y discount quote affects a
+2Y projection zero node by approximately -0.0104 (GBP), demonstrating
+that cross-curve calibration risk is not omitted.
+
+The present public projection helper applies to the deterministic native
+swap AAD slice. This is not a sensitivity to stripped volatility, FX
+triangulation, stochastic models, recalibration or non-rate quote units.
+It intentionally does not modify the ordinary native or ORE dispatcher.
+A persistent Jacobian can amortize the required `6 × quote_count` native
+bootstrap evaluations across many trade objectives, but there is no general
+performance claim. For larger markets the next step is to replace this
+rebootstrap Jacobian with a reusable factorization of the calibrated
+residual system, as set out below.
+
 ## Staged roadmap (architecture review)
 
 1. Continue smooth cashflow kernels with OIS compounding and additional
    European Black/Bachelier products (e.g. swaptions). Resolve conventions and branch policies
    outside graphs; verify ordinary NumPy/Torch and native oracle parity
    before broadening scope.
-2. Keep QuantLib as the primal curve bootstrap. For quote risk, construct
-   independently verified resolved residual equations \(F(z,q)=0\), then
+2. Keep QuantLib as the primal curve bootstrap. After the validated hybrid
+   map, implement the implicit quote adjoint using independently verified
+   resolved residual equations \(F(z,q)=0\), then
    solve the adjoint system \(F_z^T\lambda=V_z\) and obtain
    \(V_q-F_q^T\lambda\). An FD Jacobian is explicitly hybrid, not a claim
    of fully differentiable bootstrap. Separate frozen-market, rebuilt-market
