@@ -121,3 +121,31 @@ report precision, 155,535 trade and 31,107 net cube rows (max 0.125,
 native float32 rounding), 18 XVA rows exact, complete exposure and scenario
 and sparse cube comparison. Focused regression: 48 existing unit tests
 plus the two new strike-identity and settled-coupon-numbering tests passed.
+
+## Compounded overnight follow-up
+
+The original 13-trade compounded stress book now completes without any
+changes to the raw portfolio. The source product compiler selects each
+floating leg's native IsAveraged flag (default false) and current-period
+in-arrears convention (native default true). Explicit in-advance
+observation periods, lookback/cutoff, included spread compounding and
+other unrepresented terms still fail closed. The daily fixing schedule and
+native scenario-grid fixing backfill are shared. The averaged mode keeps
+the Takada weighted observations plus future log discount ratio; the
+compounded mode multiplies accrued daily factors by the future conditional
+discount ratio, subtracts one, annualizes using the index accrual and
+applies the source spread. Coupon payment accrual remains distinct.
+No deterministic rate approximation is substituted for stochastic marks.
+
+Fresh unchanged source comparison: INGOT 15.404s / native 4.324s,
+13 NPVs, 176 cashflows, 134,797 raw and 31,107 net marks
+(max residual 0.0078/0.0079, native float32 rounding), all 16 XVA rows exact.
+All exposure dates, 51,840 scenario cells and sparse cube values pass the
+same keyed parity checks. The previous expected-failure test is now an
+unconditional native comparison. Explicit source mode and in-advance guard
+are tested, as are hand-calculated two-path past/future compounded and
+averaged coupon values with distinct coupon and index accrual clocks.
+
+Final mandatory compounded integration: 1 passed in 20.90s (INGOT
+15.377s / native 4.310s). Focused source, scenario and report regression:
+46 tests passed. Architecture findings: zero.

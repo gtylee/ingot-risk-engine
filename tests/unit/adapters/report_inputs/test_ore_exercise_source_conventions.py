@@ -96,6 +96,6 @@ def test_fra_ordinary_and_calibrated_routes_reject_unrepresented_index_definitio
     monkeypatch.setattr(linear,"build_exposure_ccs_calibration_market",
                         lambda *a,**k:pytest.fail("unsupported source reached calibration"))
     with pytest.raises(ValueError,match=error):
-        fra.price_exposure_fra_averaged_portfolio(assembly.entrypoint)
+        fra.price_exposure_fra_overnight_portfolio(assembly.entrypoint)
     with pytest.raises(ValueError,match=error):
         linear.build_exposure_linear_calibrated_run(assembly.entrypoint)

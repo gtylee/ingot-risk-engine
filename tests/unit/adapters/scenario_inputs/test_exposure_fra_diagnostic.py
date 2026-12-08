@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_averaged_portfolio
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
 
 
 ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
@@ -15,7 +15,7 @@ ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_f
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned ORE source unavailable")
 def test_original_four_trade_dated_ledger_and_role_binding():
-    result = price_exposure_fra_averaged_portfolio(ORIGINAL)
+    result = price_exposure_fra_overnight_portfolio(ORIGINAL)
     assert Counter(row.trade_id for row in result.cashflows) == {
         "fra1": 1, "averageOIS": 30, "averageOIS1": 20, "averageOIS2": 10}
     assert result.scope.startswith("deterministic_pricing_only")
@@ -32,7 +32,7 @@ def test_original_four_trade_dated_ledger_and_role_binding():
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned ORE source unavailable")
 def test_fra_payment_matches_quantlib_indexed_coupon_settlement():
-    result = price_exposure_fra_averaged_portfolio(ORIGINAL)
+    result = price_exposure_fra_overnight_portfolio(ORIGINAL)
     row = next(flow for flow in result.cashflows if flow.trade_id == "fra1")
     projection = result.market.roles["pricing"].index_curves["EUR-EURIBOR-6M"]
     index = ql.Euribor6M(ql.YieldTermStructureHandle(projection))
@@ -56,7 +56,7 @@ def test_fra_payment_matches_quantlib_indexed_coupon_settlement():
 
 @pytest.mark.skipif(not ORIGINAL.is_file(), reason="pinned ORE source unavailable")
 def test_usd_leg_local_to_base_and_signed_reconciliation():
-    result = price_exposure_fra_averaged_portfolio(ORIGINAL)
+    result = price_exposure_fra_overnight_portfolio(ORIGINAL)
     spot = result.market.roles["pricing"].fx_spots["EURUSD"]
     for row in result.cashflows:
         expected = row.amount_local * row.discount_factor / (spot if row.currency == "USD" else 1.0)

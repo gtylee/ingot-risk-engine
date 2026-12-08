@@ -1,4 +1,4 @@
-"""Source-selected FRA and averaged overnight marks on calibrated LGM paths."""
+"""Source-selected FRA and overnight marks on calibrated LGM paths."""
 from __future__ import annotations
 
 from datetime import date
@@ -6,13 +6,13 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_averaged_portfolio
-from ingot.adapters.product_inputs.ore_fra_averaged import resolve_fra, resolve_average_swap, source_fixings
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
+from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap, source_fixings
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import ExposureLinearCalibratedRun
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
-from ingot.scenario_pricing.lgm_fra import price_lgm_averaged_coupon, price_lgm_fra
+from ingot.scenario_pricing.lgm_fra import price_lgm_overnight_coupon, price_lgm_fra
 from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
 
 
@@ -27,8 +27,8 @@ def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun):
     market = run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
     if not assembly.product_types or not set(assembly.product_types) <= {"ForwardRateAgreement", "Swap"}:
-        raise UnsupportedInputError("FRA route requires supported simple FRA or fixed/averaged overnight terms")
-    source = price_exposure_fra_averaged_portfolio(assembly.entrypoint)
+        raise UnsupportedInputError("FRA route requires supported simple FRA or fixed/overnight terms")
+    source = price_exposure_fra_overnight_portfolio(assembly.entrypoint)
     if (source.market.asof != assembly.asof
             or source.market.source_sha256 != assembly.source_sha256):
         raise UnsupportedInputError("validated FRA terms differ from calibrated run source")
@@ -36,7 +36,7 @@ def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun):
     trades = {node.get("id"): node for node in root.findall("Trade")}
     fra_terms = {key:resolve_fra(node) for key,node in trades.items()
                  if node.findtext("TradeType")=="ForwardRateAgreement"}
-    swap_terms = {key:resolve_average_swap(node) for key,node in trades.items()
+    swap_terms = {key:resolve_overnight_swap(node) for key,node in trades.items()
                   if node.findtext("TradeType")=="Swap"}
     bound_history = source_fixings(assembly.source_files["fixingDataFile"],assembly.asof,market.projection_curves)
     history = {}
@@ -76,13 +76,13 @@ def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun):
         coupon=next((item for item in leg.coupons if
             (item.start,item.end,item.payment)==(row.accrual_start,row.accrual_end,row.payment_date)),None)
         if coupon is None:
-            raise UnsupportedInputError("averaged overnight cashflow differs from its resolved source schedule")
-        result[row.trade_id] += price_lgm_averaged_coupon(
+            raise UnsupportedInputError("overnight cashflow differs from its resolved source schedule")
+        result[row.trade_id] += price_lgm_overnight_coupon(
             market, fixing_source(leg.index_name), currency=leg.currency,
             value_dates=coupon.value_dates, fixing_dates=coupon.fixing_dates,
             accrual=coupon.accrual,
             signed_notional=(-1 if leg.payer else 1)*leg.notional,
-            gearing=1.0, spread=leg.spread, payment_date=coupon.payment,
+            gearing=1.0, spread=leg.spread, payment_date=coupon.payment, averaged=leg.averaged,
         )
     assembly.assert_sources_unchanged()
     return ExposureLinearPortfolioMarks(

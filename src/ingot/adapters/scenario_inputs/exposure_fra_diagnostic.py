@@ -1,4 +1,4 @@
-"""Source-selected pricing ledger for simple FRA and averaged overnight portfolios."""
+"""Source-selected pricing ledger for simple FRA and overnight portfolios."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -14,7 +14,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
-from ingot.adapters.product_inputs.ore_fra_averaged import resolve_fra, resolve_average_swap, source_fixings
+from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_swap, source_fixings
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
@@ -25,7 +25,7 @@ from ingot.cashflows.overnight import log_discount_growth, simple_rate_from_log_
 
 
 class ExposureFraPricingError(ValueError):
-    """The selected FRA/averaged overnight portfolio cannot be priced from its market."""
+    """The selected FRA/overnight portfolio cannot be priced from its market."""
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ class ExposureFraPricingDiagnostic:
     npv_base: Mapping[str, float]
     max_independent_rate_residual: float
     unfulfilled_analytics: tuple[str, ...]
-    scope: str = "deterministic_pricing_only_source_selected_fra_averaged_overnight"
+    scope: str = "deterministic_pricing_only_source_selected_fra_overnight"
     simulation_market: ExposureSimulationMarket | None = None
 
     def __post_init__(self) -> None:
@@ -176,27 +176,40 @@ def _swap_rows(trade_id, legs, pricing, asof, base, history):
                 rate = leg.fixed_rate
             else:
                 projection = pricing.index_curves[leg.index_name]
-                # Native Takada approximation combines known accrued
-                # observations and the remaining endpoint log discount ratio.
+                # Native average pricer uses weighted past observations and
+                # endpoint log discount growth. Native compounded pricer
+                # multiplies accrued factors by the future discount ratio.
                 index = make_index(leg.index_name)
                 dc=index.dayCounter()
-                realized=0.0; first=0
+                realized=0.0 if leg.averaged else 1.0
+                first=0
                 for i, fixing_date in enumerate(coupon.fixing_dates):
                     key=(leg.index_name,fixing_date)
                     if fixing_date<asof or (fixing_date==asof and key in history):
                         if key not in history:
-                            raise ExposureFraPricingError("averaged overnight coupon requires historical fixing")
+                            raise ExposureFraPricingError("overnight coupon requires historical fixing")
                         tau=float(dc.yearFraction(_qd(coupon.value_dates[i]),_qd(coupon.value_dates[i+1])))
-                        realized+=history[key]*tau;first=i+1
+                        if leg.averaged:
+                            realized+=history[key]*tau
+                        else:
+                            factor=1.0+history[key]*tau
+                            if factor<=0:
+                                raise ExposureFraPricingError("nonpositive overnight compound factor")
+                            realized*=factor
+                        first=i+1
                     else:
                         break
                 discounts = [float(projection.discount(_qd(day))) for day in coupon.value_dates[first:]]
+                rate_tau = float(dc.yearFraction(
+                    _qd(coupon.value_dates[0]), _qd(coupon.value_dates[-1])))
                 growth = log_discount_growth(discounts) if len(discounts)>1 else 0.
                 independent = sum(log_discount_growth((a,b)) for a,b in zip(discounts,discounts[1:]))
                 residuals.append(abs(growth-independent))
-                rate_tau = float(dc.yearFraction(
-                    _qd(coupon.value_dates[0]), _qd(coupon.value_dates[-1])))
-                rate = simple_rate_from_log_growth(realized+growth, rate_tau, spread=leg.spread)
+                if leg.averaged:
+                    rate = simple_rate_from_log_growth(realized+growth, rate_tau, spread=leg.spread)
+                else:
+                    ratio=discounts[0]/discounts[-1] if len(discounts)>1 else 1.0
+                    rate=(realized*ratio-1.0)/rate_tau+leg.spread
                 projected, fixing = rate, coupon.fixing_dates[0]
             amount = signed_coupon_amount(leg.notional, coupon.accrual, rate, leg.payer)
             df = float(discount.discount(_qd(coupon.payment)))
@@ -209,8 +222,8 @@ def _swap_rows(trade_id, legs, pricing, asof, base, history):
     return rows, residuals
 
 
-def price_exposure_fra_averaged_portfolio(ore_xml: Path, *, simulation_market_t0: bool = False) -> ExposureFraPricingDiagnostic:
-    """Price source-selected FRA and simple fixed/averaged overnight swaps.
+def price_exposure_fra_overnight_portfolio(ore_xml: Path, *, simulation_market_t0: bool = False) -> ExposureFraPricingDiagnostic:
+    """Price source-selected FRA and simple fixed/averaged or compounded overnight swaps.
 
     Ordinary pricing is independent of portfolio filename, trade IDs, order,
     currency and notionals. The optional sampled t0 diagnostic retains its
@@ -218,9 +231,9 @@ def price_exposure_fra_averaged_portfolio(ore_xml: Path, *, simulation_market_t0
     consumes these resolved terms on the shared source-selected simulation.
     """
     market = assemble_exposure_market(ore_xml)
-    validate_standard_index_conventions(market,lane="FRA/averaged overnight lane")
+    validate_standard_index_conventions(market,lane="FRA/overnight lane")
     if not market.product_types or not set(market.product_types) <= {"ForwardRateAgreement", "Swap"}:
-        raise ExposureFraPricingError("FRA/averaged overnight pricing accepts only supported product families")
+        raise ExposureFraPricingError("FRA/overnight pricing accepts only supported product families")
     if simulation_market_t0:
         from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_simulation_market
         sampled_market = build_exposure_fra_simulation_market(market)
@@ -245,7 +258,7 @@ def price_exposure_fra_averaged_portfolio(ore_xml: Path, *, simulation_market_t0
                     row,residual = _fra_row(identifier, resolve_fra(trade), pricing, market.asof, base)
                     rows.append(row); residuals.append(residual)
                 elif kind == "Swap":
-                    values, errors = _swap_rows(identifier, resolve_average_swap(trade), pricing, market.asof, base, history)
+                    values, errors = _swap_rows(identifier, resolve_overnight_swap(trade), pricing, market.asof, base, history)
                     rows.extend(values); residuals.extend(errors)
                 else:
                     raise ExposureFraPricingError(f"unsupported product {kind!r}")
@@ -266,7 +279,7 @@ def price_exposure_fra_averaged_portfolio(ore_xml: Path, *, simulation_market_t0
 
 
 __all__ = ["ExposureFraCashflow", "ExposureFraPricingDiagnostic", "ExposureFraPricingError",
-           "price_exposure_fra_averaged_portfolio"]
+           "price_exposure_fra_overnight_portfolio"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,10 +288,10 @@ def main(argv: list[str] | None = None) -> int:
     import json
     from dataclasses import asdict
 
-    parser = argparse.ArgumentParser(description="Price source-selected FRA and averaged overnight portfolio only")
+    parser = argparse.ArgumentParser(description="Price source-selected FRA and overnight portfolio only")
     parser.add_argument("ore_xml", type=Path)
     args = parser.parse_args(argv)
-    result = price_exposure_fra_averaged_portfolio(args.ore_xml)
+    result = price_exposure_fra_overnight_portfolio(args.ore_xml)
     print(json.dumps({
         "scope": result.scope,
         "entrypoint": str(result.market.entrypoint),

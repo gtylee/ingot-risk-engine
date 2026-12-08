@@ -112,7 +112,7 @@ def price_exposure_fra_supplied_paths(
 ) -> ExposureFraPathValues:
     """Value original dated flows with source t0 rates and pathwise EUR/USD FX.
 
-    Rate volatility is deliberately zero: FRA and averaged-overnight projected
+    Rate volatility is deliberately zero: FRA and overnight projected
     rates are deterministic until their fixing/accrual events, then locked.
     Stochastic rate coupon projection and native cross-asset calibration are
     outside this bounded supplied-path diagnostic.

@@ -1,4 +1,4 @@
-"""Source-bound deterministic ORE reports for FRA and averaged overnight portfolios.
+"""Source-bound deterministic ORE reports for FRA and overnight portfolios.
 
 This adapter renders only the active NPV and cashflow reports from the
 independently built raw-input pricing ledger.  It also returns explicit status
@@ -19,7 +19,7 @@ import QuantLib as ql
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
     ExposureFraCashflow,
     ExposureFraPricingDiagnostic,
-    price_exposure_fra_averaged_portfolio,
+    price_exposure_fra_overnight_portfolio,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.reports.ore_cashflow import (
@@ -113,7 +113,7 @@ def _cashflow_csv(source: ExposureFraPricingDiagnostic, analytics: dict[str, Ore
             raise ExposureFraReportError("cashflow local/base present value does not reconcile")
         report_fixing = row.fixing_date
         if kind == "Floating":
-            # AverageONIndexedCoupon::fixingDate() publishes the final daily
+            # Native overnight coupon fixingDate() publishes the final daily
             # fixing, not the first accrued observation. Source pricing still
             # retains the full daily sequence and first fixing internally.
             from ingot.conventions.indices import make_index
@@ -164,7 +164,7 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
         raise ExposureFraReportError(str(exc)) from exc
     base_currency = report_request.base_currency
 
-    source = price_exposure_fra_averaged_portfolio(entrypoint)
+    source = price_exposure_fra_overnight_portfolio(entrypoint)
     if source.curve_kind != "ordinary_pricing" or source.simulation_market is not None:
         raise ExposureFraReportError("ordinary pricing basis required for deterministic reports")
     if source.market.entrypoint != entrypoint:

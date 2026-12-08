@@ -152,17 +152,9 @@ def test_tough_native_mixed_seasoned_collar(original_sources,tmp_path):
     assert _common_parity(a,b,trades)==360
 
 
-@pytest.mark.parametrize("kind,stretch,reason",[
-    ("fra",True,"floating leg must explicitly select averaged overnight"),
-])
-def test_tough_native_valid_stretched_source(original_sources,tmp_path,kind,stretch,reason):
-    """Known source gaps must fail closed until genuine full parity is supported."""
-    a,b,run,trades=_pair(original_sources,tmp_path,kind,stretch=stretch)
-    if run.returncode:
-        assert run.returncode==255 and reason in run.stdout+run.stderr
-        assert not (a/"Output/npv.csv").exists()
-        assert not (a/"Output/rawcube.csv").exists()
-        receipt=json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
-        assert not receipt["complete"] and not receipt["computed_report_files"]
-        pytest.xfail(reason)
-    _common_parity(a,b,trades)
+def test_tough_native_compounded_overnight_book(original_sources,tmp_path):
+    """Ordinary and path reports use the native compounded, not average, rate."""
+    a,b,run,trades=_pair(original_sources,tmp_path,"fra",stretch=True)
+    assert run.returncode==0,run.stdout+run.stderr
+    assert len(trades)==13
+    assert _common_parity(a,b,trades)==176

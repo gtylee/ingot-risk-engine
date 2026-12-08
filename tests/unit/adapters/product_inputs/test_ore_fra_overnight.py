@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.product_inputs.ore_fra_averaged import resolve_fra, resolve_average_leg, source_fixings
+from ingot.adapters.product_inputs.ore_fra_overnight import resolve_fra, resolve_overnight_leg, source_fixings
 from ingot.errors import UnsupportedInputError
 
 
@@ -38,16 +38,31 @@ def test_averaged_overnight_leg_uses_source_calendar_and_day_count():
         <Tenor>3M</Tenor><Calendar>UK</Calendar><Convention>MF</Convention><TermConvention>MF</TermConvention>
         <Rule>Backward</Rule><EndOfMonth>false</EndOfMonth></Rules></ScheduleData>
     </LegData>""")
-    terms=resolve_average_leg(leg)
+    terms=resolve_overnight_leg(leg)
     assert terms.currency=="GBP" and terms.index_name=="GBP-SONIA" and terms.spread==.001
+    assert terms.averaged is True
     assert len(terms.coupons)==2
     first=terms.coupons[0]
     assert first.start==date(2016,2,9) and first.end==date(2016,5,9)
     assert first.accrual==pytest.approx(90/365)
     assert first.fixing_dates==first.value_dates[:-1]
-    ET.SubElement(leg.find("FloatingLegData"),"HasSubPeriods").text="true"
+    floating=leg.find("FloatingLegData")
+    averaging=floating.find("IsAveraged")
+    averaging.text="false"
+    compound=resolve_overnight_leg(leg)
+    assert compound.averaged is False and compound.coupons==terms.coupons
+    floating.remove(averaging)
+    assert resolve_overnight_leg(leg).averaged is False
+    arrears=ET.SubElement(floating,"IsInArrears")
+    arrears.text="true"
+    assert resolve_overnight_leg(leg).coupons==terms.coupons
+    arrears.text="false"
+    with pytest.raises(UnsupportedInputError,match="in-advance"):
+        resolve_overnight_leg(leg)
+    floating.remove(arrears)
+    ET.SubElement(floating,"HasSubPeriods").text="true"
     with pytest.raises(UnsupportedInputError,match="HasSubPeriods"):
-        resolve_average_leg(leg)
+        resolve_overnight_leg(leg)
 
 
 def test_source_fixings_restrict_to_selected_index_and_reject_conflict(tmp_path):
@@ -86,14 +101,14 @@ def test_fra_duplicate_or_unrepresented_outer_economics_fails_closed(simple_fra_
 
 
 def test_averaged_swap_trade_action_fails_before_compiling_leg():
-    from ingot.adapters.product_inputs.ore_fra_averaged import resolve_average_swap
+    from ingot.adapters.product_inputs.ore_fra_overnight import resolve_overnight_swap
     trade=ET.fromstring("""
     <Trade id="other"><TradeType>Swap</TradeType>
       <Envelope><CounterParty>CP</CounterParty><NettingSetId>NS</NettingSetId><AdditionalFields/></Envelope>
       <SwapData><LegData/></SwapData><TradeActions><TradeAction><Type>Break</Type></TradeAction></TradeActions>
     </Trade>""")
     with pytest.raises(UnsupportedInputError,match="unsupported or duplicate source Swap trade fields"):
-        resolve_average_swap(trade)
+        resolve_overnight_swap(trade)
 
 
 @pytest.mark.parametrize("kinds",[

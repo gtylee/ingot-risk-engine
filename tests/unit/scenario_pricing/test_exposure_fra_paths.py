@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from ingot.adapters.ore_exposure_simulation_market import build_exposure_fra_path_curves
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_averaged_portfolio
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
 from ingot.adapters.scenario_inputs.exposure_fra_paths import (
     price_exposure_fra_supplied_paths as _price_fra_with_context,
 )
@@ -37,7 +37,7 @@ def _price_fra(source, paths, curves, models):
 
 
 def _case(fx_vol: float, count: int = 1):
-    source = price_exposure_fra_averaged_portfolio(SOURCE, simulation_market_t0=True)
+    source = price_exposure_fra_overnight_portfolio(SOURCE, simulation_market_t0=True)
     curves = build_exposure_fra_path_curves(source.market)
     dates = {source.market.asof}
     for row in source.cashflows:
@@ -85,7 +85,7 @@ def test_zero_vol_t0_fixing_payment_and_maturity():
     assert result.paid_eur[usd.trade_id][usd_pay, 0] == pytest.approx(
         same_date * paths.fx_spot[usd_pay, 0], abs=1e-8)
     with pytest.raises(ValueError, match="source-resampled"):
-        ordinary = price_exposure_fra_averaged_portfolio(SOURCE)
+        ordinary = price_exposure_fra_overnight_portfolio(SOURCE)
         _price_fra(ordinary, paths, curves, models)
 
 

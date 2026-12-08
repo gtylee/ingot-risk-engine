@@ -8,7 +8,7 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_simulation_market import (
     ExposureSimulationMarketError, build_exposure_fra_simulation_market)
-from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_averaged_portfolio
+from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
 
 
 SOURCE = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml")
@@ -40,8 +40,8 @@ def test_tenor_samples_and_log_linear_interior_preserve_distinct_source_curves()
 
 @pytest.mark.skipif(not SOURCE.is_file() or not RECORDED.is_dir(), reason="pinned ORE evidence unavailable")
 def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
-    ordinary = price_exposure_fra_averaged_portfolio(SOURCE)
-    t0 = price_exposure_fra_averaged_portfolio(SOURCE, simulation_market_t0=True)
+    ordinary = price_exposure_fra_overnight_portfolio(SOURCE)
+    t0 = price_exposure_fra_overnight_portfolio(SOURCE, simulation_market_t0=True)
     assert t0.market is not ordinary.market
     assert ordinary.curve_kind == "ordinary_pricing"
     assert ordinary.simulation_market is None
@@ -79,5 +79,5 @@ def test_simulation_adapter_rejects_other_source_and_unchanged_pricing_is_defaul
     monkeypatch.setattr(Path, "read_bytes", changed_simulation)
     with pytest.raises(ExposureSimulationMarketError, match="changed after resolution"):
         build_exposure_fra_simulation_market(market)
-    direct = price_exposure_fra_averaged_portfolio(SOURCE)
+    direct = price_exposure_fra_overnight_portfolio(SOURCE)
     assert direct.npv_base["fra1"] == pytest.approx(-1375389.0754839038, abs=1e-7)

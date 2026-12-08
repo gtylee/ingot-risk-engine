@@ -1,4 +1,4 @@
-"""Resolve simple advance-settled FRA and fixed/averaged overnight legs from raw ORE terms."""
+"""Resolve simple advance-settled FRA and fixed/averaged/compounded overnight legs from raw ORE terms."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -21,7 +21,7 @@ from ingot.errors import UnsupportedInputError
 def text(node: ET.Element, path: str) -> str:
     children=node.findall(path)
     if len(children)!=1 or not (children[0].text or "").strip():
-        raise UnsupportedInputError(f"FRA/averaged overnight source field {path!r} missing or ambiguous")
+        raise UnsupportedInputError(f"FRA/overnight source field {path!r} missing or ambiguous")
     return children[0].text.strip()
 
 
@@ -116,7 +116,7 @@ def resolve_fra(trade: ET.Element)->FraTerms:
 
 
 @dataclass(frozen=True,slots=True)
-class AverageCoupon:
+class OvernightCoupon:
     start: date
     end: date
     payment: date
@@ -126,32 +126,46 @@ class AverageCoupon:
 
 
 @dataclass(frozen=True,slots=True)
-class AverageLegTerms:
+class OvernightLegTerms:
     currency: str
     notional: float
     payer: bool
     fixed_rate: float | None
     index_name: str | None
     spread: float
-    coupons: tuple[AverageCoupon,...]
+    coupons: tuple[OvernightCoupon,...]
+    averaged: bool | None
 
 
-def resolve_average_leg(leg: ET.Element)->AverageLegTerms:
+def resolve_overnight_leg(leg: ET.Element)->OvernightLegTerms:
     if leg.attrib:
-        raise UnsupportedInputError("unsupported averaged overnight LegData attributes")
+        raise UnsupportedInputError("unsupported overnight LegData attributes")
     kind=text(leg,"LegType")
-    if kind not in {"Fixed","Floating"}:raise UnsupportedInputError("only fixed or averaged overnight swap legs supported")
+    if kind not in {"Fixed","Floating"}:raise UnsupportedInputError("only fixed or overnight swap legs supported")
     # Consume the one extra product term explicitly and validate all other
     # leg terms with the shared ordinary coupon validation. No unsupported
     # economics (principal exchange, payment lag, reset, cap/floor) are ignored.
     checked=deepcopy(leg)
+    averaged = None
     if kind=="Floating":
         floating=checked.find("FloatingLegData")
-        if floating is None or not _bool(text(floating,"IsAveraged")):
-            raise UnsupportedInputError("floating leg must explicitly select averaged overnight")
-        floating.remove(floating.find("IsAveraged"))
-        arrears=floating.findtext("IsInArrears","false")
-        if _bool(arrears):raise UnsupportedInputError("averaged overnight in-arrears fixing is unsupported")
+        if floating is None:
+            raise UnsupportedInputError("overnight floating leg data is required")
+        # Native defaults IsAveraged=false and overnight IsInArrears=true.
+        # In-advance means a different rate-computation period, not merely a
+        # fixing-lag change. Only the current coupon's computation period is
+        # represented here.
+        flags=floating.findall("IsAveraged")
+        if len(flags)>1 or any(node.attrib or len(node) for node in flags):
+            raise UnsupportedInputError("invalid or ambiguous overnight averaging flag")
+        averaged=_bool(text(floating,"IsAveraged")) if flags else False
+        if flags:
+            floating.remove(flags[0])
+        arrears=floating.findall("IsInArrears")
+        if len(arrears)>1 or any(node.attrib or len(node) for node in arrears):
+            raise UnsupportedInputError("invalid or ambiguous overnight arrears flag")
+        if arrears and not _bool(text(floating,"IsInArrears")):
+            raise UnsupportedInputError("overnight in-advance computation period is unsupported")
     try:validate_leg(checked)
     except UnsupportedTradeTerm as error:raise UnsupportedInputError(str(error)) from error
     currency=text(leg,"Currency").upper()
@@ -160,7 +174,7 @@ def resolve_average_leg(leg: ET.Element)->AverageLegTerms:
     if notional<=0:raise UnsupportedInputError("swap notional must be positive")
     day_count=day_counter(text(leg,"DayCounter"))
     rules=leg.find("./ScheduleData/Rules")
-    if rules is None:raise UnsupportedInputError("averaged leg requires rule-based schedule")
+    if rules is None:raise UnsupportedInputError("overnight leg requires rule-based schedule")
     start,end=_date(rules,"StartDate"),_date(rules,"EndDate")
     if end<=start:raise UnsupportedInputError("invalid swap schedule range")
     calendar=_calendar(text(rules,"Calendar"))
@@ -183,38 +197,38 @@ def resolve_average_leg(leg: ET.Element)->AverageLegTerms:
         floating=leg.find("FloatingLegData")
         name=text(floating,"Index"); index=make_index(name)
         if not isinstance(index,ql.OvernightIndex) or resolve_index(name).currency!=currency:
-            raise UnsupportedInputError("averaged floating leg requires matching overnight index currency")
+            raise UnsupportedInputError("overnight floating leg requires matching overnight index currency")
         spread=float(floating.findtext("./Spreads/Spread","0"))
         lag=int(text(floating,"FixingDays"))
-        if lag<0 or not isfinite(spread):raise UnsupportedInputError("averaged overnight spread/fixing lag invalid")
+        if lag<0 or not isfinite(spread):raise UnsupportedInputError("overnight spread/fixing lag invalid")
     coupons=[]
     for left,right in zip(tuple(schedule),tuple(schedule)[1:]):
         payment=calendar.adjust(right,payment_convention)
         accrual=float(day_count.yearFraction(left,right))
-        if accrual<=0:raise UnsupportedInputError("invalid averaged swap accrual")
+        if accrual<=0:raise UnsupportedInputError("invalid overnight swap accrual")
         values=();fixings=()
         if index is not None:
             index_calendar=index.fixingCalendar()
             grid=tuple(ql.Schedule(left,right,ql.Period(1,ql.Days),index_calendar,
                                   ql.Following,ql.Following,ql.DateGeneration.Backward,False))
-            # Native AverageONIndexedCoupon uses these accrual-boundary value
-            # dates. Reject mismatched calendars until truncation is supported.
+            # Both native overnight coupon families use these accrual-boundary
+            # value dates in their supported in-arrears configuration. Reject mismatched calendars until truncation is supported.
             if grid[0]!=left or grid[-1]!=right:
-                raise UnsupportedInputError("averaged coupon accrual endpoints must be index business days")
+                raise UnsupportedInputError("overnight coupon accrual endpoints must be index business days")
             values=tuple(_py(value) for value in grid)
             fixings=tuple(_py(index_calendar.advance(value,-lag,ql.Days,ql.Preceding)) for value in grid[:-1])
-        coupons.append(AverageCoupon(_py(left),_py(right),_py(payment),accrual,values,fixings))
-    return AverageLegTerms(currency,notional,payer,fixed_rate,name,spread,tuple(coupons))
+        coupons.append(OvernightCoupon(_py(left),_py(right),_py(payment),accrual,values,fixings))
+    return OvernightLegTerms(currency,notional,payer,fixed_rate,name,spread,tuple(coupons),averaged)
 
 
-def resolve_average_swap(trade: ET.Element):
+def resolve_overnight_swap(trade: ET.Element):
     _validate_trade_envelope(trade,"Swap","SwapData")
     data=trade.find("SwapData")
     if data is None or not len(data) or any(child.tag!="LegData" for child in data):
-        raise UnsupportedInputError("averaged swap requires explicit simple LegData")
-    legs=tuple(resolve_average_leg(leg) for leg in data)
+        raise UnsupportedInputError("overnight swap requires explicit simple LegData")
+    legs=tuple(resolve_overnight_leg(leg) for leg in data)
     if len({leg.currency for leg in legs})!=1:
-        raise UnsupportedInputError("averaged swap must be same-currency; use CCS adapter for cross-currency")
+        raise UnsupportedInputError("overnight swap must be same-currency; use CCS adapter for cross-currency")
     return legs
 
 
