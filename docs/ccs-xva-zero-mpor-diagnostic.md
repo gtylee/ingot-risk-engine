@@ -349,3 +349,59 @@ next decisive comparison is a full-precision native alpha/parameter dump and
 a same-QuantLib calibration replay on the exact source-selected market. No
 state-derived fit, parameter adjustment or tolerance change was made, and no
 native outputs were fed back into INGOT.
+
+## Full-precision calibration follow-up
+
+The existing native log does not contain a higher-precision alpha source. The
+EUR calibration rows call `getCalibrationDetails()` in pinned
+`OREData/ored/model/utilities.cpp`; it evaluates the model alpha just before
+each expiry, then writes it with `std::setprecision(6)`. For this piecewise
+constant schedule those observations identify the segment alpha, but only to
+six significant digits. The successful `LgmBuilder` path labels a second
+identical calibration-details table “Parameter details”; it does not emit the
+full parameter vector. The generated `todaysmarketcalibration.csv` has no LGM
+alpha fields. Thus the values in the earlier table remain rounded native
+observations, not full-precision fitted parameters.
+
+The EUR fit uses the same 11 source expiries from 1Y through 19Y. ORE resolves
+the model under the `collateral_inccy` calibration configuration; its log
+shows `SwaptionVol(EUR)` falling back to the `default` configuration. The
+first helper is 1Y×19Y, ATM, `Euribor6M`, Actual/360, with zero shift. The
+native target vols run from `0.0078458` at 1Y×19Y through `0.00725677` at
+19Y×1Y; model and market prices agree at the printed precision and reported
+EUR calibration RMSE is `8.99339e-14`. INGOT uses the same source-selected
+quotes and expiry schedule; its independent 55-instrument cross-currency
+basket reprices its targets with maximum price residual `1.64e-13`. The
+available source and report records show no helper-date, index, quote,
+curve-role, or target-price mismatch at their published precision. They do
+not establish that the two optimizers or QuantLib versions produce identical
+parameter doubles.
+
+The remaining alpha differences are concentrated at the terminal segment.
+For the first ten segments, the maximum absolute difference between the
+six-digit ORE values and INGOT QL 1.44 is `1.25651e-5` (`0.1175%` of the
+native logged value). The terminal segment differs by `2.04709e-4` (`2.2848%`);
+the all-segment RMS absolute difference is `6.23244e-5`. Because ORE's
+printed values are rounded, these figures are comparisons to rounded
+observations and should not be read as exact parameter errors.
+
+I checked whether the existing ORE 1.8.15 / QuantLib 1.41 executable could
+provide the missing precision without rebuilding it. Its Mach-O executable
+and libraries contain no DWARF debug information (`dwarfdump --debug-info`
+reports empty sections). A debugger breakpoint by the scenario-generator
+symbol did not resolve within about 50 seconds, so no additional native
+process was launched and no fitted values were extracted from scenario output.
+The existing QL 1.41 binary is therefore
+not a usable same-library calibration harness by itself. No QL 1.41 Python
+binding or standalone calibration harness is present in the available
+environment.
+
+There is no source-derived correction supported by this evidence. The bounded
+next experiment is a temporary, source-identical ORE diagnostic that prints
+the EUR parameter values at full precision, plus an INGOT calibration replay
+against the same basket compiled with the pinned QL 1.41 libraries. Comparing
+that fit with the existing QL 1.44 fit would separate library-version effects
+from calibration-engine differences without using path states to fit
+parameters. This requires a diagnostic build or harness linked to the pinned
+QL 1.41 libraries. This follow-up did not modify model code or numerical
+tolerances.
