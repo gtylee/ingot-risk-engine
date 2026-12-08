@@ -339,3 +339,51 @@ captured native 243-date states, RMSE remained 5.24e-13 (EUR),
 1.93e-14 (USD), 7.06e-15 (GBP), 1.46e-13 (CHF), 1.55e-13 (JPY);
 maximum state difference 1.11e-12. IR/FX fit residuals remain at
 1.11e-16/4.44e-16, with regular non-stub calibration unaffected.
+
+For the comparable supported subset, the Bermudan standalone CVA is
+EUR 96,169.36 versus native EUR 96,168.00 (EUR 1.36, 0.00142%).
+CPTY_A's six-trade partial netting CVA is EUR 298,649.52 versus
+EUR 298,648.55 on the exact same native rawcube subset (EUR 0.965,
+0.00032%). Both calculations use the selected raw source hazard/recovery
+and native right-endpoint deflated EPE convention. Maximum aggregate
+Bermudan deflated EPE difference is EUR 139.21. This supports economic
+acceptance of the whole-coupon physical Bermudan slice, not strict path
+rounding or acceptance of the full original swaption portfolio.
+
+### Contractual-date broken-coupon and exercise-fee payments
+
+The separate contractual-date independent path route now accepts parsed
+source `MidCouponExercise=true` terms for the physical fixed/Ibor
+European/Bermudan slice. The same explicit QuantExt broken-coupon rule
+is used by both engines: move the eligible end cutoff backwards by
+the configured business-day notice period, then clip
+`(couponEnd - notice - noticeDays/365.25)/(couponEnd - couponStart)`
+on the declared model clock. Preserve the original QL coupon accrual
+(including reference-period stubs), fixing and payment dates; multiply
+its original amount by the participation ratio rather than creating
+a new index fixing at the exercise date. All retained stochastic
+fixings must be represented on the event grid. If a retained fixing
+precedes the notice it is included in the policy information state
+(one stochastic known fixing per event is currently supported).
+
+Both the exercise comparison and delivered coupon ledger use that
+same participation per event. A signed delayed exercise rebate is
+included in the exercise comparison, tracked as a pending amount
+after exercise, paid once on its own fee settlement date, then
+removed from marks. This avoids treating an exercise penalty as a
+continuing fee or losing it in the delivered swap. The common source
+exposure ledger already consumes the resulting paid coupon and fee
+arrays. A callable's unmodified live swap plus signed option also
+preserves the unexercised coupon portion.
+
+Independent parsed-contract tests move a notice into a live coupon,
+verify the prorated amount using the original named-index fixing and
+explicit day-count formula, check the short option's EUR 10,000 fee
+receipt appears exactly once, and verify that a high first penalty
+forces a two-notice broken-coupon Bermudan to exercise at the second
+notice with only the second fee and its retained payments.
+These prove contractual-date policy and ledger mechanics, not exact
+native observation wrapper delivery (which lacks these prorated
+coupon/fee ledger semantics). The old deterministic Gaussian1d
+whole-coupon API continues to reject mid-coupon terms. Cash-settled,
+American and arbitrary partial-notional exercise remain outside scope.

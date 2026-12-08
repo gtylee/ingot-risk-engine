@@ -96,6 +96,7 @@ def _pricing_spec(
     *,
     long: bool,
     calendar_resolver: Callable[[str], ql.Calendar],
+    allow_mid_coupon: bool = False,
 ) -> BermudanSwaptionSpec:
     if not isinstance(terms, ExerciseLifecycleTerms):
         raise ValueError("resolved ExerciseLifecycleTerms are required")
@@ -111,7 +112,7 @@ def _pricing_spec(
         raise ValueError("pre-exercise European/Bermudan terms cannot carry an as-of exercise clamp")
     if terms.option_payment_dates != terms.exercise_dates:
         raise ValueError("custom option payment dates are unsupported by the physical GSR slice")
-    if terms.mid_coupon_exercise:
+    if terms.mid_coupon_exercise and not allow_mid_coupon:
         raise ValueError("mid-coupon exercise is unsupported by the whole-coupon GSR slice")
     if terms.notice_period.unit != "D":
         raise ValueError("the GSR notice adapter supports day periods only")

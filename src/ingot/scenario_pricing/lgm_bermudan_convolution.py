@@ -14,15 +14,8 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
+from ingot.scenario_pricing.exercise_coupon_fraction import coupon_fraction
 from ingot.scenario_pricing.lgm_swap_paths import LgmSwapPathBindings, _index_period
-
-
-def coupon_fraction(*, start: float, end: float, notice: float, notice_days: int) -> float:
-    """Native NumericLgmMultiLegOptionEngine's clipped broken-coupon ratio."""
-    if (not all(map(isfinite, (start,end,notice))) or end <= start
-            or type(notice_days) is not int or notice_days < 0):
-        raise ValueError("ordered coupon times and nonnegative notice lag required")
-    return max(0., min(1., (end-notice-notice_days/365.25)/(end-start)))
 
 
 def _curve_discount(times, log_nodes, maturity):

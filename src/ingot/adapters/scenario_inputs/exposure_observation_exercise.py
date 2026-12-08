@@ -134,8 +134,8 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 item = resolve_ore_physical_exercise_trade(trade, asof=asof, **resolver)
                 if item.terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
                     raise ValueError("native observation lane requires physical European or Bermudan")
-                if item.terms.exercise_fees:
-                    raise ValueError("fee/penalty delivery not represented by native observation wrapper")
+                if item.terms.mid_coupon_exercise or item.terms.exercise_fees:
+                    raise ValueError("broken-coupon/fee delivery not represented by native observation wrapper; use contractual-date route")
                 if item.terms.notice_period.unit != "D":
                     raise ValueError("native observation exercise requires explicit day-based notice lag")
                 u = item.underlying

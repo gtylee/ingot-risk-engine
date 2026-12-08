@@ -57,8 +57,8 @@ def resolve_ore_physical_exercise_trade(
         raise ValueError("only physical OTC exercise is supported")
     if terms.style not in {ExerciseStyle.EUROPEAN, ExerciseStyle.BERMUDAN}:
         raise ValueError("American/non-European/Bermudan exercise is outside this source slice")
-    if terms.mid_coupon_exercise or terms.automatic_exercise or terms.payoff_at_expiry:
-        raise ValueError("mid-coupon, automatic or expiry-following exercise is unsupported")
+    if terms.automatic_exercise or terms.payoff_at_expiry:
+        raise ValueError("automatic or expiry-following exercise is unsupported")
     if terms.notice_dates[0] <= asof:
         raise ValueError("exercise history is required for notice at or before valuation date")
     long_short = option.findtext("LongShort")

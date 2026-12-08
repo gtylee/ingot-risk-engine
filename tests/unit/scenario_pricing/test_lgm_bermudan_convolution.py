@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 from ingot.domain.cashflows import CashflowSpec
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
-from ingot.scenario_pricing.lgm_bermudan_convolution import coupon_fraction, native_bermudan_continuation
+from ingot.scenario_pricing.lgm_bermudan_convolution import native_bermudan_continuation
+from ingot.scenario_pricing.exercise_coupon_fraction import coupon_fraction
 from ingot.simulation.lgm import LGM1F, LGMParams
 
 

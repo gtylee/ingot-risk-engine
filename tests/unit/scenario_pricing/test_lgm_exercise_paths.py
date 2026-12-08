@@ -469,9 +469,6 @@ def test_pathwise_route_rejects_unsupported_lifecycle_terms():
         price_lgm_exercise_paths(spec.underlying, replace(
             terms, settlement=ExerciseSettlement.CASH,
             settlement_method=SettlementMethod.PAR_YIELD_CURVE), **arguments)
-    with pytest.raises(ValueError, match="mid-coupon exercise is unsupported"):
-        price_lgm_exercise_paths(spec.underlying,
-                                 replace(terms, mid_coupon_exercise=True), **arguments)
     with pytest.raises(ValueError, match="automatic-exercise terms"):
         price_lgm_exercise_paths(spec.underlying,
                                  replace(terms, automatic_exercise=True), **arguments)
@@ -492,3 +489,85 @@ def test_pathwise_route_rejects_unsupported_lifecycle_terms():
                        fee_settlement_reference=FeeSettlementReference.NOTICE_DATE)
     with pytest.raises(ValueError, match="European or Bermudan"):
         price_lgm_exercise_paths(spec.underlying, american, **arguments)
+
+
+
+def test_broken_coupon_exercise_preserves_original_fixing_payment_and_fee_ledger():
+    # Move the first exercise from the swap start into both live coupon periods.
+    root = ET.fromstring(_trim_first_event())
+    trade = root.find("./Trade")
+    option = trade.find("./CallableSwapData/OptionData")
+    option.find("./ExerciseDates/ExerciseDate").text = "2035-11-15"
+    ET.SubElement(option, "PayOffAtExpiry").text = "false"
+    spec, whole_terms, _ = _source(ET.tostring(root))
+    ET.SubElement(option, "MidCouponExercise").text = "true"
+    from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_physical_exercise_trade
+    resolved = resolve_ore_physical_exercise_trade(trade, asof=ASOF,
+        calendar_resolver=CALENDARS.__getitem__, day_counter_resolver=DAY_COUNTERS.__getitem__,
+        index_resolver=INDICES.__getitem__)
+    terms = resolved.terms
+    assert terms.mid_coupon_exercise
+    assert terms.notice_dates == whole_terms.notice_dates
+    market = _market(spec, terms, paths=2)
+    kwargs=dict(trade_id="broken-coupon",long=False,market=market,
+        projection_index="EUR-EURIBOR-3M",calendar_resolver=CALENDARS.__getitem__)
+    result=price_lgm_exercise_paths(spec.underlying,terms,**kwargs)
+    whole=price_lgm_exercise_paths(spec.underlying,whole_terms,**kwargs)
+    assert result.exercise_event_by_path == (0,0)
+    assert whole.exercise_event_by_path == (0,0)
+    fixed, floating = _schedules(spec.underlying,allow_resolved=True)
+    legs=coupon_legs(build_nonstandard_swap(spec.underlying,fixed,floating))
+    first=legs[1][0]
+    py=lambda q: date(q.year(),q.month(),q.dayOfMonth())
+    qfix=spec.underlying.index.fixingDate(floating[0])
+    fixing=py(qfix)
+    value=spec.underlying.index.valueDate(qfix)
+    maturity=spec.underlying.index.maturityDate(value)
+    rate=market.forward_rate("EUR-EURIBOR-3M",fixing,py(value),py(maturity),
+        spec.underlying.index.dayCounter().yearFraction(value,maturity))
+    start,end=py(first.accrualStartDate()),py(first.accrualEndDate())
+    notice=terms.notice_dates[0]
+    # Independent formula, model ACT/365F, and source approximate notice lag.
+    fraction=((end-notice).days/365-2/365.25)/((end-start).days/365)
+    assert 0 < fraction < 1
+    payment=py(first.date())
+    row=result.dates.index(payment)
+    np.testing.assert_allclose(result.paid_coupon_cashflows[row],
+        first.nominal()*first.accrualPeriod()*rate*fraction, rtol=0,atol=1e-8)
+    np.testing.assert_array_equal(whole.paid_coupon_cashflows[row],0.)
+    fee_row=result.dates.index(terms.fee_payment_dates[0])
+    # Short option receives the holder's penalty.
+    np.testing.assert_allclose(result.paid_fee_cashflows[fee_row],10_000.,atol=1e-10)
+    assert np.count_nonzero(result.paid_fee_cashflows[:,0]) == 1
+    assert np.all(result.pending_fee_marks[fee_row:]==0)
+
+
+
+def test_two_broken_coupon_notices_high_first_penalty_selects_later_event():
+    root=ET.fromstring(FIXTURE.read_bytes())
+    trade=root.find("./Trade")
+    option=trade.find("./CallableSwapData/OptionData")
+    dates=option.find("ExerciseDates")
+    for node in list(dates)[2:]: dates.remove(node)
+    dates[0].text="2035-11-15"
+    dates[1].text="2036-11-17"
+    fees=option.find("ExerciseFees")
+    for f in list(fees): fees.remove(f)
+    ET.SubElement(fees,"ExerciseFee",{"type":"Absolute"}).text="100000000"
+    ET.SubElement(fees,"ExerciseFee",{"type":"Absolute","startDate":"2036-01-01"}).text="10000"
+    ET.SubElement(option,"PayOffAtExpiry").text="false"
+    spec,_,_=_source(ET.tostring(root))
+    ET.SubElement(option,"MidCouponExercise").text="true"
+    terms=resolve_ore_exercise_terms(option,asof=ASOF,calendar_resolver=CALENDARS.__getitem__)
+    market=_market(spec,terms,paths=4)
+    marks=price_lgm_exercise_paths(spec.underlying,terms,trade_id="two-broken-coupons",long=False,
+        market=market,projection_index="EUR-EURIBOR-3M",calendar_resolver=CALENDARS.__getitem__)
+    assert marks.exercise_event_by_path == (1,1,1,1)
+    assert "broken_coupon" in marks.scope
+    first_notice_row=marks.dates.index(terms.notice_dates[0])
+    second_notice_row=marks.dates.index(terms.notice_dates[1])
+    second_fee_row=marks.dates.index(terms.fee_payment_dates[1])
+    assert np.all(marks.paid_coupon_cashflows[:second_notice_row]==0)
+    assert np.all(marks.paid_fee_cashflows[:second_fee_row]==0)
+    np.testing.assert_array_equal(marks.paid_fee_cashflows[second_fee_row],10_000.)
+    assert np.all(marks.remaining_obligation_marks[first_notice_row:second_notice_row]==0)
