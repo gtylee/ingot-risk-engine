@@ -136,10 +136,12 @@ def _settings(simulation_xml: Path) -> tuple[dict[str, tuple[tuple[str, ql.Perio
 
 
 def _curve_grid(market: BuiltMarket, currency: str,
-                tenors: tuple[tuple[str, ql.Period], ...]) -> OREDiscountCurveGrid:
+                tenors: tuple[tuple[str, ql.Period], ...],
+                pillar_dates: Mapping[str, ql.Date] | None = None) -> OREDiscountCurveGrid:
     source = market.discount_curves[currency]
     asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
-    dates = tuple(asof + period for _name, period in tenors)
+    dates = tuple(pillar_dates[name] if pillar_dates is not None else asof + period
+                  for name, period in tenors)
     dc = source.dayCounter()
     times = tuple(dc.yearFraction(asof, item) for item in dates)
     if any(not isfinite(t) or t <= 0 for t in times) or any(
@@ -165,16 +167,23 @@ def ore_discount_zero_rate(state: ORESensitivityMarket, currency: str, tenor: st
 def build_ore_sensitivity_market(simulation_xml: Path,
                                  source_market: BuiltMarket, *,
                                  curve_coupon_mode: bool,
-                                 required_index_names: Sequence[str]) -> ORESensitivityMarket:
+                                 required_index_names: Sequence[str],
+                                 aligned_discount_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
+                                 aligned_index_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
+                                 ) -> ORESensitivityMarket:
     """Resample selected pricing curves on ORE's configured simulation grid.
 
     ORE's ScenarioSimMarket uses unadjusted ``asof + tenor`` dates, computes
     each currency's times with that source curve's day counter, and rebuilds
     log-linear discount curves with TARGET as the discount calendar. Index
     curves use the selected index's source forwarding term structure, its
-    day-counter clock, and its fixing calendar. Source term structures are
-    sampled at the market as-of under the configured curve coupon policy.
+    day-counter clock, and its fixing calendar. If the ORE par-helper
+    configuration aligns pillars, explicit latest-relevant dates replace
+    nominal dates but keep the shift labels. Source term structures are
+    sampled under the configured curve coupon policy at market as-of.
     """
+    aligned_discount_dates = aligned_discount_dates or {}
+    aligned_index_dates = aligned_index_dates or {}
     if not isinstance(curve_coupon_mode, bool):
         raise UnsupportedSensitivityError("ORE sensitivity market needs an explicit curve coupon policy")
     if isinstance(required_index_names, (str, bytes)):
@@ -201,7 +210,11 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                 if not tenors:
                     raise UnsupportedSensitivityError(
                         f"ORE sensitivity market has no configured grid for discount curve {currency!r}")
-                grid = _curve_grid(source_market, currency, tenors)
+                if currency in aligned_discount_dates:
+                    # Aligned native grid consists of the par-helper pillars;
+                    # keep the nominal shift labels in that same order.
+                    tenors = tuple((label, ql.Period(label)) for label in aligned_discount_dates[currency])
+                grid = _curve_grid(source_market, currency, tenors, aligned_discount_dates.get(currency))
                 grids[currency] = grid
                 curves[currency] = sensitivity_discount_curve(
                     source_market.asof, grid.dates, grid.discounts, grid.day_counter,
@@ -228,8 +241,10 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                 except (RuntimeError, ValueError) as exc:
                     raise UnsupportedSensitivityError(
                         f"ORE sensitivity index {index_name!r} has unsupported conventions") from exc
+                if index_name in aligned_index_dates:
+                    tenors = tuple((label, ql.Period(label)) for label in aligned_index_dates[index_name])
                 grid = _index_curve_grid(source_market, index_name, source,
-                                         index.fixingCalendar(), tenors)
+                                         index.fixingCalendar(), tenors, aligned_index_dates.get(index_name))
                 index_grids[index_name] = grid
                 forwarding_curves[index_name] = sensitivity_discount_curve(
                     source_market.asof, grid.dates, grid.discounts, grid.day_counter,
@@ -258,9 +273,7 @@ def bump_ore_discount_curve(state: ORESensitivityMarket,
         raise UnsupportedSensitivityError("ORE discount-curve bump does not resolve to a selected grid node")
     if any(tenor not in grid.tenors for tenor in bump.shift_tenors):
         raise UnsupportedSensitivityError("ORE shift tenors are not a subset of the selected simulation grid")
-    asof = ql.Date(state.market.asof.day, state.market.asof.month, state.market.asof.year)
-    shift_times = tuple(grid.day_counter.yearFraction(asof, asof + ql.Period(tenor))
-                        for tenor in bump.shift_tenors)
+    shift_times = tuple(grid.times[grid.tenors.index(tenor)] for tenor in bump.shift_tenors)
     if any(not isfinite(t) or t <= 0 for t in shift_times):
         raise UnsupportedSensitivityError("ORE discount-curve shift has an invalid curve clock")
     if any(not isfinite(x) for x in shift_times) or any(b <= a for a, b in zip(shift_times, shift_times[1:])):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from math import exp, isfinite, log
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Mapping
 
 import QuantLib as ql
 
@@ -41,9 +41,11 @@ class OREIndexCurveBump:
 
 def _index_curve_grid(market: BuiltMarket, index: str, source: ql.YieldTermStructure,
                       fixing_calendar: ql.Calendar,
-                      tenors: tuple[tuple[str, ql.Period], ...]) -> OREIndexCurveGrid:
+                      tenors: tuple[tuple[str, ql.Period], ...],
+                      pillar_dates: Mapping[str, ql.Date] | None = None) -> OREIndexCurveGrid:
     asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
-    dates = tuple(asof + period for _name, period in tenors)
+    dates = tuple(pillar_dates[name] if pillar_dates is not None else asof + period
+                  for name, period in tenors)
     day_counter = source.dayCounter()
     times = tuple(day_counter.yearFraction(asof, item) for item in dates)
     if any(not isfinite(time) or time <= 0 for time in times) or any(
@@ -82,9 +84,7 @@ def bump_ore_index_curve(state: ORESensitivityMarket,
     if any(tenor not in grid.tenors for tenor in bump.shift_tenors):
         raise UnsupportedSensitivityError(
             "ORE index shift tenors are not a subset of the selected simulation grid")
-    asof = ql.Date(state.market.asof.day, state.market.asof.month, state.market.asof.year)
-    shift_times = tuple(grid.day_counter.yearFraction(asof, asof + ql.Period(tenor))
-                        for tenor in bump.shift_tenors)
+    shift_times = tuple(grid.times[grid.tenors.index(tenor)] for tenor in bump.shift_tenors)
     if any(not isfinite(time) or time <= 0 for time in shift_times) or any(
             later <= earlier for earlier, later in zip(shift_times, shift_times[1:])):
         raise UnsupportedSensitivityError("ORE index-curve shift tenors have an invalid curve clock")

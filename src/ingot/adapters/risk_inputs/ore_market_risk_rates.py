@@ -4,8 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
+from types import MappingProxyType
 
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.risk_inputs.ore_market import (
     RawPricingSensitivity, _coupon_policy, _verify_layout,
 )
@@ -20,6 +22,7 @@ from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveBump, bump_ore_index_curve, ore_index_zero_rate,
 )
 from ingot.domain import RunRequest, Swap
+from ingot.adapters.risk_inputs.ore_par_instruments import resolve_par_instruments, par_quotes_and_pillars
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
 from ingot.market_graph.cache import stable_digest
@@ -27,7 +30,17 @@ from ingot.pricing import price
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
+from ingot.sensitivity.par_conversion import ParJacobian, extract_par_jacobian, convert_zero_to_par
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+
+
+@dataclass(frozen=True, slots=True)
+class MarketRiskRatesParResult:
+    """Selected configured rate par quotes, Jacobian and first-order P&L."""
+
+    base_rates: Mapping[RiskFactorKey, float]
+    jacobian: ParJacobian
+    delta_pnl: Mapping[RiskFactorKey, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +49,7 @@ class MarketRiskRateNodeRepricing:
 
     pricing: RawPricingSensitivity
     sensitivity_market: ORESensitivityMarket
+    par: MarketRiskRatesParResult | None = None
 
 
 def reprice_market_risk_rate_nodes(
@@ -49,6 +63,9 @@ def reprice_market_risk_rate_nodes(
     trade_ids: Sequence[str],
     simulation_market_file: Path,
     cross_pairs: Sequence[tuple[RiskFactorKey, RiskFactorKey]] = (),
+    sensitivity_file: Path | None = None,
+    align_pillars: bool = False,
+    par_sensitivity: bool = False,
 ) -> MarketRiskRateNodeRepricing:
     """Reprice selected swaps on configured discount and projection nodes.
 
@@ -70,6 +87,12 @@ def reprice_market_risk_rate_nodes(
             or set(trade_map) != set(selected_trades)
             or any(not isinstance(trade_map[item], Swap) for item in selected_trades)):
         raise UnsupportedSensitivityError("selected MarketRisk rates-node scope is incomplete")
+    if not isinstance(align_pillars, bool) or not isinstance(par_sensitivity, bool):
+        raise UnsupportedSensitivityError("explicit sensitivity alignment and par flags required")
+    if par_sensitivity and (len({shift.currency for shift in specs}) != 1 or any(
+            shift.kind != "absolute" or shift.scheme != "forward" for shift in specs)):
+        raise UnsupportedSensitivityError(
+            "bounded par conversion requires single-currency absolute forward shifts")
     for shift in specs:
         _verify_layout(shift, registry, layout_version)
 
@@ -78,9 +101,23 @@ def reprice_market_risk_rate_nodes(
     with coupon_mode(curves_at_par):
         snapshot = load_market_snapshot(request, risk_factor_keys=tuple(shift.key for shift in specs))
         source_market = build_market_from_snapshot(request, snapshot)
+        discount_dates, index_dates = {}, {}
+        instruments = ()
+        if align_pillars or par_sensitivity:
+            if sensitivity_file is None:
+                raise UnsupportedSensitivityError("aligned sensitivity grid requires par instrument config")
+            instruments = resolve_par_instruments(
+                sensitivity_file, request.conventions_file, specs, source_market.index_overrides)
+        if align_pillars:
+            _, pillar_dates = par_quotes_and_pillars(instruments, source_market,
+                                                    at_par=use_at_par, value=False)
+            for instrument in instruments:
+                mapping = discount_dates if instrument.key.kind == "DISCOUNT_CURVE" else index_dates
+                mapping.setdefault(instrument.key.qualifier, {})[instrument.tenor] = pillar_dates[instrument.key]
         sensitivity_market = build_ore_sensitivity_market(
             simulation_market_file, source_market, curve_coupon_mode=curves_at_par,
-            required_index_names=_selected_projection_dependencies(request, selected_trades))
+            required_index_names=_selected_projection_dependencies(request, selected_trades),
+            aligned_discount_dates=discount_dates, aligned_index_dates=index_dates)
 
     shift_tenors: dict[tuple[str, str], tuple[str, ...]] = {}
     base_values: dict[RiskFactorKey, float] = {}
@@ -138,9 +175,7 @@ def reprice_market_risk_rate_nodes(
                                       tuple(sorted((key.kind, key.qualifier, value)
                                                    for key, value in base_values.items()))))
 
-    def evaluate(factor_values: Mapping[RiskFactorKey, float]) -> ScenarioValuation:
-        if dict(factor_values) == base_values:
-            return ScenarioValuation(base_npv, base_fingerprint, rebuilt=1)
+    def scenario_state(factor_values: Mapping[RiskFactorKey, float]) -> ORESensitivityMarket:
         scenario = sensitivity_market
         for shift in specs:
             old = base_values[shift.key]
@@ -161,6 +196,12 @@ def reprice_market_risk_rate_nodes(
                 scenario = bump_ore_index_curve(scenario, OREIndexCurveBump(
                     name or "", shift.key.coordinate_value(coordinate_name) or "",
                     shift_tenors[(kind, name or "")], bump_size, shift.kind, direction))
+        return scenario
+
+    def evaluate(factor_values: Mapping[RiskFactorKey, float]) -> ScenarioValuation:
+        if dict(factor_values) == base_values:
+            return ScenarioValuation(base_npv, base_fingerprint, rebuilt=1)
+        scenario = scenario_state(factor_values)
         fingerprint = stable_digest((base_fingerprint,
                                      tuple(sorted((key.kind, key.qualifier, value)
                                                   for key, value in factor_values.items()))))
@@ -170,9 +211,30 @@ def reprice_market_risk_rate_nodes(
         shifts=specs, base_values=base_values, compute_gamma=compute_gamma,
         evaluate=evaluate, cross_pairs=cross_pairs,
     )
+    par_result = None
+    if par_sensitivity:
+        selected = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+
+        def par_quotes(nodes: Mapping[RiskFactorKey, float]) -> Mapping[RiskFactorKey, float]:
+            values, _ = par_quotes_and_pillars(
+                instruments, scenario_state(nodes).market, at_par=use_at_par)
+            return values
+
+        keys = tuple(base_values)
+        raw_shifts = {factor.shift.key: factor.actual_shift for factor in scenario_result.factors}
+        par_shifts = {factor.shift.key: factor.target_shift for factor in scenario_result.factors}
+        zero_pnl = {factor.shift.key: factor.delta_pnl for factor in scenario_result.factors}
+        jacobian = extract_par_jacobian(
+            base_values, keys, raw_shifts, par_quotes, registry,
+            selected_market=selected, difference_scheme="forward")
+        pnl = convert_zero_to_par(jacobian, registry, zero_pnl, raw_shifts, par_shifts,
+                                  selected_market=selected)
+        par_result = MarketRiskRatesParResult(
+            MappingProxyType(dict(par_quotes(base_values))), jacobian, MappingProxyType(pnl))
     return MarketRiskRateNodeRepricing(
         RawPricingSensitivity(request.context.asof, request.context.base_currency,
-                              selected_trades, scenario_result), sensitivity_market)
+                              selected_trades, scenario_result), sensitivity_market, par_result)
 
 
-__all__ = ["MarketRiskRateNodeRepricing", "reprice_market_risk_rate_nodes"]
+__all__ = ["MarketRiskRateNodeRepricing", "MarketRiskRatesParResult",
+           "reprice_market_risk_rate_nodes"]

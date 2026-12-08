@@ -2,7 +2,8 @@
 
 Native and INGOT run from separate raw-input copies, and no archived output
 is available to the INGOT request. The native request changes only portfolio
-selection and two analytic controls unrelated to raw node risk.
+selection and unrelated curves-reporting control. Each comparison preserves
+the same parSensitivity flag in both raw-input copies.
 """
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ import csv
 from io import BytesIO
 import os
 from pathlib import Path
+
+import numpy as np
 import shutil
 import subprocess
 import tarfile
@@ -57,10 +60,9 @@ def _scope_native(case: Path) -> None:
     tree.write(portfolio, encoding="utf-8")
     entrypoint = case / "Input/ore_sensi.xml"
     tree = ET.parse(entrypoint)
-    # Keep original sensitivity model, market selector, instruments and shifts.
-    # Avoid work on unrelated curves reporting and par/Jacobian output.
+    # Keep original sensitivity model, par control, market selector,
+    # instruments and shifts. Avoid unrelated curves reporting.
     tree.find("./Analytics/Analytic[@type='curves']/Parameter[@name='active']").text = "N"
-    tree.find("./Analytics/Analytic[@type='sensitivity']/Parameter[@name='parSensitivity']").text = "N"
     tree.write(entrypoint, encoding="utf-8")
 
 
@@ -69,9 +71,17 @@ def _rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(stream))
 
 
+def _set_par_flag(entrypoint: Path, enabled: bool) -> None:
+    tree = ET.parse(entrypoint)
+    tree.find("./Analytics/Analytic[@type='sensitivity']/Parameter[@name='parSensitivity']").text = (
+        "Y" if enabled else "N")
+    tree.write(entrypoint, encoding="utf-8")
+
+
 @pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
                     reason="set INGOT_NATIVE_ORACLE=1 for a selective fresh native risk comparison")
-def test_original_market_risk_rates_against_fresh_native(tmp_path):
+@pytest.mark.parametrize("par_enabled", [False, True])
+def test_original_market_risk_rates_against_fresh_native(tmp_path, par_enabled):
     executable = Path(os.environ.get(
         "INGOT_ORE_EXECUTABLE",
         str(_SOURCE / "build/apple-make-relwithdebinfo-arm64/App/ORE"),
@@ -81,6 +91,9 @@ def test_original_market_risk_rates_against_fresh_native(tmp_path):
 
     ingot_tree = tmp_path / "ingot"
     _archive_raw(ingot_tree)
+    if not par_enabled:
+        # Explicit nonaligned comparison; original source defaults to Y.
+        _set_par_flag(ingot_tree / "Examples/MarketRisk/Input/ore_sensi.xml", False)
     native_tree = tmp_path / "native"
     shutil.copytree(ingot_tree, native_tree)
     native_case = native_tree / "Examples/MarketRisk"
@@ -96,10 +109,11 @@ def test_original_market_risk_rates_against_fresh_native(tmp_path):
     configuration = {row["Factor"]: row for row in _rows(output / "sensitivity_config.csv")}
 
     for trade in _TRADES:
-        # Read the unchanged original entrypoint and select only the trade
+        # Read the same configured entrypoint and select only the trade
         # explicitly. Never pass a native output to this valuation.
         valuation = reprice_market_risk_rates_scope(
             ingot_case / "Input/ore_sensi.xml", trade_ids=(trade,))
+        assert valuation.scope.align_pillars == par_enabled
         result = valuation.pricing.result
         raw = {row["Factor_1"]: row for row in native
                if row["#TradeId"] == trade and not row["Factor_2"]}
@@ -144,3 +158,47 @@ def test_original_market_risk_rates_against_fresh_native(tmp_path):
             assert item.cross_gamma_pnl == pytest.approx(float(row["Gamma"]),
                                                          abs=_REPORT_TOLERANCE, rel=0)
         assert not cross, "unmatched native cross-gamma rows"
+        if par_enabled:
+            assert valuation.par is not None
+            _check_selected_par(valuation.par, labels, trade, output)
+        else:
+            assert valuation.par is None
+
+
+def _check_selected_par(par, labels, trade: str, output: Path):
+    # ORE optimises and augments the original matrix with other configured
+    # helpers (80 keys in this example). Selected par instruments do not
+    # depend on any excluded raw curve; the selected solve is closed.
+    axes = {key: label.rsplit("/", 1)[0] for key, label in labels.items()}
+    selected = set(axes.values())
+    native_rates = {row["#ParKey"]: float(row["BaseParRate"])
+                    for row in _rows(output / "scenario_par_rates.csv")}
+    native_jac = {(row["RawFactor"], row["#ParFactor"]): float(row["ParSensitivity"])
+                  for row in _rows(output / "jacobi.csv")}
+    native_inverse = {(row["#RawFactor(z)"], row["ParFactor(c)"]): float(row["dz/dc"])
+                      for row in _rows(output / "jacobi_inverse.csv")}
+    native_pnl = {row["Factor_1"]: float(row["Delta"])
+                  for row in _rows(output / "parsensitivity.csv") if row["#TradeId"] == trade}
+
+    assert selected <= set(native_rates)
+    for (raw, quoted), jac in native_jac.items():
+        if raw not in selected and quoted in selected:
+            assert abs(jac) < 1e-12
+    matrix = np.asarray(par.jacobian.values)
+    assert matrix.shape == (32, 32)
+    assert np.linalg.cond(matrix) < 2
+    inverse = np.linalg.inv(matrix)
+    for i, raw in enumerate(par.jacobian.raw_keys):
+        for j, quoted in enumerate(par.jacobian.par_keys):
+            loc = axes[raw], axes[quoted]
+            assert matrix[i, j] == pytest.approx(native_jac.get(loc, 0.0), abs=1e-11, rel=0)
+            assert inverse[j, i] == pytest.approx(native_inverse.get(loc, 0.0), abs=1e-11, rel=0)
+    for key, rate in par.base_rates.items():
+        assert rate == pytest.approx(native_rates[axes[key]], abs=1e-12, rel=0)
+    for key, pnl in par.delta_pnl.items():
+        label = labels[key]
+        if label not in native_pnl:
+            assert abs(pnl) <= _PUBLICATION_THRESHOLD
+        else:
+            assert pnl == pytest.approx(native_pnl.pop(label), abs=_REPORT_TOLERANCE, rel=0)
+    assert not native_pnl

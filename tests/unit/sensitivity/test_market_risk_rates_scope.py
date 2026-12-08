@@ -27,7 +27,8 @@ def test_rates_scope_selects_source_configured_discount_and_projection_nodes():
     assert scope.selected_indices == ("EUR-EURIBOR-6M",)
     assert "FxSpots/ccypair=USDEUR" in scope.excluded_risk_factors
     assert "IndexCurves/index=EUR-EURIBOR-3M" in scope.excluded_risk_factors
-    assert "DiscountCurves/ccy=EUR/control=ParConversion" in scope.excluded_risk_factors
+    assert scope.par_sensitivity and scope.align_pillars
+    assert "DiscountCurves/ccy=EUR/control=ParConversion" not in scope.excluded_risk_factors
     assert len(scope.sensitivity.shifts) == 32
     assert {shift.key.kind for shift in scope.sensitivity.shifts} == {
         "DISCOUNT_CURVE", "INDEX_CURVE",
@@ -46,7 +47,7 @@ def test_rates_scope_selects_source_configured_discount_and_projection_nodes():
 
 @pytest.mark.skipif(not PINNED.exists() or not NATIVE_SENSITIVITY.exists(),
                     reason="pinned MarketRisk source or native sensitivity evidence unavailable")
-def test_rates_sensitivity_retains_comparison_with_stale_saved_native_report():
+def test_aligned_rates_sensitivity_matches_historical_native_report():
     valuation = reprice_market_risk_rates_scope(
         PINNED, trade_ids=("SWAP_EUR", "SWAP_EUR_12Y"))
     scope = valuation.scope
@@ -68,13 +69,18 @@ def test_rates_sensitivity_retains_comparison_with_stale_saved_native_report():
         if not row["Factor_2"]:
             native_delta[row["#TradeId"], row["Factor_1"]] = float(row["Delta"])
 
-    # The saved producer is stale: fresh pinned native ORE verifies the selected
-    # swap risk slice (see the opt-in integration test). Preserve this older
-    # comparison as diagnostic history, never as an acceptance reference.
-    assert npvs["SWAP_EUR"] == pytest.approx(-37.0526241248, abs=1e-6)
-    assert npvs["SWAP_EUR_12Y"] == pytest.approx(164622.8308586638, abs=1e-6)
-    assert npvs["SWAP_EUR"] - native_base["SWAP_EUR"] == pytest.approx(294.4373758752, abs=0.01)
-    assert npvs["SWAP_EUR_12Y"] - native_base["SWAP_EUR_12Y"] == pytest.approx(-98.6291413362, abs=0.01)
+    # This saved reference uses the original parSensitivity=Y, which
+    # defaults alignPillars to true. The fresh opt-in test verifies both modes.
+    assert npvs["SWAP_EUR"] == pytest.approx(-331.48554911249, abs=1e-6)
+    assert npvs["SWAP_EUR_12Y"] == pytest.approx(164721.45859439578, abs=1e-6)
+    for trade, npv in npvs.items():
+        assert npv == pytest.approx(native_base[trade], abs=.005001, rel=0)
+
+    assert valuation.par is not None
+    assert len(valuation.par.base_rates) == len(valuation.par.jacobian.raw_keys) == 32
+    assert len(valuation.par.delta_pnl) == 32
+    assert valuation.sensitivity_market.curve_grids["EUR"].dates[0].ISO() == "2016-02-23"
+    assert valuation.sensitivity_market.index_curve_grids["EUR-EURIBOR-6M"].dates[0].ISO() == "2016-02-23"
 
     factors = {item.shift.key: item for item in valuation.pricing.result.factors}
     discount = next(item for key, item in factors.items()
@@ -86,9 +92,7 @@ def test_rates_sensitivity_retains_comparison_with_stale_saved_native_report():
                         f"{projection.shift.label.index}/10Y")
     saved_discount = sum(native_delta[trade, discount_label] for trade in scope.selected_trade_ids)
     saved_projection = sum(native_delta[trade, projection_label] for trade in scope.selected_trade_ids)
-    assert discount.delta_pnl == pytest.approx(331.0139114301, abs=0.01)
     assert saved_discount == pytest.approx(332.02, abs=0.01)
-    assert discount.delta_pnl - saved_discount == pytest.approx(-1.0060885699, abs=0.02)
-    assert projection.delta_pnl == pytest.approx(-6543.5345459806, abs=0.01)
+    assert discount.delta_pnl == pytest.approx(saved_discount, abs=0.01, rel=0)
     assert saved_projection == pytest.approx(-6573.63, abs=0.01)
-    assert projection.delta_pnl - saved_projection == pytest.approx(30.0954540194, abs=0.02)
+    assert projection.delta_pnl == pytest.approx(saved_projection, abs=0.01, rel=0)

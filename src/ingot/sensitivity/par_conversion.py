@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 import re
-from typing import Callable, Mapping, Protocol
+from typing import Callable, Literal, Mapping, Protocol
 
 import numpy as np
 
@@ -97,12 +97,21 @@ def _validate_node_source(key: RiskFactorKey, definition, selected_curve_id: str
             or definition.representation != "zero_rate" or definition.unit != "decimal"
             or definition.domain != "interest_rate" or not isinstance(definition.source_key, BuiltNodeKey)):
         raise ParConversionError("unsupported node representation, source role, currency, or unit")
-    parts = definition.source_key.value.split(":")
-    if (len(parts) != 3 or parts[0] != "node" or not parts[1]
-            or parts[2].upper() != tenor.upper()):
-        raise ParConversionError(
-            "unsupported node representation: source must identify a built curve and semantic bucket")
-    if parts[1] != selected_curve_id:
+    source = definition.source_key.value
+    parts = source.split(":")
+    if len(parts) == 3 and parts[0] == "node" and parts[1] and parts[2].upper() == tenor.upper():
+        curve_id = parts[1]
+    else:
+        # MarketRisk registry retains both the built curve ID and its
+        # selected discount/index role, unlike the simple generic node ID.
+        parts = source.split("/")
+        kind = "discount-curve" if key.kind == "DISCOUNT_CURVE" else "index-curve"
+        if (len(parts) != 4 or parts[0] != kind or not parts[1]
+                or parts[2] != key.qualifier or parts[3] != tenor):
+            raise ParConversionError(
+                "unsupported node representation: source must identify a built curve and semantic bucket")
+        curve_id = parts[1]
+    if curve_id != selected_curve_id:
         raise ParConversionError(
             "built node source curve ID differs from the selected market role or semantic bucket")
 
@@ -144,13 +153,19 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
                          node_shifts: Mapping[RiskFactorKey, float],
                          par_quotes: Callable[[Mapping[RiskFactorKey, float]], Mapping[RiskFactorKey, float]],
                          registry: RiskFactorRegistry, *,
-                         selected_market: _SelectedMarketRole) -> ParJacobian:
-    """Central bump immutable node values and rebuild par instruments per state.
+                         selected_market: _SelectedMarketRole,
+                         difference_scheme: Literal["central", "forward"] = "central") -> ParJacobian:
+    """Bump immutable node values and rebuild par instruments per state.
+
+    Native ORE uses one-sided UP shifts; central remains available for
+    independent analytic Jacobian checks.
 
     The callback must price each par instrument from newly built curves/handles.
     It receives a fresh node mapping for every call. This function never treats
     a market quote as a built node or caches a live QuantLib object.
     """
+    if difference_scheme not in {"central", "forward"}:
+        raise ParConversionError("unsupported par Jacobian difference scheme")
     raw_keys = tuple(raw_nodes)
     if (not raw_keys or set(raw_keys) != set(par_keys) or set(node_shifts) != set(raw_keys)
             or len(raw_keys) != len(set(raw_keys)) or len(par_keys) != len(set(par_keys))):
@@ -177,12 +192,20 @@ def extract_par_jacobian(raw_nodes: Mapping[RiskFactorKey, float],
         return values
 
     rows = []
+    base_quotes = evaluate(raw_nodes) if difference_scheme == "forward" else None
     for key in raw_keys:
         up, down = dict(raw_nodes), dict(raw_nodes)
         up[key] += node_shifts[key]
         down[key] -= node_shifts[key]
-        up_quotes, down_quotes = evaluate(up), evaluate(down)
-        rows.append(tuple((up_quotes[par] - down_quotes[par]) / (2 * node_shifts[key])
+        up_quotes = evaluate(up)
+        if difference_scheme == "forward":
+            reference = base_quotes
+            divisor = node_shifts[key]
+        else:
+            reference = evaluate(down)
+            divisor = 2 * node_shifts[key]
+        assert reference is not None
+        rows.append(tuple((up_quotes[par] - reference[par]) / divisor
                           for par in par_keys))
     return ParJacobian(raw_keys, par_keys, tuple(rows), selected_market.role,
                        selected_market.requested_configuration,

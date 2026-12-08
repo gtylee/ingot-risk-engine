@@ -16,7 +16,10 @@ from ingot.adapters.risk_inputs.ore_market_risk_pricing import (
     reprice_market_risk_cross_currency_scope,
     reprice_market_risk_simulation_nodes,
 )
-from ingot.adapters.risk_inputs.ore_market_risk_rates import reprice_market_risk_rate_nodes
+from ingot.adapters.risk_inputs.ore_market_risk_rates import (
+    MarketRiskRatesParResult, reprice_market_risk_rate_nodes,
+)
+from ingot.adapters.risk_inputs.ore_par_instruments import par_controls
 from ingot.adapters.risk_inputs.market_risk_sensitivity_scope import resolve_market_risk_sensitivity_scope
 from ingot.adapters.risk_inputs.ore_sensitivity_market import ORESensitivityMarket
 from ingot.domain import FXForward, RunRequest, Swap
@@ -92,6 +95,9 @@ class MarketRiskRatesScope:
     request: RunRequest
     registry: RiskFactorRegistry
     sensitivity: ResolvedSensitivity
+    sensitivity_file: Path
+    align_pillars: bool
+    par_sensitivity: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +105,7 @@ class MarketRiskRatesValuation:
     scope: MarketRiskRatesScope
     pricing: RawPricingSensitivity
     sensitivity_market: ORESensitivityMarket
+    par: MarketRiskRatesParResult | None = None
 
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
@@ -345,10 +352,17 @@ def build_market_risk_rates_scope(
                       if leg.leg_type == "float" and leg.index}
     selected = resolve_market_risk_sensitivity_scope(
         sensitivity_file, audit, request, set(), needed_currencies, needed_indices)
+    par, align = par_controls(sensitivity_values)
+    converted_controls = ({
+        f"DiscountCurves/ccy={currency}/control=ParConversion" for currency in needed_currencies
+    } | {
+        f"IndexCurves/index={index}/control=ParConversion" for index in needed_indices
+    }) if par else set()
+    excluded = tuple(item for item in selected.excluded_risk_factors if item not in converted_controls)
     return MarketRiskRatesScope(
         entrypoint, selected_ids, tuple(sorted(needed_currencies)),
-        tuple(sorted(needed_indices)), selected.excluded_risk_factors, simulation_file, request,
-        selected.registry, selected.sensitivity)
+        tuple(sorted(needed_indices)), excluded, simulation_file, request,
+        selected.registry, selected.sensitivity, sensitivity_file, align, par)
 
 
 def reprice_market_risk_rates_scope(
@@ -364,8 +378,10 @@ def reprice_market_risk_rates_scope(
         trade_ids=scope.selected_trade_ids,
         simulation_market_file=scope.sensitivity_market_file,
         cross_pairs=scope.sensitivity.cross_pairs,
+        sensitivity_file=scope.sensitivity_file, align_pillars=scope.align_pillars,
+        par_sensitivity=scope.par_sensitivity,
     )
-    return MarketRiskRatesValuation(scope, result.pricing, result.sensitivity_market)
+    return MarketRiskRatesValuation(scope, result.pricing, result.sensitivity_market, result.par)
 
 
 __all__ = ["MarketRiskFxScope", "MarketRiskNodeValuation", "MarketRiskRatesScope",
