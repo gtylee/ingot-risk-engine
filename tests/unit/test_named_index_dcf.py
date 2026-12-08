@@ -300,3 +300,45 @@ def test_raw_quote_id_cannot_disagree_with_helper_economics(quote_id, kind, teno
     from ingot.market.raw_projection import _validate_quote_economics
     with pytest.raises(ValueError, match=match):
         _validate_quote_economics(quote_id, kind, tenor, "EUR", 6, 2)
+
+
+@pytest.mark.parametrize("coupon_fixing_days", [0, 4])
+def test_at_par_coupon_forecast_uses_independent_lag_and_index_daycount(coupon_fixing_days):
+    """A coupon lag may differ from its index convention; payment accrual remains separate."""
+    import QuantLib as ql
+
+    request, market, _ = _raw()
+    trade = request.portfolio[0]
+    leg = next(leg for leg in trade.legs if leg.leg_type == "float")
+    altered = replace(leg, fixing_days=coupon_fixing_days, fixing_days_explicit=True,
+                      day_count="ACT/365F")
+    request = replace(request, portfolio=(replace(trade, legs=tuple(
+        altered if item is leg else item for item in trade.legs)),))
+    specs = compile_cashflow_specs(request, index_overrides=market.index_overrides)
+    spec = next(row for row in specs if row.index is not None
+                and row.fixing_date > request.context.asof)
+    flow, = evaluate_cashflows(request, (spec,), market)
+    curve = market.forwarding_curves[spec.index]
+    settings = ql.Settings.instance()
+    previous_date = settings.evaluationDate
+    previous_mode = ql.IborCoupon.usingAtParCoupons()
+    try:
+        settings.evaluationDate = _qld(request.context.asof)
+        ql.IborCoupon.createAtParCoupons()
+        index = ql.Euribor6M(ql.YieldTermStructureHandle(curve))
+        assert index.fixingDays() != coupon_fixing_days
+        coupon = ql.IborCoupon(_qld(spec.pay_date), spec.notional,
+            _qld(spec.accrual_start), _qld(spec.accrual_end),
+            coupon_fixing_days, index, 1.0, spec.spread,
+            dayCounter=ql.Actual365Fixed())
+        ql.setCouponPricer(ql.Leg([coupon]), ql.BlackIborCouponPricer())
+        assert coupon.fixingDate() == _qld(spec.fixing_date)
+        assert flow.fixing_value == pytest.approx(coupon.indexFixing(), abs=1e-14, rel=0)
+        assert flow.notional * flow.accrual * flow.coupon == pytest.approx(
+            coupon.amount(), abs=1e-10, rel=0)
+        legacy = (curve.discount(_qld(spec.accrual_start)) /
+                  curve.discount(_qld(spec.accrual_end)) - 1.) / spec.accrual
+        assert abs(flow.fixing_value - legacy) > 1e-8
+    finally:
+        settings.evaluationDate = previous_date
+        (ql.IborCoupon.createAtParCoupons if previous_mode else ql.IborCoupon.createIndexedCoupons)()

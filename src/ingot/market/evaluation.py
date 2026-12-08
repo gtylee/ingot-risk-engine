@@ -20,7 +20,8 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
 from ingot.market_types import BuiltMarket
 from ingot.market.fx import fx_spot_conversion_factor, fx_spot_conversion_path_factor
 from ingot.scenario_identity import canonical_day_counter
-from ingot.cashflows.ibor import compile_ibor_coupon, raw_fixing
+from ingot.cashflows.ibor import compile_ibor_coupon, ql_ibor_coupon_projection_period, raw_fixing
+from ingot.conventions.indices import make_index
 from .ql_conventions import _date, _fx_adjusted_value_date
 
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
@@ -38,8 +39,11 @@ def evaluate_cashflows(
 
     A floating coupon uses an observed fixing when available. Missing past
     fixings fail closed; otherwise the simple forward is
-    ``(DF(start) / DF(end) - 1) / index_accrual`` and the spread is added only
-    after the index rate is determined. Payment discounting uses the currency
+    ``(DF(start) / DF(end) - 1) / index_accrual``. In the ORE at-par mode,
+    resolve the coupon pricer's forecast dates with both the independently
+    configured coupon lag and the index value-date lag; neither the paid
+    accrual period nor the bare index maturity is necessarily that period.
+    The spread is added only after the index rate is determined. Payment discounting uses the currency
     discount curve and contractual pay date.
     """
     if projection_mode is None:
@@ -110,10 +114,20 @@ def evaluate_cashflows(
                 discount_curve = market.discount_curves[leg.currency]
                 conversion = fx_to_base(leg.currency)
                 forward_curve = None
+                at_par_index = None
+                coupon_fixing_days = None
                 if leg.leg_type == "float":
                     if leg.index not in market.forwarding_curves:
                         raise ValueError(f"no supported forwarding curve configured for index {leg.index!r}")
                     forward_curve = market.forwarding_curves[leg.index]
+                    if projection_mode == CONTRACTUAL_PERIOD_FORWARD:
+                        try:
+                            at_par_index = make_index(leg.index, tenor=leg.tenor,
+                                override=market.index_overrides.get(leg.index.upper()))
+                            coupon_fixing_days = (leg.fixing_days if leg.fixing_days_explicit
+                                                  else at_par_index.fixingDays())
+                        except ValueError as exc:
+                            raise UnsupportedInputError(f"at-par coupon index is unsupported: {exc}") from exc
                 for spec in specs_by_trade_leg.get((trade.trade_id, leg_no), []):
                     if projection_mode == NAMED_INDEX_FORWARD and spec.pay_date <= request.context.asof:
                         # New dated-index mode is ex-dividend at the valuation date.
@@ -146,9 +160,16 @@ def evaluate_cashflows(
                             if fixing_date < request.context.asof and fixing_value is None:
                                 raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
                             if fixing_value is None:
-                                df_start = forward_curve.discount(_date(spec.accrual_start))
-                                df_end = forward_curve.discount(_date(spec.accrual_end))
-                                fixing_value = (df_start / df_end - 1.0) / spec.accrual
+                                assert at_par_index is not None and coupon_fixing_days is not None
+                                try:
+                                    start, end, index_accrual = ql_ibor_coupon_projection_period(
+                                        at_par_index, _date(fixing_date), _date(spec.accrual_end),
+                                        fixing_days=coupon_fixing_days, at_par=True)
+                                except ValueError as exc:
+                                    raise UnsupportedInputError(f"at-par coupon projection is unsupported: {exc}") from exc
+                                df_start = forward_curve.discount(start)
+                                df_end = forward_curve.discount(end)
+                                fixing_value = (df_start / df_end - 1.0) / index_accrual
                         coupon = fixing_value + spec.spread
                     assert coupon is not None
                     discount_factor = discount_curve.discount(_date(spec.pay_date))
