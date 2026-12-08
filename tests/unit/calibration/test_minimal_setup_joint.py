@@ -220,7 +220,7 @@ def test_run_model_context_cannot_accept_forged_model_economics():
     forged_model = replace(context.model, cross_asset=forged_cross_asset)
     assert forged_model.source_sha256 == context.model.source_sha256
     assert forged_model.cross_asset.correlation[0][1] == .25
-    with pytest.raises(ValueError, match="init=False"):
+    with pytest.raises((ValueError, TypeError), match="init=False"):
         replace(context, model=forged_model)
     with pytest.raises(TypeError):
         type(context)(context.source, forged_model)

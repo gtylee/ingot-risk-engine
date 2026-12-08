@@ -183,7 +183,9 @@ def load_market_snapshot(request: RunRequest, *,
         if len(fields) != 3:
             raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
         qdate, qid, value_text = fields
-        if qid not in required_quote_ids:
+        # The sensitivity role can select FX quotes absent from pricing mappings.
+        # Retain raw FX quotes without activating them in the pricing market.
+        if qid not in required_quote_ids and not qid.startswith("FX/RATE/"):
             continue
         try:
             qdate_obj = datetime.strptime(qdate, "%Y%m%d").date()
