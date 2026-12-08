@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import date
-import gzip
 from hashlib import sha256
 from xml.etree import ElementTree as ET
 
@@ -19,7 +18,8 @@ from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_token
 from ingot.reports.minimal_setup_simulation import (
     AggregationScenarioReportValues, render_aggregation_scenario_data_report,
 )
-from ingot.reports.ore_cube import render_ore_serialized_cube
+from ingot.reports.chunks import ReportChunks, gzip_report
+from ingot.reports.ore_cube import stream_ore_serialized_cube
 
 
 def _generator_xml(raw: bytes, process) -> str:
@@ -92,13 +92,13 @@ def _aggregation_values(market, raw: bytes) -> AggregationScenarioReportValues:
         dates, paths.path_ids, tuple(keys), tuple(values.items()))
 
 
-def render_lgm_simulation_artifacts(
+def stream_lgm_simulation_artifacts(
     generated: OreExposureGeneratedPaths,
     market: LgmScenarioMarket,
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
     *, process=None,
-) -> tuple[bytes, bytes]:
+) -> tuple[ReportChunks, bytes]:
     """Bind source-selected LGM paths and serialize their native depth-one cube.
 
     A source-validated marginal supplies its resolved process metadata, since
@@ -119,6 +119,16 @@ def render_lgm_simulation_artifacts(
             or process.seed != generated.stream_seed
             or process.day_counter != paths.grid.model_clock):
         raise ValueError("source LGM simulation reports require the complete configured sample axis")
-    text = render_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
+    cube_report = stream_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
     aggregation = render_aggregation_scenario_data_report(_aggregation_values(market, raw))
-    return gzip.compress(text.encode("utf-8"), compresslevel=1, mtime=0), aggregation
+    return gzip_report(cube_report, compresslevel=1), aggregation
+
+
+def render_lgm_simulation_artifacts(
+    generated: OreExposureGeneratedPaths, market: LgmScenarioMarket,
+    cube: DiscountedMarkCube, assembly: ExposureMarketAssembly, *, process=None,
+) -> tuple[bytes, bytes]:
+    """Materialize source-bound reports for in-memory consumers."""
+    stream, aggregation = stream_lgm_simulation_artifacts(
+        generated, market, cube, assembly, process=process)
+    return b"".join(stream.iter_bytes()), aggregation

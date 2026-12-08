@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import (
-    render_lgm_simulation_artifacts,
+    stream_lgm_simulation_artifacts,
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     ExposureLinearLgmXvaRun, build_original_exposure_linear_lgm_xva,
@@ -13,7 +13,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
 )
-from ingot.reports.ore_cube import render_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_cube_reports
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 
 
@@ -68,7 +68,7 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         artifacts.append(_artifact(name, analytic, files, status="UNSUPPORTED", blockers=(reason,)))
 
     try:
-        cube, scenario = render_lgm_simulation_artifacts(
+        cube, scenario = stream_lgm_simulation_artifacts(
             generated, run.source.calibrated_run.pricing_market, run.discounted_cube,
             assembly, process=run.source.projection.model.process)
     except (ValueError, RuntimeError, ArithmeticError) as exc:
@@ -77,7 +77,7 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         publish("scenario_cube", "simulation", {cube_name: cube})
         publish("aggregation_scenario_data", "simulation", {scenario_name: scenario})
 
-    raw, net = render_ore_cube_reports(run.discounted_cube, run.assignments)
+    raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
     publish("raw_npv_cube", "xva", {raw_name: raw})
     publish("netting_cube", "xva", {net_name: net})
 

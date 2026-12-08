@@ -15,7 +15,7 @@ from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashf
 from ingot.adapters.report_inputs.exposure_ccs_report import (
     build_original_exposure_ccs_reports,
 )
-from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import render_lgm_simulation_artifacts
+from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import stream_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import (
     render_original_exposure_ccs_native_reports, render_active_ccs_diagnostic_reports,
@@ -23,7 +23,8 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_reports import (
 from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
-from ingot.reports.ore_cube import render_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_cube_reports
+from ingot.reports.chunks import ReportContent
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
 from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import ccs_npv_rows
@@ -32,7 +33,7 @@ from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import ccs_npv
 @dataclass(frozen=True, slots=True)
 class CcsCliManifest:
     requested_analytics: tuple[str, ...]
-    reports: Mapping[str, str | bytes]
+    reports: Mapping[str, ReportContent]
     artifacts: tuple[Mapping[str, object], ...]
     requested_artifacts_complete: bool
     scope: str = "original source-bound inactive-CSA swap portfolio deterministic, simulation and CVA reports"
@@ -57,10 +58,10 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
     """Compute supported raw outputs once; never read existing native reports."""
     assembly = assemble_exposure_market(Path(source))
     active = assembly.report_request.active_by_name
-    reports: dict[str, str | bytes] = {}
+    reports: dict[str, ReportContent] = {}
     artifacts: list[Mapping[str, object]] = []
 
-    def publish(name: str, analytic: str, content: Mapping[str, str | bytes]):
+    def publish(name: str, analytic: str, content: Mapping[str, ReportContent]):
         if any(key.casefold() in {filename.casefold() for filename in reports} for key in content):
             raise ValueError("configured CCS report outputs collide")
         reports.update(content)
@@ -120,7 +121,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
             if dict(run.ordinary_pricing_t0_npv_base) != ordinary:
                 raise ValueError("ordinary and scenario pricing source assembly differed")
             try:
-                cube_text, scenario_text = render_lgm_simulation_artifacts(
+                cube_text, scenario_text = stream_lgm_simulation_artifacts(
                     run.market_run.generated_paths, run.market_run.pricing_market,
                     run.discounted_cube, assembly)
             except (ValueError, RuntimeError, ArithmeticError) as exc:
@@ -129,7 +130,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
                 publish("scenario_cube", "simulation", {cube_name: cube_text})
                 publish("aggregation_scenario_data", "simulation", {scenario_name: scenario_text})
 
-            raw_text, net_text = render_ore_cube_reports(run.discounted_cube, run.assignments)
+            raw_text, net_text = stream_ore_cube_reports(run.discounted_cube, run.assignments)
             publish("raw_npv_cube", "xva", {raw_name: raw_text})
             if run.active_exposure_by_netting_set:
                 publish("active_csa_net_exposure_cva_diagnostic", "xva",

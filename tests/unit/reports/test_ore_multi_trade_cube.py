@@ -84,3 +84,80 @@ def test_native_depth_three_cube_signed_flow_roundtrip(tmp_path):
     flows[1, 0, 1, 1] = 1.
     with pytest.raises(ValueError, match="signed float32"):
         render_ore_cube_with_flows(cube, flows, scenario_generator_xml="<Simulation/>")
+
+
+def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable_values():
+    """Multiple output batches, cancellation, signs, sparse zeros and CSV quoting."""
+    from datetime import timedelta
+    from ingot.reports.chunks import gzip_report
+    from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_serialized_cube
+
+    dates = tuple(date(2026, 1, 1) + timedelta(days=i) for i in range(83))
+    ids = ('quoted,"α"', "near cancellation", "Ω")
+    labels = ('N,1', 'N,1', "N2")
+    paths = tuple(range(19))
+    rng = np.random.default_rng(19)
+    values = (rng.standard_normal((3, 19, 83)) * 1e6).astype(np.float32).astype(float)
+    values[0, :, 0] = -0.0
+    values[1, :, 0] = 0.0
+    values[2, :, 0] = 15.
+    values[0, :, 1] = np.float32(1e20)
+    values[1, :, 1] = np.float32(-1e20)
+    values[0, :, 2] = -0.0
+    values[1, :, 2] = 0.0
+    expected_values = values.copy()
+    identity = ScenarioIdentity("stream", "GBP", "GBP", "LGM", dates[0], "ACT/365F", paths)
+    cube = DiscountedMarkCube(ids, dates, values, "GBP", "ACT/365F", paths, identity)
+    raws, nets = stream_ore_cube_reports(cube, NettingAssignments(ids, labels))
+    sparse = stream_ore_serialized_cube(cube, scenario_generator_xml="<Simulation/>")
+    # Caller-owned array cannot alter any captured data.
+    values.fill(3.14)
+
+    def eager_csv(names, net_labels, matrix):
+        out = StringIO(newline="")
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value"))
+        for i, (name, group) in enumerate(zip(names, net_labels, strict=True)):
+            writer.writerow((name, group, 0, dates[0].isoformat(), 0, 0, f"{matrix[i, 0, 0]:.4f}"))
+        for i, (name, group) in enumerate(zip(names, net_labels, strict=True)):
+            for d, day in enumerate(dates[1:], 1):
+                for p in paths:
+                    writer.writerow((name, group, d, day.isoformat(), p + 1, 0, f"{matrix[i,p,d]:.4f}"))
+        return out.getvalue().encode()
+
+    net_values = np.stack([np.sum(expected_values[[0,1]], axis=0, dtype=float).astype(np.float32),
+                           np.sum(expected_values[[2]], axis=0, dtype=float).astype(np.float32)])
+    assert b"".join(raws.iter_bytes()) == eager_csv(ids, labels, expected_values)
+    assert b"".join(nets.iter_bytes()) == eager_csv(("N,1", "N2"), ("", ""), net_values)
+    assert len(tuple(raws.iter_bytes())) > 1
+    header = "\n".join((
+        "# asof       : 2026-01-01", "# numIds     : 3", "# numDates   : 82",
+        "# samples    : 19", "# depth      : 1", "# usesDblPrc : false",
+        "# dates      : ", *(f"# {d.isoformat()}" for d in dates[1:]),
+        "# ids        : ", *(f"# {trade}" for trade in ids),
+        "# scenGenDta : <Simulation/>", "# storeFlows : false",
+        "# storeCrSt  : 0", "#id,date,sample,depth,value",
+    )) + "\n"
+    rows = []
+    for i in range(len(ids)):
+        rows.append(f"{i},0,0,0,{expected_values[i,0,0]:.9g}\n")
+        for d in range(1,len(dates)):
+            for p in paths:
+                v = expected_values[i,p,d]
+                if v != 0.:
+                    rows.append(f"{i},{d},{p},0,{v:.9g}\n")
+    expected = (header + "".join(rows)).encode()
+    assert b"".join(sparse.iter_bytes()) == expected
+    compressed = gzip_report(sparse)
+    assert b"".join(compressed.iter_bytes()) == gzip.compress(expected, compresslevel=1, mtime=0)
+    assert b"".join(compressed.iter_bytes()) == gzip.compress(expected, compresslevel=1, mtime=0)
+
+
+@pytest.mark.parametrize("size", [0, 1, 7, 2048, 150000])
+def test_streaming_gzip_byte_identity_across_chunk_boundaries(size):
+    from ingot.reports.chunks import ReportChunks, gzip_report
+
+    value = np.random.default_rng(21).integers(0, 256, size, dtype=np.uint8).tobytes()
+    stream = ReportChunks(lambda: (value[i:i+719] for i in range(0, len(value), 719)))
+    output = b"".join(gzip_report(stream).iter_bytes())
+    assert output == gzip.compress(value, compresslevel=1, mtime=0)
