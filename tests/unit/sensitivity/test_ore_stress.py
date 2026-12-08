@@ -129,8 +129,12 @@ def test_raw_quote_relative_fx_stress_preserves_quote_orientation():
     assert result.stressed_npv == pytest.approx(
         _price_independent_raw_state(FX, {quote_id: bumped}, selected), abs=1e-10)
     assert result.base_npv == pytest.approx(35.17265901248902, abs=1e-8, rel=0)
-    assert result.stressed_npv == pytest.approx(-12837.373843737412, abs=1e-8, rel=0)
-    assert result.delta_pnl == pytest.approx(-12872.546502749901, abs=1e-8, rel=0)
+    # Fresh pinned ORE on the exact base and stressed raw sources returns
+    # 35.172659 EUR for both states (36.929287 USD local). The direct
+    # configured GBP/USD trade spot and USD/EUR reporting conversion did not
+    # move. Only the GBP notional reporting conversion is changed.
+    assert result.stressed_npv == pytest.approx(35.17265901248902, abs=1e-8, rel=0)
+    assert result.delta_pnl == pytest.approx(0., abs=1e-8, rel=0)
 
 
 @pytest.mark.parametrize("source", [

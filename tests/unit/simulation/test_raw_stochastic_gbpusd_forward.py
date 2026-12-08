@@ -39,7 +39,8 @@ def test_raw_stochastic_rate_fx_gain_settlement_and_provenance():
     assert result.values.identity == result.paths.identity
     assert result.values.settlement_date == result.evaluated.maturity == date(2017, 2, 8)
     assert result.values.settlement_date != result.trade.maturity
-    assert result.spot_quote_ids == ("FX/RATE/EUR/GBP", "FX/RATE/EUR/USD")
+    assert result.spot_quote_ids == ("FX/RATE/GBP/USD",)
+    assert {("EUR","GBP"),("EUR","USD")} <= result.snapshot.fx_spots.keys()
     assert result.fx_volatility_assumption == .1
     assert result.correlation_assumption == CORRELATION
     assert result.paths.rate_domestic[-1].std() > 0

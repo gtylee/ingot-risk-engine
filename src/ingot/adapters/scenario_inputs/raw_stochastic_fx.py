@@ -55,7 +55,7 @@ def price_raw_stochastic_gbpusd_forward(
         raise ValueError("typed GBP and USD rate models are required")
     if any(not isinstance(model, LGMParams) for model in models.values()):
         raise TypeError("typed LGM rate models are required")
-    # The raw adapter validates quoted crosses, curve provenance and resolved
+    # The raw adapter validates the traded quote path, curve provenance and resolved
     # settlement. Its one-path deterministic sample is used only for binding.
     raw = price_raw_gbpusd_forward_scenarios(
         ore_xml, trade_id=trade_id, observation_dates=observation_dates,
@@ -73,7 +73,7 @@ def price_raw_stochastic_gbpusd_forward(
     stream = RandomStreamSpec(seed, len(raw.paths.grid.calendar_dates) - 1,
                               DOMESTIC_FACTOR_ORDER, tuple(range(path_count)),
                               antithetic=antithetic)
-    spot = raw.market.fx_spots_asof[("EUR", "USD")] / raw.market.fx_spots_asof[("EUR", "GBP")]
+    spot = raw.evaluated.traded_fx_spot
     paths = simulate_domestic(params, raw.curves, spot, raw.paths.grid, stream,
                               "USD", "GBP", run_id=run_id)
     values = price_domestic_fx_forward(raw.trade, raw.evaluated, paths,

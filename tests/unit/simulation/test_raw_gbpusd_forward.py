@@ -26,12 +26,14 @@ def test_raw_market_forward_carry_signed_payment_and_gain_martingale():
     settlement = result.evaluated.maturity
     assert result.values.settlement_date == settlement == date(2017, 2, 8)
     assert settlement != result.trade.maturity
-    assert result.spot_quote_ids == ("FX/RATE/EUR/GBP", "FX/RATE/EUR/USD")
+    assert result.spot_quote_ids == ("FX/RATE/GBP/USD",)
     assert all(result.snapshot.quote_values[q] > 0 for q in result.spot_quote_ids)
+    # Reporting quotes remain source-bound, but are not the traded spot.
+    assert {("EUR","GBP"),("EUR","USD")} <= result.snapshot.fx_spots.keys()
     assert set(result.curves) == {"GBP", "USD"}
     assert result.fx_volatility_assumption == .10
-    spot = (result.market.fx_spots_asof[("EUR", "USD")]
-            / result.market.fx_spots_asof[("EUR", "GBP")])
+    spot = result.market.fx_spots_asof[("GBP","USD")]
+    assert result.evaluated.traded_fx_spot == spot
     t = result.paths.grid.model_times[dates.index(settlement)]
     expected_t0 = (result.trade.bought_amount * spot * result.curves["GBP"].discount(t)
                    - result.trade.sold_amount * result.curves["USD"].discount(t))
@@ -77,3 +79,32 @@ def test_zero_volatility_is_deterministic_and_wrong_inputs_reject():
         run(observation_dates=(date(2040, 1, 1),), path_count=7)
     with pytest.raises(ValueError, match="selected trade"):
         run(trade_id="missing", path_count=7)
+
+def test_raw_fx_model_prefers_independent_direct_cross_and_resolves_fallback(tmp_path):
+    import shutil
+    from xml.etree import ElementTree as ET
+
+    ore = tmp_path/"Input/ore.xml"
+    shutil.copytree(SOURCE.parent, ore.parent)
+    quote_file = next(ore.parent.glob("market*.txt"))
+    before = quote_file.read_text()
+    assert before.count("20160205 FX/RATE/GBP/USD 1.40") == 1
+    quote_file.write_text(before.replace("20160205 FX/RATE/GBP/USD 1.40",
+                                       "20160205 FX/RATE/GBP/USD 1.42"))
+    kwargs = dict(trade_id="FX_GBP_USD_1Y", observation_dates=(MID,AFTER),
+                  path_count=2, seed=7, run_id="independent-source-cross",
+                  fx_volatility_assumption=0)
+    direct = price_raw_gbpusd_forward_scenarios(ore, **kwargs)
+    assert direct.spot_quote_ids == ("FX/RATE/GBP/USD",)
+    direct0 = direct.market.fx_spots_asof[("GBP","USD")]
+    cross0 = direct.market.fx_spots_asof[("EUR","USD")]/direct.market.fx_spots_asof[("EUR","GBP")]
+    assert direct0 != pytest.approx(cross0)
+    assert direct.paths.fx_spots["GBP/USD"][0,0] == pytest.approx(direct0,abs=1e-14)
+    role = ore.parent/"todaysmarket.xml"
+    tree = ET.parse(role)
+    spots = tree.find("./FxSpots")
+    spots.remove(spots.find("./FxSpot[@pair='GBPUSD']"))
+    tree.write(role)
+    fallback = price_raw_gbpusd_forward_scenarios(ore, **kwargs)
+    assert fallback.spot_quote_ids == ("FX/RATE/EUR/GBP","FX/RATE/EUR/USD")
+    assert fallback.paths.fx_spots["GBP/USD"][0,0] == pytest.approx(cross0,abs=1e-14)

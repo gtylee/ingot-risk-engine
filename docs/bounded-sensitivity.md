@@ -531,3 +531,23 @@ and -42.0400161310 GBP, respectively. This is raw-quote sensitivity
 evidence, not a claim that every native market-risk par configuration is
 supported. The explicit evaluated traded cross is also carried through
 FX path/valuation and additional-results consumers.
+
+The same direct-source rule applies to raw stress and simulated forward
+initialization. The flat GBP/USD test fixture has a separately configured
+GBP/USD quote and two EUR reporting crosses. Independent pinned native
+ordinary repricing before and after a +1% raw EUR/GBP stress keeps the first
+GBP-bought/USD-sold forward at **36.929287 USD / 35.172659 EUR**. Its
+GBP notional conversion changes, but the traded spot and USD→EUR report
+conversion do not. The old stressed expectation of -12,837.37 EUR arose
+from incorrectly substituting the reporting-cross ratio for the configured
+traded rate.
+
+For the OIS-bootstrap raw forward fixture, seeded simulated time-zero
+marks use the selected **GBP/USD** quote (native USD NPV 5752.544172,
+EUR NPV 5479.048110), with both reporting quotes retained in the source
+snapshot. The generic shortest-path resolver records the actual source
+pair(s) used; a specifically configured direct or inverse route wins,
+and only an absent direct pair allows an unambiguous configured cross.
+Deterministic and stochastic FX simulations now share that initialized
+traded rate. Opt-in native tests independently reproduce both the raw
+stress boundary and time-zero local/reporting NPVs.

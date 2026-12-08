@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from ingot.market.fx import fx_spot_conversion_factor, fx_spot_conversion_path_factor
+from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_factor,
+                             resolve_fx_spot_conversion_path)
 
 
 def test_spot_conversion_uses_direct_or_inverse_selected_quote():
@@ -41,3 +42,13 @@ def test_selected_spot_graph_uses_shortest_route_and_rejects_ambiguity():
         )
     with pytest.raises(ValueError, match="no configured FX conversion path"):
         fx_spot_conversion_path_factor({("EUR", "USD"): 1.1}, "SEK", "EUR")
+
+def test_selected_fx_path_provenance_distinguishes_direct_inverse_and_cross_quotes():
+    quotes = {("EUR","GBP"):.8, ("EUR","USD"):1.12, ("USD","GBP"):.7}
+    route = resolve_fx_spot_conversion_path(quotes, "GBP","USD")
+    assert route.factor == pytest.approx(1/.7)
+    assert route.source_pairs == (("USD","GBP"),)
+    del quotes[("USD","GBP")]
+    via_reporting = resolve_fx_spot_conversion_path(quotes, "GBP","USD")
+    assert via_reporting.factor == pytest.approx(1.12/.8)
+    assert via_reporting.source_pairs == (("EUR","GBP"),("EUR","USD"))

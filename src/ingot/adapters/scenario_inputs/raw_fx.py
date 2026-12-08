@@ -18,6 +18,7 @@ from ingot.domain import EvaluatedFXForward, FXForward
 from ingot.market import (build_model_clock_discount_views,
                           compile_cashflow_specs, evaluate_cashflows,
                           )
+from ingot.market.fx import resolve_fx_spot_conversion_path
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.scenario_pricing.fx import FXForwardPathValues, price_fx_forward_paths
 from ingot.simulation import (LGMParams, MultiCcyLgmParams, ScenarioPaths,
@@ -70,10 +71,8 @@ def price_raw_gbpusd_forward_scenarios(
             or trade.sold_currency != "USD" or request.context.base_currency != "EUR"):
         raise UnsupportedInputError("raw slice requires GBP bought, USD sold, and EUR reporting base")
     snapshot = load_market_snapshot(request)
-    if (set(snapshot.fx_spots) != {("EUR", "GBP"), ("EUR", "USD")}
-            or not {"FX/RATE/EUR/GBP", "FX/RATE/EUR/USD"}.issubset(snapshot.quote_values)
-            or not {"GBP", "USD"}.issubset(snapshot.currency_discount_curves)):
-        raise UnsupportedInputError("raw GBP/USD slice requires both quoted EUR crosses and currency discount curves")
+    if not {trade.bought_currency, trade.sold_currency}.issubset(snapshot.currency_discount_curves):
+        raise UnsupportedInputError("raw FX slice requires both traded currency discount curves")
     market = build_source_bound_market(request, snapshot)
     rows = evaluate_cashflows(request, compile_cashflow_specs(
         request, index_overrides=snapshot.index_overrides), market)
@@ -101,10 +100,20 @@ def price_raw_gbpusd_forward_scenarios(
         {"GBP/USD": ((), (float(vol),))},
         ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)),
     )
-    spot = market.fx_spots_asof[("EUR", "USD")] / market.fx_spots_asof[("EUR", "GBP")]
-    paths = simulate(model, curves, {"GBP/USD": spot}, grid,
+    # Retain the actual traded quote dependency, not a previously assumed
+    # reporting-currency triangulation. The ordinary snapshot still contains
+    # the reporting crosses used by the evaluated reporting factors.
+    spot = resolve_fx_spot_conversion_path(
+        market.fx_spots_asof, trade.bought_currency, trade.sold_currency)
+    source_ids = tuple(f"FX/RATE/{left}/{right}" for left, right in spot.source_pairs)
+    if not set(source_ids) <= set(snapshot.quote_values) or any(
+        snapshot.fx_spot_references.get(pair) != f"FX/{pair[0]}/{pair[1]}"
+        for pair in spot.source_pairs
+    ):
+        raise UnsupportedInputError("traded FX path lacks its selected raw quote provenance")
+    paths = simulate(model, curves, {"GBP/USD": spot.factor}, grid,
                      SimulationConfig(path_count, seed, "USD", "USD", "QUOTE_CURRENCY",
                                       antithetic=antithetic, run_id=run_id))
     values = price_fx_forward_paths(trade, resolved, paths, curves)
     return RawGbpUsdForwardRun(snapshot, market, trade, resolved, curves, paths, values,
-                               float(vol), ("FX/RATE/EUR/GBP", "FX/RATE/EUR/USD"))
+                               float(vol), source_ids)

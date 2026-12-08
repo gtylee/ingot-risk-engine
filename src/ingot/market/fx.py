@@ -1,6 +1,7 @@
 """Spot conversion factors from explicitly selected market quotes."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from math import isclose, isfinite
 from numbers import Real
 from typing import Mapping
@@ -49,16 +50,22 @@ def fx_spot_conversion_factor(
     return inverse_factor
 
 
-def fx_spot_conversion_path_factor(
+@dataclass(frozen=True, slots=True)
+class FxSpotPath:
+    factor: float
+    source_pairs: tuple[tuple[str, str], ...]
+
+
+def resolve_fx_spot_conversion_path(
     fx_spots_asof: Mapping[tuple[str, str], float],
     local_currency: str,
     base_currency: str,
-) -> float:
-    """Convert along the shortest path through explicitly selected spot pairs.
+) -> FxSpotPath:
+    """Resolve the shortest configured spot path and its actual source pairs.
 
     Each pair is quoted as units of CCY2 per unit of CCY1. Longer paths are
-    ignored when a shorter configured route exists; inconsistent equally
-    short routes fail closed instead of selecting an arbitrary triangulation.
+    ignored when a shorter configured route exists. All equally short routes
+    must agree, and their quote dependencies are retained in the provenance.
     """
     local = local_currency.upper() if isinstance(local_currency, str) else ""
     base = base_currency.upper() if isinstance(base_currency, str) else ""
@@ -66,9 +73,9 @@ def fx_spot_conversion_path_factor(
             or len(base) != 3 or not base.isascii() or not base.isalpha()):
         raise ValueError("FX conversion requires three-letter currency codes")
     if local == base:
-        return 1.0
+        return FxSpotPath(1.0, ())
 
-    graph: dict[str, list[tuple[str, float]]] = {}
+    graph: dict[str, list[tuple[str, float, tuple[str, str]]]] = {}
     for pair, raw_value in fx_spots_asof.items():
         if (not isinstance(pair, tuple) or len(pair) != 2
                 or any(not isinstance(ccy, str) or len(ccy) != 3
@@ -80,21 +87,23 @@ def fx_spot_conversion_path_factor(
                 or not isfinite(float(value)) or float(value) <= 0):
             raise ValueError(f"FX spot {left}/{right} must be positive and finite")
         spot = float(value)
-        graph.setdefault(left, []).append((right, spot))
-        graph.setdefault(right, []).append((left, 1.0 / spot))
+        source_pair = (left, right)
+        graph.setdefault(left, []).append((right, spot, source_pair))
+        graph.setdefault(right, []).append((left, 1.0 / spot, source_pair))
 
     # Carry the conversion factor and visited nodes so every shortest simple
     # route can be compared without allowing cycles to inflate alternatives.
-    queue = [(local, 1.0, frozenset((local,)))]
+    queue = [(local, 1.0, frozenset((local,)), ())]
     best_depth = {local: 0}
     shortest: int | None = None
     factors: list[float] = []
+    sources: set[tuple[str, str]] = set()
     while queue:
-        node, factor, visited = queue.pop(0)
+        node, factor, visited, route = queue.pop(0)
         depth = len(visited) - 1
         if shortest is not None and depth >= shortest:
             continue
-        for neighbor, edge_factor in sorted(graph.get(node, ())):
+        for neighbor, edge_factor, source_pair in sorted(graph.get(node, ())):
             if neighbor in visited:
                 continue
             next_depth = depth + 1
@@ -104,11 +113,12 @@ def fx_spot_conversion_path_factor(
                     shortest = next_depth
                 if next_depth == shortest:
                     factors.append(next_factor)
+                    sources.update((*route, source_pair))
                 continue
             prior_depth = best_depth.get(neighbor)
             if prior_depth is None or next_depth <= prior_depth:
                 best_depth[neighbor] = next_depth
-                queue.append((neighbor, next_factor, visited | {neighbor}))
+                queue.append((neighbor, next_factor, visited | {neighbor}, (*route, source_pair)))
 
     if not factors:
         raise ValueError(f"no configured FX conversion path from {local} to {base}")
@@ -116,4 +126,13 @@ def fx_spot_conversion_path_factor(
     if any(not isclose(value, reference, rel_tol=1e-12, abs_tol=1e-14)
            for value in factors[1:]):
         raise ValueError(f"equally short configured FX paths disagree for {local}/{base}")
-    return reference
+    return FxSpotPath(reference, tuple(sorted(sources)))
+
+
+def fx_spot_conversion_path_factor(
+    fx_spots_asof: Mapping[tuple[str, str], float],
+    local_currency: str,
+    base_currency: str,
+) -> float:
+    """Convert along the shortest path through explicitly selected spot pairs."""
+    return resolve_fx_spot_conversion_path(fx_spots_asof, local_currency, base_currency).factor
