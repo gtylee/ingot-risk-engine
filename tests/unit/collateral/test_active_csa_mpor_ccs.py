@@ -190,3 +190,36 @@ def test_foreign_csa_converts_daily_margin_and_settled_balance():
                                             maturity=dates[-1], quantile=.95)
     assert result.settled_collateral == ((100.,), (100.,))
     assert result.stored_exposure == ((0.,), (0.,))
+
+
+def test_mixed_csa_diagnostic_unsecured_initial_collateral_matches_native():
+    from ingot.adapters.report_inputs.exposure_ccs_xva_reports import render_active_ccs_diagnostic_reports
+    import csv
+    result = _synthetic_result()
+    profile = result.exposure.profiles
+    run = SimpleNamespace(
+        active_exposure_by_netting_set={"CPTY_A": result.exposure},
+        profiles_by_netting_set={"CPTY_A": profile, "CPTY_B": profile},
+        adjustments_by_netting_set={"CPTY_A": result.adjustments, "CPTY_B": result.adjustments},
+        netting_maturities={"CPTY_A": profile.dates[-1], "CPTY_B": profile.dates[-1]},
+        base_currency_discount_factors=(1.0,) * len(profile.dates),
+        base_currency_discount_reference="EUR-OIS",
+        raw_cube=SimpleNamespace(currency="EUR"),
+    )
+    rows = list(csv.DictReader(render_active_ccs_diagnostic_reports(run)[
+        "exposure_nettingset_CPTY_B_diagnostic.csv"].splitlines()))
+    assert float(rows[0]["ExpectedCollateral"]) == round(profile.epe[0] - profile.ene[0], 2)
+    assert all(float(row["ExpectedCollateral"]) == 0 for row in rows[1:])
+
+
+def test_active_remuneration_rejects_unfiltered_asof_history():
+    import pytest
+    from ingot.errors import UnsupportedInputError
+    from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import _source_remuneration_ledger
+    asof = date(2026, 1, 1)
+    terms = NettingSetTerms("A", "GBP", "GBP-SONIA", 0., 0., 0., 0., 0., "FIXED",
+                           "1D", "1D", "1D", 1, 0., 0., ("GBP",))
+    market = SimpleNamespace(projection_curves={"GBP-SONIA": SimpleNamespace(currency="GBP")})
+    with pytest.raises(UnsupportedInputError, match="shared pre-asof fixing history"):
+        _source_remuneration_ledger(market, terms,
+            historical_fixings={("GBP-SONIA", asof): .02}, asof=asof, source_hashes=())

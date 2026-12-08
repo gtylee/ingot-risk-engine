@@ -20,7 +20,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
     OreSymmetricDefaultExposure, ore_symmetric_default_exposure,
 )
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
-from ingot.adapters.ore_swap_portfolio import parse_global_fixings
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import _next_fixing, _pydate
 from ingot.conventions.indices import make_overnight_index
@@ -181,7 +181,7 @@ def _selected_terms(ore_xml: Path, params: dict[str, str], netting_set_id: str) 
     return terms, sha256(csa_path.read_bytes()).hexdigest()
 
 
-def _source_remuneration_ledger(market, terms: NettingSetTerms, *, fixing_file: Path,
+def _source_remuneration_ledger(market, terms: NettingSetTerms, *, historical_fixings,
                                  asof: date, source_hashes: tuple[tuple[str, str], ...]) -> PathwiseFixingLedger:
     index_name = terms.remuneration_index.strip().upper()
     try:
@@ -191,10 +191,9 @@ def _source_remuneration_ledger(market, terms: NettingSetTerms, *, fixing_file: 
         raise UnsupportedInputError(f"selected CSA remuneration source is unavailable: {index_name}") from exc
     if index.currency().code().upper() != terms.currency or projection.currency != terms.currency:
         raise UnsupportedInputError("CSA remuneration index/curve currencies differ from collateral currency")
-    if fixing_file.is_symlink() or not fixing_file.is_file():
-        raise UnsupportedInputError("active CSA requires a regular source fixing file")
-    observed_raw = parse_global_fixings(fixing_file.read_text())
-    observed = {(name.strip().upper(), day): rate for (name, day), rate in observed_raw.items()}
+    observed = {(name.strip().upper(), day): rate for (name, day), rate in historical_fixings.items()}
+    if any(day >= asof for _, day in observed):
+        raise UnsupportedInputError("active CSA remuneration requires shared pre-asof fixing history")
     dates = tuple(market.paths.grid.calendar_dates)
     fixing_dates, value_dates, maturity_dates, accruals, rates = [], [], [], [], []
     for update_date in dates:
@@ -209,8 +208,6 @@ def _source_remuneration_ledger(market, terms: NettingSetTerms, *, fixing_file: 
         if fixing_day < asof:
             if known is None:
                 raise UnsupportedInputError(f"missing historical collateral fixing {index_name} {fixing_day}")
-            path_rates = (float(known),) * len(market.paths.path_ids)
-        elif fixing_day == asof and known is not None:
             path_rates = (float(known),) * len(market.paths.path_ids)
         else:
             path_rates = tuple(float(value) for value in market.forward_rate(
@@ -264,13 +261,9 @@ def build_active_csa_mpor_source_run(
     counterparty, = counterparties
     if counterparty == own_obligor:
         raise UnsupportedInputError("counterparty and own default obligors must be distinct")
-    source_files = assembly.source_files
-    fixing_file = source_files.get("fixingDataFile")
-    if fixing_file is None:
-        raise UnsupportedInputError("selected source has no fixing-data file for collateral remuneration")
     hashes = tuple(sorted(assembly.source_sha256.items()))
     remuneration = _source_remuneration_ledger(
-        market_run.pricing_market, terms, fixing_file=Path(fixing_file),
+        market_run.pricing_market, terms, historical_fixings=load_exposure_fixings(assembly),
         asof=assembly.asof, source_hashes=hashes,
     )
     credit_names = (counterparty, own_obligor) if params.get("dva", "N") == "Y" else (counterparty,)

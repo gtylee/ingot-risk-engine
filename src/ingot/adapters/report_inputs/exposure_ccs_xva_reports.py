@@ -109,7 +109,8 @@ def render_active_ccs_diagnostic_reports(run: ExposureCCSXvaRun) -> Mapping[str,
             discount_factors=run.base_currency_discount_factors,
             discount_reference=run.base_currency_discount_reference,
             contract_maturity=run.netting_maturities[net], key=net, netting=True,
-            expected_collateral=active.expected_collateral if active else (0.0,) * len(profile.dates))
+            expected_collateral=(active.expected_collateral if active else
+                (profile.epe[0] - profile.ene[0], *((0.0,) * (len(profile.dates) - 1)))))
         reports[f"exposure_nettingset_{net}_diagnostic.csv"] = render_netting_exposure(
             profile.dates[0], profile.dates[-1], profile.currency, rows)
         fields = {key: None for key in XVA_FIELDS}

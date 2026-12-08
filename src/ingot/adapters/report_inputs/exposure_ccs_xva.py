@@ -17,6 +17,7 @@ from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun,
 )
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (_source_remuneration_ledger, build_active_csa_mpor_netting_result)
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.exposure.kernels import (
@@ -200,9 +201,10 @@ def build_original_exposure_ccs_xva(
         for net, cp in source.counterparty_by_netting_set.items()
     }
     active_exposures = {}
+    history = load_exposure_fixings(assembly) if source.active_terms else {}
     for net, terms in source.active_terms.items():
         ledger = _source_remuneration_ledger(market_run.pricing_market, terms,
-            fixing_file=assembly.source_files["fixingDataFile"], asof=assembly.asof,
+            historical_fixings=history, asof=assembly.asof,
             source_hashes=tuple(sorted(assembly.source_sha256.items())))
         maturity = max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
         active = build_active_csa_mpor_netting_result(stored, assignments, terms, ledger,
