@@ -21,6 +21,10 @@ from ingot.adapters.scenario_inputs.exposure_path_market import (
 from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 from ingot.adapters.scenario_inputs.exposure_path_pricing import price_original_exposure_paths
 from ingot.adapters.scenario_inputs.exposure_fx_paths import _source_request
+from ingot.adapters.scenario_inputs.exposure_endpoint_xva import (
+    build_endpoint_xva_report, read_ore_netting_assignments, render_endpoint_xva_csv,
+)
+from ingot.exposure import CreditInputs
 from ingot.conventions.indices import make_index
 from ingot.scenario_pricing.domestic_capfloor import price_domestic_capfloor_paths
 from ingot.simulation.domestic_simulator import DOMESTIC_FACTOR_ORDER, simulate_domestic
@@ -158,6 +162,47 @@ def test_original_capfloor_collar_path_marks_and_paid_ledger():
     assert np.allclose(shocked.paid_eur["collar_02"],
                        -shocked.paid_eur["cap_01"]-shocked.paid_eur["floor_01"],
                        rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("case", ("fx", "capfloor"))
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_original_fx_and_capfloor_path_marks_feed_endpoint_xva_report(case):
+    entrypoint = SOURCE / f"ore_{case}.xml"
+    market = build_exposure_path_market(entrypoint)
+    dates = (_fx_dates(market)[-1] if case == "fx" else _capfloor_dates(market))
+    models, paths = _paths(market, dates, count=16, rate_vol=0.01, fx_vol=0.12)
+    values = _price(market, paths, models)
+    portfolio = market.assembly.source_files["portfolioFile"]
+    assignments = read_ore_netting_assignments(
+        portfolio, values.trade_ids,
+        expected_sha256=market.assembly.source_sha256["portfolioFile"],
+    )
+    selected_dates = (paths.grid.calendar_dates[0], paths.grid.calendar_dates[len(paths.grid.calendar_dates)//2])
+    credit = CreditInputs(
+        selected_dates, (1.0, 0.97), (1.0, 0.98), 0.4, 0.4,
+        paths.grid.model_clock, "synthetic:test-only",
+    )
+    netting_set = assignments.netting_sets[0]
+    report = build_endpoint_xva_report(
+        values, paths, assignments, credit, netting_set=netting_set,
+    )
+    assert report.scope == "supplied_paths_uncollateralized_endpoint_no_mpor"
+    assert report.raw_profile.identity == report.deflated_profile.identity == paths.identity
+    assert report.adjustment.cva == pytest.approx(sum(report.cva_by_interval), abs=1e-12)
+    assert report.adjustment.dva == pytest.approx(sum(report.dva_by_interval), abs=1e-12)
+    rows = render_endpoint_xva_csv(report).splitlines()
+    assert rows[0].startswith("NettingSet,Date,EPE,ENE,PFE,DeflatedEPE")
+    assert len(rows) == len(paths.grid.calendar_dates) + 1
+
+    with pytest.raises(ValueError, match="differs from the source valuation"):
+        read_ore_netting_assignments(
+            portfolio, values.trade_ids, expected_sha256="0" * 64,
+        )
+    with pytest.raises(ValueError, match="must cover path trade IDs"):
+        build_endpoint_xva_report(
+            values, paths, replace(assignments, trade_ids=assignments.trade_ids[::-1]),
+            credit, netting_set=netting_set,
+        )
 
 
 @pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
