@@ -106,9 +106,19 @@ flows and survival intervals unchanged). INGOT follows the C++ date convention.
 The independent calendar-date recovery test reconciles to `1e-8` in monetary
 PV. These are synthetic same-input checks, not original ORE example acceptance.
 
+## Native portfolio entrypoint
+
+The general native `ingot.run(AnalyticsRequest(...))` deterministic route
+now accepts these bond contracts, along with swaps and equity options.
+See [Native Python pricing and analytics](native-python-api.md) and
+`examples/native_mixed_portfolio.py`. The common yield curve inventory is
+resolved once, and `NativeProductMarketInputs` selects the contract's credit
+and security settings. Typed bond values and cashflows are returned
+under `result.pricing.bonds`.
+
 ## Explicit remaining boundaries
 
-No XML/portfolio routing, security reference-data merging, bond forward, callable
+No ORE XML routing, security reference-data merging, bond forward, callable
 or convertible pricing, gearing/caps/floors or in-arrears FRNs, amortisation,
 stepped coupons, ex-coupon periods, special Actual/Actual ICMA reference periods,
 indexed redemption, credit-spread-as-hazard mode, or stochastic bond exposures

@@ -114,7 +114,7 @@ class MarketConfiguration:
         projections = {_text(index, "projection index").upper():
                        _text(curve, "projection curve ID")
                        for index, curve in self.projection_curves.items()}
-        if not discounts or len(discounts) != len(self.discount_curves):
+        if len(discounts) != len(self.discount_curves):
             raise ValueError("unique discount curve binding per currency is required")
         if len(projections) != len(self.projection_curves):
             raise ValueError("projection index bindings must be unique")

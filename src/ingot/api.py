@@ -11,6 +11,9 @@ from ingot.domain.analytics import (
     NativePricingResult, NativeTradeValuation,
 )
 from ingot.domain.trades import Swap
+from ingot.domain.equity_option import EquityOptionContract
+from ingot.products.bond_terms import BondContract
+from ingot.native_product_pricing import price_native_bond, price_native_equity
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
 from ingot.native_scenarios import run_native_scenario
@@ -26,17 +29,32 @@ def _market_result(request: AnalyticsRequest, curves, built, calibrations) -> Ma
                         identities,
                         tuple(sorted(request.market_configuration.discount_curves.items())),
                         tuple(sorted(request.market_configuration.projection_curves.items())),
-                        request.market.provenance, tuple(built.values()), calibrations)
+                        request.market.provenance, tuple(built.values()), calibrations,
+                        request.product_market)
 
 
-def _price(request: AnalyticsRequest, curves, *, cashflows_requested: bool) -> NativePricingResult:
+def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: bool) -> NativePricingResult:
     fixing_history = {
         key: value for key, value in request.market.fixings.items()
         if request.settings.today_fixing == "historical" or key[1] < request.context.asof
     }
     cashflows: list[NativeCashflowValuation] = []
     trade_results: list[NativeTradeValuation] = []
+    bond_values, equity_values = [], []
+    resolved_market = replace(request.market, curves=tuple(built.values()), fixings=fixing_history)
     for trade in request.portfolio.trades:
+        if isinstance(trade, BondContract):
+            value = price_native_bond(request, trade, resolved_market)
+            bond_values.append(value if cashflows_requested else replace(value, cashflows=()))
+            trade_results.append(NativeTradeValuation(
+                trade.trade_id, trade.currency, value.signed_npv, "Bond"))
+            continue
+        if isinstance(trade, EquityOptionContract):
+            value = price_native_equity(request, trade, built)
+            equity_values.append(value)
+            trade_results.append(NativeTradeValuation(
+                trade.trade_id, trade.currency, value.npv, "EquityOption"))
+            continue
         trade_rows = []
         for leg_no, leg in enumerate(trade.legs):
             try:
@@ -77,7 +95,8 @@ def _price(request: AnalyticsRequest, curves, *, cashflows_requested: bool) -> N
             raise ValueError(f"non-finite portfolio valuation for {trade.trade_id!r}")
         trade_results.append(NativeTradeValuation(
             trade.trade_id, request.context.base_currency, npv))
-    return NativePricingResult(request.context, tuple(trade_results), tuple(cashflows))
+    return NativePricingResult(request.context, tuple(trade_results), tuple(cashflows),
+                               tuple(bond_values), tuple(equity_values))
 
 
 def run(request: AnalyticsRequest) -> AnalyticsResult:
@@ -93,22 +112,26 @@ def run(request: AnalyticsRequest) -> AnalyticsResult:
     if analytics.calibration:
         raise UnsupportedAnalyticsError("native LGM calibration requests are not yet available")
     scenario_requested = analytics.simulation or analytics.exposure or analytics.xva
+    unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
+                        if not isinstance(trade, (Swap, BondContract, EquityOptionContract)))
+    if unsupported:
+        raise UnsupportedAnalyticsError(
+            "native deterministic pricing does not support these trades: " + ", ".join(unsupported))
+    non_swaps = tuple(trade.trade_id for trade in request.portfolio.trades if not isinstance(trade, Swap))
+    if non_swaps and (scenario_requested or analytics.sensitivity):
+        raise UnsupportedAnalyticsError(
+            "native bond/equity products support deterministic pricing only, not selected "
+            "simulation, exposure, XVA or sensitivity analytics: " + ", ".join(non_swaps))
     if scenario_requested and (request.model is None or request.scenario is None):
         raise UnsupportedAnalyticsError("simulation requires explicit native model and scenario configuration")
     if analytics.xva and request.credit is None:
         raise UnsupportedAnalyticsError("XVA requires explicit static netting-set credit configuration")
     if analytics.sensitivity and request.risk is None:
         raise UnsupportedAnalyticsError("sensitivity requires explicit native factor shifts")
-    unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
-                        if not isinstance(trade, Swap))
-    if unsupported:
-        raise UnsupportedAnalyticsError(
-            "native analytics currently support swaps only: " + ", ".join(unsupported))
-
     built, calibrations = resolve_native_curves(request.market)
     curves = {curve_id: curve.resolve(request.context.asof) for curve_id, curve in built.items()}
     market_result = _market_result(request, curves, built, calibrations)
-    pricing = (_price(request, curves, cashflows_requested=analytics.cashflows)
+    pricing = (_price(request, curves, built, cashflows_requested=analytics.cashflows)
                if analytics.pricing or analytics.sensitivity else None)
     paths, exposure, xva = (run_native_scenario(request, curves)
                              if scenario_requested else (None, None, None))
@@ -118,7 +141,7 @@ def run(request: AnalyticsRequest) -> AnalyticsResult:
             shifted = replace(request, market=market)
             resolved, _ = resolve_native_curves(market)
             inputs = {key: curve.resolve(request.context.asof) for key, curve in resolved.items()}
-            return sum(_price(shifted, inputs, cashflows_requested=False).npvs.values())
+            return sum(_price(shifted, inputs, resolved, cashflows_requested=False).npvs.values())
 
         sensitivity = run_native_sensitivity(
             request, base_npv=sum(pricing.npvs.values()), price_market=price_market)

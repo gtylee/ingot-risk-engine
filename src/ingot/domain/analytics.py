@@ -9,6 +9,10 @@ from typing import Mapping
 
 from ingot.domain.context import ValuationContext
 from ingot.domain.trades import (CapFloorTrade, FXForward, Swap, Trade)
+from ingot.domain.equity_option import EquityOptionContract
+from ingot.market.native_product_inputs import NativeProductMarketInputs
+from ingot.products.bond_terms import BondContract, BondPrice
+from ingot.products.equity_option import EquityOptionPrice
 from ingot.market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
 from ingot.market.native_recipe_types import NativeCurveCalibration
 from ingot.domain.native_analytics import (
@@ -43,12 +47,13 @@ class ValuationSettings:
 
 @dataclass(frozen=True, slots=True)
 class Portfolio:
-    trades: tuple[Trade, ...]
+    trades: tuple[Trade | BondContract | EquityOptionContract, ...]
 
     def __post_init__(self) -> None:
         trades = tuple(self.trades)
-        if not trades or any(not isinstance(trade, (Swap, FXForward, CapFloorTrade))
-                             for trade in trades):
+        if not trades or any(not isinstance(trade, (
+                Swap, FXForward, CapFloorTrade, BondContract, EquityOptionContract))
+                for trade in trades):
             raise ValueError("portfolio requires one or more typed INGOT trades")
         ids = tuple(trade.trade_id for trade in trades)
         if len(ids) != len(set(ids)):
@@ -143,6 +148,7 @@ class AnalyticsRequest:
     scenario: NativeScenarioConfiguration | None = None
     credit: NativeCreditConfiguration | None = None
     risk: NativeSensitivityConfiguration | None = None
+    product_market: NativeProductMarketInputs = NativeProductMarketInputs()
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -166,6 +172,8 @@ class AnalyticsRequest:
             item = getattr(self, name)
             if item is not None and not isinstance(item, cls):
                 raise TypeError(f"{name} requires a typed {cls.__name__}")
+        if not isinstance(self.product_market, NativeProductMarketInputs):
+            raise TypeError("typed native product market inputs required")
         if self.context.asof != self.market.asof:
             raise ValueError("valuation context and market dates differ")
         for trade in self.portfolio.trades:
@@ -178,6 +186,10 @@ class AnalyticsRequest:
                         raise ValueError(f"missing discount binding for {leg.currency}")
                     if leg.leg_type == "float" and leg.index not in self.market_configuration.projection_curves:
                         raise ValueError(f"missing projection binding for {leg.index}")
+            elif isinstance(trade, (BondContract, EquityOptionContract)):
+                if trade.currency != self.context.base_currency:
+                    raise ValueError("native bond and equity pricing requires the reporting currency")
+                self.product_market.validate_trade(trade, self.market, self.market_configuration)
         curves = {curve.curve_id: curve for curve in self.market.curves}
         for currency, curve_id in self.market_configuration.discount_curves.items():
             if curve_id not in curves or curves[curve_id].currency != currency:
@@ -256,6 +268,7 @@ class NativeTradeValuation:
     trade_id: str
     currency: str
     npv: float
+    product_type: str = "Swap"
 
     def __post_init__(self) -> None:
         from ingot.domain.validation import _currency, _text
@@ -263,6 +276,8 @@ class NativeTradeValuation:
         object.__setattr__(self, "currency", _currency(self.currency, "valuation currency"))
         if isinstance(self.npv, bool) or not isinstance(self.npv, (int, float)) or not isfinite(self.npv):
             raise ValueError("trade NPV must be finite")
+        if self.product_type not in {"Swap", "Bond", "EquityOption"}:
+            raise ValueError("native valuation must declare its supported product type")
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +285,8 @@ class NativePricingResult:
     context: ValuationContext
     trades: tuple[NativeTradeValuation, ...]
     cashflows: tuple[NativeCashflowValuation, ...]
+    bonds: tuple[BondPrice, ...] = ()
+    equity_options: tuple[EquityOptionPrice, ...] = ()
 
     def __post_init__(self) -> None:
         trades, flows = tuple(self.trades), tuple(self.cashflows)
@@ -284,6 +301,21 @@ class NativePricingResult:
             raise ValueError("native result trade identities are inconsistent")
         object.__setattr__(self, "trades", trades)
         object.__setattr__(self, "cashflows", flows)
+        for name, cls, kind, npv_field in (
+            ("bonds", BondPrice, "Bond", "signed_npv"),
+            ("equity_options", EquityOptionPrice, "EquityOption", "npv"),
+        ):
+            details = tuple(getattr(self, name))
+            if any(not isinstance(row, cls) for row in details):
+                raise TypeError(f"native {name} detail records must be typed")
+            expected = {row.trade_id: (row.npv, row.currency) for row in trades if row.product_type == kind}
+            actual = {row.trade_id: (getattr(row, npv_field), row.currency) for row in details}
+            if actual != expected or len(actual) != len(details):
+                raise ValueError(f"native {name} details do not match the trade valuations")
+            object.__setattr__(self, name, details)
+        swap_ids = {trade.trade_id for trade in trades if trade.product_type == "Swap"}
+        if any(row.trade_id not in swap_ids for row in flows):
+            raise ValueError("native swap coupon rows cannot represent other product cashflows")
 
     @property
     def npvs(self) -> Mapping[str, float]:
@@ -299,6 +331,7 @@ class MarketResult:
     provenance: str
     built_curves: tuple[DatedCurve, ...] = ()
     curve_calibrations: tuple[NativeCurveCalibration, ...] = ()
+    product_market: NativeProductMarketInputs = NativeProductMarketInputs()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "configuration_id", _text(self.configuration_id, "configuration_id"))
@@ -307,6 +340,8 @@ class MarketResult:
             object.__setattr__(self, name, tuple(tuple(item) for item in getattr(self, name)))
         for name in ("built_curves", "curve_calibrations"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
+        if not isinstance(self.product_market, NativeProductMarketInputs):
+            raise TypeError("typed native product market result required")
         identities = dict(self.curve_identities)
         if (self.built_curves and
                 (any(not isinstance(curve, DatedCurve) for curve in self.built_curves)

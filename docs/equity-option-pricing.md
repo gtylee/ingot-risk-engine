@@ -53,9 +53,16 @@ factors, without exposing QuantLib objects.
 
 ## Boundary and validation
 
-The lane is not yet wired into the general native portfolio API, ORE XML,
-equity surface building, sensitivity reporting, simulation or XVA. These are
-separate responsibilities. A surface adapter must supply the correctly
+The general native `ingot.run(AnalyticsRequest(...))` deterministic portfolio
+route now accepts equity option contracts alongside swaps and cash bonds.
+`NativeEquityMarketSelection` binds the exact selected spot/volatility data
+and common curve inventory by ID; the product result is retained under
+`result.pricing.equity_options`. See
+[Native Python pricing and analytics](native-python-api.md) and
+`examples/native_mixed_portfolio.py`.
+
+ORE XML routing, equity surface building, sensitivity reporting, simulation
+and XVA remain separate responsibilities. A surface adapter must supply the correctly
 selected volatility point (not an unrelated ATM quote). Pricing rejects
 mismatched quote identities, currencies, market dates, duplicate curve-role
 identities, unavailable curve horizons, unsupported model/volatility

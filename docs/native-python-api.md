@@ -38,6 +38,45 @@ stub dates, EOM, payment lag, calendar and day-count terms. `NativePricingResult
 contains trade NPVs and optional cashflows retaining separate projection and
 discount curve identities.
 
+### Mixed deterministic portfolios
+
+The native `Portfolio` can also contain `BondContract` and
+`EquityOptionContract` values alongside swaps. The new
+`NativeProductMarketInputs` field on the request binds product-specific
+market data without duplicating yield curves:
+
+- The cash bond contract identifies its reference discount and optional
+  income curves directly by ID. A floating bond uses the common
+  `MarketConfiguration.projection_curves` named-index selection.
+  `BondCreditTerms` provide the exact selected hazard/survival curve and
+  recovery when the contract carries a credit curve ID.
+  Optional `NativeBondSecuritySettings` bind a continuous security spread,
+  income-spread policy and recovery step to the security ID; without
+  security settings the existing unspread bond kernel defaults apply.
+- `NativeEquityMarketSelection` identifies an underlying by its typed spot
+  quote and binds explicit expiry/strike Black volatility points. Its named
+  discount and dividend curve IDs reference the same `MarketInputs` curve
+  inventory (including quote recipes). A point must match the contract's
+  exact expiry and strike; no smile or ATM substitution is implied.
+
+Both products are in the reporting currency and use the existing independently
+validated deterministic pricers. All curves resolve once per market state,
+and the general trade NPV records preserve portfolio order and identify the
+product type. `NativePricingResult.bonds` includes `BondPrice` records with
+settlement/accrued amounts, clean/dirty quotations, contractual payments
+and expected recovery cashflows. `equity_options` retains each
+`EquityOptionPrice` and its resolved market identity, forward and volatility
+lineage. The existing `cashflows` tuple remains swap coupon records;
+bond-style flows are not forced into that shape, and the equity option
+does not publish a fictitious fixed expiry cashflow. Setting
+`cashflows=False` suppresses both swap coupon and bond cashflow details
+while retaining product-level values.
+
+This deterministic mixed portfolio capability does **not** enable bond or
+equity simulation, exposure, XVA, sensitivity, callable/convertible bonds,
+equity exercise beyond European or FX conversion. Requests combining those
+products with unsupported analytics reject before market pricing.
+
 ## Single-currency LGM scenario and credit
 
 `ModelConfiguration` binds explicit LGM parameters and the selected model
@@ -99,9 +138,10 @@ failure.
 ```bash
 python examples/native_python_pricing.py
 python examples/native_python_xva.py
+python examples/native_mixed_portfolio.py
 ```
 
-Both use explicitly constructed sample inputs, not market data. The XVA
+All use explicitly constructed sample inputs, not market data. The XVA
 example uses different discount/projection clocks, GBP rate quotes, seeded
 LGM paths, explicit credit curves and rebootstrap-based quote sensitivities.
 
@@ -125,6 +165,6 @@ been switched. There is no hidden fallback from an unsupported conversion.
 
 Native swaption-model calibration, multi-currency stochastic paths, FX,
 cap/floor, exercise, collateral/MPOR, funding, broader quote recipes (OIS,
-FRA/futures, basis, etc.), XVA sensitivity and ordinary ORE adapter
+FRA/futures, basis, etc.), bond/equity scenario/risk analytics, XVA sensitivity and ordinary ORE adapter
 convergence remain separate work. Unsupported request combinations fail
 closed; existing source-bounded ORE routes are unchanged.
