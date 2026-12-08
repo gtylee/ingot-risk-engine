@@ -19,6 +19,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
 )
@@ -203,7 +204,9 @@ def _native_cube_storage(cube: DiscountedMarkCube) -> DiscountedMarkCube:
     return replace(cube, values=np.asarray(cube.values, dtype=np.float32))
 
 
-def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
+def build_original_exposure_ccs_xva(
+    ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
+) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
     This bounded route accepts the source's inactive EUR CSA and 0W MPOR. All
@@ -211,7 +214,10 @@ def build_original_exposure_ccs_xva(ore_xml: Path) -> ExposureCCSXvaRun:
     settlement cashflow enters the closeout interval. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity.
     """
-    assembly = assemble_exposure_market(Path(ore_xml))
+    assembly = market or assemble_exposure_market(Path(ore_xml))
+    if assembly.entrypoint != Path(ore_xml).resolve():
+        raise UnsupportedInputError("CCS market assembly differs from source entrypoint")
+    assembly.assert_sources_unchanged()
     netting_path, xva_params, book, counterparty, netting_set, netting_digest = (
         source_netting_contract(assembly))
     ccs_market = assembly.ccs_calibration_market

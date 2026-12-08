@@ -1,12 +1,82 @@
 """Adapt source-bound CCS XVA results to the generic report serializers."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Mapping
 
+import numpy as np
+
 from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun, _RUN_SCOPE
-from ingot.reports.exposure import rows_from_deflated_profile
+from ingot.exposure.kernels import CreditInputs, DeflatedExposureProfiles, compute_cva_dva
+from ingot.reports.exposure import (
+    rows_from_deflated_profile, render_netting_exposure, render_trade_exposure,
+)
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
-from ingot.reports.xva import XVA_FIELDS, XvaRow
+from ingot.reports.xva import TRADE_ABSENT, XVA_FIELDS, XvaRow, render_xva
+
+
+def _published_profile(profile: DeflatedExposureProfiles) -> DeflatedExposureProfiles:
+    # ORE uses float-backed exposure cubes for EPE and ENE. PFE and the
+    # time-weighted Basel calculations retain their independently accumulated
+    # double values; those are based on the original profile, not this copy.
+    return replace(profile,
+                   epe=tuple(float(np.float32(value)) for value in profile.epe),
+                   ene=tuple(float(np.float32(value)) for value in profile.ene))
+
+
+def render_original_exposure_ccs_native_reports(
+    run: ExposureCCSXvaRun, credit: CreditInputs,
+) -> Mapping[str, str]:
+    """Publish source-requested inactive-CSA CVA and exposure report rows.
+
+    This route explicitly excludes unrequested DVA and funding/collateral
+    adjustments. ORE renders their inactive fields as zero, not a computed
+    DVA value from the diagnostic.
+    """
+    if (not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE
+            or run.requested_adjustments != ("CVA",)
+            or not isinstance(credit, CreditInputs)
+            or credit.provenance != run.credit_provenance):
+        raise ValueError("native-compatible CCS reports require source-bound CVA-only results")
+    profile = run.profiles_by_netting_set[run.netting_set]
+    asof, horizon = profile.dates[0], profile.dates[-1]
+    t0_net = sum(float(trade[0][0]) for trade in run.discounted_cube.values)
+    output = {}
+    xva_rows = []
+
+    def rows_and_xva(key, raw_profile, maturity, *, netting):
+        rows, basel = rows_from_deflated_profile(
+            raw_profile, discount_factors=run.base_currency_discount_factors,
+            discount_reference=run.base_currency_discount_reference,
+            contract_maturity=maturity, key=key, netting=netting,
+            expected_collateral=(t0_net, *((0.0,) * (len(profile.dates) - 1)))
+            if netting else None,
+        )
+        published = _published_profile(raw_profile)
+        rendered_rows = tuple(replace(
+            row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i],
+                             **({} if netting else {"AllocatedEPE": 0.0, "AllocatedENE": 0.0})))
+            for i, row in enumerate(rows))
+        cva = compute_cva_dva(published, credit).cva
+        values = {field: (None if not netting and field in TRADE_ABSENT else 0.0)
+                  for field in XVA_FIELDS}
+        values.update(CVA=cva, AllocatedCVA=cva if netting else 0.0,
+                      BaselEPE=basel[0], BaselEEPE=basel[1])
+        xva_rows.append(XvaRow(None if netting else key, run.netting_set,
+                              profile.currency, "None", values))
+        return rendered_rows
+
+    net_rows = rows_and_xva(run.netting_set, profile, run.portfolio_maturity, netting=True)
+    output[f"exposure_nettingset_{run.netting_set}.csv"] = render_netting_exposure(
+        asof, horizon, profile.currency, net_rows)
+    for contract in run.trade_book.contracts:
+        maturity = max(flow.payment_date for flow in (*contract.coupons, *contract.principal_events))
+        rows = rows_and_xva(contract.trade_id, run.profiles_by_trade[contract.trade_id],
+                            maturity, netting=False)
+        output[f"exposure_trade_{contract.trade_id}.csv"] = render_trade_exposure(
+            asof, horizon, profile.currency, rows)
+    output["xva.csv"] = render_xva(profile.currency, xva_rows)
+    return output
 
 
 def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[str, str]:
@@ -64,4 +134,4 @@ def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[
     )
 
 
-__all__ = ["render_original_exposure_ccs_xva_reports"]
+__all__ = ["render_original_exposure_ccs_native_reports", "render_original_exposure_ccs_xva_reports"]
