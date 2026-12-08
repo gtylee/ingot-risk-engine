@@ -193,7 +193,13 @@ class MovingLgmCurveGrid:
         if self.grid is None:
             raise ValueError("scenario-date curve nodes require a configured ScenarioSimMarket grid")
         binding = self._binding(currency, curve)
-        return self._nodes(binding, row, valuation_date, time)[0]
+        # Diagnostics must not expose the owning cached array: a caller can
+        # re-enable writes on an owning readonly NumPy array. A detached copy
+        # keeps cached nodes and prepared logarithms coherent without adding
+        # a copy to the conditional-discount hot path.
+        result = self._nodes(binding, row, valuation_date, time)[0].copy()
+        result.setflags(write=False)
+        return result
 
     def discount(self, currency: str, row: int, time: float,
                  valuation_date: date, maturity_date: date,

@@ -551,3 +551,18 @@ def test_moving_node_cache_respects_bytes_and_reuses_scalar_geometry_after_evict
     monkeypatch.setattr(module, "_NODE_CACHE_MAX_BYTES", limit-1)
     np.testing.assert_array_equal(other.conditional_bond("EUR", DATES[1], DATES[3]), first)
     assert not other._moving_curve._cache and other._moving_curve._cache_bytes == 0
+
+
+def test_moving_node_diagnostics_cannot_mutate_cached_geometry():
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                            sha256(b"cache-diagnostic-copy-test").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    valuation, maturity = DATES[1], DATES[3]
+    expected_bond = market.conditional_bond("USD", valuation, maturity)
+    exposed = market.moving_curve_discount_nodes("USD", valuation)
+    assert not exposed.flags.writeable
+    expected_nodes = exposed.copy()
+    exposed.setflags(write=True)  # NumPy permits this on owning readonly arrays
+    exposed[:, 1:] = 0.42
+    np.testing.assert_array_equal(market.moving_curve_discount_nodes("USD", valuation), expected_nodes)
+    np.testing.assert_array_equal(market.conditional_bond("USD", valuation, maturity), expected_bond)
