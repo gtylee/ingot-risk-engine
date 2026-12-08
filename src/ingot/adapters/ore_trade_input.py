@@ -103,7 +103,8 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
                    fixing_days=fixing_days, fixing_days_explicit=fixing_days_explicit,
                    payment_convention=payment_convention)
 
-def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFloorTrade:
+def _parse_capfloor_components(trade: ET.Element, trade_id: str, cp: str, ns: str) -> tuple[CapFloorTrade, ...]:
+    """Resolve each scalar option component once from the original source leg."""
     data = trade.find("./CapFloorData")
     if data is None:
         raise ValueError("CapFloor trade is missing CapFloorData")
@@ -122,11 +123,12 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
         raise UnsupportedInputError("in-arrears cap/floor coupons are not supported")
     caps = data.findall("./Caps/Cap")
     floors = data.findall("./Floors/Floor")
-    if bool(caps) == bool(floors) or len(caps) + len(floors) != 1:
-        raise UnsupportedInputError("a cap/floor trade must contain exactly one cap or floor strike")
-    option_node = caps[0] if caps else floors[0]
-    if not option_node.text:
-        raise ValueError("cap/floor strike is empty")
+    if not (caps or floors) or len(caps) > 1 or len(floors) > 1:
+        raise UnsupportedInputError("a cap/floor trade must contain at most one scalar cap and floor strike")
+    choices = tuple((kind, node) for kind, nodes in (("cap", caps), ("floor", floors))
+                    for node in nodes)
+    if any(not node.text or node.attrib or len(node) for _, node in choices):
+        raise UnsupportedInputError("only undated scalar cap/floor strikes are supported")
     notional_nodes = leg.findall("./Notionals/Notional")
     if len(notional_nodes) != 1 or not notional_nodes[0].text:
         raise UnsupportedInputError("only a single constant cap/floor notional is supported")
@@ -152,9 +154,9 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
         raise UnsupportedInputError("only a single constant cap/floor gearing is supported")
     fixing_days_node = floating.find("./FixingDays")
     fixing_days_explicit = (fixing_days_node is not None and bool((fixing_days_node.text or "").strip()))
-    return CapFloorTrade(
+    return tuple(CapFloorTrade(
         trade_id, cp, ns, currency, _single_text(floating, "./Index", "floating index"),
-        "cap" if caps else "floor", 1.0 if long_short == "long" else -1.0,
+        kind, 1.0 if long_short == "long" else -1.0,
         float(notional_nodes[0].text), float(option_node.text),
         float(spreads[0].text) if spreads and spreads[0].text else 0.0,
         float(gearing_nodes[0].text) if gearing_nodes and gearing_nodes[0].text else 1.0,
@@ -167,7 +169,15 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
         _single_text(leg, "./DayCounter", "index day counter"),
         int((fixing_days_node.text or "2").strip()) if fixing_days_node is not None else 2,
         fixing_days_explicit,
-    )
+    ) for kind, option_node in choices)
+
+
+def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFloorTrade:
+    components = _parse_capfloor_components(trade, trade_id, cp, ns)
+    if len(components) != 1:
+        raise UnsupportedInputError("a cap/floor trade must contain exactly one cap or floor strike")
+    return components[0]
+
 
 def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None) -> tuple[Trade, ...]:
     root = _xml(path)

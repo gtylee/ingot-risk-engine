@@ -9,6 +9,7 @@ from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_expos
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
 from ingot.capfloor import CapFloorMarket, price_capfloor
 from ingot.domain import ValuationContext
+from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
 from ingot.market import compile_capfloor_contracts
 from ingot.market_types import BuiltMarket
@@ -33,29 +34,51 @@ def build_mixed_capfloor_ordinary_artifacts(source, *, assembly=None):
     overrides = {cap.index_name:cap.index_override for cap in result.path_contracts if cap.index_override is not None}
     market = BuiltMarket(context.asof,context.base_currency,role.discount_curves,role.index_curves,
         {(name[:3],name[3:]):spot for name,spot in role.fx_spots.items()},history,{},overrides)
-    terms = compile_capfloor_contracts(context,result.caps,index_overrides=overrides)
     npv, flows = [], []
-    for trade, contract in zip(result.caps,terms):
-        if any(row.pay_date <= context.asof for row in contract.optionlets):
-            raise UnsupportedInputError("mixed cap/floor ordinary reports do not yet represent settled coupons")
-        value = price_capfloor(context,contract,market,cap_market,source_coupon_mode=True)
-        maturity = max(row.pay_date for row in contract.optionlets)
+    for components in result.caps:
+        trade = components[0]
+        terms = compile_capfloor_contracts(context, components, index_overrides=overrides)
+        prices = {
+            component.option_type: price_capfloor(context, contract, market, cap_market,
+                                                  source_coupon_mode=True, exclude_settled=True)
+            for component,contract in zip(components, terms)
+        }
+        reference = prices[trade.option_type]
+        if not reference.optionlets:
+            raise UnsupportedInputError("mixed cap/floor requires remaining payable optionlets")
+        collar = len(components) == 2
+        value_local = (prices["cap"].npv_local - prices["floor"].npv_local
+                       if collar else reference.npv_local)
+        maturity = max(row.pay_date for row in terms[0].optionlets)
         npv.append(OreNpvReportRow(trade.trade_id,"CapFloor",maturity,_maturity_time(context.asof,maturity),
-            value.npv_local,trade.currency,value.npv_base,context.base_currency,trade.notional,trade.currency,
-            trade.notional*value.fx_to_base,trade.netting_set,trade.counterparty))
-        for row in value.optionlets:
+            value_local,trade.currency,value_local*reference.fx_to_base,context.base_currency,
+            trade.notional,trade.currency,trade.notional*reference.fx_to_base,trade.netting_set,trade.counterparty))
+        rows_by_kind = {kind:{row.optionlet_no:row for row in value.optionlets}
+                        for kind,value in prices.items()}
+        if any(set(rows) != set(rows_by_kind[trade.option_type]) for rows in rows_by_kind.values()):
+            raise UnsupportedInputError("mixed cap/floor optionlet components disagree on periods")
+        for row in reference.optionlets:
+            cap = rows_by_kind.get("cap", {}).get(row.optionlet_no)
+            floor = rows_by_kind.get("floor", {}).get(row.optionlet_no)
+            # Native collar uses stripped floor-minus-cap coupon cashflows;
+            # its payer swap instrument applies the opposite sign to NPV.
+            coupon = (floor.option_rate - cap.option_rate if collar else row.option_rate)
+            amount = row.position*row.notional*row.coupon_accrual*coupon
+            pv = amount*row.discount_factor
+            accrued = 0.0
+            if row.coupon_start < context.asof < row.coupon_end:
+                elapsed = year_fraction(trade.coupon_day_count, row.coupon_start, context.asof)
+                accrued = row.position*row.notional*coupon*elapsed
             projected = row.fixing_date > context.asof
-            if row.coupon_start < context.asof:
-                raise UnsupportedInputError("mixed cap/floor ordinary reports do not yet represent accrued optionlets")
             flows.append(OreCashflowReportRow(trade.trade_id,"CapFloor",row.optionlet_no,0,row.pay_date,
-                "InterestProjected" if projected else "Interest",row.amount,trade.currency,row.option_rate,
-                row.coupon_accrual,row.coupon_start,row.coupon_end,0.,row.fixing_date,row.fixing_value,
-                row.position*row.notional,row.discount_factor,row.present_value,value.fx_to_base,
-                row.present_value*value.fx_to_base,context.base_currency,
-                floor_strike=row.strike if trade.option_type=="floor" else None,
-                cap_strike=row.strike if trade.option_type=="cap" else None,
-                floor_volatility=row.volatility if projected and trade.option_type=="floor" else None,
-                cap_volatility=row.volatility if projected and trade.option_type=="cap" else None))
+                "InterestProjected" if projected else "Interest",amount,trade.currency,coupon,
+                row.coupon_accrual,row.coupon_start,row.coupon_end,accrued,row.fixing_date,row.fixing_value,
+                row.position*row.notional,row.discount_factor,pv,reference.fx_to_base,
+                pv*reference.fx_to_base,context.base_currency,
+                floor_strike=None if floor is None else floor.strike,
+                cap_strike=None if cap is None else cap.strike,
+                floor_volatility=floor.volatility if projected and floor is not None else None,
+                cap_volatility=cap.volatility if projected and cap is not None else None))
     local=price_local_exposure_swaps(assembly,result.swaps)
     npv.extend(local.npv);flows.extend(local.cashflows)
     active=assembly.report_request.active_by_name

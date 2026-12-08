@@ -24,7 +24,8 @@ def _normal_option_rate(forward: float, strike: float, stddev: float, is_call: b
 
 
 def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContract, built_market: object,
-                            capfloor_market: CapFloorMarket, *, source_coupon_mode: bool | None = None) -> CapFloorValuation:
+                            capfloor_market: CapFloorMarket, *, source_coupon_mode: bool | None = None,
+                            exclude_settled: bool = False) -> CapFloorValuation:
     """Price optionlets and sum signed, discounted coupon contributions.
 
     ``position`` controls long/short and cap/floor controls call/put payoff.
@@ -51,9 +52,14 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
     fixings = built_market.fixings
     if source_coupon_mode is not None and type(source_coupon_mode) is not bool:
         raise ValueError("source_coupon_mode must be bool or None")
+    if type(exclude_settled) is not bool:
+        raise ValueError("exclude_settled must be bool")
     index = (make_index(contract.index, tenor=contract.index_period, override=contract.index_override)
              if source_coupon_mode is not None else None)
     for optionlet_no, row in enumerate(contract.optionlets, start=1):
+        # ORE reports payable coupons only, preserving original leg numbering.
+        if exclude_settled and row.pay_date <= context.asof:
+            continue
         fixing_value = row.fixing_value
         market_fixing = fixings.get((contract.index, row.fixing_date))
         # ORE coupons forecast today's missing fixing, with no time value.
@@ -112,7 +118,8 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
 
 
 def price_capfloor(context: ValuationContext, contract: CapFloorContract, built_market: object,
-                   capfloor_market: CapFloorMarket, *, source_coupon_mode: bool | None = None) -> CapFloorValuation:
+                   capfloor_market: CapFloorMarket, *, source_coupon_mode: bool | None = None,
+                   exclude_settled: bool = False) -> CapFloorValuation:
     """Price without file access, restoring QuantLib's global date afterward."""
     if context.asof != built_market.asof:
         raise ValueError("valuation context and built market as-of dates differ")
@@ -121,6 +128,7 @@ def price_capfloor(context: ValuationContext, contract: CapFloorContract, built_
     settings.evaluationDate = _qldate(context.asof)
     try:
         return _price_capfloor_at_asof(context, contract, built_market, capfloor_market,
-                                        source_coupon_mode=source_coupon_mode)
+                                        source_coupon_mode=source_coupon_mode,
+                                        exclude_settled=exclude_settled)
     finally:
         settings.evaluationDate = old_evaluation_date

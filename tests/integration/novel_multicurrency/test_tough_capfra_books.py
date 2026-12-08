@@ -69,7 +69,8 @@ def _common_parity(a,b,trades):
     currencies={row["NpvCurrency"] for row in npvs.values()}
     assert currencies=={"EUR","USD","GBP","CHF","JPY"}
     flows,_=_matching_cells(a,b,"flows.csv",FLOW_KEYS,{**FLOW_TOL,"Coupon":1.1e-10,
-        "PresentValue":1e-6,"PresentValue(Base)":1e-6})
+        "PresentValue":1e-6,"PresentValue(Base)":1e-6,
+        "CapVolatility":1.1e-10,"FloorVolatility":1.1e-10})
     got,want=_dense_cube(a,"rawcube.csv"),_dense_cube(b,"rawcube.csv")
     assert got.keys()==want.keys() and len(got)==len(ids)*DENSE
     # Bound each difference by one native float32 ULP plus CSV precision.
@@ -144,8 +145,14 @@ def test_tough_native_calendar_and_daycount_aliases(original_sources,tmp_path,st
     assert _common_parity(a,b,trades)==335
 
 
+def test_tough_native_mixed_seasoned_collar(original_sources,tmp_path):
+    a,b,run,trades=_pair(original_sources,tmp_path,"capfloor",stretch="collar")
+    assert run.returncode==0,run.stdout+run.stderr
+    assert len(trades)==15
+    assert _common_parity(a,b,trades)==360
+
+
 @pytest.mark.parametrize("kind,stretch,reason",[
-    ("capfloor","collar","a cap/floor trade must contain exactly one cap or floor strike"),
     ("fra",True,"floating leg must explicitly select averaged overnight"),
 ])
 def test_tough_native_valid_stretched_source(original_sources,tmp_path,kind,stretch,reason):

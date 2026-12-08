@@ -100,3 +100,24 @@ native float32 rounding, not a fitted adjustment. The two alias tests now
 require complete success rather than allow an expected rejection. Focused
 unit regression: 175 passed; architecture findings: zero. The mixed collar
 and compounded overnight shapes remain explicit source capability boundaries.
+
+## Mixed seasoned collar follow-up
+
+The unchanged native-valid 15-trade collar book now completes. Its one
+source leg produces at most one cap and one floor component. The existing
+normal optionlet kernel prices the components, and the existing conditional
+LGM contract prices cap-minus-floor on the common paths. Native published
+collar cashflows use floor-minus-cap, with the payer instrument's opposite
+NPV sign. Settled coupons are omitted, preserving original coupon numbering,
+and the accrued amount uses the contract day counter and actual fixing.
+The narrower standalone request compiler still rejects a collar rather than
+silently discard one strike. Premiums, dated strikes and unsupported
+gearing/reset/schedule terms remain outside this scope.
+
+Fresh independent original collar run: 1 native integration test passed
+(INGOT 16.595s, native 6.891s), all 15 NPVs within 1.01e-6, 360 cashflow
+rows with PV residual <=7.1e-7, one cap volatility differing by 1e-10 at
+report precision, 155,535 trade and 31,107 net cube rows (max 0.125,
+native float32 rounding), 18 XVA rows exact, complete exposure and scenario
+and sparse cube comparison. Focused regression: 48 existing unit tests
+plus the two new strike-identity and settled-coupon-numbering tests passed.

@@ -223,3 +223,30 @@ def test_optionlet_stripping_resolves_non_eur_index_currency_and_factory():
     surface = strip_normal_optionlets(snapshot, market, spec).surface("GBP-LIBOR-3M")
     assert surface.fixing_dates
     assert surface.index == "GBP-LIBOR-3M"
+
+
+def test_explicit_exclude_settled_preserves_original_coupon_number_and_history_policy():
+    asof = date(2026, 12, 4)
+    fixing = date(2026, 12, 3)
+    curve = ql.FlatForward(ql.Date.from_date(asof), .02, ql.Actual365Fixed())
+    market = SimpleNamespace(asof=asof, discount_curves={"EUR": curve},
+        forwarding_curves={"EUR-EURIBOR-6M": curve}, fx_spots_asof={},
+        fixings={("EUR-EURIBOR-6M", fixing): .025})
+    contract = CapFloorContract("cap", "EUR", "EUR-EURIBOR-6M", "cap", 1.0, (
+        CapFloorOptionlet(date(2026, 6, 2), asof, date(2026, 6, 4), asof,
+                           .5, .5, 1e6, .02),
+        CapFloorOptionlet(fixing, date(2027, 6, 4), asof, date(2027, 6, 4),
+                           .5, .5, 1e6, .02)), "A360", "A360", "6M")
+    class Adapter:
+        def volatility(self, fixing_date, strike):
+            return .01
+    surface = NormalOptionletSurface("EUR-EURIBOR-6M", (date(2027, 1, 1),), (1.,),
+        ((.01, .03),), ((.01, .01),), (("q1", "q2"),), (date(2027, 1, 1),),
+        (((.01, "q1"), (.03, "q2")),), "q1;q2", Adapter())
+    ctx = SimpleNamespace(asof=asof, base_currency="EUR")
+    vol = CapFloorMarket({"EUR-EURIBOR-6M":surface}, {})
+    with pytest.raises(UnsupportedInputError, match="missing fixing"):
+        price_capfloor(ctx, contract, market, vol)
+    value = price_capfloor(ctx, contract, market, vol, exclude_settled=True)
+    assert len(value.optionlets) == 1 and value.optionlets[0].optionlet_no == 2
+    assert value.optionlets[0].amount == pytest.approx(2500.)

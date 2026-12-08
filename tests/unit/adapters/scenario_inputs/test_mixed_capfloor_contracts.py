@@ -125,3 +125,31 @@ def test_mixed_source_loader_filters_todays_fixings_according_to_config(tmp_path
     ore.write_text('<ORE><Setup><Parameter name="fixingCutOffDate">2016-02-08</Parameter></Setup></ORE>')
     with pytest.raises(UnsupportedInputError,match="fixing cutoff"):
         load_mixed_exposure_fixings(assembly)
+
+
+def test_source_collar_components_retain_shared_terms_and_distinct_strike_roles():
+    from pathlib import Path
+    from ingot.adapters.ore_trade_input import _parse_capfloor, _parse_capfloor_components
+
+    fixture = Path(__file__).resolve().parents[3] / "fixtures" / "fast_validation/pythonore_ported/capfloor_collar/Input/portfolio_capfloor.xml"
+    leg = ET.parse(fixture).getroot().find("Trade")
+    # Coincident numeric strikes still have distinct call/put identities.
+    cap = leg.find("./CapFloorData/Caps/Cap")
+    floor = ET.SubElement(leg.find("./CapFloorData/Floors"), "Floor")
+    floor.text = cap.text
+    args = (leg, "collar", "CP", "NS")
+    components = _parse_capfloor_components(*args)
+    assert [item.option_type for item in components] == ["cap", "floor"]
+    assert all(item.trade_id == "collar" and item.position == -1
+               and item.strike == float(cap.text) for item in components)
+    assert len({(item.notional, item.index, item.start, item.end, item.fixing_days)
+                for item in components}) == 1
+    with pytest.raises(UnsupportedInputError, match="exactly one"):
+        _parse_capfloor(*args)  # narrower standalone raw request remains fail-closed
+    floor.set("startDate", "20160209")
+    with pytest.raises(UnsupportedInputError, match="undated scalar"):
+        _parse_capfloor_components(*args)
+    floor.attrib.clear()
+    ET.SubElement(leg.find("./CapFloorData/Floors"), "Floor").text = "0.01"
+    with pytest.raises(UnsupportedInputError, match="at most one scalar"):
+        _parse_capfloor_components(*args)

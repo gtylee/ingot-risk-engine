@@ -1,4 +1,4 @@
-"""Source-bound vanilla cap/floor and ordinary IRS partitions for mixed exposure."""
+"""Source-bound cap/floor/collar and ordinary IRS partitions for mixed exposure."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -11,7 +11,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
-from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.ore_trade_input import _parse_capfloor_components
 from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio, compile_ore_term_swap_portfolio
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.domain import CapFloorTrade
@@ -23,14 +23,19 @@ from ingot.products.capfloor import CapFloorContract
 
 @dataclass(frozen=True, slots=True)
 class MixedCapFloorPortfolio:
-    caps: tuple[CapFloorTrade, ...]
+    caps: tuple[tuple[CapFloorTrade, ...], ...]
     path_contracts: tuple[CapFloorContract, ...]
     swaps: OreTermSwapPortfolio
     trade_ids: tuple[str, ...]
     observed_fixings: Mapping[tuple[str, date], float]
 
     def __post_init__(self):
-        cap_ids = tuple(t.trade_id for t in self.caps)
+        if any(not group or len(group) > 2
+               or len({t.trade_id for t in group}) != 1
+               or len({t.option_type for t in group}) != len(group)
+               for group in self.caps):
+            raise UnsupportedInputError("invalid mixed optionlet-component partition")
+        cap_ids = tuple(group[0].trade_id for group in self.caps)
         swap_ids = tuple(t.trade_id for t in self.swaps.trades)
         if (not cap_ids or not swap_ids or cap_ids != tuple(t.trade_id for t in self.path_contracts)
                 or set(cap_ids) & set(swap_ids) or len(set(self.trade_ids)) != len(self.trade_ids)
@@ -73,7 +78,7 @@ def load_mixed_exposure_fixings(assembly) -> dict[tuple[str,date],float]:
 
 
 def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
-    """Use one raw portfolio, validated vanilla cap/floor and term IRS compilers."""
+    """Use one raw portfolio, validated scalar optionlet components and term IRS compilers."""
     assembly.assert_sources_unchanged()
     validate_standard_index_conventions(assembly, lane="mixed cap/floor and term IRS lane")
     # Both today's and simulated pricing use the explicit ordinary engines.
@@ -103,12 +108,12 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
         data = node.find("CapFloorData")
         if (set(c.tag for c in data) != {"LongShort", "LegData", "Caps", "Floors"} or len(data) != 4
                 or (data.findtext("./LegData/Payer") or "").strip().lower() != "true"):
-            raise UnsupportedInputError("mixed cap/floor requires vanilla payer leg without premiums")
+            raise UnsupportedInputError("mixed cap/floor requires scalar-strike payer leg without premiums")
         for tag, child_tag in (("Caps", "Cap"), ("Floors", "Floor")):
             strikes = data.find(tag)
             if (strikes.attrib or (strikes.text or "").strip()
                     or any(child.tag != child_tag or child.attrib or len(child) for child in strikes)):
-                raise UnsupportedInputError("mixed cap/floor requires one undated scalar strike")
+                raise UnsupportedInputError("mixed cap/floor requires undated scalar strikes")
         envelope = node.find("Envelope")
         if (any(c.tag not in {"CounterParty", "NettingSetId", "AdditionalFields"} for c in envelope)
                 or any(len(envelope.findall(k)) != 1 for k in ("CounterParty", "NettingSetId"))
@@ -117,22 +122,27 @@ def compile_mixed_capfloor_portfolio(assembly) -> MixedCapFloorPortfolio:
         cap_ids.append(tid)
     if not cap_ids or not swap_ids:
         raise UnsupportedInputError("mixed exposure needs both cap/floor and ordinary IRS trades")
-    caps = _parse_portfolio(portfolio, trade_ids=tuple(cap_ids))
+    caps = tuple(_parse_capfloor_components(node, node.get("id"),
+                   node.findtext("./Envelope/CounterParty"),
+                   node.findtext("./Envelope/NettingSetId"))
+                 for node in root.findall("Trade")
+                 if node.get("id") in cap_ids)
     contracts, canonical_caps = [], []
-    for trade in caps:
-        if not isinstance(trade, CapFloorTrade):
-            raise UnsupportedInputError("invalid source cap/floor partition")
+    for components in caps:
+        trade = components[0]
+        strikes = {component.option_type: component.strike for component in components}
         convention = resolve_index(trade.index, tenor=trade.index_period)
         index = make_index(convention.name)
         days = trade.fixing_days if trade.fixing_days_explicit else index.fixingDays()
         if (convention.currency != trade.currency or convention.overnight or days != index.fixingDays()
                 or trade.gearing != 1.0 or trade.spread != 0.0):
             raise UnsupportedInputError("mixed cap/floor requires matching term index, standard fixing lag and unit gearing")
-        canonical_caps.append(replace(trade,index=convention.name,index_day_count=index.dayCounter().name()))
+        canonical_caps.append(tuple(replace(component, index=convention.name,
+            index_day_count=index.dayCounter().name()) for component in components))
         contracts.append(CapFloorContract(
-            trade.trade_id, trade.option_type, int(trade.position), trade.start, trade.end, trade.notional,
-            trade.strike if trade.option_type == "cap" else None,
-            trade.strike if trade.option_type == "floor" else None, trade.currency, convention.name,
+            trade.trade_id, "collar" if len(components) == 2 else trade.option_type,
+            int(trade.position), trade.start, trade.end, trade.notional,
+            strikes.get("cap"), strikes.get("floor"), trade.currency, convention.name,
             trade.index_period, _calendar(trade.calendar), index.fixingCalendar(), _bday(trade.convention),
             _bday(trade.term_convention), _bday(trade.convention), ql.DateGeneration.Forward, False,
             day_counter(trade.coupon_day_count), days, trade.gearing, trade.spread))
