@@ -106,6 +106,16 @@ from `DeflatedExposureProfiles`; no collateralized closeout CVA/DVA integration,
 credit-curve construction, wrong-way risk, or production XVA parity is claimed.
 The scenario design note records the larger proposed market interface.
 
+An additional, deliberately narrow source adapter now reuses the ORE
+`calculationType=Symmetric` default-cube ledger for one mixed CCS/IRS netting
+set with an active same-currency cash CSA, directional thresholds/MTAs, and
+positive MPOR. It binds the CSA, index fixings and credit curves from the
+selected raw source entrypoint, then produces net exposure and CVA/DVA reports.
+Its scoped 32-trade native comparison and limits are recorded in
+[`active-csa-mixed-swap-validation.md`](active-csa-mixed-swap-validation.md).
+This does not widen the generic raw-mark closeout kernel or claim trade-level
+marginal allocation, multi-netting or full XVA parity.
+
 The collateral value objects are `CsaTerms`, `MarginEventSchedule`,
 `CollateralStatePaths`, `CloseoutSchedule`, `PaidCashflowLedger`,
 `GapCashflowAccumulationFactors`, `GapCashflowPaths`, and

@@ -83,9 +83,17 @@ def ore_symmetric_default_exposure(
         raise UnsupportedInputError("ORE symmetric source cube, CSA, rates or maturity axes differ")
     if terms.call_frequency != "1D" or terms.post_frequency != "1D":
         raise UnsupportedInputError("native symmetric ledger currently requires source daily call and post frequency")
-    kernel = terms.to_kernel_terms(flat_remuneration_rate=0.0,
-                                   transfer_settlement_lag_days=terms.margin_period_days)
-    lag = kernel.settlement_lag_days
+    # Keep the source's directional pay/receive MTA here rather than adapting
+    # to CsaTerms, whose generic legacy contract has one symmetric MTA. This
+    # matters for the native-valid mixed CCS/IRS case (e.g. EUR100k pay and
+    # EUR200k receive); collapsing them changes the daily collateral ledger.
+    if terms.independent_amount_held != 0.0:
+        raise UnsupportedInputError("native symmetric ledger does not yet support independent amount")
+    if terms.eligible_collateral_currencies != (terms.currency,):
+        raise UnsupportedInputError("native symmetric ledger requires same-currency cash collateral")
+    if not terms.active or not terms.bilateral:
+        raise UnsupportedInputError("native symmetric ledger requires active bilateral CSA")
+    lag = terms.margin_period_days
     if lag <= 0:
         raise UnsupportedInputError("source Symmetric MPOR route requires positive transfer lag")
     trades = [i for i, net in enumerate(assignments.netting_sets) if net == terms.netting_set_id]
@@ -114,8 +122,8 @@ def ore_symmetric_default_exposure(
         if day > account_end:
             break
         row = int(np.searchsorted(days, offset, side="left"))
-        effective_rate = rates[row] - np.where(vm >= 0.0, kernel.remuneration_spread_receive,
-                                                kernel.remuneration_spread_pay)
+        effective_rate = rates[row] - np.where(vm >= 0.0, terms.remuneration_spread_receive,
+                                                terms.remuneration_spread_pay)
         if np.any(effective_rate <= -365):
             raise UnsupportedInputError("source collateral daily accrual factor is not positive")
         vm *= 1.0 + effective_rate / 365.0
@@ -123,10 +131,12 @@ def ore_symmetric_default_exposure(
         if due is not None:
             vm += due
             pending -= due
-        target = (np.maximum(marks[row] - kernel.threshold_received, 0.0)
-                  - np.maximum(-marks[row] - kernel.threshold_posted, 0.0))
+        target = (np.maximum(marks[row] - terms.threshold_receive, 0.0)
+                  - np.maximum(-marks[row] - terms.threshold_pay, 0.0))
         transfer = target - vm - pending
-        transfer = np.where(np.abs(transfer) >= kernel.minimum_transfer_amount, transfer, 0.0)
+        transfer_mta = np.where(transfer >= 0.0, terms.minimum_transfer_amount_receive,
+                                terms.minimum_transfer_amount_pay)
+        transfer = np.where(np.abs(transfer) >= transfer_mta, transfer, 0.0)
         queue[offset + lag] = transfer
         pending += transfer
         if offset in row_for_day:

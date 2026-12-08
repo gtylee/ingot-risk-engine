@@ -1,0 +1,135 @@
+from datetime import date, timedelta
+from types import SimpleNamespace
+
+import numpy as np
+import QuantLib as ql
+
+from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
+    build_active_csa_mpor_netting_result,
+    ActiveCsaMporSourceRun, render_active_csa_mpor_reports,
+)
+from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.collateral.remuneration import PathwiseFixingLedger
+from ingot.exposure.kernels import CreditInputs, DiscountedMarkCube, NettingAssignments
+from ingot.scenario_identity import ScenarioIdentity
+
+
+def test_mixed_trade_cube_is_netted_before_active_csa_and_cva():
+    asof = date(2026, 1, 1)
+    dates = tuple(asof + timedelta(days=n) for n in (0, 14, 28))
+    path_ids = (0, 1, 2)
+    identity = ScenarioIdentity("mixed-active-csa", "EUR", "EUR", "LGM", asof,
+                                "ACT/365", path_ids)
+    # Two different product lanes share a legal agreement; their values must
+    # offset before the CSA's threshold/MTA and CVA are applied.
+    cube = DiscountedMarkCube(
+        ("IRS-EUR", "CCS-EUR-USD"), dates,
+        (((2_000_000.0, 2_500_000.0, 2_200_000.0),
+           (-1_500_000.0, -1_000_000.0, -1_100_000.0),
+           (500_000.0, 700_000.0, 600_000.0)),
+         ((-400_000.0, -300_000.0, -200_000.0),
+           (3_100_000.0, -400_000.0, -300_000.0),
+           (1_100_000.0, -200_000.0, -300_000.0))),
+        "EUR", "ACT/365", path_ids, identity,
+    )
+    assignments = NettingAssignments(cube.trade_ids, ("CPTY_A", "CPTY_A"))
+    terms = NettingSetTerms(
+        netting_set_id="CPTY_A", currency="EUR", remuneration_index="EUR-ESTER",
+        threshold_pay=1_250_000.0, threshold_receive=750_000.0,
+        minimum_transfer_amount_pay=100_000.0,
+        minimum_transfer_amount_receive=200_000.0,
+        independent_amount_held=0.0, independent_amount_type="FIXED",
+        call_frequency="1D", post_frequency="1D", margin_period_of_risk="2W",
+        margin_period_days=14, remuneration_spread_pay=0.0,
+        remuneration_spread_receive=0.0, eligible_collateral_currencies=("EUR",),
+    )
+    ledger = PathwiseFixingLedger(
+        index_name="EUR-ESTER", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=dates,
+        fixing_dates=dates, value_dates=dates,
+        maturity_dates=tuple(day + timedelta(days=1) for day in dates),
+        accruals=(1 / 360,) * len(dates), rates=((0.02,) * len(path_ids),) * len(dates),
+        path_ids=path_ids, identity=identity, source_id="a" * 64,
+    )
+    credit = CreditInputs(dates, (1.0, 0.99, 0.98), (1.0, 1.0, 1.0),
+                          0.4, 0.0, "ACT/365", "synthetic-credit-source")
+
+    result = build_active_csa_mpor_netting_result(
+        cube, assignments, terms, ledger, credit, maturity=dates[-1], quantile=0.95,
+    )
+
+    assert result.netting_set_id == "CPTY_A"
+    assert result.exposure.profiles.dates == dates
+    assert result.exposure.profiles.identity == identity
+    assert len(result.exposure.stored_exposure) == len(dates) - 1
+    assert result.adjustments.cva >= 0.0
+    assert result.adjustments.dva == 0.0
+    # Collateral reduces the closeout profile; incoming/outgoing payment signs
+    # and pathwise account balances remain explicit in the result.
+    assert np.isfinite(np.asarray(result.exposure.settled_collateral)).all()
+    assert result.exposure.expected_collateral[1] != 0.0
+
+
+def test_active_csa_report_slice_marks_unimplemented_adjustments_unavailable():
+    result = _synthetic_result()
+    source = ActiveCsaMporSourceRun(
+        result, NettingAssignments(("IRS-EUR", "CCS-EUR-USD"), ("CPTY_A", "CPTY_A")),
+        "CPTY_A", "BANK", date(2026, 1, 29), (("source", "a" * 64),),
+        "b" * 64, "credit-source",
+    )
+    discount = ql.FlatForward(ql.Date(1, 1, 2026), 0.02, ql.Actual365Fixed())
+    assembly = SimpleNamespace(
+        roles={"pricing": SimpleNamespace(selector=SimpleNamespace(objects={
+            "DiscountingCurves": SimpleNamespace(values={"EUR": "EUR-OIS"}),
+        }))},
+        available_curves={"EUR-OIS": discount},
+    )
+
+    reports = render_active_csa_mpor_reports(source, assembly)
+
+    assert set(reports) == {"exposure_nettingset_CPTY_A.csv", "xva.csv"}
+    assert reports["xva.csv"].startswith("#TradeId,NettingSetId,CVA,DVA,")
+    assert ",#N/A,#N/A,#N/A," in reports["xva.csv"]
+    assert "CPTY_A,2026-01-01,0.000000," in reports["exposure_nettingset_CPTY_A.csv"]
+
+
+def _synthetic_result():
+    asof = date(2026, 1, 1)
+    dates = tuple(asof + timedelta(days=n) for n in (0, 14, 28))
+    path_ids = (0, 1, 2)
+    identity = ScenarioIdentity("mixed-active-csa", "EUR", "EUR", "LGM", asof,
+                                "ACT/365", path_ids)
+    cube = DiscountedMarkCube(
+        ("IRS-EUR", "CCS-EUR-USD"), dates,
+        (((2_000_000.0, 2_500_000.0, 2_200_000.0),
+          (-1_500_000.0, -1_000_000.0, -1_100_000.0),
+          (500_000.0, 700_000.0, 600_000.0)),
+         ((-400_000.0, -300_000.0, -200_000.0),
+          (3_100_000.0, -400_000.0, -300_000.0),
+          (1_100_000.0, -200_000.0, -300_000.0))),
+        "EUR", "ACT/365", path_ids, identity,
+    )
+    assignments = NettingAssignments(cube.trade_ids, ("CPTY_A", "CPTY_A"))
+    terms = NettingSetTerms(
+        netting_set_id="CPTY_A", currency="EUR", remuneration_index="EUR-ESTER",
+        threshold_pay=1_250_000.0, threshold_receive=750_000.0,
+        minimum_transfer_amount_pay=100_000.0,
+        minimum_transfer_amount_receive=200_000.0,
+        independent_amount_held=0.0, independent_amount_type="FIXED",
+        call_frequency="1D", post_frequency="1D", margin_period_of_risk="2W",
+        margin_period_days=14, remuneration_spread_pay=0.0,
+        remuneration_spread_receive=0.0, eligible_collateral_currencies=("EUR",),
+    )
+    ledger = PathwiseFixingLedger(
+        index_name="EUR-ESTER", currency="EUR", index_day_counter="Actual/360",
+        projection_curve_reference="Yield/EUR/EUR1D", update_dates=dates,
+        fixing_dates=dates, value_dates=dates,
+        maturity_dates=tuple(day + timedelta(days=1) for day in dates),
+        accruals=(1 / 360,) * len(dates), rates=((0.02,) * len(path_ids),) * len(dates),
+        path_ids=path_ids, identity=identity, source_id="a" * 64,
+    )
+    credit = CreditInputs(dates, (1.0, 0.99, 0.98), (1.0, 1.0, 1.0),
+                          0.4, 0.0, "ACT/365", "synthetic-credit-source")
+    return build_active_csa_mpor_netting_result(
+        cube, assignments, terms, ledger, credit, maturity=dates[-1], quantile=0.95,
+    )
