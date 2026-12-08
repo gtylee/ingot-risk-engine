@@ -315,3 +315,54 @@ par-helper discount overrides, subperiod IRS, model recalibration and
 mixed-asset original report publication remain out of scope. A scoped
 successful solve is not complete original MarketRisk gate acceptance.
 The INGOT runtime does not run native ORE.
+
+### Expanded original aligned rates/FX risk closure
+
+The expanded source-bound route selects structurally supported single-currency
+fixed/term-floating swaps and deliverable FX forwards. It closes the selected
+curve axes under their configured par FXF and resettable XBS helpers and
+configured cross-gamma filter. It uses the same raw-only source as the
+selected two-swap gate above, independently of native output. FXF uses
+native instantaneous spot and the relative discount factors; the resettable
+flat-index XBS par helper uses the existing resettable basis cashflow kernel
+with the native settlement-date FX-index reference. The curve/term-index
+conventions and other-currency binding are read from the source. No sample
+currency or named portfolio trade is hardcoded in the runtime.
+
+On the **unchanged original par-enabled config**, four actual source trades
+(`SWAP_EUR`, `SWAP_EUR_12Y`, `SWAP_USD`, `FXFWD_EURUSD_10Y`) are selected
+automatically from 24 original trades. In the independent scratch native
+run only the other 20 trades and unrelated curves reporting are removed.
+This closes all 112 rate par axes in the resulting native sensitivity
+run (two discount and five projection families), including FXF/XBS
+helpers, plus one FX spot axis. FX spot P&L passes unchanged through the
+par sensitivity stream as in native ORE.
+
+| Native report | Scoped reconciliation |
+| --- | --- |
+| sensitivity.csv | all 155 keyed rows (67 single-factor, 88 cross-gamma), base/shift/delta/gamma and trade-currency columns exactly at report precision |
+| parsensitivity.csv | all 113 keyed rows, exactly at report precision |
+| scenario.csv | all 3,070 keyed rows, exactly at report precision |
+| scenario_par_rates.csv | all 112 base and shifted par quotes, exactly at 12 decimals |
+| sensitivity_config.csv | all 113 selected factor rows match 8-decimal values; 323 other native raw axes explicitly excluded |
+| jacobi.csv | 1,541 matching sparse keys; maximum absolute numeric difference 4.1e-12 |
+| jacobi_inverse.csv | maximum absolute numeric difference 1.18e-9 (16 omitted zero-level entries each at most 3e-12) |
+
+Four Sensi base NPVs match to cents: -331.49, 164721.46, 8336.11,
+179362.44 EUR, respectively. Jacobian condition number is 50.81;
+converted deltas use the existing rank-checked linear solve. Forward
+finite differences are computed from the actual source-aligned raw node
+values. The selected 32-axis two-swap route remains independently tested.
+
+Use `reprice_market_risk_rates_fx_scope(entrypoint)` followed by
+`build_market_risk_rates_fx_reports(valuation)` for the typed result and
+native-schema CSV artifacts (including the separate coverage ledger).
+This does not register the shared CLI or claim a complete original
+mixed-asset run: OIS/basis/cross-currency portfolio swaps, nonlinear
+products, other FX pairs/helper families, other asset classes, model
+recalibration and non-risk active reports remain explicitly outside
+this selected scope. Sensitivity configuration and trade coverage are
+partial; no stale output or native runtime is consumed.
+
+Fresh native verification:
+`INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_rates_fx.py`.

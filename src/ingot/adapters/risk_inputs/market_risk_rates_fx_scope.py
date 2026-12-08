@@ -1,0 +1,178 @@
+"""Select a dependency-closed linear rates/FX risk slice from original ORE."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from math import isfinite
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.ore_run_validation import validate_pricing_engines
+from ingot.adapters.ore_input import read_request
+from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
+from ingot.adapters.risk_inputs.market_risk_scope import (
+    _active_analytic_nodes, _parameters, _safe_input_file, _output_names,
+)
+from ingot.adapters.risk_inputs.market_risk_sensitivity_scope import resolve_market_risk_sensitivity_scope
+from ingot.adapters.risk_inputs.ore_par_cross_currency import cross_currency_par_dependencies
+from ingot.adapters.risk_inputs.ore_par_instruments import par_controls
+from ingot.adapters.risk_inputs.ore_sensitivity import ResolvedSensitivity
+from ingot.conventions.indices import resolve_index
+from ingot.domain import FXForward, RunRequest, Swap
+from ingot.risk_factors import RiskFactorRegistry
+from ingot.sensitivity.types import UnsupportedSensitivityError
+
+
+@dataclass(frozen=True, slots=True)
+class MarketRiskRatesFxScope:
+    entrypoint: Path
+    request: RunRequest
+    sensitivity_file: Path
+    simulation_file: Path
+    registry: RiskFactorRegistry
+    sensitivity: ResolvedSensitivity
+    selected_trade_ids: tuple[str, ...]
+    excluded_trades: tuple[tuple[str, str], ...]
+    excluded_risk_factors: tuple[str, ...]
+    active_outputs: tuple[tuple[str, str], ...]
+    sensitivity_controls: tuple[tuple[str, str], ...]
+    threshold: float
+    align_pillars: bool
+    par_sensitivity: bool
+
+
+def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None):
+    root = ET.parse(portfolio_path).getroot()
+    selected, excluded = [], []
+    source_ids = tuple(row.get("id") for row in root.findall("./Trade"))
+    if not all(source_ids) or len(set(source_ids)) != len(source_ids):
+        raise UnsupportedSensitivityError("source risk portfolio lacks unique trade IDs")
+    known_ids = set(source_ids)
+    if requested_ids is not None and (len(set(requested_ids)) != len(requested_ids)
+                                      or not set(requested_ids) <= known_ids):
+        raise UnsupportedSensitivityError("unknown or duplicate selected risk trades")
+    for node in root.findall("./Trade"):
+        trade_id = node.get("id")
+        if requested_ids is not None and trade_id not in requested_ids:
+            excluded.append((trade_id, "not selected by caller"))
+            continue
+        kind = node.findtext("TradeType")
+        reason = None
+        if kind not in {"Swap", "FxForward"}:
+            reason = "outside the selected linear rates/FX product and risk families"
+        else:
+            try:
+                trade, = _parse_portfolio(portfolio_path, trade_ids=(trade_id,))
+                if isinstance(trade, Swap):
+                    if (len(trade.legs) != 2 or len({leg.currency for leg in trade.legs}) != 1
+                            or {leg.leg_type for leg in trade.legs} != {"float", "fixed"}
+                            or any(leg.index and resolve_index(leg.index).overnight for leg in trade.legs)):
+                        raise ValueError("requires single-currency fixed/term-floating swap")
+                elif not isinstance(trade, FXForward):
+                    raise ValueError("unsupported typed product")
+            except (ValueError, RuntimeError) as exc:
+                reason = f"unsupported linear trade terms: {exc}"
+        if reason:
+            if requested_ids is not None:
+                raise UnsupportedSensitivityError(f"cannot select {trade_id}: {reason}")
+            excluded.append((trade_id, reason))
+        else:
+            selected.append(trade)
+    return tuple(selected), tuple(excluded)
+
+
+def _cross_gamma_index_dependencies(sensitivity_file: Path, currencies: set[str],
+                                    indices: set[str]) -> set[str]:
+    """Include configured projection axes used by selected cross-gamma filters."""
+    source = ET.parse(sensitivity_file).getroot()
+    pairs = tuple(tuple(part.strip() for part in (item.text or "").split(","))
+                  for item in source.findall("./CrossGammaFilter/Pair"))
+    candidates = {node.get("index", "") for node in source.findall("./IndexCurves/IndexCurve")}
+    candidates = {name for name in candidates if name.split("-", 1)[0] in currencies}
+    result = set(indices)
+    while True:
+        selected = {f"DiscountCurve/{ccy}" for ccy in currencies} | {
+            f"IndexCurve/{index}" for index in result}
+        additional = set()
+        for pair in pairs:
+            if len(pair) != 2:
+                raise UnsupportedSensitivityError("invalid configured cross-gamma pair")
+            for left, right in (pair, pair[::-1]):
+                if any(item.startswith(left) for item in selected):
+                    additional.update(name for name in candidates if f"IndexCurve/{name}".startswith(right))
+        if additional <= result:
+            return result
+        result.update(additional)
+
+def build_market_risk_rates_fx_scope(
+    ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
+) -> MarketRiskRatesFxScope:
+    """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
+    entrypoint = Path(ore_xml).resolve()
+    source = ET.parse(entrypoint).getroot()
+    setup = source.find("./Setup")
+    if setup is None or source.tag != "ORE":
+        raise UnsupportedSensitivityError("rates/FX risk requires the ORE entrypoint")
+    config = _parameters(setup, "Setup")
+    case_root = entrypoint.parent.parent if entrypoint.parent.name.casefold() == "input" else entrypoint.parent
+    input_dir = (case_root / config.get("inputPath", "Input")).resolve()
+    portfolio_path = _safe_input_file(input_dir, config.get("portfolioFile", ""), "selected portfolio")
+    nodes = _active_analytic_nodes(source)
+    by_kind = {node.get("type"): node for node in nodes}
+    if not {"npv", "sensitivity"} <= set(by_kind):
+        raise UnsupportedSensitivityError("rates/FX risk requires active NPV and sensitivity")
+    controls = _parameters(by_kind["sensitivity"], "sensitivity analytic")
+    sensitivity_file = _safe_input_file(input_dir, controls.get("sensitivityConfigFile", ""), "sensitivity config")
+    simulation_file = _safe_input_file(input_dir, controls.get("marketConfigFile", ""), "sensitivity market")
+    par, align = par_controls(controls)
+    if not par:
+        raise UnsupportedSensitivityError("expanded rates/FX slice requires source par sensitivity")
+    selected, excluded = _select_trades(portfolio_path, trade_ids)
+    fx_ids = tuple(trade.trade_id for trade in selected if isinstance(trade, FXForward))
+    if not fx_ids:
+        raise UnsupportedSensitivityError("expanded cross-currency risk slice requires selected FX forwards")
+    # The ordinary request's public pricing slice rejects non-base swaps.
+    # Resolve the same file and FX settlements first, then attach parsed,
+    # engine-validated plain swap terms to the risk-only typed request.
+    request = read_request(entrypoint, analytic_scope=frozenset({"npv"}), trade_ids=fx_ids)
+    validate_pricing_engines(setup, request.input_dir,
+                             {"Swap", "FxForward"} if any(isinstance(t, Swap) for t in selected)
+                             else {"FxForward"})
+    if request.imply_todays_fixings:
+        raise UnsupportedSensitivityError("implied today's fixings are outside this explicit risk scope")
+    request = replace(request, portfolio=selected)
+    currencies = {request.context.base_currency}
+    indices = set()
+    for trade in selected:
+        if isinstance(trade, Swap):
+            currencies.update(leg.currency for leg in trade.legs)
+            indices.update(leg.index for leg in trade.legs if leg.index)
+        else:
+            currencies.update((trade.bought_currency, trade.sold_currency))
+    sim_base = ET.parse(simulation_file).getroot().findtext("./Market/BaseCurrency")
+    if sim_base != request.context.base_currency:
+        raise UnsupportedSensitivityError("expanded rates/FX simulation base differs from reporting base")
+    currencies, par_indices = cross_currency_par_dependencies(
+        sensitivity_file, request.conventions_file, currencies, sim_base)
+    indices.update(par_indices)
+    indices = _cross_gamma_index_dependencies(sensitivity_file, currencies, indices)
+    pairs = {frozenset((sim_base, currency)) for currency in currencies if currency != sim_base}
+    if len(pairs) != 1:
+        raise UnsupportedSensitivityError("expanded par risk currently requires one configured FX pair")
+    risk = resolve_market_risk_sensitivity_scope(
+        sensitivity_file, audit_market_risk_entrypoint(entrypoint), request,
+        pairs, currencies, indices)
+    handled = {
+        f"DiscountCurves/ccy={currency}/control=ParConversion" for currency in currencies
+    } | {f"IndexCurves/index={index}/control=ParConversion" for index in indices}
+    excluded_factors = tuple(value for value in risk.excluded_risk_factors if value not in handled)
+    outputs = tuple(item for node in nodes for item in _output_names(node))
+    if len({name.casefold() for _, name in outputs}) != len(outputs):
+        raise UnsupportedSensitivityError("active risk outputs collide")
+    threshold = float(controls.get("outputSensitivityThreshold", "0.0"))
+    if not isfinite(threshold) or threshold < 0:
+        raise UnsupportedSensitivityError("sensitivity output threshold must be finite and nonnegative")
+    return MarketRiskRatesFxScope(
+        entrypoint, request, sensitivity_file, simulation_file, risk.registry, risk.sensitivity,
+        tuple(t.trade_id for t in selected), excluded, excluded_factors, outputs,
+        tuple(controls.items()), threshold, align, par)

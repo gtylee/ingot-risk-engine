@@ -1,10 +1,8 @@
 """Build one selected ORE resettable FX-basis discount curve for raw risk pricing."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
-from datetime import datetime
-from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
@@ -18,11 +16,11 @@ from ingot.adapters.ore_market_snapshot import _selected_mappings
 from ingot.adapters.risk_inputs.ore_cross_currency_curve import (
     ConfiguredCrossCurrencySegment as _Segment, build_cross_currency_curve,
 )
+from ingot.adapters.risk_inputs.ore_cross_currency_dependencies import build_dependencies, load_quote_values
 from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
-from ingot.domain import FXForward, RunRequest
+from ingot.domain import FXForward, RunRequest, Swap
+from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.market.ql_conventions import _date, _source_calendar
-from ingot.market_builders.helper_curve import HelperPillar
-from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market_types import BuiltMarket, MarketSnapshot, ResolvedMarketRole
 from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
@@ -100,63 +98,11 @@ def _configured_convention(path: Path, identifier: str, tag: str) -> dict[str, s
             if child.tag != "Id"}
 
 
-def _quote_values(request: RunRequest, quote_ids: set[str], discounts: Mapping[str, str],
-                  role: ResolvedMarketRole, specs) -> MarketSnapshot:
-    """Read only the quotes resolved by the selected curve dependency closure."""
-    if not quote_ids:
-        raise UnsupportedSensitivityError("selected curve dependency closure has no raw quotes")
-    raw: dict[str, float] = {}
-    asof_text = request.context.asof.strftime("%Y%m%d")
-    for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.partition("#")[0].strip()
-        if not line:
-            continue
-        fields = line.split()
-        if len(fields) != 3:
-            raise UnsupportedSensitivityError(f"invalid selected market quote record on line {line_no}")
-        qdate, quote_id, raw_value = fields
-        try:
-            parsed_date = datetime.strptime(qdate, "%Y%m%d").date()
-            value = float(raw_value)
-        except ValueError as exc:
-            raise UnsupportedSensitivityError(f"invalid selected market quote on line {line_no}") from exc
-        if parsed_date.strftime("%Y%m%d") != qdate:
-            raise UnsupportedSensitivityError(f"invalid selected market quote date on line {line_no}")
-        if quote_id not in quote_ids or qdate != asof_text:
-            continue
-        if quote_id in raw:
-            raise UnsupportedSensitivityError(f"selected market quote {quote_id!r} is duplicated")
-        if not isfinite(value):
-            raise UnsupportedSensitivityError(f"selected market quote {quote_id!r} is non-finite")
-        raw[quote_id] = value
-    missing = quote_ids.difference(raw)
-    # Only explicitly optional helper quotes may be absent from a selected curve.
-    optional = {item.quote_id for spec in specs.values() for item in spec.quote_specs if item.optional}
-    missing_required = missing.difference(optional)
-    if missing_required:
-        raise UnsupportedSensitivityError(f"selected market quote {sorted(missing_required)[0]!r} is missing")
-    hashes = {
-        "curve_config_file": sha256(request.curve_config_file.read_bytes()).hexdigest(),
-        "conventions_file": sha256(request.conventions_file.read_bytes()).hexdigest(),
-        "market_config_file": sha256(request.market_config_file.read_bytes()).hexdigest(),
-        "market_data_file": sha256(request.market_data_file.read_bytes()).hexdigest(),
-    }
-    if request.fixing_data_file is not None:
-        hashes["fixing_data_file"] = sha256(request.fixing_data_file.read_bytes()).hexdigest()
-    overrides = {}
-    for spec in specs.values():
-        overrides.update(spec.index_overrides)
-    return MarketSnapshot(
-        request.context.asof, request.context.base_currency, raw, {}, discounts, {}, {},
-        role, {}, {}, hashes, overrides, {}, {},
-    )
-
-
 def _role_curve_ids(request: RunRequest, shifts: Sequence[ResolvedShift]) -> tuple[
-        dict[str, str], ResolvedMarketRole]:
-    role, discounts, _forwards, _spots = _selected_mappings(
+        dict[str, str], dict[str, str], ResolvedMarketRole]:
+    role, discounts, forwards, _spots = _selected_mappings(
         request, risk_factor_keys=tuple(shift.key for shift in shifts))
-    return discounts, role
+    return discounts, forwards, role
 
 
 def _curve_nodes(path: Path) -> dict[str, ET.Element]:
@@ -174,8 +120,7 @@ def _curve_nodes(path: Path) -> dict[str, ET.Element]:
 
 def _selected_curve(request: RunRequest, discounts: Mapping[str, str],
                     nodes: Mapping[str, ET.Element]) -> tuple[str, str, ET.Element, tuple[_Segment, ...]]:
-    currencies = {trade.bought_currency for trade in request.portfolio if isinstance(trade, FXForward)}
-    currencies.update(trade.sold_currency for trade in request.portfolio if isinstance(trade, FXForward))
+    currencies = set(discounts)
     candidates = []
     for currency in currencies:
         curve_id = discounts.get(currency)
@@ -197,8 +142,9 @@ def _selected_curve(request: RunRequest, discounts: Mapping[str, str],
     return curve_id, currency, curve, segments
 
 
-def _dependency_specs(request: RunRequest, segments: Sequence[_Segment]):
-    needed = {segment.discount_curve_id for segment in segments}
+def _dependency_specs(request: RunRequest, segments: Sequence[_Segment],
+                      additional_curve_ids: set[str] | None = None):
+    needed = {segment.discount_curve_id for segment in segments} | (additional_curve_ids or set())
     basis = next(segment for segment in segments if segment.kind == "Cross Currency Basis Swap")
     needed.update((basis.projection_domestic_id, basis.projection_foreign_id))
     if "" in needed:
@@ -216,50 +162,20 @@ def _dependency_specs(request: RunRequest, segments: Sequence[_Segment]):
     return specs
 
 
-def _build_dependencies(asof: date, specs, quote_values: Mapping[str, float]):
-    pending = set(specs)
-    curves = {}
-    pillars: dict[str, tuple[HelperPillar, ...]] = {}
-    while pending:
-        ready = []
-        for curve_id in pending:
-            spec = specs[curve_id]
-            dependency = spec.discount_curve_id
-            has_swap = any(segment.segment_type in {"FRA", "Swap"}
-                           for segment in spec.helper_segments)
-            if not has_swap or not dependency or dependency == curve_id or dependency in curves:
-                ready.append(curve_id)
-        if not ready:
-            raise UnsupportedSensitivityError("selected helper curve dependencies contain a cycle or missing node")
-        for curve_id in sorted(ready):
-            spec = specs[curve_id]
-            has_swap = any(segment.segment_type in {"FRA", "Swap"}
-                           for segment in spec.helper_segments)
-            dependencies = ({spec.discount_curve_id: curves[spec.discount_curve_id]}
-                            if has_swap and spec.discount_curve_id != curve_id else {})
-            configured_quotes = {item.quote_id: quote_values[item.quote_id]
-                                 for item in spec.quote_specs if item.quote_id in quote_values}
-            closure = build_helper_curve_with_cashflows(
-                asof, spec, configured_quotes, dependency_curves=dependencies)
-            curves[curve_id] = closure.curve
-            pillars[curve_id] = closure.pillars
-            pending.remove(curve_id)
-    return curves, pillars
-
-
 def build_market_risk_cross_currency_market(
     ore_xml: Path,
     request: RunRequest,
     shifts: Sequence[ResolvedShift],
     quote_values: Mapping[str, float] | None = None,
 ) -> BuiltRiskMarket:
-    """Resolve and build the selected FX-forward market from each raw quote state."""
-    if not shifts or any(shift.key.kind != "FX_SPOT" for shift in shifts):
-        raise UnsupportedSensitivityError("cross-currency FX-forward scope requires FX spot shifts only")
-    if any(not isinstance(trade, FXForward) for trade in request.portfolio):
-        raise UnsupportedSensitivityError("cross-currency curve recipe is scoped to FX forwards")
+    """Resolve and build the selected rates and FX market from each raw quote state."""
+    if (not shifts or not any(shift.key.kind == "FX_SPOT" for shift in shifts)
+            or any(shift.key.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE", "FX_SPOT"} for shift in shifts)):
+        raise UnsupportedSensitivityError("cross-currency risk market requires explicit FX and supported rates nodes")
+    if any(not isinstance(trade, (FXForward, Swap)) for trade in request.portfolio):
+        raise UnsupportedSensitivityError("cross-currency curve recipe supports only selected swaps and FX forwards")
 
-    discounts, role = _role_curve_ids(request, shifts)
+    discounts, forwards, role = _role_curve_ids(request, shifts)
     nodes = _curve_nodes(request.curve_config_file)
     curve_id, curve_currency, curve_node, segments = _selected_curve(request, discounts, nodes)
     fx_segment = next(item for item in segments if item.kind == "FX Forward")
@@ -268,7 +184,8 @@ def build_market_risk_cross_currency_market(
             or fx_segment.discount_curve_id != basis_segment.discount_curve_id):
         raise UnsupportedSensitivityError("selected FX and basis segments do not share explicit discount and spot roles")
     asof = request.context.asof
-    specs = _dependency_specs(request, segments)
+    specs = _dependency_specs(request, segments,
+                              set(forwards.values()) | (set(discounts.values()) - {curve_id}))
     selected_quote_ids = {
         quote_id for spec in specs.values() for item in spec.quote_specs
         for quote_id in (item.quote_id,)
@@ -276,7 +193,10 @@ def build_market_risk_cross_currency_market(
     selected_quote_ids.update(
         quote_id for segment in segments for quote_id in segment.quote_ids)
     selected_quote_ids.update(segment.spot_rate_id for segment in segments)
-    raw_snapshot = _quote_values(request, selected_quote_ids, discounts, role, specs)
+    raw_snapshot = load_quote_values(request, selected_quote_ids, discounts, role, specs)
+    if forwards:
+        raw_snapshot = replace(raw_snapshot, index_forward_curves=forwards,
+                               fixings=read_selected_fixings(request).fixings)
     quote_values = (dict(raw_snapshot.quote_values) if quote_values is None
                     else dict(quote_values))
     # Validate the node-to-source map against the selected ORE sensitivity role.
@@ -289,7 +209,7 @@ def build_market_risk_cross_currency_market(
     curve_ccys = {key: spec.currency for key, spec in specs.items()}
     curve_ccys.update({key: _unique_text(node, "Currency", "configured yield curve").upper()
                        for key, node in nodes.items() if key in {curve_id, *specs.keys()}})
-    dependency_curves, dependency_pillars = _build_dependencies(asof, specs, quote_values)
+    dependency_curves, dependency_pillars = build_dependencies(asof, specs, quote_values)
     day_counter_name = _unique_text(curve_node, "YieldCurveDayCounter", "selected cross-currency curve")
     extrapolate_text = _unique_text(curve_node, "Extrapolation", "selected cross-currency curve", required=False)
     extrapolate = True if not extrapolate_text else _source_flag(extrapolate_text, "Extrapolation")
@@ -313,8 +233,7 @@ def build_market_risk_cross_currency_market(
     )
 
     role_currencies = {currency: curve_name for currency, curve_name in discounts.items()}
-    trade_currencies = {ccy for trade in request.portfolio
-                        for ccy in (trade.bought_currency, trade.sold_currency)}
+    trade_currencies = set(discounts)
     discount_curves = {}
     provenance = {}
     for currency in trade_currencies:
@@ -356,8 +275,13 @@ def build_market_risk_cross_currency_market(
     index_overrides = {}
     for spec in specs.values():
         index_overrides.update(spec.index_overrides)
+    forwarding_curves = {index: dependency_curves[identifier]
+                         for index, identifier in forwards.items()}
+    provenance.update({f"forward:{index}": {"curve_id": identifier, "market_role": role.role,
+                       "selected_configuration": role.selected_configuration}
+                       for index, identifier in forwards.items()})
     market = BuiltMarket(
-        asof, request.context.base_currency, discount_curves, {}, fx_asof,
+        asof, request.context.base_currency, discount_curves, forwarding_curves, fx_asof,
         risk_snapshot.fixings, provenance, index_overrides,
     )
     quote_nodes = tuple(
