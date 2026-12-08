@@ -1,0 +1,59 @@
+"""Source netting groups and obligors are independent portfolio axes."""
+from hashlib import sha256
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from ingot.adapters.report_inputs import exposure_ccs_xva_source as adapter
+from ingot.errors import UnsupportedInputError
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("""<ORE><Analytics><Analytic type="xva">
+      <Parameter name="active">Y</Parameter><Parameter name="baseCurrency">GBP</Parameter>
+      <Parameter name="cva">Y</Parameter><Parameter name="exposureProfiles">Y</Parameter>
+      <Parameter name="exposureProfilesByTrade">Y</Parameter><Parameter name="csaFile">netting.xml</Parameter>
+    </Analytic></Analytics></ORE>""")
+    definitions = tmp_path / "netting.xml"
+    root = ET.Element("NettingSetDefinitions")
+    for net in ("first", "second", "third"):
+        node = ET.SubElement(root, "NettingSet")
+        ET.SubElement(node, "NettingSetId").text = net
+        ET.SubElement(node, "ActiveCSAFlag").text = "false"
+        details = ET.SubElement(node, "CSADetails")
+        ET.SubElement(details, "CSACurrency").text = "GBP"
+        ET.SubElement(details, "MarginPeriodOfRisk").text = "0W"
+    ET.ElementTree(root).write(definitions)
+    book = SimpleNamespace(bindings={
+        "a": ("counterparty-x", "first"), "b": ("counterparty-x", "second"),
+        "c": ("counterparty-y", "third"), "d": ("counterparty-x", "first"),
+    })
+    monkeypatch.setattr(adapter, "compile_exposure_swap_portfolio", lambda assembly: book)
+    assembly = SimpleNamespace(entrypoint=entrypoint, report_request=SimpleNamespace(base_currency="GBP"))
+    return assembly, book, definitions
+
+
+def test_source_distinguishes_netting_sets_even_when_they_share_counterparty(source):
+    assembly, book, definitions = source
+    selected = adapter.source_netting_contract(assembly)
+    assert selected.counterparty_by_netting_set == {
+        "first": "counterparty-x", "second": "counterparty-x", "third": "counterparty-y"}
+    assert selected.book is book
+    assert selected.sha256 == sha256(definitions.read_bytes()).hexdigest()
+
+
+def test_source_rejects_conflicting_counterparties_in_same_netting_set(source):
+    assembly, book, _ = source
+    book.bindings["d"] = ("counterparty-y", "first")
+    with pytest.raises(UnsupportedInputError, match="cannot mix counterparties"):
+        adapter.source_netting_contract(assembly)
+
+
+def test_source_rejects_missing_net_definition(source):
+    assembly, book, _ = source
+    book.bindings["d"] = ("counterparty-x", "not-defined")
+    with pytest.raises(UnsupportedInputError, match="netting set is not defined"):
+        adapter.source_netting_contract(assembly)

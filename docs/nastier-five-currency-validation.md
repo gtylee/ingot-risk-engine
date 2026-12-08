@@ -62,7 +62,7 @@ treated as economic cashflow deviations.
 
 | Stretch | INGOT receipt | Fresh native evidence |
 |---|---|---|
-| Five legal netting agreements across three counterparties | Deterministic 32 NPV and 1,723 cashflows complete; XVA unsupported: one net/counterparty bound | Five nets EUR106,605.39 / 381,031.54 / 102,788.62 / 23,038.18 / 0 CVA; complete 991,264 raw and 154,885 net marks |
+| Five legal netting agreements across three counterparties | Full deterministic, simulation and XVA manifest complete; all 37 XVA rows byte-identical | Five nets EUR106,605.39 / 381,031.54 / 102,788.62 / 23,038.18 / 0 CVA; complete 991,264 raw and 154,885 net marks |
 | EUR/GBP, EUR/CHF and EUR/JPY funding crosses added | Explicit EUR/USD-only CCS pricing rejection, no false report | All 32 trades priced, net CVA EUR751,633.95; complete 991,264 raw and 30,977 net marks |
 | Active EUR CSA, thresholds pay/receive EUR1.25m/0.75m, MTA EUR100k/200k, 2W MPOR | Deterministic complete; explicit inactive CSA/zero MPOR bound | Symmetric source-style XVA completes net CVA EUR21,128.85 (standalone CVA sum EUR3,012,970.77; netting + collateral effect), nonzero collateral profiles and full cube |
 
@@ -71,11 +71,11 @@ Native origin of `calculationType=Symmetric` is
 variant inherited NoLag with no closeout grid: native exited 0 but logged a
 failed XVA analytic and omitted its report. This was caught and the fresh
 Symmetric raw configuration rerun in both engines, not mistaken for success.
-The negative scope results are not candidate XVA evidence. Note that changing
+The remaining negative scope results are not candidate XVA evidence. Note that changing
 sample count means the 128-path active value cannot be directly compared
 against the 512-path unsecured value as a collateral-only effect.
 
-Each of the four actual independent raw CLI pairs was run and the committed
+The four initial independent raw CLI pairs were run and the committed
 validators executed on their output files, including all cube coordinates.
 This avoids a redundant multi-minute rerun on the same machine; opt-in
 tests regenerate and reproduce all four cases from pinned source. No
@@ -87,3 +87,27 @@ INGOT_NATIVE_ORACLE=1 INGOT_ORE_EXECUTABLE=/path/to/pinned/ORE \
   python -m pytest -o addopts='' -q -s \
   tests/integration/novel_multicurrency/test_nastier_swap_book.py
 ```
+
+
+## Five independent netting agreements now supported
+
+The source binder resolves netting-set membership independently from the
+credit counterparty. Two legal agreements under the same obligor share its
+source credit curve, never offset exposure across agreements. All trades are
+priced on one configured simulation stream and deflated once before float32
+cube storage. The generic exposure and ORE XVA serializers then consume all
+five assigned netting groups, their own contract maturities and selected
+credit curves. No own obligor is invented when the XML omits one.
+
+A candidate run on all 13 hash-identical raw inputs against the fresh
+multiple-netting native capture produced a complete manifest, 32 ordinary
+NPVs, 1,723 cashflows and byte-identical XVA.csv (37 rows). The five net CVAs
+are 106,605.39, 381,031.54, 102,788.62, 23,038.18 and 0 EUR. All 991,264 raw
+and 154,885 net cube values compare within one native float32 ULP plus
+printed rounding and constituent errors; maxima are EUR1, with mean
+absolute errors EUR0.0000111144 and EUR0.0000481073 respectively.
+All 5 x 243 net and 32 x 243 trade exposure rows and inactive side reports
+are compared. One EPE cell for CPTY_B_ALT on 2023-10-05 differs by 2 cents
+(133,792.88 vs 133,792.86); all other report cells use the prior bounds.
+The separate active-CSA and arbitrary-pair variants remain independent
+scope boundaries until their own validated implementation.

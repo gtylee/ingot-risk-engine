@@ -4,12 +4,12 @@ from math import fsum
 import numpy as np
 import pytest
 
-from ingot.adapters.report_inputs.exposure_ccs_xva import _deflated_closeout, _native_cube_storage
+from ingot.adapters.scenario_inputs.exposure_swap_mark_run import store_native_swap_cube
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import default_increments
-from ingot.exposure.closeout import DefaultProbabilityIncrements, integrate_closeout_credit
+from ingot.exposure.closeout import DefaultProbabilityIncrements
 from ingot.exposure.kernels import (
     DeflatedExposureProfiles, DiscountedMarkCube, NumerairePaths, TradeMarkCube,
-    NettingAssignments, aggregate_exposures, deflate_marks,
+    CreditInputs, NettingAssignments, aggregate_exposures, compute_cva_dva, deflate_marks,
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.reports.exposure import rows_from_deflated_profile
@@ -52,13 +52,13 @@ def test_zero_mpor_closeout_reuses_one_time_deflated_net_cube():
     own = DefaultProbabilityIncrements(
         dates[1:], (0.05, 0.1), "BANK", "own", identity,
     )
-    paths = _deflated_closeout(stored, "CPTY_A", dates[1:], cp, own)
     expected = tuple(
         tuple(sum(stored.values[t][path][index] for t in range(2)) for path in range(2))
         for index in (1, 2)
     )
-    assert paths.values == expected
-    adjustment = integrate_closeout_credit(paths, counterparty_recovery=0.4, own_recovery=0.4)
+    combined = aggregate_exposures(stored, NettingAssignments(raw.trade_ids, ("CPTY_A","CPTY_A")))
+    credit = CreditInputs(dates, (1.,.9,.7), (1.,.95,.85), .4,.4, identity.day_counter,"source-credit")
+    adjustment = compute_cva_dva(combined["CPTY_A"],credit)
     expected_cva = fsum(
         0.6 * fsum(max(value, 0.0) for value in row) / 2 * increment
         for row, increment in zip(expected, cp.increments, strict=True)
@@ -83,7 +83,7 @@ def test_native_exposure_cube_is_deflated_before_float32_storage_including_t0():
     )
     numeraires = NumerairePaths(dates, ((1.0, 1.25), (1.0, 0.8)),
                                 identity.day_counter, identity.path_ids, identity)
-    stored = _native_cube_storage(deflate_marks(raw, numeraires))
+    stored = store_native_swap_cube(deflate_marks(raw, numeraires))
     expected = np.asarray(raw.marks) / np.asarray(numeraires.values)
     np.testing.assert_array_equal(stored.values, expected.astype(np.float32))
     assert stored.values[0][0][0] != raw.marks[0][0][0]

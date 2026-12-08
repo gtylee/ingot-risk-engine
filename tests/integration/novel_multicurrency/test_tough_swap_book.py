@@ -174,22 +174,14 @@ def test_tough_15_trade_four_currency_book(original_sources, tmp_path, shared_re
     _gross_netting_evidence(raw, net[0])
 
 
-def test_three_netting_set_mixed_swap_request_records_explicit_scope_failure(original_sources, tmp_path):
-    # Valid native request, not passed off as candidate XVA or silently
-    # regrouped into one counterparty. Deterministic outputs remain valid.
-    a, b, run, trades = _paired_book(original_sources, tmp_path, multiple_netting_sets=True)
-    assert run.returncode == 255
+def test_three_netting_set_mixed_swap_request_matches_native(original_sources, tmp_path):
+    a,b,run,trades = _paired_book(original_sources, tmp_path, multiple_netting_sets=True)
+    assert run.returncode == 0, run.stdout+run.stderr
     manifest = json.loads((a/"Output/ingot_original_report_manifest.json").read_text())
-    assert manifest["complete"] is False
-    assert set(manifest["computed_report_files"]) == {"npv.csv", "flows.csv", "additional_results.csv"}
-    for name in ("simulation", "xva"):
-        artifact, = (v for v in manifest["artifacts"] if v["name"] == name)
-        assert artifact["status"] == "UNSUPPORTED"
-        assert artifact["blockers"] == ["CCS XVA route requires one source netting set and counterparty"]
-    for filename in ("xva.csv", "rawcube.csv", "netcube.csv", "cube.csv.gz"):
-        assert not (a/"Output"/filename).exists()
+    assert manifest["complete"] is True
     _deterministic(a, b, reset_count=1)
-    xva = _rows(b, "xva.csv", ("#TradeId", "NettingSetId"))
+    xva = _rows(a, "xva.csv", ("#TradeId", "NettingSetId"))
+    assert xva == _rows(b, "xva.csv", ("#TradeId", "NettingSetId"))
     assert len(xva) == 18
     ids = {t.get("id"): t.findtext("Envelope/NettingSetId") for t in trades}
     assert set(ids.values()) == {"CPTY_A", "CPTY_B", "CPTY_C"}
@@ -200,10 +192,16 @@ def test_three_netting_set_mixed_swap_request_records_explicit_scope_failure(ori
                     if trade and net == net_id)
         net_cva = float(xva[("", net_id)]["CVA"])
         assert 0 <= net_cva <= gross
-        print("native-only netting", net_id, net_cva, gross)
+        print("netting", net_id, net_cva, gross)
     dates = tuple(sorted(k[0] for k in rows))
-    assert _cube(b, "rawcube.csv", ids, dates).size == 929295
-    assert _cube(b, "netcube.csv", {net: "" for net in ids.values()}, dates).size == 185859
+    raw, ref = (_cube(case, "rawcube.csv", ids, dates) for case in (a,b))
+    nets = sorted(set(ids.values()))
+    net, netref = (_cube(case, "netcube.csv", {name:"" for name in nets}, dates) for case in (a,b))
+    assert raw.size == ref.size == 929295 and net.size == netref.size == 185859
+    _cube_parity(raw,ref)
+    constituent = np.stack([np.abs(raw-ref)[[i for i,t in enumerate(sorted(ids)) if ids[t]==name]].sum(axis=0)
+                         for name in nets])
+    _cube_parity(net,netref,constituent_error=constituent)
 
 
 def test_non_eur_usd_cross_currency_swap_scope_is_explicit(original_sources, tmp_path):

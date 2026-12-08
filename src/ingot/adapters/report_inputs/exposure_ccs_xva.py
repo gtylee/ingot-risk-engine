@@ -1,7 +1,7 @@
 """Source-bound swaps on configured CCS paths and zero-MPOR credit exposure."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -11,34 +11,23 @@ from typing import Mapping
 import QuantLib as ql
 import numpy as np
 
-from ingot.adapters.market_inputs.exposure_ccs_fx_calibration import (
-    build_exposure_ccs_fx_calibration_inputs, fit_exposure_ccs_fx_basket,
-)
-from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
-    build_exposure_ccs_ir_calibration_inputs, fit_exposure_ccs_ir_basket,
-)
-from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
-    ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
+    ExposureCCSLgmRun,
 )
 from ingot.errors import UnsupportedInputError
-from ingot.exposure.closeout import (
-    CloseoutCreditAdjustment, DeflatedCloseoutPaths, integrate_closeout_credit,
-)
 from ingot.exposure.kernels import (
-    DiscountedMarkCube, DeflatedExposureProfiles, NettingAssignments,
-    TradeMarkCube, aggregate_exposures, deflate_marks,
-    numeraire_paths_from_scenario,
+    CreditInputs, DiscountedMarkCube, DeflatedExposureProfiles, NettingAssignments,
+    TradeMarkCube, XvaResult, aggregate_exposures, compute_cva_dva,
 )
+from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
-from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks, portfolio_raw_cube
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
-    build_selected_ccs_credit, default_increments, source_netting_contract,
+    build_selected_ccs_credit, source_netting_contract,
 )
 
 
@@ -60,14 +49,16 @@ class ExposureCCSXvaRun:
     discounted_cube: DiscountedMarkCube
     profiles_by_netting_set: Mapping[str, DeflatedExposureProfiles]
     profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
-    closeout: CloseoutCreditAdjustment
+    assignments: NettingAssignments
+    credit_by_netting_set: Mapping[str, CreditInputs]
+    adjustments_by_netting_set: Mapping[str, XvaResult]
+    counterparty_by_netting_set: Mapping[str, str]
+    netting_maturities: Mapping[str, date]
     base_currency_discount_factors: tuple[float, ...]
     base_currency_discount_reference: str
     source_sha256: tuple[tuple[str, str], ...]
     credit_provenance: str
     requested_adjustments: tuple[str, ...]
-    netting_set: str
-    portfolio_maturity: date
     scope: str = _RUN_SCOPE
 
     def __post_init__(self) -> None:
@@ -96,17 +87,23 @@ class ExposureCCSXvaRun:
                 or self.discounted_cube.trade_ids != ids
                 or self.raw_cube.dates != self.discounted_cube.dates
                 or self.raw_cube.identity != identity or self.discounted_cube.identity != identity
-                or self.closeout.identity != identity
-                or set(profiles) != {self.netting_set}
+                or self.assignments.trade_ids != ids
+                or tuple(self.assignments.netting_sets) != tuple(self.trade_book.bindings[t][1] for t in ids)
+                or set(profiles) != set(self.assignments.netting_sets)
                 or set(trade_profiles) != set(ids)
-                or self.closeout.netting_set != self.netting_set
+                or set(profiles) != set(self.credit_by_netting_set)
+                or set(profiles) != set(self.adjustments_by_netting_set)
+                or set(profiles) != set(self.counterparty_by_netting_set)
+                or set(profiles) != set(self.netting_maturities)
+                or {(n, cp) for n, cp in self.counterparty_by_netting_set.items()}
+                    != {(n, cp) for cp, n in self.trade_book.bindings.values()}
                 or not self.credit_provenance or not hashes
                 or len({name for name, _ in hashes}) != len(hashes)
                 or any(len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest)
                        for _, digest in hashes)
                 or not self.requested_adjustments
                 or not self.base_currency_discount_reference):
-            raise ValueError("CCS XVA result must retain one complete source/path/netting identity")
+            raise ValueError("CCS XVA result must retain complete source/path/netting identity")
         for value in (*profiles.values(), *trade_profiles.values()):
             if (not isinstance(value, DeflatedExposureProfiles)
                     or value.identity != identity or value.dates != self.raw_cube.dates
@@ -122,8 +119,16 @@ class ExposureCCSXvaRun:
         if (len(discounts) != len(self.raw_cube.dates)
                 or any(not np.isfinite(value) or value <= 0 for value in discounts)):
             raise ValueError("CCS report discount factors must match the exact exposure date grid")
-        if self.closeout.credit_provenance != self.credit_provenance:
-            raise ValueError("CCS closeout adjustment must retain the selected credit provenance")
+        for net, credit in self.credit_by_netting_set.items():
+            if credit.provenance != self.credit_provenance or credit.dates != self.raw_cube.dates:
+                raise ValueError("CCS credit must retain the selected source provenance and date grid")
+            expected = max(self.trade_book.maturities[t] for t, ns in zip(ids,self.assignments.netting_sets) if ns == net)
+            if self.netting_maturities[net] != expected:
+                raise ValueError("CCS netting maturity must follow the assigned trades")
+            if self.adjustments_by_netting_set[net] != compute_cva_dva(profiles[net], credit):
+                raise ValueError("CCS credit adjustment differs from its bound profile")
+        for name in ("credit_by_netting_set", "adjustments_by_netting_set", "counterparty_by_netting_set", "netting_maturities"):
+            object.__setattr__(self,name,MappingProxyType(dict(getattr(self,name))))
         object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
         object.__setattr__(self, "profiles_by_netting_set", MappingProxyType(profiles))
         object.__setattr__(self, "profiles_by_trade", MappingProxyType(trade_profiles))
@@ -136,45 +141,12 @@ class ExposureCCSXvaRun:
 
 
 
-def _deflated_closeout(stored: DiscountedMarkCube, netting_set: str,
-                       default_dates: tuple[date, ...],
-                       counterparty_probabilities, own_probabilities) -> DeflatedCloseoutPaths:
-    index = {day: i for i, day in enumerate(stored.dates)}
-    if (any(day not in index for day in default_dates)
-            or counterparty_probabilities.identity != stored.identity
-            or own_probabilities.identity != stored.identity
-            or counterparty_probabilities.dates != default_dates
-            or own_probabilities.dates != default_dates):
-        raise UnsupportedInputError("zero-MPOR CCS default dates must match exact cube dates")
-    # At zero MPOR the closeout mark is the default-date NPVCube mark itself.
-    # That mark was already divided by N(t) exactly once above, so reuse this
-    # immutable discounted path directly rather than introducing a second
-    # numeraire conversion through the general raw-closeout adapter.
-    net_values = tuple(
-        tuple(sum(stored.values[t][path][index[day]]
-                  for t in range(len(stored.trade_ids)))
-              for path in range(len(stored.path_ids)))
-        for day in default_dates
-    )
-    return DeflatedCloseoutPaths(
-        default_dates, default_dates, default_dates, net_values, stored.currency,
-        netting_set, "ccs_zero_mpor_empty_gap_ledger", (),
-        "zero_mpor_no_gap_accumulation", tuple(() for _ in default_dates),
-        stored.identity, counterparty_probabilities, own_probabilities,
-    )
-
-
-def _native_cube_storage(cube: DiscountedMarkCube) -> DiscountedMarkCube:
-    """FloatNPVCube's native storage, including setT0(), after deflation."""
-    return replace(cube, values=np.asarray(cube.values, dtype=np.float32))
-
-
 def build_original_exposure_ccs_xva(
     ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
-    This bounded route accepts the source's inactive EUR CSA and 0W MPOR. All
+    This bounded route accepts source-defined inactive base-currency CSAs and 0W MPOR. All
     monthly path marks therefore close at the same exact grid date; no off-grid
     settlement cashflow enters the closeout interval. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity.
@@ -183,47 +155,11 @@ def build_original_exposure_ccs_xva(
     if assembly.entrypoint != Path(ore_xml).resolve():
         raise UnsupportedInputError("CCS market assembly differs from source entrypoint")
     assembly.assert_sources_unchanged()
-    netting_path, xva_params, book, counterparty, netting_set, netting_digest = (
-        source_netting_contract(assembly))
-    ccs_market = assembly.ccs_calibration_market
-    if ccs_market is None:
-        raise UnsupportedInputError("selected CCS source has no calibrated market closure")
-    ir_inputs = build_exposure_ccs_ir_calibration_inputs(
-        market=ccs_market, role=assembly.roles["lgmcalibration"].selector,
-        source_files=assembly.source_files,
-    )
-    ir_results = {name: fit_exposure_ccs_ir_basket(basket)
-                  for name, basket in ir_inputs.baskets.items()}
-    if any(not result.success for result in ir_results.values()):
-        raise UnsupportedInputError("one or more source-selected CCS IR baskets did not fit")
-    fx_inputs = build_exposure_ccs_fx_calibration_inputs(
-        market=ccs_market, source_files=assembly.source_files,
-        ir_inputs=ir_inputs, ir_results=ir_results,
-    )
-    fx_results = {name: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
-                  for name, basket in fx_inputs.baskets.items()}
-    if not fx_results or any(not result.sigma_values for result in fx_results.values()):
-        raise UnsupportedInputError("one or more source-selected CCS FX baskets did not fit")
-    market_run = generate_exposure_ccs_calibrated_run(
-        assembly, ir_inputs, ir_results, fx_results, path_count=None,
-    )
-    scenarios = market_run.generated_paths.scenarios
-    source_model = parse_ore_simulation_model(
-        assembly.source_files["simulationFile"].read_bytes())
-    configured_samples = source_model.process.samples
-    if len(scenarios.path_ids) != configured_samples:
-        raise UnsupportedInputError("generated CCS path count differs from simulation.xml Samples")
-    if (scenarios.path_ids != tuple(range(configured_samples))
-            or market_run.generated_paths.stream_seed != source_model.process.seed
-            or scenarios.grid.calendar_dates[0] != assembly.asof
-            or scenarios.measure != "LGM"):
-        raise UnsupportedInputError("generated CCS paths differ from the configured ORE path identity")
-    raw_marks = price_portfolio_marks(assembly, market_run, book)
-    raw_cube = portfolio_raw_cube(raw_marks, book)
-    for index, _trade in enumerate(raw_cube.trade_ids):
-        t0 = np.asarray(raw_cube.marks[index], dtype=float)[:, 0]
-        if not np.allclose(t0, t0[0], rtol=0.0, atol=1e-8):
-            raise UnsupportedInputError("CCS time-zero NPV must be path-independent")
+    source = source_netting_contract(assembly)
+    book, xva_params = source.book, source.params
+    market_run, raw_marks, raw_cube, stored = build_calibrated_swap_marks(assembly, book)
+    if raw_cube.currency != xva_params["baseCurrency"]:
+        raise UnsupportedInputError("CCS XVA reporting currency differs from configured model measure")
     deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly, book=book.cross_currency)
     local_reports = price_local_exposure_swaps(assembly, book.ordinary)
     ordinary_t0_npvs = {**deterministic.npv_eur, **{r.trade_id: r.npv_base for r in local_reports.npv}}
@@ -237,61 +173,35 @@ def build_original_exposure_ccs_xva(
         abs(ordinary_t0_npvs[trade] - cube_t0_npvs[trade])
         for trade in raw_cube.trade_ids
     )
-    numeraires = numeraire_paths_from_scenario(scenarios, "EUR")
-    discounted_cube = deflate_marks(raw_cube, numeraires)
-    for trade, values in raw_marks.items():
-        observed = np.vstack([market_run.pricing_market.deflate(values[row], day)
-                              for row, day in enumerate(raw_marks.dates)])
-        cube_values = np.asarray(discounted_cube.values[raw_cube.trade_ids.index(trade)], dtype=float).T
-        if not np.array_equal(observed, cube_values):
-            raise UnsupportedInputError("generic exposure deflation differs from the bound native LGM numeraire")
-    # Pinned NPVCalculator::npv divides NPV*FX by the numeraire before
-    # storing it. ORE's rawcube report is a dump of that deflated cube;
-    # ExposureCalculator reads its default values directly.
-    stored = _native_cube_storage(discounted_cube)
-    assignments = NettingAssignments(
-        book.trade_ids, tuple(netting_set for _ in book.trade_ids),
-    )
-    net_profiles = aggregate_exposures(stored, assignments, quantile=0.95)
-    trade_assignments = NettingAssignments(
-        book.trade_ids, tuple(f"Trade:{trade_id}" for trade_id in book.trade_ids),
-    )
-    trade_groups = aggregate_exposures(stored, trade_assignments, quantile=0.95)
-    trade_profiles = {
-        trade_id: trade_groups[f"Trade:{trade_id}"]
-        for trade_id in book.trade_ids
-    }
-
+    assignments = NettingAssignments(book.trade_ids, tuple(book.bindings[t][1] for t in book.trade_ids))
+    quantile = float(xva_params.get("quantile", "0.95"))
+    net_profiles = aggregate_exposures(stored, assignments, quantile=quantile)
+    trade_profiles = aggregate_exposures(stored, NettingAssignments(book.trade_ids, book.trade_ids),
+                                         quantile=quantile)
     credit_dates = raw_cube.dates
+    own = xva_params.get("dvaName", "")
+    obligors = set(source.counterparty_by_netting_set.values())
+    if own:
+        obligors.add(own)
     survival, recoveries, credit_refs, credit_provenance = build_selected_ccs_credit(
-        assembly, (counterparty, "BANK"), credit_dates,
-    )
-    if counterparty == "BANK":
-        raise UnsupportedInputError("source counterparty cannot also be the own default obligor")
-    cp_ref, bank_ref = credit_refs[counterparty], credit_refs["BANK"]
-    cp_increments = default_increments(
-        credit_dates, survival[cp_ref], obligor=counterparty,
-        role="counterparty", identity=raw_cube.identity,
-    )
-    own_increments = default_increments(
-        credit_dates, survival[bank_ref], obligor="BANK", role="own",
-        identity=raw_cube.identity,
-    )
-    defaults = credit_dates[1:]
-    deflated_closeout = _deflated_closeout(
-        stored, netting_set, defaults, cp_increments, own_increments,
-    )
-    adjustment = integrate_closeout_credit(
-        deflated_closeout,
-        counterparty_recovery=recoveries[cp_ref],
-        own_recovery=recoveries[bank_ref],
-    )
-    adjustment = replace(adjustment, credit_provenance=credit_provenance)
+        assembly, tuple(sorted(obligors)), credit_dates)
+    own_ref = credit_refs.get(own)
+    credit_by_netting = {
+        net: CreditInputs(credit_dates, survival[credit_refs[cp]],
+                          survival[own_ref] if own_ref else (1.0,) * len(credit_dates),
+                          recoveries[credit_refs[cp]], recoveries[own_ref] if own_ref else 0.0,
+                          raw_cube.clock_id, credit_provenance)
+        for net, cp in source.counterparty_by_netting_set.items()
+    }
+    adjustment_by_netting = {net: compute_cva_dva(profile, credit_by_netting[net])
+                             for net, profile in net_profiles.items()}
+    maturities = {net: max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
+                  for net in net_profiles}
     assembly.assert_sources_unchanged()
-    if sha256(netting_path.read_bytes()).hexdigest() != netting_digest:
+    if sha256(source.path.read_bytes()).hexdigest() != source.sha256:
         raise UnsupportedInputError("CCS netting source changed during the run")
     source_hashes = dict(assembly.source_sha256)
-    source_hashes["nettingFile"] = netting_digest
+    source_hashes["nettingFile"] = source.sha256
     source_hashes["creditSelection"] = credit_provenance
     requested = tuple(name.upper() for name, enabled in (
         ("cva", xva_params.get("cva") == "Y"),
@@ -299,14 +209,14 @@ def build_original_exposure_ccs_xva(
     ) if enabled)
     if requested != ("CVA",):
         raise UnsupportedInputError("this CCS report route expects only source-requested CVA")
-    maturity = max(book.maturities.values())
+    base = raw_cube.currency
     pricing_role, simulation_role = assembly.roles["pricing"], assembly.roles["simulation"]
-    price_reference = pricing_role.selector.objects["DiscountingCurves"].values.get("EUR")
-    simulation_reference = simulation_role.selector.objects["DiscountingCurves"].values.get("EUR")
-    base_curve = pricing_role.discount_curves.get("EUR")
+    price_reference = pricing_role.selector.objects["DiscountingCurves"].values.get(base)
+    simulation_reference = simulation_role.selector.objects["DiscountingCurves"].values.get(base)
+    base_curve = pricing_role.discount_curves.get(base)
     if not price_reference or price_reference != simulation_reference or base_curve is None:
         raise UnsupportedInputError(
-            "CCS exposure reporting requires one shared configured EUR pricing/simulation discount role")
+            "CCS exposure reporting requires one shared configured base-currency pricing/simulation discount role")
     if base_curve.referenceDate() != ql.Date(assembly.asof.day, assembly.asof.month, assembly.asof.year):
         raise UnsupportedInputError("selected CCS report discount curve has the wrong reference date")
     discount_factors = tuple(
@@ -326,14 +236,16 @@ def build_original_exposure_ccs_xva(
         discounted_cube=stored,
         profiles_by_netting_set=net_profiles,
         profiles_by_trade=trade_profiles,
-        closeout=adjustment,
+        assignments=assignments,
+        credit_by_netting_set=credit_by_netting,
+        adjustments_by_netting_set=adjustment_by_netting,
+        counterparty_by_netting_set=source.counterparty_by_netting_set,
+        netting_maturities=maturities,
         base_currency_discount_factors=discount_factors,
         base_currency_discount_reference=price_reference,
         source_sha256=tuple(sorted(source_hashes.items())),
         credit_provenance=credit_provenance,
         requested_adjustments=requested,
-        netting_set=netting_set,
-        portfolio_maturity=maturity,
     )
 
 

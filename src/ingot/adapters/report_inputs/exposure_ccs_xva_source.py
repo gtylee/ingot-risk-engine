@@ -1,15 +1,18 @@
 """Resolve the original CCS XVA and selected credit source contracts."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from math import isclose
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
-from ingot.adapters.scenario_inputs.exposure_swap_portfolio import compile_exposure_swap_portfolio
+from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio, compile_exposure_swap_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 
@@ -21,8 +24,24 @@ def _one(root: ET.Element, path: str, label: str) -> ET.Element:
     return nodes[0]
 
 
-def source_netting_contract(assembly):
-    """Resolve the selected one-netting-set, inactive zero-MPOR source route."""
+@dataclass(frozen=True, slots=True)
+class SourceCCSNettingContract:
+    path: Path
+    sha256: str
+    params: Mapping[str, str]
+    book: ExposureSwapPortfolio
+    counterparty_by_netting_set: Mapping[str, str]
+
+    def __post_init__(self):
+        mappings = dict(self.counterparty_by_netting_set)
+        if set(mappings.items()) != {(net, cp) for cp, net in self.book.bindings.values()}:
+            raise UnsupportedInputError("CCS netting assignment must bind each set to one counterparty")
+        object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
+        object.__setattr__(self, "counterparty_by_netting_set", MappingProxyType(mappings))
+
+
+def source_netting_contract(assembly) -> SourceCCSNettingContract:
+    """Resolve source netting sets and credit identities for inactive zero-MPOR swaps."""
     try:
         root = ET.fromstring(assembly.entrypoint.read_bytes())
         analytic = _one(root, "./Analytics/Analytic[@type='xva']", "xva analytic")
@@ -30,14 +49,17 @@ def source_netting_contract(assembly):
                   for node in analytic.findall("./Parameter")}
         if len(params) != len(analytic.findall("./Parameter")):
             raise UnsupportedInputError("CCS XVA analytic has duplicate parameters")
-        if params.get("active") != "Y" or params.get("baseCurrency") != "EUR":
-            raise UnsupportedInputError("CCS XVA requires active EUR reporting")
+        base = assembly.report_request.base_currency
+        if not base or params.get("active") != "Y" or params.get("baseCurrency") != base:
+            raise UnsupportedInputError("CCS XVA requires active reporting in the configured NPV base")
         if params.get("cva") != "Y" or params.get("exposureProfiles") != "Y":
             raise UnsupportedInputError("CCS XVA requires the configured CVA and exposure profile outputs")
         if params.get("exposureProfilesByTrade") != "Y":
             raise UnsupportedInputError("CCS XVA requires the configured trade-level exposure profiles")
-        if any(params.get(key, "N") == "Y" for key in ("dva", "fva", "colva", "mva", "kva")):
-            raise UnsupportedInputError("additional CCS XVA adjustments are outside this zero-MPOR route")
+        if (params.get("allocationMethod", "None") != "None"
+                or params.get("dynamicCredit", "N") != "N"
+                or any(params.get(key, "N") != "N" for key in ("dva", "fva", "colva", "mva", "kva"))):
+            raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this zero-MPOR route")
         filename = params.get("csaFile")
         if not filename or Path(filename).name != filename:
             raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
@@ -47,28 +69,36 @@ def source_netting_contract(assembly):
         path = candidate.resolve()
         if path.parent != assembly.entrypoint.parent:
             raise UnsupportedInputError("CCS netting source must resolve beside its entrypoint")
-        netting_root = ET.fromstring(path.read_bytes())
+        raw_netting = path.read_bytes()
+        netting_root = ET.fromstring(raw_netting)
+        if netting_root.tag != "NettingSetDefinitions":
+            raise UnsupportedInputError("CCS input must contain NettingSetDefinitions")
         book = compile_exposure_swap_portfolio(assembly)
-        used = set(book.bindings.values())
+        counterparties = {}
+        for cp, net in book.bindings.values():
+            if counterparties.setdefault(net, cp) != cp:
+                raise UnsupportedInputError("one source netting set cannot mix counterparties")
         netting_sets = {}
         for node in netting_root.findall("./NettingSet"):
-            net_id = (node.findtext("./NettingSetId") or "").strip()
+            net_id = (_one(node, "./NettingSetId", "CCS netting set identity").text or "").strip()
             if not net_id or net_id in netting_sets:
                 raise UnsupportedInputError("CCS netting set IDs must be unique")
             netting_sets[net_id] = node
-        if len(used) != 1:
-            raise UnsupportedInputError("CCS XVA route requires one source netting set and counterparty")
-        counterparty, netting_set = next(iter(used))
-        definition = netting_sets.get(netting_set)
-        if definition is None:
-            raise UnsupportedInputError("CCS portfolio netting set is not defined by source CSA file")
-        details = _one(definition, "./CSADetails", "CCS CSA details")
-        active_csa = (_one(definition, "./ActiveCSAFlag", "CCS CSA active flag").text or "").strip()
-        csa_currency = (_one(details, "./CSACurrency", "CCS CSA currency").text or "").strip()
-        mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
-        if (active_csa.casefold() != "false" or csa_currency.upper() != "EUR" or mpor != "0W"):
-            raise UnsupportedInputError("CCS XVA route supports only inactive EUR CSA with zero MPOR")
-        return path, params, book, counterparty, netting_set, sha256(path.read_bytes()).hexdigest()
+        for net, cp in counterparties.items():
+            definition = netting_sets.get(net)
+            if definition is None:
+                raise UnsupportedInputError("CCS portfolio netting set is not defined by source CSA file")
+            if cp == params.get("dvaName"):
+                raise UnsupportedInputError("source counterparty cannot also be the configured own obligor")
+            details = _one(definition, "./CSADetails", "CCS CSA details")
+            active_csa = (_one(definition, "./ActiveCSAFlag", "CCS CSA active flag").text or "").strip()
+            csa_currency = (_one(details, "./CSACurrency", "CCS CSA currency").text or "").strip()
+            mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
+            if (active_csa.casefold() != "false" or csa_currency.upper() != base or mpor != "0W"):
+                raise UnsupportedInputError("CCS XVA route supports only inactive base-currency CSA with zero MPOR")
+        if path.read_bytes() != raw_netting:
+            raise UnsupportedInputError("CCS netting source changed during resolution")
+        return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties)
     except (OSError, ET.ParseError) as exc:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 
@@ -126,4 +156,4 @@ def default_increments(dates: tuple[date, ...], survival: tuple[float, ...],
     return DefaultProbabilityIncrements(dates[1:], values, obligor, role, identity)
 
 
-__all__ = ["source_netting_contract", "build_selected_ccs_credit", "default_increments"]
+__all__ = ["SourceCCSNettingContract", "source_netting_contract", "build_selected_ccs_credit", "default_increments"]

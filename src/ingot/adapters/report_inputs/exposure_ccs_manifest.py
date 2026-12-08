@@ -19,11 +19,9 @@ from ingot.adapters.report_inputs.exposure_ccs_report import (
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import render_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import render_original_exposure_ccs_native_reports
-from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
-from ingot.exposure.kernels import CreditInputs, NettingAssignments
 from ingot.reports.ore_cube import render_ore_cube_reports
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
@@ -163,28 +161,18 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
                 publish("scenario_cube", "simulation", {cube_name: cube_text})
                 publish("aggregation_scenario_data", "simulation", {scenario_name: scenario_text})
 
-            names = (run.closeout.counterparty_obligor, run.closeout.own_obligor)
-            survival, recoveries, refs, provenance = build_selected_ccs_credit(
-                assembly, names, run.discounted_cube.dates)
-            if provenance != run.credit_provenance:
-                raise ValueError("selected credit data differs from the computed CCS exposure run")
-            cp, own = (refs[name] for name in names)
-            credit = CreditInputs(run.discounted_cube.dates, survival[cp], survival[own],
-                                  recoveries[cp], recoveries[own], run.discounted_cube.clock_id, provenance)
-            assignments = NettingAssignments(run.discounted_cube.trade_ids,
-                                             tuple(book.bindings[trade][1] for trade in run.discounted_cube.trade_ids))
-            raw_text, net_text = render_ore_cube_reports(run.discounted_cube, assignments)
+            raw_text, net_text = render_ore_cube_reports(run.discounted_cube, run.assignments)
             publish("raw_npv_cube", "xva", {raw_name: raw_text})
             publish("netting_cube", "xva", {net_name: net_text})
-            publish("cva_and_exposure", "xva", render_original_exposure_ccs_native_reports(run, credit))
+            publish("cva_and_exposure", "xva", render_original_exposure_ccs_native_reports(run))
             try:
                 side = build_source_inactive_csa_side_reports(
-                    assembly, netting_sets=(run.netting_set,), dates=run.discounted_cube.dates,
+                    assembly, netting_sets=tuple(run.profiles_by_netting_set), dates=run.discounted_cube.dates,
                     expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
             except (ValueError, RuntimeError, ArithmeticError) as exc:
                 block("inactive_side_reports", "xva",
-                      (f"cva_sensitivity_nettingset_{run.netting_set}.csv",
-                       f"colva_nettingset_{run.netting_set}.csv"), str(exc))
+                      tuple(filename for ns in run.profiles_by_netting_set for filename in (
+                          f"cva_sensitivity_nettingset_{ns}.csv", f"colva_nettingset_{ns}.csv")), str(exc))
             else:
                 publish("inactive_cva_sensitivity_and_colva", "xva", side)
             artifacts.append(_artifact("DVA", "xva", (), status="NOT_REQUESTED", requested=False,

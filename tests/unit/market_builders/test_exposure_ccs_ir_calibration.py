@@ -464,8 +464,8 @@ def test_original_ccs_netting_contract_rejects_duplicate_policy_fields(
     local_assembly = replace(assembly, entrypoint=local_entrypoint)
 
     local_csa.write_bytes(original_csa)
-    _path, _params, _book, _counterparty, netting_id, _digest = source_netting_contract(
-        local_assembly)
+    selected_netting = source_netting_contract(local_assembly)
+    netting_id = next(iter(selected_netting.counterparty_by_netting_set))
 
     cases = (
         (None, "./ActiveCSAFlag", "ActiveCSAFlag", "true"),
