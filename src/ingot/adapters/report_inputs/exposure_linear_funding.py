@@ -50,7 +50,9 @@ def resolve_funding_views(
     names = role.objects["YieldCurves"].values
     discount = role.objects["DiscountingCurves"].values
     base_ref = discount[identity.base_currency]
-    available = {**assembly.ccs_calibration_market.curve_objects, **assembly.available_curves}
+    calibration = (assembly.ccs_calibration_market.curve_objects
+                   if assembly.ccs_calibration_market is not None else {})
+    available = {**calibration, **assembly.available_curves}
     curves_root = ET.fromstring(assembly.source_files["curveConfigFile"].read_bytes())
     conventions = ET.fromstring(assembly.source_files["conventionsFile"].read_bytes())
     raw_market = assembly.source_files["marketDataFile"].read_bytes()

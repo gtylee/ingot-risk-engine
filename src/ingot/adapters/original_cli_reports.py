@@ -144,6 +144,12 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         return None
     if "sensitivity" in analytics:
         return "market_risk_sensitivity"
+    if product_kinds == {"swap"} and "xva" in analytics and not _cross_currency_swap_portfolio(source, root):
+        from ingot.adapters.scenario_inputs.ore_mpor_cli_source import select_mpor_cli_capability
+
+        selected = select_mpor_cli_capability(source, root)
+        if selected:
+            return selected
     if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
@@ -382,6 +388,16 @@ def _build_market_risk(source: Path) -> OriginalCliReportBundle:
                    fully_covered, valuation.scope.scope_description, coverage)
 
 
+def _build_mpor(source: Path) -> OriginalCliReportBundle:
+    from ingot.adapters.scenario_inputs.ore_mpor_cli_artifacts import build_mpor_cli_artifacts
+
+    reports, artifacts, requested = build_mpor_cli_artifacts(source, manifest_name=MANIFEST_FILENAME)
+    capability = select_original_cli_capability(source)
+    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    return _bundle(capability, source, requested, reports, complete,
+                   "source-bound predecessor and native Symmetric collateral static XVA", artifacts)
+
+
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str,
 ) -> OriginalCliReportBundle:
@@ -394,6 +410,8 @@ def build_original_cli_reports(
         "market_risk_sensitivity": _build_market_risk,
         "exposure_ccs_original": _build_ccs,
         "exposure_linear_lgm_original": _build_linear_lgm,
+        "exposure_mpor_producer": _build_mpor,
+        "exposure_mpor_consumer": _build_mpor,
     }
     try:
         return builders[capability](source)

@@ -55,7 +55,7 @@ def _render(asof: date, maturity: date, reporting_currency: str, rows: Sequence[
         grouped.setdefault(key, []).append(row)
         values = []
         for field in fields:
-            value = number(row.values[field], field, nonnegative=field != "ExpectedCollateral")
+            value = number(row.values[field], field, nonnegative=field not in {"ExpectedCollateral", "AllocatedEPE", "AllocatedENE"})
             precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else 0
             values.append(format_number(value, precision))
         output.append((key, row.date.isoformat(), format_number(time, 6), *values))

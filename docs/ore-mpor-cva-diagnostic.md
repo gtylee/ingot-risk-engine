@@ -115,7 +115,7 @@ print(result.adjustment.cva)
 print(render_ore_mpor_netting_report(run, result))
 ```
 
-No full `xva.csv` parity or native CLI dispatch is claimed by this adapter.
+This narrow typed diagnostic itself does not provide full `xva.csv` or native CLI dispatch. See the separate [original MPOR CLI report scope](ore-mpor-cli.md) for validated additional reports.
 DVA, FVA, COLVA, trade marginal allocation, trade Basel exposure and other CSA
 modes remain scoped out; the original native `xva.csv` displays other columns
 although the selected input requests only CVA. The existing narrow typed CVA

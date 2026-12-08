@@ -431,3 +431,31 @@ def test_symmetric_native_netting_report_includes_terminal_valuation(predecessor
     assert rows[-1]["ExpectedCollateral"] == "0.00"
     assert rows[-1]["EPE"] == "0.00"
     assert rows[-1]["ENE"] == "0.00"
+
+
+def test_raw_source_ordinary_report_and_stored_flow_contract(predecessor_run_and_cubes):
+    import csv
+    from io import StringIO
+
+    from ingot.adapters.scenario_inputs.ore_mpor_ordinary import render_mpor_ordinary_reports
+    from ingot.adapters.scenario_inputs.ore_mpor_stored_flows import stored_swap_flows
+
+    run, cubes = predecessor_run_and_cubes
+    portfolio = _compile_source_portfolio(
+        run.source_files["portfolioFile"], run.source_files["fixingDataFile"], ASOF,
+    )
+    reports = render_mpor_ordinary_reports(run, portfolio, npv_filename="npv.csv",
+                                           flow_filename="flows.csv")
+    rows = list(csv.DictReader(StringIO(reports["flows.csv"])))
+    assert len(rows) == 172
+    assert sum(row["FlowType"] == "InterestProjected" for row in rows) == 99
+    bindings = build_lgm_swap_path_bindings(
+        portfolio.cashflows, run.pricing_market, ibor_indices=portfolio.ibor_indices,
+        fixing_days_by_leg=portfolio.fixing_days_by_leg,
+        observed_fixings=portfolio.observed_fixings,
+    )
+    flow_depths = stored_swap_flows(bindings, cubes.grid_deflated.trade_ids)
+    assert flow_depths.shape == (3, 4, 291, 2)
+    assert flow_depths.dtype == np.float32
+    assert not np.any(flow_depths[:, :, [0, -1], :])
+    assert np.any(flow_depths[..., 0] > 0.) and np.any(flow_depths[..., 1] < 0.)

@@ -58,3 +58,29 @@ def test_cube_rejects_marks_not_stored_at_native_precision():
                      ((-10., -3., 0.), (-10., 8., 0.))))
     with pytest.raises(ValueError, match="stored float32"):
         render_ore_serialized_cube(invalid, scenario_generator_xml="<Simulation/>")
+
+
+def test_native_depth_three_cube_signed_flow_roundtrip(tmp_path):
+    from ingot.reports.ore_cube_flows import render_ore_cube_with_flows, render_ore_cube_flow_reports
+
+    cube = _cube()
+    flows = np.zeros((2, 2, 3, 2), dtype=np.float32)
+    flows[0, 0, 1, 0] = 7.25
+    flows[1, 1, 1, 1] = -4.5
+    text = render_ore_cube_with_flows(cube, flows, scenario_generator_xml="<Simulation/>")
+    path = tmp_path / "cube.csv.gz"
+    path.write_bytes(gzip.compress(text.encode()))
+    decoded = read_ore_npv_cube(path)
+    assert decoded.values.shape == (2, 2, 2, 3)
+    np.testing.assert_array_equal(decoded.values[..., 1:], flows[:, :, 1:].transpose(0, 2, 1, 3))
+    raw, net = render_ore_cube_flow_reports(
+        cube, NettingAssignments(("A", "B"), ("N", "N")), flows,
+        netting_values={"N": np.asarray(cube.values).sum(axis=0)})
+    raw_rows = list(csv.DictReader(StringIO(raw)))
+    net_rows = list(csv.DictReader(StringIO(net)))
+    assert len(raw_rows) == 2 + 2 * 2 * 2 * 3
+    assert len(net_rows) == 1 + 2 * 2
+    assert any(r["Depth"] == "2" and float(r["Value"]) == -4.5 for r in raw_rows)
+    flows[1, 0, 1, 1] = 1.
+    with pytest.raises(ValueError, match="signed float32"):
+        render_ore_cube_with_flows(cube, flows, scenario_generator_xml="<Simulation/>")

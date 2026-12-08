@@ -1,0 +1,76 @@
+# Original Symmetric MPOR CLI report scope
+
+The original collateral producer and consumer now use the same transactional
+report dispatcher as the other source entry points. Start from the unmodified
+raw fixture (no native output files):
+
+```sh
+tmp=$(mktemp -d)
+cp -R tests/fixtures/ore_mpor_predecessor/Examples "$tmp/"
+ingot "$tmp/Examples/ExposureWithCollateral/Input/ore.xml"
+ingot "$tmp/Examples/ExposureWithCollateral/Input/ore_mpor.xml"
+```
+
+Both invocations currently return incomplete status (255), **while publishing
+their supported reports**. The requested full ORE curve/calibration report
+companions remain explicitly unsupported. The receipt distinguishes that
+limitation from the completed predecessor and static Symmetric XVA reports.
+
+The producer identifies its uniquely matching sibling consumer by the raw
+source contract, not by an entry-point name. It publishes a depth-three
+float32 NPV/positive-flow/negative-flow cube and the configured aggregation
+scenario data. The stored flows cover payments in the interval (current
+simulation date, next date], using the coupon, currency conversion and
+numeraire at the current date; each leg is netted before the positive/negative
+split. T0 and terminal future-flow depths are zero.
+
+The consumer requires a committed INGOT generation receipt from the producer.
+It checks the receipt identity, source and consumer XML hashes, artifact
+ownership and actual artifact digests. It independently regenerates the
+selected source model and compares both numerical lineage and serialized
+predecessor hashes, then rechecks the producer generation. Arbitrary native,
+unowned, edited or stale outputs cannot satisfy this requirement; no external
+oracle outputs are read for pricing. The consumer runs the actual settled
+collateral ledger, not a replay of native output values.
+
+For the selected source static credit, Marginal allocation and Symmetric
+CSA contract, reports include ordinary NPV/cashflows, net and trade EPE/ENE/PFE,
+Basel measures, signed marginal EPE/ENE, CVA and DVA, named funding adjustments
+(including the own/all survival exclusions), COLVA/CollateralFloor and signed
+allocated CVA/DVA. Inactive CVA sensitivity has its native header-only report.
+MVA, KVA, dynamic credit, active CVA sensitivity, other allocation methods and
+other MPOR modes are not implied by this scope; active unsupported requests
+fail rather than fabricating adjustments.
+
+## Independent numerical comparison
+
+A separate fresh pinned native ORE run used precisely the twelve original raw
+files as recorded in [the MPOR diagnostic](ore-mpor-cva-diagnostic.md).
+The unchanged producer and consumer CLI invocations on an independent raw-only
+copy each generated their own reports. All 3 NPV rows match native
+byte-for-byte; all 172 ordinary cashflow rows have numerical differences below
+(5.1\times10^{-9}\) currency units. The producer's complete 4-row XVA CSV is
+byte-identical to native.
+
+The active consumer's netting CVA is 14,631.75, DVA 24,385.14, FBA
+11,638.10, FCA -2,299.58 and Basel EPE/EEPE 476,560.00/1,201,477.63: all match
+native at reporting precision. All named funding fields, trade CVA/DVA,
+Basel and allocated DVA columns match. Allocated CVA differs by at most 0.01,
+and CollateralFloor by 0.12 (INGOT -248,340.56 vs native -248,340.44).
+
+On 1,740,000 future stored-flow depth coordinates, the maximum absolute
+difference is 0.0625 and RMSE 0.000152 (five small values exceed one
+native float32 ULP plus 0.000051, maximum such residual 0.0001045).
+Netting exposure has 291 rows, matching dates/times and Basel columns to
+0.01. Active netting EPE/ENE/PFE/expected collateral differ at most
+0.02/0.12/0.50/0.11. Three trade profiles have matching dates and schema,
+ordinary reported EPE/ENE/PFE differences at most 1 (integer precision).
+At one date, marginal EPE ratios amplify rounding/collateral residuals to
+37/25/13 on approximately 775,700/-478,900/-130,800 of signed allocations.
+This does not alter the economic XVA conclusion.
+
+The pinned native loader defect described in the diagnostic omits the first
+scenario data row on reload; the resulting first-date/sample collateral
+outlier accounts for the material CollateralFloor residual. INGOT does not
+replicate that defect. These are numerical comparisons for this named source
+contract, not claims of full native byte parity or full MPOR gate completion.

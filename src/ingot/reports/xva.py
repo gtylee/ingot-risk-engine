@@ -58,7 +58,9 @@ def render_xva(reporting_currency: str, rows: Sequence[XvaRow]) -> str:
             if trade is not None and field in TRADE_ABSENT and value is not None:
                 raise ValueError(f"{field} is unavailable on trade XVA rows")
             if value is not None:
-                number(value, field, nonnegative=field in {"CVA", "DVA", "AllocatedCVA", "AllocatedDVA", "BaselEPE", "BaselEEPE"})
+                number(value, field, nonnegative=(field in {"CVA", "DVA", "BaselEPE", "BaselEEPE"}
+                            or (field in {"AllocatedCVA", "AllocatedDVA"}
+                                and row.allocation_method != "Marginal")))
             values.append(format_number(value, 2))
         method = name(row.allocation_method, "allocation method")
         output.append((trade or "", net, *values[:17], method, *values[17:]))
