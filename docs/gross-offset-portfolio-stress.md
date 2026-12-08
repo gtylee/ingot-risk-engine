@@ -124,15 +124,26 @@ choosing an optimisation; investigate reuse of market conditional-curve
 queries and coupon scheduling among repeated dates/contract terms. Compact
 cube storage removes a separate scaling constraint at higher path counts.
 
-## Subsequent measured performance checkpoint
+## Subsequent measured performance checkpoints
 
-The moving-curve geometry, bounded cache reuse and dense immutable cube
-work described as future priorities above has since been measured on the
-same 84-swap, 1,024-path source projection. The original baseline
-`6f93d58` took 112.318s with peak RSS 3.249 GiB; first wave `52d4cec` took
-32.671s / 1.562 GiB; second-wave candidate `cd44eeb` took
-15.148s / 1.417 GiB. All 20,901,888 raw and stored marks, net/trade profiles,
-XVA values and source digests were exactly equal across the compared
-checkpoints. See [performance](performance.md) for full measurement boundaries
-and phase evidence. These are core-only INGOT-to-INGOT results, not native
-CLI comparisons or evidence of the unsupported 128-trade mixed stress.
+The original slow core path was optimized without changing the source book,
+scenario axes, exposure definitions or XVA. The matched 84-swap, 1,024-path
+checkpoints `6f93d58`, `52d4cec`, `cd44eeb` and `806111e` measured
+112.318, 32.671, 15.148 and 11.335 seconds respectively. Their 20,901,888 raw
+and stored marks, net/trade profiles, XVA values and source digests matched
+bit-for-bit. See [performance](performance.md) for exact measured revisions,
+inclusive phases and a separately recorded raw-digest caveat.
+
+A fresh native ORE run at 2,048 paths (84 swaps, 243 dates, 41,803,776
+INGOT marks) produced all 89 XVA rows byte-identical to INGOT. Native lean
+CLI took 249.970s; INGOT core took 12.403s. The scopes differ: the native
+run suppresses heavy cube exports, and the INGOT stopwatch excludes report
+serialization. The matched original CLI comparison at 128 paths was
+19.272s native vs 15.309s INGOT. Subsequent same-source INGOT report streaming
+reduced peak RSS from 608.94 to 323.00 MiB while preserving all 109 output
+files byte-for-byte.
+
+These results concern the **84-swap unsecured projection**, not the full
+128-trade heterogeneous active-CSA/exercise book. They establish neither
+strict native pathwise parity nor general high-path portfolio throughput.
+[Full performance evidence](performance.md) documents all boundaries.
