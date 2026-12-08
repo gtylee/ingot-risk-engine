@@ -161,10 +161,86 @@ maximum spot derivative relative error was 8.84e-10 (absolute 0.00110 per
 raw quote unit on slopes of approximately a million). These are measured
 CPU float64 results, not a claim of broader product or XVA parity.
 
+## Smooth vanilla cap/floor optionlets
+
+The new opt-in compiler uses the existing typed `CapFloorTrade` and
+native cap/floor schedule compiler. It resolves term-index fixing and
+projection dates using the identical indexed/at-par coupon convention as
+the existing pricing path. Historical/today fixings must be supplied for
+unpaid optionlets and are constants, not rate or vol leaves. Settled
+payments are excluded. This is a deterministic single-trade local-currency
+NPV, with explicit dated discount/projection curves.
+
+```python
+from ingot.aad import (
+    FlatOptionletVolQuote, prepare_capfloor_npv,
+    evaluate_capfloor_npv, differentiate_capfloor_npv,
+)
+
+# cap_trade is a typed term-index CapFloorTrade.
+quote = FlatOptionletVolQuote(
+    "explicit-flat-vol", cap_trade.index, context.asof,
+    .007, "normal", "A365F",
+)
+plan = prepare_capfloor_npv(cap_trade, context, market, configuration,
+                            quote=quote, at_par=False)
+result = differentiate_capfloor_npv(plan)
+print(result.npv, result.rate_delta_per_bp, result.volatility_delta_per_unit)
+```
+
+The flat source volatility leaf has a named index and source identity,
+model, asof and separate expiry clock. Normal volatility is an absolute
+decimal rate per square-root year; shifted-lognormal volatility is relative
+decimal volatility per square-root year. A Black displacement is explicit
+and frozen. `volatility_delta_per_unit` reports derivative per one **absolute
+quoted volatility unit**. To obtain a 1-bp absolute volatility derivative,
+scale by 0.0001. It is not necessarily the sensitivity of a quoted cap
+premium, stripped volatility surface, or shifted model recalibration.
+Those require a separately verified bootstrap chain.
+
+Both models reuse the physical curve geometry and forward-ratio kernel.
+The Bachelier graph uses the existing stable positive normal-tail math,
+including its bounded asymptotic series. The shifted Black graph uses
+shared OTM call/put formulas also used by the independent FX target
+check. Near zero positive standard deviation, a small-interval
+normal-density integral replaces subtraction of nearly equal CDFs;
+this retains a positive ATM time value and smooth delta/vega. At ATM
+with positive volatility the option is smooth. The graph requires
+strictly positive future standard deviation and positive shifted Black
+forward/strike. Zero vol, unsupported shift/clock or overnight indices,
+missing live historical fixings, all-settled trades, and third-currency
+conversion fail closed. The valuation does not differentiate the
+historical exercise payoff with respect to an observed fixing.
+
+Positive gearing and spread are covered by the native QL cap/floor engine;
+negative gearing is evaluated by the exact opposite-option/positive-gearing
+transformation used by the ordinary cap/floor arithmetic. Raw QL
+Cap/Floor rejects negative gearing; the transformed QL contract is the
+independent reference, not an assertion that the raw engine supports it.
+All-known live optionlets retain discount risk and zero projection/vol
+risk. Collars, stripped or smile-dependent volatility, NPV portfolio
+aggregation, nonstandard custom index definitions and stochastic
+exposure are not part of this slice. Existing ordinary API behavior is
+unchanged.
+
+**Verification:** five independently constructed native QL Cap/Floor
+instruments across USD, GBP and EUR, positive/negative rates, both
+volatility models, live historical fixings, at-par/indexed projection,
+independent/aliased curves and long/short positions. Maximum NPVs differ
+by 2.91e-11 currency units. All rate and volatility leaves meet the
+prior 1e-5 currency/bp or 1e-6 relative gate for h=1e-6,1e-7 and a
+Richardson extrapolation of h=1e-5,1e-6. The coarse h=1e-5 finite
+bump has observed nonlinear truncation up to 4.34e-5 currency/bp;
+it is not treated as an exact derivative. Fine/Richardson native
+errors max 2.89e-7 currency/rate-bp and 4.34e-7 currency/vol-bp.
+Both NumPy and Torch are verified; normal/Black tails are checked
+independently through 30 standard deviations, ATM delta/vega, shifted
+negative rates and tiny positive ATM Black stddev (down to 1e-14).
+
 ## Staged roadmap (architecture review)
 
-1. Continue smooth cashflow kernels with OIS compounding and European
-   Black/Bachelier option payoffs. Resolve conventions and branch policies
+1. Continue smooth cashflow kernels with OIS compounding and additional
+   European Black/Bachelier products (e.g. swaptions). Resolve conventions and branch policies
    outside graphs; verify ordinary NumPy/Torch and native oracle parity
    before broadening scope.
 2. Keep QuantLib as the primal curve bootstrap. For quote risk, construct

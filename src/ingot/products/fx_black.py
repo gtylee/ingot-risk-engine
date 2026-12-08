@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from math import erf, exp, isfinite, log, sqrt
+from math import isfinite, sqrt
 
 import QuantLib as ql
+
+from ingot.products.black_option import black_scalar_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,10 +103,6 @@ class FxBlackTargetSpec:
             raise ValueError("FX discount curves must share the explicit asof date")
 
 
-def _cdf(value: float) -> float:
-    return 0.5 * (1.0 + erf(value / sqrt(2.0)))
-
-
 def _qdate(value: date) -> ql.Date:
     return ql.Date.from_date(value)
 
@@ -146,12 +144,8 @@ def build_fx_black_targets(spec: FxBlackTargetSpec) -> FxBlackTargetSet:
                 helper_forward - strike if option_type == ql.Option.Call
                 else strike - helper_forward, 0.0)
         else:
-            signed = 1.0 if option_type == ql.Option.Call else -1.0
-            d1 = (log(helper_forward / strike) + 0.5 * stddev * stddev) / stddev
-            d2 = d1 - stddev
-            independent = domestic_time_df * signed * (
-                helper_forward * _cdf(signed * d1)
-                - strike * _cdf(signed * d2))
+            independent = domestic_time_df * black_scalar_value(
+                helper_forward, strike, stddev, option_type == ql.Option.Call)
         residual = price - independent
         if (not all(isfinite(value) for value in (
                 domestic_date_df, foreign_date_df, date_forward,

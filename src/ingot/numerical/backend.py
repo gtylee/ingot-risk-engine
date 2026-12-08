@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import erfc
 from typing import Any, Sequence
 
 import numpy as np
@@ -150,6 +151,52 @@ class NumericalBackend:
         result = np.asarray(np.exp(values)) if self.identity.name == "numpy" else _torch().exp(values)
         self.validate(result)
         return result
+
+    def log(self, values):
+        self.validate_positive(values)
+        result = np.asarray(np.log(values)) if self.identity.name == "numpy" else _torch().log(values)
+        self.validate(result)
+        return result
+
+    def log1p(self, values):
+        self.validate(values)
+        self.validate_positive(values + 1.0)
+        result = np.asarray(np.log1p(values)) if self.identity.name == "numpy" else _torch().log1p(values)
+        self.validate(result)
+        return result
+
+    def erfc(self, values):
+        self.validate(values)
+        if self.identity.name == "numpy":
+            result = np.fromiter((erfc(float(x)) for x in values.flat), dtype=np.float64,
+                                 count=values.size).reshape(values.shape)
+        else:
+            result = _torch().special.erfc(values)
+        self.validate(result)
+        return result
+
+    def where(self, mask, left, right):
+        self.validate(left)
+        self.validate(right)
+        if self.identity.name == "numpy":
+            if not isinstance(mask, (np.ndarray, np.bool_)) or mask.dtype != np.bool_:
+                raise BackendContractError("where requires a NumPy boolean mask")
+            result = np.where(mask, left, right)
+        else:
+            module = _torch()
+            if (not isinstance(mask, module.Tensor) or mask.dtype != module.bool
+                    or str(mask.device) != self.identity.device):
+                raise BackendContractError("where requires a boolean mask on the backend device")
+            result = module.where(mask, left, right)
+        self.validate(result)
+        return result
+
+    def validate_nonnegative(self, values) -> None:
+        self.validate(values)
+        nonnegative = (bool(np.all(values >= 0)) if self.identity.name == "numpy"
+                       else bool((values >= 0).all().item()))
+        if not nonnegative:
+            raise BackendContractError("expected finite nonnegative values")
 
     def validate_positive(self, values) -> None:
         self.validate(values)

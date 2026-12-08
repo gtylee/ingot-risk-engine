@@ -4,6 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 
+from ingot.cashflows.resolved_capfloor_npv import prepare_capfloor_npv
+from ingot.market.optionlet_vol_quote import FlatOptionletVolQuote
+from ingot.numerical.resolved_capfloor import ResolvedCapFloorNpv, evaluate_capfloor_npv
 from ingot.cashflows.resolved_linear_npv import prepare_fra_npv, prepare_fx_forward_npv
 from ingot.domain.fra import AdvanceFraContract
 from ingot.market.fx_spot import FxSpotQuote
@@ -81,6 +84,13 @@ class ProductNpvAadResult:
                      if factor.key.kind == "ZERO_RATE")
 
     @property
+    def volatility_delta_per_unit(self):
+        """First derivative per one absolute quoted volatility unit, not vol bp."""
+        return tuple((factor.key, value)
+                     for factor, value in zip(self.gradient.axis.definitions, self.gradient.values, strict=True)
+                     if factor.key.kind == "OPTIONLET_VOLATILITY")
+
+    @property
     def spot_delta_per_unit(self):
         return tuple((factor.key, value)
                      for factor, value in zip(self.gradient.axis.definitions, self.gradient.values, strict=True)
@@ -106,8 +116,14 @@ def differentiate_fx_forward_npv(plan: ResolvedFxForwardNpv, *, device: str = "c
     return _differentiate_product(plan, evaluate_fx_forward_npv, plan.trade.trade_id, "fx_forward_npv", device)
 
 
+def differentiate_capfloor_npv(plan: ResolvedCapFloorNpv, *, device: str = "cpu") -> ProductNpvAadResult:
+    return _differentiate_product(plan, evaluate_capfloor_npv, plan.trade.trade_id, "capfloor_npv", device)
+
+
 __all__ = ["prepare_swap_npv", "evaluate_swap_npv", "differentiate_swap_npv",
            "ResolvedSwapNpv", "SwapNpvAadResult", "NumericalBackend",
            "AdvanceFraContract", "FxSpotQuote", "ResolvedFraNpv", "ResolvedFxForwardNpv",
            "ProductNpvAadResult", "prepare_fra_npv", "evaluate_fra_npv", "differentiate_fra_npv",
-           "prepare_fx_forward_npv", "evaluate_fx_forward_npv", "differentiate_fx_forward_npv"]
+           "prepare_fx_forward_npv", "evaluate_fx_forward_npv", "differentiate_fx_forward_npv",
+           "FlatOptionletVolQuote", "ResolvedCapFloorNpv", "prepare_capfloor_npv",
+           "evaluate_capfloor_npv", "differentiate_capfloor_npv"]
