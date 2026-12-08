@@ -1,5 +1,6 @@
 """Source identity and scope checks for original Exposure simulation inputs."""
 from copy import deepcopy
+import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -14,7 +15,7 @@ from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
 
 FIXTURE = Path("tests/fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml")
-ORIGINAL = Path("/Users/gordonlee/Documents/Engine/Examples/Exposure/Input/simulation.xml")
+ORIGINAL = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples")) / "Exposure/Input/simulation.xml"
 _SETUP_FILES = (
     "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
     "portfolioFile", "fixingDataFile", "pricingEnginesFile",

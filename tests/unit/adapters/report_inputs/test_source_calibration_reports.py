@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
@@ -16,7 +17,7 @@ from ingot.adapters.report_inputs.source_calibration_reports import (
 from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 
-EXAMPLES = Path("/private/tmp/pythonore-e2dff507c/Examples")
+EXAMPLES = Path(os.environ.get("INGOT_ORE_EXAMPLES", Path.home() / "Documents/Engine/Examples"))
 
 
 @pytest.fixture(scope="module")
@@ -74,12 +75,16 @@ def test_source_coverage_report_uses_original_native_ledger_schema():
     # Fresh native ORE is an optional independent test oracle, never read by
     # run() or any builder. Raw-only correctness is tested separately above.
     original = EXAMPLES / "Exposure/Input/ore_fx.xml"
-    native = Path("/private/tmp/ingot-linear-native-1208/Examples/Exposure/Output/fx")
+    native_output = os.environ.get("INGOT_CALIBRATION_NATIVE_OUTPUT")
+    if not native_output:
+        pytest.skip("set INGOT_CALIBRATION_NATIVE_OUTPUT to freshly generated independent ORE reports")
+    native = Path(native_output)
     if not original.exists() or not (native / MARKET_CALIBRATION_FILENAME).exists():
         pytest.skip("fresh independently generated ORE baseline unavailable")
     result = build_requested_source_calibration_reports(original)
-    for scoped, full in ((SCOPED_CALIBRATION_FILENAME, MARKET_CALIBRATION_FILENAME),
-                         (SCOPED_HELPER_CASHFLOWS_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME)):
+    for scoped, full, key_fields in (
+            (SCOPED_CALIBRATION_FILENAME, MARKET_CALIBRATION_FILENAME, 7),
+            (SCOPED_HELPER_CASHFLOWS_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME, 8)):
         actual = list(csv.reader(result.files[scoped].splitlines()))
         with (native / full).open() as stream:
             expected = list(csv.reader(stream))
@@ -87,7 +92,14 @@ def test_source_coverage_report_uses_original_native_ledger_schema():
         assert actual[0] == expected[0]
         expected = [r for r in expected[1:] if r[0] == "yieldCurve" and r[1] in ids]
         assert len(actual) - 1 == len(expected)
-        for row, ref in zip(actual[1:], expected):
+        # Native market object traversal order can vary with the requesting
+        # analytic; compare exact semantic keys, not incidental map ordering.
+        by_key = {tuple(row[:key_fields]): row for row in expected}
+        actual_keys = {tuple(row[:key_fields]) for row in actual[1:]}
+        assert len(by_key) == len(expected) == len(actual_keys)
+        assert set(by_key) == actual_keys
+        for row in actual[1:]:
+            ref = by_key[tuple(row[:key_fields])]
             assert len(row) == len(ref)
             for a, b in zip(row, ref):
                 if a == b:
