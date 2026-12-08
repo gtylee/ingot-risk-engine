@@ -223,3 +223,16 @@ def test_active_remuneration_rejects_unfiltered_asof_history():
     with pytest.raises(UnsupportedInputError, match="shared pre-asof fixing history"):
         _source_remuneration_ledger(market, terms,
             historical_fixings={("GBP-SONIA", asof): .02}, asof=asof, source_hashes=())
+
+
+def test_direct_active_source_guard_rejects_mpor_adjustment_and_disabled_individual_reports(tmp_path):
+    import pytest
+    from ingot.errors import UnsupportedInputError
+    from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import _ore_params
+    source = tmp_path / "ore.xml"
+    for flag, value in (("firstMporCollateralAdjustment", "Y"), ("writeIndividualExposureReports", "N")):
+        source.write_text(f'<ORE><Analytics><Analytic type="xva"><Parameter name="active">Y</Parameter>'
+                          f'<Parameter name="calculationType">Symmetric</Parameter><Parameter name="cva">Y</Parameter>'
+                          f'<Parameter name="{flag}">{value}</Parameter></Analytic></Analytics></ORE>')
+        with pytest.raises(UnsupportedInputError, match=flag):
+            _ore_params(source)

@@ -58,6 +58,10 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             raise UnsupportedInputError("CCS XVA requires active reporting in the configured NPV base")
         if params.get("cva") != "Y" or params.get("exposureProfiles") != "Y":
             raise UnsupportedInputError("CCS XVA requires the configured CVA and exposure profile outputs")
+        if params.get("writeIndividualExposureReports", "Y").strip().casefold() not in {"y", "yes", "true", "1"}:
+            raise UnsupportedInputError("CCS route requires writeIndividualExposureReports enabled")
+        if params.get("firstMporCollateralAdjustment", "N").strip().casefold() not in {"n", "no", "false", "0"}:
+            raise UnsupportedInputError("CCS firstMporCollateralAdjustment is unsupported")
         if params.get("exposureProfilesByTrade") != "Y":
             raise UnsupportedInputError("CCS XVA requires the configured trade-level exposure profiles")
         if (params.get("allocationMethod", "None") != "None"

@@ -118,3 +118,18 @@ def test_source_rejects_active_csa_margin_control_mutations(source, flag):
     root.write(definitions)
     with pytest.raises(UnsupportedInputError, match=flag):
         adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("firstMporCollateralAdjustment", "Y"),
+    ("firstMporCollateralAdjustment", "true"),
+    ("writeIndividualExposureReports", "N"),
+    ("writeIndividualExposureReports", "false"),
+])
+def test_source_rejects_unsupported_mpor_or_individual_publication_mutations(source, flag, value):
+    assembly, _, _ = source
+    root = ET.parse(assembly.entrypoint)
+    ET.SubElement(root.find("./Analytics/Analytic"), "Parameter", name=flag).text = value
+    root.write(assembly.entrypoint)
+    with pytest.raises(UnsupportedInputError, match=flag):
+        adapter.source_netting_contract(assembly)

@@ -134,6 +134,10 @@ def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
     params = {node.get("name"): (node.text or "").strip() for node in nodes}
     if len(params) != len(nodes) or params.get("active") != "Y":
         raise UnsupportedInputError("one active ORE XVA analytic with unique parameters is required")
+    if params.get("writeIndividualExposureReports", "Y").strip().casefold() not in {"y", "yes", "true", "1"}:
+        raise UnsupportedInputError("active CSA route requires writeIndividualExposureReports enabled")
+    if params.get("firstMporCollateralAdjustment", "N").strip().casefold() not in {"n", "no", "false", "0"}:
+        raise UnsupportedInputError("active CSA firstMporCollateralAdjustment is unsupported")
     if params.get("calculationType") != "Symmetric" or params.get("cva") != "Y":
         raise UnsupportedInputError("active CSA route requires requested CVA and calculationType=Symmetric")
     if (params.get("MporMode", "ActualDate") != "ActualDate" or params.get("MporCashFlowMode", "BothPay") != "BothPay"
