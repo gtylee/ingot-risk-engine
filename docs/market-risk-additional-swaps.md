@@ -37,3 +37,23 @@ schedule implementation rather than permitting a single calendar family. The
 market risk adapter preserves coupon/principal signs and the two currencies'
 actual reporting-spot conversion. Par-risk projection uses the existing aligned
 source Jacobian; this is not whole-portfolio/native report parity.
+
+## Resettable cross-currency swap: full configured projection closure
+
+The optional aligned risk scope resolves the source's six-month USD index;
+its deposit/FRA short end and compounded three-month receive-leg tenor basis
+are bootstrapped against the configured receive projection and discount
+curves. This is a generic curve recipe, not a saved curve or case-specific
+approximation. The six sampled raw source discount factors agree with fresh
+native to at most 2.11e-13, and all sixteen selected base par rates agree to the
+native twelve-decimal reporting precision. The original USD reset-leg coupon
+rates agree with independent native cashflow evidence to 5e-11.
+
+The native scenario market keeps settlement-lag spot quotes. QuantExt's dated
+FX fixing forecast includes both the fixing value-date and the reference
+settlement-date discount ratio. Omitting the latter gives material short-end
+sensitivities even if other curve risk is correct. With the exact configured
+ratio, the original resettable CCS base NPV is -19,562,823.23 EUR, matching
+native reporting precision; all 144 additional native raw sensitivities
+(base, delta, gamma and their converted trade-currency equivalents) reconcile
+within half a cent. Both CCS trades now have 231 independently compared rows.

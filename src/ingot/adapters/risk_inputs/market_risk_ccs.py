@@ -41,6 +41,7 @@ class MarketRiskCCSValuation:
 class _Reset:
     spec: ResetNotional
     value_date: ql.Date
+    reference_value_date: ql.Date
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,13 +93,16 @@ def _read_book(scope, trade_ids):
     return book, conventions, hashes
 
 
-def _reset(reset, conventions):
+def _reset(reset, conventions, asof):
     if reset is None:
         return None
     convention = conventions[reset.source_fx_index]
     value_date = convention.fixing_calendar.advance(ql.Date.from_date(reset.fixing_date),
                                                        convention.settlement_days, ql.Days)
-    return _Reset(reset, value_date)
+    reference_value_date = convention.fixing_calendar.advance(
+        convention.fixing_calendar.adjust(ql.Date.from_date(asof)),
+        convention.settlement_days, ql.Days)
+    return _Reset(reset, value_date, reference_value_date)
 
 
 def _prepare(contract: CCSContract, market, conventions, at_par):
@@ -113,10 +117,10 @@ def _prepare(contract: CCSContract, market, conventions, at_par):
                 ql.Date.from_date(row.fixing_date), ql.Date.from_date(row.accrual_end),
                 fixing_days=index.fixingDays(), at_par=at_par)
         coupons.append(_Coupon(row, ql.Date.from_date(row.payment_date), start, end, accrual,
-                               _reset(row.reset_notional, conventions)))
+                               _reset(row.reset_notional, conventions, market.asof)))
     for row in contract.principal_events:
         if row.payment_date > market.asof:
-            principals.append(_Principal(row, ql.Date.from_date(row.payment_date), _reset(row.reset_notional, conventions)))
+            principals.append(_Principal(row, ql.Date.from_date(row.payment_date), _reset(row.reset_notional, conventions, market.asof)))
     return tuple(coupons), tuple(principals)
 
 
@@ -129,12 +133,16 @@ def _reset_fx(reset: _Reset, market):
     if spec.fixing_date < market.asof:
         raise UnsupportedSensitivityError(f"missing source historical FX reset fixing {key}")
     first, second = spec.fx_base_currency, spec.fx_quote_currency
-    # Scenario market FX spot is normalized to as-of, not T+N. The FxIndex
-    # reference settlement-date spot carries the corresponding discount ratio;
-    # its forecast to fixing value date therefore telescopes to this ratio.
+    # Today's-market and ScenarioSimMarket FX risk quotes retain native
+    # settlement-lag spot values (MarketImpl::fxSpotImpl). FxIndex forecasts
+    # on fixing value dates relative to today's reference settlement date,
+    # so both discount ratios are needed, including under short-end shocks.
     spot = fx_spot_conversion_factor(market.fx_spots_asof, first, second)
-    return (spot * market.discount_curves[first].discount(reset.value_date)
-            / market.discount_curves[second].discount(reset.value_date))
+    if reset.value_date < reset.reference_value_date:
+        raise UnsupportedSensitivityError("FX reset value date precedes spot settlement")
+    source, target = market.discount_curves[first], market.discount_curves[second]
+    return (spot * source.discount(reset.value_date) * target.discount(reset.reference_value_date)
+            / (target.discount(reset.value_date) * source.discount(reset.reference_value_date)))
 
 
 def _value(prepared, market):

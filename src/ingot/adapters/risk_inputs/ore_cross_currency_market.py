@@ -159,6 +159,10 @@ def _dependency_specs(request: RunRequest, segments: Sequence[_Segment],
         for spec in resolved.values():
             if spec.discount_curve_id and spec.discount_curve_id != spec.curve_id:
                 needed.add(spec.discount_curve_id)
+            for segment in spec.helper_segments:
+                if segment.segment_type == "Tenor Basis Swap":
+                    needed.update(key for key in (segment.projection_curve_pay, segment.projection_curve_receive)
+                                  if key and key != spec.curve_id)
     return specs
 
 

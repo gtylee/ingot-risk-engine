@@ -9,6 +9,7 @@ from typing import Mapping
 from ingot.domain import RunRequest
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_tenor_basis_curve
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
@@ -65,32 +66,38 @@ def load_quote_values(request: RunRequest, quote_ids: set[str], discounts: Mappi
     )
 
 
+def _required_dependencies(spec):
+    needs = {spec.discount_curve_id} if spec.discount_curve_id else set()
+    for segment in spec.helper_segments:
+        if segment.segment_type == "Tenor Basis Swap":
+            needs.update((segment.projection_curve_pay, segment.projection_curve_receive))
+    needs.discard(spec.curve_id)
+    if None in needs or "" in needs:
+        raise UnsupportedSensitivityError("selected helper curve lacks a configured dependency")
+    return needs
+
+
 def build_dependencies(asof: date, specs, quote_values: Mapping[str, float]):
     pending = set(specs)
     curves = {}
     pillars: dict[str, tuple[HelperPillar, ...]] = {}
+    required = {key: _required_dependencies(spec) for key,spec in specs.items()}
     while pending:
-        ready = []
-        for curve_id in pending:
-            spec = specs[curve_id]
-            dependency = spec.discount_curve_id
-            has_swap = any(segment.segment_type in {"FRA", "Swap"}
-                           for segment in spec.helper_segments)
-            if not has_swap or not dependency or dependency == curve_id or dependency in curves:
-                ready.append(curve_id)
+        ready = sorted(key for key in pending if required[key] <= curves.keys())
         if not ready:
             raise UnsupportedSensitivityError("selected helper curve dependencies contain a cycle or missing node")
-        for curve_id in sorted(ready):
+        for curve_id in ready:
             spec = specs[curve_id]
-            has_swap = any(segment.segment_type in {"FRA", "Swap"}
-                           for segment in spec.helper_segments)
-            dependencies = ({spec.discount_curve_id: curves[spec.discount_curve_id]}
-                            if has_swap and spec.discount_curve_id != curve_id else {})
+            dependencies = {key: curves[key] for key in required[curve_id]}
             configured_quotes = {item.quote_id: quote_values[item.quote_id]
                                  for item in spec.quote_specs if item.quote_id in quote_values}
-            closure = build_helper_curve_with_cashflows(
-                asof, spec, configured_quotes, dependency_curves=dependencies)
-            curves[curve_id] = closure.curve
-            pillars[curve_id] = closure.pillars
+            if any(s.segment_type == "Tenor Basis Swap" for s in spec.helper_segments):
+                curve, evidence = build_compounded_tenor_basis_curve(asof, spec, configured_quotes, dependencies)
+            else:
+                closure = build_helper_curve_with_cashflows(
+                    asof, spec, configured_quotes, dependency_curves=dependencies)
+                curve, evidence = closure.curve, closure.pillars
+            curves[curve_id] = curve
+            pillars[curve_id] = evidence
             pending.remove(curve_id)
     return curves, pillars

@@ -71,3 +71,20 @@ def test_source_in_advance_overnight_basis_and_geared_spread_leg(aligned):
     assert _compare_native(result.trades) == 115
     assert len(result.excluded_trades) == 1
     assert "simulation market omits index USD-SIFMA" in result.excluded_trades[0][1]
+
+
+@pytest.mark.skipif(not SOURCE.is_file() or not REFERENCE.is_file(), reason="raw input or native reference unavailable")
+def test_source_fx_reset_swap_with_compounded_tenor_basis_dependency():
+    """The full reset closure includes the source USD six-month curve, not a proxy."""
+    valuation = reprice_market_risk_rates_fx_scope(SOURCE, additional_index_names=("USD-LIBOR-6M",))
+    assert len(valuation.base_nodes) == 129
+    result = reprice_market_risk_ccs(SOURCE, aligned=valuation)
+    assert len(result.trades) == 2 and not result.excluded_trades
+    assert _compare_native(result.trades) == 231
+    target = REFERENCE.with_name("scenario_par_rates.csv")
+    native = {row["#ParKey"]: float(row["BaseParRate"]) for row in csv.DictReader(target.open())}
+    for shift in valuation.scope.sensitivity.shifts:
+        if shift.key.qualifier == "USD-LIBOR-6M":
+            label = shift.label
+            assert valuation.par_rates[shift.key] == pytest.approx(
+                native[f"{label.ore_type}/{label.name}/{label.index}"], abs=5.1e-13)
