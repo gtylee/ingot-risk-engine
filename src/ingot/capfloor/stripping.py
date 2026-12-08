@@ -148,6 +148,15 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
         forward_curve = built_market.forwarding_curves[index_key]
     except KeyError as exc:
         raise UnsupportedInputError(f"missing explicit discount/forward curve for cap/floor index {spec.index!r}") from exc
+    if spec.stripping_discount_reference is not None:
+        ccy=index_convention.currency
+        curve_id=spec.stripping_discount_reference.rsplit("/",1)[-1]
+        selected=getattr(snapshot,"currency_discount_curves",{}).get(ccy)
+        evidence=getattr(built_market,"provenance",{}).get(f"discount:{ccy}",{})
+        if (selected!=curve_id or evidence.get("curve_id")!=curve_id
+                or evidence.get("object_reference")!=spec.stripping_discount_reference
+                or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)):
+            raise UnsupportedInputError("cap/floor stripping DiscountCurve does not bind the built source pricing discount")
     calendar, convention, dc = _calendar(spec.calendar), _convention(spec.business_day_convention), _day_counter(spec.day_counter)
     index = make_index(index_key, tenor=spec.rate_period,
                        forwarding_curve=forward_curve)

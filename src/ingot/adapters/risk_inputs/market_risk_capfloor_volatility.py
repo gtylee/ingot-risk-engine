@@ -12,7 +12,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar, _day_counter, _market_quotes, _one, _period
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
-from ingot.adapters.ore_capfloor_vol import CapFloorQuoteSelection
+from ingot.adapters.ore_capfloor_vol import CapFloorQuoteSelection, capfloor_stripping_discount_reference, _quote_currency
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.market_risk_fx_volatility import _csv
 from ingot.adapters.risk_inputs.ore_cross_currency_dependencies import build_dependencies
@@ -43,6 +43,7 @@ class OptionletRiskSurface:
     currency: str
     index_name: str
     source_reference: str
+    stripping_discount_reference: str
     source_quote_keys: tuple[str, ...]
     source_grid: CubicOptionletGrid
     simulation_dates: tuple[ql.Date, ...]
@@ -94,22 +95,22 @@ def _source_surface(scope, raw, currency, index_name):
     parts=ref.split("/")
     if len(parts)!=3 or parts[:2]!=["CapFloorVolatility",currency]:
         raise UnsupportedSensitivityError("cap/floor volatility source role/currency mismatch")
-    matches=[row for row in ET.parse(request.curve_config_file).getroot().findall("./CapFloorVolatilities/CapFloorVolatility")
+    config_root=ET.parse(request.curve_config_file).getroot()
+    matches=[row for row in config_root.findall("./CapFloorVolatilities/CapFloorVolatility")
              if row.findtext("CurveId")==parts[-1]]
     if len(matches)!=1:
         raise UnsupportedSensitivityError("selected cap/floor term-volatility curve is missing or ambiguous")
     config=matches[0]
     allowed={"CurveId","CurveDescription","VolatilityType","Extrapolation","InterpolationMethod","InterpolateOn",
-             "IncludeAtm","DayCounter","Calendar","BusinessDayConvention","Tenors","Strikes","IborIndex","DiscountCurve"}
+             "IncludeAtm","DayCounter","Calendar","BusinessDayConvention","Tenors","Strikes","IborIndex","DiscountCurve","Currency"}
     if (len(set(n.tag for n in config))!=len(config) or set(n.tag for n in config)-allowed
             or _one(config,"VolatilityType")!="Normal" or _one(config,"Extrapolation")!="Linear"
             or (_one(config,"InterpolationMethod",required=False) or "BicubicSpline")!="BicubicSpline"
             or (_one(config,"InterpolateOn",required=False) or "TermVolatilities")!="TermVolatilities"
             or _flag(config,"IncludeAtm") or _one(config,"IborIndex")!=index_name):
         raise UnsupportedSensitivityError("only configured normal bicubic term vols without ATM proxies are supported")
-    discount_ref=_one(config,"DiscountCurve").split("/")
-    if len(discount_ref)!=3 or discount_ref[:2]!=["Yield",currency]:
-        raise UnsupportedSensitivityError("cap/floor stripping discount role must be explicit")
+    _quote_currency(config,index_name,currency)
+    discount_ref=capfloor_stripping_discount_reference(config_root,config,currency).split("/")
     market=raw.market
     if index_name not in market.forwarding_curves or currency not in market.discount_curves:
         raise UnsupportedSensitivityError("aligned curve universe omits the source cap/floor index/currency")
@@ -157,12 +158,12 @@ def _source_surface(scope, raw, currency, index_name):
     grid=strip_cubic_normal_optionlets(asof=ql.Date.from_date(request.context.asof),calendar=calendar,
         convention=convention,day_counter=dc,index=index,discount_curve=stripping_discount,expiries=expiries,
         strikes=strikes,term_vols=term_vols,at_par=_coupon_policy(scope.entrypoint,"useAtParCouponsCurves"))
-    return ref,keys,grid,calendar,convention,index
+    return ref,"/".join(discount_ref),keys,grid,calendar,convention,index
 
 
 def build_market_risk_optionlet_surface(scope, raw, currency, index_name):
     """Sample the source cubic surface, then create native simulated grid axes."""
-    ref,keys,grid,calendar,convention,index=_source_surface(scope,raw,currency,index_name)
+    ref,strip_ref,keys,grid,calendar,convention,index=_source_surface(scope,raw,currency,index_name)
     sim=ET.parse(scope.simulation_file).getroot().find("./Market/CapFloorVolatilities")
     if (sim is None or not _flag(sim,"Simulate") or _flag(sim,"AdjustOptionletPillars") or _flag(sim,"UseCapAtm")
             or set(n.tag for n in sim)-{"Simulate","ReactionToTimeDecay","Currencies","Expiries","Strikes",
@@ -212,5 +213,5 @@ def build_market_risk_optionlet_surface(scope, raw, currency, index_name):
             nodes[key]=float(np.interp(shift_times[i],sim_times,[np.interp(strike,sim_strikes,v) for v in vols]))
             display_shifts[key]=size if label_index in stored else 0.
             display_bases[key]=stored.get(label_index,0.)
-    return OptionletRiskSurface(currency,index_name,ref,keys,grid,sim_dates,sim_times,unadjusted,sim_strikes,vols,
+    return OptionletRiskSurface(currency,index_name,ref,strip_ref,keys,grid,sim_dates,sim_times,unadjusted,sim_strikes,vols,
         tuple(axes),shift_times,shift_strikes,MappingProxyType(nodes),MappingProxyType(display_shifts),MappingProxyType(display_bases))

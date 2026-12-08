@@ -66,17 +66,21 @@ def strip_cubic_normal_optionlets(*, asof: ql.Date, calendar: ql.Calendar,
                                    index: ql.IborIndex, discount_curve: ql.YieldTermStructure,
                                    expiries: tuple[str, ...], strikes: tuple[float, ...],
                                    term_vols: tuple[tuple[float, ...], ...],
-                                   at_par: bool = True) -> CubicOptionletGrid:
+                                   at_par: bool = True,
+                                   minimum_normal_volatility: float = 0.0) -> CubicOptionletGrid:
     """Bootstrap every native index-period caplet, verifying raw term helpers.
 
     Market selection, term-vol quote IDs and snapshot lineage belong to the
     caller. The numerical kernel needs explicit, dated projection/discount
-    curves and a rectangular, increasing source term-vol grid.
+    curves and a rectangular, increasing source term-vol grid. The explicit
+    numerical lower bracket lets an established caller preserve its
+    deterministic root convention; it changes no economic market parameter.
     """
     periods = tuple(ql.Period(e) for e in expiries)
     tenor_months = _months(index.tenor())
     maturity_months = tuple(_months(p) for p in periods)
-    if (len(periods) < 2 or len(strikes) < 2 or len(periods) != len(term_vols)
+    if (not isfinite(minimum_normal_volatility) or not 0.0 <= minimum_normal_volatility < .5
+            or len(periods) < 2 or len(strikes) < 2 or len(periods) != len(term_vols)
             or not tenor_months or any(m < 2*tenor_months or m % tenor_months for m in maturity_months)
             or any(b <= a for a,b in zip(maturity_months,maturity_months[1:]))
             or any(b <= a for a,b in zip(strikes,strikes[1:]))
@@ -121,7 +125,7 @@ def strip_cubic_normal_optionlets(*, asof: ql.Date, calendar: ql.Calendar,
                 if remaining<=0:
                     raise UnsupportedInputError(f"nonpositive unstripped premium at {months}M/{strike:g}")
                 last=lambda v:_premium(cp,strike,terms[-1:],[v])
-                low,high=0.0,.5
+                low,high=minimum_normal_volatility,.5
                 while last(high)<remaining and high<4.0:
                     high*=2
                 if last(low)>remaining or last(high)<remaining:

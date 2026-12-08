@@ -23,6 +23,7 @@ class CapFloorCalibrationSpec:
     interpolate_on: str = "OptionletVolatilities"
     include_atm: bool = False
     quote_currency: str | None = None
+    stripping_discount_reference: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("index", "curve_id", "rate_period", "calendar", "business_day_convention", "day_counter"):
@@ -40,6 +41,11 @@ class CapFloorCalibrationSpec:
         if quote_ccy != index.currency or index.overnight:
             raise UnsupportedInputError("cap/floor quote currency and term index must agree")
         object.__setattr__(self, "quote_currency", quote_ccy)
+        if self.stripping_discount_reference is not None:
+            ref=self.stripping_discount_reference
+            parts=ref.split("/") if isinstance(ref,str) else []
+            if len(parts)!=3 or parts[:2]!=["Yield",quote_ccy] or not parts[-1] or parts[-1]!=parts[-1].strip():
+                raise UnsupportedInputError("invalid cap/floor stripping DiscountCurve reference or currency")
         if type(self.include_atm) is not bool or self.include_atm:
             raise UnsupportedInputError("ATM cap/floor quotes are outside the absolute-strike closure")
         if self.input_type.strip().lower() not in {"termvolatilities", "term volatilities"}:

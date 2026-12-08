@@ -87,3 +87,69 @@ def test_wrong_currency_or_index_tenor_configuration_not_reinterpreted(tmp_path)
 
     with pytest.raises(UnsupportedInputError,match="index/tenor"):
         CapFloorCalibrationSpec("EUR-EURIBOR-6M","whatever","3M","TARGET","Following","A365F")
+
+
+def test_source_capfloor_original_strip_binding_preserves_actual_report(tmp_path):
+    import csv
+    from dataclasses import replace
+    from ingot.adapters.ore_market_build import build_source_bound_market
+    from ingot.capfloor import strip_normal_optionlets
+    from ingot.engine import run
+
+    ore=_stage(tmp_path);request=read_request(ore)
+    snapshot=load_market_snapshot(request)
+    market=build_source_bound_market(request,snapshot)
+    spec=capfloor_calibration_specs(request)["EUR-EURIBOR-6M"]
+    assert spec.stripping_discount_reference=="Yield/EUR/EUR1D"
+    assert market.provenance["discount:EUR"]["object_reference"]==spec.stripping_discount_reference
+    assert strip_normal_optionlets(snapshot,market,spec).surface(spec.index).term_expiry_dates
+    # A caller's stale or unrelated typed market cannot bypass the source
+    # discount role binding, even if the currency and curve handle agree.
+    with pytest.raises(UnsupportedInputError,match="does not bind"):
+        strip_normal_optionlets(snapshot,market,replace(spec,stripping_discount_reference="Yield/EUR/EUR6M"))
+    provenance=dict(market.provenance)
+    provenance["discount:EUR"]={**provenance["discount:EUR"],"curve_id":"another-curve"}
+    with pytest.raises(UnsupportedInputError,match="does not bind"):
+        strip_normal_optionlets(snapshot,replace(market,provenance=provenance),spec)
+    run(ore)
+    with (ore.parent.parent/"Output/npv.csv").open() as stream:
+        rows=list(csv.DictReader(stream))
+    assert [(row["#TradeId"],row["NPV"]) for row in rows]==[
+        ("EUR_CAP_3Y","53347.4186293188"),("EUR_FLOOR_3Y","33057.4174173845")]
+
+
+@pytest.mark.parametrize("mutation,expected",(
+    ("missing","explicit and unique"),
+    ("empty","explicit and unique"),
+    ("duplicate","explicit and unique"),
+    ("Yield/EUR/NO_SUCH_CURVE","missing or ambiguous"),
+    ("Yield/GBP/EUR1D","invalid role or currency"),
+    ("Index/EUR/EUR1D","invalid role or currency"),
+    ("Yield/EUR/EUR6M","distinct cap/floor stripping"),
+    ("duplicate_definition","missing or ambiguous"),
+    ("wrong_definition_currency","currency differs"),
+))
+def test_changed_capfloor_strip_role_does_not_publish_unrelated_prices(tmp_path,mutation,expected):
+    from ingot.engine import run
+    ore=_stage(tmp_path);request=read_request(ore)
+    tree=ET.parse(request.curve_config_file);root=tree.getroot()
+    node=root.find("./CapFloorVolatilities/CapFloorVolatility")
+    discount=node.find("DiscountCurve")
+    if mutation=="missing": node.remove(discount)
+    elif mutation=="empty": discount.text=""
+    elif mutation=="duplicate": ET.SubElement(node,"DiscountCurve").text=discount.text
+    elif mutation in {"duplicate_definition","wrong_definition_currency"}:
+        curve=next(row for row in root.findall("./YieldCurves/YieldCurve") if row.findtext("CurveId")=="EUR1D")
+        if mutation=="duplicate_definition":root.find("YieldCurves").append(ET.fromstring(ET.tostring(curve)))
+        else:curve.find("Currency").text="GBP"
+    else: discount.text=mutation
+    tree.write(request.curve_config_file)
+    with pytest.raises(UnsupportedInputError,match=expected):
+        capfloor_calibration_specs(request)
+    # Some invalid curve definitions are rejected even earlier at the
+    # selected yield market boundary; all are still fail-closed.
+    with pytest.raises((UnsupportedInputError,ValueError)):
+        load_market_snapshot(request)
+    with pytest.raises((UnsupportedInputError,ValueError)):
+        run(ore)
+    assert not (ore.parent.parent/"Output").exists()

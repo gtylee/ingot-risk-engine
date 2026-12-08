@@ -80,3 +80,27 @@ ATM surface requests remain unsupported until their distinct calibration
 semantics are implemented. Explicit index mismatch, currency mismatch,
 non-native compact quote syntax and duplicate economic coordinates also
 fail closed. A surface identifier itself does not imply its currency.
+
+### Stripping discount role must bind the actual built market
+
+The selected volatility configuration's `DiscountCurve` is an independent
+source role. Both ordinary and MarketRisk source parsers require exactly one
+`Yield/<currency>/<curve-id>` reference and one corresponding configured
+same-currency yield definition. The ordinary linear optionlet route currently
+has only the selected pricing discount handle; it explicitly rejects a
+separate stripping role rather than substitute the pricing curve. Its typed
+calibration spec carries the exact reference and stripping verifies snapshot
+and built-market identity/provenance before numerical calibration. The
+MarketRisk cubic route can build a distinct source stripping dependency (as
+in the original USD surface) and records that typed reference.
+
+The shared cubic-refactor regression was investigated using independently
+rendered reports before and after the refactor: all 1,624 row keys/order
+matched; 31 coupon amount fields differed by at most 2.05e-12. The only
+numerical change was the initial bisection lower bound from the established
+positive `1e-8` to zero. The established detailed-report caller now supplies
+its original positive lower bracket through a generic numerical solver
+parameter, while the MarketRisk caller retains its independently validated
+zero lower bracket. Both share the same economic strip and no source values
+or fitted corrections. The original byte-identical additional-results
+report is restored; no report fixture hash or expected value was altered.

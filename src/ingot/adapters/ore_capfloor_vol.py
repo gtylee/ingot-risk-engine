@@ -13,7 +13,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 
 
-def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element],...]:
+def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str],...]:
     trades={}
     for trade in request.portfolio:
         if not isinstance(trade,CapFloorTrade):
@@ -40,8 +40,36 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element],...]
                if (node.findtext("CurveId") or "").strip()==parts[2]]
         if len(nodes)!=1 or (nodes[0].findtext("IborIndex") or "").strip().upper()!=index:
             raise UnsupportedInputError(f"selected cap/floor volatility {reference} does not bind index {index}")
-        result.append((index,currency,nodes[0]))
+        stripping_ref=capfloor_stripping_discount_reference(root,nodes[0],currency)
+        pricing_ref=role.objects["DiscountingCurves"].values.get(currency)
+        # The ordinary bounded market contains only the selected pricing
+        # discount and index projection handles. A separate stripping curve
+        # requires a separate source dependency path, not a currency alias.
+        if stripping_ref!=pricing_ref:
+            raise UnsupportedInputError(
+                f"distinct cap/floor stripping DiscountCurve {stripping_ref!r} is outside the ordinary "
+                f"same-curve scope; selected pricing discount is {pricing_ref!r}")
+        result.append((index,currency,nodes[0],stripping_ref))
     return tuple(result)
+
+
+def capfloor_stripping_discount_reference(config_root: ET.Element, node: ET.Element, currency: str) -> str:
+    """Bind exactly one configured yield-curve reference and matching currency."""
+    rows=node.findall("./DiscountCurve")
+    if len(rows)!=1 or not (rows[0].text or "").strip() or rows[0].attrib or len(rows[0]):
+        raise UnsupportedInputError("cap/floor stripping DiscountCurve must be explicit and unique")
+    reference=rows[0].text.strip()
+    parts=reference.split("/")
+    if len(parts)!=3 or parts[:2]!=["Yield",currency] or not parts[-1] or parts[-1]!=parts[-1].strip():
+        raise UnsupportedInputError(f"cap/floor stripping DiscountCurve reference {reference!r} has invalid role or currency")
+    definitions=[row for row in config_root.findall("./YieldCurves/YieldCurve")
+                 if (row.findtext("CurveId") or "").strip()==parts[-1]]
+    if len(definitions)!=1 or len(definitions[0].findall("CurveId"))!=1:
+        raise UnsupportedInputError(f"cap/floor stripping DiscountCurve {reference!r} is missing or ambiguous")
+    currencies=definitions[0].findall("Currency")
+    if len(currencies)!=1 or (currencies[0].text or "").strip()!=currency:
+        raise UnsupportedInputError(f"cap/floor stripping DiscountCurve {reference!r} currency differs from selected index")
+    return reference
 
 
 def _include_atm(node: ET.Element) -> bool:
@@ -69,7 +97,7 @@ def _quote_currency(node,index,currency):
 def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:
     """Read the actual selected cap/floor surface and its typed settings."""
     result: dict[str, CapFloorCalibrationSpec] = {}
-    for index, currency, node in _selected_nodes(request):
+    for index, currency, node, stripping_ref in _selected_nodes(request):
         curve_id = (node.findtext("./CurveId") or "").strip()
         if not curve_id:
             raise ValueError("cap/floor volatility configuration is missing CurveId")
@@ -96,6 +124,7 @@ def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibra
             interpolate_on=interpolate_on, include_atm=include_atm,
             settlement_days=int((node.findtext("./SettlementDays") or "0").strip()),
             quote_currency=_quote_currency(node,index,currency),
+            stripping_discount_reference=stripping_ref,
         )
     return result
 
@@ -142,7 +171,7 @@ class CapFloorQuoteSelection:
 def capfloor_quote_selections(request: RunRequest) -> tuple[CapFloorQuoteSelection,...]:
     """Retain only the declared normal vol tenors/strikes of used role(s)."""
     selections=[]
-    for index,currency,node in _selected_nodes(request):
+    for index,currency,node,_ in _selected_nodes(request):
         tenor_values=tuple(t.strip().upper() for t in (node.findtext("Tenors") or "").split(",") if t.strip())
         strike_values=tuple(float(k.strip()) for k in (node.findtext("Strikes") or "").split(",") if k.strip())
         if (not tenor_values or len(set(tenor_values))!=len(tenor_values)

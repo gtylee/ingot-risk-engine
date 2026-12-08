@@ -28,6 +28,11 @@ def _label(shift):
 def test_source_normal_optionlet_grid_and_native_display(result):
     assert len(result.surfaces)==2
     assert sum(len(v.source_quote_keys) for v in result.surfaces)==372
+    # Native USD term-volatility stripping uses a different selected source
+    # discount curve from the cross-currency sensitivity pricing discount.
+    by_ccy={surface.currency:surface for surface in result.surfaces}
+    assert by_ccy["USD"].stripping_discount_reference=="Yield/USD/USD1D"
+    assert result.aligned.market.market.provenance["discount:USD"]["curve_id"]!= "USD1D"
     assert sum(len(v.source_grid.fixing_dates) for v in result.surfaces)==118
     assert max(abs(row[2]-row[3]) for v in result.surfaces for row in v.source_grid.quote_residuals)<1e-12
     assert sum(len(v.shifts) for v in result.surfaces)==60

@@ -82,7 +82,11 @@ def build_raw_usd_cubic_optionlets(case: RawUsdCapFloorCase,
         index=ql.USDLibor(ql.Period("3M"), ql.YieldTermStructureHandle(curves.usd3m)),
         discount_curve=curves.usd1d, expiries=tuple(case.expiries), strikes=strikes,
         term_vols=tuple(tuple(target[(expiry,k)].quoted_normal_vol for k in strikes)
-                        for expiry in case.expiries), at_par=True)
+                        for expiry in case.expiries), at_par=True,
+        # The existing detailed report used this positive lower root bound.
+        # Retain its exact deterministic solver convention in the caller,
+        # without duplicating the generic cubic numerical kernel.
+        minimum_normal_volatility=1e-8)
     fixing_dates = tuple(d.to_date() for d in grid.fixing_dates)
     if tuple(day.isoformat() for day in fixing_dates) != checked.optionlet_fixing_dates:
         raise ValueError("generic strip fixing dates differ from independently checked source grid")
