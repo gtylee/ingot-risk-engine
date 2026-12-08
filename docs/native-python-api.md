@@ -166,9 +166,11 @@ python examples/native_python_pricing.py
 python examples/native_python_xva.py
 python examples/native_mixed_portfolio.py
 python examples/native_optional_bonds.py
+python examples/native_equity_option.py
+python examples/native_convertible_bond.py
 ```
 
-All use explicitly constructed sample inputs, not market data. The XVA
+All use explicitly constructed sample inputs, not market data. For a step-by-step runnable explanation, see [native swap portfolio, XVA and quote risk](../notebooks/12_native_swap_portfolio_xva_and_risk.ipynb) and [native mixed bond and equity portfolio](../notebooks/13_native_mixed_portfolio_pricing.ipynb). Both need no ORE app or raw input files. Import the request and result classes from the public package (for example, from ingot import AnalyticsRequest, AnalyticsResult, run); their implementation is separated in domain/analytics_request.py and domain/analytics_results.py rather than a single analytics module. The XVA
 example uses different discount/projection clocks, GBP rate quotes, seeded
 LGM paths, explicit credit curves and rebootstrap-based quote sensitivities.
 
