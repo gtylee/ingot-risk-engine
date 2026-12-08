@@ -225,17 +225,24 @@ sensitivity path first constructs `ScenarioSimMarket`. Its C++
 `ScenarioSimMarket::addYieldCurve` resamples each configured index's actual
 `iborIndex(...)->forwardingTermStructure()` on the simulation grid, using that
 index's day counter and fixing calendar, then clones the index onto the rebuilt
-curve. INGOT's current simulation-market adapter reconstructs discount curves
-only. Applying that discount grid alone gives -57,446.71 EUR for `SWAP_EUR`
-and 168,287.12 EUR for `SWAP_EUR_12Y`, so it cannot support swap sensitivity
-rows. A direct QuantLib reconstruction of the projection grid also failed the
-saved sensitivity bases substantially and is not accepted as an ORE-equivalent
-implementation.
+curve. The adapter now rebuilds configured index curves as well as discount
+curves, using each index's forwarding curve, curve day counter, fixing calendar,
+and configured simulation tenors. It pins QuantLib's evaluation date to the
+source as-of and sets the configured curve coupon policy while sampling lazy
+source curves, then restores both global settings. The earlier direct projection
+grid attempt sampled those lazy curves at the host date instead of the market
+as-of; that produced the large mismatch.
 
-Thus ordinary source pricing is reconciled, while the swap sensitivity base
-gate remains open. Closing it needs a tested, source-bound index-curve rebuild
-and compatible coupon valuation on the rebuilt simulation market. The
-configured par instruments also need their source-bound OIS, IRS, FXF and
+With the corrected source sampling and both curve roles rebuilt, common raw
+repricing gives -37.052624 EUR for `SWAP_EUR` and 164,622.830859 EUR for
+`SWAP_EUR_12Y`. Residuals against saved Sensi bases are +294.437376 EUR and
+-98.629141 EUR, so the swap base gate remains open. ORE's `IborCoupon` forecasts
+through `IborIndex::forecastFixing` with the coupon's fixing value date, fixing
+end date and spanning time. INGOT's current at-par cashflow evaluator uses the
+contractual accrual-period discount ratio; its coupon dates and forward formula
+still need to reconcile against that ORE path before publishing node risk.
+
+The configured par instruments also need their source-bound OIS, IRS, FXF and
 cross-currency basis builders wired into the existing Jacobian/conversion
 kernels. Zero-node sensitivity and par-node sensitivity remain separate;
 neither swap sensitivity nor par/Jacobian output is claimed here.

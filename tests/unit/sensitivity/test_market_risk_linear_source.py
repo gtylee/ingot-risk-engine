@@ -8,6 +8,7 @@ import pytest
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+from ingot.adapters.risk_inputs.ore_sensitivity_market import build_ore_sensitivity_market
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
 from ingot.pricing import price
@@ -77,3 +78,21 @@ def test_original_market_risk_swaps_reconcile_to_smrc_on_configured_curve_roles(
     assert result.npvs["SWAP_EUR"] - sensitivity_bases["SWAP_EUR"] == pytest.approx(331.49, abs=0.01)
     assert result.npvs["SWAP_EUR_12Y"] - sensitivity_bases["SWAP_EUR_12Y"] == pytest.approx(
         16100.67901675772, abs=0.01)
+
+    sensitivity_market = build_ore_sensitivity_market(
+        PINNED.parent / "simulation.xml", market,
+        curve_coupon_mode=_coupon_policy(PINNED, "useAtParCouponsCurves"))
+    assert tuple(sensitivity_market.index_curve_grids) == ("EUR-EURIBOR-6M",)
+    assert sensitivity_market.index_curve_grids["EUR-EURIBOR-6M"].tenors[-1] == "30Y"
+    with coupon_mode(_coupon_policy(PINNED, "useAtParCouponsTrades")):
+        sensitivity_flows = evaluate_cashflows(
+            request, cashflow_specs, sensitivity_market.market)
+    sensitivity_result = price(request.context, request.portfolio,
+                               sensitivity_flows, sensitivity_market.market)
+    assert sensitivity_result.npvs["SWAP_EUR"] == pytest.approx(-37.052624124837166, abs=1e-6)
+    assert sensitivity_result.npvs["SWAP_EUR_12Y"] == pytest.approx(
+        164622.83085866383, abs=1e-6)
+    assert sensitivity_result.npvs["SWAP_EUR"] != pytest.approx(
+        sensitivity_bases["SWAP_EUR"], abs=0.01)
+    assert sensitivity_result.npvs["SWAP_EUR_12Y"] != pytest.approx(
+        sensitivity_bases["SWAP_EUR_12Y"], abs=0.01)

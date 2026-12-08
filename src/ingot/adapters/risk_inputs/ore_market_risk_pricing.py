@@ -76,7 +76,8 @@ def reprice_market_risk_cross_currency_scope(
         base_market = build_market_risk_cross_currency_market(
             path, request, specs)
     sensitivity_market = build_ore_sensitivity_market(
-        simulation_market_file, base_market.market)
+        simulation_market_file, base_market.market,
+        curve_coupon_mode=curves_at_par)
     raw_quotes = dict(base_market.risk_snapshot.quote_values)
     cashflow_specs = compile_cashflow_specs(
         request, index_overrides=base_market.market.index_overrides)
@@ -171,7 +172,8 @@ def reprice_market_risk_simulation_nodes(
     with coupon_mode(curves_at_par):
         base_market = build_market_risk_cross_currency_market(path, request, fx_specs)
     sensitivity_market = build_ore_sensitivity_market(
-        simulation_market_file, base_market.market)
+        simulation_market_file, base_market.market,
+        curve_coupon_mode=curves_at_par)
     fx_bindings = dict(base_market.fx_bindings)
     curve_evidence = base_market.evidence
     market_provenance = base_market.market.provenance
