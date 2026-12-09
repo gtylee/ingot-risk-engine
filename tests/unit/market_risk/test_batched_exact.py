@@ -475,3 +475,54 @@ def test_raw_result_snapshots_ordered_metadata_and_rejects_invalid_values():
     # the usual dataclass replacement API.
     with pytest.raises(TypeError, match="source-bound"):
         replace(plan, context=ValuationContext(ASOF, "EUR"))
+
+
+def test_raw_and_typed_batch_boundaries_reject_masked_arrays_before_conversion(monkeypatch):
+    """A nested MaskedArray row must never resurrect its masked factor value."""
+    from ingot.market_risk.batched_bridge import run_batched_market_risk
+
+    source = _source()
+    plan = prepare_batched_exact(**source)
+    rows = _rows(plan, 2)
+    ids = ("a", "b")
+    base_id = "base"
+    base = np.asarray(plan.base_values)
+    batch = _shock_batch(plan)
+    result = reprice_batched_exact(plan, ids, plan.factor_keys, rows, base_id=base_id)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("invalid masked source attempted valuation")
+    monkeypatch.setattr("ingot.market_risk.batched_exact._PreparedSlabs", forbidden)
+    monkeypatch.setattr("ingot.market_risk.batched_bridge._PreparedSlabs", forbidden)
+
+    # np.asarray([masked_row, plain_row]) returns a plain float64 array
+    # containing the masked row's hidden original value. This reproduced an
+    # incorrect, apparently valid PV before the raw boundary guard.
+    masked_row = np.ma.array(rows[0], mask=np.arange(len(plan.factor_keys)) == 0)
+    assert masked_row.mask[0]
+    disguised = [masked_row, rows[1]]
+    assert np.asarray(disguised)[0, 0] == rows[0, 0]
+    for values in (disguised, [np.ma.array(rows[0], mask=False), rows[1]],
+                   np.ma.array(rows, mask=False)):
+        with pytest.raises(ValueError, match="scenario levels.*masked arrays"):
+            reprice_batched_exact(plan, ids, plan.factor_keys, values, base_id=base_id)
+    for masked_base in (np.ma.array(base, mask=False),
+                        [np.ma.array(base[0], mask=False), *base[1:]]):
+        with pytest.raises(ValueError, match="base levels.*masked arrays"):
+            reprice_batched_exact(plan, ids, plan.factor_keys, rows, base_id=base_id,
+                                  base_values=masked_base)
+    with pytest.raises(ValueError, match="IDs.*masked arrays"):
+        reprice_batched_exact(plan, np.ma.array(ids, mask=False), plan.factor_keys, rows,
+                              base_id=base_id)
+    with pytest.raises(ValueError, match="factor axis.*masked arrays"):
+        reprice_batched_exact(plan, ids, np.ma.array(plan.factor_keys, mask=False, dtype=object),
+                              rows, base_id=base_id)
+    with pytest.raises(ValueError, match="callback levels.*masked arrays"):
+        values = dict(zip(plan.factor_keys, base, strict=True))
+        values[plan.factor_keys[0]] = np.ma.array(base[0], mask=False)
+        plan.evaluate_absolute(values)
+    with pytest.raises(ValueError, match="trade IDs.*masked arrays"):
+        replace(result, trade_ids=np.ma.array(result.trade_ids, mask=False))
+    with pytest.raises(ValueError, match="spot quotes.*masked arrays"):
+        prepare_batched_exact(**dict(source, spots=np.ma.array(source["spots"], mask=False, dtype=object)))
+    with pytest.raises(ValueError, match="confidence levels.*masked arrays"):
+        run_batched_market_risk(plan, batch, np.ma.array([.99], mask=False))

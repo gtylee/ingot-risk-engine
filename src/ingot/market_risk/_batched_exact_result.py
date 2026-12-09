@@ -7,11 +7,14 @@ from math import isfinite
 import numpy as np
 
 from ingot.exposure.array_storage import Float64Array
+from ingot.market_risk.empirical_tail import contains_masked_array
 
 
 def _ids(scenario_ids, base_id):
     if isinstance(scenario_ids, (str, bytes)):
         raise ValueError("scenario IDs must be an ordered sequence")
+    if contains_masked_array(scenario_ids) or contains_masked_array(base_id):
+        raise ValueError("scenario and base IDs must not contain masked arrays")
     ids = tuple(scenario_ids)
     valid = lambda item: (type(item) is int or isinstance(item, str)
                           and bool(item.strip()) and item == item.strip())
@@ -45,6 +48,8 @@ class BatchedExactResult:
         ids = _ids(self.scenario_ids, self.base_id)
         if isinstance(self.trade_ids, (str, bytes)):
             raise ValueError("trade IDs must be an ordered sequence")
+        if contains_masked_array(self.trade_ids):
+            raise ValueError("trade IDs must not contain masked arrays")
         trades = tuple(self.trade_ids)
         if any(not isinstance(x, str) or not x.strip() or x != x.strip() for x in trades):
             raise ValueError("trade IDs must be nonempty, unpadded strings")

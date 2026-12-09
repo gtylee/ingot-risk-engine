@@ -32,6 +32,7 @@ from ingot.risk_factors.types import RiskFactorDefinition, RiskFactorKey
 from ingot.sensitivity.repricing import ScenarioValuation
 from ingot.market_risk._batched_exact_slabs import _PreparedSlabs, valuation_receipt, workspace_per_row
 from ingot.market_risk._batched_exact_result import BatchedExactResult, _ids
+from ingot.market_risk.empirical_tail import contains_masked_array
 
 
 _PLAN_TOKEN = object()
@@ -119,6 +120,8 @@ class BatchedExactPlan:
         if type(workspace_bytes) is not int or workspace_bytes < workspace_per_row(self):
             raise ValueError("workspace cannot hold one exact pricing row")
         raw = tuple(values[key] for key in self.factor_keys)
+        if contains_masked_array(raw):
+            raise ValueError("absolute callback levels must not contain masked arrays")
         if any(isinstance(v, (bool, np.bool_)) or not isfinite(v) for v in raw):
             raise ValueError("absolute callback levels must be finite numeric values")
         row = np.asarray(raw, dtype=np.float64)[None, :]
@@ -192,6 +195,8 @@ def prepare_batched_exact(
                 "batched exact supports local fixed/term-index IRS and deliverable FX forwards only; "
                 "use the independent exact callback for other products")
         trade_currencies.append(currency)
+    if contains_masked_array(spots):
+        raise ValueError("spot quotes must not contain masked arrays")
     spot_by_currency = _spot_inventory(
         tuple(spots), context.asof, reporting, set(trade_currencies) - {reporting})
 
@@ -304,9 +309,13 @@ def reprice_batched_exact(
     if not isinstance(plan, BatchedExactPlan) or measure != "P":
         raise TypeError("typed prepared plan and explicit P measure required")
     ids = _ids(scenario_ids, base_id)
+    if contains_masked_array(factor_keys):
+        raise ValueError("scenario factor axis must not contain masked arrays")
     if tuple(factor_keys) != plan.factor_keys:
         raise ValueError("scenario factor axis must exactly match the ordered plan axis")
     if base_values is not None:
+        if contains_masked_array(base_values):
+            raise ValueError("external base levels must not contain masked arrays")
         supplied = np.asarray(base_values)
         if (supplied.dtype != np.float64 or supplied.shape != (len(plan.factor_keys),)
                 or not np.array_equal(supplied, np.asarray(plan.base_values))):
@@ -318,8 +327,10 @@ def reprice_batched_exact(
         raise ValueError("positive integer workspace and output budgets required")
     n, t = len(ids), len(plan.trade_ids)
     shape = (n, len(plan.factor_keys))
+    if contains_masked_array(factor_values):
+        raise ValueError("scenario levels must not contain masked arrays")
     raw = factor_values.array if isinstance(factor_values, Float64Array) else np.asarray(factor_values)
-    if (raw.shape != shape or raw.dtype != np.float64 or np.ma.isMaskedArray(factor_values)):
+    if raw.shape != shape or raw.dtype != np.float64:
         raise ValueError("scenario levels must be a float64 matrix on the explicit scenario/factor axes")
     # Bound transient slab arrays, separate from input/output storage.
     per_row = workspace_per_row(plan)

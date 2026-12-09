@@ -11,7 +11,7 @@ from ingot.market_risk._batched_exact_slabs import (
     _PreparedSlabs, valuation_receipt, workspace_per_row,
 )
 from ingot.market_risk.batched_exact import BatchedExactPlan
-from ingot.market_risk.empirical_tail import validate_confidence
+from ingot.market_risk.empirical_tail import contains_masked_array, validate_confidence
 from ingot.market_risk.exact_reference import (
     ExactMarketRiskResult, ExactScenarioReceipt,
 )
@@ -53,6 +53,8 @@ def run_batched_market_risk(
     if batch.base_array.astype("<f8", copy=False).tobytes() != base.astype("<f8", copy=False).tobytes():
         raise ValueError("batch base levels differ from the authenticated exact plan")
     ids = _ids(batch.scenario_ids, batch.base_id)
+    if contains_masked_array(confidence_levels):
+        raise ValueError("confidence levels must not contain masked arrays")
     levels = tuple(validate_confidence(level) for level in confidence_levels)
     if not levels or len(levels) != len(set(levels)):
         raise ValueError("confidence levels must be nonempty and unique")
