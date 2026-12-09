@@ -11,8 +11,67 @@ on:
         default: false
 
 jobs:
+  classify:
+    name: Classify CI changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_full: ${{ steps.scope.outputs.run_full }}
+    steps:
+      - uses: actions/checkout@v4
+        id: source
+        if: github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify exact source changes (default to full tests)
+        id: scope
+        shell: bash
+        env:
+          SOURCE_OUTCOME: ${{ steps.source.outcome }}
+        run: |
+          run_full=true
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$SOURCE_OUTCOME" == success ]]; then
+            # Do not execute the proposed revision's classifier. The
+            # trusted event base owns the policy; first introduction or
+            # any missing/unreadable comparison therefore runs full CI.
+            base="$(python3 -I - "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_PATH" <<'PY'
+          import json
+          import sys
+          name, path = sys.argv[1:]
+          with open(path, encoding="utf-8") as source:
+              event = json.load(source)
+          if name == "push":
+              print(event["before"])
+          elif name == "pull_request":
+              print(event["pull_request"]["base"]["sha"])
+          PY
+            )" || base=""
+            classifier="$RUNNER_TEMP/ingot-ci-base-classifier.py"
+            if [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] \
+                && git cat-file blob "$base:scripts/classify_ci_changes.py" > "$classifier"; then
+              decision="$(python3 -I "$classifier" \
+                --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
+                --checkout-sha "$GITHUB_SHA")" || decision="full"
+              if [[ "$decision" == non-code ]]; then
+                run_full=false
+              fi
+            fi
+          fi
+          if [[ "$run_full" == false ]]; then
+            echo "Verified non-code changes: expensive required jobs will report skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Full CI required: code change, manual run, or unproven comparison." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "run_full=$run_full" >> "$GITHUB_OUTPUT"
+
   fast-unit:
     name: Fast unit and regression suite
+    needs: classify
+    if: ${{ always() && !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +133,8 @@ jobs:
 
   nonnative-integration:
     name: Non-native integration checks
-    needs: fast-unit
+    needs: [classify, fast-unit]
+    if: ${{ always() && !cancelled() && needs.fast-unit.result == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,6 +194,8 @@ jobs:
 
   cpu-torch-aad:
     name: Optional CPU Torch AAD tests
+    needs: classify
+    if: ${{ always() && !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:

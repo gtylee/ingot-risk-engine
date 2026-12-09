@@ -14,6 +14,41 @@ The repository's ordinary `python -m pytest` command uses pytest's importlib
 mode so duplicate test module names do not collide. It also adds `src/` and the
 provenance test helpers to the import path. No optional pytest plugin is needed.
 
+## Which check-ins require hosted CI?
+
+The CI workflow always starts on a push or pull request. Its cheap source
+classifier compares exact Git trees before scheduling the existing required
+unit, integration and CPU Torch jobs. Only verified presentation-only edits
+skip those expensive jobs; their original check names remain in the workflow
+and GitHub reports a job-level skip as success. We deliberately do not use
+workflow-level path filters, which can leave required checks pending.
+
+A non-code check-in can contain:
+
+- Regular UTF-8 changes/additions to the root README, the notebook README
+  or Markdown under docs.
+- Recognized raster images (PNG, JPEG, GIF, WebP) under docs, notebooks or
+  assets.
+- Modifications to an existing, readable version 4.5 notebook that leave
+  every ordered code cell's identity, exact source and relevant metadata
+  unchanged. Markdown cells, stored outputs, execution counts and known
+  execution timestamp receipts may change. The notebook-level metadata
+  remains exact.
+
+Code, executable notebook source/metadata, new notebooks, scripts, tests,
+fixtures, dependencies, workflow files, unfamiliar paths or format changes,
+deletions, renames and file-mode changes all run the full suite. Missing
+history, Git errors, a failed classifier, a new/forced branch or an
+unproven comparison also require full CI. For PRs, both the exact event
+head and the actual tested merge tree must be safely comparable to the
+event base. The small classifier is read from that base revision, not the
+proposed checkout; introducing or changing it requires ordinary CI.
+
+Manually choosing Run workflow always enables all standard jobs. The separate
+full original source-dispatch option remains opt-in as described below. The
+classifier is a CI scheduling optimization, not a substitute for required
+checks or review of source/workflow changes.
+
 ## Reproduce CI's pinned ORE fixtures
 
 The unit suite includes source-backed numerical regressions. The public
