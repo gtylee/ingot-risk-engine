@@ -104,7 +104,9 @@ standard route remains deliberately available as an independent reference.
 | --- | --- |
 | Calculate PyTorch/AAD derivatives | Install the `aad` extra. Use the [typed AAD APIs](docs/aad-architecture.md) for the represented NPV, frozen-model XVA, curve-quote and model-risk chains. Separate frozen collateral/exercise and source CCS graph components exist; no unified XML calibration/CSA/exercise AAD engine. |
 | Use CPU Torch on ORE XML | `ingot Input/ore.xml --scenario-backend torch-cpu` selects forward conditional pricing for eligible CCS-containing swaps with inactive CSA; it is not full-workflow AAD. |
-| Compute weighted physical market VaR/ES | `MarketShockBatch`, `run_exact_market_risk`, and `prepare_batched_exact` / `run_batched_market_risk` for local fixed/term-index IRS and direct-reporting deliverable FX on built zero nodes. Adaptive rank refinement requires real hard loss bounds for conditional certification or full weighted exact fallback; learned proxy intervals are not certified. [Scope and benchmarks](docs/market-risk-tail.md). |
+| Compute weighted physical market VaR/ES | `MarketShockBatch`, `run_exact_market_risk`, and `prepare_batched_exact` / `run_batched_market_risk` for local fixed/term-index IRS, direct-reporting deliverable FX and explicit flat-normal caps/floors on dated built zero nodes. Adaptive rank refinement requires real hard loss bounds for conditional certification or full weighted exact fallback; learned proxy intervals are not certified. [Scope and benchmarks](docs/market-risk-tail.md). |
+| Spend a physical market-risk pricing budget on rare losses | Explicit [defensive Gaussian importance sampling](docs/market-risk-importance-sampling.md) uses the same P-measure target and exact pricer, with likelihood-ratio weights and an independent directional pilot. Statistical accuracy requires fresh model/portfolio validation. |
+| Estimate a future exposure quantile using sampled exact paths | Optional [proxy-stratified PFE](docs/proxy-stratified-pfe.md) for one equal-mass nominal path population, netting set and fixed exposure/closeout event; weighted left quantile, not the default ORE nearest rank. |
 | Value a large linear netted book | `prepare_compressed_portfolio` resolves reusable, auditable contractual cashflow coefficients; `ingot.run(CompressedAnalyticsRequest(...))` selects market/model/scenarios/credit/backend separately. [Compressed portfolio API](docs/super-swap-compression.md): local term IRS and deliverable FX forwards, native multicurrency LGM/static credit, net-only float64 economic exposure, with original-trade drilldown. Not per-trade ORE float32 cube/report equality. |
 
 ```sh
@@ -118,9 +120,22 @@ python examples/native_python_aad.py --numpy-only
 The default installation and ordinary import do not load Torch.
 
 For deterministic physical (P) market-risk scenarios, the [market-risk guide](docs/market-risk-tail.md)
-and [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) demonstrate exact rates/FX scenario values,
-weighted VaR/ES and adaptive tail selection. This native P-risk workflow is distinct from XVA and ORE MarketRisk
-sensitivity reports. Statistical loss surrogates remain an optional research prototype, not certified bounds.
+and [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) demonstrate exact scenario values,
+weighted VaR/ES, adaptive tail selection and defensive Gaussian importance sampling, distinct from XVA and ORE MarketRisk sensitivity reports.
+Use exact batching first: the matched-source 10,000-scenario IRS/FX/normal cap/floor book took 0.078 s
+including both 99% and 99.9% risk reductions. The corresponding historical surrogate is slower than exact.
+Separate [callable/convertible](docs/market-risk-cached-bond-benchmarks.md) and
+[Bermudan swaption](docs/market-risk-bermudan-proxy.md) research explores selective pricing for costly
+lattices/integration engines. A fresh 10k Bermudan sample recovered both empirical tails with 4% exact pricing
+(26× warm, 11× including fit), but smaller budgets and a shifted-regime sample failed the preset tolerance.
+Learned loss envelopes are statistical, not certified bounds; require explicit exact fallback.
+
+Two separate sampling experiments spend a limited exact pricing budget more effectively. On a synthetic
+six-trade P-measure book, [importance sampling](docs/market-risk-importance-sampling.md) reduced 99.9% VaR
+RMSE from 4.44% to 0.37% at 4,097 total exact PVs including the pilot. For an idealized option closeout,
+[proxy-stratified PFE](docs/proxy-stratified-pfe.md) reduced fixed-pool 99% PFE RMSE from 15.02% to 0.83%
+at 250 exact paths (1.75% against a separate larger population). Both are statistical, matched synthetic
+experiments, not native ORE parity, production guarantees or changes to the ordinary full-path workflow.
 
 ## Measured performance
 
@@ -183,7 +198,8 @@ and [AAD performance with explicit derivative scope](docs/aad-multicurrency-perf
 | --- | --- |
 | Check supported products and remaining limits | [Current status](docs/current-status.md) |
 | Learn the valuation flow | [Notebook journey](notebooks/README.md), [developer walkthrough](docs/developer-walkthrough.md) |
-| Calculate physical scenario VaR and ES | [Exact/adaptive market risk guide](docs/market-risk-tail.md), [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) |
+| Calculate physical scenario VaR and ES | [Exact/adaptive market risk guide](docs/market-risk-tail.md), [importance sampling](docs/market-risk-importance-sampling.md), [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) |
+| Explore proxy-stratified exposure/PFE | [Estimator and evidence](docs/proxy-stratified-pfe.md), [notebook 18](notebooks/18_proxy_stratified_pfe.ipynb) |
 | Understand layers and source/model ownership | [Architecture](docs/architecture.md), [folder rules](AGENTS.md) |
 | Reproduce evidence or extend the engine | [Validation guide](docs/validation-infrastructure.md), [test setup](docs/parallel-unit-tests.md) |
 | Find detailed mathematical and source notes | [Documentation index](docs/README.md) |

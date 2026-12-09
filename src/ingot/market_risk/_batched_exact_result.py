@@ -8,6 +8,7 @@ import numpy as np
 
 from ingot.exposure.array_storage import Float64Array
 from ingot.market_risk.empirical_tail import contains_masked_array
+from ingot.numerical.tensor_contracts import BackendIdentity
 
 
 def _ids(scenario_ids, base_id):
@@ -43,6 +44,7 @@ class BatchedExactResult:
     slab_rows: int
     measure: str = "P"
     representation: str = "absolute_built_zero_nodes_and_oriented_spot"
+    optionlet_backend: BackendIdentity | None = None
 
     def __post_init__(self):
         ids = _ids(self.scenario_ids, self.base_id)
@@ -57,7 +59,12 @@ class BatchedExactResult:
         object.__setattr__(self, "trade_ids", trades)
         n, t = len(ids), len(trades)
         arrays = (self.base_trade_npvs, self.portfolio_npvs, self.losses)
-        if (self.measure != "P" or self.representation != "absolute_built_zero_nodes_and_oriented_spot"
+        linear = self.representation == "absolute_built_zero_nodes_and_oriented_spot"
+        optionlets = self.representation == "absolute_built_zero_nodes_oriented_spot_and_flat_normal_vol"
+        if (self.measure != "P" or not (linear or optionlets)
+                or (linear and self.optionlet_backend is not None)
+                or (optionlets and (not isinstance(self.optionlet_backend, BackendIdentity)
+                                    or self.optionlet_backend.device != "cpu"))
                 or not n or not t or len(set(self.trade_ids)) != t
                 or not isinstance(self.reporting_currency, str)
                 or len(self.reporting_currency) != 3 or not self.reporting_currency.isascii()

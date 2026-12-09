@@ -11,7 +11,8 @@ Use this index to navigate the implementation and its evidence. Start at the [re
 | Use typed Python or existing XML | [Native Python](native-python-api.md), [XML CLI](cli-compatibility.md) |
 | Understand the numerical engine | [Architecture](architecture.md), [developer walkthrough](developer-walkthrough.md) |
 | Compute adjoint risk or large net-only analytics | [AAD](aad-architecture.md), [compression](super-swap-compression.md) |
-| Compute physical market risk, VaR/ES and adaptive repricing | [Exact and adaptive market risk](market-risk-tail.md), [notebook 17](../notebooks/17_market_risk_and_adaptive_tail.ipynb) |
+| Compute physical market risk, VaR/ES and adaptive repricing | [Exact and adaptive market risk](market-risk-tail.md), [importance sampling](market-risk-importance-sampling.md), [notebook 17](../notebooks/17_market_risk_and_adaptive_tail.ipynb) |
+| Estimate future exposure quantiles with sampled exact paths | [Proxy-stratified PFE](proxy-stratified-pfe.md), [notebook 18](../notebooks/18_proxy_stratified_pfe.ipynb) |
 | Reproduce a benchmark or validate changes | [Performance](performance.md), [test suites](parallel-unit-tests.md), [architecture gate](architecture-gates.md) |
 
 The detailed notes below include historical checkpoints and diagnostic
@@ -149,13 +150,17 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 - [Mixed cross-currency and ordinary IRS exposure](mixed-swap-exposure-validation.md)
 - [Exposure source identity and remaining recipe boundaries](exposure-source-generalization.md)
 - [ORE exposure reporting clock and Basel horizon](exposure-report-basel.md)
+- [Optional proxy-stratified PFE: equal-mass sampling, exact closeout marks, uncertainty and benchmark](proxy-stratified-pfe.md)
 
 ## Market risk and reporting
 
 Risk-factor identities and transformation, scenario revaluation, report coverage and source digests.
 Physical P-measure loss-tail risk is a separate native workflow from Q-measure XVA and the ORE XML MarketRisk sensitivity reports.
 
-- [Exact physical-market VaR/ES, adaptive tail repricing and research surrogate](market-risk-tail.md)
+- [Exact physical-market VaR/ES, including flat normal optionlets, and adaptive tail repricing](market-risk-tail.md)
+- [Defensive Gaussian importance sampling for exact-price VaR/ES, likelihood ratios and measured error](market-risk-importance-sampling.md)
+- [Cached exact callable and convertible benchmark versus a statistical loss proxy](market-risk-cached-bond-benchmarks.md)
+- [Physical Bermudan GSR loss-proxy research, frozen budget sweep, fresh regime-shift failures and exact fallback](market-risk-bermudan-proxy.md)
 - [Bounded sensitivity repricing](bounded-sensitivity.md)
 - [Sensitivity arithmetic](sensitivity-arithmetic.md)
 - [Sensitivity and stress XML definitions](sensitivity-stress-xml.md)

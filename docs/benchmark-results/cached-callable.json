@@ -1,0 +1,297 @@
+{
+  "quantlib": "1.44",
+  "numpy": "2.1.1",
+  "source_preparation_seconds": 0.00010683201253414154,
+  "scope": "research-only synthetic deterministic P loss sample; actual finite-resolution native lattices, no AAD or hard intervals",
+  "result": {
+    "currency": "EUR",
+    "asof": "2025-04-09",
+    "source_identity": "7fea95ba684703b4981148b7c2d19eea0beed692583cafd73fad348ca62cc75a",
+    "source_axes": [
+      "reference 15Y built continuous zero rate \u00b150bp per standard unit"
+    ],
+    "source_trade_ids": [
+      "position"
+    ],
+    "stress": [
+      7.0
+    ],
+    "steps": 96,
+    "cache": {
+      "selected": "relink_model",
+      "controls": 55,
+      "public_control_seconds": 0.0940214991569519,
+      "selected_fresh_setup_seconds": 9.70400869846344e-05,
+      "candidates": {
+        "relink_model": {
+          "setup_seconds": 9.404309093952179e-05,
+          "wall_seconds": 0.04997941665351391,
+          "market_transfer_seconds": 0.0005574952811002731,
+          "native_pricing_seconds": 0.04936528392136097,
+          "rows": 55,
+          "max_public_trade_abs_error": 0.0,
+          "validated": true
+        },
+        "rebuild_model": {
+          "setup_seconds": 9.208172559738159e-05,
+          "wall_seconds": 0.05051637440919876,
+          "market_transfer_seconds": 0.0009893402457237244,
+          "native_pricing_seconds": 0.049491679295897484,
+          "rows": 55,
+          "max_public_trade_abs_error": 0.0,
+          "validated": true
+        }
+      }
+    },
+    "fit": {
+      "anchor": 1274706.5809255934,
+      "base_trade_npvs": [
+        1274706.5809255934
+      ],
+      "fit_seconds": 0.2337084598839283,
+      "training": {
+        "wall_seconds": 0.11634324863553047,
+        "market_transfer_seconds": 0.0012670811265707016,
+        "native_pricing_seconds": 0.11501645669341087,
+        "rows": 128
+      },
+      "calibration": {
+        "wall_seconds": 0.11628954112529755,
+        "market_transfer_seconds": 0.001258673146367073,
+        "native_pricing_seconds": 0.11496768333017826,
+        "rows": 128
+      },
+      "anchor_timing": {
+        "wall_seconds": 0.0009248759597539902,
+        "market_transfer_seconds": 1.3165175914764404e-05,
+        "native_pricing_seconds": 0.0009044185280799866,
+        "rows": 1
+      },
+      "regression_seconds": 7.554329931735992e-05,
+      "radius": 771.6403852534095,
+      "training_digest": "354ec51dcddb4d52cb4c552af94c3209136263632fd1290c1c48a0cbb9eacfe6",
+      "calibration_digest": "ede86424635b0a45b45e0815722d00ed1ae89e4b7cb2eaab80303efcd5554c9e",
+      "coefficients": [
+        8858.201070926392,
+        581.0196980407956
+      ]
+    },
+    "cases": {
+      "2000": {
+        "scenario_digest": "122547851a627b5a539b2d6854347062f4376e88d0321862d224c1bbf33899d1",
+        "exact_timing": {
+          "wall_seconds": 1.824209874495864,
+          "market_transfer_seconds": 0.021941451355814934,
+          "native_pricing_seconds": 1.8013244308531284,
+          "rows": 2000
+        },
+        "exact_tail_reducer_seconds": 0.004959749057888985,
+        "public_rebuild_rows": 2000,
+        "public_rebuild_wall_seconds": 3.3342362083494663,
+        "public_max_trade_abs_difference": 0.0,
+        "exact_tails": {
+          "0.99": [
+            26483.36124345637,
+            33876.62149957546
+          ],
+          "0.999": [
+            38727.49966166634,
+            65895.08341639629
+          ]
+        },
+        "pure_proxy_tails": {
+          "0.99": [
+            25994.736495665726,
+            33177.044159835874
+          ],
+          "0.999": [
+            37536.076236105124,
+            65237.61322453525
+          ]
+        },
+        "proxy_predict_seconds": 3.9458274841308594e-05,
+        "proxy_rmse": 159.23095691432445,
+        "proxy_nonstress_coverage": 0.9919959979989995,
+        "actual_stress_loss": 90415.27789871185,
+        "proxy_stress_loss": 90477.37270048373,
+        "refinement": {
+          "both_confidence_seconds": 0.14052620716392994,
+          "mandatory_exact_seconds": 0.03771516494452953,
+          "mandatory_exact_count": 40,
+          "unique_exact_calls": 140,
+          "timing": {
+            "transfer_seconds": 0.00165458582341671,
+            "pricing_seconds": 0.126812145113945,
+            "actual_calls": 140,
+            "cache_hits": 100
+          },
+          "tails": {
+            "0.99": {
+              "point": [
+                26483.36124345637,
+                33876.62149957546
+              ],
+              "errors": [
+                0.0,
+                0.0
+              ],
+              "selected_count": 140,
+              "actual_tail_recall": 1.0,
+              "seconds": 0.09733091667294502,
+              "certification": "statistical_estimate_only",
+              "contradictions": 16
+            },
+            "0.999": {
+              "point": [
+                38727.49966166634,
+                65895.08341639629
+              ],
+              "errors": [
+                0.0,
+                0.0
+              ],
+              "selected_count": 140,
+              "actual_tail_recall": 1.0,
+              "seconds": 0.005264872685074806,
+              "certification": "statistical_estimate_only",
+              "contradictions": 16
+            }
+          }
+        },
+        "funded_full_fallback": {
+          "wall_seconds": 1.816649042069912,
+          "market_transfer_seconds": 0.023268792778253555,
+          "native_pricing_seconds": 1.7846120707690716,
+          "exact_calls": 2000,
+          "certification": "full_exact_weighted_reference",
+          "both_tails": {
+            "0.99": [
+              26483.36124345637,
+              33876.62149957546
+            ],
+            "0.999": [
+              38727.49966166634,
+              65895.08341639629
+            ]
+          }
+        }
+      },
+      "10000": {
+        "scenario_digest": "46488ca946e4c67e0602536343dad0b6eee755567b75c7cfab3ce9a2644e1772",
+        "exact_timing": {
+          "wall_seconds": 9.048170249909163,
+          "market_transfer_seconds": 0.11223235540091991,
+          "native_pricing_seconds": 8.931029932573438,
+          "rows": 10000
+        },
+        "exact_tail_reducer_seconds": 0.009473247453570366,
+        "public_rebuild_rows": 10000,
+        "public_rebuild_wall_seconds": 16.644480876624584,
+        "public_max_trade_abs_difference": 0.0,
+        "exact_tails": {
+          "0.99": [
+            24123.288574931677,
+            29064.008520475545
+          ],
+          "0.999": [
+            33711.37015391211,
+            43408.50648720013
+          ]
+        },
+        "pure_proxy_tails": {
+          "0.99": [
+            23805.926229233988,
+            28478.387557567425
+          ],
+          "0.999": [
+            32792.74035260019,
+            42353.71242745018
+          ]
+        },
+        "proxy_predict_seconds": 3.34177166223526e-05,
+        "proxy_rmse": 158.3637332334203,
+        "proxy_nonstress_coverage": 0.9928992899289929,
+        "actual_stress_loss": 90415.27789871185,
+        "proxy_stress_loss": 90477.37270048373,
+        "refinement": {
+          "both_confidence_seconds": 0.7465121652930975,
+          "mandatory_exact_seconds": 0.14241654053330421,
+          "mandatory_exact_count": 155,
+          "unique_exact_calls": 721,
+          "timing": {
+            "transfer_seconds": 0.007526945322751999,
+            "pricing_seconds": 0.6467432454228401,
+            "actual_calls": 721,
+            "cache_hits": 434
+          },
+          "tails": {
+            "0.99": {
+              "point": [
+                24123.288574931677,
+                29064.008520475545
+              ],
+              "errors": [
+                0.0,
+                0.0
+              ],
+              "selected_count": 655,
+              "actual_tail_recall": 1.0,
+              "seconds": 0.5011399183422327,
+              "certification": "statistical_estimate_only",
+              "contradictions": 71
+            },
+            "0.999": {
+              "point": [
+                33711.37015391211,
+                43408.50648720013
+              ],
+              "errors": [
+                0.0,
+                0.0
+              ],
+              "selected_count": 655,
+              "actual_tail_recall": 1.0,
+              "seconds": 0.10197179205715656,
+              "certification": "statistical_estimate_only",
+              "contradictions": 71
+            }
+          }
+        },
+        "funded_full_fallback": {
+          "wall_seconds": 9.141909958794713,
+          "market_transfer_seconds": 0.1027596928179264,
+          "native_pricing_seconds": 8.999385578557849,
+          "exact_calls": 10000,
+          "certification": "full_exact_weighted_reference",
+          "both_tails": {
+            "0.99": [
+              24123.288574931677,
+              29064.008520475545
+            ],
+            "0.999": [
+              33711.37015391211,
+              43408.50648720013
+            ]
+          }
+        }
+      }
+    },
+    "step_convergence_probe": {
+      "coarse_steps": 96,
+      "fine_steps": 192,
+      "control_rows": [
+        [
+          0.0
+        ],
+        [
+          0.5
+        ],
+        [
+          7.0
+        ]
+      ],
+      "max_trade_abs_difference": 24.44686438050121,
+      "max_portfolio_abs_difference": 24.44686438050121
+    }
+  }
+}

@@ -492,6 +492,7 @@ def test_raw_and_typed_batch_boundaries_reject_masked_arrays_before_conversion(m
     def forbidden(*args, **kwargs):
         raise AssertionError("invalid masked source attempted valuation")
     monkeypatch.setattr("ingot.market_risk.batched_exact._PreparedSlabs", forbidden)
+    monkeypatch.setattr("ingot.market_risk._batched_exact_plan._PreparedSlabs", forbidden)
     monkeypatch.setattr("ingot.market_risk.batched_bridge._PreparedSlabs", forbidden)
 
     # np.asarray([masked_row, plain_row]) returns a plain float64 array
