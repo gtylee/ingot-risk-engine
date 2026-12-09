@@ -49,6 +49,11 @@ def estimate_cube_workspace(book, previous, changed, groups, affected) -> tuple[
         numeric_profile_bytes = len(affected) * (
             3 * (getsizeof(np.empty(0, dtype=np.float64)) + ndates * 8)
             + getsizeof((None, None, None))) + getsizeof(groups)
+        # Both output profile shells (object, attribute dict and labels)
+        # plus the result mappings constructed/frozen during publication.
+        # A conservative per-object allowance avoids making profile metadata
+        # free on low-path, many-net workloads.
+        profile_bytes += 2 * len(affected) * 512 + 4 * getsizeof(groups) + 1024
     else:
         numeric_profile_bytes = 0
     aggregate_scratch = max((float64_net_workspace_bytes(len(groups[key]), npaths, ndates)
