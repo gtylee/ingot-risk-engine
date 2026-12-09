@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import fsum, isfinite
+from math import isfinite
 from numbers import Real
 
 import numpy as np
@@ -36,12 +36,9 @@ def _inputs(losses, likelihood_ratios):
     return values, weights
 
 
-def _ess(weights):
-    scale = np.max(weights)
-    if scale <= 0.:
-        return 0.
-    w = weights / scale
-    return fsum(map(float, w))**2 / fsum(float(x)*float(x) for x in w)
+def _raw_mass_denominator(weights):
+    """N times the exact binary denominator of the represented LR masses."""
+    return len(weights) * max(float(w).as_integer_ratio()[1] for w in weights)
 
 
 def _direct_tail(distribution, level, q, target):
@@ -74,8 +71,7 @@ def _direct_tail(distribution, level, q, target):
     return TailRisk(level, var, es), cutoff
 
 
-def _tail_at_level(values, scaled, dist, raw_total, level, method,
-                   denominator, survival_weights, mean_weight, weight_ess):
+def _tail_at_level(dist, raw_total, level, method, mean_weight, weight_ess):
     q = Fraction(str(level))
     target = (q.denominator - q.numerator) * raw_total
     if method == "self_normalized":
@@ -85,28 +81,43 @@ def _tail_at_level(values, scaled, dist, raw_total, level, method,
     else:
         risk, cutoff = _direct_tail(dist, level, q, target)
 
-    strict = values > cutoff
-    boundary = values == cutoff
-    # Fractional consumption of tied boundary rows is proportional to their
-    # weights, so the tail ESS does not depend on input/shuffle order.
-    consumed = np.zeros_like(scaled)
-    consumed[strict] = scaled[strict]
-    strict_mass = sum(mass for loss, mass in zip(dist.losses, dist.masses, strict=True)
-                      if loss > cutoff) * q.denominator
-    boundary_mass = sum(mass for loss, mass in zip(dist.losses, dist.masses, strict=True)
-                        if loss == cutoff) * q.denominator
-    exact_fraction = Fraction(target - strict_mass, boundary_mass)
-    if not 0 < exact_fraction <= 1:
+    # Work in exact binary mass units, not globally scaled floating weights.
+    # A fractional extreme-tail mass can be hundreds of orders of magnitude
+    # below the largest LR; scaling by that global LR would underflow its ESS.
+    strict_mass = boundary_mass = strict_squares = boundary_squares = 0
+    strict_survival = inclusive_survival = tail_count = 0
+    for loss, mass in zip(dist.losses, dist.masses, strict=True):
+        if loss > cutoff:
+            strict_mass += mass
+            strict_squares += mass * mass
+            tail_count += 1
+        elif loss == cutoff:
+            boundary_mass += mass
+            boundary_squares += mass * mass
+            tail_count += 1
+        if loss > risk.var:
+            strict_survival += mass
+        if loss >= risk.var:
+            inclusive_survival += mass
+
+    # Fractionally consume tied boundary rows in proportion to their LR.
+    # Multiply consumed masses by the common boundary denominator before
+    # squaring; it cancels analytically in (sum m)^2 / sum(m^2).
+    strict_mass *= q.denominator
+    boundary_mass *= q.denominator
+    remaining = target - strict_mass
+    if not 0 < remaining <= boundary_mass:
         raise ArithmeticError("invalid likelihood-ratio tail boundary fraction")
-    consumed[boundary] = float(exact_fraction) * scaled[boundary]
-
-    def survival(mask):
-        return fsum(float(x) / denominator for x in survival_weights[mask])
-
+    tail_ess = float(Fraction(
+        (target * boundary_mass)**2,
+        q.denominator**2 * (
+            strict_squares * boundary_mass**2 + boundary_squares * remaining**2
+        ),
+    ))
     return ImportanceTailEstimate(
-        method, risk, mean_weight, weight_ess, _ess(consumed),
-        int(np.count_nonzero(strict | boundary)), cutoff,
-        survival(values > risk.var), survival(values >= risk.var),
+        method, risk, mean_weight, weight_ess, tail_ess, tail_count, cutoff,
+        float(Fraction(strict_survival, raw_total)),
+        float(Fraction(inclusive_survival, raw_total)),
     )
 
 
@@ -128,24 +139,18 @@ def estimate_likelihood_ratio_tails(losses, likelihood_ratios, confidence_levels
         raise ValueError("confidence levels must be nonempty and unique")
     values, weights = _inputs(losses, likelihood_ratios)
     dist = EmpiricalWeights.from_weights(len(weights), weights).ordered(values)
-    scaled = weights / float(np.max(weights))
+    lr_denominator = _raw_mass_denominator(weights)
     if method == "self_normalized":
         raw_total = dist.total
-        denominator = fsum(map(float, scaled))
-        survival_weights = scaled
     elif method == "direct":
-        common = max(float(w).as_integer_ratio()[1] for w in weights)
-        raw_total = len(weights) * common
-        denominator = float(len(weights))
-        survival_weights = weights
+        raw_total = lr_denominator
     else:
         raise ValueError("importance tail method must be self_normalized or direct")
 
-    mean_weight = fsum(float(w) / len(weights) for w in weights)
-    weight_ess = _ess(weights)
+    mean_weight = float(Fraction(dist.total, lr_denominator))
+    weight_ess = float(Fraction(dist.total**2, sum(mass*mass for mass in dist.masses)))
     return tuple(
-        _tail_at_level(values, scaled, dist, raw_total, level, method,
-                       denominator, survival_weights, mean_weight, weight_ess)
+        _tail_at_level(dist, raw_total, level, method, mean_weight, weight_ess)
         for level in levels
     )
 
@@ -163,7 +168,9 @@ def direct_likelihood_ratio_survival(losses, likelihood_ratios, threshold: float
     values, weights = _inputs(losses, likelihood_ratios)
     if isinstance(threshold, (bool, np.bool_)) or not isinstance(threshold, Real) or not isfinite(threshold):
         raise ValueError("survival threshold must be finite real")
-    return fsum(float(w) / len(weights) for w in weights[values > threshold])
+    masses = EmpiricalWeights.from_weights(len(weights), weights).masses
+    numerator = sum(mass for loss, mass in zip(values, masses, strict=True) if loss > threshold)
+    return float(Fraction(numerator, _raw_mass_denominator(weights)))
 
 
 __all__ = ["ImportanceTailEstimate", "estimate_likelihood_ratio_tail",

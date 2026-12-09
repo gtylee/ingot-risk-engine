@@ -239,3 +239,25 @@ def test_direct_and_normalized_tails_preserve_negative_losses_and_extreme_finite
     assert normalized.risk.var==-1e308 and normalized.risk.expected_shortfall==1e308
     ultra=estimate_likelihood_ratio_tail([0.,1.],[1.,5e-324],np.nextafter(1.,0.),method="direct")
     assert ultra.risk.var==0. and np.isfinite(ultra.risk.expected_shortfall)
+
+
+
+def test_exact_tail_ess_does_not_underflow_when_direct_mass_is_tiny_relative_to_lrs():
+    confidence=np.nextafter(1.,0.)
+    direct=estimate_likelihood_ratio_tail([0.,1.],[1e308,1e308],confidence,method="direct")
+    assert direct.risk.var==direct.risk.expected_shortfall==1.
+    assert direct.tail_count==1 and direct.tail_effective_sample_size==1.
+    assert direct.weight_effective_sample_size==2.
+    mixed=estimate_likelihood_ratio_tail([0.,1.],[1e308,1e-100],confidence,method="direct")
+    assert mixed.tail_count==2 and mixed.tail_effective_sample_size==1.
+    tied=estimate_likelihood_ratio_tail([1.,1.],[1e308,1e308],confidence,method="direct")
+    assert tied.tail_count==2 and tied.tail_effective_sample_size==2.
+
+
+def test_exact_lr_mean_and_survival_preserve_subnormal_finite_weights():
+    weight=np.nextafter(0.,1.)
+    assert direct_likelihood_ratio_survival([1.,2.],[weight,weight],0.)==weight
+    result=estimate_likelihood_ratio_tail([1.,2.],[weight,weight],.5)
+    assert result.mean_weight==weight
+    assert result.weight_effective_sample_size==2.
+    assert result.strict_survival_at_var==.5 and result.inclusive_survival_at_var==1.
