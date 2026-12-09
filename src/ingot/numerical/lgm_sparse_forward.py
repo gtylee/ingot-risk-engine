@@ -77,13 +77,15 @@ class _Cpu:
 
     def indices(self, values):
         if self.torch:
-            return self.module.tensor(values,dtype=self.module.long)
+            return self.module.tensor(values,dtype=self.module.long,device="cpu")
         return np.asarray(values,dtype=np.int64)
 
     def values(self, values):
         return self.ops.array(tuple(values))
 
     def zeros(self,shape):
+        if self.torch:
+            return self.module.zeros(shape,dtype=self.module.float64,device="cpu")
         return self.module.zeros(shape,dtype=self.module.float64)
 
     def take(self,x,inds):

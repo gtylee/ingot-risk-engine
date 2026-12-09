@@ -173,3 +173,25 @@ def test_overnight_projected_today_and_stochastic_quote_graph_remain_fail_closed
     from ingot.aad_xva_quotes import _validate_sources
     with pytest.raises(UnsupportedAnalyticsError,match="quote adjoints do not yet support"):
         _validate_sources(plan,())
+
+
+def test_explicit_cpu_sparse_overnight_ignores_non_cpu_torch_global_default():
+    torch=pytest.importorskip("torch")
+    req,_,_=_cross_overnight_request(paths=3)
+    paths,ex,xva=run_cross_currency_lgm(req)
+    plan=PreparedCrossCurrencyLgm(req,date_block_size=6)
+    expected=differentiate_sparse_lgm_xva(plan,path_batch_size=2)
+    previous=torch.get_default_device()
+    try:
+        torch.set_default_device("meta")
+        bound=SparseLgmForwardCpu(plan,backend=NumericalBackend.torch(device="cpu"),
+                                  path_batch_size=2)
+        forward=bound.evaluate()
+        assert forward.raw_marks.device.type=="cpu"
+        np.testing.assert_allclose(forward.raw_marks,ex.raw_cube.marks.array,
+                                   atol=1e-7,rtol=1e-12)
+        actual=differentiate_sparse_lgm_xva(plan,path_batch_size=2)
+        np.testing.assert_array_equal(_gradients(actual),_gradients(expected))
+        assert torch.get_default_device().type=="meta"
+    finally:
+        torch.set_default_device(previous)

@@ -20,7 +20,8 @@ def compounded_rate_rows(cpu, block, bonds, simple_forwards, paths):
     prefix=[]
     for node in block.compound_prefixes:
         if node.initial is not None:
-            value=cpu.module.full((paths,),node.initial,dtype=cpu.module.float64)
+            value=(cpu.module.full((paths,),node.initial,dtype=cpu.module.float64,device="cpu")
+                   if cpu.torch else cpu.module.full((paths,),node.initial,dtype=cpu.module.float64))
         else:
             value=prefix[node.previous]*(1.+simple_rows[node.forward]*node.weight)
         prefix.append(value)
