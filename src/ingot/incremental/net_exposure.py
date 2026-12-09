@@ -3,21 +3,22 @@
 A changed legal net is rebuilt from all of its current trade rows in
 portfolio order. Neither old net marks nor PFE are added/subtracted.
 Unchanged nets retain their immutable profiles and credit result rows.
-Public raw/deflated cubes retain the existing dense native value contract;
-only newly priced rows are deflated. No CSA/MPOR, funding or model changes.
+Public cubes retain canonical [trade,path,date] values through immutable
+row owners; unchanged raw and deflated rows are shared by identity. Only
+newly priced rows are deflated and dense materialization is caller-explicit.
+No CSA/MPOR, funding or model changes.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import numpy as np
 
 from ingot.conventions.runtime import quantlib_runtime_identity
 from ingot.domain.native_analytics import (
     NativeCreditConfiguration, NativeExposureResult, NativeXvaResult,
 )
 from ingot.errors import UnsupportedAnalyticsError
-from ingot.exposure.array_storage import Float64Array
+from ingot.exposure.array_storage import BlockFloat64Array, Float64Array
 from ingot.exposure.kernels import (
     TradeMarkCube, DiscountedMarkCube, aggregate_raw_exposures,
     aggregate_exposures, compute_cva_dva,
@@ -33,6 +34,7 @@ from ingot.simulation.paths import ScenarioPaths
 from .audit import source_identity
 from .credit import _validate_static_credit
 from .native_lgm_book import SameGridMarkGeneration
+from .net_storage import assemble_block_cubes, estimate_cube_workspace, retained_cube_payload
 
 
 _DEFAULT_CUBE_BUDGET = 128 * 1024**2
@@ -62,8 +64,11 @@ class NettingXvaReceipt:
     reused_credit_netting_sets: tuple[str, ...]
     deflated_trade_ids: tuple[str, ...]
     reused_deflated_trade_ids: tuple[str, ...]
-    cube_rebuilt: bool
-    cube_payload_bytes: int
+    cube_rebuilt: bool  # metadata pair, not a dense buffer
+    cube_payload_bytes: int  # new immutable deflated row bytes only
+    cube_retained_bytes: int  # unique raw/deflated owner payloads in this generation
+    cube_workspace_bytes: int  # conservative extra array/aggregation workspace
+    dense_materialized: bool = False
     basis: str = _BASIS
     integration: str = _INTEGRATION
 
@@ -73,8 +78,8 @@ class NettingXvaGeneration:
     """Immutable result of the typed same-grid path mark book.
 
     The generation owns no parent generation and no alternate net cube.
-    Public raw/deflated dense storage is retained once; the mark book is
-    the authoritative immutable source for future trade-row reuse.
+    Raw public cube owners are the mark book's immutable rows; deflated
+    owners remain once-deflated and are reused across generations.
     """
 
     book: SameGridMarkGeneration = field(repr=False)
@@ -155,7 +160,12 @@ def _validate_generation(generation: NettingXvaGeneration) -> tuple[Counterparty
             or raw.dates != paths.grid.calendar_dates or deflated.dates != raw.dates
             or exposure.assignments != netting_assignments(assignments)
             or exposure.observations != book.request.scenario.observation_dates
-            or type(raw.marks) is not Float64Array or type(deflated.values) is not Float64Array
+            or type(raw.marks) is not BlockFloat64Array or type(deflated.values) is not BlockFloat64Array
+            or not raw.marks.transpose_rows or not deflated.values.transpose_rows
+            or raw.trade_ids != tuple(book.marks)
+            or any(raw.marks.row_owner(i) is not owner for i, owner in enumerate(book.marks.values()))
+            or receipt.dense_materialized
+            or receipt.cube_retained_bytes != retained_cube_payload(raw, deflated)
             or tuple(xva.by_netting_set) != tuple(row.netting_set for row in book.request.credit.netting_sets)):
         raise ValueError("previous netting generation valuation/credit basis differs")
     return assignments
@@ -178,63 +188,19 @@ def _reused_marks(previous: NettingXvaGeneration | None, book: SameGridMarkGener
     return tuple(key for key, owner in book.marks.items() if old_marks.get(key) is owner)
 
 
-def _assemble_cubes(
-    book: SameGridMarkGeneration,
-    previous: NettingXvaGeneration | None,
-    reused: tuple[str, ...],
-    *,
-    max_cube_bytes: int,
-) -> tuple[TradeMarkCube, DiscountedMarkCube, bool]:
-    trade_ids = tuple(book.marks)
-    paths = book.paths
-    if (previous is not None and previous.exposure.raw_cube.trade_ids == trade_ids
-            and len(reused) == len(trade_ids)):
-        return previous.exposure.raw_cube, previous.exposure.deflated_cube, False
-
-    # Dense public cube values require two contiguous result buffers. Bound
-    # additional cube bytes and temporary changed-row copies before doing
-    # that work. The session separately bounds retained artifacts; neither
-    # cap is a process-RSS guarantee.
-    dates, path_ids = paths.grid.calendar_dates, paths.path_ids
-    row_bytes = len(dates) * len(path_ids) * 8
-    payload = row_bytes * len(trade_ids)
-    changed_bytes = row_bytes * (len(trade_ids) - len(reused))
-    estimate = 2 * payload + 2 * changed_bytes + max(payload // 8, row_bytes)
-    if estimate > max_cube_bytes:
-        raise NettingReaggregationIncompatible(
-            "dense public raw/deflated cube reassembly exceeds its workspace budget")
-
-    # Preserve the original public [trade,path,date] layout. A reused row
-    # comes from the corresponding immutable old raw AND already-deflated
-    # cube byte view; changed rows are converted from [date,path] and
-    # divided by the exact same domestic numeraire once. Joining row
-    # buffers avoids an extra whole-cube ndarray plus immutable snapshot.
-    old_positions = {}
-    old_raw = old_deflated = None
-    if previous is not None:
-        old_positions = {key: i for i, key in enumerate(previous.exposure.raw_cube.trade_ids)}
-        old_raw = previous.exposure.raw_cube.marks.array
-        old_deflated = previous.exposure.deflated_cube.values.array
-    reused_set = set(reused)
-    numeraire = paths.numeraires[paths.measure_currency].T
-    raw_parts, deflated_parts = [], []
-    for key in trade_ids:
-        if key in reused_set:
-            index = old_positions[key]
-            raw_parts.append(memoryview(old_raw[index]).cast("B"))
-            deflated_parts.append(memoryview(old_deflated[index]).cast("B"))
-        else:
-            row = book.marks[key].array.T
-            raw_parts.append(row.tobytes(order="C"))
-            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-                deflated_parts.append(np.divide(row, numeraire).tobytes(order="C"))
-    shape = (len(trade_ids), len(path_ids), len(dates))
-    raw_storage = Float64Array(shape, b"".join(raw_parts))
-    deflated_storage = Float64Array(shape, b"".join(deflated_parts))
-    coordinates = (paths.base_currency, paths.grid.model_clock, path_ids, paths.identity)
-    raw = TradeMarkCube(trade_ids, dates, raw_storage, *coordinates)
-    deflated = DiscountedMarkCube(trade_ids, dates, deflated_storage, *coordinates)
-    return raw, deflated, True
+def _profile_changes(book, previous, assignments, changed):
+    old_groups = {} if previous is None else _membership(previous.receipt.assignments)
+    new_groups = _membership(assignments)
+    quantile_changed = (previous is not None and
+        previous.request.scenario.pfe_quantile != book.request.scenario.pfe_quantile)
+    changed = set(changed)
+    affected = tuple(key for key, rows in new_groups.items()
+                     if quantile_changed or rows != old_groups.get(key)
+                     or any(trade_id in changed for trade_id, _ in rows))
+    affected_set = set(affected)
+    reused = tuple(key for key in new_groups if key not in affected_set)
+    removed = tuple(key for key in old_groups if key not in new_groups)
+    return new_groups, affected, reused, removed
 
 
 def _profiles(
@@ -243,19 +209,10 @@ def _profiles(
     assignments: tuple[CounterpartyMarkAssignment, ...],
     raw: TradeMarkCube,
     deflated: DiscountedMarkCube,
-    repriced: tuple[str, ...],
-) -> tuple[NativeExposureResult, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    old_groups = {} if previous is None else _membership(previous.receipt.assignments)
-    new_groups = _membership(assignments)
+    new_groups: dict,
+    affected: tuple[str, ...], reused: tuple[str, ...], removed: tuple[str, ...],
+) -> NativeExposureResult:
     quantile = book.request.scenario.pfe_quantile
-    quantile_changed = previous is not None and previous.request.scenario.pfe_quantile != quantile
-    repriced = set(repriced)
-    affected = tuple(key for key, rows in new_groups.items()
-                     if quantile_changed or rows != old_groups.get(key)
-                     or any(trade_id in repriced for trade_id, _ in rows))
-    affected_set = set(affected)
-    reused = tuple(key for key in new_groups if key not in affected_set)
-    removed = tuple(key for key in old_groups if key not in new_groups)
     netting = netting_assignments(assignments)
 
     if affected:
@@ -273,14 +230,14 @@ def _profiles(
         deflated_profiles.update({key: previous.exposure.deflated_profiles[key] for key in reused})
         if (not affected and not removed and raw is previous.exposure.raw_cube
                 and deflated is previous.exposure.deflated_cube and netting == previous.exposure.assignments):
-            return previous.exposure, affected, reused, removed
+            return previous.exposure
     exposure = NativeExposureResult(
         raw, deflated, netting,
         {key: raw_profiles[key] for key in new_groups},
         {key: deflated_profiles[key] for key in new_groups},
         book.request.scenario.observation_dates,
     )
-    return exposure, affected, reused, removed
+    return exposure
 
 
 def _credit(
@@ -349,10 +306,15 @@ def _run(
     reused_rows = _reused_marks(previous, book)
     reused_set = set(reused_rows)
     changed = tuple(key for key in book.marks if key not in reused_set)
-    raw, deflated, rebuilt = _assemble_cubes(book, previous, reused_rows,
-                                             max_cube_bytes=max_cube_bytes)
-    exposure, affected, reused_nets, removed = _profiles(
-        book, previous, assignments, raw, deflated, changed)
+    groups, affected, reused_nets, removed = _profile_changes(book, previous, assignments, changed)
+    new_payload, workspace = estimate_cube_workspace(book, previous, changed, groups, affected)
+    if workspace > max_cube_bytes:
+        raise NettingReaggregationIncompatible(
+            "immutable row deflation and affected-net reaggregation exceeds its workspace budget "
+            f"({workspace} > {max_cube_bytes} bytes)")
+    raw, deflated, rebuilt = assemble_block_cubes(book, previous, reused_rows)
+    exposure = _profiles(book, previous, assignments, raw, deflated,
+                         groups, affected, reused_nets, removed)
     xva, integrated, reused_credit = _credit(book, previous, exposure, assignments, affected)
     paths = book.paths
     receipt = NettingXvaReceipt(
@@ -365,7 +327,8 @@ def _run(
         reused_credit_netting_sets=reused_credit,
         deflated_trade_ids=changed, reused_deflated_trade_ids=reused_rows,
         cube_rebuilt=rebuilt,
-        cube_payload_bytes=raw.marks.nbytes + deflated.values.nbytes if rebuilt else 0,
+        cube_payload_bytes=new_payload, cube_retained_bytes=retained_cube_payload(raw, deflated),
+        cube_workspace_bytes=workspace,
     )
     _require_runtime(book.runtime_identity)
     generation = object.__new__(NettingXvaGeneration)

@@ -16,8 +16,7 @@ import numpy as np
 
 from ingot.exposure.array_storage import BlockFloat64Array, Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
-from ingot.exposure.aggregation import exposure_profile_block, native_float32_date_batch
-from ingot.exposure.pfe import native_pfe_order_statistic
+from ingot.exposure.aggregation import aggregate_profile_arrays
 
 
 def _dates(values: Sequence[date]) -> tuple[date, ...]:
@@ -320,43 +319,12 @@ def _aggregate_profile_values(
         raise ValueError("assignment trade_ids must exactly match cube trade_ids and order")
     if not math.isfinite(quantile) or not 0 <= quantile <= 1:
         raise ValueError("quantile must lie in [0, 1]")
-    values = (cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks).array
-    npaths, ndates = values.shape[1:]
-    # Work in small date blocks: vectorized clipping/order statistics need
-    # only one netting set's current [path,date] marks, never a second cube.
-    result = {}
-    ordered = tuple(dict.fromkeys(assignments.netting_sets))
-    if netting_sets is not None:
-        if len(set(netting_sets)) != len(netting_sets) or not set(netting_sets) <= set(ordered):
-            raise ValueError("selected nets must uniquely belong to the cube assignments")
-        ordered = tuple(ns for ns in ordered if ns in netting_sets)
-    for ns in ordered:
-        inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
-        date_batch = native_float32_date_batch(len(inds), npaths) if values.dtype == np.float32 else 16
-        epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
-        for start in range(0, ndates, date_batch):
-            stop = min(ndates, start + date_batch)
-            if values.dtype == np.float32:
-                block = (values[inds[0]:inds[0]+1, :, start:stop] if len(inds) == 1
-                         else values[inds, :, start:stop])
-                epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_block(block, quantile)
-                del block  # avoid retaining one block while allocating the next
-                continue
-            # Arbitrary double marks retain the original per-date ordered
-            # reduction, without allocating a block of copied trade marks.
-            if len(inds) == 1:
-                net = values[inds[0], :, start:stop]
-            else:
-                net = np.empty((npaths, stop - start), dtype=float)
-                for offset, d in enumerate(range(start, stop)):
-                    rows = values[inds, :, d].tolist()
-                    net[:, offset] = [sum(path) for path in zip(*rows, strict=True)]
-            epe[start:stop] = [sum(row) / npaths for row in np.maximum(net, 0.).T.tolist()]
-            ene[start:stop] = [sum(row) / npaths for row in np.maximum(-net, 0.).T.tolist()]
-            pfe[start:stop] = native_pfe_order_statistic(net, quantile, path_axis=0)
-        result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
-                                  cube.currency, cube.clock_id, cube.path_ids, cube.identity)
-    return result
+    owner = cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks
+    arrays = aggregate_profile_arrays(owner, assignments.netting_sets, quantile=quantile,
+                                      netting_sets=netting_sets)
+    return {ns: profile_type(cube.dates, epe, ene, pfe, cube.currency, cube.clock_id,
+                             cube.path_ids, cube.identity)
+            for ns, (epe, ene, pfe) in arrays.items()}
 
 
 def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
