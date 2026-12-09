@@ -1,6 +1,6 @@
 # INGOT notebook journey
 
-Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression**.
+Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For a detailed look at calibration conventions, see **16 curve and volatility calibration**. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression**.
 
 | Notebook | Question and output | Evidence status |
 |---|---|---|
@@ -8,6 +8,7 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | `13_native_mixed_portfolio_pricing.ipynb` | How do fixed/FRN, callable, convertible and equity contracts reuse one typed market while retaining different result types? | Deterministic standalone reconciliation, independent Black formula and callable economics; convertible lattice convergence. Non-swap scenario/risk is explicitly rejected. |
 | [14_native_cpu_aad_and_xva.ipynb](14_native_cpu_aad_and_xva.ipynb) | How do we differentiate a swap NPV, mixed-currency portfolio XVA and a physical model parameter? | Synthetic, CPU float64 AAD; separate market/model risk, independent common-random-number bumps, explicit supported-scope limits. Requires optional Torch. |
 | [15_exact_portfolio_compression.ipynb](15_exact_portfolio_compression.ipynb) | How can repeated swap cashflows share calculation work without changing legal netting or economic exposure? | Synthetic exact linear aggregation, uncompressed native repricing comparison and per-trade drilldown. Net-only/static credit scope; no active CSA, nonlinear products or compressed AAD claim. |
+| [16_curve_and_volatility_calibration.ipynb](16_curve_and_volatility_calibration.ipynb) | How do quote conventions, overnight averaging/compounding, futures fixings, secondary curves, swaption premium clocks and cap/floor stripping affect calibration? | Synthetic/source-driven teaching examples, independent QuantLib repricing and explicit unsupported-scope checks; no native ORE executable or source checkout required. QuantLib 1.44 for overnight optionlet pricing. |
 | `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
 | `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Bounded curve and EUR cap/floor evidence; not every market configuration is accepted. |
 | `06_xml_sensitivity_and_streams.ipynb` | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
@@ -37,11 +38,15 @@ the same ideas also have separately runnable command-line examples:
 Only lesson 10 requires its historical companion reference inputs; the
 ordinary native Python and XML workflows do not require that old project.
 
+## Notebook code style
+
+Use explicit keyword arguments for INGOT constructors and function calls, including optional settings, to keep financial roles and conventions readable. Name arguments for other APIs wherever supported; positional-only or variadic operations (for example, QuantLib SWIG overloads, Python builtins and matplotlib's paired x/y plotting) retain the documented positional interface.
+
 ## Run in fresh kernels
 
 Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
 
-From the repository root, run the self-contained native and core lessons (including compression in 15) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
+From the repository root, run the self-contained native and core lessons (including compression in 15 and calibration in 16) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
 
 ```sh
 RUN_DIR=$(mktemp -d /tmp/ingot-notebook-run.XXXXXX)
@@ -60,6 +65,7 @@ names = [
     "12_native_swap_portfolio_xva_and_risk",
     "13_native_mixed_portfolio_pricing",
     "15_exact_portfolio_compression",
+    "16_curve_and_volatility_calibration",
     "01_raw_ore_pricing", "02_market_curves_and_optionlets",
     "06_xml_sensitivity_and_streams", "03_lgm_simulation",
     "07_calibrated_eur_swap_xva", "11_csa_margin_and_closeout",

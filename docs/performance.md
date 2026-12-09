@@ -141,6 +141,104 @@ the only difference between the two engines' 2,048-path inputs is the
 native lean output configuration. All source changes were recorded; no
 saved ORE outputs were supplied to INGOT.
 
+## Matched lean CLI benchmark (9 December 2026)
+
+A fresh sequential native-vs-INGOT scale ladder, using the same raw inputs
+and the same lean XML in both engines. INGOT source tree
+`26216b079fe84c31c9b8d6dd90e314c32e112434` (remote main `3e5c06b`) was
+benchmarked from the byte-identical local candidate `da0dde1`. ORE
+1.8.15.0 arm64 RelWithDebInfo, QuantLib 1.41, executable SHA-256
+`4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4`;
+raw ORE source revision `bf423b2bfe863914618ff8062a28c58038a0d0ab`.
+INGOT Python 3.13.3, QuantLib 1.44, NumPy 2.1.1; same Mac Studio arm64,
+macOS 26.5. BLAS/OMP/MKL/vecLib/NumExpr thread environment set to one,
+one process per observation. This is not a multi-thread tuning comparison.
+
+Each engine ran its ordinary CLI on a separate isolated copy, timed from
+process invocation to exit including financial report serialization:
+`ore Input/ore.xml` versus `python -m ingot Input/ore.xml`. All six
+executions exited zero, and source-file hashes matched between engines
+and before/after each run. The book has 60 IRS and 24 CCS, EUR/USD/GBP/CHF/JPY,
+five inactive EUR-collateral zero-MPOR agreements, 242 future monthly
+observations plus t0, seed 1937 and Sobol Brownian bridge. See
+[the gross-offset fixture](gross-offset-portfolio-stress.md) and the raw
+source generator `tests/integration/novel_multicurrency/gross_offset_cases.py`:
+`stage_stress(source, root, samples=N, seed=1937, subset="swaps",
+active_csa=False, grid="242,1M", large_reports=False)`.
+The lean configuration disables cashflow and additional-result reports,
+omits simulation/aggregation cube filenames and raw/net cube output
+filenames; keeps NPV, simulation, exposure by trade and netting set, and
+CVA active. No native output is consumed by INGOT.
+
+| Paths | ORE seconds | INGOT seconds | Ratio | ORE report bytes | INGOT report bytes | XVA CSV SHA-256 (both) |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 128 | 16.131 | 9.085 | 1.78× | 6,599,962 | 1,686,789 | `82771ac99bee250b6e7e1f1ee13846a3e4f14e344c304b8cfc249103c5e92b3a` |
+| 1,024 | 120.142 | 10.465 | 11.48× | 6,602,068 | 1,688,159 | `5b80cc0638fd0af443306b7e24948efe86c049b80a687c53ad0053a25db85a0a` |
+| 2,048 | 252.588 | 13.397 | 18.85× | 6,602,570 | 1,688,139 | `f7cff36f5cf82a807692a8125365f9f8dcb64d88cee91b883ec684986afe357a` |
+
+Every pair has exactly 89 byte-identical XVA report rows. DVA was not
+requested. The same lean financial scope does not mean identical output
+transport: ORE emits extra auxiliary reports. No claim of strict native
+pathwise cube equality, universal product support or statistical timing
+significance follows from these single process runs.
+
+Common entry XML SHA-256:
+`41e623ff00bfb797cd3898732fd7d09bf2fb7f3542c697bb27899f2963ae5f5e`.
+Common portfolio SHA-256:
+`b9f2e0f3d1b5f04da06f9b9088cb5b5f3dea6e394b32de434291d77bf4d3d80d`.
+The simulation file hashes by path count are:
+- 128: `32a3debe83711abdf400995501ff47c1db67a2e35b450f391fa8b13ce500f059`
+- 1,024: `d8dae6da4a488fc4f28bdb21b7b71422410f55fbef6e9ceed3d221bf714bca4f`
+- 2,048: `7c82f65d236d95f8300225deda2bdb8c3124ae37fa47bda8b2b92e8747c8f448`
+
+### Illustrative native ORE size extrapolation
+
+Using the measured 252.588s native CLI at 84 trades and 2,048 paths as
+the anchor, a proportional model gives the following **unmeasured**
+illustrations with the same 243 dates and output scope:
+
+| Trades | Paths | Assumed scaling | Projected native ORE wall time |
+| ---: | ---: | --- | ---: |
+| 84 | 4,096 | 2× paths | 505 s (8.4 min) |
+| 84 | 8,192 | 4× paths | 1,010 s (16.8 min) |
+| 1,000 | 2,048 | 1,000/84× similarly structured trades | 3,007 s (50.1 min) |
+
+These projections assume constant marginal work and unchanged process and
+output configuration; initialization costs, valuation complexity, netting,
+cache reuse, memory pressure and native parallelism can change actual
+scaling. The separate synthetic INGOT AAD and compressed books have
+different economics and outputs; no native speed ratio is inferred from
+their timings.
+
+### Illustrative full-rerun versus AAD extrapolation
+
+For a central-bump calculation with a base plus two independent full CLI
+runs per factor, the hypothetical total is `(1 + 2F) × forward time`.
+Using the observed 2,048-path times:
+
+| Factor count | Independent full runs | ORE naive serial time | INGOT naive serial time |
+| ---: | ---: | ---: | ---: |
+| 22 | 45 | 3.16 h | 10.05 min |
+| 100 | 201 | 14.10 h | 44.88 min |
+
+Actual sensitivity implementations can reuse affected dependencies,
+parallelize, or have different risk scope, so these are not measured
+sensitivity engine times. Separately, the [frozen-model AAD benchmark](aad-multicurrency-performance.md)
+measured 100 synthetic IRS/FX forwards, 1,024 paths, 58 dates:
+80.793s for 22 independently bumped market axes versus 1.112s for AAD,
+with NPV/CVA/DVA sensitivities reconciled. A 1,000-trade, five-currency,
+2,048-path, 243-date synthetic book took 11.276s forward and 35.346s for
+all 66 gradients including setup, a 3.1346× multiplier. Applying that
+multiplier to the 84-swap CLI time gives an illustrative 42.0s at 22 axes
+**if** an equivalent supported AAD scope and cost ratio were achievable.
+This is not an observed runtime, does not assert AAD support for the mixed
+CCS XML portfolio, and does not extrapolate AAD cost to 100 factors.
+Native ORE itself implements computation-graph AAD and has a prototype
+CVA sensitivity example at the pinned source revision
+(`Examples/Performance/run_cvasensi.py` and `ore_cvasensi.ipynb`). Its AAD
+route was **not** timed here. Do not compare this hypothetical figure
+directly against actual ORE risk or AAD performance.
+
 ## Streaming the large CLI reports
 
 Dense computation is only one memory cost. The first depth-one CCS and linear

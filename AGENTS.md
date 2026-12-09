@@ -66,7 +66,7 @@ Source-specific modules still present outside the adapter layer are migration de
 - `tests/fixtures/`: immutable raw inputs and synthetic test data; never imported by production.
 - `tests/oracle_records/`: historical comparison evidence only, never runtime inputs; do not overwrite records to make tests pass.
 - `scripts/`: developer CLI tools, benchmarking and isolated validation harnesses; no alternative valuation implementation.
-- `notebooks/`: runnable educational demonstrations of the public workflow; no reference output dependency, explanatory equations and intermediate values. Use INGOT first.
+- `notebooks/`: runnable educational demonstrations of the public workflow; no reference output dependency, explanatory equations and intermediate values. Use INGOT first. Prefer explicit keyword arguments for function calls and contract constructors wherever the API supports them; leave unavoidable positional-only or variadic APIs in their documented order. Keep multi-argument calls readable.
 - `docs/`: supported scope, mathematics/conventions, architecture, acceptance evidence and known gaps; distinguish current from intended capabilities.
 
 ## Review and merge discipline
