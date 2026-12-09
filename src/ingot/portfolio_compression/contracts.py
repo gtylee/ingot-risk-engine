@@ -10,6 +10,7 @@ import numpy as np
 
 from ingot.domain.cashflows import CashflowSpec
 from ingot.portfolio_compression.source import CompressionSource
+from ingot.portfolio_compression.incremental_totals import _VerifiedIncrementalTotals
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,8 +287,9 @@ class CompressedPortfolio:
     schedule_geometry_count: int
     identity: str = field(init=False)
     _seal: InitVar[object | None] = None
+    _incremental_totals: InitVar[_VerifiedIncrementalTotals | None] = None
 
-    def __post_init__(self, _seal):
+    def __post_init__(self, _seal, _incremental_totals):
         if _seal is not _COMPILED:
             raise ValueError("compressed portfolios must be created by prepare_compressed_portfolio")
         if not isinstance(self.source,CompressionSource) or not isinstance(self.audit,TradeBucketAudit):
@@ -306,7 +308,7 @@ class CompressedPortfolio:
                 or any(b.key.netting_set not in nets for b in self.buckets)
                 or type(self.schedule_geometry_count) is not int or self.schedule_geometry_count < 0):
             raise ValueError("compressed plan does not bind the complete original source portfolio")
-        self._validate_economics()
+        self._validate_economics(_incremental_totals)
         object.__setattr__(self, "identity", _plan_fingerprint(self))
 
     @classmethod
@@ -315,18 +317,39 @@ class CompressedPortfolio:
         return cls(source, buckets, pricing_buckets, membership, audit, netting_sets,
                    flows, payments, geometry_count, _seal=_COMPILED)
 
-    def _validate_economics(self):
-        expected = _audit_bucket_totals(self.audit,len(self.buckets))
+    @classmethod
+    def _from_verified_update(cls, source, buckets, pricing_buckets, membership, audit,
+                              netting_sets, flows, payments, geometry_count, proof):
+        return cls(source, buckets, pricing_buckets, membership, audit, netting_sets,
+                   flows, payments, geometry_count, _seal=_COMPILED, _incremental_totals=proof)
+
+    def _validate_economics(self, proof=None):
+        if proof is not None:
+            if (type(proof) is not _VerifiedIncrementalTotals
+                    or type(proof.previous) is not CompressedPortfolio
+                    or proof.source is not self.source or proof.audit is not self.audit
+                    or proof.keys != tuple(b.key for b in self.buckets)
+                    or proof.pricing_keys != tuple(b.key for b in self.pricing_buckets)
+                    or proof.membership != self.bucket_to_pricing):
+                raise ValueError("incremental coefficient evidence differs from current source audit")
+            expected = proof.contract_totals
+        else:
+            expected = _audit_bucket_totals(self.audit,len(self.buckets))
         for bucket,(constant,slope,count) in zip(self.buckets,expected,strict=True):
             if (bucket.constant,bucket.rate_slope,bucket.contribution_count) != (constant,slope,count):
                 raise ValueError("contractual bucket totals do not match the source membership audit")
-        constants = [[] for _ in self.pricing_buckets]
-        slopes = [[] for _ in self.pricing_buckets]
-        for bucket,i in zip(self.buckets,self.bucket_to_pricing,strict=True):
-            constants[i].append(bucket.constant)
-            slopes[i].append(bucket.rate_slope)
-        for bucket,a,b in zip(self.pricing_buckets,constants,slopes,strict=True):
-            if (bucket.constant,bucket.rate_slope,bucket.contract_bucket_count) != (fsum(a),fsum(b),len(a)):
+        if proof is not None:
+            pricing_expected = proof.pricing_totals
+        else:
+            constants = [[] for _ in self.pricing_buckets]
+            slopes = [[] for _ in self.pricing_buckets]
+            for bucket,i in zip(self.buckets,self.bucket_to_pricing,strict=True):
+                constants[i].append(bucket.constant)
+                slopes[i].append(bucket.rate_slope)
+            pricing_expected = tuple((fsum(a),fsum(b),len(a))
+                                     for a,b in zip(constants,slopes,strict=True))
+        for bucket,expected in zip(self.pricing_buckets,pricing_expected,strict=True):
+            if (bucket.constant,bucket.rate_slope,bucket.contract_bucket_count) != expected:
                 raise ValueError("pricing shape totals do not match contractual buckets")
         trades = self.source.portfolio.trades
         legal = tuple(dict.fromkeys((t.netting_set,t.counterparty) for t in trades))

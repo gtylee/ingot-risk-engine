@@ -28,8 +28,20 @@ _GEOMETRY_FIELDS = tuple(f.name for f in fields(SwapLeg)
                          if f.name not in {"notional", "payer", "fixed_rate", "spread"})
 
 
+def _audit_row_limit(trade_count, max_audit_bytes):
+    """Exact bytes retained by the immutable CSR buffers (not peak RSS)."""
+    if max_audit_bytes is None:
+        return None
+    if type(max_audit_bytes) is not int or max_audit_bytes <= 0:
+        raise ValueError("compression audit byte cap must be a positive integer")
+    available = max_audit_bytes - 8 * (trade_count + 1)
+    if available < 0:
+        raise ValueError("compression audit byte cap exceeded")
+    return available // 28
+
+
 class _Compiler:
-    def __init__(self, source):
+    def __init__(self, source, *, max_audit_bytes=None):
         self.source = source
         self.asof = source.context.asof
         self.discounts = source.market_configuration.discount_curves
@@ -46,6 +58,7 @@ class _Compiler:
         self.constants = array('d')
         self.slopes = array('d')
         self.fx_payment_dates = set()
+        self._max_rows = _audit_row_limit(len(source.portfolio.trades), max_audit_bytes)
 
     def bucket(self, key):
         found = self.bucket_ids.get(key)
@@ -56,6 +69,8 @@ class _Compiler:
         return found
 
     def contribution(self, bucket, leg, number, constant, slope):
+        if self._max_rows is not None and len(self.members) >= self._max_rows:
+            raise ValueError("compression audit byte cap exceeded")
         if not isfinite(constant) or not isfinite(slope):
             raise ValueError("source cashflow coefficients must be finite")
         self.members.append(bucket)
@@ -185,6 +200,7 @@ def _pricing_shapes(buckets):
 def prepare_compressed_portfolio(
     portfolio: Portfolio, *, context: ValuationContext,
     market_configuration: MarketConfiguration, fixings, settings: ValuationSettings = ValuationSettings(),
+    max_audit_bytes: int | None = None,
 ) -> CompressedPortfolio:
     """Resolve contractual coefficients and compact audit WITHOUT a model or paths.
 
@@ -196,7 +212,7 @@ def prepare_compressed_portfolio(
     source = CompressionSource(portfolio,context,market_configuration,fixings,settings)
     if settings.include_settlement_date_flows or settings.use_at_par_coupons_trades:
         raise UnsupportedAnalyticsError("compression requires indexed term and ex-payment native marks")
-    compiler = _Compiler(source)
+    compiler = _Compiler(source, max_audit_bytes=max_audit_bytes)
     for trade in portfolio.trades:
         compiler.add(trade)
     if not compiler.keys:
