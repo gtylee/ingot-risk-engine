@@ -18,15 +18,21 @@ def price_lgm_fx_forward(trade: FXForward, settlement: date,
     """Raw measure-currency marks of the two deliverable currency cashflows."""
     dates = market.paths.grid.calendar_dates
     result = np.zeros((len(dates), len(market.paths.path_ids)))
+    for row, value in iter_lgm_fx_forward_marks(trade, settlement, market, dates):
+        result[row] = value
+    return result
+
+
+def iter_lgm_fx_forward_marks(trade, settlement, market, dates):
+    """Shared deliverable-leg selection and mark arithmetic, including AAD."""
     if settlement < trade.maturity:
         raise ValueError("resolved FX settlement precedes the contractual date")
     for row, today in enumerate(dates):
         if today >= settlement:
             break
-        result[row] = (
+        yield row, (
             market.cashflow_mark(trade.bought_currency, trade.bought_amount, today, settlement)
             - market.cashflow_mark(trade.sold_currency, trade.sold_amount, today, settlement))
-    return result
 
 
 def price_lgm_fx_option(contract: FxOptionContract, market: LgmScenarioMarket,

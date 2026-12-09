@@ -14,6 +14,13 @@ from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
+def model_curve_metadata(curve):
+    """Snapshot even mutable metadata without retaining its mutable references."""
+    return tuple(repr(getattr(curve,name,None)) for name in (
+        "reference_date","day_counter","process_clock","horizon","interpolation","provenance",
+        "interpolation_knots","extrapolation_policy","forward_discontinuity_dates"))
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedCrossAssetModelPaths:
     """Matched grid, source stream, model and initial states in native order."""
@@ -60,9 +67,7 @@ class PreparedCrossAssetModelPaths:
         object.__setattr__(self,"identity",sha256(repr(identity).encode()).hexdigest())
 
     def _current_curve_receipt(self):
-        receipt=tuple((ccy,tuple(getattr(curve,name,None) for name in (
-            "reference_date","day_counter","horizon","interpolation","provenance",
-            "interpolation_knots","extrapolation_policy","forward_discontinuity_dates")),
+        receipt=tuple((ccy,model_curve_metadata(curve),
             tuple(float(curve.discount(t)) for t in self.grid.model_times))
             for ccy,curve in self.graph.spec.rate_curves)
         if any(not np.isfinite(value) or value<=0 for _,_,row in receipt for value in row):
