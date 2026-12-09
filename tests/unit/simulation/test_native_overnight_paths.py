@@ -243,3 +243,27 @@ def test_negative_rates_two_overnight_legs_without_term_cashflows():
     np.testing.assert_allclose(native.exposure.raw_cube.marks.array[0].T,oracle,atol=1e-7,rtol=1e-12)
     assert native.pricing.npvs[trade.trade_id]==pytest.approx(oracle[0,0],abs=1e-7)
     _check_exposure(req,native.simulation,native.exposure,native.xva)
+
+
+def test_direct_overnight_binding_rejects_sampled_ore_grid_and_duplicate_coupon_ids():
+    from hashlib import sha256
+    from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
+    from ingot.native_scenarios import _bindings
+    from tests.unit.scenario_pricing.test_lgm_conditional_market import _market_with_moving_grid
+    req,_=_single_request()
+    book=compile_native_swap_path_book(req.portfolio.trades,req.settings,
+                                       req.market.index_conventions,allow_overnight=True)
+    market=_market(req,book.term_cashflows,{c.curve_id:c.resolve(ASOF) for c in req.market.curves},
+                   overnight_coupons=book.overnight_coupons)
+    bindings=_bindings(req,book.term_cashflows,market,overnight_coupons=book.overnight_coupons)
+    grid=ScenarioCurveGrid(("3M","6M","1Y","2Y","5Y"),"LogLinear","FlatFwd",
+                           sha256(b"overnight unsupported moving grid").hexdigest())
+    sampled,_,_=_market_with_moving_grid(grid)
+    with pytest.raises(ValueError,match="do not support sampled ORE conditional curve grids"):
+        replace(bindings,market=sampled)
+    with pytest.raises(ValueError,match="coupon identities must be unique"):
+        replace(bindings,overnight_coupons=(*bindings.overnight_coupons,bindings.overnight_coupons[0]))
+    collision=replace(bindings.overnight_coupons[0],leg_no=bindings.cashflows[0].leg_no,
+                     cashflow_no=bindings.cashflows[0].cashflow_no)
+    with pytest.raises(ValueError,match="coupon identities must be unique"):
+        replace(bindings,overnight_coupons=(collision,*bindings.overnight_coupons[1:]))

@@ -106,7 +106,8 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
     if any(not isinstance(c,OvernightPathCoupon) for c in overnight_coupons):
         raise TypeError("native LGM requires typed overnight path coupon geometry")
     live_overnight = tuple(c for c in overnight_coupons if c.pay_date > asof)
-    if len({(c.trade_id,c.leg_no,c.cashflow_no) for c in (*flows,*overnight_coupons)}) != len(flows)+len(overnight_coupons):
+    if (overnight_coupons and len({(c.trade_id,c.leg_no,c.cashflow_no) for c in (*flows,*overnight_coupons)})
+            != len(flows)+len(overnight_coupons)):
         raise ValueError("native LGM coupon identities must be unique")
     extra_payments = tuple(additional_payment_dates)
     if any(type(day) is not date for day in extra_payments):
@@ -226,6 +227,7 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
 
 
 def _bindings(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
+              market: LgmScenarioMarket, *, overnight_coupons=()) -> LgmSwapPathBindings:
     """Bind the common term ledger and optional native daily observations."""
     registry = request.market.index_conventions
     return bind_native_swap_paths(

@@ -15,6 +15,9 @@ def validate_overnight_path_source(market, coupons, observed, treatment):
         if observed:
             raise ValueError("overnight history requires compiled overnight coupons")
         return
+    if (market.conditional_curve_grid is not None or market.conditional_projection_curves
+            or market.conditional_discount_curves):
+        raise ValueError("native overnight paths do not support sampled ORE conditional curve grids")
     if treatment is not AsOfFixingTreatment.RESOLVED_AT_T0:
         raise ValueError("overnight coupons require native exact-event fixing treatment")
     if any(not isinstance(c, OvernightPathCoupon) for c in coupons):

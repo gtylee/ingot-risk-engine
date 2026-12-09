@@ -131,6 +131,8 @@ def select_native_coupon_bindings(
     """
     if not isinstance(bindings, LgmCouponPathBindings) or type(as_swaps) is not bool:
         raise TypeError("resolved coupon bindings and explicit swap selection required")
+    if isinstance(bindings,LgmSwapPathBindings) and bindings.overnight_coupons:
+        raise ValueError("term-only coupon subset cannot drop native overnight coupons")
     flows = tuple(flows)
     if not flows or any(not isinstance(row, CashflowSpec) for row in flows):
         raise ValueError("coupon subset requires nonempty compiled rows")

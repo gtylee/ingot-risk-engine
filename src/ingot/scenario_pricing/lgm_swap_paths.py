@@ -139,6 +139,10 @@ class LgmSwapPathBindings(LgmCouponPathBindings):
         flows,overnight = tuple(self.cashflows),tuple(self.overnight_coupons)
         on_history = {key:float(value) for key,value in self.overnight_observed_fixings.items()}
         validate_overnight_path_source(self.market,overnight,on_history,self.asof_fixing_treatment)
+        if overnight:
+            keys=[(c.trade_id,c.leg_no,c.cashflow_no) for c in (*flows,*overnight)]
+            if len(set(keys))!=len(keys):
+                raise ValueError("native term and overnight path coupon identities must be unique")
         if flows or overnight:
             legs: dict[str,dict[int,set[str]]] = {}
             for flow in (*flows,*overnight):
