@@ -34,8 +34,8 @@ grid supplies the exact fixing date used in the calibration report.
 - Supports self-discounting or an explicitly selected same-currency external
   discount curve; no silent substitution of the projection curve.
 - Uses native configured index, calendars, fixed and overnight periods,
-  payment conventions, spot lag, and cutoff. Native Prime is a zero-spot-lag
-  USD Federal Reserve index.
+  payment conventions, spot lag, and cutoff. Native Prime is a USD Federal Reserve
+  index with zero fixing days, distinct from the configured helper spot lag.
 - Requires strictly future fixing observations (no market fixing snapshot is
   part of this helper-curve API), explicit source rate/spread pairs, and
   positive discount factors.
@@ -72,3 +72,46 @@ after each bump. In the base and both bumped runs report values meet the same
 precision gates. The largest absolute DF movement is about 0.0006724 / 0.0005385
 in FedFunds / Prime for the fixed-rate bump, and 0 / 0.0005468 for the
 Prime-only basis bump.
+
+## Lookback, observation shift and trade cashflow proof
+
+The shared native observation kernel also supports a bounded typed all-forward
+coupon (NativeOvernightForecastSpec). QuantExt's day-based lookback shifts
+both start/end observation dates and their weights. Standard QL's unshifted
+lookback and observation-shift modes are separate: the first retains the
+contractual interest-date weights; the latter uses the shifted observation
+weights. These are identical fixing dates but different economics.
+
+An intentionally nonflat SOFR forecast over July 4, 2024 demonstrates this:
+the contractual July 3–8 period has weights (2,3)/360, while the one-business-day
+shifted observation July 2–5 uses (1,2)/360. A one-million compounded coupon
+is 958.699733 without shift and 972.505842 with shift. The native lookback
+matches the latter. All three retain the contractual accrual fraction 5/360
+and two-business-day-lag payment on July 10. A native one-period cutoff gives
+926.183175 versus QL lockout 833.495390 on the same nonflat forecast: the
+former uses the one-calendar-day forward at the cutoff boundary, not the
+previous fixing. The QL coupon receipt now exposes actual interest dates
+and accrual weights, and accepts optional nonflat discount nodes.
+
+Run scripts/validate_native_overnight_forecast.py with the same options as the
+Average OIS script for a second fresh native oracle. Eight synthetic one-leg
+swaps use the genuine Prime market inputs and include compounded/averaged
+coupons, 0/1/2-day lookback, 0/2-day cutoff, 1/2/3-day payment lag, gearing,
+spread, Presidents' Day and a nonflat curve knot. All eight native cashflow
+keys, accrual dates, payment dates, fixing dates and flow types match exactly;
+maximum amount discrepancy 3.93e-5 (native four-decimal trade report) and
+coupon/fixing rate discrepancies below 4.81e-11.
+
+Native ORE XML trade input does not parse TelescopicValueDates even though
+the QuantExt helper supports it; the trade oracle uses the full observation
+grid, while the Average OIS calibration oracle proves its own compressed
+grid. The typed native all-forward coupon is not automatically routed through
+every ORE trade, historical-accrual, or pathwise XVA adapter. Those lanes
+continue to reject unrepresented observation conventions explicitly.
+
+Finally, the native OIS market-risk par quote uses MakeOIS defaults rather
+than the curve's selected OIS helper payment/spot/calendar terms. A separate
+test constructs a source curve with semiannual fixed coupons and a five-day
+payment lag, then verifies the par quote and maturity against an independent
+QL MakeOIS construction. Neither quote nor pillar is substituted from the
+curve calibration helper.

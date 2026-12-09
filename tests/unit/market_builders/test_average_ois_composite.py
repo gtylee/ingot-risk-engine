@@ -134,3 +134,12 @@ def test_cutoff_uses_native_one_calendar_day_not_previous_fixing(tmp_path):
     assert coupon.forecast_rate(curve)==pytest.approx(expected,abs=1e-14)
     uncapped=resolve_average_ois_geometry(ASOF,replace(terms,rate_cutoff=0),"1Y","USD").overnight[0]
     assert abs(uncapped.forecast_rate(curve)-coupon.forecast_rate(curve))>.01
+
+
+
+def test_report_candidate_recognizes_composite_segment():
+    from xml.etree import ElementTree as ET
+    from ingot.adapters.report_inputs.curvebuilding_source_candidates import supports_ccs_source_recipe
+    node=ET.fromstring("<YieldCurve><Segments><Simple><Type>OIS</Type></Simple>"
+                       "<AverageOIS><Type>Average OIS</Type></AverageOIS></Segments></YieldCurve>")
+    assert supports_ccs_source_recipe(node)

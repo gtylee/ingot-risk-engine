@@ -171,3 +171,33 @@ def test_source_ois_quote_dates_and_nonfinite_values_fail_closed(tmp_path):
     config.write_text(config.read_text().replace(KEYS[-1],"IR_SWAP/RATE/EUR/20240104/1D/20340104"))
     with pytest.raises(UnsupportedInputError,match="dated OIS"):
         resolve_curve_specs(SimpleNamespace(**files),{CURVE_ID})
+
+
+def test_native_par_ois_is_distinct_from_source_calibration_helper(tmp_path):
+    from ingot.risk_factors import RiskFactorKey
+    from ingot.sensitivity.par_instruments import RateParInstrument, par_rate_and_pillar
+
+    files=source_files(tmp_path,additional_terms="<PaymentLag>5</PaymentLag>")
+    config=files["conventions_file"]
+    config.write_text(config.read_text().replace("<SpotLag>2</SpotLag>","<SpotLag>0</SpotLag>")
+                         .replace("<FixedFrequency>Annual</FixedFrequency>","<FixedFrequency>Semiannual</FixedFrequency>"))
+    spec=resolve_curve_specs(SimpleNamespace(**files),{CURVE_ID})[CURVE_ID]
+    discount=ql.FlatForward(QL_ASOF,.12,ql.Actual365Fixed())
+    curve,pillars=build_helper_curve_with_evidence(ASOF,spec,QUOTES,dependency_curves={DISC_ID:discount})
+    previous=ql.Settings.instance().evaluationDate
+    ql.Settings.instance().evaluationDate=QL_ASOF
+    try:
+        par_spec=RateParInstrument(RiskFactorKey("YIELD_CURVE",CURVE_ID,{"tenor":"5Y"}),
+            "5Y","OIS","ON","EUR","EUR-EONIA",False,
+            fixed_calendar=ql.TARGET(),fixed_tenor=ql.Period("6M"),
+            fixed_convention=ql.Following,fixed_day_count=ql.Actual360())
+        rate,pillar=par_rate_and_pillar(par_spec,QL_ASOF,discount,curve,at_par=True)
+        independent=ql.MakeOIS(ql.Period("5Y"),
+            ql.Eonia(ql.YieldTermStructureHandle(curve)),0.,
+            telescopicValueDates=True,discountingTermStructure=ql.YieldTermStructureHandle(discount))
+        assert rate==pytest.approx(independent.fairRate(),abs=1e-13)
+        assert pillar==independent.maturityDate()
+        assert abs(rate-QUOTES[KEYS[1]])>1e-4
+        assert pillar.to_date()!=pillars[1].maturity
+    finally:
+        ql.Settings.instance().evaluationDate=previous
