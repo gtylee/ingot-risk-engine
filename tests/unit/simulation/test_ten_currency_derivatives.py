@@ -211,3 +211,7 @@ def test_ten_currency_resettable_cross_foreign_shared_path_and_exact_observation
     assert all(p.update_date==key[1] for key,p in ccs.fx_reset_backfills.items())
     with pytest.raises(ValueError,match="value dates"):
         replace(comp,fx_value_dates={})
+    from datetime import timedelta
+    impossible={k:v+timedelta(days=1) for k,v in comp.fx_value_dates.items()}
+    with pytest.raises(ValueError,match="cannot follow"):
+        replace(comp,fx_value_dates=impossible)

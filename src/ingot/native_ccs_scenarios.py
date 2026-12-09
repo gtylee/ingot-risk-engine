@@ -86,8 +86,16 @@ class NativeCcsComposition:
         observed = set(pairs) - future
         if set(dates) != future or any(type(v) is not date or v < k[1] for k,v in dates.items()):
             raise ValueError("explicit FX value dates must cover every future reset")
-        if set(hist) != observed or any(not isfinite(v) or v <= 0 for v in hist.values()):
+        if set(hist) != observed or any(isinstance(v,bool) or not isfinite(v) or v <= 0 for v in hist.values()):
             raise ValueError("observed FX fixings must cover all historical/today live resets")
+        for c in self.book.contracts:
+            for f in (*c.coupons,*c.principal_events):
+                reset=f.reset_notional
+                if f.payment_date<=req.context.asof or reset is None:
+                    continue
+                key=(reset.source_fx_index,reset.fixing_date)
+                if key in dates and dates[key]>f.payment_date:
+                    raise ValueError("CCS FX value date cannot follow a reset-dependent payment")
         object.__setattr__(self,"fx_value_dates",MappingProxyType(dates))
         object.__setattr__(self,"observed_fx_fixings",MappingProxyType(hist))
         validate_credit_coverage(credit=req.credit,assignments=self.assignments,asof=req.context.asof)
