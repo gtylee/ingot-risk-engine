@@ -338,3 +338,19 @@ def test_wide_and_fx_only_book_marks_exact_and_mid_work_runtime_failure(monkeypa
     assert book.update_same_grid_trade_marks(fx_state,fx_only).paths is fx_state.paths
     with pytest.raises(TypeError,match="native source API"):
         book.SameGridMarkGeneration()
+
+
+def test_observation_lower_bound_rejects_oversized_path_axis_before_source_plan(monkeypatch):
+    request=_request()
+    state=book.prepare_same_grid_trade_marks(request)
+    huge=replace(request,scenario=replace(request.scenario,path_count=2**32-1))
+
+    def must_not_allocate(*args,**kwargs):
+        pytest.fail("a certainly over-budget request must not allocate the ordered path IDs")
+
+    monkeypatch.setattr(book,"prepare_cross_currency_source",must_not_allocate)
+    for call in (lambda: book.prepare_same_grid_trade_marks(huge,max_raw_cube_bytes=2**20),
+                 lambda: book.update_same_grid_trade_marks(state,huge,max_raw_cube_bytes=2**20)):
+        with pytest.raises(book.SameGridIncompatible,match="raw mark byte budget") as exc:
+            call()
+        assert not exc.value.geometry_compiled_trade_ids

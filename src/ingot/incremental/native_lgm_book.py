@@ -81,8 +81,8 @@ def _check_budget(max_raw_cube_bytes):
         raise ValueError("same-grid raw mark budget must be a positive integer or None")
 
 
-def _require_budget(request, grid, max_raw_cube_bytes, *, geometry_compiled_trade_ids=()):
-    total = len(request.portfolio.trades) * len(grid.calendar_dates) * request.scenario.path_count * 8
+def _require_budget(request, dates, max_raw_cube_bytes, *, geometry_compiled_trade_ids=()):
+    total = len(request.portfolio.trades) * len(dates) * request.scenario.path_count * 8
     if max_raw_cube_bytes is not None and total > max_raw_cube_bytes:
         raise SameGridIncompatible("exact trade-mark cube exceeds the same-grid raw mark byte budget",
                                    geometry_compiled_trade_ids=geometry_compiled_trade_ids)
@@ -249,12 +249,15 @@ def prepare_same_grid_trade_marks(request: CrossCurrencyLgmRequest, *,
     _check_budget(max_raw_cube_bytes)
     runtime = quantlib_runtime_identity()
     _require_scope(request)
+    # Explicit observations are a rigorous lower bound on the compiled grid.
+    # Reject a certainly oversized book before allocating the path-ID axis.
+    _require_budget(request, request.scenario.observation_dates, max_raw_cube_bytes)
     path_source = _path_source(request)
     economics = {trade.trade_id:_economics(trade) for trade in request.portfolio.trades}
     prepared, book, forwards = prepare_cross_currency_source(request)
     _require_runtime(runtime)
     compiled = tuple(trade.trade_id for trade in request.portfolio.trades if isinstance(trade, Swap))
-    _require_budget(request, prepared.grid, max_raw_cube_bytes, geometry_compiled_trade_ids=compiled)
+    _require_budget(request, prepared.grid.calendar_dates, max_raw_cube_bytes, geometry_compiled_trade_ids=compiled)
     return _evaluate(request, prepared, book, forwards, runtime_identity=runtime,
                      path_source_digest=path_source, economics=economics, previous=None,
                      geometry_compiled_trade_ids=compiled)
@@ -272,6 +275,9 @@ def update_same_grid_trade_marks(previous: SameGridMarkGeneration, request: Cros
     _check_budget(max_raw_cube_bytes)
     _require_generation(previous)
     _require_scope(request)
+    # Explicit observations are a rigorous lower bound on the compiled grid.
+    # Reject a certainly oversized book before allocating the path-ID axis.
+    _require_budget(request, request.scenario.observation_dates, max_raw_cube_bytes)
     path_source = _path_source(request)
     if path_source != previous.path_source_digest:
         raise SameGridIncompatible("native path source market, model, spots, settings or observations changed")
@@ -279,14 +285,14 @@ def update_same_grid_trade_marks(previous: SameGridMarkGeneration, request: Cros
     if (economics == {tid:source.economics for tid,source in previous.mark_sources.items()}
             and source_identity(request.market.fixings) == source_identity(previous.request.market.fixings)):
         # No event owners or geometry changed; exact same paths/mark objects.
-        _require_budget(request, previous.paths.grid, max_raw_cube_bytes)
+        _require_budget(request, previous.paths.grid.calendar_dates, max_raw_cube_bytes)
         return _publish(request, previous.paths, previous.marks, previous.mark_sources,
                         path_source_digest=path_source, runtime_identity=previous.runtime_identity,
                         previous=previous, repriced=set(), geometry_compiled_trade_ids=())
     prepared, book, forwards = prepare_cross_currency_source(request)
     _require_runtime(previous.runtime_identity)
     compiled = tuple(trade.trade_id for trade in request.portfolio.trades if isinstance(trade, Swap))
-    _require_budget(request, prepared.grid, max_raw_cube_bytes, geometry_compiled_trade_ids=compiled)
+    _require_budget(request, prepared.grid.calendar_dates, max_raw_cube_bytes, geometry_compiled_trade_ids=compiled)
     return _evaluate(request, prepared, book, forwards, runtime_identity=previous.runtime_identity,
                      path_source_digest=path_source, economics=economics, previous=previous,
                      geometry_compiled_trade_ids=compiled)
