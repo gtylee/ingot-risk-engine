@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from math import isfinite
 
 from ingot.domain.validation import _date, _finite, _positive
 from ingot.products.bond_terms import BondContract
@@ -73,6 +74,8 @@ class CallableBondContract:
     def __post_init__(self) -> None:
         if not isinstance(self.bond, BondContract):
             raise TypeError("a resolved cash bond contract is required")
+        if self.bond.has_extended_cashflows:
+            raise ValueError("callable tree requires constant-face, single-leg, non-ex-coupon cashflows")
         terms = self.bond.coupon_terms
         if terms is None or terms.fixed_rate is None:
             raise ValueError("callable tree supports only fixed-rate coupon bonds")
@@ -119,12 +122,71 @@ class HullWhiteCallableModel:
 
 
 @dataclass(frozen=True, slots=True)
+class G2CallableModel:
+    """Caller-supplied two-factor Gaussian short-rate tree parameters.
+
+    ``a`` and ``b`` are the mean-reversion speeds, ``sigma`` and ``eta``
+    the factor volatilities, and ``rho`` their instantaneous correlation.
+    The model is deliberately a parameter contract: calibration and market
+    source selection remain outside product pricing, just as for
+    :class:`HullWhiteCallableModel`.
+    """
+
+    mean_reversion_a: float
+    volatility_a: float
+    mean_reversion_b: float
+    volatility_b: float
+    correlation: float
+    time_steps: int
+
+    def __post_init__(self) -> None:
+        _positive(self.mean_reversion_a, "G2 factor-a mean reversion")
+        _positive(self.volatility_a, "G2 factor-a volatility")
+        _positive(self.mean_reversion_b, "G2 factor-b mean reversion")
+        _positive(self.volatility_b, "G2 factor-b volatility")
+        _finite(self.correlation, "G2 factor correlation")
+        if not -1.0 <= self.correlation <= 1.0:
+            raise ValueError("G2 factor correlation must lie in [-1, 1]")
+        if type(self.time_steps) is not int or self.time_steps <= 0:
+            raise ValueError("positive integer callable tree time steps required")
+
+
+CallableBondModel = HullWhiteCallableModel | G2CallableModel
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedBondExercise:
     exercise: BondExercise
     accrued_per100: float
     effective_dirty_price_per100: float
     redemption_amount: float
     coupon_paid_separately: bool
+
+
+def resolve_exercise_redemption(
+    event: BondExercise, *, accrued_per100: float, face_amount: float,
+    coupon_paid_separately: bool,
+) -> ResolvedBondExercise:
+    """Resolve explicit clean/dirty exercise money once, using the model's accrual.
+
+    Native ORE adds accrued to a clean quote, subtracts it if IncludeAccrual
+    is false (even for a dirty quote), and pays the ordinary due coupon
+    separately. A holder fee explicitly changes the redemption amount.
+    """
+    if not isinstance(event, BondExercise):
+        raise TypeError("typed bond exercise required")
+    _finite(accrued_per100, "exercise accrued_per100")
+    _positive(face_amount, "exercise face amount")
+    if type(coupon_paid_separately) is not bool:
+        raise ValueError("coupon payment status must be explicit")
+    dirty = (event.price_per100 + (accrued_per100 if event.price_type == "Clean" else 0.0)
+             - (0.0 if event.include_accrual else accrued_per100) + event.fee_per100)
+    if not isfinite(dirty) or dirty < 0.0:
+        raise ValueError("effective dirty exercise redemption must be finite and nonnegative")
+    redemption = face_amount * dirty / 100.0
+    if not isfinite(redemption):
+        raise ValueError("exercise redemption amount must be finite")
+    return ResolvedBondExercise(event, accrued_per100, dirty, redemption, coupon_paid_separately)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +207,7 @@ class CallableBondPrice:
     accrued_per100: float
     signed_stripped_bond_npv: float
     signed_embedded_option_npv: float
-    model: HullWhiteCallableModel
+    model: CallableBondModel
     valuation_method: str
     reference_curve_identity: str
     income_curve_identity: str
@@ -155,4 +217,5 @@ class CallableBondPrice:
 
 
 __all__ = ["BondExercise", "CallableBondContract", "HullWhiteCallableModel",
-           "ResolvedBondExercise", "CallableBondPrice"]
+           "G2CallableModel", "CallableBondModel", "ResolvedBondExercise",
+           "CallableBondPrice"]

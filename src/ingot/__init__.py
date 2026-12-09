@@ -11,10 +11,21 @@ from .market.native_recipe_types import DepositQuote, SwapRateQuote, NativeCurve
 from .risk_factors.native_keys import native_zero_node_factor, native_quote_factor
 from .domain.trades import CapFloorTrade, FXForward, Swap, SwapLeg
 from .domain.equity_option import EquityOptionContract
-from .products.bond_terms import BondContract, BondCreditTerms, BondPrice
+from .products.bond_terms import (
+    BondContract, BondCreditTerms, BondPrice, BondCouponLeg, BondRateStep, BondExCouponTerms,
+)
+from .cashflows.schedules import ScheduleTerms
+from .products.principal_schedule import PrincipalRepayment, PrincipalSchedule
+from .products.inflation_bond_terms import InflationBondContract, InflationBondPrice
+from .products.bond_forward_terms import BondForwardContract, BondForwardPrice
+from .products.bond_repo_terms import BondRepoContract, BondRepoPrice
+from .products.mbs_terms import (
+    MbsPoolContract, MbsPrice, MbsConstantCPR, MbsPSA, MbsRefinancingCPR,
+)
+from .market.inflation import InflationCurve, InflationSeasonality
 from .products.equity_option import EquityOptionPrice
 from .products.callable_bond_terms import (
-    BondExercise, CallableBondContract, CallableBondPrice, HullWhiteCallableModel,
+    BondExercise, CallableBondContract, CallableBondPrice, HullWhiteCallableModel, G2CallableModel,
 )
 from .products.convertible_terms import ConvertibleBondContract
 from .products.convertible_bond import ConvertibleBondPrice
@@ -22,7 +33,7 @@ from .market.convertible_bond import IssuerCreditSpreadQuote
 from .market.equity_option import EquitySpotQuote, EquityBlackVolatilityPoint
 from .market.native_product_inputs import (
     NativeProductMarketInputs, NativeBondSecuritySettings, NativeEquityMarketSelection,
-    NativeCallableBondModelSelection, NativeConvertibleSettings,
+    NativeCallableBondModelSelection, NativeConvertibleSettings, NativeMbsSecuritySettings,
 )
 from .market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
 from .portfolio_compression import (
@@ -45,4 +56,10 @@ __all__ = [
     "BondExercise", "CallableBondContract", "CallableBondPrice", "HullWhiteCallableModel",
     "ConvertibleBondContract", "ConvertibleBondPrice", "IssuerCreditSpreadQuote",
     "NativeCallableBondModelSelection", "NativeConvertibleSettings",
+    "ScheduleTerms", "BondCouponLeg", "BondRateStep", "BondExCouponTerms",
+    "PrincipalRepayment", "PrincipalSchedule", "InflationBondContract", "InflationBondPrice",
+    "InflationCurve", "InflationSeasonality", "G2CallableModel",
+    "MbsPoolContract", "MbsPrice", "MbsConstantCPR", "MbsPSA", "MbsRefinancingCPR",
+    "NativeMbsSecuritySettings",
+    "BondForwardContract", "BondForwardPrice", "BondRepoContract", "BondRepoPrice",
 ]

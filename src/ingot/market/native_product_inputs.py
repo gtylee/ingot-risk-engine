@@ -20,7 +20,12 @@ from ingot.market.equity_option import (
 from ingot.market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
 from ingot.market.convertible_bond import ConvertibleBondMarket, IssuerCreditSpreadQuote
 from ingot.products.bond_terms import BondContract, BondCreditTerms
-from ingot.products.callable_bond_terms import CallableBondContract, HullWhiteCallableModel
+from ingot.products.callable_bond_terms import CallableBondContract, CallableBondModel, G2CallableModel, HullWhiteCallableModel
+from ingot.products.inflation_bond_terms import InflationBondContract
+from ingot.products.mbs_terms import MbsPoolContract
+from ingot.products.bond_forward_terms import BondForwardContract
+from ingot.products.bond_repo_terms import BondRepoContract
+from ingot.market.inflation import InflationCurve
 from ingot.products.convertible_terms import ConvertibleBondContract
 
 
@@ -102,15 +107,29 @@ class NativeBondSecuritySettings:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeMbsSecuritySettings:
+    """Optional security-specific continuous discount spread, not OAS."""
+
+    security_id: str
+    discount_spread: float
+
+    def __post_init__(self):
+        object.__setattr__(self, "security_id", _text(self.security_id, "MBS security ID"))
+        if isinstance(self.discount_spread, bool) or not isfinite(float(self.discount_spread)):
+            raise ValueError("MBS discount spread must be finite")
+        object.__setattr__(self, "discount_spread", float(self.discount_spread))
+
+
+@dataclass(frozen=True, slots=True)
 class NativeCallableBondModelSelection:
     """Explicit fixed-bond exercise model for one identified security."""
     security_id: str
-    model: HullWhiteCallableModel
+    model: CallableBondModel
 
     def __post_init__(self):
         object.__setattr__(self, "security_id", _text(self.security_id, "security ID"))
-        if not isinstance(self.model, HullWhiteCallableModel):
-            raise TypeError("typed HullWhiteCallableModel required")
+        if not isinstance(self.model, (HullWhiteCallableModel, G2CallableModel)):
+            raise TypeError("typed HullWhiteCallableModel or G2CallableModel required")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +174,8 @@ class NativeProductMarketInputs:
     equities: tuple[NativeEquityMarketSelection, ...] = ()
     callable_models: tuple[NativeCallableBondModelSelection, ...] = ()
     convertibles: tuple[NativeConvertibleSettings, ...] = ()
+    inflation_curves: tuple[InflationCurve, ...] = ()
+    mbs_security: tuple[NativeMbsSecuritySettings, ...] = ()
 
     def __post_init__(self):
         for name, cls, identity in (
@@ -164,6 +185,8 @@ class NativeProductMarketInputs:
              lambda value: (value.spot.underlying_id, value.spot.currency)),
             ("callable_models", NativeCallableBondModelSelection, lambda value: value.security_id),
             ("convertibles", NativeConvertibleSettings, lambda value: value.issuer_spread.security_id),
+            ("inflation_curves", InflationCurve, lambda value: value.curve_id),
+            ("mbs_security", NativeMbsSecuritySettings, lambda value: value.security_id),
         ):
             values = tuple(getattr(self, name))
             if (any(not isinstance(value, cls) for value in values)
@@ -179,9 +202,11 @@ class NativeProductMarketInputs:
             raise ValueError(f"missing bond credit curve {contract.credit_curve_id!r}")
         return matches[0]
 
-    def security_for(self, contract: BondContract) -> NativeBondSecuritySettings:
+    def security_for(self, contract: BondContract, *,
+                     default_spread_on_income_curve: bool = True) -> NativeBondSecuritySettings:
         return next((row for row in self.bond_security if row.security_id == contract.security_id),
-                    NativeBondSecuritySettings(contract.security_id, 0.0))
+                    NativeBondSecuritySettings(
+                        contract.security_id, 0.0, spread_on_income_curve=default_spread_on_income_curve))
 
     def equity_for(self, contract: EquityOptionContract | ConvertibleBondContract) -> NativeEquityMarketSelection:
         matches = [row for row in self.equities if
@@ -191,7 +216,21 @@ class NativeProductMarketInputs:
             raise ValueError(f"missing equity market for {contract.underlying_id!r}")
         return matches[0]
 
-    def callable_model_for(self, contract: CallableBondContract) -> HullWhiteCallableModel:
+    def mbs_security_for(self, contract: MbsPoolContract) -> NativeMbsSecuritySettings:
+        return next((row for row in self.mbs_security if row.security_id == contract.security_id),
+                    NativeMbsSecuritySettings(contract.security_id, 0.0))
+
+    def inflation_for(self, contract: InflationBondContract) -> InflationCurve:
+        matches = [curve for curve in self.inflation_curves if curve.curve_id == contract.inflation_curve_id]
+        if len(matches) != 1:
+            raise ValueError(f"missing CPI bond inflation curve {contract.inflation_curve_id!r}")
+        curve = matches[0]
+        if (curve.kind != "ZC" or curve.index_name != contract.index_name
+                or curve.currency != contract.currency):
+            raise ValueError("CPI bond requires selected ZC inflation curve matching index and currency")
+        return curve
+
+    def callable_model_for(self, contract: CallableBondContract) -> CallableBondModel:
         matches = [row.model for row in self.callable_models
                    if row.security_id == contract.security_id]
         if len(matches) != 1:
@@ -218,6 +257,33 @@ class NativeProductMarketInputs:
             self.callable_model_for(contract)
             if ql.Period(self.security_for(contract.bond).recovery_timestep) != ql.Period("3M"):
                 raise ValueError("callable tree does not support security recovery timestep settings")
+        elif isinstance(contract, (BondForwardContract, BondRepoContract)):
+            self.validate_trade(contract.bond, market, configuration)
+            if ql.Period(self.security_for(contract.bond).recovery_timestep) != ql.Period("3M"):
+                raise ValueError("bond financing does not support security recovery timestep settings")
+            if isinstance(contract, BondForwardContract):
+                curve_id(contract.discount_curve_id, "bond forward payoff discount")
+                if not contract.bond.issue_date <= market.asof < contract.forward_maturity:
+                    raise ValueError("bond forward requires issued bond and pre-maturity valuation")
+            else:
+                index = contract.cash_leg.index_name
+                if index is not None:
+                    if index not in configuration.projection_curves:
+                        raise ValueError(f"missing repo financing projection binding for {index!r}")
+                    curve_id(configuration.projection_curves[index], "repo financing projection")
+        elif isinstance(contract, MbsPoolContract):
+            curve_id(contract.discount_curve_id, "MBS discount")
+            if contract.balance_date != market.asof:
+                raise ValueError("MBS observed balance date differs from native market asof")
+            if any(row.security_id == contract.security_id for row in self.bond_security):
+                raise ValueError("MBS uses selected MBS discount spread, not ordinary bond security settings")
+        elif isinstance(contract, InflationBondContract):
+            self.validate_trade(contract.bond, market, configuration)
+            curve = self.inflation_for(contract)
+            if curve.asof != market.asof:
+                raise ValueError("CPI bond inflation curve asof differs from native market asof")
+            if ql.Period(self.security_for(contract.bond).recovery_timestep) != ql.Period("3M"):
+                raise ValueError("CPI bond does not support security recovery timestep settings")
         elif isinstance(contract, ConvertibleBondContract):
             self.validate_trade(contract.bond, market, configuration)
             selected = self.equity_for(contract)
@@ -236,10 +302,11 @@ class NativeProductMarketInputs:
             if any(row.security_id == contract.security_id for row in self.bond_security):
                 raise ValueError("convertible uses selected issuer spread, not ordinary security spread settings")
         elif isinstance(contract, BondContract):
+            if any(row.security_id == contract.security_id for row in self.mbs_security):
+                raise ValueError("cash bonds do not use MBS discount spread settings")
             curve_id(contract.reference_curve_id, "bond reference")
             curve_id(contract.income_curve_id or contract.reference_curve_id, "bond income")
-            if contract.coupon_terms is not None and contract.coupon_terms.index_name is not None:
-                index = contract.coupon_terms.index_name
+            for index in contract.floating_indices:
                 if index not in configuration.projection_curves:
                     raise ValueError(f"missing bond projection binding for {index!r}")
                 curve_id(configuration.projection_curves[index], "bond projection")
@@ -258,4 +325,4 @@ class NativeProductMarketInputs:
 
 
 __all__ = ["NativeEquityMarketSelection", "NativeBondSecuritySettings", "NativeProductMarketInputs",
-           "NativeCallableBondModelSelection", "NativeConvertibleSettings"]
+           "NativeCallableBondModelSelection", "NativeConvertibleSettings", "NativeMbsSecuritySettings"]

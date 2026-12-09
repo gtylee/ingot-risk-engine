@@ -2,9 +2,10 @@
 
 `ingot.products.callable_bond` prices a resolved fixed-rate **cash bond** with
 full-face issuer call and/or holder put rights. This is a model-specific
-standalone product kernel using QuantLib 1.44's one-factor Hull–White short-rate
-lattice. **It is not the native ORE LGM callable-bond engine.** Hull–White
-parameters and dated reference/income market curves are supplied explicitly,
+standalone product kernel using QuantLib 1.44's one-factor Hull–White or
+two-factor G2 Gaussian short-rate lattice. **It is not the native ORE LGM
+callable-bond engine.** Model parameters and dated reference/income market
+curves are supplied explicitly,
 not calibrated. No XML or portfolio dispatcher is added by this kernel.
 
 ## Contracts
@@ -32,6 +33,11 @@ not calibrated. No XML or portfolio dispatcher is added by this kernel.
   number of time steps an explicit positive integer. The lattice incorporates
   mandatory payment/exercise dates; grid convergence is a numerical validation
   responsibility.
+- `G2CallableModel(mean_reversion_a, volatility_a, mean_reversion_b,
+  volatility_b, correlation, time_steps)` specifies the two positive factor
+  speeds, positive volatilities, correlation in [-1,1] and positive step count.
+  The native `ql.G2` model uses the same contractual tree and supplied
+  discount curve; model calibration is not implied.
 
 ## Exercise, accrual and settlement semantics
 
@@ -51,7 +57,7 @@ both figures, the effective dirty quote and monetary redemption. A coupon due
 on the exercise date is paid separately; its accrued amount is excluded from
 the strike rather than paid twice. Negative effective redemption is rejected.
 
-The Hull–White tree is fitted to the resolved bond reference discount curve,
+The Hull–White or G2 tree is fitted to the resolved bond reference discount curve,
 including any caller-specified continuous security zero-rate spread. A
 separate income curve compounds ex-settlement NPV to settlement, consistently
 with the ordinary-bond market contract. QuantLib's callable lattice removes
@@ -89,7 +95,10 @@ single issuer call, the price per 100 converges as follows (same inputs):
 | 800 | 101.9869964869 |
 
 The 400-to-800 difference is 0.0003815242 per 100 (non-monotone convergence is
-expected near a discrete exercise boundary). These tests do not claim that a
+expected near a discrete exercise boundary). An independent QL G2 instrument built from the identical raw dated
+log-linear discount knots also matches monetary NPV/settlement at 1e-7 and
+clean/dirty quotation at 1e-10 (large face, non-par redemption, short-rate
+correlation). These tests do not claim that a
 specific callable LGM original ORE XML example has reached parity. The native
 ORE C++ callable builder, QuantExt `NumericLgmCallableBondEngineBase` and
 PythonOreRunner's documented callable-bond LGM implementation are convention
@@ -110,7 +119,9 @@ not ORE XML/model calibration, XVA or sensitivity support.
 ## Scope guards
 
 The underlying must be a constant-face coupon-bearing fixed-rate bond with a
-single calendar and zero payment lag for active exercise. The tree does not
+single calendar and zero payment lag for active exercise. The wrapper rejects
+explicit amortisation, segmented/stepped coupons and ex-coupon terms rather
+than reusing a constant-face tree incorrectly. The tree does not
 support credit-risky callable dynamics/recovery, floating or zero-coupon
 callable bonds, partial exercise, contingent triggers, advance notice,
 deferred settlement, a separate cash-settled option, American rights, or

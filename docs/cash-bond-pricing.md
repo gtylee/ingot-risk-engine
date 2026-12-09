@@ -12,18 +12,28 @@ no FastRisk implementation was copied.
 
 - `BondContract` resolves identity, currency, issue and maturity, contractual
   face, signed holdings, settlement lag/calendar and redemption **per 100**,
-  with either no coupons or a constant-face `ScheduleTerms`. The coupon leg
-  must receive; position direction and quantity are separate. Principal is
-  redeemed once, not modelled as an issuance cashflow or swap principal
-  exchange. Fixed coupons, named term IBOR floating coupons and standard
-  compounded overnight coupons share the existing coupon evaluator.
+  with no coupons, a single `ScheduleTerms`, or contiguous
+  `BondCouponLeg` segments. Each can contain explicit `BondRateStep`
+  values on adjusted coupon accrual starts (fixed rate or floating spread).
+  A `PrincipalSchedule` specifies fully retiring `PrincipalRepayment`
+  entries, keeping face-reduction effective dates distinct from payment
+  dates. Ordinary coupon bonds require each reduction to match a coupon
+  accrual end and payment; arbitrary intra-period paydowns are rejected.
+  With no explicit ledger the face is redeemed once at maturity. Principal
+  is not an issuance cashflow or swap principal exchange. Fixed, term IBOR,
+  and standard compounded overnight coupons use the same shared evaluator.
+  For non-credit fixed/IBOR bonds `BondExCouponTerms` specifies a cash
+  coupon ex-date; negative settlement accrued interest is not clipped.
 - `price_bond(contract, market, projection_curve_id=..., credit=...)` takes
   `MarketInputs` with named, currency-tagged `DatedCurve` values and explicit
   historical fixings. The contractual reference yield curve discounts
   cashflows. The optional income curve compounds the value to settlement;
   absent an income identifier the reference role is used. A floating bond
-  always requires an explicit projection ID (including when the caller uses
-  the same yield curve for both roles). The curve view is the existing dated
+  requires an explicit projection ID for every floating index (including
+  when the same physical curve serves more than one role). Multi-index
+  segments use the `projection_curve_ids={index: curve_id, ...}` argument.
+  The native API uses `MarketConfiguration.projection_curves` for all such
+  segments. The curve view is the existing dated
   log-linear discount/ACT365F-or-ACT360 format, not a newly inferred curve.
 - `BondCreditTerms` binds a named `HazardRateNodes` or
   `SurvivalProbabilityNodes` curve to the contract's credit curve ID and an
@@ -45,7 +55,9 @@ which have occurred by settlement, depending on the explicit date-flow flag,
 and applies the selected income curve (and survival conditioning for credit).
 All signed monetary values include holdings. `dirty_price_per100`,
 `clean_price_per100`, and `accrued_per100` do not include holdings and are quoted
-per 100 of face, not per 100 of redemption amount. They remain defined for zero
+per 100 of outstanding face at settlement, not original face or redemption amount.
+A reduction is effective for accrual at its effective date, but reduces the
+settlement quotation denominator only at its payment date. They remain defined for zero
 holdings and become zero once face has retired at settlement. `signed_accrued_amount`
 is the monetary **settlement-date** accrued interest. Clean equals dirty minus
 accrued. For overnight accrued interest the resolved full coupon rate is
@@ -106,6 +118,11 @@ flows and survival intervals unchanged). INGOT follows the C++ date convention.
 The independent calendar-date recovery test reconciles to `1e-8` in monetary
 PV. These are synthetic same-input checks, not original ORE example acceptance.
 
+Additional independent QuantLib checks in `test_principal_bond.py` cover
+amortised and stepped fixed bonds, mixed fixed/IBOR segments, multiple term
+index projection roles, ex-coupon entitlement and negative accrued interest;
+credit recovery uses the loan's outstanding face on the coupon interval.
+
 ## Native portfolio entrypoint
 
 The general native `ingot.run(AnalyticsRequest(...))` deterministic route
@@ -119,9 +136,15 @@ under `result.pricing.bonds`.
 ## Explicit remaining boundaries
 
 No ORE XML routing, security reference-data merging, bond forward, callable
-or convertible pricing, gearing/caps/floors or in-arrears FRNs, amortisation,
-stepped coupons, ex-coupon periods, special Actual/Actual ICMA reference periods,
-indexed redemption, credit-spread-as-hazard mode, or stochastic bond exposures
-are claimed here. A new source adapter must reject unsupported legal terms
+or convertible pricing in this cash-bond kernel, gearing/caps/floors or
+in-arrears FRNs, arbitrary intra-period paydowns, zero-coupon amortisation,
+overnight or credit-risky ex-coupon periods, special Actual/Actual ICMA
+reference periods, indexed-redemption pricing in this ordinary cash-bond
+kernel, credit-spread-as-hazard mode, or stochastic bond exposures are claimed
+here. See [CPI bonds and mortgage pools](deterministic-inflation-mortgage-bonds.md)
+for separate deterministic product contracts. A new source adapter must reject unsupported legal terms
 rather than silently omit them. The ORE discounting builder has additional
 security-spread/credit-curve behaviours beyond this initial bounded kernel.
+
+For deterministic forward delivery and financing of the same cash bond, see
+[bond forwards and repo](bond-financing.md).
