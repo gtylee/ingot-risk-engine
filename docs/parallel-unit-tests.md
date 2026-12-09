@@ -92,18 +92,30 @@ For the additional eleven original raw entrypoint dispatch checks, choose
 source-only gate can take several minutes and remains opt-in, as before;
 it neither starts native ORE nor requires private source data.
 
-For an explicitly authorized native parity run, configure the separate native ORE executable and invoke pytest directly. INGOT uses its own installed Python source. The parallel runner deliberately
+For an explicitly authorized native parity run, configure the separate native ORE executable and invoke the appropriate opt-in pytest directly. The native-only smoke test below does not require the historical PythonORE source; the complete parametrized three-engine comparison does (see [validation infrastructure](validation-infrastructure.md)). INGOT uses its own installed Python source. The parallel runner deliberately
 strips `INGOT_NATIVE_ORACLE`:
 
 ```sh
 INGOT_NATIVE_ORACLE=1 INGOT_PINNED_ENGINE_SOURCE=/path/to/historical/ORE \
   INGOT_ORE_EXECUTABLE=/path/to/ORE \
-  python -m pytest tests/integration/test_native_oracle.py
+  python -m pytest tests/integration/test_native_oracle.py -k unavailable_pythonore
 ```
 
 ## Current verification checkpoint
 
-At exact `0de5f0a9acadf71504177cd5c4b0836ad3786024`, the 24-process unit run collected 2,384 outcomes across 270 modules: **2,383 passed, 1 skipped, zero failures**. Collection 4.362 seconds, execution 132.023 seconds; total **136.385 seconds**. The 180s target was met. Architecture findings zero. The longest modules were CCS paths (132.022s), CurveBuilding portfolio (90.340s), and FRA paths (61.641s), which overlap with other workers. Such durations are machine- and checkout-specific. The native oracle was disabled. Earlier timing comparisons below are historical, not reruns of this checkpoint.
+At exact production candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
+the portable 24-process unit run collected 2,861 outcomes across 300
+modules: **2,720 passed, 141 expected skips, no failures**. Collection
+4.403s, execution 136.924s; total **141.327s**, within the 180s target.
+The final validator-only candidate `5d535c6` passed its four additional
+focused checks. The optional real CPU Torch suite passed 370 tests; the
+non-native integration lane passed six, with 111 opt-in skips. Architecture
+findings were zero.
+
+The ordinary hosted CI job deliberately installs `.[test]` without Torch;
+an independent optional CPU Torch job exercises the selected AAD/backend
+tests with `.[aad,test]`. A local pass is not a hosted CI result, nor a
+native ORE parity claim.
 
 ## Historical timing evidence and target
 

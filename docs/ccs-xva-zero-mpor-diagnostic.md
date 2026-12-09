@@ -1,5 +1,7 @@
 # Original Exposure CCS XVA diagnostic
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 `ingot.adapters.report_inputs.exposure_ccs_xva.build_original_exposure_ccs_xva`
 resolves the unchanged `ore_ccs.xml`, fits its configured IR and FX baskets,
 uses the configured sample count, seed, factor order and monthly date grid, and
@@ -61,7 +63,7 @@ One fresh pinned ORE run was performed for this diagnosis using Engine commit
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`, the unchanged 1,000-path input and
 separate output directories. Its files are comparison evidence only and are
 not read by INGOT at runtime. The saved artifacts are under
-`/private/tmp/ingot-ccs-native-diagnosis-20261207-a`, including the native
+`ingot-ccs-native-diagnosis-20261207-a`, including the native
 `rawcube.csv`, scenario data and INGOT's post-expiry-fix path arrays.
 
 Native raw-cube sample numbers 1 through 1000 align with INGOT's 0-based path
@@ -245,11 +247,11 @@ matching the observed state residual. No factor, clock, Sobol, H/zeta, or
 state-transition correction is supported.
 
 The raw native state capture remains outside the repository at
-`/private/tmp/ingot-native-state-capture-20261208/native-ir-states.bin` with
+`ingot-native-state-capture-20261208/native-ir-states.bin` with
 243 dates including time zero and 1,000 paths; its `.times` companion records
 the exact process clock. No native output was added to INGOT runtime or test
 fixtures. The native full-precision log and instrumented library are under
-`/private/tmp/ore-alpha-fullprec-20261208`.
+`ore-alpha-fullprec-20261208`.
 
 The following source-configured `proRata` calibration follow-up supersedes the
 independent-alpha comparison above. The rows above remain a record of the

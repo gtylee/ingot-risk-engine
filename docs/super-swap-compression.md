@@ -118,7 +118,7 @@ The measured diverse case had 100 trades, five currencies, 20 distinct legal net
 
 ## Independent native ORE multi-leg comparator
 
-A separate optional validation harness, `scripts/validate_super_swap_ore.py`, takes an explicitly supplied synthetic ORE Examples source tree and its native executable. It stages two fresh books with identical original market, calibration, scenario, credit and netting inputs: the selected local IRS trades in one legal set, then a single multi-leg swap containing all original LegData. It rejects different currencies, counterparties, unsupported swap-level fields, duplicate report keys and unmatched reports. This checks native ORE's own economic linearity independently of INGOT's typed compression implementation; it is not an ORE XML compression integration.
+A separate optional validation harness, `scripts/validate_super_swap_ore.py`, takes an explicitly supplied synthetic ORE Examples source tree and its native executable. It stages two fresh books with identical original market, calibration, scenario, credit and netting inputs: the selected local IRS trades in one legal set, then a single multi-leg swap containing all original LegData. It rejects different currencies, counterparties, unsupported swap-level fields, duplicate report keys, unmatched reports and nonfinite numeric values. It records both staged input SHA-256 manifests, verifies that only the intentionally rewritten portfolio file differs, and binds the native executable hash. This checks native ORE's own economic linearity independently of INGOT's typed compression implementation; it is not an ORE XML compression integration.
 
 ```bash
 python scripts/validate_super_swap_ore.py \

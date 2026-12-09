@@ -1,6 +1,6 @@
 # Native Python pricing and analytics
 
-This is the feature guide for direct `ingot.run(AnalyticsRequest(...))` calls, not a description of all ORE-file routes. Those have a different, broader source scope; compare [current status](current-status.md). Start with the examples and [notebooks](../notebooks/README.md).
+This is the guide for file-free `ingot.run(AnalyticsRequest(...))` calls and the separately prepared `CompressedAnalyticsRequest` near the end. It does not describe every ORE-file route or the [explicit AAD APIs](aad-architecture.md). Those have a different, broader source scope; compare [current status](current-status.md). Start with the examples and [notebooks](../notebooks/README.md).
 
 INGOT exposes a native, in-memory pricing and analytics entrypoint. Callers
 provide typed portfolio contracts, market inputs, fixing history, selected

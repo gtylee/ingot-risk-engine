@@ -1,5 +1,7 @@
 # Original ORE Examples acceptance on `be1b549`
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 > **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
 
 The validation source is the committed original ORE tree at `bf423b2bfe863914618ff8062a28c58038a0d0ab`. The 11 selected `ore*.xml` entrypoints were staged from hash-checked raw dependencies only. The ordinary `python -m ingot` CLI ran with `INGOT_NATIVE_ORACLE` unset, `PYTHONPATH` pointing only to INGOT source, and no staged `ExpectedOutput`, cache, or PythonORE source. Recorded output was read from the pinned ORE commit only **after** the CLI finished. No native ORE executable ran.
@@ -33,14 +35,14 @@ Example 51's two NPV rows are **byte identical** to pinned `ExpectedOutput/npv.c
 
 The separate six-case raw-swap gate against pinned PythonORE `79525e96ba022b4a15893132bcf72ef634cf1c9d` passes 6/6 with 261 cashflow rows. Its largest NPV gap is `3.6103006095800083e-7` EUR against the declared `5e-7` bound. That gate does not establish PythonORE parity for Example 51 or XVA.
 
-Reproduce with `/private/tmp/pythonore-venv/bin/python` (QuantLib 1.44):
+For historical reproduction, use Python with QuantLib 1.44, set `ORE_SOURCE_ROOT` to the pinned native source, and generate the pinned inventory at the specified input location using [the inventory instructions](ore-example-coverage.md):
 
 ```bash
-env -u INGOT_NATIVE_ORACLE -u PYTHONPATH /private/tmp/pythonore-venv/bin/python -B \
-  scripts/run_ore_examples_fast.py \
-  --inventory /private/tmp/ore-examples-inventory-816ab15.json \
+env -u INGOT_NATIVE_ORACLE -u PYTHONPATH python -B \
+  scripts/run_ore_examples_fast.py --ore-root "$ORE_SOURCE_ROOT" --python "$(command -v python)" \
+  --inventory /tmp/ore-examples-inventory-final.json \
   --compare-recorded --timeout 90 \
-  --output /private/tmp/ore-examples-original-recorded-be1b549.json
+  --output /tmp/ore-examples-original-recorded-be1b549.json
 ```
 
-The inventory contains 398 original entrypoints, including 336 in its rates/FX subset. Source hashes, staged file hashes, exact commands, report schemas and keys, and per-case status are in the JSON report. The inventory artifact is `/private/tmp/ore-examples-inventory-816ab15.json`; the separate six-swap report is `/private/tmp/pythonore-six-be1b549.json`.
+The inventory contains 398 original entrypoints, including 336 in its rates/FX subset. Source hashes, staged file hashes, exact commands, report schemas and keys, and per-case status are in the JSON report. The inventory artifact is `ore-examples-inventory-816ab15.json`; the separate six-swap report is `pythonore-six-be1b549.json`.

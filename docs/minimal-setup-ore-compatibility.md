@@ -1,5 +1,7 @@
 # MinimalSetup source-clock path and recorded EUR cube compatibility
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 > **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
 
 The source-bound MinimalSetup path keeps the process and source-curve clocks
@@ -20,7 +22,7 @@ writes `NPV * FX / numeraire` into `rawcube.csv`, so the emitted cube values
 are explicitly numeraire-deflated EUR marks.
 
 The independent 50-path raw-input run was serialized to
-`/private/tmp/ingot-ore-compat-50.npz` before comparison with Git object
+`ingot-ore-compat-50.npz` before comparison with Git object
 `bf423b2b:Examples/MinimalSetup/ExpectedOutput`. Sample IDs 1–50 map to
 zero-based paths 0–49. No recorded output is read by the runtime adapter.
 
@@ -46,14 +48,14 @@ calibration and process states, while the recorded 50-path comparison still
 covers only EUR trade marks and endpoint XVA.
 
 The existing `ingot` command exposes the raw 1,000-path source route through
-an explicit compatibility option:
+an explicit compatibility option. Set `ORE_SOURCE_ROOT` to an isolated copy of the exact reviewed native source inputs (preserving the Examples layout), `REFERENCE_SOURCE_ROOT` to the reviewed reference checkout, `ORE_EXECUTABLE` to the pinned native binary and `INGOT_ROOT` to this checkout. These earlier commands preserve the historical request; current CLI incomplete status is 255:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot \
-  /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml \
+PYTHONPATH=src python -m ingot \
+  "$ORE_SOURCE_ROOT/Examples/MinimalSetup/Input/ore.xml" \
   --minimal-setup-compatibility \
-  --pinned-input /private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input \
-  --diagnostic-output /private/tmp/ingot-minimal-setup-cli
+  --pinned-input "$REFERENCE_SOURCE_ROOT/Examples/MinimalSetup/Input" \
+  --diagnostic-output /tmp/ingot-minimal-setup-cli
 ```
 
 This explicit option retains the earlier EUR-only compatibility diagnostic.
@@ -99,8 +101,8 @@ labelled `ingot_compatibility_*` files under the configured `Output` directory.
 Run it with:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot \
-  /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input/ore.xml
+PYTHONPATH=src python -m ingot \
+  "$ORE_SOURCE_ROOT/Examples/MinimalSetup/Input/ore.xml"
 ```
 
 When enabled (the pinned ORE default), the command also writes
@@ -186,32 +188,32 @@ internal numeric consistency checks pass, and native numerical acceptance is
 
 To reproduce the raw-only 1,000-path CLI run without writing into the Engine
 checkout, copy the exact source inputs into a temporary tree and run the ordinary
-one-argument CLI. Exit status 2 is expected because the full request remains
+one-argument CLI. At that historical checkpoint, exit status 2 was expected because the full request remains
 incomplete:
 
 ```sh
-RUNROOT=$(mktemp -d /private/tmp/minimal-setup-raw.XXXXXX)
+RUNROOT=$(mktemp -d /tmp/minimal-setup-raw.XXXXXX)
 mkdir -p "$RUNROOT/Examples/MinimalSetup" "$RUNROOT/Examples/Input"
-cp -a /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input \
+cp -a "$ORE_SOURCE_ROOT/Examples/MinimalSetup/Input" \
   "$RUNROOT/Examples/MinimalSetup/"
-cp /Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml \
+cp "$ORE_SOURCE_ROOT/Examples/Input/pricingengine.xml" \
   "$RUNROOT/Examples/Input/"
-PYTHONPATH=/Users/gordonlee/Documents/ingot/src \
-  /private/tmp/pythonore-venv/bin/python -m ingot \
+PYTHONPATH="$INGOT_ROOT/src" \
+  python -m ingot \
   "$RUNROOT/Examples/MinimalSetup/Input/ore.xml"
 ```
 
 The selected 11-case original-input matrix (one complete Example51 report
 contract, one MinimalSetup route with structurally validated reports but
 native acceptance pending, and nine first-blocker classifications) can be
-rerun with the preserved inventory:
+rerun with its preserved or regenerated pinned-source inventory. The historical matrix runner also assumes configured legacy reference lanes when selected; see [current test setup](parallel-unit-tests.md) for a portable gate:
 
 ```sh
 env -u INGOT_NATIVE_ORACLE -u PYTHONPATH \
-  /private/tmp/pythonore-venv/bin/python -B scripts/run_ore_examples_fast.py \
-  --inventory /private/tmp/ore-examples-inventory-816ab15.json \
+  python -B scripts/run_ore_examples_fast.py --ore-root "$ORE_SOURCE_ROOT" --python "$(command -v python)" \
+  --inventory /tmp/ore-examples-inventory-final.json \
   --timeout 90 \
-  --output /private/tmp/ore-examples-minimalsetup-report-contract-2026-12-05.json
+  --output /tmp/ore-examples-minimalsetup-report-contract-2026-12-05.json
 ```
 
 The matrix result's top-level `PASS` means the cases were classified and the
@@ -229,14 +231,14 @@ untouched. Preserve the relative `Examples` layout because simulation
 references the shared `Examples/Input/pricingengine.xml` file. For example:
 
 ```sh
-RUNROOT=$(mktemp -d /private/tmp/minimal-setup-native.XXXXXX)
+RUNROOT=$(mktemp -d /tmp/minimal-setup-native.XXXXXX)
 mkdir -p "$RUNROOT/Examples/MinimalSetup" "$RUNROOT/Examples/Input"
-cp -a /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input \
+cp -a "$ORE_SOURCE_ROOT/Examples/MinimalSetup/Input" \
   "$RUNROOT/Examples/MinimalSetup/"
-cp /Users/gordonlee/Documents/Engine/Examples/Input/pricingengine.xml \
+cp "$ORE_SOURCE_ROOT/Examples/Input/pricingengine.xml" \
   "$RUNROOT/Examples/Input/"
 cd "$RUNROOT/Examples/MinimalSetup"
-/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ORE \
+"$ORE_EXECUTABLE" \
   Input/ore.xml
 ```
 

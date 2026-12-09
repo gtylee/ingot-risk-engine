@@ -13,7 +13,15 @@ CSA, base and measure currencies. `DiscountedMarkCube` inputs are rejected.
 The adapter aggregates only the named netting set before calling the pure ledger.
 It does not create a new scenario identity or connect to CVA/DVA.
 
-The public collateral values divide the input/output boundary into eight contracts:
+The typed collateral values divide the input/output boundary into eight
+contracts. Their definitions are in cohesive modules in
+`src/ingot/collateral/`: `margin_types.py` (CSA and margin state),
+`closeout_types.py` (closeout schedules/results), `gap_types.py` (paid
+cashflows and gap accumulation), and shared checks in `_validation.py`.
+The package exports the public values. Later source-specific integration
+is documented separately in [ORE MPOR](ore-mpor-cli.md) and
+[active mixed-CSA stress](active-mixed-csa-stress.md): these are not universal
+CSA/MPOR capability.
 
 | Type | Contents and axes |
 | --- | --- |

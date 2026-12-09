@@ -135,7 +135,7 @@ mistyped fields, and the separate scenario-mark conversion contract. With
 the pinned raw source tree available, run:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest \
+PYTHONPATH=src python -m pytest \
   tests/unit/reports/test_capfloor_additional_results.py \
   tests/unit/reports/test_additional_results.py \
   tests/unit/scenario_pricing/test_capfloor_paths.py -q

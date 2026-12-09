@@ -1,5 +1,7 @@
 # Original ORE example acceptance at INGOT `816ab15`
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 > **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
 
 The source is the original ORE `Examples` Git tree at `bf423b2bfe863914618ff8062a28c58038a0d0ab`. The inventory reads committed blobs, and each execution lane stages only its hash-checked raw dependency closure. No original XML, quotes, fixings, or source portfolio was changed. No C++ ORE was run.
@@ -36,4 +38,4 @@ The existing six raw swap cases against pinned PythonORE `79525e96ba022b4a158931
 
 The largest absolute NPV gap is EUR `3.6103006095800083e-7` in `minimal_eur_swap`, versus its declared EUR `5e-7` bound. The next largest is EUR `3.017303242813796e-7` in `eur_ois_bootstrap`. The largest cashflow present-value gap is EUR `5.238689482212067e-10`, versus `1e-8`. These are the highest observed numeric gaps in the six-case report, not tolerances fitted to this run.
 
-Artifacts: `/private/tmp/ore-examples-inventory-816ab15.json`, `/private/tmp/ore-examples-fast-816ab15.json`, `/private/tmp/ore-example-51-registry-816ab15.json`, and `/private/tmp/pythonore-six-816ab15.json`.
+Artifacts: `ore-examples-inventory-816ab15.json`, `ore-examples-fast-816ab15.json`, `ore-example-51-registry-816ab15.json`, and `pythonore-six-816ab15.json`.

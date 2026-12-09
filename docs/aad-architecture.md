@@ -1,5 +1,27 @@
 # Optional float64 tensor and AAD architecture
 
+## Choose a risk calculation
+
+These are opt-in APIs, not an automatic extension of ordinary `run`.
+Use the [native AAD example](../examples/native_python_aad.py) for deterministic
+PV and physical zero-node sensitivity. Use the documented explicit
+prepared contracts for more extensive results:
+
+| Goal | Verified implementation |
+| --- | --- |
+| Smooth native NPV deltas | This guide: fixed/term-IBOR swaps, FRA, deliverable FX forwards, normal/shifted Black optionlets. |
+| Raw curve quote PV01 | This guide: bounded deposit/swap hybrid Jacobian and implicit adjoint, with rebootstrap validation. |
+| NPV, CVA/DVA physical rates and FX sensitivity | [Frozen multicurrency LGM/FX](aad-multicurrency-lgm.md), supported local IRS and deliverable FX forwards with static credit. |
+| Market-quote and model-parameter risk | Later sections here cover bounded curve-quote and ordered LGM/FX model risk; not arbitrary joint recalibration. |
+| Collateral/MPOR or physical exercise arithmetic | [Frozen-policy replay](aad-collateral-mpor.md); no policy-switch derivative claim. |
+| Source CCS physical risk | [Explicit source-bound CCS graph](aad-ore-frozen-source-ccs.md). |
+| Faster optional XML valuation | [Explicit CPU Torch forward](cli-compatibility.md#lean-ccs-containing-swap-reports), not full XML AAD. |
+
+All real Torch validation uses float64 CPU. The default installation can
+run ordinary NumPy calculations without importing Torch. Older milestone
+sections below preserve their tested scope and exact receipts rather than
+retroactively claiming every later capability.
+
 ## First implemented slice
 
 The ordinary `ingot.run(AnalyticsRequest)` path and default NumPy ORE XML

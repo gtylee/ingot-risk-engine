@@ -64,8 +64,8 @@ Reference source paths at `e2dff507c` are
 reference tests include `tests/test_lgm.py` and
 `tests/test_lgm_fx_hybrid.py`. An independent comparison matched LGM `zeta`,
 `H`, and seeded PCG64 paths exactly for 128 paths over five times. INGOT's
-local tests are in `tests/unit/simulation/test_kernels.py` and cover analytic
+local tests are in `tests/unit/simulation/test_simulation_kernels.py` and cover analytic
 transition moments, non-proportional and disjoint volatility covariance,
 reference draw order, RNG reproducibility, FX carry and volatility knots,
 measure restrictions, normalized numeraires, path axes, grid validation, and
-invalid correlations.
+invalid correlations. Separate native-coordinate coverage is in `test_sobol_bridge.py` and `test_cross_asset_lgm.py` in the same directory. The ordinary source path can use its explicitly configured Sobol bridge; the basic PCG64/MT19937 kernel is not that implementation.

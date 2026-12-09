@@ -1,6 +1,18 @@
-# External three engine validation
+# Independent native validation and historical comparisons
 
-`scripts/compare_native.py` is an opt in, external oracle runner. It starts native ORE, PythonORE, and INGOT in separate processes and gives each a fresh copy of only the fixture's `Input/` tree. Output and ExpectedOutput trees are not copied. Each run is completed before any generated report is opened for comparison. PythonORE runs from the detached source worktree `/private/tmp/pythonore-e2dff507c` at commit `e2dff507ce68d30a8f23aa067f4a7112270bf635`; the source checkout `/private/tmp/pythonorerunner-input-only-fx` remains untouched. Its `scripts/validation/native_example_coverage.py` and tests (including `tests/test_closeout_coupon_trace_diagnostic.py`) informed process isolation and diagnostic treatment; the comparison code is independent and does not reuse its key-collapse or provenance fallback behavior.
+The normal [portable fixture and unit gate](parallel-unit-tests.md)
+requires neither a native ORE executable nor a historical PythonORE checkout.
+Fresh native validation is an independent opt-in lane.
+
+`scripts/compare_native.py` starts native ORE and INGOT in separate processes,
+and attempts the separately configured historical PythonORE reference. Each
+gets a fresh copy of only the fixture's `Input/` tree. Output and
+ExpectedOutput trees are not copied. Historical PythonORE comparisons used
+commit `e2dff507ce68d30a8f23aa067f4a7112270bf635`; this source is not a runtime
+dependency or required for the native gate. The historical three-engine
+runner uses its own comparison logic, not the reference's key-collapse or
+provenance fallback. An unavailable PythonORE checkout leaves the native gate
+independent.
 
 The run manifest is parsed from every active `Analytics/Analytic` element in the raw `Input/ore.xml`. NPV and cashflow reports have declared row identities and a per-field numeric tolerance allowlist in `scripts/compare_native.py`. CSV headers must match in order. Keys must be unique and complete, row counts and identities must match, all declared numeric fields must meet tolerance, and every other field must match exactly. A newly introduced numeric report field without a declared tolerance becomes a diagnostic instead of silently passing. Unknown active analytic types are `UNSUPPORTED`.
 
@@ -13,14 +25,17 @@ The persisted swap inputs in `tests/fixtures/validation/` add two payer and two 
 Run with the installed native executable:
 
 ```sh
-INGOT_NATIVE_ORACLE=1 pytest tests/integration/test_native_oracle.py
+INGOT_NATIVE_ORACLE=1 INGOT_ORE_EXECUTABLE=/path/to/ore \
+  python -m pytest tests/integration/test_native_oracle.py -k unavailable_pythonore
 ```
 
 Or run one case directly:
 
 ```sh
 python scripts/compare_native.py --fixture tests/fixtures/minimal_eur_swap \
-  --native-ore /path/to/ore --provenance-output /tmp/minimal-eur-swap.json
+  --native-ore /path/to/ore --pythonore-root /path/to/optional/reference \
+  --pythonore-python "$(command -v python)" \
+  --provenance-output /tmp/minimal-eur-swap.json
 ```
 
-Override PythonORE paths with `--pythonore-root` and `--pythonore-python`. Reference files must never be copied under a run's `Input/` directory.
+Pass the actual historical checkout and its compatible interpreter for a three-engine comparison, or a nonexistent reference path for native-only acceptance. The complete historical parametrized pytest remains optional and expects those exact legacy outcomes. Reference files must never be copied under a run's `Input/` directory.

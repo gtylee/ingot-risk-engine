@@ -33,6 +33,7 @@ This is the design contract for all changes. It describes intended ownership, no
 | `ore_definitions/` | Parse ORE simulation, market, sensitivity and stress definitions into typed specifications | Running scenarios or computing sensitivities |
 | `market/` | Typed snapshots, configured market assembly, fixing and curve selection, market views | Special example orchestration, reports, duplicate curve maths |
 | `market_builders/` | Reusable curve/surface bootstrap recipes, dependencies and numerical diagnostics | Pinned input paths/hashes, fixture assembly and test-only checks; move source binding to adapters |
+| `numerical/` | Backend-neutral resolved numerical arithmetic, immutable curve/term geometry and graph kernels | XML, reports, alternate pricing/model implementations, implicit graph detach or backend fallback |
 | `market_graph/` | Dependency graph, cache identity, lineage and rebuild planning | Currency-specific bootstrap recipes or hidden file I/O |
 | `calibration/` | Reusable model calibration contracts, objective, solver and diagnostics | Raw source discovery, example IDs, implicit currency defaults |
 | `calibration/lgm/` | LGM model parameters, swaption targets and calibration/pricing mathematics | Source XML, portfolio orchestration or hardcoded curve IDs |

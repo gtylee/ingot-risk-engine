@@ -45,6 +45,15 @@ this page explains how the components fit together, not a parity promise.
 
 - `ingot.run(AnalyticsRequest)` is the file-free caller interface. It returns
   typed results. Unsupported requested combinations reject the whole request.
+- `ingot.run(CompressedAnalyticsRequest)` is a separate opt-in net-only
+  contract: compile immutable resolved linear portfolio coefficients once,
+  then select curves, simulation grid/model, credit and backend for evaluation.
+  It does not construct a per-trade full cube by default. It shares native
+  curve and path kernels; ordinary requests are not implicitly compressed.
+- Explicit `ingot.aad_*` / `ingot.aad` APIs differentiate the supported resolved
+  numerical contracts. QuantLib prepares and validates convention-dependent
+  geometry before the graph. Optional float64 Torch reuses numerical
+  formulas; it is not a separate pricing engine or default requirement.
 - `ingot.cli`, `engine` and `adapters/original_cli_reports` dispatch source
   capabilities from actual product/analytic/market configuration. A complete
   supported request exits zero. An explicitly incomplete source route may
@@ -65,6 +74,8 @@ this page explains how the components fit together, not a parity promise.
 | `conventions/`, `cashflows/`, `lifecycle/`, `products/`, `capfloor/` | Calendars/indices, contractual accrual/fixing/payment terms, lifecycle/option rules and product maths. |
 | `market/`, `market_builders/`, `market_graph/` | Quote-to-curve/surface build graphs, selected curve views and immutable dependency/rebuild identity. |
 | `calibration/`, `simulation/` | Fit represented source model baskets; generate ordered factor paths, measures and numeraires on explicit clocks/grids. |
+| `numerical/`, `aad*.py` | Backend-neutral arithmetic, resolved numerical geometry and explicit adjoint orchestration; no XML, duplicate models or implicit graph detach. |
+| `portfolio_compression/` | Compile reusable exact contractual linear terms; execute explicit net-only requests with validated source identities and trade drilldown. |
 | `scenario_pricing/`, `portfolio_cube.py` | Price resolved instruments on supplied scenario markets, retain marks and ledgers; compose only compatible product partitions. |
 | `exposure/`, `collateral/`, `credit/`, `funding/` | Net mark values, EPE/ENE/PFE, selected closeout/margin state, survival curves and XVA. These are separate from product price engines. |
 | `risk_factors/`, `sensitivity/` | Semantic factor identities, absolute/relative shifts, rebuild/reprice and zero-to-par conversion. |
@@ -140,12 +151,23 @@ rounding to the native storage/report boundary and serialization to the final
 report stage. One full cube should not be repeatedly expanded into Python
 scalar tuples. The exact first-wave design uses byte-owned read-only float64
 arrays with separate axes/identity and native rounding at source-specific
-storage boundaries. Do not replace exact PFE with a chunk-quantile average.
+storage boundaries. Native PFE is the half-up order statistic over the
+complete path population; do not replace it with a chunk-quantile average.
+Complete legal-net aggregation precedes clipping exposure by sign. Stream
+large outputs with their original CSV/gzip semantics, and honour explicit
+source omission controls rather than creating unrequested cube files.
+Separate net-only compression changes reduction order; its economic tests
+are not a claim of identical per-trade storage precision.
 
 [Matched benchmark receipts](performance.md) show measured improvements
 on the same 84-swap workload, including equality checks; timings and memory
 are not guarantees for other portfolios. Model calibration, pricing, reports
 and validation are measured separately.
+
+See [optional AAD](aad-architecture.md) and [net-only compression](super-swap-compression.md)
+for the supported execution contracts. They reuse curve semantics, scenario
+identity and exposure arithmetic rather than creating unrelated market,
+cube, collateral or risk domains.
 
 ## Verify changes
 

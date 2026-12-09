@@ -1,8 +1,9 @@
-# Differentiable collateral and MPOR plan
+# Differentiable frozen-policy collateral and MPOR
 
-This note describes the deliberately small first step for PyTorch/AAD around
-cash variation margin.  It is a differentiation kernel, not a second
-collateral model.
+This implemented opt-in component differentiates cash variation-margin and
+exact-date closeout arithmetic under a selected native ledger policy. It is
+not a second collateral model, a derivative across discrete switches, or a
+complete XML CSA/AAD dispatch.
 
 ## Boundary with the native ledger
 

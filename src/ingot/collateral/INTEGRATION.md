@@ -1,5 +1,12 @@
 # ORE CSA/MPOR integration boundary
 
+> **Historical integration boundary.** This note retains the original source
+> request and kernel contract. Later bounded source adapters implement the
+> selected native Symmetric MPOR workflow and active-CSA cases; see
+> [current MPOR evidence](../../../docs/ore-mpor-cli.md) and
+> [active collateral evidence](../../../docs/active-mixed-csa-stress.md).
+> The pure kernel described here does not itself become a source dispatcher.
+
 This package is a pure same-currency cash variation-margin and closeout kernel.
 It accepts exact caller-supplied event dates, raw netting-set marks, and
 explicitly accumulated gap cashflows. It does not build a market, interpolate

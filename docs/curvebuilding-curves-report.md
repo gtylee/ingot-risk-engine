@@ -1,5 +1,7 @@
 # CurveBuilding curves report coverage
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 The source is pinned ORE bf423b2bfe863914618ff8062a28c58038a0d0ab. This route reads the original raw CurveBuilding inputs and reuses the market role selector, the ORE curves request parser and grid, and existing verified Python market builders. It also uses the configured CCS source builder for selected cross-currency, tenor-basis and BMA curves, a bounded direct-zero builder, and the existing typed SpreadCDS calibration plus source-bound HazardRate and Benchmark builders. It does not use recorded reports as calculation input.
 
 ## Integration API
@@ -33,7 +35,7 @@ The pinned ORE market parser maps the fourth BMA quote-key field to `BMASwapQuot
 
 ## Fresh native OIS comparison
 
-On 2026-12-07, the original `ore_consistency_ois.xml` was run once with the pinned ORE `bf423b2bfe863914618ff8062a28c58038a0d0ab` build (ORE 1.8.15.0). It completed in 0.82 seconds. The native run used an isolated copy of the raw example; the Python comparison used a separate example tree whose eight request, portfolio, market, fixing and configuration inputs matched the pinned source byte for byte. The comparison reports are retained outside this checkout at `/private/tmp/ingot-curvebuilding-native-comparison-20261207/` and are not runtime inputs.
+On 2026-12-07, the original `ore_consistency_ois.xml` was run once with the pinned ORE `bf423b2bfe863914618ff8062a28c58038a0d0ab` build (ORE 1.8.15.0). It completed in 0.82 seconds. The native run used an isolated copy of the raw example; the Python comparison used a separate example tree whose eight request, portfolio, market, fixing and configuration inputs matched the pinned source byte for byte. The comparison reports are retained outside this checkout at `ingot-curvebuilding-native-comparison-20261207/` and are not runtime inputs.
 
 At that 7 December checkpoint, the native report had 240 rows and 37 selected columns. INGOT computed the 31 then in scope and left six inflation columns blocked. All 240 `(Tenor, Date)` pairs and the 31 in-scope column names now match native ORE. Across 7,440 compared values, 30 columns have maximum absolute difference at or below `1e-12`. One numerical gap remains:
 

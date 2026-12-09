@@ -112,6 +112,6 @@ In the repository environment with the pinned raw source snapshot available:
 
 ```bash
 PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 \
-  /private/tmp/pythonore-venv/bin/python -m pytest -q -p no:cacheprovider \
+  python -m pytest -q -p no:cacheprovider \
   tests/unit/scenario_pricing/test_original_exposure_stochastic_paths.py
 ```

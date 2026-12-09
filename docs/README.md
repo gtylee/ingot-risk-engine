@@ -2,6 +2,22 @@
 
 Use this index to navigate the implementation and its evidence. Start at the [repository README](../README.md) or [notebook journey](../notebooks/README.md) if you want to run the engine. Read [current status](current-status.md) before using a historical note as a capability claim. [Folder ownership rules](../AGENTS.md) apply to changes across all layers.
 
+## Where should I start?
+
+| What you want | Read first |
+| --- | --- |
+| Get running or try examples | [Repository README](../README.md), [notebook journey](../notebooks/README.md) |
+| Check a product/analytic capability | [Current capability and evidence matrix](current-status.md) |
+| Use typed Python or existing XML | [Native Python](native-python-api.md), [XML CLI](cli-compatibility.md) |
+| Understand the numerical engine | [Architecture](architecture.md), [developer walkthrough](developer-walkthrough.md) |
+| Compute adjoint risk or large net-only analytics | [AAD](aad-architecture.md), [compression](super-swap-compression.md) |
+| Reproduce a benchmark or validate changes | [Performance](performance.md), [test suites](parallel-unit-tests.md), [architecture gate](architecture-gates.md) |
+
+The detailed notes below include historical checkpoints and diagnostic
+comparisons with their original scopes. They are not an alternative feature
+list. The [third-party attribution](third-party/README.md) covers the retained
+source fixture.
+
 ## Start here
 
 These explain the current supported use, API and engineering workflow.
@@ -14,7 +30,7 @@ These explain the current supported use, API and engineering workflow.
 - [Performance: matched workload, not a marketing speed claim](performance.md)
 - [Test suites and parallel runs](parallel-unit-tests.md)
 - [Automated architecture gate](architecture-gates.md)
-- [External three engine validation](validation-infrastructure.md)
+- [Independent native validation and historical comparisons](validation-infrastructure.md)
 
 ## Optional tensor and adjoint risk
 
@@ -115,7 +131,6 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 - [Original FX, cap/floor and FRA source-bound LGM XVA](exposure-linear-lgm-xva.md)
 - [Source-selected heterogeneous conditional portfolio marks](heterogeneous-exposure-marks.md)
 - [Standalone funding kernel](funding-kernel.md)
-- [Collateral value objects](collateral-types.md)
 - [Discrete cash variation margin and closeout](collateral-mechanics.md)
 - [Trade lifecycle replay](trade-lifecycle.md)
 - [Synthetic lifecycle to MPOR bridge](lifecycle-mpor-adapter.md)
@@ -126,6 +141,7 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 - [Bounded raw EUR named-index XVA](raw-named-index-xva.md)
 - [Ordinary exposure and credit for stochastic GBP/USD forward](raw-stochastic-fx-credit.md)
 - [Active CSA + MPOR on a mixed CCS/IRS book](active-csa-mixed-swap-validation.md)
+- [Active CSA stress on heterogeneous rates/FX books](active-mixed-csa-stress.md)
 - [Original Exposure CCS XVA diagnostic](ccs-xva-zero-mpor-diagnostic.md)
 - [Original Exposure CCS CLI publication](ccs-cli-original-publication.md)
 - [Mixed cap/floor and term IRS: common calibrated paths](mixed-capfloor-xva.md)
@@ -160,6 +176,7 @@ Independent input-only runs; numbers are tied to the documented sources and anal
 - [Broader mixed rates/optionlet and money-market source books](tough-capfloor-fra-books.md)
 - [Larger novel mixed swap portfolio: independent ORE evidence](tough-swap-portfolio-validation.md)
 - [Mixed near-offset gross exposure stress](gross-offset-portfolio-stress.md)
+- [Numerical edge stress: covariance and deep option tails](numerical-edge-stress.md)
 - [PythonORE and INGOT raw EUR swap XVA comparison](pythonore-ingot-xva.md)
 
 ## Original MinimalSetup development history
@@ -199,4 +216,3 @@ These retain earlier results and design decisions rather than replacing them wit
 - [Original ORE example acceptance at INGOT `816ab15`](ore-example-acceptance-816ab15.md)
 - [Original ORE Examples acceptance on `be1b549`](ore-example-acceptance-be1b549.md)
 - [Report and source-adapter inventory](reports-layer-inventory.md)
-- [Historical native API convergence task](native-python-api-convergence.md)

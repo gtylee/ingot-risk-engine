@@ -1,9 +1,11 @@
 # MinimalSetup recorded cube comparison
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 > **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
 
 The existing 50-path diagnostic was run and serialized to
-`/private/tmp/ingot-minimal-50-before-expected.npz` and its companion JSON
+`ingot-minimal-50-before-expected.npz` and its companion JSON
 before reading any recorded output. The pinned native files were then read
 from Git object `bf423b2b:Examples/MinimalSetup/ExpectedOutput/` using
 `git show`. No recorded output is loaded by the pricing modules or used to

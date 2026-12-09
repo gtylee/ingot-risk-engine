@@ -2,12 +2,12 @@
 
 > **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
 
-Run from the local INGOT checkout with QuantLib 1.44 installed:
+From the INGOT checkout with QuantLib 1.44 installed, set `ORE_SOURCE_ROOT` and `REFERENCE_SOURCE_ROOT` to the exact reviewed native and historical reference checkouts. Run:
 
 ```bash
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot.adapters.scenario_inputs.minimal_setup_xva \
-  /Users/gordonlee/Documents/Engine/Examples/MinimalSetup/Input \
-  /private/tmp/pythonore-e2dff507c/Examples/MinimalSetup/Input \
+PYTHONPATH=src python -m ingot.adapters.scenario_inputs.minimal_setup_xva \
+  "$ORE_SOURCE_ROOT/Examples/MinimalSetup/Input" \
+  "$REFERENCE_SOURCE_ROOT/Examples/MinimalSetup/Input" \
   --paths 512 --seed 42 --run-id minimal-source-512
 ```
 
