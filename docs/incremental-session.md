@@ -79,9 +79,10 @@ scoped stages:
 | Ordinary pricing, raw deposit/swap quote recipes or dated curves | Physical curve dependency cache; calibrated recipe changes invalidate their dependency closure. Every applicable helper geometry receipt is still checked. |
 | Ordinary pricing, native local swaps and selected credit-free fixed/term bonds | Existing compiled trade dependency geometry, local price and reporting conversion. The dependency-geometry count for bonds does not include private schedule compilation within a new native bond price. Cashflow-report selection is applied after pricing. |
 | Native cross-currency local term swap/FX static XVA, compatible portfolio edit | Existing exact paths; reprice only changed signed trade marks (including additions), reuse unchanged row owners, and rebuild affected *complete legal-net* profiles and static credit. |
+| Native cross-currency local term swap/FX static XVA, supported historical fixing-only edit | Identical paths and retained compiled coupon ledger. Rebind only swaps actually consuming changed history; an unused observation updates the source receipt without pricing work. Missing required history fails atomically. |
 | Native cross-currency static XVA, credit-only edit | Identical paths, raw/deflated marks and exposure profiles; reintegrate only changed static-credit netting rows. |
 | Exact PFE quantile-only change | Identical paths and marks; recompute net PFE profiles, reusing CVA/DVA where deflated EPE/ENE and credit inputs remain unchanged. |
-| Market, model, spot, fixing source, settings or changed event/role grid; unsupported same-grid products or missing retained generation | Explicit full existing path valuation and ordered net aggregation. Reseed a compatible generation where possible; the exact phase-one credit-only lane remains available for supported cold products outside the same-grid cache. |
+| Market curves/roles, model, spot, unsupported fixing policy, settings or changed event/role grid; unsupported same-grid products or missing retained generation | Explicit full existing path valuation and ordered net aggregation. Reseed a compatible generation where possible; the exact phase-one credit-only lane remains available for supported cold products outside the same-grid cache. |
 | Other ordinary supported cold analytics/products | Full existing native run with an explicit reason; no selective-reuse claim. |
 
 Identical path **objects**, full effective dated event grid, model/curve role
@@ -107,13 +108,21 @@ static-credit reintegration; each adapter must prove its own dependency
 closure and cold parity. The provided native adapter emits observed curve nodes/bootstraps, helper
 geometry receipts, trade dependency preparation, local pricing and reporting
 conversion, or actual path generation, whole coupon-book compilation,
-recomputed/reused trade and deflated rows, dense public cube assembly,
+recomputed/reused trade and deflated rows, immutable block cube assembly,
 affected/reused net profiles and credit-integration counts as applicable.
 An amendment/add/delete conservatively recompiles and validates the
 complete current swap coupon ledger before pricing only the changed trades:
 this is not incremental schedule construction. Pure credit, legal-net
 reassignment, order-only and PFE-quantile changes with identical economics
-need no coupon compilation. The standalone deterministic cross-currency PV
+need no coupon compilation. A fixing-only edit on this explicit dated-curve
+source retains the compiled term cashflow rows and their consumed-fixing
+dependency receipt. The retained full source grid and role ledger are
+rechecked, and the actual native projection binder checks newly observed
+values for affected contracts. No calibration or curve bump can
+take this shortcut. Historical dates are eligible; as-of observations are
+eligible only under the historical-today fixing policy. Future-dated
+history is malformed market data and rejected. A simultaneous economic
+trade edit can require the full coupon-book validation. The standalone deterministic cross-currency PV
 stage is separate from these stochastic mark updates. An explicit `IncrementalFallback` executes cold on
 a source outside its reuse scope. Other exceptions roll back; they are not
 silently swallowed. Any completed candidate-stage work discarded before a
@@ -150,24 +159,34 @@ concurrent QuantLib global-state safety.
 
 ### Same-grid storage and full-cube compatibility
 
-The mark cache keeps independent current immutable float64 trade rows, in
-addition to the ordinary public contiguous raw and once-deflated cubes.
-Unchanged row owners can be reused across an edit. Those rows and both
-public cube payloads are included in the session artifact budget; this is
-not the separate net-only compression representation. Rebuilding a changed
-public full cube still copies its rows, even when most mark arithmetic is
-reused. Retention can therefore cost up to three raw payloads plus paths,
-profiles and metadata.
+The mark cache and the public raw cube now share the same immutable
+float64 trade-row owners. Deflated rows have their own immutable owners
+and are calculated once for each changed trade. A changed cube builds
+only a new ordered row index: untouched rows are not copied. The current
+ordinary result still has every trade, path and date, not just net
+aggregates. The session's retention budget charges shared owners once,
+approximately two raw payloads plus paths, profiles and metadata rather
+than three separate copies.
 
-The adapter's positive `same_grid_max_cube_bytes` (default 512 MiB) is a
-conservative additional dense cube/copy workspace gate for this reuse
-lane. It preflights one-fifth of that budget against the exact raw mark size
-before pricing (and checks the explicit observation lower bound before
-allocating the path axis). The independent netting stage validates the
-actual additional cube workspace estimate. This is not a total RSS cap
-or a limit on ordinary native cold valuation. The separate session budget
-(default 64 MiB) controls what can be retained after calculation; if no
-compatible state fits, the next edited source is a full fallback. Large
+The public shape and values remain the same. Asking explicitly for
+`exposure.raw_cube.marks.array` or
+`exposure.deflated_cube.values.array` materializes a fresh read-only
+contiguous `[trade, path, date]` NumPy array; it is not cached. Equality,
+canonical payload fingerprints, receipt validation, retention and
+affected-net aggregation use bounded row views instead. A caller that
+requests the entire cube or a legacy dense report pays that cost
+separately; update-only timings exclude those explicit inspections.
+Caller-held prior results remain valid immutable values, but the
+session itself does not retain old generations.
+
+The adapter's positive `same_grid_max_cube_bytes` (default 512 MiB)
+separately bounds the total logical raw-mark payload before pricing
+(including the explicit observation lower bound before allocating the
+path axis), and the net stage's additional changed-row and aggregation
+workspace. It is not a process RSS limit or a cap on ordinary native cold
+valuation. The separate session retention budget (default 64 MiB) controls
+what can be retained after calculation. If compatible state does not
+fit, the next edit falls back to a complete native calculation. Large
 books require deliberately chosen bounds.
 
 Affected legal nets are recomputed in the full existing ordered native
@@ -191,15 +210,20 @@ changes a trade-reporting result into a compressed net-only result.
 ## Verification
 
 The tests compare seeded source edits with fresh native cold runs at every
-successful state. A separate 20-step same-grid sequence includes near-offset
+successful state. A separate 24-step same-grid sequence includes near-offset
 add/amend/delete, legal-net move, combined trade/credit edits, canonical
-ordering, quantile-only update, no-op, a new and removed final contractual
-event inside the observation horizon, FX spot/seed/market changes, two
-failed updates (including credit survival-horizon failure after marking),
+ordering, consumed/unused historical fixing changes, quantile-only update,
+no-op, a new and removed final contractual
+event inside the observation horizon, FX spot/seed/market changes,
+failed updates (including missing history, invalid future fixing and credit
+survival-horizon failure after marking),
 and full source restoration. A further deterministic sequence covers raw
 helper quotes and historical fixings. For the supported
 cross-currency book, raw/deflated arrays, each profile and XVA are compared
-exactly, including a near-offset book. These tests establish the session's
+exactly, including a near-offset book. Integrated tests disable block-cube dense
+materialization during real transactions and check unchanged raw and deflated
+row identity, deduplicated retention, exact logical digests, and actual
+legacy native cube serializers on their native-rounded data. These tests establish the session's
 source and transactional mechanics for the existing native lanes. They are
 not additional product/ORE parity claims or proof of general selective performance. Additional integrated tests spy on
 actual market, geometry, local price and credit calls; they also check

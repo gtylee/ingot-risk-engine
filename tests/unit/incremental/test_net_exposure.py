@@ -86,8 +86,20 @@ def test_one_trade_change_rebuilds_only_affected_net_and_one_deflated_row(monkey
     assert len(receipt.reused_deflated_trade_ids) == len(request.portfolio.trades) - 1
     assert receipt.reaggregated_netting_sets == receipt.reintegrated_netting_sets == ("net",)
     assert receipt.reused_netting_sets == receipt.reused_credit_netting_sets == ("second",)
-    assert receipt.cube_rebuilt and receipt.cube_payload_bytes == (
-        result.exposure.raw_cube.marks.nbytes + result.exposure.deflated_cube.values.nbytes)
+    assert receipt.cube_rebuilt and receipt.cube_payload_bytes == result.book.marks[trade.trade_id].nbytes
+    assert receipt.cube_workspace_bytes >= receipt.cube_payload_bytes
+    assert not receipt.dense_materialized
+    assert receipt.cube_retained_bytes == 2 * sum(row.nbytes for row in result.book.marks.values())
+    old_raw, old_deflated = before.exposure.raw_cube.marks, before.exposure.deflated_cube.values
+    raw, deflated = result.exposure.raw_cube.marks, result.exposure.deflated_cube.values
+    for i, key in enumerate(result.book.marks):
+        assert raw.row_owner(i) is result.book.marks[key]
+        if key == trade.trade_id:
+            assert raw.row_owner(i) is not old_raw.row_owner(i)
+            assert deflated.row_owner(i) is not old_deflated.row_owner(i)
+        else:
+            assert raw.row_owner(i) is old_raw.row_owner(i)
+            assert deflated.row_owner(i) is old_deflated.row_owner(i)
     assert called["raw"] == called["deflated"] == [("net",)]
     assert len(called["credit"]) == 1 and called["credit"][0].startswith("native:net;")
     assert result.exposure.profiles["second"] is before.exposure.profiles["second"]
@@ -212,7 +224,13 @@ def test_near_offset_membership_order_and_repeated_restoration_exact():
     reordered = _update(current, reordered_request)
     assert reordered.receipt.reaggregated_netting_sets == ("net",)
     assert reordered.receipt.deflated_trade_ids == ()
-    assert reordered.receipt.cube_rebuilt
+    assert reordered.receipt.cube_rebuilt and reordered.receipt.cube_payload_bytes == 0
+    assert not reordered.receipt.dense_materialized
+    old_positions = {key: i for i, key in enumerate(current.book.marks)}
+    for i, key in enumerate(reordered.book.marks):
+        assert reordered.exposure.raw_cube.marks.row_owner(i) is current.book.marks[key]
+        assert reordered.exposure.deflated_cube.values.row_owner(i) is (
+            current.exposure.deflated_cube.values.row_owner(old_positions[key]))
     assert reordered.exposure.profiles["second"] is base.exposure.profiles["second"]
     _assert_cold(reordered)
 

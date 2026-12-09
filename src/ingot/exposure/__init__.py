@@ -1,6 +1,7 @@
 """Pure exposure and unilateral CVA/DVA kernels on immutable synthetic cubes."""
 
 from .pfe import native_pfe_order_statistic, native_pfe_rank
+from .array_storage import BlockFloat64Array, Float64Array
 from .kernels import (
     CreditInputs,
     DeflatedExposureProfiles,
@@ -19,6 +20,7 @@ from .kernels import (
 )
 
 __all__ = [
+    "BlockFloat64Array", "Float64Array",
     "CreditInputs", "DeflatedExposureProfiles", "DiscountedMarkCube", "ExposureProfiles", "NettingAssignments",
     "NumerairePaths", "TradeMarkCube", "XvaResult", "aggregate_exposures",
     "aggregate_raw_exposures",

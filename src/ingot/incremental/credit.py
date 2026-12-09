@@ -21,7 +21,7 @@ from ingot.domain.native_analytics import (
     NativeCreditConfiguration, NativeExposureResult, NativeNettingCredit,
     NativeXvaResult,
 )
-from ingot.exposure.array_storage import Float64Array
+from ingot.exposure.array_storage import BlockFloat64Array, Float64Array
 from ingot.exposure.kernels import (
     DeflatedExposureProfiles, ExposureProfiles, compute_cva_dva,
 )
@@ -157,8 +157,8 @@ def _validate_valuation_basis(
             or not set(exposure.observations) <= set(dates)
             or exposure.grid_policy != _GRID_POLICY
             or exposure.assignments != netting_assignments(assignments)
-            or type(raw.marks) is not Float64Array
-            or type(deflated.values) is not Float64Array
+            or type(raw.marks) not in (Float64Array, BlockFloat64Array)
+            or type(deflated.values) not in (Float64Array, BlockFloat64Array)
             or xva.integration != _INTEGRATION):
         raise ValueError("credit-only valuation source, scenario, netting or integration basis differs")
     if (tuple(xva.by_netting_set) != tuple(row.netting_set for row in request.credit.netting_sets)

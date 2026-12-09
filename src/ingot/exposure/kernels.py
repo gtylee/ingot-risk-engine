@@ -14,10 +14,9 @@ from typing import Sequence
 
 import numpy as np
 
-from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
+from ingot.exposure.array_storage import BlockFloat64Array, Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
-from ingot.exposure.aggregation import exposure_profile_block, native_float32_date_batch
-from ingot.exposure.pfe import native_pfe_order_statistic
+from ingot.exposure.aggregation import aggregate_profile_arrays
 
 
 def _dates(values: Sequence[date]) -> tuple[date, ...]:
@@ -43,7 +42,7 @@ class TradeMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    marks: Float64Array
+    marks: Float64Array | BlockFloat64Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -63,8 +62,13 @@ class TradeMarkCube:
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("mark currency/clock must match scenario identity")
         object.__setattr__(self, "currency", self.currency.upper())
-        object.__setattr__(self, "marks", Float64Array.from_values(
-            self.marks, (len(ids), len(paths), len(dates)), name="marks"))
+        shape = (len(ids), len(paths), len(dates))
+        if type(self.marks) is BlockFloat64Array:
+            if self.marks.shape != shape:
+                raise ValueError(f"marks must have dimensions {shape}")
+        else:
+            object.__setattr__(self, "marks", Float64Array.from_values(
+                self.marks, shape, name="marks"))
         object.__setattr__(self, "path_ids", paths)
 
 
@@ -131,7 +135,7 @@ class DiscountedMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    values: Float64Array | NativeStoredFloat32Array
+    values: Float64Array | BlockFloat64Array | NativeStoredFloat32Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -150,9 +154,14 @@ class DiscountedMarkCube:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("discounted mark currency/clock must match scenario identity")
-        owner = NativeStoredFloat32Array if isinstance(self.values, NativeStoredFloat32Array) else Float64Array
-        object.__setattr__(self, "values", owner.from_values(
-            self.values, (len(ids), len(paths), len(dates)), name="discounted marks"))
+        shape = (len(ids), len(paths), len(dates))
+        if type(self.values) is BlockFloat64Array:
+            if self.values.shape != shape:
+                raise ValueError(f"discounted marks must have dimensions {shape}")
+        else:
+            owner = NativeStoredFloat32Array if isinstance(self.values, NativeStoredFloat32Array) else Float64Array
+            object.__setattr__(self, "values", owner.from_values(
+                self.values, shape, name="discounted marks"))
         object.__setattr__(self, "path_ids", paths)
 
 
@@ -285,7 +294,15 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
     # Each mark is divided once in float64 on aligned axes. The immutable
     # output constructor rejects overflow/nonfinite results, as before.
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        values = np.divide(cube.marks.array, numeraires.values.array[None, :, :])
+        if type(cube.marks) is BlockFloat64Array:
+            numeraire = numeraires.values.array
+            if cube.marks.transpose_rows:
+                numeraire = numeraire.T
+            rows = tuple(Float64Array.from_values(np.divide(row.array, numeraire),
+                         row.shape, name="deflated trade row") for row in cube.marks.rows)
+            values = BlockFloat64Array.from_rows(rows, transpose_rows=cube.marks.transpose_rows)
+        else:
+            values = np.divide(cube.marks.array, numeraires.values.array[None, :, :])
     return DiscountedMarkCube(cube.trade_ids, cube.dates, values,
         cube.currency, cube.clock_id, cube.path_ids, cube.identity)
 
@@ -302,43 +319,12 @@ def _aggregate_profile_values(
         raise ValueError("assignment trade_ids must exactly match cube trade_ids and order")
     if not math.isfinite(quantile) or not 0 <= quantile <= 1:
         raise ValueError("quantile must lie in [0, 1]")
-    values = (cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks).array
-    npaths, ndates = values.shape[1:]
-    # Work in small date blocks: vectorized clipping/order statistics need
-    # only one netting set's current [path,date] marks, never a second cube.
-    result = {}
-    ordered = tuple(dict.fromkeys(assignments.netting_sets))
-    if netting_sets is not None:
-        if len(set(netting_sets)) != len(netting_sets) or not set(netting_sets) <= set(ordered):
-            raise ValueError("selected nets must uniquely belong to the cube assignments")
-        ordered = tuple(ns for ns in ordered if ns in netting_sets)
-    for ns in ordered:
-        inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
-        date_batch = native_float32_date_batch(len(inds), npaths) if values.dtype == np.float32 else 16
-        epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
-        for start in range(0, ndates, date_batch):
-            stop = min(ndates, start + date_batch)
-            if values.dtype == np.float32:
-                block = (values[inds[0]:inds[0]+1, :, start:stop] if len(inds) == 1
-                         else values[inds, :, start:stop])
-                epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_block(block, quantile)
-                del block  # avoid retaining one block while allocating the next
-                continue
-            # Arbitrary double marks retain the original per-date ordered
-            # reduction, without allocating a block of copied trade marks.
-            if len(inds) == 1:
-                net = values[inds[0], :, start:stop]
-            else:
-                net = np.empty((npaths, stop - start), dtype=float)
-                for offset, d in enumerate(range(start, stop)):
-                    rows = values[inds, :, d].tolist()
-                    net[:, offset] = [sum(path) for path in zip(*rows, strict=True)]
-            epe[start:stop] = [sum(row) / npaths for row in np.maximum(net, 0.).T.tolist()]
-            ene[start:stop] = [sum(row) / npaths for row in np.maximum(-net, 0.).T.tolist()]
-            pfe[start:stop] = native_pfe_order_statistic(net, quantile, path_axis=0)
-        result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
-                                  cube.currency, cube.clock_id, cube.path_ids, cube.identity)
-    return result
+    owner = cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks
+    arrays = aggregate_profile_arrays(owner, assignments.netting_sets, quantile=quantile,
+                                      netting_sets=netting_sets)
+    return {ns: profile_type(cube.dates, epe, ene, pfe, cube.currency, cube.clock_id,
+                             cube.path_ids, cube.identity)
+            for ns, (epe, ene, pfe) in arrays.items()}
 
 
 def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,

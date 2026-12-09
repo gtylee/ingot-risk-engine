@@ -93,7 +93,8 @@ class NativeIncrementalAdapter:
 
     - Ordinary typed pricing: physical curve DAG and local trade geometry/PV.
     - Native cross-currency LGM: supported same-event-grid term/FX edits
-      reuse identical paths and unchanged trade marks, then reaggregate only
+      reuse identical paths and unchanged trade marks, including supported
+      historical fixing corrections on explicit dated curves, then reaggregate only
       affected legal nets and reintegrate affected static credit. Credit-only
       changes retain exposure; incompatible grids or other source changes
       run the complete model again. Other exact native lanes retain the
@@ -116,7 +117,7 @@ class NativeIncrementalAdapter:
         if type(self.same_grid_trade_updates) is not bool:
             raise ValueError("same_grid_trade_updates must be bool")
         if type(self.same_grid_max_cube_bytes) is not int or self.same_grid_max_cube_bytes < 1:
-            raise ValueError("same-grid public cube byte budget must be positive")
+            raise ValueError("same-grid logical raw mark and workspace byte budget must be positive")
 
     def prepare(self, snapshot: IncrementalSnapshot,
                 previous: IncrementalSnapshot | None,

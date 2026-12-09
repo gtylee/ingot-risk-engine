@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
 from ingot.market_graph.types import BuildPlan, BuildRecord, DependencyNode
+from ingot.exposure.array_storage import BlockFloat64Array, Float64Array
 
 
 class CacheInputError(ValueError):
@@ -285,17 +286,69 @@ class MarketBuildCache:
 
 
 def stable_digest(value: Any) -> str:
-    """SHA-256 of a canonical JSON-safe value, rejecting unstable objects."""
-    return sha256(_canonical_bytes(value)).hexdigest()
+    """SHA-256 of the canonical value, with bounded blocked-cube hashing."""
+    payloads = []
+    normalized = _canonical(value, payloads)
+    if not payloads:
+        # Preserve the ordinary fast source-key path and exact old encoding.
+        return sha256(_json_bytes(normalized)).hexdigest()
+    digest = sha256()
+    for chunk in _json_chunks(normalized):
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _canonical_bytes(value: Any) -> bytes:
-    normalized = _canonical(value)
-    return json.dumps(normalized, sort_keys=True, separators=(",", ":"),
+def _json_bytes(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
-def _canonical(value: Any) -> Any:
+@dataclass(frozen=True, slots=True)
+class _BlockedHexPayload:
+    owner: BlockFloat64Array
+
+
+def _json_chunks(value: Any):
+    """Encode the existing canonical JSON tree, streaming only large block bytes."""
+    if type(value) is _BlockedHexPayload:
+        yield b'"'
+        for chunk in value.owner.iter_payload_chunks():
+            yield chunk.hex().encode("ascii")
+        yield b'"'
+    elif isinstance(value, dict):
+        yield b"{"
+        for i, key in enumerate(sorted(value)):
+            if i:
+                yield b","
+            yield _json_bytes(key)
+            yield b":"
+            yield from _json_chunks(value[key])
+        yield b"}"
+    elif isinstance(value, list):
+        yield b"["
+        for i, item in enumerate(value):
+            if i:
+                yield b","
+            yield from _json_chunks(item)
+        yield b"]"
+    else:
+        yield _json_bytes(value)
+
+
+def _json_sort_key(value: Any) -> bytes:
+    # Mapping keys and set members historically sort by canonical JSON text.
+    # UTF-8 byte ordering preserves Unicode code-point ordering.
+    try:
+        return _json_bytes(value)
+    except TypeError:
+        return b"".join(_json_chunks(value))
+
+
+def _canonical_bytes(value: Any) -> bytes:
+    return _json_bytes(_canonical(value))
+
+
+def _canonical(value: Any, payloads: list | None = None) -> Any:
     if value is None or isinstance(value, (str, bool, int)):
         return value
     if isinstance(value, float):
@@ -312,23 +365,36 @@ def _canonical(value: Any) -> Any:
         return {"$datetime": value.isoformat()}
     if isinstance(value, date):
         return {"$date": value.isoformat()}
+    if type(value) is BlockFloat64Array:
+        # The block representation is an implementation detail of the same
+        # logical Float64Array. Preserve the previous type/shape/byte encoding
+        # exactly, without a dense ndarray or whole-payload hex copy in hashes.
+        if payloads is None:
+            encoded = "".join(chunk.hex() for chunk in value.iter_payload_chunks())
+        else:
+            encoded = _BlockedHexPayload(value)
+            payloads.append(encoded)
+        return {"$type": f"{Float64Array.__module__}.{Float64Array.__qualname__}",
+                "fields": {"shape": _canonical(value.shape, payloads),
+                           "_buffer": {"$bytes": encoded}}}
     if is_dataclass(value) and not isinstance(value, type):
         return {"$type": f"{type(value).__module__}.{type(value).__qualname__}",
-                "fields": {item.name: _canonical(getattr(value, item.name)) for item in fields(value)}}
+                "fields": {item.name: _canonical(getattr(value, item.name), payloads)
+                           for item in fields(value)}}
     if isinstance(value, Mapping):
         normalized = []
         for key, item in value.items():
-            normalized_key = _canonical(key)
-            key_json = json.dumps(normalized_key, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            normalized.append((key_json, normalized_key, _canonical(item)))
+            normalized_key = _canonical(key, payloads)
+            key_json = _json_sort_key(normalized_key)
+            normalized.append((key_json, normalized_key, _canonical(item, payloads)))
         normalized.sort(key=lambda item: item[0])
         return {"$map": [[key, item] for _, key, item in normalized]}
     if isinstance(value, (tuple, list)):
-        return {"$tuple" if isinstance(value, tuple) else "$list": [_canonical(item) for item in value]}
+        return {"$tuple" if isinstance(value, tuple) else "$list":
+                [_canonical(item, payloads) for item in value]}
     if isinstance(value, (set, frozenset)):
-        canonical = [_canonical(item) for item in value]
-        ordered = sorted(canonical, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":"),
-                                                        ensure_ascii=False))
+        canonical = [_canonical(item, payloads) for item in value]
+        ordered = sorted(canonical, key=_json_sort_key)
         return {"$frozenset" if isinstance(value, frozenset) else "$set": ordered}
     raise CacheInputError(f"unsupported cache value {type(value).__name__}; opaque objects cannot be content-keyed")
 

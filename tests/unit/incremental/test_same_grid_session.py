@@ -7,7 +7,7 @@ import pytest
 
 from ingot import Portfolio
 from ingot.incremental import (
-    ChangeSet, CreditChange, DiscountNodeChange, IncrementalSession,
+    ChangeSet, CreditChange, DiscountNodeChange, FixingChange, IncrementalSession,
     IncrementalSnapshot, NativeIncrementalAdapter, RequestReplacement,
     SpotChange, StageCount, StaleGenerationError, TradeChange,
 )
@@ -43,8 +43,27 @@ def _near_offset(trade, *, trade_id="near-offset"):
         for leg in trade.legs))
 
 
-def test_seeded_twenty_source_edits_exact_and_safe_path_generation():
-    original = cross_request(paths=17)
+def _source_with_historical_fixings(*, paths):
+    from ingot.native_scenarios import compile_native_swap_cashflows
+
+    request = cross_request(paths=paths)
+    original = request.portfolio.trades[0]
+    historic = replace(original, legs=tuple(
+        replace(leg, start=request.context.asof - timedelta(days=30))
+        for leg in original.legs))
+    flows = compile_native_swap_cashflows(
+        (historic,), request.settings, request.market.index_conventions)
+    keys = {(flow.index, flow.fixing_date) for flow in flows
+            if flow.index is not None and flow.fixing_date <= request.context.asof < flow.pay_date}
+    assert len(keys) == 1
+    key = next(iter(keys))
+    request = replace(_portfolio_change(request, historic),
+                      market=replace(request.market, fixings={key: .037}))
+    return request, key
+
+
+def test_seeded_mixed_source_edits_exact_and_safe_path_generation():
+    original, fixing_key = _source_with_historical_fixings(paths=17)
     session, initial = IncrementalSession.open(original, adapter=NativeIncrementalAdapter())
     _assert_cross_exact(initial.result, run_cross_currency_lgm(original))
     assert "native_same_grid_xva_generation" in initial.receipt.retained_artifacts
@@ -87,6 +106,16 @@ def test_seeded_twenty_source_edits_exact_and_safe_path_generation():
                    _portfolio_change(expected, offset), reused_paths=True, label="2 amend rate")
     assert _counts(amended)["path_marks"] == (1, 4)
 
+    # Both the original and its near-offset share a consumed historical
+    # fixing; no coupon schedule or path is recompiled for this correction.
+    corrected = replace(expected, market=replace(expected.market,
+        fixings={**expected.market.fixings, fixing_key: .044}))
+    fixed = step((FixingChange(*fixing_key, .044),), corrected,
+                 reused_paths=True, label="2a consumed fixing correction")
+    assert _counts(fixed)["path_marks"] == (2, 3)
+    assert _counts(fixed)["path_trade_geometry"] == (0, 0)
+    assert _counts(fixed)["exposure_profiles"] == (1, 0)
+
     fx = replace(original.portfolio.trades[-1], trade_id="fx-twin")
     step((TradeChange(fx.trade_id, fx),), _portfolio_change(expected, fx),
          reused_paths=True, label="3 add FX with existing events")
@@ -120,6 +149,17 @@ def test_seeded_twenty_source_edits_exact_and_safe_path_generation():
     assert _counts(combined)["exposure_profiles"] == (1, 1)
     assert _counts(combined)["credit_integration"] == (2, 0)
 
+    unused_key = (fixing_key[0], fixing_key[1] - timedelta(days=365))
+    idle_history = replace(expected, market=replace(expected.market,
+        fixings={**expected.market.fixings, unused_key: .07}))
+    old_exposure = session.result[1]
+    unused = step((FixingChange(*unused_key, .07),), idle_history,
+                  reused_paths=True, label="6a unused historical fixing")
+    assert unused.result[1] is old_exposure
+    assert _counts(unused)["path_marks"] == (0, 6)
+    assert _counts(unused)["path_trade_geometry"] == (0, 0)
+    assert _counts(unused)["exposure_profiles"] == (0, 2)
+
     reordered = replace(expected, portfolio=Portfolio(tuple(reversed(expected.portfolio.trades))))
     step((RequestReplacement(reordered),), reordered, reused_paths=True, label="7 ordered reaggregation")
 
@@ -133,6 +173,29 @@ def test_seeded_twenty_source_edits_exact_and_safe_path_generation():
     assert _counts(quantile_out)["credit_integration"] == (0, 2)
 
     step((), expected, reused_paths=True, label="10 no-op", no_op=True)
+
+    removed_history = dict(expected.market.fixings)
+    del removed_history[unused_key]
+    unused_removed = step((FixingChange(*unused_key, None),), replace(
+        expected, market=replace(expected.market, fixings=removed_history)),
+        reused_paths=True, label="10a remove unused historical fixing")
+    assert _counts(unused_removed)["path_marks"] == (0, 5)
+    assert _counts(unused_removed)["path_trade_geometry"] == (0, 0)
+
+    # A future observation is invalid as explicit historical market data.
+    # An unused today observation under historical fixing settings is
+    # valid and does not change any path or trade mark.
+    committed, result, receipt = session.snapshot, session.result, session.receipt
+    future_key = (fixing_key[0], expected.context.asof + timedelta(days=3))
+    with pytest.raises(ValueError, match="after market asof"):
+        session.update(ChangeSet(committed.generation, (FixingChange(*future_key, .064),)))
+    assert session.snapshot is committed and session.result is result and session.receipt is receipt
+    today_key = (fixing_key[0], expected.context.asof)
+    today_source = replace(expected, market=replace(expected.market,
+        fixings={**expected.market.fixings, today_key: .064}))
+    today = step((FixingChange(*today_key, .064),), today_source,
+                 reused_paths=True, label="10b historical today observation")
+    assert _counts(today)["path_marks"] == (0, 5)
 
     # Native observations bound all contractual payments. Insert a new
     # last contractual event just before the existing observation horizon.
@@ -166,6 +229,9 @@ def test_seeded_twenty_source_edits_exact_and_safe_path_generation():
     # The prior result, source, artifact and receipt survive both.
     committed, result, receipt = session.snapshot, session.result, session.receipt
     bad = _change_trade(moved, .061)
+    with pytest.raises(ValueError, match="missing historical swap fixing"):
+        session.update(ChangeSet(committed.generation, (FixingChange(*fixing_key, None),)))
+    assert session.snapshot is committed and session.result is result and session.receipt is receipt
     with pytest.raises(ValueError):
         session.update(ChangeSet(committed.generation, (
             TradeChange(bad.trade_id, bad), CreditChange(original.credit))))
@@ -202,7 +268,7 @@ def test_seeded_twenty_source_edits_exact_and_safe_path_generation():
                  label="20 restore original portfolio")
     _assert_cross_exact(final.result, initial.result)
     assert final.snapshot.source_digest == initial.snapshot.source_digest
-    assert len(results) == 20
+    assert len(results) == 24
 
 
 def test_tiny_same_grid_workspace_explicit_full_fallback_and_credit_shortcut():
@@ -340,3 +406,100 @@ def test_own_obligor_change_falls_back_and_seeds_new_compatible_generation():
     assert changed.receipt.execution == "incremental"
     assert changed.result[0] is updated.result[0]
     _assert_cross_exact(changed.result, run_cross_currency_lgm(changed.snapshot.request))
+
+
+def test_session_block_storage_never_materializes_during_update_validation_or_retention(monkeypatch):
+    from ingot.exposure.array_storage import BlockFloat64Array
+    from ingot.incremental.audit import immutable_storage_bytes, source_identity
+
+    source, fixing_key = _source_with_historical_fixings(paths=13)
+    revised = replace(source, market=replace(source.market, fixings={fixing_key: .049}))
+    cold_base = run_cross_currency_lgm(source)
+    cold_revised = run_cross_currency_lgm(revised)
+    changed_id = source.portfolio.trades[0].trade_id
+
+    def disabled(_self):
+        raise AssertionError("the incremental transaction must not materialize a dense block cube")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(BlockFloat64Array, "array", property(disabled))
+        session, opened = IncrementalSession.open(source, adapter=NativeIncrementalAdapter())
+        previous_storage = opened.result[1].raw_cube.marks
+        previous_deflated = opened.result[1].deflated_cube.values
+        assert type(previous_storage) is type(previous_deflated) is BlockFloat64Array
+
+        # All source/stage/receipt validation and retention operate on the
+        # immutable row owners; even equality/digest/hash can stay bounded.
+        assert opened.result[1] == cold_base[1]
+        assert source_identity(opened.result[1]) == source_identity(cold_base[1])
+        assert hash(previous_storage) == hash(cold_base[1].raw_cube.marks)
+        updated = session.update(ChangeSet(0, (FixingChange(*fixing_key, .049),)))
+        assert updated.result[1] == cold_revised[1]
+        assert source_identity(updated.result[1]) == source_identity(cold_revised[1])
+        assert updated.result[0] is opened.result[0]
+        assert _counts(updated)["path_trade_geometry"] == (0, 0)
+        assert _counts(updated)["path_marks"] == (1, 3)
+        generation = session._committed.artifacts["native_same_grid_xva_generation"]
+        raw = updated.result[1].raw_cube.marks
+        deflated = updated.result[1].deflated_cube.values
+        assert not generation.receipt.dense_materialized
+        for i, trade in enumerate(source.portfolio.trades):
+            owner = generation.book.marks[trade.trade_id]
+            assert raw.rows[i] is owner
+            assert immutable_storage_bytes(raw.rows[i], owner) == immutable_storage_bytes(owner)
+            unchanged = trade.trade_id != changed_id
+            assert (raw.rows[i] is previous_storage.rows[i]) == unchanged
+            assert (deflated.rows[i] is previous_deflated.rows[i]) == unchanged
+        assert updated.receipt.retained_bytes == immutable_storage_bytes(
+            session.result, session._committed.artifacts)
+        assert session.update(ChangeSet(1)).result is updated.result
+
+    # Consumers deliberately materialize only after the update. A new
+    # immutable ndarray cannot mutate the block or its earlier generation.
+    view = updated.result[1].raw_cube.marks.array
+    assert view.dtype == np.float64 and not view.flags.writeable
+    with pytest.raises(ValueError):
+        view.setflags(write=True)
+    assert view.tobytes() == cold_revised[1].raw_cube.marks.array.tobytes()
+    _assert_cross_exact(updated.result, cold_revised)
+    _assert_cross_exact(opened.result, cold_base)
+
+
+def test_projected_today_fixing_change_is_cold_and_reseeds_historical_capability():
+    source, fixing_key = _source_with_historical_fixings(paths=7)
+    source = replace(source, settings=replace(source.settings, today_fixing="projected"))
+    session, base = IncrementalSession.open(source, adapter=NativeIncrementalAdapter())
+    today = (fixing_key[0], source.context.asof)
+    updated = session.update(ChangeSet(0, (FixingChange(*today, .04),)))
+    assert updated.receipt.execution == "full_fallback"
+    assert updated.result[0] is not base.result[0]
+    assert "native_same_grid_xva_generation" in updated.receipt.retained_artifacts
+    _assert_cross_exact(updated.result, run_cross_currency_lgm(updated.snapshot.request))
+    # Historical dates still use actually observed inputs under this policy.
+    corrected = session.update(ChangeSet(1, (FixingChange(*fixing_key, .042),)))
+    assert corrected.receipt.execution == "incremental"
+    assert corrected.result[0] is updated.result[0]
+    assert _counts(corrected)["path_trade_geometry"] == (0, 0)
+    _assert_cross_exact(corrected.result, run_cross_currency_lgm(corrected.snapshot.request))
+
+
+def test_legacy_cube_serializers_explicitly_materialize_exact_block_values():
+    from ingot.exposure.array_storage import BlockFloat64Array, Float64Array
+    from ingot.reports.ore_cube import render_ore_cube_reports, render_ore_serialized_cube
+
+    source = cross_request(paths=7)
+    _, exposure, _ = run_cross_currency_lgm(source)
+    # The ORE depth-one serializers require values that have already been
+    # rounded to native binary32, unlike the ordinary float64 native result.
+    native_report_values = exposure.deflated_cube.values.array.astype(np.float32).astype(np.float64)
+    dense = replace(exposure.deflated_cube, values=Float64Array.from_values(
+        native_report_values, native_report_values.shape, name="native report reference"))
+    rows = tuple(Float64Array.from_values(row.T, row.T.shape, name="native report row")
+                 for row in native_report_values)
+    block = replace(dense, values=BlockFloat64Array.from_rows(rows, transpose_rows=True))
+    assert block.values.array.tobytes() == dense.values.array.tobytes()
+    assert render_ore_cube_reports(block, exposure.assignments) == render_ore_cube_reports(
+        dense, exposure.assignments)
+    xml = "<Simulation />"
+    assert render_ore_serialized_cube(block, scenario_generator_xml=xml) == (
+        render_ore_serialized_cube(dense, scenario_generator_xml=xml))

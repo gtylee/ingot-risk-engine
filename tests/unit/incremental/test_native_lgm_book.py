@@ -197,37 +197,95 @@ def test_historical_fixing_values_are_actual_trade_mark_dependencies_not_path_in
     counts = _spy(monkeypatch)
     req = _request()
     original = _trade(req, "swap-GBP")
-    historic = replace(original, legs=tuple(replace(leg, start=date(2024,1,4)) for leg in original.legs))
-    same = replace(historic, trade_id="same-fixing", netting_set="net")
+    historic = replace(original, legs=tuple(replace(leg, start=date(2023,10,4)) for leg in original.legs))
+    # Same index/date is consumed by distinct contractual payment dates.
+    same = replace(historic, trade_id="same-fixing", netting_set="net", legs=tuple(
+        replace(leg,payment_lag=5) if leg.leg_type=="float" else leg for leg in historic.legs))
     req = _replace_trade(req, historic)
     req = replace(req, portfolio=Portfolio((*req.portfolio.trades, same)))
     flows = compile_native_swap_cashflows((historic,),req.settings,req.market.index_conventions)
     fixing_keys = {(flow.index, flow.fixing_date) for flow in flows if flow.index is not None
                    and flow.fixing_date <= req.context.asof < flow.pay_date}
     assert fixing_keys
+    settled_keys = {(flow.index, flow.fixing_date) for flow in flows if flow.index is not None
+                    and flow.pay_date <= req.context.asof} - fixing_keys
+    assert settled_keys
     history = {key:.037 for key in fixing_keys}
     req = replace(req, market=replace(req.market, fixings=history))
     state = book.prepare_same_grid_trade_marks(req)
     _assert_cold(req,state)
     key = sorted(fixing_keys)[0]
+    first_pay = {row.pay_date for row in state.compiled_cashflows["swap-GBP"]
+                 if (row.index,row.fixing_date)==key}
+    second_pay = {row.pay_date for row in state.compiled_cashflows["same-fixing"]
+                  if (row.index,row.fixing_date)==key}
+    assert first_pay != second_pay
+    # Observe the actual compiler and affected native binder, not just a
+    # declared work counter in the reusable state.
+    from ingot import native_cross_currency as native
+    compiled, rebound = [], []
+    original_compile = native.compile_native_swap_path_book
+    original_bind = book.bind_native_swap_paths
+
+    def observe_compile(*args,**kwargs):
+        compiled.append(True)
+        return original_compile(*args,**kwargs)
+
+    def observe_bind(flows,*args,**kwargs):
+        rebound.append(tuple(dict.fromkeys(row.trade_id for row in flows)))
+        return original_bind(flows,*args,**kwargs)
+
+    monkeypatch.setattr(native,"compile_native_swap_path_book",observe_compile)
+    monkeypatch.setattr(book,"bind_native_swap_paths",observe_bind)
     changed = replace(req, market=replace(req.market, fixings={**history,key:.043}))
     counts.update(simulation=0,swap=[],fx=[],compile=0)
     updated = book.update_same_grid_trade_marks(state,changed)
     assert updated.paths is state.paths and counts["simulation"] == 0
     assert updated.repriced_trade_ids == ("swap-GBP", "same-fixing")
     assert counts["swap"] == ["swap-GBP", "same-fixing"] and not counts["fx"]
+    assert not compiled and not counts["compile"] and not updated.geometry_compiled_trade_ids
+    assert rebound==[("swap-GBP","same-fixing")]
+    assert updated.source_digest != state.source_digest
+    assert all(updated.compiled_cashflows[tid] is state.compiled_cashflows[tid]
+               for tid in updated.compiled_cashflows)
     assert updated.marks["swap-GBP"] != state.marks["swap-GBP"]
     _assert_cold(changed,updated)
     # A valid but unused older market observation affects no trade's mark.
+    settled = sorted(settled_keys)[0]
     unused = replace(changed, market=replace(changed.market, fixings={**changed.market.fixings,
-                              (key[0],date(2023,12,1)):.061}))
+                              (key[0],date(2023,9,1)):.061,settled:.027}))
+    counts.update(simulation=0,swap=[],fx=[],compile=0); compiled.clear(); rebound.clear()
     noop = book.update_same_grid_trade_marks(updated,unused)
     assert not noop.repriced_trade_ids and all(noop.marks[tid] is updated.marks[tid] for tid in noop.marks)
+    assert counts == {"simulation":0,"swap":[],"fx":[],"compile":0}
+    assert not compiled and not rebound and not noop.geometry_compiled_trade_ids
+    assert noop.source_digest != updated.source_digest and noop.request is unused
     _assert_cold(unused,noop)
+    # Restore exact original source and all values after multiple corrections.
+    counts.update(simulation=0,swap=[],fx=[],compile=0); compiled.clear(); rebound.clear()
+    restored=book.update_same_grid_trade_marks(noop,req)
+    assert restored.paths is state.paths and restored.source_digest==state.source_digest
+    assert all(restored.marks[tid]==state.marks[tid] for tid in state.marks)
+    assert restored.repriced_trade_ids==("swap-GBP","same-fixing")
+    assert not compiled and not counts["simulation"]
+    _assert_cold(req,restored)
     missing = replace(req, market=replace(req.market, fixings={}))
+    counts.update(simulation=0,swap=[],fx=[],compile=0); compiled.clear(); rebound.clear()
     with pytest.raises(ValueError, match="missing historical swap fixing"):
-        book.update_same_grid_trade_marks(state,missing)
+        book.update_same_grid_trade_marks(restored,missing)
+    assert not compiled and not rebound
+    assert counts == {"simulation":0,"swap":[],"fx":[],"compile":0}
     _assert_cold(req,state)
+    # Any simultaneous economic edit returns to the complete native compiler
+    # and binder, while still detecting every shared fixing consumer.
+    forward=_trade(changed,"fx-GBP")
+    mixed=_replace_trade(changed,replace(forward,bought_amount=forward.bought_amount*1.01))
+    counts.update(simulation=0,swap=[],fx=[],compile=0); compiled.clear(); rebound.clear()
+    mixed_state=book.update_same_grid_trade_marks(restored,mixed)
+    assert mixed_state.paths is state.paths
+    assert mixed_state.repriced_trade_ids==("swap-GBP","fx-GBP","same-fixing")
+    assert counts["simulation"]==0 and counts["compile"]==1 and len(compiled)==1
+    _assert_cold(mixed,mixed_state)
 
 
 def test_runtime_scope_source_and_budget_fail_before_simulation_or_mark_work(monkeypatch):
@@ -354,3 +412,110 @@ def test_observation_lower_bound_rejects_oversized_path_axis_before_source_plan(
         with pytest.raises(book.SameGridIncompatible,match="raw mark byte budget") as exc:
             call()
         assert not exc.value.geometry_compiled_trade_ids
+
+
+def test_observed_today_fixing_aliases_sign_zero_and_projected_policy(monkeypatch):
+    from tests.unit.numerical.test_lgm_xva_aad import request as single_request
+    counts=_spy(monkeypatch)
+    req=_request()
+    original=_trade(req,"swap-GBP")
+    today_legs=single_request("GBP",observed_today=True).portfolio.trades[0].legs
+    today=replace(original,legs=today_legs)
+    req=_replace_trade(req,today)
+    key=("GBP-LIBOR-3M",req.context.asof)
+    req=replace(req,settings=replace(req.settings,today_fixing="historical"),
+                market=replace(req.market,fixings={(key[0].lower(),key[1]):.030}))
+    assert tuple(req.market.fixings)==(key,)  # canonical alias
+    state=book.prepare_same_grid_trade_marks(req)
+    assert state.mark_sources["swap-GBP"].fixing_values==((key[0],key[1],.030),)
+    _assert_cold(req,state)
+    # Duplicate canonical source keys are invalid, rather than shadowing an
+    # observed fixing through differently cased aliases.
+    with pytest.raises(ValueError,match="duplicate fixing identity"):
+        replace(req.market,fixings={key:.031,(key[0].lower(),key[1]):.035})
+    with pytest.raises(ValueError,match="cannot be dated after"):
+        replace(req.market,fixings={(key[0],key[1]+timedelta(days=1)):.031})
+    previous=state
+    for value in (.035, 0., -0., .030):
+        edited=replace(req,market=replace(req.market,fixings={(key[0].lower(),key[1]):value}))
+        counts.update(simulation=0,swap=[],fx=[],compile=0)
+        updated=book.update_same_grid_trade_marks(previous,edited)
+        assert updated.repriced_trade_ids==("swap-GBP",) and updated.paths is state.paths
+        assert counts=={"simulation":0,"swap":["swap-GBP"],"fx":[],"compile":0}
+        assert updated.mark_sources["swap-GBP"].fixing_values[0][2].hex()==value.hex()
+        assert not updated.geometry_compiled_trade_ids
+        _assert_cold(edited,updated)
+        previous=updated
+    assert previous.source_digest==state.source_digest
+    assert all(previous.marks[tid]==state.marks[tid] for tid in state.marks)
+    projected=replace(req,settings=replace(req.settings,today_fixing="projected"))
+    with pytest.raises(book.SameGridIncompatible,match="path source"):
+        book.update_same_grid_trade_marks(state,projected)
+    with pytest.raises(ValueError,match="observed today fixing"):
+        book.prepare_same_grid_trade_marks(projected)
+    from ingot.conventions.indices import IndexOverrideSpec
+    from ingot.conventions.registry import IndexConventionRegistry
+    override=IndexOverrideSpec(key[0],"UK","A365F",1,"MF",False)
+    changed_registry=replace(req,market=replace(req.market,index_conventions=IndexConventionRegistry({key[0]:override})))
+    with pytest.raises(book.SameGridIncompatible,match="path source"):
+        book.update_same_grid_trade_marks(state,changed_registry)
+
+    # The existing native forward-start book uses projected today, but reads
+    # no same-day fixing. Projected-today edits are explicitly outside this
+    # historical-correction lane despite a valid cold result.
+    future=_request()
+    future=replace(future,settings=replace(future.settings,today_fixing="projected"))
+    future_state=book.prepare_same_grid_trade_marks(future)
+    assert future.settings.today_fixing=="projected"
+    added=replace(future,market=replace(future.market,fixings={key:.12}))
+    with pytest.raises(book.SameGridIncompatible,match="projected today"):
+        book.update_same_grid_trade_marks(future_state,added)
+    fresh=book.prepare_same_grid_trade_marks(added)
+    assert fresh.paths.array_fingerprint==future_state.paths.array_fingerprint
+    for tid in fresh.marks: assert fresh.marks[tid]==future_state.marks[tid]
+    _assert_cold(added,fresh)
+
+
+def test_new_trade_requires_previously_absent_fixing_on_unchanged_explicit_grid(monkeypatch):
+    counts=_spy(monkeypatch)
+    initial=_request()
+    original=_trade(initial,"swap-GBP")
+    historic=replace(original,trade_id="new-history-consumer",legs=tuple(
+        replace(leg,start=date(2023,10,4)) for leg in original.legs))
+    flows=compile_native_swap_cashflows((historic,),initial.settings,initial.market.index_conventions)
+    required={(row.index,row.fixing_date) for row in flows if row.index is not None
+              and row.fixing_date<=initial.context.asof<row.pay_date}
+    assert required and not initial.market.fixings
+    full=replace(initial,portfolio=Portfolio((*initial.portfolio.trades,historic)),
+                 market=replace(initial.market,fixings={key:.035 for key in required}))
+    calendar_dates=book.prepare_same_grid_trade_marks(full).paths.grid.calendar_dates
+    # Explicit observations already own each event; new economic trade has
+    # no right to require a fresh RNG stream just because its fixing was absent.
+    initial=replace(initial,scenario=replace(initial.scenario,observation_dates=calendar_dates))
+    full=replace(full,scenario=initial.scenario)
+    state=book.prepare_same_grid_trade_marks(initial)
+    assert state.paths.grid.calendar_dates==calendar_dates
+    missing=replace(full,market=replace(full.market,fixings={}))
+    counts.update(simulation=0,swap=[],fx=[],compile=0)
+    with pytest.raises(ValueError,match="missing historical swap fixing"):
+        book.update_same_grid_trade_marks(state,missing)
+    assert counts=={"simulation":0,"swap":[],"fx":[],"compile":1}
+    counts.update(simulation=0,swap=[],fx=[],compile=0)
+    new=book.update_same_grid_trade_marks(state,full)
+    assert new.paths is state.paths and new.repriced_trade_ids==(historic.trade_id,)
+    assert counts=={"simulation":0,"swap":[historic.trade_id],"fx":[],"compile":1}
+    assert all(new.marks[tid] is state.marks[tid] for tid in state.marks)
+    assert set((index,day) for index,day,_ in new.mark_sources[historic.trade_id].fixing_values)==required
+    _assert_cold(full,new)
+    # After deleting the consumer its old fixing becomes irrelevant, even
+    # though the explicit observation dates still preserve the grid.
+    removed=replace(full,portfolio=initial.portfolio)
+    reduced=book.update_same_grid_trade_marks(new,removed)
+    assert reduced.paths is state.paths and not reduced.repriced_trade_ids
+    assert historic.trade_id not in reduced.compiled_cashflows
+    counts.update(simulation=0,swap=[],fx=[],compile=0)
+    final=book.update_same_grid_trade_marks(reduced,initial)
+    assert final.paths is state.paths and final.source_digest==state.source_digest
+    assert counts=={"simulation":0,"swap":[],"fx":[],"compile":0}
+    assert all(final.marks[tid] is state.marks[tid] for tid in state.marks)
+    _assert_cold(initial,final)

@@ -7,7 +7,7 @@ import pytest
 
 from ingot.exposure import DiscountedMarkCube, NettingAssignments, aggregate_exposures
 from ingot.exposure.aggregation import exact_binary32_dates
-from ingot.exposure import aggregation as aggregation_module, kernels as kernels_module
+from ingot.exposure import aggregation as aggregation_module
 from ingot.exposure.array_storage import NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity
 
@@ -72,13 +72,13 @@ def test_batch_budget_is_per_net_and_output_does_not_depend_on_block_width(monke
     normal = aggregate_exposures(cube, assignments)
     monkeypatch.setattr(aggregation_module, "_TEMPORARY_BUDGET_BYTES", 4000)
     seen = []
-    original = kernels_module.exposure_profile_block
+    original = aggregation_module.exposure_profile_block
 
     def record(block, quantile):
         seen.append(block.shape)
         return original(block, quantile)
 
-    monkeypatch.setattr(kernels_module, "exposure_profile_block", record)
+    monkeypatch.setattr(aggregation_module, "exposure_profile_block", record)
     reduced = aggregate_exposures(cube, assignments)
     assert set(size for size, _, _ in seen) == {1, 2, 3}
     assert all(width <= batch(trades, paths) for trades, paths, width in seen)
