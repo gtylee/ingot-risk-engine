@@ -2,6 +2,8 @@
 from dataclasses import replace
 from datetime import date
 from math import exp, sqrt
+from pathlib import Path
+from shutil import copytree
 
 import QuantLib as ql
 from QuantLib.QuantLib import _MakeCapFloor
@@ -47,7 +49,11 @@ def recipe(**changes):
 
 def qcurve(curve):
     dates=[ql.Date.from_date(d) for d,_ in curve.knots]
-    return ql.DiscountCurve(dates,[v for _,v in curve.knots],ql.Actual365Fixed())
+    counter=ql.Actual360() if curve.day_count=="A360" else ql.Actual365Fixed()
+    result=ql.DiscountCurve(dates,[v for _,v in curve.knots],counter)
+    if curve.extrapolate:
+        result.enableExtrapolation()
+    return result
 
 
 def independent_helper(index,expiry,strike,kind):
@@ -249,3 +255,48 @@ def test_native_normal_negative_forward_and_direct_nonfuture_overnight_rejected(
                   quotes=(CapFloorVolQuote(quote_id="on-started",expiry="6M",strike=.02,volatility=.007),))
     with pytest.raises(UnsupportedInputError,match="wholly future"):
         calibrate_capfloor(asof=ASOF,recipe=direct,curves=curves("GBP"))
+
+
+def test_native_term_recipe_matches_notebook16_raw_source_fixture_and_independent_ql(tmp_path):
+    """Same lossless date nodes and raw vol quotes as notebook 16's first cap case."""
+    from ingot.adapters.ore_capfloor_vol import capfloor_calibration_specs
+    from ingot.adapters.ore_input import read_request
+    from ingot.adapters.ore_market_build import build_source_bound_market
+    from ingot.adapters.ore_market_snapshot import load_market_snapshot
+    from ingot.capfloor import build_optionlet_market
+
+    fixture=Path(__file__).parents[1]/"fixtures/eur_cap_floor/Input"
+    copytree(fixture,tmp_path/"Input")
+    request=read_request(tmp_path/"Input/ore.xml")
+    snapshot=load_market_snapshot(request)
+    market=build_source_bound_market(request,snapshot)
+    spec=capfloor_calibration_specs(request)["EUR-EURIBOR-6M"]
+    source=build_optionlet_market(snapshot,market,spec).surface(spec.index)
+
+    def transport(key, handle):
+        assert isinstance(handle,ql.DiscountCurve)
+        return DatedCurve(key,"EUR",tuple((d.to_date(),df) for d,df in handle.nodes()),
+            day_count="A360",extrapolate=handle.allowsExtrapolation())
+
+    # These transports are exact for the source's selected log-linear
+    # discount-node curves; native calibration consumes no XML objects.
+    native_curves={
+        "pricing":transport("pricing",market.discount_curves["EUR"]),
+        "projection":transport("projection",market.forwarding_curves[spec.index]),
+        "stripping":transport("stripping",market.capfloor_stripping_curves[spec.index]),
+    }
+    native_quotes=tuple(
+        CapFloorVolQuote(quote_id=quote_id,expiry=expiry,strike=strike,
+            volatility=snapshot.quote_values[quote_id])
+        for expiry,row in zip(("1Y","2Y","5Y"),source.term_quote_ids)
+        for strike,quote_id in row
+    )
+    native_spec=recipe(quotes=native_quotes,interpolation="Linear",
+        allow_extrapolation=True)
+    result=calibrate_capfloor(asof=snapshot.asof,recipe=native_spec,curves=native_curves)
+    assert result.surface.fixing_dates==source.fixing_dates
+    assert result.surface.fixing_times==source.fixing_times
+    assert result.surface.volatilities==source.volatilities
+    assert result.surface.term_quote_ids==source.term_quote_ids
+    assert len(result.quote_receipts)==9
+    assert_independent_premiums(result,native_curves)
