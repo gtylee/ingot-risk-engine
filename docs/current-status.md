@@ -69,6 +69,19 @@ and [exact stress and benchmark provenance](aad-multicurrency-performance.md).
 These native synthetic source receipts are not new C++ ORE example
 comparisons or evidence of unrestricted original XML compatibility.
 
+## Optional net-only compressed execution
+
+The explicitly prepared [compressed portfolio and executable request](super-swap-compression.md)
+separate reusable contractual coefficients from model/market/scenario
+selection. Current execution supports local fixed/term-indexed IRS and plain
+deliverable FX forwards with native multicurrency LGM and static bilateral
+credit. Complete legal-net profiles and XVA avoid a full per-trade cube;
+individual trade drilldown uses the original event/path identity. Exact
+contractual coefficient aggregation changes summation order and therefore
+does not claim native ORE per-trade float32 cube/report equality. This is
+not automatic compression of ordinary `AnalyticsRequest`, XML, optional
+products, CSA/MPOR or a general alternative model implementation.
+
 ## The eleven original ORE acceptance goals
 
 The selected original examples (ORE source pin

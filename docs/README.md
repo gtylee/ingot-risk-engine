@@ -33,6 +33,10 @@ default analytics dispatcher. Start at the runnable
 - [Frozen collateral/MPOR and exercise policy derivatives](aad-collateral-mpor.md)
 - [ORE-source CCS physical risk](aad-ore-frozen-source-ccs.md)
 
+## Optional net-only portfolio compression
+
+- [Reusable compressed portfolio and executable analytics request](super-swap-compression.md)
+
 ## Market construction and conventions
 
 Curve components and source configuration; use the precise named source recipes, not currency defaults.

@@ -85,6 +85,19 @@ risk](docs/aad-ore-frozen-source-ccs.md), [collateral and exercise
 policies](docs/aad-collateral-mpor.md) and [measured
 performance](docs/aad-multicurrency-performance.md).
 
+### Optional: compressed net-only linear portfolios
+
+Prepare an immutable `CompressedPortfolio` once from the original trades,
+contract conventions, selected curve roles and historical fixings. Then run
+a separate `CompressedAnalyticsRequest` through `ingot.run`, supplying the
+actual dated market, model, scenarios, static credit, FX spots and backend.
+The supported local term IRS/deliverable FX forward scope preserves legal
+netting and original event geometry, and computes global net profiles/XVA
+without materializing a full per-trade scenario cube. This is float64
+economic net exposure, not native ORE float32 per-trade report parity or a
+general compression of optional/nonlinear or collateralized products.
+[Compressed portfolio API and measured evidence](docs/super-swap-compression.md).
+
 ### 2. ORE XML: use the existing file layout
 
 Run from the case directory containing `Input/`, keeping source inputs and

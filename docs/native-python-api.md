@@ -221,6 +221,25 @@ derivatives. See the [source CCS graph](aad-ore-frozen-source-ccs.md) and
 [frozen-policy contract](aad-collateral-mpor.md) for separately prepared
 risk plans.
 
+## Optional net-only compressed portfolio request
+
+`prepare_compressed_portfolio` resolves the original local fixed/term-IBOR
+swap and deliverable-FX-forward contracts into signed linear cashflow
+coefficients on their exact legal-net/currency/curve/fixing geometry. Its
+model-independent `CompressedPortfolio` includes the original source and
+an auditable contribution map; it can be reused across compatible curve
+values, model parameters and scenario selections.
+
+`CompressedAnalyticsRequest` is a separate explicitly selected request
+object passed to `ingot.run`. It binds the actual dated market, model,
+scenario, credit and FX spots, plus the optional CPU backend. The current
+implementation executes native multicurrency LGM with static bilateral
+credit and computes net-only NPV, EPE/ENE/PFE and CVA/DVA. It preserves the
+original event grid and can drill down to an original trade on the same
+paths; it does not produce a full per-trade cube or claim native ORE float32
+report parity. Other models, product types and collateral/exercise policies
+fail closed. See the [executable example and precise scope](super-swap-compression.md).
+
 ## Scope still to integrate
 
 For the ordinary default dispatcher, native swaption-model calibration, multi-currency stochastic paths, FX,
