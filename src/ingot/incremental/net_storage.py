@@ -79,5 +79,3 @@ def assemble_block_cubes(
     coordinates = (paths.base_currency, paths.grid.model_clock, path_ids, paths.identity)
     return (TradeMarkCube(trade_ids, dates, raw_storage, *coordinates),
             DiscountedMarkCube(trade_ids, dates, deflated_storage, *coordinates), True)
-
-

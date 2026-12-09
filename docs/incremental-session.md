@@ -116,8 +116,9 @@ this is not incremental schedule construction. Pure credit, legal-net
 reassignment, order-only and PFE-quantile changes with identical economics
 need no coupon compilation. A fixing-only edit on this explicit dated-curve
 source retains the compiled term cashflow rows and their consumed-fixing
-dependency receipt. The actual native projection binder checks newly
-observed values for affected contracts. No calibration or curve bump can
+dependency receipt. The retained full source grid and role ledger are
+rechecked, and the actual native projection binder checks newly observed
+values for affected contracts. No calibration or curve bump can
 take this shortcut. Historical dates are eligible; as-of observations are
 eligible only under the historical-today fixing policy. Future-dated
 history is malformed market data and rejected. A simultaneous economic
