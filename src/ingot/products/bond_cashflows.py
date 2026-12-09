@@ -2,8 +2,8 @@
 
 The resolved schedule is shared by fixed, floating, stepped and mixed-segment
 bonds. Cashflow amounts and index fixings remain owned by the same coupon
-evaluator as swaps; grouping by effective terms preserves native schedule
-geometry and avoids evaluating the same coupon more than once.
+evaluator as swaps. Grouping each compatible leg preserves native schedule
+geometry, coupon economics and a single isolated native worker per context.
 """
 from __future__ import annotations
 
@@ -114,18 +114,20 @@ def value_bond_coupons(contract, compiled, market, reference, projections, today
     for plan in compiled.coupons:
         payment = plan.coupon.payment_date
         if payment > market.asof or (payment == market.asof and include_reference_date_flows):
-            groups[(plan.leg_number, plan.terms)].append(plan)
+            groups[plan.leg_number].append(plan)
     values = []
-    for (leg_number, terms), plans in groups.items():
+    for leg_number, plans in groups.items():
         selected = {plan.coupon.number: plan for plan in plans}
+        geometry = compiled.geometries[leg_number - 1]
         rows = evaluate_ore_swap_leg(
-            SwapLegInput(contract.trade_id, leg_number, contract.currency, terms),
+            SwapLegInput(contract.trade_id, leg_number, contract.currency, geometry.terms),
             asof=market.asof, global_fixings=market.fixings, discount_curve=reference,
             projection_curves=projections, today_fixing=today_fixing,
             coupon_numbers=tuple(selected), include_settled_payment=include_reference_date_flows,
             use_at_par_coupons_curves=use_at_par_coupons_curves,
             use_at_par_coupons_trades=use_at_par_coupons_trades,
-            prepared_geometry=compiled.geometries[leg_number - 1])
+            prepared_geometry=geometry,
+            coupon_terms_by_number={number: plan.terms for number, plan in selected.items()})
         values.extend(ValuedBondCoupon(selected[row.coupon_number], row) for row in rows)
     return tuple(sorted(values, key=lambda row: (row.plan.leg_number, row.value.coupon_number)))
 
