@@ -160,6 +160,7 @@ def test_real_multicurrency_quote_and_oriented_spot_native_crn_bumps(reporting, 
     assert result.physical_axis.definitions[-1].unit == f"{reporting}_per_{foreign}"
     assert all(unit == "currency_amount/decimal_rate" for unit in result.quote_units)
     assert all(o.derivative_method == "implicit" for o in result.objectives)
+    assert all(o.market_treatment == "rebuilt_market" for o in result.objectives)
     assert np.max(result.solve_residuals) < 1e-12
     grads = np.stack((result.npv_delta_per_bp, result.cva_delta_per_bp, result.dva_delta_per_bp))
     errors = []

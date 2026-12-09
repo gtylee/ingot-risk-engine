@@ -6,7 +6,8 @@ zero-node/spot axis.  This module is the deliberately small bridge from that
 axis to raw calibration quotes.  The bridge does not differentiate through a
 mutable QuantLib handle: the calibrated residual system is differentiated
 once, factorised once, and each NPV/CVA/DVA gradient is projected through its
-validated implicit adjoint.
+validated implicit adjoint. Only the market curves are rebuilt under raw quote
+shifts; LGM parameters (alpha/kappa), FX volatility and correlations are frozen.
 
 FX spot factors are retained as physical, oriented ``BASE/QUOTE`` factors.
 They are not silently converted into curve quotes.  A quote result therefore
@@ -182,7 +183,7 @@ class LgmXvaQuoteAadResult:
     @property
     def objectives(self):
         currency = self.npv_gradient.objective.value_currency
-        return tuple(RiskObjective(name, "currency_amount", "LGM", "recalibrated_market",
+        return tuple(RiskObjective(name, "currency_amount", "LGM", "rebuilt_market",
                                    "implicit", currency)
                      for name in ("lgm_initial_npv", "lgm_cva", "lgm_dva"))
 
@@ -321,7 +322,7 @@ def project_lgm_xva_quote_risk(plan, result: LgmXvaAadResult, adjoints) -> LgmXv
 def differentiate_lgm_xva_implicit_quotes(plan_or_request, adjoints, *, path_batch_size=128,
                                           device="cpu", workspace_bytes=64 * 1024**2,
                                           graph_workspace_bytes=128 * 1024**2):
-    """Run fixed-CRN stochastic AAD and return recalibrated quote deltas.
+    """Run fixed-model, fixed-CRN stochastic AAD and return rebuilt-market quote deltas.
 
     Passing a raw ``AnalyticsRequest`` reuses the actual native curve
     resolution from the adjoints, then runs the stochastic graph on those
