@@ -9,17 +9,32 @@ import pytest
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
     _curve_view, _instrument_for_target, _target_schedule,
 )
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_swap_index_terms
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.calibration.lgm import OvernightFloatingCoupon, OvernightSwaptionConvention, price_swaption
 from ingot.calibration.lgm.coupon_projection import projected_coupon_amount
 from ingot.calibration.lgm.pro_rata import compile_pro_rata_cashflows
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm
 from ingot.conventions.indices import make_index
+from ingot.errors import UnsupportedInputError
 from ingot.simulation import LGMParams
 
 
 ASOF = date(2024, 1, 31)
 HASHES = (("marketDataFile", "a" * 64), ("curveConfigFile", "b" * 64))
+
+
+def test_selected_native_overnight_swap_index_override_is_not_ignored():
+    conventions = ET.fromstring(
+        "<Root><SwapIndex><Id>ON-SWAP</Id><Conventions>ON</Conventions></SwapIndex>"
+        "<OIS><Id>ON</Id><Index>USD-FedFunds</Index><SpotLag>2</SpotLag>"
+        "<FixedFrequency>Annual</FixedFrequency></OIS>"
+        "<OvernightIndex><Id>USD-FedFunds</Id><FixingCalendar>US</FixingCalendar>"
+        "<DayCounter>A365</DayCounter><SettlementDays>1</SettlementDays>"
+        "</OvernightIndex></Root>"
+    )
+    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
+        resolve_swap_index_terms("ON-SWAP", conventions, ASOF)
 
 
 @pytest.mark.parametrize(("tag", "averaging", "mode"), [

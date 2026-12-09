@@ -10,15 +10,8 @@ import QuantLib as ql
 from ingot.conventions.indices import IndexOverrideSpec, make_overnight_index, resolve_index
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _date, _day_counter, _period, _source_calendar
+from ingot.market_builders.helper_pillars import ql_pillar_choice
 from ingot.market_types import ResolvedOisConventionSpec
-
-
-def _pillar(name: str):
-    values = {key: getattr(ql.Pillar, key) for key in ("LastRelevantDate","MaturityDate","StartDate")
-              if hasattr(ql.Pillar,key)}
-    if name not in values:
-        raise UnsupportedInputError(f"unsupported OIS pillar choice {name!r}")
-    return values[name]
 
 
 def build_ois_rate_helper(
@@ -98,7 +91,7 @@ def build_ois_rate_helper(
         paymentLag=terms.payment_lag,
         paymentConvention=_bday(terms.payment_convention),
         paymentFrequency=frequency, paymentCalendar=payment_calendar,
-        pillar=_pillar(pillar_choice),
+        pillar=ql_pillar_choice(pillar_choice),
         averagingMethod=ql.RateAveraging.Compound,
         endOfMonth=terms.end_of_month,
         fixedCalendar=index.fixingCalendar(),

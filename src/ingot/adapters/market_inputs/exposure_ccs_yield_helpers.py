@@ -13,7 +13,7 @@ from ingot.adapters.ore_index_inputs import index_override
 from ingot.adapters.ore_term_curve_inputs import _swap_convention
 from ingot.adapters.ore_ois_inputs import resolve_ois_convention
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.indices import make_index, make_overnight_index, resolve_index
 from ingot.market_builders.term_helper import build_term_swap_helper, build_term_fra_helper
 from ingot.market_builders.ois_helper import build_ois_rate_helper
 from ingot.market.ql_conventions import _bday, _day_counter, _period, _source_calendar
@@ -105,25 +105,9 @@ def _term_index(name: str, handle: ql.YieldTermStructureHandle,
 
 def _overnight_index(name: str, handle: ql.YieldTermStructureHandle) -> ql.OvernightIndex:
     try:
-        from ingot.conventions.indices import make_overnight_index
         return make_overnight_index(name, forwarding_curve=handle)
-    except ValueError:
-        token = name.strip().split("-")[-1].upper()
-    if token == "TONAR":
-        constructor = getattr(ql, token.title(), None)
-        if constructor is not None:
-            index = constructor(handle)
-            if isinstance(index, ql.OvernightIndex):
-                return index
-    if token == "TOIS":
-        # ORE's CHFTois source constructor uses one fixing day, Switzerland,
-        # CHF, and Actual/360; QL 1.44 does not expose CHFTois directly.
-        currency_code = name.strip().split("-")[0].upper()
-        currency_type = getattr(ql, f"{currency_code}Currency", None)
-        if currency_type is not None:
-            return ql.OvernightIndex(name, 1, currency_type(), ql.Switzerland(),
-                                     ql.Actual360(), handle)
-    raise UnsupportedInputError(f"unsupported selected overnight index {name!r}")
+    except ValueError as exc:
+        raise UnsupportedInputError(f"unsupported selected overnight index {name!r}") from exc
 
 
 def _day_token(token: str) -> int:
@@ -150,7 +134,13 @@ def _deposit_index_and_terms(
         raise UnsupportedInputError(f"unsupported selected deposit quote {quote_id!r}")
     tenor, start_days = fields[-1], _day_token(fields[-2])
     index_name = _one(convention, "Index")
-    if index_name.strip().upper().endswith(("-TOIS", "-TONAR")):
+    try:
+        resolved = resolve_index(index_name)
+    except ValueError:
+        resolved = None
+    if resolved is not None and resolved.overnight:
+        if index_override(conventions, resolved.name) is not None:
+            raise UnsupportedInputError("overnight deposit index override is unsupported")
         index = _overnight_index(index_name, forwarding)
     else:
         index = _term_index(index_name, forwarding, tenor, conventions=conventions)

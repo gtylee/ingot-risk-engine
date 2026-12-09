@@ -22,7 +22,13 @@ def _bool_value(node: ET.Element, name: str, default: bool, label: str) -> bool:
 
 
 def index_override(root: ET.Element, identifier: str) -> IndexOverrideSpec | None:
-    """Parse the uniquely selected IborIndex override, if present."""
+    """Parse selected term overrides; reject unrepresented overnight overrides."""
+    identifier = identifier.strip().upper()
+    overnight = [node for node in root.findall("./OvernightIndex")
+                 if (node.findtext("./Id") or "").strip().upper() == identifier]
+    if overnight:
+        raise UnsupportedInputError(
+            f"selected OvernightIndex override {identifier!r} is unsupported")
     matches = [node for node in root.findall("./IborIndex")
                if (node.findtext("./Id") or "").strip().upper() == identifier]
     if len(matches) > 1:

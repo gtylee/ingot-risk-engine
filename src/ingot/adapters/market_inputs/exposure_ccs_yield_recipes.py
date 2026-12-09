@@ -79,11 +79,7 @@ def _build_ccs_source_yield_curve_impl(
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
-    """Build supported selected raw Deposit/OIS/FRA/Swap/TenorBasis curves.
-
-    Raise an explicit source-recipe reason for a selected curve containing a
-    different instrument segment; no partial curve is bootstrapped.
-    """
+    """Build the selected raw curve; reject unsupported segments, not partial curves."""
     fields = reference.split("/")
     if len(fields) != 3 or fields[0] != "Yield":
         raise UnsupportedInputError(f"invalid selected Yield reference {reference!r}")
@@ -102,9 +98,7 @@ def _build_ccs_source_yield_curve_impl(
         raise UnsupportedInputError(f"selected curve {curve_id!r} currency differs from its Yield reference")
     segments = curve_node.findall("./Segments/*")
     if any((segment.findtext("Type") or "").strip()=="Average OIS" for segment in segments):
-        # Composite quote pairs and distinct overnight/fixed geometries
-        # are handled by the shared typed source builder, not a partial
-        # conventional curve that silently drops the composite strip.
+        # Composite quotes and geometries belong to the shared typed builder.
         from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
         discount_id=(curve_node.findtext("DiscountCurve") or "").strip()
         dependency={}
@@ -115,7 +109,8 @@ def _build_ccs_source_yield_curve_impl(
         closure=build_ore_helper_curve(
             asof=asof,curve_id=curve_id,curve_config_file=curve_config_file,
             conventions_file=conventions_file,market_file=market_file,
-            dependency_curves=dependency,capture_cashflows=capture_cashflows)
+            dependency_curves=dependency,capture_cashflows=capture_cashflows,
+            at_par_coupons=at_par_coupons,fixings_file=fixings_file)
         return CcsYieldRecipe(closure.curve,closure.pillars,closure.cashflows)
     has_cross_currency = any(segment.tag == "CrossCurrency" for segment in segments)
     supported = ({"FX Forward", "Cross Currency Basis Swap"} if has_cross_currency else

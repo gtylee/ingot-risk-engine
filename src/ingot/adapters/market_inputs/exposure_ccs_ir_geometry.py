@@ -9,7 +9,8 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationDateSpec
-from ingot.conventions.indices import make_index
+from ingot.adapters.ore_index_inputs import index_override
+from ingot.conventions.indices import make_index, resolve_index
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,9 +43,13 @@ def resolve_swap_index_terms(name: str, conventions: ET.Element, asof: date) -> 
         raise ExposureCcsMarketError(f"selected ORE swap convention {swap_id!r} is missing or duplicated")
     node = matches[0]
     index_name = _one(node, "Index")
+    override = index_override(conventions, index_name)
     try:
+        resolved = resolve_index(index_name)
+        if resolved.overnight and override is not None:
+            raise ValueError("selected overnight swap index override is unsupported")
         index = make_index(index_name, forwarding_curve=ql.FlatForward(
-            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()))
+            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()), override=override)
     except (ValueError, RuntimeError) as exc:
         raise ExposureCcsMarketError(f"unsupported selected ORE floating index {index_name!r}") from exc
     if node.tag == "Swap":

@@ -154,6 +154,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                         except ValueError:
                             overnight = None
                         if overnight is not None and overnight.overnight:
+                            if index_override(conventions, overnight.name) is not None:
+                                raise UnsupportedInputError("overnight deposit index override is unsupported")
                             continue
                         identifier = resolved_index_id(index_name, quote_spec.tenor)
                         override = index_override(conventions, identifier.upper())

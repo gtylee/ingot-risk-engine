@@ -52,6 +52,22 @@ def source_files(tmp_path, *, projection=CURVE_ID, discount=DISC_ID, additional_
     return dict(curve_config_file=configuration,conventions_file=conventions,market_file=market)
 
 
+def test_selected_native_overnight_index_override_fails_closed(tmp_path):
+    files = source_files(tmp_path, discount=CURVE_ID)
+    conventions = files["conventions_file"]
+    conventions.write_text(conventions.read_text().replace("</Conventions>",
+        "<OvernightIndex><Id>EUR-EONIA</Id><FixingCalendar>TARGET</FixingCalendar>"
+        "<DayCounter>A365</DayCounter><SettlementDays>1</SettlementDays>"
+        "</OvernightIndex></Conventions>"))
+    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
+        resolve_curve_specs(SimpleNamespace(**files), {CURVE_ID})
+    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
+        build_ore_helper_curve(asof=ASOF, curve_id=CURVE_ID, **files)
+    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
+        build_ccs_source_yield_curve(asof=ASOF, reference=f"Yield/EUR/{CURVE_ID}",
+                                    **files, available_curves={})
+
+
 def independent_ql(discount_rate, *, payment_lag=0):
     """Native library construction outside any INGOT builder or helper."""
     previous = ql.Settings.instance().evaluationDate

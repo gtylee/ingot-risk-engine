@@ -52,6 +52,39 @@ def source_files(tmp_path,*,discount=CURVE,projection=CURVE,extra_segment=""):
     return dict(curve_config_file=config,conventions_file=convention,market_file=market)
 
 
+def test_average_ois_rejects_nondefault_prefix_priority(tmp_path):
+    files=source_files(tmp_path)
+    config=files["curve_config_file"]
+    quote="MM/RATE/USD/0D/1M"
+    prefix=f"<Simple><Type>Deposit</Type><Conventions>DEP</Conventions><Priority>3</Priority>"
+    prefix+=f"<Quotes><Quote>{quote}</Quote></Quotes></Simple>"
+    config.write_text(config.read_text().replace("<Segments>","<Segments>"+prefix))
+    conventions=files["conventions_file"]
+    conventions.write_text(conventions.read_text().replace("</Conventions>",
+        "<Deposit><Id>DEP</Id><IndexBased>false</IndexBased><Calendar>US</Calendar>"
+        "<Convention>MF</Convention><EOM>false</EOM><DayCounter>A360</DayCounter>"
+        "<SettlementDays>0</SettlementDays></Deposit></Conventions>"))
+    market=files["market_file"]
+    market.write_text(market.read_text()+f"{ASOF} {quote} .02\n")
+    spec=resolve_curve_specs(SimpleNamespace(**files),{CURVE})[CURVE]
+    assert spec.helper_segments[0].priority==3
+    with pytest.raises(UnsupportedInputError,match="nondefault prefix/overlap policy"):
+        build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)
+
+
+def test_average_ois_rejects_selected_overnight_index_override(tmp_path):
+    files=source_files(tmp_path)
+    conventions=files["conventions_file"]
+    conventions.write_text(conventions.read_text().replace("</Conventions>",
+        "<OvernightIndex><Id>USD-FedFunds</Id><FixingCalendar>US</FixingCalendar>"
+        "<DayCounter>A365</DayCounter><SettlementDays>1</SettlementDays>"
+        "</OvernightIndex></Conventions>"))
+    with pytest.raises(UnsupportedInputError,match="selected OvernightIndex override"):
+        resolve_curve_specs(SimpleNamespace(**files),{CURVE})
+    with pytest.raises(UnsupportedInputError,match="selected OvernightIndex override"):
+        build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)
+
+
 @pytest.mark.parametrize("external",[False,True])
 def test_composite_roles_cashflows_and_both_quote_components(tmp_path,external):
     files=source_files(tmp_path,discount=DISCOUNT if external else CURVE)
