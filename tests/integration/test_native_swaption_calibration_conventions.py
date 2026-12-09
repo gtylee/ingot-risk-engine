@@ -106,3 +106,82 @@ def test_native_eur_swaption_calibration_source_conventions(tmp_path, irregular)
         assert _six_digits(instrument.target_price) == float(calibration[6])
         assert _six_digits(alpha) == float(calibration[8])
     assert max(abs(value) for value in fit.price_residuals) < 1e-8
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                    reason="fresh native swaption comparison is opt-in")
+def test_native_tagged_a360_surface_with_legacy_quotes_present(tmp_path):
+    """Real ORE source selects the tagged quotes, even with legacy ones present."""
+    from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
+        build_exposure_ccs_ir_calibration_inputs, fit_exposure_ccs_ir_basket,
+    )
+    from ingot.adapters.ore_exposure_market import assemble_exposure_market
+    from ingot.adapters.ore_market_selection import resolve_market_roles
+
+    executable = Path(os.environ.get("INGOT_ORE_EXECUTABLE", str(
+        ORE_GIT_ROOT / "build/apple-make-relwithdebinfo-arm64/App/ORE"))).resolve()
+    if not executable.is_file():
+        pytest.skip("native ORE executable unavailable")
+    original = NATIVE_ROOT / "Examples"
+    candidate = tmp_path / "candidate/Examples"
+    native = tmp_path / "native/Examples"
+    shutil.copytree(original / "Input", candidate / "Input")
+    shutil.copytree(original / "Exposure/Input", candidate / "Exposure/Input")
+    case = candidate / "Exposure/Input"
+    simulation = case / "simulation_ccs.xml"
+    tree = ET.parse(simulation)
+    tree.find(".//Samples").text = "4"
+    tree.write(simulation, encoding="utf-8", xml_declaration=True)
+    entry = case / "ore_ccs.xml"
+    tree = ET.parse(entry)
+    tree.find("./Setup/Parameter[@name='logMask']").text = "255"
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+
+    # Create a new named quote family at +5%, leaving all untagged quotes
+    # intact. Use a different variance-surface clock from the helper clock.
+    configuration = candidate / "Input/curveconfig.xml"
+    tree = ET.parse(configuration)
+    node = next(node for node in tree.findall("./SwaptionVolatilities/SwaptionVolatility")
+                if node.findtext("CurveId") == "EUR_SW_N")
+    ET.SubElement(node, "QuoteTag").text = "TEST"
+    node.find("DayCounter").text = "A360"
+    tree.write(configuration, encoding="utf-8", xml_declaration=True)
+    market = candidate / "Input/market_20160205.txt"
+    tagged = []
+    for line in market.read_text().splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1].startswith("SWAPTION/RATE_NVOL/EUR/"):
+            key = fields[1].replace("EUR/", "EUR/TEST/", 1)
+            tagged.append(f"{fields[0]} {key} {float(fields[2]) * 1.05:.12g}")
+    assert tagged
+    with market.open("a") as stream:
+        stream.write("\n" + "\n".join(tagged) + "\n")
+
+    shutil.copytree(candidate, native)
+    subprocess.run([str(executable), "Input/ore_ccs.xml"], cwd=native / "Exposure",
+                   timeout=120, capture_output=True, text=True, check=True)
+    assert not (candidate / "Exposure/Output").exists()
+    log = (native / "Exposure/Output/ccs/log.txt").read_text().splitlines()
+    assembly = assemble_exposure_market(entry)
+    role = resolve_market_roles(ET.fromstring(entry.read_bytes()),
+                                assembly.source_files["marketConfigFile"])["lgmcalibration"]
+    selected = assembly.ccs_calibration_market
+    surface = selected.swaption_surfaces["SwaptionVolatility/EUR/EUR_SW_N"]
+    assert surface.quote_tag == "TEST"
+    assert all("/TEST/" in key for key in surface.quote_keys)
+    assert surface.surface.dayCounter().name() == "Actual/360"
+    basket = build_exposure_ccs_ir_calibration_inputs(
+        market=selected, role=role, source_files=assembly.source_files).baskets["IR:EUR"]
+    fit = fit_exposure_ccs_ir_basket(basket)
+    assert len(basket.instruments) == 11
+    native_basket = _native_rows(log, ": Basket details:", 11)
+    native_fit = _native_rows(log, ": Calibration details (with time grid = calibration swaption expiries):", 11)
+    for instrument, alpha, row, calibration in zip(
+            basket.instruments, fit.alpha_values, native_basket, native_fit, strict=True):
+        assert instrument.volatility_day_counter == "ACT/365F"
+        assert _six_digits(instrument.forward) == float(row[4])
+        assert _six_digits(instrument.annuity) == float(row[5])
+        assert _six_digits(instrument.quote.normal_volatility) == float(row[7])
+        assert _six_digits(instrument.target_price) == float(calibration[6])
+        assert _six_digits(alpha) == float(calibration[8])
+    assert max(abs(value) for value in fit.price_residuals) < 1e-8
