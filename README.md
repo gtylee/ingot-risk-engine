@@ -106,6 +106,7 @@ standard route remains deliberately available as an independent reference.
 | Use CPU Torch on ORE XML | `ingot Input/ore.xml --scenario-backend torch-cpu` selects forward conditional pricing for eligible CCS-containing swaps with inactive CSA; it is not full-workflow AAD. |
 | Compute weighted physical market VaR/ES | `MarketShockBatch`, `run_exact_market_risk`, and `prepare_batched_exact` / `run_batched_market_risk` for local fixed/term-index IRS, direct-reporting deliverable FX and explicit flat-normal caps/floors on dated built zero nodes. Adaptive rank refinement requires real hard loss bounds for conditional certification or full weighted exact fallback; learned proxy intervals are not certified. [Scope and benchmarks](docs/market-risk-tail.md). |
 | Spend a physical market-risk pricing budget on rare losses | Explicit [defensive Gaussian importance sampling](docs/market-risk-importance-sampling.md) uses the same P-measure target and exact pricer, with likelihood-ratio weights and an independent directional pilot. Statistical accuracy requires fresh model/portfolio validation. |
+| Estimate EPE, ENE, PFE, CVA and DVA from one simulation | `ExposureRequest` separates sampling (`NominalMonteCarlo` or `DefensiveImportanceSampling`) from measures (`EPE`, `ENE`, `PFE` with `DigitalCV`, `CVA`, `DVA`). Shared exact marks and likelihood weights; pilot counts towards the total budget. [Notebook 23](notebooks/23_option_controls_and_importance_pfe.ipynb) demonstrates uncollateralized single-currency LGM swaps and independent static credit. |
 | Estimate a future exposure quantile using sampled exact paths | Optional [proxy-stratified PFE](docs/proxy-stratified-pfe.md) for one equal-mass nominal path population, netting set and fixed exposure/closeout event; weighted left quantile, not the default ORE nearest rank. |
 | Value a large linear netted book | `prepare_compressed_portfolio` resolves reusable, auditable contractual cashflow coefficients; `ingot.run(CompressedAnalyticsRequest(...))` selects market/model/scenarios/credit/backend separately. [Compressed portfolio API](docs/super-swap-compression.md): local term IRS and deliverable FX forwards, native multicurrency LGM/static credit, net-only float64 economic exposure, with original-trade drilldown. Not per-trade ORE float32 cube/report equality. |
 
@@ -134,8 +135,7 @@ Two separate sampling experiments spend a limited exact pricing budget more effe
 six-trade P-measure book, [importance sampling](docs/market-risk-importance-sampling.md) reduced 99.9% VaR
 RMSE from 4.44% to 0.37% at 4,097 total exact PVs including the pilot. For an idealized option closeout,
 [proxy-stratified PFE](docs/proxy-stratified-pfe.md) reduced fixed-pool 99% PFE RMSE from 15.02% to 0.83%
-at 250 exact paths (1.75% against a separate larger population). Both are statistical, matched synthetic
-experiments, not native ORE parity, production guarantees or changes to the ordinary full-path workflow.
+at 250 exact paths (1.75% against a separate larger population). The integrated exposure estimator in [notebook 23](notebooks/23_option_controls_and_importance_pfe.ipynb) reduces 99% PFE RMSE from 5.42% (nominal MC) to 4.43% (IS) to 3.23% (IS + digital CV) at 512 total valuations including pilot, across 32 independent trials. These are statistical experiments, not native ORE parity or universal performance guarantees; ordinary full-path analytics remain unchanged.
 
 ## Measured performance
 
