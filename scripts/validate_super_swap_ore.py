@@ -11,6 +11,7 @@ from copy import deepcopy
 import csv
 from hashlib import sha256
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import shutil
@@ -67,7 +68,7 @@ def stage(source, workspace, case, net, currency, samples, aggregate):
     counts[0].text=str(samples)
     settings.write(sim,encoding="utf-8",xml_declaration=True)
     config.write(ore,encoding="utf-8",xml_declaration=True)
-    return root, [t.get("id") for t in selected]
+    return root, [t.get("id") for t in selected], portfolio.resolve().relative_to(examples.resolve()).as_posix()
 
 
 def run(executable, root):
@@ -92,6 +93,47 @@ def read(path):
         return list(csv.DictReader(stream))
 
 
+
+def file_digest(path):
+    digest = sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def input_hashes(root):
+    """Capture both case and shared inputs, not any native report output."""
+    examples = root.parent
+    return {path.relative_to(examples).as_posix(): file_digest(path)
+            for folder in (examples / "Input", root / "Input")
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def verify_input_pair(left, right, portfolio):
+    if not left or left.keys() != right.keys() or portfolio not in left:
+        raise ValueError("native staged input keys differ or omit the portfolio")
+    differences = tuple(sorted(key for key in left if left[key] != right[key]))
+    if differences != (portfolio,):
+        raise ValueError(f"native staged inputs must differ only in the selected portfolio: {differences}")
+    return differences
+
+
+def finite_number(value, field):
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError(f"native report contains nonfinite {field}")
+    return number
+
+
+def native_npv_sum(rows):
+    if not rows:
+        raise ValueError("native NPV report is empty")
+    total = sum(finite_number(row["NPV(Base)"], "NPV(Base)") for row in rows)
+    if not isfinite(total):
+        raise ValueError("native NPV sum is nonfinite")
+    return total
+
 def numeric_error(left, right, keys, fields, *, tol):
     l={tuple(row[key] for key in keys):row for row in left}
     r={tuple(row[key] for key in keys):row for row in right}
@@ -99,8 +141,10 @@ def numeric_error(left, right, keys, fields, *, tol):
         raise ValueError("native report key sets differ, are empty, or have duplicates")
     errors={}
     for field in fields:
-        errors[field]=max(abs(float(l[key][field])-float(r[key][field])) for key in l)
-        scale=max(1.,max(abs(float(row[field])) for row in l.values()))
+        pairs = tuple((finite_number(l[key][field], field), finite_number(r[key][field], field))
+                      for key in l)
+        errors[field]=max(abs(a-b) for a,b in pairs)
+        scale=max(1.,max(abs(a) for a,_ in pairs))
         if errors[field]>max(tol,5e-7*scale):
             raise AssertionError(f"{field} economics differ: {errors[field]}, scale {scale}")
     return dict(rows=len(l),max_absolute_errors=errors)
@@ -117,24 +161,35 @@ def main():
     parser.add_argument("--samples",type=int,default=32)
     args=parser.parse_args()
     args.workspace.mkdir(parents=True,exist_ok=False)
-    base,ids=stage(args.source,args.workspace,args.case,args.netting_set,args.currency,args.samples,False)
-    merged,same=stage(args.source,args.workspace,args.case,args.netting_set,args.currency,args.samples,True)
-    assert ids==same
-    baseline=run(args.ore.resolve(),base)
-    candidate=run(args.ore.resolve(),merged)
+    base,ids,portfolio=stage(args.source,args.workspace,args.case,args.netting_set,args.currency,args.samples,False)
+    merged,same,merged_portfolio=stage(args.source,args.workspace,args.case,args.netting_set,args.currency,args.samples,True)
+    if ids != same or portfolio != merged_portfolio:
+        raise ValueError("native source selection differs between staged cases")
+    base_inputs, merged_inputs = input_hashes(base), input_hashes(merged)
+    intentional_input_differences = verify_input_pair(base_inputs, merged_inputs, portfolio)
+    executable = args.ore.resolve()
+    executable_digest = file_digest(executable)
+    baseline=run(executable,base)
+    candidate=run(executable,merged)
+    if (input_hashes(base) != base_inputs or input_hashes(merged) != merged_inputs
+            or file_digest(executable) != executable_digest):
+        raise ValueError("native executable or staged raw inputs changed during comparison")
     a,b=base/"Output",merged/"Output"
     net_path=f"exposure_nettingset_{args.netting_set}.csv"
     xva_rows=lambda root:[row for row in read(root/"xva.csv") if not row["#TradeId"] and row["NettingSetId"]==args.netting_set]
-    npv_rows=lambda root:sum(float(row["NPV(Base)"]) for row in read(root/"npv.csv"))
-    npv_delta=abs(npv_rows(a)-npv_rows(b))
-    if npv_delta>max(.05,5e-7*abs(npv_rows(a))):
+    base_npv = native_npv_sum(read(a/"npv.csv"))
+    merged_npv = native_npv_sum(read(b/"npv.csv"))
+    npv_delta=abs(base_npv-merged_npv)
+    if npv_delta>max(.05,5e-7*abs(base_npv)):
         raise AssertionError(f"native NPV sum differs: {npv_delta}")
     profiles=numeric_error(read(a/net_path),read(b/net_path),("#NettingSet","Date"),("EPE","ENE","PFE"),tol=.05)
     adjustment=numeric_error(xva_rows(a),xva_rows(b),("NettingSetId",),("CVA","DVA"),tol=.05)
     raw_a,raw_b=read(a/"netcube.csv"),read(b/"netcube.csv")
     marks=numeric_error(raw_a,raw_b,("#Id","DateIndex","Sample","Depth"),("Value",),tol=.25)
     print(json.dumps(dict(source_ids=ids,source_swap_count=len(ids),multileg_swap_count=1,
-        samples=args.samples,netting_set=args.netting_set,currency=args.currency,native_executable_sha256=sha256(args.ore.read_bytes()).hexdigest(),
+        samples=args.samples,netting_set=args.netting_set,currency=args.currency,native_executable_sha256=executable_digest,
+        original_input_sha256=base_inputs,multileg_input_sha256=merged_inputs,
+        intentionally_different_inputs=intentional_input_differences,
         original_seconds=baseline,multileg_seconds=candidate,npv_absolute_difference=npv_delta,
         profiles=profiles,adjustment=adjustment,net_marks=marks,
         precision="native economic netting; per-trade float32 and report rounding differ"),indent=2))
