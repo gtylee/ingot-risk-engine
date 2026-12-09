@@ -24,7 +24,12 @@ def fixed_frequency(name):
 
 def build_term_swap_helper(quote, tenor, index, discount, terms, *,
                            pillar_choice="LastRelevantDate", at_par_coupons=True):
-    """ORE addSwaps uses index fixing days, never the market-key day token."""
+    """ORE addSwaps leaves settlementDays null, using the index value date.
+
+    Passing the same numeric fixing lag explicitly changes the calendar path:
+    MakeVanillaSwap advances the fixed calendar instead of index.valueDate.
+    This matters when fixing and fixed calendars differ on a holiday.
+    """
     if terms.float_frequency:
         raise UnsupportedInputError(
             "configured FloatFrequency selects ORE SubPeriodsSwapHelper; "
@@ -35,7 +40,7 @@ def build_term_swap_helper(quote, tenor, index, discount, terms, *,
     return ql.SwapRateHelper(
         quote, tenor, calendar, fixed_frequency(terms.fixed_frequency), convention,
         _day_counter(terms.fixed_day_counter), index, ql.QuoteHandle(),
-        ql.Period(0, ql.Days), discount, index.fixingDays(),
+        ql.Period(0, ql.Days), discount, ql.nullInt(),
         ql_pillar_choice(pillar_choice), ql.Date(), False, not at_par_coupons,
     )
 

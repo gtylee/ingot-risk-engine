@@ -99,6 +99,8 @@ _DIRECT_TERM = {
 _EXT_TERM = {
     "NZD-BKBM": ("NZD-BKBM", 2, "NZD", "ACT/ACT", "MF", False),
     "NOK-NIBOR": ("NOK-NIBOR", 2, "NOK", "ACT/360", "MF", False),
+    "SGD-SIBOR": ("SGD-SIBOR", 2, "SGD", "ACT/365F", "MF", False),
+    "SGD-SOR": ("SGD-SOR", 2, "SGD", "ACT/365F", "MF", False),
     "HKD-HIBOR": ("HKD-HIBOR", 0, "HKD", "ACT/365F", "MF", False),
 }
 
@@ -167,6 +169,10 @@ _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     # ORE's index parser maps JPY-TONAR to QuantLib::Tonar.
     "JPY-TONAR": lambda handle: ql.Tonar(handle),
     "AUD-AONIA": lambda handle: ql.Aonia(handle),
+    # ORE indexparser.cpp: native QuantLib Nzocr and QuantExt HKDHonia.
+    "NZD-OCR": lambda handle: ql.Nzocr(handle),
+    "HKD-HONIA": lambda handle: ql.OvernightIndex(
+        "HKDHonia", 0, ql.HKDCurrency(), ql.HongKong(), ql.Actual365Fixed(), handle),
     # Pinned QuantExt corra.hpp, chfsaron.hpp and sora.hpp.
     "CAD-CORRA": lambda handle: ql.OvernightIndex(
         "CORRA", 0, ql.CADCurrency(), ql.Canada(), ql.Actual365Fixed(), handle),
