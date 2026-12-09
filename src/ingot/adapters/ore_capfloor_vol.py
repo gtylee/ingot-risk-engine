@@ -20,11 +20,11 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str,s
         if not isinstance(trade,CapFloorTrade):
             continue
         try:
-            index=resolve_index(trade.index,tenor=trade.index_period)
+            index=resolve_index(trade.index) if trade.in_arrears else resolve_index(trade.index,tenor=trade.index_period)
         except ValueError as exc:
             raise UnsupportedInputError(f"invalid cap/floor source index/tenor: {exc}") from exc
-        if index.overnight:
-            raise UnsupportedInputError("overnight cap/floor RateComputationPeriod/ONCapSettlementDays require an OIS optionlet pricer")
+        if index.overnight!=trade.in_arrears:
+            raise UnsupportedInputError("overnight cap/floor requires in-arrears coupons")
         if index.currency!=trade.currency:
             raise UnsupportedInputError("cap/floor source trade currency and index differ")
         trades[index.name]=trade.currency
@@ -151,8 +151,8 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
     _selected_axes(node)
     if _flag(node,"OptionalQuotes"):
         raise UnsupportedInputError("optional/sparse cap/floor quote grids are unsupported")
-    if _setting(node,"RateComputationPeriod","0D")!="0D" or _setting(node,"ONCapSettlementDays","0")!="0":
-        raise UnsupportedInputError("overnight cap/floor RateComputationPeriod and ONCapSettlementDays are unsupported")
+    index_convention=resolve_index(index)
+    rate_computation_period=_setting(node,"RateComputationPeriod","0D")
     input_type = _setting(node,"InputType","TermVolatilities")
     interpolate_on = _setting(node,"InterpolateOn","TermVolatilities")
     if interpolate_on not in {"TermVolatilities","OptionletVolatilities"}:
@@ -174,9 +174,19 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
             raise UnsupportedInputError("explicit optionlet interpolation settings in term-vol config are unsupported")
     try:
         settlement = int(_setting(node,"SettlementDays","0"))
+        on_settlement = int(_setting(node,"ONCapSettlementDays","0"))
     except ValueError as exc:
         raise UnsupportedInputError("invalid cap/floor SettlementDays") from exc
-    return CapFloorCalibrationSpec(index, _setting(node,"CurveId"), index.rsplit("-",1)[-1],
+    if index_convention.overnight:
+        if input_type != "OptionletVolatilities" or rate_computation_period == "0D":
+            raise UnsupportedInputError("overnight cap/floor requires direct OptionletVolatilities and RateComputationPeriod")
+        from ingot.capfloor.overnight import require_overnight_optionlet_bindings
+        require_overnight_optionlet_bindings()
+        for trade in request.portfolio:
+            if isinstance(trade,CapFloorTrade) and trade.index.upper()==index:
+                if _period(trade.index_period)!=_period(rate_computation_period):
+                    raise UnsupportedInputError("overnight cap/floor coupon tenor differs from source RateComputationPeriod")
+    return CapFloorCalibrationSpec(index, _setting(node,"CurveId"), "1D" if index_convention.overnight else index_convention.tenor,
         _setting(node,"Calendar"), _setting(node,"BusinessDayConvention"), _setting(node,"DayCounter"),
         settlement_days=settlement, input_type=input_type, volatility_type=_setting(node,"VolatilityType"),
         interpolate_on=interpolate_on, include_atm=_include_atm(node), quote_currency=_quote_currency(node,index,currency),
@@ -185,7 +195,8 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
         strike_interpolation=strike_interp, quote_includes_index_name=_flag(node,"QuoteIncludesIndexName"),
         # ORE enables extrapolation on the final constructed adapter. For
         # optionlet interpolation, Linear/LinearFlat are the actual policies.
-        allow_extrapolation=True)
+        allow_extrapolation=True, rate_computation_period=None if rate_computation_period == "0D" else rate_computation_period,
+        on_cap_settlement_days=on_settlement)
 
 
 def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:
@@ -207,12 +218,12 @@ class CapFloorQuoteSelection:
 
     def __post_init__(self):
         try:
-            index=resolve_index(self.index,tenor=self.period)
+            index=resolve_index(self.index) if self.period=="1D" else resolve_index(self.index,tenor=self.period)
         except ValueError as exc:
             raise UnsupportedInputError(f"invalid cap/floor quote index/tenor: {exc}") from exc
         if (self.volatility_type not in {"Normal","Lognormal","ShiftedLognormal"}
                 or type(self.quote_includes_index_name) is not bool
-                or index.overnight or index.currency!=self.currency or not self.tenors or not self.strikes
+                or index.overnight!=(self.period=="1D") or index.currency!=self.currency or not self.tenors or not self.strikes
                 or any(not isfinite(k) for k in self.strikes)):
             raise UnsupportedInputError("invalid selected absolute cap/floor quote grid or currency")
 
@@ -249,7 +260,7 @@ def capfloor_quote_selections(request: RunRequest) -> tuple[CapFloorQuoteSelecti
         spec = _source_spec(request,index,currency,node,strip_ref,projection_ref)
         tenor_values,strike_values=_selected_axes(node)
         selections.append(CapFloorQuoteSelection(
-            _quote_currency(node,index,currency), index, index.rsplit("-",1)[-1],
+            _quote_currency(node,index,currency), index, spec.rate_period,
             frozenset(tenor_values),frozenset(strike_values),spec.volatility_type,spec.quote_includes_index_name))
     return tuple(selections)
 

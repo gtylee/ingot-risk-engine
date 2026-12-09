@@ -9,6 +9,7 @@ from ingot.conventions.indices import make_index, resolve_index
 from .conventions import _calendar, _convention, _day_counter, _period, _qldate, _pydate
 from .quotes import CapFloorCalibrationSpec, _quote_rows, source_shift_quote
 from .surface import CapFloorMarket, NormalOptionletSurface, OptionletSurface, _LinearOptionletAdapter
+from .overnight import direct_overnight_fixing_dates
 
 
 def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
@@ -135,13 +136,13 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
         raise ValueError("snapshot and built market as-of dates differ")
     index_key = spec.index.upper()
     try:
-        index_convention = resolve_index(index_key, tenor=spec.rate_period)
+        index_convention = resolve_index(index_key) if spec.rate_period=="1D" else resolve_index(index_key, tenor=spec.rate_period)
     except ValueError as exc:
         raise UnsupportedInputError(
             f"unsupported cap/floor index and rate period {spec.index}/{spec.rate_period}: {exc}"
         ) from exc
-    if index_convention.overnight:
-        raise UnsupportedInputError(f"cap/floor index {spec.index!r} must be a term index")
+    if index_convention.overnight and spec.input_type!="OptionletVolatilities":
+        raise UnsupportedInputError("overnight term-vol stripping is unsupported")
     try:
         discount_curve = built_market.discount_curves[index_convention.currency]
         forward_curve = built_market.forwarding_curves[index_key]
@@ -171,7 +172,7 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
                 or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)):
             raise UnsupportedInputError("cap/floor projection reference does not bind the built source index curve")
     calendar, convention, dc = _calendar(spec.calendar), _convention(spec.business_day_convention), _day_counter(spec.day_counter)
-    index = make_index(index_key, tenor=spec.rate_period, forwarding_curve=forward_curve,
+    index = make_index(index_key, tenor=None if index_convention.overnight else spec.rate_period, forwarding_curve=forward_curve,
                        override=getattr(built_market, "index_overrides", {}).get(index_key))
     expiries, points = _quote_rows(snapshot, spec)
     strikes = sorted({k for row in points.values() for k in row})
@@ -192,15 +193,24 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
     ql.Settings.instance().evaluationDate = eval_date
     (ql.IborCoupon.createAtParCoupons if spec.at_par_coupons else ql.IborCoupon.createIndexedCoupons)()
     try:
+        node_reference=eval_date
         if spec.input_type == "OptionletVolatilities":
-            # ORE populateFixingDates uses the final coupon's fixing on the
-            # index's default MakeCapFloor schedule, not a surface tenor date.
-            fixing_dates_qld = tuple(max(eval_date+1,
-                ql.as_floating_rate_coupon(ql.MakeCapFloor(ql.CapFloor.Cap, _period(expiry), index, .04).floatingLeg()[-1]).fixingDate())
-                for expiry in expiries)
+            # ORE's direct surface uses the configured settlement-date clock
+            # for the underlying StrippedOptionlet's nodes, while the final
+            # fixed adapter uses the as-of clock to query those times.
+            node_reference=calendar.advance(eval_date,spec.settlement_days,ql.Days)
+            if index_convention.overnight:
+                fixing_dates_qld=direct_overnight_fixing_dates(eval_date,index,expiries,
+                    spec.rate_computation_period,spec.settlement_days)
+            else:
+                # ORE populateFixingDates uses the final coupon fixing on
+                # the index's default MakeCapFloor schedule.
+                fixing_dates_qld = tuple(max(eval_date+1,
+                    ql.as_floating_rate_coupon(ql.MakeCapFloor(ql.CapFloor.Cap, _period(expiry), index, .04).floatingLeg()[-1]).fixingDate())
+                    for expiry in expiries)
             vol_rows = tuple(tuple(points[e][k][0] for k in strikes) for e in expiries)
             adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes),vol_rows,
-                spec.time_interpolation == "LinearFlat", spec.strike_interpolation == "LinearFlat")
+                spec.time_interpolation == "LinearFlat", spec.strike_interpolation == "LinearFlat",node_reference)
         elif spec.interpolate_on == "TermVolatilities":
             grid = strip_cubic_normal_optionlets(
                 asof=eval_date, calendar=calendar, convention=convention, day_counter=dc,
@@ -216,7 +226,7 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
             adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes), vol_rows,
                 spec.time_interpolation == "LinearFlat", spec.strike_interpolation == "LinearFlat")
         fixing_dates = tuple(_pydate(d) for d in fixing_dates_qld)
-        fixing_times = tuple(float(dc.yearFraction(eval_date, d)) for d in fixing_dates_qld)
+        fixing_times = tuple(float(dc.yearFraction(node_reference, d)) for d in fixing_dates_qld)
         strike_rows = tuple(tuple(strikes) for _ in fixing_dates)
         term_expiry_dates = (fixing_dates if spec.input_type == "OptionletVolatilities" else
             tuple(_pydate(calendar.advance(eval_date, _period(e), convention)) for e in expiries))

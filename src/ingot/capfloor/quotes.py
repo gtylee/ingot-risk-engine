@@ -31,6 +31,8 @@ class CapFloorCalibrationSpec:
     allow_extrapolation: bool = False
     quote_includes_index_name: bool | None = None
     projection_reference: str | None = None
+    rate_computation_period: str | None = None
+    on_cap_settlement_days: int = 0
 
     def __post_init__(self) -> None:
         for name in ("index", "curve_id", "rate_period", "calendar", "business_day_convention", "day_counter"):
@@ -41,12 +43,20 @@ class CapFloorCalibrationSpec:
         if self.settlement_days < 0:
             raise ValueError("settlement_days must be non-negative")
         try:
-            index = resolve_index(self.index, tenor=self.rate_period)
+            index = resolve_index(self.index) if self.rate_period == "1D" else resolve_index(self.index, tenor=self.rate_period)
         except ValueError as exc:
             raise UnsupportedInputError(f"invalid cap/floor quote index/tenor: {exc}") from exc
         quote_ccy = (self.quote_currency or index.currency).strip().upper()
-        if quote_ccy != index.currency or index.overnight:
-            raise UnsupportedInputError("cap/floor quote currency and term index must agree")
+        if quote_ccy != index.currency or (index.overnight!=(self.rate_period=="1D")):
+            raise UnsupportedInputError("cap/floor quote currency and index must agree")
+        if type(self.on_cap_settlement_days) is not int or self.on_cap_settlement_days<0:
+            raise UnsupportedInputError("invalid overnight ONCapSettlementDays")
+        if index.overnight:
+            if self.input_type!="OptionletVolatilities" or self.rate_computation_period is None:
+                raise UnsupportedInputError("overnight cap/floor requires direct OptionletVolatilities and RateComputationPeriod")
+            _period(self.rate_computation_period)
+        elif self.rate_computation_period is not None or self.on_cap_settlement_days!=0:
+            raise UnsupportedInputError("overnight RateComputationPeriod/ONCapSettlementDays on term cap/floor")
         object.__setattr__(self, "quote_currency", quote_ccy)
         for reference in (self.stripping_discount_reference,self.projection_reference):
             if reference is None:
@@ -75,8 +85,8 @@ class CapFloorCalibrationSpec:
             raise ValueError("cap/floor extrapolation and indexed quote selection must be bool")
         if type(self.at_par_coupons) is not bool:
             raise ValueError("cap/floor curve coupon mode must be bool")
-        if self.settlement_days != 0:
-            raise UnsupportedInputError("only zero-settlement-day cap/floor stripping is supported")
+        if self.settlement_days != 0 and self.input_type != "OptionletVolatilities":
+            raise UnsupportedInputError("only zero-settlement-day cap/floor term stripping is supported")
 
     @property
     def effective_volatility_type(self):

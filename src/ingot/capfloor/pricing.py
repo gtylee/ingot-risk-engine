@@ -10,6 +10,7 @@ from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.conventions.indices import make_index
 from .contracts import CapFloorContract, CapFloorOptionletValue, CapFloorValuation
 from .surface import CapFloorMarket
+from .overnight import forward_overnight_optionlet
 
 
 def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContract, built_market: object,
@@ -43,62 +44,71 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
         raise ValueError("source_coupon_mode must be bool or None")
     if type(exclude_settled) is not bool:
         raise ValueError("exclude_settled must be bool")
-    index = (make_index(contract.index, tenor=contract.index_period, override=contract.index_override)
+    index = (make_index(contract.index,forwarding_curve=forward_curve) if contract.overnight else
+             make_index(contract.index,tenor=contract.index_period,override=contract.index_override)
              if source_coupon_mode is not None else None)
     for optionlet_no, row in enumerate(contract.optionlets, start=1):
         # ORE reports payable coupons only, preserving original leg numbering.
         if exclude_settled and row.pay_date <= context.asof:
             continue
-        fixing_value = row.fixing_value
-        market_fixing = fixings.get((contract.index, row.fixing_date))
-        # ORE coupons forecast today's missing fixing, with no time value.
-        # Keep the standalone strict-fixing contract unless the caller
-        # explicitly requests the source ORE coupon projection policy.
-        today_project = (source_coupon_mode is not None and row.fixing_date == context.asof
-                         and market_fixing is None)
-        if row.fixing_date <= context.asof and not today_project:
-            if market_fixing is None:
-                raise UnsupportedInputError(f"missing fixing for {contract.index} on or before valuation date {row.fixing_date}")
-            if not isfinite(float(market_fixing)):
-                raise ValueError(f"invalid built-market fixing for {contract.index} on {row.fixing_date}")
-            if fixing_value is not None and abs(float(fixing_value) - float(market_fixing)) > 1.0e-12:
-                raise ValueError(f"contract fixing disagrees with built-market fixing for {contract.index} on {row.fixing_date}")
-            fixing_value = float(fixing_value) if fixing_value is not None else float(market_fixing)
-            fwd = fixing_value
-            vol = 0.0
-        elif fixing_value is not None:
-            raise UnsupportedInputError(f"future fixing value is not permitted for {contract.index} on {row.fixing_date}")
+        strike=(row.strike-row.spread)/row.gearing
+        effective_volatility=None
+        if contract.overnight:
+            fwd,vol,effective_volatility,option_rate=forward_overnight_optionlet(context,contract,row,index,surface)
+            fixing_value=fwd
         else:
-            start, end = _qldate(row.coupon_start), _qldate(row.coupon_end)
-            index_accrual = row.index_accrual
-            if index is not None:
-                start, end, index_accrual = ql_ibor_coupon_projection_period(
-                    index, _qldate(row.fixing_date), end, fixing_days=contract.fixing_days,
-                    at_par=source_coupon_mode)
-            fwd = (float(forward_curve.discount(start)) / float(forward_curve.discount(end)) - 1.0) / index_accrual
-            # ORE's cashflow report records the projected fixing as fixingValue.
-            fixing_value = fwd
-            effective_strike = (row.strike - row.spread) / row.gearing
-            vol = 0.0 if today_project else surface.volatility(row.fixing_date, effective_strike)
-        strike = (row.strike - row.spread) / row.gearing
-        is_call = call if row.gearing > 0 else not call
-        stddev = vol * sqrt(max(0.0, _day_counter(surface.day_counter).yearFraction(
-            _qldate(context.asof), _qldate(row.fixing_date))))
-        option = ql.Option.Call if is_call else ql.Option.Put
-        if surface.volatility_type == "Normal":
-            unit = ql.bachelierBlackFormula(option, strike, fwd, stddev)
-        else:
-            if stddev == 0.:
-                unit = max(fwd-strike if is_call else strike-fwd,0.)
+            fixing_value = row.fixing_value
+            market_fixing = fixings.get((contract.index, row.fixing_date))
+            # ORE coupons forecast today's missing fixing, with no time value.
+            # Keep the standalone strict-fixing contract unless the caller
+            # explicitly requests the source ORE coupon projection policy.
+            today_project = (source_coupon_mode is not None and row.fixing_date == context.asof
+                             and market_fixing is None)
+            if row.fixing_date <= context.asof and not today_project:
+                if market_fixing is None:
+                    raise UnsupportedInputError(f"missing fixing for {contract.index} on or before valuation date {row.fixing_date}")
+                if not isfinite(float(market_fixing)):
+                    raise ValueError(f"invalid built-market fixing for {contract.index} on {row.fixing_date}")
+                if fixing_value is not None and abs(float(fixing_value) - float(market_fixing)) > 1.0e-12:
+                    raise ValueError(f"contract fixing disagrees with built-market fixing for {contract.index} on {row.fixing_date}")
+                fixing_value = float(fixing_value) if fixing_value is not None else float(market_fixing)
+                fwd = fixing_value
+                vol = 0.0
+            elif fixing_value is not None:
+                raise UnsupportedInputError(f"future fixing value is not permitted for {contract.index} on {row.fixing_date}")
             else:
-                unit = ql.blackFormula(option, strike, fwd, stddev,1.,surface.displacement)
-        option_rate = abs(row.gearing) * float(unit)
+                start, end = _qldate(row.coupon_start), _qldate(row.coupon_end)
+                index_accrual = row.index_accrual
+                if index is not None:
+                    start, end, index_accrual = ql_ibor_coupon_projection_period(
+                        index, _qldate(row.fixing_date), end, fixing_days=contract.fixing_days,
+                        at_par=source_coupon_mode)
+                fwd = (float(forward_curve.discount(start)) / float(forward_curve.discount(end)) - 1.0) / index_accrual
+                # ORE's cashflow report records the projected fixing as fixingValue.
+                fixing_value = fwd
+                effective_strike = (row.strike - row.spread) / row.gearing
+                vol = 0.0 if today_project else surface.volatility(row.fixing_date, effective_strike)
+            strike = (row.strike - row.spread) / row.gearing
+            is_call = call if row.gearing > 0 else not call
+            stddev = vol * sqrt(max(0.0, _day_counter(surface.day_counter).yearFraction(
+                _qldate(context.asof), _qldate(row.fixing_date))))
+            option = ql.Option.Call if is_call else ql.Option.Put
+            if surface.volatility_type == "Normal":
+                unit = ql.bachelierBlackFormula(option, strike, fwd, stddev)
+            else:
+                if stddev == 0.:
+                    unit = max(fwd-strike if is_call else strike-fwd,0.)
+                else:
+                    unit = ql.blackFormula(option, strike, fwd, stddev,1.,surface.displacement)
+            option_rate = abs(row.gearing) * float(unit)
         amount = contract.position * row.notional * row.coupon_accrual * option_rate
         df = float(discount.discount(_qldate(row.pay_date)))
         pv = amount * df
-        if not all(isfinite(x) for x in (fwd, vol, option_rate, amount, df, pv)):
+        if (not all(isfinite(x) for x in (fwd, vol, option_rate, amount, df, pv))
+                or (effective_volatility is not None and not 0.<=effective_volatility<=vol)):
             raise ValueError(f"non-finite cap/floor optionlet valuation for {contract.trade_id}")
-        source_ids = surface.source_quote_ids(row.fixing_date, strike) if row.fixing_date > context.asof else ()
+        quote_date=row.first_fixing_date or row.fixing_date
+        source_ids = surface.source_quote_ids(quote_date, strike) if quote_date > context.asof else ()
         ids = tuple(dict.fromkeys((*row.quote_ids, *source_ids)))
         rows.append(CapFloorOptionletValue(
             fixing_date=row.fixing_date, forward=fwd, volatility=vol,
@@ -108,6 +118,7 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
             coupon_start=row.coupon_start, coupon_end=row.coupon_end,
             coupon_accrual=row.coupon_accrual, index_accrual=row.index_accrual,
             notional=row.notional, strike=row.strike, fixing_value=fixing_value,
+            effective_volatility=effective_volatility,
         ))
         npv += pv
     return CapFloorValuation(contract.trade_id, contract.currency, npv, npv * fx, tuple(rows), fx)

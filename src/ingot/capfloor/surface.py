@@ -137,12 +137,13 @@ class _LinearOptionletAdapter:
 
     time_flat: bool = True
     strike_flat: bool = True
+    node_time_reference: ql.Date | None = None
 
     def volatility(self, fixing_date: ql.Date, strike: float, *, extrapolate=False) -> float:
         t = self.day_counter.yearFraction(self.asof, fixing_date)
         if t < 0:
             raise UnsupportedInputError("optionlet fixing date precedes surface reference date")
-        times = tuple(self.day_counter.yearFraction(self.asof, d) for d in self.fixing_dates)
+        times = tuple(self.day_counter.yearFraction(self.node_time_reference or self.asof, d) for d in self.fixing_dates)
         # QuantExt interpolates strike first at every fixing, then time.
         values = tuple(_linear_section(self.strikes, row, strike, self.strike_flat)
                        for row in self.rows)

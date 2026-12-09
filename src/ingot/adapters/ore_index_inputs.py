@@ -84,7 +84,7 @@ def _requested_index_ids(request: RunRequest,
             names.extend((leg.index, leg.tenor) for leg in trade.legs
                          if leg.leg_type == "float" and leg.index)
         elif isinstance(trade, CapFloorTrade):
-            names.append((trade.index, trade.index_period))
+            names.append((trade.index, None if trade.in_arrears else trade.index_period))
     result: set[str] = set()
     for name, tenor in names:
         try:

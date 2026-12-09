@@ -188,7 +188,7 @@ def test_non_eur_direct_optionlet_source_has_native_index_fixing_geometry():
         ql.Settings.instance().evaluationDate=previous
 
 
-def test_gbp_direct_production_source_matches_native(tmp_path):
+def _stage_gbp_direct(tmp_path):
     root=tmp_path/"Input"
     copytree(FIXTURE,root)
     for name in ("curveconfig.xml","todaysmarket.xml","portfolio_swap.xml","ore.xml","market_20160205_flat.txt"):
@@ -216,6 +216,11 @@ def test_gbp_direct_production_source_matches_native(tmp_path):
     tree=ET.parse(request.curve_config_file)
     tree.find("./CapFloorVolatilities/CapFloorVolatility/IborIndex").tag="Index"
     tree.write(request.curve_config_file)
+    return request
+
+
+def test_gbp_direct_production_source_matches_native(tmp_path):
+    request=_stage_gbp_direct(tmp_path)
     spec=capfloor_calibration_specs(request)["GBP-LIBOR-6M"]
     assert spec.projection_reference=="Yield/GBP/GBP6M"
     assert spec.stripping_discount_reference=="Yield/GBP/GBP1D"
@@ -341,3 +346,111 @@ def test_default_untagged_quote_layout_has_no_tagged_fallback(tmp_path):
     assert spec.quote_includes_index_name is False
     assert len([k for k in snapshot.quote_values if k.startswith("CAPFLOOR/")])==9
     assert all("EUR-EURIBOR-6M" not in k for row in surface.term_quote_ids for _,k in row)
+
+
+def _stage_overnight_gbp(tmp_path):
+    request=_stage_gbp_direct(tmp_path)
+    mutate(request,"Index","GBP-SONIA")
+    mutate(request,"RateComputationPeriod","6M")
+    mutate(request,"SettlementDays","2")
+    mutate(request,"ONCapSettlementDays","3")
+    tree=ET.parse(request.market_config_file)
+    forwards=tree.find("./IndexForwardingCurves")
+    next(n for n in forwards if n.get("name")=="GBP-LIBOR-6M").set("name","GBP-SONIA")
+    for node in list(forwards):
+        if node.get("name")=="GBP-SONIA" and node.text.endswith("GBP1D"):
+            forwards.remove(node)
+    tree.write(request.market_config_file)
+    request.market_data_file.write_text(request.market_data_file.read_text().replace("/6M/0/0/","/1D/0/0/"))
+    path=request.curve_config_file.parent/"portfolio_swap.xml"
+    tree=ET.parse(path)
+    for node in tree.findall(".//FloatingLegData/Index"):
+        node.text="GBP-SONIA"
+    for node in tree.findall(".//FloatingLegData/IsInArrears"):
+        node.text="true"
+    tree.write(path)
+    path=request.curve_config_file.parent/"pricingengine.xml"
+    tree=ET.parse(path)
+    product=ET.SubElement(tree.getroot(),"Product",{"type":"CapFlooredOvernightIndexedCouponLeg"})
+    ET.SubElement(product,"Model").text="BlackOrBachelier"
+    ET.SubElement(product,"ModelParameters")
+    ET.SubElement(product,"Engine").text="BlackOvernightIndexedCouponPricer"
+    ET.SubElement(product,"EngineParameters")
+    tree.write(path)
+    return read_request(request.curve_config_file.parent/"ore.xml")
+
+
+def test_overnight_direct_source_geometry_and_native_pricer(tmp_path):
+    from datetime import date
+    import csv
+    if not hasattr(ql,"BlackCompoundingOvernightIndexedCouponPricer"):
+        pytest.skip("QL wheel lacks native overnight optionlet pricer")
+    request=_stage_overnight_gbp(tmp_path)
+    snapshot=load_market_snapshot(request)
+    spec=capfloor_calibration_specs(request)["GBP-SONIA"]
+    assert (spec.rate_period,spec.rate_computation_period,spec.settlement_days,spec.on_cap_settlement_days)==("1D","6M",2,3)
+    market=build_source_bound_market(request,snapshot)
+    surface=strip_normal_optionlets(snapshot,market,spec).surface(spec.index)
+    # Native MakeOISCapFloor uses backwards 6M coupons, a two-business-day
+    # settlement start, and the FIRST fixing of the last coupon.
+    assert surface.fixing_dates==(date(2016,8,9),date(2017,8,9),date(2020,8,10))
+    # Underlying StrippedOptionlet clocks are on the settled reference date,
+    # while final adapter queries are based on the as-of clock.
+    assert surface.fixing_times[0]==pytest.approx((date(2016,8,9)-date(2016,2,9)).days/365.)
+    assert surface.volatility(date(2016,2,9),.025)==pytest.approx(.00859753424657534,abs=1e-15)
+    np.testing.assert_allclose(_npvs(request),(63023.669254,36329.220911),rtol=0.,atol=5.1e-7)
+    with (tmp_path/"Output/flows.csv").open() as stream:
+        rows=list(csv.DictReader(stream))
+    assert len(rows)==12
+    first=rows[0]
+    assert first["fixingDate"]=="2016-08-08"
+    assert float(first["PresentValue"])==pytest.approx(1325.2003861373,abs=5.1e-11)
+    assert float(first["CapVolatility"])==pytest.approx(.0085975342,abs=5.1e-11)
+    assert float(first["EffectiveCapVolatility"])==pytest.approx(.0050699780,abs=5.1e-11)
+    # ONCapSettlementDays is a term stripping control, not the direct
+    # source geometry; changing it must not alter direct optionlet dates.
+    mutate(request,"ONCapSettlementDays","7")
+    snap2=load_market_snapshot(request)
+    spec2=capfloor_calibration_specs(request)["GBP-SONIA"]
+    surface2=strip_normal_optionlets(snap2,build_source_bound_market(request,snap2),spec2).surface(spec.index)
+    assert surface2.fixing_dates==surface.fixing_dates
+    assert surface2.fixing_times==surface.fixing_times
+
+
+@pytest.mark.parametrize("tag,value",[("InputType","TermVolatilities"),("RateComputationPeriod","3M"),
+                                        ("ONCapSettlementDays","-1")])
+def test_unrepresented_overnight_source_controls_fail_closed(tmp_path,tag,value):
+    if not hasattr(ql,"BlackCompoundingOvernightIndexedCouponPricer"):
+        pytest.skip("QL wheel lacks native overnight optionlet pricer")
+    request=_stage_overnight_gbp(tmp_path)
+    mutate(request,tag,value)
+    with pytest.raises(UnsupportedInputError,match="overnight"):
+        load_market_snapshot(request)
+
+
+@pytest.mark.parametrize("field,value,expected",[
+    ("IsInArrears","false","in-arrears"), ("FixingDays","2","fixing lag"),
+    ("Lookback","2D","Lookback"), ("PaymentLag","2","PaymentLag"),
+    ("StartDate","20160201","started or historical"),
+])
+def test_unrepresented_overnight_trade_controls_fail_closed(tmp_path,field,value,expected):
+    if not hasattr(ql,"BlackCompoundingOvernightIndexedCouponPricer"):
+        pytest.skip("QL wheel lacks native overnight optionlet pricer")
+    request=_stage_overnight_gbp(tmp_path)
+    path=request.curve_config_file.parent/"portfolio_swap.xml"
+    tree=ET.parse(path)
+    if field=="PaymentLag":
+        nodes=tree.findall(".//LegData")
+    elif field=="StartDate":
+        nodes=tree.findall(".//ScheduleData/Rules")
+    else:
+        nodes=tree.findall(".//FloatingLegData")
+    for node in nodes:
+        child=node.find(field)
+        if child is None:
+            child=ET.SubElement(node,field)
+        child.text=value
+    tree.write(path)
+    with pytest.raises(UnsupportedInputError,match=expected):
+        run(request.curve_config_file.parent/"ore.xml")
+    assert not (tmp_path/"Output").exists()
