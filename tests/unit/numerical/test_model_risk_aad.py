@@ -72,7 +72,14 @@ def test_native_ordered_path_derivatives_all_model_risk_axes(currencies):
     # parameter is compared against the actual native simulation entry point.
     weights=np.arange(native.size,dtype=np.float64).reshape(native.shape)/native.size
     result=differentiate_cross_asset_state_risk(prepared,weights)
-    assert result.crn_identity==prepared.crn_identity
+    assert result.crn_identity==prepared.crn_identity and result.path_plan_identity==prepared.identity
+    assert len(result.objective_identity)==64
+    assert len(prepared.identity)==64
+    with pytest.raises(ValueError):
+        prepared.draws.setflags(write=True)
+    altered=prepared.draws
+    altered.shape=(altered.size,)
+    assert prepared.draws.ndim==3
     assert result.factor_order==spec.factor_order and result.path_ids==stream.path_ids
     assert result.objective==pytest.approx(np.sum(weights*native),abs=1e-12)
     for key,ad in zip(result.parameter_keys,result.gradient,strict=True):

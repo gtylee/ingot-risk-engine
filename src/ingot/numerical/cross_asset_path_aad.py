@@ -4,12 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from hashlib import sha256
 from math import log
-from typing import Mapping
 
 import numpy as np
 
 from ingot.numerical.cross_asset_model_graph import CrossAssetModelGraph, CrossAssetParameterKey
-from ingot.numerical.backend import NumericalBackend
+from ingot.exposure.array_storage import Float64Array
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.sobol_bridge import SobolBridgeStream
@@ -24,8 +23,9 @@ class PreparedCrossAssetModelPaths:
     path_count: int
     initial_rates: tuple[tuple[str,float],...]
     initial_fx_spots: tuple[tuple[str,float],...]
-    draws: np.ndarray = field(init=False,repr=False)
+    _draws: Float64Array = field(init=False,repr=False)
     crn_identity: str = field(init=False)
+    identity: str = field(init=False)
 
     def __post_init__(self):
         if (not isinstance(self.graph,CrossAssetModelGraph) or not isinstance(self.grid,SimulationGrid)
@@ -46,10 +46,25 @@ class PreparedCrossAssetModelPaths:
         object.__setattr__(self,"initial_rates",initial_rates)
         object.__setattr__(self,"initial_fx_spots",initial_fx_spots)
         draws=self.stream.draws(path_count=self.path_count)
-        object.__setattr__(self,"draws",draws)
+        object.__setattr__(self,"_draws",Float64Array.from_values(draws,draws.shape,name="ordered native Brownian draws"))
         payload=repr((self.grid.model_times,self.stream.algorithm,self.stream.seed,self.stream.factor_order,
                       self.stream.full_factor_order,self.stream.path_ids[:self.path_count])).encode()
         object.__setattr__(self,"crn_identity",sha256(payload+draws.tobytes()).hexdigest())
+        # The CRN identity intentionally remains stable under market/model bumps.
+        # Bind the separate path-plan identity to actual carry evaluations and
+        # initial levels, rather than claiming these belong to the random stream.
+        curve_coordinates=tuple((ccy,curve.reference_date,curve.day_counter,
+            tuple(float(curve.discount(t)) for t in self.grid.model_times))
+            for ccy,curve in spec.rate_curves)
+        if any(not np.isfinite(value) or value<=0 for _,_,_,row in curve_coordinates for value in row):
+            raise ValueError("path-plan curve discounts must be finite and positive")
+        identity=(self.graph.identity,self.crn_identity,self.grid,initial_rates,initial_fx_spots,curve_coordinates)
+        object.__setattr__(self,"identity",sha256(repr(identity).encode()).hexdigest())
+
+    @property
+    def draws(self):
+        """Fresh read-only metadata view over the exact immutable CRNs."""
+        return self._draws.array
 
     @property
     def factor_order(self):
@@ -102,6 +117,8 @@ class CrossAssetModelRiskResult:
     gradient: tuple[float,...]
     model_identity: str
     crn_identity: str
+    path_plan_identity: str
+    objective_identity: str
     factor_order: tuple[str,...]
     path_ids: tuple[int,...]
 
@@ -130,6 +147,7 @@ def differentiate_cross_asset_state_risk(plan: PreparedCrossAssetModelPaths, wei
     gradient,=torch.autograd.grad(objective,leaf)
     if not bool(torch.isfinite(gradient).all()):
         raise ArithmeticError("nonfinite model parameter gradient")
+    objective_identity=sha256(plan.identity.encode()+np.ascontiguousarray(weights).tobytes()).hexdigest()
     return CrossAssetModelRiskResult(float(objective.detach()),plan.graph.keys,
         tuple(float(value) for value in gradient.detach().numpy()),plan.graph.identity,
-        plan.crn_identity,plan.factor_order,plan.path_ids)
+        plan.crn_identity,plan.identity,objective_identity,plan.factor_order,plan.path_ids)
