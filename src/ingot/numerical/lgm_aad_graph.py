@@ -126,12 +126,20 @@ def complete_lgm_graph(plan,backend,raw,numeraires,start,stop,*,date_start=0):
     raw_epe,raw_ene,depe,dene,cvas,dvas,net_marks=[],[],[],[],[],[],[]
     nets=tuple(dict.fromkeys(plan.assignments.netting_sets))
     credit=dict(plan.credits)
+    # Split the trade dimension once. Torch unbind collects all trade-row
+    # cotangents into one stack in backward, rather than a full-cube
+    # SelectBackward zero/scatter for each individual row. Keep the exact
+    # original ordered net accumulation and deflated trade arithmetic.
+    if backend.identity.name == "torch":
+        raw_rows, deflated_rows = raw.unbind(0), deflated.unbind(0)
+    else:
+        raw_rows, deflated_rows = raw, deflated
     for net in nets:
         inds=[i for i,value in enumerate(plan.assignments.netting_sets) if value==net]
-        raw_net,deflated_net=raw[inds[0]],deflated[inds[0]]
+        raw_net,deflated_net=raw_rows[inds[0]],deflated_rows[inds[0]]
         for i in inds[1:]:
-            raw_net=raw_net+raw[i]
-            deflated_net=deflated_net+deflated[i]
+            raw_net=raw_net+raw_rows[i]
+            deflated_net=deflated_net+deflated_rows[i]
         pe,ne=_profile(raw_net,backend,n)
         dpe,dne=_profile(deflated_net,backend,n)
         cva,dva=cva_dva_endpoint_range(dpe,dne,credit[net],date_start=date_start)
