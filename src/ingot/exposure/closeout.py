@@ -202,6 +202,37 @@ class CloseoutCreditAdjustment:
         object.__setattr__(self, "gap_included_payment_ids", included_ids)
 
 
+def deflate_closeout_values(
+    raw: CollateralizedCloseoutPaths,
+    numeraires: NumerairePaths,
+) -> tuple[tuple[float, ...], ...]:
+    """Divide raw closeout values by exact N(tau), without any credit law.
+
+    This shared arithmetic also serves a named-default stress, for which no
+    marginal default probabilities, survival curve or second discounting are
+    needed.
+    """
+    if not isinstance(raw, CollateralizedCloseoutPaths):
+        raise TypeError("raw CollateralizedCloseoutPaths are required")
+    if not isinstance(numeraires, NumerairePaths):
+        raise TypeError("typed NumerairePaths are required")
+    if raw.identity != numeraires.identity:
+        raise ValueError("closeout and numeraire scenario identities must match")
+    if numeraires.dates[0] != raw.identity.clock_reference_date:
+        raise ValueError("numeraire grid must start at the scenario clock reference date")
+    if len(raw.raw_exposure[0]) != len(numeraires.path_ids) or numeraires.path_ids != raw.identity.path_ids:
+        raise ValueError("closeout and numeraire path ordering must match scenario identity")
+    index = {day: i for i, day in enumerate(numeraires.dates)}
+    if any(day not in index for day in raw.closeout_dates):
+        raise ValueError("every closeout date tau must exist on the exact numeraire grid")
+    values = tuple(tuple(raw.raw_exposure[event][path] / numeraires.values[path][index[closeout]]
+                         for path in range(len(numeraires.path_ids)))
+                   for event, closeout in enumerate(raw.closeout_dates))
+    if any(not math.isfinite(value) for row in values for value in row):
+        raise ValueError("deflated closeout values must be finite")
+    return values
+
+
 def deflate_closeout_paths(
     raw: CollateralizedCloseoutPaths,
     numeraires: NumerairePaths,
@@ -221,19 +252,10 @@ def deflate_closeout_paths(
         raise TypeError("typed counterparty and own DefaultProbabilityIncrements are required")
     if raw.identity != numeraires.identity or raw.identity != counterparty_default_probabilities.identity or raw.identity != own_default_probabilities.identity:
         raise ValueError("closeout, numeraire and default probability scenario identities must match")
-    if numeraires.dates[0] != raw.identity.clock_reference_date:
-        raise ValueError("numeraire grid must start at the scenario clock reference date")
     if (counterparty_default_probabilities.dates != raw.default_dates
             or own_default_probabilities.dates != raw.default_dates):
         raise ValueError("counterparty and own default probability increments must be indexed by exact dates t")
-    if len(raw.raw_exposure[0]) != len(numeraires.path_ids) or numeraires.path_ids != raw.identity.path_ids:
-        raise ValueError("closeout and numeraire path ordering must match scenario identity")
-    index = {day: i for i, day in enumerate(numeraires.dates)}
-    if any(day not in index for day in raw.closeout_dates):
-        raise ValueError("every closeout date tau must exist on the exact numeraire grid")
-    values = tuple(tuple(raw.raw_exposure[event][path] / numeraires.values[path][index[closeout]]
-                         for path in range(len(numeraires.path_ids)))
-                   for event, closeout in enumerate(raw.closeout_dates))
+    values = deflate_closeout_values(raw, numeraires)
     return DeflatedCloseoutPaths(
         default_dates=raw.default_dates,
         closeout_dates=raw.closeout_dates,
