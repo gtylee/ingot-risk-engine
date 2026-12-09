@@ -8,7 +8,7 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | `13_native_mixed_portfolio_pricing.ipynb` | How do fixed/FRN, callable, convertible and equity contracts reuse one typed market while retaining different result types? | Deterministic standalone reconciliation, independent Black formula and callable economics; convertible lattice convergence. Non-swap scenario/risk is explicitly rejected. |
 | [14_native_cpu_aad_and_xva.ipynb](14_native_cpu_aad_and_xva.ipynb) | How do we differentiate a swap NPV, mixed-currency portfolio XVA and a physical model parameter? | Synthetic, CPU float64 AAD; separate market/model risk, independent common-random-number bumps, explicit supported-scope limits. Requires optional Torch. |
 | [15_exact_portfolio_compression.ipynb](15_exact_portfolio_compression.ipynb) | How can repeated swap cashflows share calculation work without changing legal netting or economic exposure? | Synthetic exact linear aggregation, uncompressed native repricing comparison and per-trade drilldown. Net-only/static credit scope; no active CSA, nonlinear products or compressed AAD claim. |
-| [16_curve_and_volatility_calibration.ipynb](16_curve_and_volatility_calibration.ipynb) | How do quote conventions, overnight averaging/compounding, futures fixings, secondary curves, swaption premium clocks and cap/floor stripping affect calibration? | Synthetic/source-driven teaching examples, independent QuantLib repricing and explicit unsupported-scope checks; no native ORE executable or source checkout required. QuantLib 1.44 for overnight optionlet pricing. |
+| [16_curve_and_volatility_calibration.ipynb](16_curve_and_volatility_calibration.ipynb) | How do quote conventions, overnight averaging/compounding, futures fixings, secondary curves, swaption premium clocks and cap/floor stripping affect calibration? | Six wholly in-memory calibration lessons using the public typed request, quote and premium receipts, independent QuantLib swaption premium formulas and explicit unsupported-scope checks; no XML or native ORE executable required. QuantLib 1.44 for overnight optionlet pricing. |
 | [17_market_risk_and_adaptive_tail.ipynb](17_market_risk_and_adaptive_tail.ipynb) | How do physical rates/FX shocks become signed losses, weighted VaR/ES and adaptive exact repricing? | Synthetic three-currency exact scalar/slab comparison, analytically guaranteed interval toy, explicit statistical fallback. No claim of fitted-bound certification or ORE market-risk parity. |
 | `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
 | `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Bounded curve and EUR cap/floor evidence; not every market configuration is accepted. |
@@ -16,6 +16,17 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | `03_lgm_simulation.ipynb` | What do the simulated factor, conditional bond, and numeraire mean? | Component demonstration; no ORE pathwise or random-stream parity claim. |
 | `07_calibrated_eur_swap_xva.ipynb` | How do raw quote fits, paths, closeout, credit, and funding connect? | One-trade diagnostic. Fit residuals are internal quote checks, not native parity. |
 | `11_csa_margin_and_closeout.ipynb` | What is settled, pending, and frozen at default? Typed synthetic margin and MPOR ledgers. | Synthetic mechanics diagnostic; independently verified source-active CSA/MPOR cases are described in [current status](../docs/current-status.md). |
+
+## Native calibration (lesson 16)
+
+The single public `CalibrationRequest` takes named curve, cap/floor and swaption
+surface recipes, LGM fit recipes and historical fixings. `calibrate_market`
+resolves dependencies and returns inspectable calibration receipts. The lesson
+covers OIS, average/subperiod coupons, futures, secondary curves and volatility
+models with synthetic in-memory data. It also shows why mixed-clock secondary
+views remain inspectable even when they cannot be exported losslessly via
+`to_market_inputs(curve_ids=...)`. Source XML workflows remain covered separately
+in lessons 01, 02 and 07.
 
 ## Optional extensions
 

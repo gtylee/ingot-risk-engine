@@ -21,7 +21,8 @@ def require_overnight_optionlet_bindings():
         raise UnsupportedInputError("overnight cap/floor requires native QuantLib compounded optionlet bindings")
 
 
-def direct_overnight_fixing_dates(asof, index, expiries, rate_period, settlement_days):
+def direct_overnight_fixing_dates(asof, index, expiries, rate_period, settlement_days, *,
+                                  require_future: bool = False):
     """Resolve ORE MakeOISCapFloor backward schedule and last coupon's first fixing."""
     require_overnight_optionlet_bindings()
     calendar = index.fixingCalendar()
@@ -36,7 +37,10 @@ def direct_overnight_fixing_dates(asof, index, expiries, rate_period, settlement
         if not leg:
             raise UnsupportedInputError("overnight direct optionlet tenor has no coupon")
         last = ql.as_overnight_indexed_coupon(leg[-1])
-        dates.append(max(asof+1,last.fixingDates()[0]))
+        fixing=last.fixingDates()[0]
+        if require_future and fixing<=asof:
+            raise UnsupportedInputError("native direct overnight optionlet fixing must be wholly future")
+        dates.append(max(asof+1,fixing))
     return tuple(dates)
 
 

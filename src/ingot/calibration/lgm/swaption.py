@@ -59,6 +59,10 @@ def _calendar_from_name(name: str):
             ql.UnitedStates(ql.UnitedStates.Settlement),
             ql.UnitedKingdom(ql.UnitedKingdom.Settlement),
         )
+    from ingot.conventions.calendars import resolve_calendar
+    calendar = resolve_calendar(name)
+    if calendar is not None:
+        return calendar
     raise ValueError(f"unsupported configured calendar {name!r}")
 
 

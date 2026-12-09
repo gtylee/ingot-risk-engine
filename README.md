@@ -8,6 +8,29 @@ LGM/FX models, simulates paths and calculates exposure, XVA and market risk.
 It uses QuantLib for mature financial conventions and numerical primitives,
 with typed Python contracts and vectorized valuation layers.
 
+## Three big ideas
+
+- **Vectorized multicurrency XVA.** 84 swaps across five currencies, 2,048
+  Monte Carlo paths and 243 dates: **13.40 seconds versus 252.59 seconds
+  for native ORE (18.85×)**, with all 89 XVA report rows byte-identical.
+- **Exact portfolio compression.** Compile repeated contractual cashflows
+  into reusable netting-set coefficients, then value the compressed book
+  directly. **100,000 linear trades, five legal netting sets, 2,048 paths
+  and 243 dates in 4.48 seconds**, including compression, at 0.56 GiB peak RSS.
+  This is net-only economic exposure, not a 100,000-trade cube; original-trade
+  drilldown remains available.
+- **PyTorch AAD.** Differentiate NPV, CVA and DVA through the vectorized
+  valuation graph instead of bumping every factor and rerunning the book.
+  **72.6× faster than conventional INGOT bumps** for 22 market factors
+  and three objectives on a 100-trade, 1,024-path book (1.11 s versus
+  80.79 s), with independent numerical reconciliation.
+
+These are measured results on the specified workloads, not universal
+speedups. See [performance](#measured-performance),
+[compression](docs/super-swap-compression.md) and
+[AAD architecture](docs/aad-architecture.md) for the exact financial and
+derivative scopes.
+
 **Developer-stage software, not a production-certified ORE replacement.**
 Eleven selected original ORE examples have economically accepted results
 within their documented scopes. Product/market/analytic combinations, report
@@ -70,9 +93,12 @@ only computed reports with an explicit manifest. Inspect the receipt rather
 than assuming the presence of a CSV proves completeness. See
 [CLI compatibility](docs/cli-compatibility.md).
 
-## Optional computation layers
+## Pricing and risk technologies
 
-These are explicit choices, not changes to the ordinary default route.
+Compression and AAD are first-class INGOT capabilities. Select the execution
+route that fits the financial question: ordinary exact pricing, compressed
+netted valuation, differentiable pricing, or physical scenario risk. The
+standard route remains deliberately available as an independent reference.
 
 | I want to… | Interface and boundary |
 | --- | --- |
@@ -125,7 +151,7 @@ similarly structured swaps at 2,048 paths would be roughly **50 minutes**.
 Both are simple projections, not a benchmark of ORE's optimized large-book
 or multithreaded execution.
 
-### Optional AAD and compression
+### Exact compression and PyTorch AAD: measured at scale
 
 | Workload and scope | Measured result |
 | --- | --- |

@@ -108,6 +108,7 @@ def rate_helper_cashflows(
     curve: ql.YieldTermStructure,
     discount_curve: ql.YieldTermStructure,
     base_currency: str,
+    deposit_day_counter: ql.DayCounter | None = None,
 ) -> RateHelperCashflowGroup | None:
     """Snapshot supported helper instruments before their temporary curve expires."""
     helper_types = {
@@ -187,15 +188,17 @@ def rate_helper_cashflows(
         ))
 
     if helper_type == "Deposit":
-        if index_hint is None:
-            raise ValueError(f"{quote_key} deposit helper has no resolved index")
+        day_counter = (deposit_day_counter if deposit_day_counter is not None else
+                       index_hint.dayCounter() if index_hint is not None else None)
+        if day_counter is None:
+            raise ValueError(f"{quote_key} deposit helper has no resolved day count")
         start = helper.earliestDate()
         end = helper.maturityDate()
         # ORE reports the DepositRateHelper's own synthetic IborCoupon,
         # whose settlement days come from the quote rather than the market
         # index. Its fixing is as-of and its rate is the helper implied quote.
         # Reconstruct that coupon without looking up unrelated history.
-        accrual = float(index_hint.dayCounter().yearFraction(start, end))
+        accrual = float(day_counter.yearFraction(start, end))
         rate = float(helper.impliedQuote())
         rows.append(RateHelperCashflow(
             0, 1, _as_date(end), currency, rate * accrual * 1_000_000.0,

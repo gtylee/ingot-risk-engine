@@ -137,6 +137,7 @@ def _build(
         discount_handle = ql.YieldTermStructureHandle()
 
     helpers: list[tuple[str, float, ql.RateHelper, ql.IborIndex | None]] = []
+    deposit_day_counters: dict[str, ql.DayCounter] = {}
     for segment in spec.helper_segments:
         for quote_id in segment.quote_ids:
             quote_spec = quote_specs[quote_id]
@@ -171,6 +172,7 @@ def _build(
                     convention = _bday(terms.business_day_convention)
                     end_of_month = terms.end_of_month
                     day_counter = _day_counter(terms.day_counter)
+                deposit_day_counters[quote_id] = day_counter
                 helper = ql.DepositRateHelper(
                     quote, period, quote_spec.forward_start_days, calendar,
                     convention, end_of_month, day_counter,
@@ -243,6 +245,7 @@ def _build(
             spec.curve_id, quote_key, quote, helper, index_hint,
             asof=ql_asof, curve=curve, discount_curve=discount_curve,
             base_currency=spec.currency,
+            deposit_day_counter=deposit_day_counters.get(quote_key),
         )
         if snapshot is not None:
             cashflow_groups.append(snapshot)

@@ -13,6 +13,7 @@ import QuantLib as ql
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationRequestSet
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_swaption_config import swaption_source_quote_coordinates
+from ingot.calibration.swaption_surface import build_swaption_matrix
 from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.market.ql_conventions import _bday, _day_counter, _period
 from ingot.market_types import ResolvedMarketRole
@@ -197,20 +198,19 @@ def _swaption_surface(
     calendar = _calendar(_one(node, "Calendar"))
     bdc = _bday(_one(node, "BusinessDayConvention"))
     dc = _day_counter(_one(node, "DayCounter"))
-    matrix = [[ql.QuoteHandle(ql.SimpleQuote(quotes[
-        f"{prefix}{expiry}/{term}/ATM"])) for term in swaps]
-        for expiry in options]
+    matrix = tuple(tuple(quotes[f"{prefix}{expiry}/{term}/ATM"] for term in swaps)
+                   for expiry in options)
     extrapolation = (_one(node, "Extrapolation", required=False) or "Flat").casefold()
     if extrapolation not in {"flat", "none"}:
         raise ExposureCcsMarketError(f"unsupported swaption extrapolation {extrapolation!r}")
-    surface = ql.SwaptionVolatilityMatrix(
-        ql.Date.from_date(asof), calendar, bdc,
-        [_period(value) for value in options], [_period(value) for value in swaps],
-        matrix, dc, extrapolation == "flat",
-        ql.Normal if qtype == "RATE_NVOL" else ql.ShiftedLognormal,
-    )
-    if extrapolation == "flat":
-        surface.enableExtrapolation()
+    try:
+        surface = build_swaption_matrix(
+            asof=asof, calendar=calendar, business_day_convention=bdc, day_counter=dc,
+            option_tenors=options, swap_tenors=swaps, volatilities=matrix,
+            quote_type=vol_type, flat_extrapolation=extrapolation == "flat",
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise ExposureCcsMarketError(str(exc)) from exc
     residuals = []
     for expiry in options:
         option_date = calendar.advance(ql.Date.from_date(asof), _period(expiry), bdc)
