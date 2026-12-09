@@ -119,6 +119,39 @@ class HullWhiteCallableModel:
 
 
 @dataclass(frozen=True, slots=True)
+class G2CallableModel:
+    """Caller-supplied two-factor Gaussian short-rate tree parameters.
+
+    ``a`` and ``b`` are the mean-reversion speeds, ``sigma`` and ``eta``
+    the factor volatilities, and ``rho`` their instantaneous correlation.
+    The model is deliberately a parameter contract: calibration and market
+    source selection remain outside product pricing, just as for
+    :class:`HullWhiteCallableModel`.
+    """
+
+    mean_reversion_a: float
+    volatility_a: float
+    mean_reversion_b: float
+    volatility_b: float
+    correlation: float
+    time_steps: int
+
+    def __post_init__(self) -> None:
+        _positive(self.mean_reversion_a, "G2 factor-a mean reversion")
+        _positive(self.volatility_a, "G2 factor-a volatility")
+        _positive(self.mean_reversion_b, "G2 factor-b mean reversion")
+        _positive(self.volatility_b, "G2 factor-b volatility")
+        _finite(self.correlation, "G2 factor correlation")
+        if not -1.0 <= self.correlation <= 1.0:
+            raise ValueError("G2 factor correlation must lie in [-1, 1]")
+        if type(self.time_steps) is not int or self.time_steps <= 0:
+            raise ValueError("positive integer callable tree time steps required")
+
+
+CallableBondModel = HullWhiteCallableModel | G2CallableModel
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedBondExercise:
     exercise: BondExercise
     accrued_per100: float
@@ -145,7 +178,7 @@ class CallableBondPrice:
     accrued_per100: float
     signed_stripped_bond_npv: float
     signed_embedded_option_npv: float
-    model: HullWhiteCallableModel
+    model: CallableBondModel
     valuation_method: str
     reference_curve_identity: str
     income_curve_identity: str
@@ -155,4 +188,5 @@ class CallableBondPrice:
 
 
 __all__ = ["BondExercise", "CallableBondContract", "HullWhiteCallableModel",
-           "ResolvedBondExercise", "CallableBondPrice"]
+           "G2CallableModel", "CallableBondModel", "ResolvedBondExercise",
+           "CallableBondPrice"]

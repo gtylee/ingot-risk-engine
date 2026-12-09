@@ -1,9 +1,9 @@
-"""Deterministic market-input callable fixed-rate bond via QuantLib HW1F tree.
+"""Deterministic market-input callable fixed-rate bonds via QuantLib trees.
 
-This is a separately identified model, not the ORE LGM callable engine. The
-ordinary bond, dated curve, settlement and schedule contracts are reused. Only
-unconditional immediate full-redemption Bermudan call and put rights are
-admitted; terms that the tree cannot represent are rejected explicitly.
+This is a separately identified model family, not the ORE LGM callable engine.
+The ordinary bond, dated curve, settlement and schedule contracts are reused.
+Only unconditional immediate full-redemption Bermudan call and put rights are
+admitted; terms that the selected tree cannot represent are rejected explicitly.
 """
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from ingot.conventions.daycounts import day_counter
 from ingot.market.native_inputs import MarketInputs
 from ingot.products.bond import price_bond, _selected_curve, _discount_curve, _df
 from ingot.products.callable_bond_terms import (
-    BondExercise, CallableBondContract, HullWhiteCallableModel,
+    BondExercise, CallableBondContract, CallableBondModel, G2CallableModel,
+    HullWhiteCallableModel,
     ResolvedBondExercise, CallableBondPrice,
 )
 
@@ -90,20 +91,21 @@ def _check_cashflows(instrument, stripped):
 def price_callable_bond(
     contract: CallableBondContract,
     market: MarketInputs,
-    model: HullWhiteCallableModel,
+    model: CallableBondModel,
     *,
     security_spread: float = 0.0,
     spread_on_income_curve: bool = True,
 ) -> CallableBondPrice:
-    """Price using an identified QL one-factor Hull-White short-rate lattice.
+    """Price using an identified QL Hull–White or G2 short-rate lattice.
 
     Curve and model parameters are supplied, not calibrated here. Settlement
     uses the same income-curve convention as ordinary cash bonds; monetary NPV
     includes the unaffected cashflows before settlement. Security spread is
     included in the model reference curve, not mapped to a hazard process.
     """
-    if not isinstance(contract, CallableBondContract) or not isinstance(model, HullWhiteCallableModel):
-        raise TypeError("resolved CallableBondContract and HullWhiteCallableModel required")
+    if not isinstance(contract, CallableBondContract) or not isinstance(
+            model, (HullWhiteCallableModel, G2CallableModel)):
+        raise TypeError("resolved CallableBondContract and supported callable model required")
     if not isinstance(market, MarketInputs):
         raise TypeError("typed MarketInputs required")
     bond = contract.bond
@@ -171,7 +173,14 @@ def price_callable_bond(
                 _pydate(instrument.redemption().date()) != stripped.maturity_date):
             raise ValueError("QuantLib callable settlement/maturity differs from ordinary bond")
         _check_cashflows(instrument, stripped)
-        short_rate_model = ql.HullWhite(handle, model.mean_reversion, model.volatility)
+        if isinstance(model, HullWhiteCallableModel):
+            short_rate_model = ql.HullWhite(handle, model.mean_reversion, model.volatility)
+            valuation_method = "quantlib_hull_white_1f_tree"
+        else:
+            short_rate_model = ql.G2(
+                handle, model.mean_reversion_a, model.volatility_a,
+                model.mean_reversion_b, model.volatility_b, model.correlation)
+            valuation_method = "quantlib_g2_2f_tree"
         instrument.setPricingEngine(ql.TreeCallableFixedRateBondEngine(short_rate_model, model.time_steps))
         ex_settlement_npv = float(instrument.NPV())
     finally:
@@ -184,8 +193,9 @@ def price_callable_bond(
     npv = ex_settlement_npv + before
     settlement_value = ex_settlement_npv / _df(income_curve, stripped.settlement_date)
     dirty = 100.0 * settlement_value / bond.face_amount
-    return result(npv, settlement_value, dirty, "quantlib_hull_white_1f_tree", resolved)
+    return result(npv, settlement_value, dirty, valuation_method, resolved)
 
 
 __all__ = ["BondExercise", "CallableBondContract", "HullWhiteCallableModel",
-           "ResolvedBondExercise", "CallableBondPrice", "price_callable_bond"]
+           "G2CallableModel", "CallableBondModel", "ResolvedBondExercise",
+           "CallableBondPrice", "price_callable_bond"]

@@ -11,7 +11,8 @@ from ingot.cashflows.schedules import ScheduleTerms
 from ingot.market.native_inputs import DatedCurve, MarketInputs
 from ingot.products.bond import BondContract, price_bond
 from ingot.products.callable_bond import (
-    BondExercise, CallableBondContract, HullWhiteCallableModel, price_callable_bond,
+    BondExercise, CallableBondContract, G2CallableModel, HullWhiteCallableModel,
+    price_callable_bond,
 )
 
 ASOF = date(2025, 4, 9)
@@ -67,6 +68,7 @@ def contract(**changes):
 
 EVENT = date(2026, 5, 18)
 MODEL = HullWhiteCallableModel(.03, .01, 400)
+G2_MODEL = G2CallableModel(.03, .01, .07, .008, -.35, 120)
 
 
 def callable_contract(*events, bond=None, **changes):
@@ -94,10 +96,42 @@ def independent_ql(spec, model, rate, *, asof=ASOF):
         instrument = ql.CallableFixedRateBond(source.settlement_days, source.face_amount,
             schedule, [terms.fixed_rate], ql.ActualActual(ql.ActualActual.ISDA), ql.Following,
             source.redemption_per100, qd(source.issue_date), call_schedule)
-        model_ql = ql.HullWhite(ql_flat(asof, rate), model.mean_reversion, model.volatility)
+        if isinstance(model, HullWhiteCallableModel):
+            model_ql = ql.HullWhite(ql_flat(asof, rate), model.mean_reversion, model.volatility)
+        else:
+            model_ql = ql.G2(ql_flat(asof, rate), model.mean_reversion_a, model.volatility_a,
+                              model.mean_reversion_b, model.volatility_b, model.correlation)
         instrument.setPricingEngine(ql.TreeCallableFixedRateBondEngine(model_ql, model.time_steps))
         return (instrument.NPV(), instrument.settlementValue(), instrument.cleanPrice(),
                 instrument.dirtyPrice(), instrument.accruedAmount())
+
+
+def test_g2_callable_tree_matches_independent_quantlib_and_returns_monetary_npv():
+    bond = contract(holdings=1.75, redemption_per100=101.25)
+    spec = callable_contract(BondExercise(EVENT, "Call", 100), bond=bond)
+    result = price_callable_bond(spec, market(rate=.021), G2_MODEL)
+    oracle = independent_ql(spec, G2_MODEL, .021)
+    assert result.signed_npv == pytest.approx(1.75 * oracle[0], abs=1e-7)
+    assert result.signed_settlement_value == pytest.approx(1.75 * oracle[1], abs=1e-7)
+    assert result.clean_price_per100 == pytest.approx(oracle[2], abs=1e-10)
+    assert result.dirty_price_per100 == pytest.approx(oracle[3], abs=1e-10)
+    assert result.model == G2_MODEL
+    assert result.valuation_method == "quantlib_g2_2f_tree"
+    assert result.signed_npv == pytest.approx(
+        result.signed_stripped_bond_npv + result.signed_embedded_option_npv, abs=1e-7)
+
+
+@pytest.mark.parametrize("change,match", [
+    ({"mean_reversion_a": 0.0}, "G2 factor-a mean reversion"),
+    ({"volatility_b": -0.1}, "G2 factor-b volatility"),
+    ({"correlation": 1.01}, "G2 factor correlation"),
+    ({"time_steps": 0}, "positive integer callable tree time steps"),
+])
+def test_g2_model_parameters_are_validated(change, match):
+    with pytest.raises(ValueError, match=match):
+        G2CallableModel(**(dict(mean_reversion_a=.03, volatility_a=.01,
+                                mean_reversion_b=.07, volatility_b=.008,
+                                correlation=-.35, time_steps=120) | change))
 
 
 def test_call_put_mixed_ql_tree_nonpar_redemption_stub_and_short_holding():
