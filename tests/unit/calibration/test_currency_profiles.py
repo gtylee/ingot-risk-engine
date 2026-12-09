@@ -129,9 +129,15 @@ def test_pinned_eur_pythonore_basket_price_is_unchanged_at_fixed_alpha():
     instrument = compile_instrument(quote, asof, curve, convention)
     assert instrument.schedule.payment_dates == tuple(
         date.fromisoformat(value) for value in fixture["basket"]["fixed_payment_dates"])
-    assert instrument.forward == pytest.approx(fixture["basket"]["forward"], abs=1e-13)
+    # The recorded market comparator used accrual-end projection; keep it
+    # explicit without changing the original fixture or indexed model-price check.
+    from dataclasses import replace
+    historical = compile_instrument(
+        quote, asof, curve, replace(convention, coupon_projection="at_par"))
+    assert historical.forward == pytest.approx(fixture["basket"]["forward"], abs=1e-13)
+    assert instrument.forward != historical.forward
     assert instrument.annuity == pytest.approx(fixture["basket"]["annuity"], abs=1e-13)
-    assert instrument.target_price == pytest.approx(market["market_price"], abs=1e-12)
+    assert historical.target_price == pytest.approx(market["market_price"], abs=1e-12)
     params = LGMParams.constant(alpha=fixture["model"]["reported_constant_alpha"],
         kappa=fixture["model"]["kappa"], model_reference_date=asof,
         model_day_counter="ACT/365F", provenance="fixed-alpha-profile-regression")

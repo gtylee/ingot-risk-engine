@@ -170,7 +170,7 @@ def test_dual_curve_three_bucket_synthetic_bootstrap():
 def test_three_bucket_bootstrap_supports_source_projection_curve_per_instrument():
     asof=date(2026,3,11)
     discount=FlatCurve(asof,.0275)
-    projection_3m=FlatCurve(asof,.0291)
+    projection_3m=FlatCurve(asof,.0291,day_counter="ACT/360")
     projection_6m=NonFlatCurve(asof)
     expiries=(date(2027,3,11),date(2028,3,13),date(2029,3,12))
     projections=(projection_3m,projection_6m,projection_3m)
@@ -508,9 +508,16 @@ def test_pinned_pythonore_receiver_basket_contract_price_without_refitting_alpha
     inst=compile_q(quote,asof,curve,configured_convention)
     assert not quote.payer and mkt["direction"]=="receiver"
     assert inst.schedule.payment_dates==tuple(date.fromisoformat(x) for x in fixture["basket"]["fixed_payment_dates"])
-    assert inst.forward==pytest.approx(fixture["basket"]["forward"],abs=1e-13)
+    # The historical PythonORE market target used the accrual-end (at-par)
+    # coupon convention. Do not overwrite that fixture or pretend it is the
+    # newly explicit indexed-coupon target.
+    historical=compile_q(quote,asof,curve,replace(configured_convention,coupon_projection="at_par"))
+    assert historical.forward==pytest.approx(fixture["basket"]["forward"],abs=1e-13)
+    assert historical.target_price==pytest.approx(mkt["market_price"],abs=1e-12)
+    assert inst.forward!=historical.forward
     assert inst.annuity==pytest.approx(fixture["basket"]["annuity"],abs=1e-13)
-    assert inst.target_price==pytest.approx(mkt["market_price"],abs=1e-12)
+    assert inst.target_price==pytest.approx(bachelier_price(inst.forward,quote.strike,
+        quote.normal_volatility,inst.quote_expiry_time,inst.annuity,quote.payer),abs=1e-15)
     assert len(inst.floating_schedule)==len(fixture["basket"]["floating_coupons"])
     for actual,expected in zip(inst.floating_schedule,fixture["basket"]["floating_coupons"]):
         for field in ("accrual_start","accrual_end","fixing_date","value_date","index_maturity_date","payment_date"):
@@ -528,7 +535,7 @@ def test_pinned_pythonore_receiver_basket_contract_price_without_refitting_alpha
     assert fixture["reference"]["high_order_price_role"].startswith("fixed-alpha GSR engine-convention")
     # This gate holds alpha fixed at PythonORE's reported value. No parameter
     # is refit to the Gaussian1dSwaptionEngine output.
-    assert abs(inst.target_price-fixture["market"]["market_price"])<=1e-8
+    assert abs(historical.target_price-fixture["market"]["market_price"])<=1e-8
     assert diag.price==pytest.approx(0.014727661240188468,abs=1e-12)
     assert abs(diag.price-fixture["reference"]["high_order_price"])>5e-7
     assert diag.quadrature_error<=1e-9

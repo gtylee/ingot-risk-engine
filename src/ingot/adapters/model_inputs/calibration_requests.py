@@ -203,7 +203,7 @@ def _ir_request(config: OreComponentConfiguration, roles: Mapping[str, ResolvedM
         CalibrationTargetRequest(
             ordinal, expiry, term, *_strike(strike, default="ATM", family="IR"),
             surface, None,
-            "selected swaption surface optionDateFromTenor(expiry)",
+            "period helper expiry from selected swap-index fixing calendar/BDC; surface queried by option tenor",
         )
         for ordinal, (expiry, term, strike) in enumerate(zip(expiries, terms, strikes, strict=True))
     )

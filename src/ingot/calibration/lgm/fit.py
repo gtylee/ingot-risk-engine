@@ -18,7 +18,6 @@ from ingot.calibration.lgm.types import (
     CalibrationResult, LGMCalibrationSpec, SwaptionInstrument,
 )
 from ingot.simulation import LGMParams
-from ingot.scenario_identity import canonical_day_counter
 
 def calibrate_lgm(
     instruments: tuple[SwaptionInstrument, ...] | list[SwaptionInstrument],
@@ -61,10 +60,8 @@ def calibrate_lgm(
         instrument_projection_digests = {item.projection_curve_digest for item in instruments}
         if None in instrument_projection_digests or instrument_projection_digests != set(resolved_projection_curves):
             raise ValueError("projection curve mapping must cover exactly the resolved instrument curves")
-        if any(value.reference_date != spec.asof
-               or canonical_day_counter(value.day_counter) != canonical_day_counter(curve.day_counter)
-               for value in resolved_projection_curves.values()):
-            raise ValueError("per-instrument projection curves must share the source reference date and clock")
+        if any(value.reference_date != spec.asof for value in resolved_projection_curves.values()):
+            raise ValueError("per-instrument projection curves must share the source reference date")
         def projection_for(instrument: SwaptionInstrument) -> DateDiscountCurve:
             return resolved_projection_curves[instrument.projection_curve_digest]
         projection_curve_digests = tuple(sorted(resolved_projection_curves))

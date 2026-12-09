@@ -305,9 +305,12 @@ def _target_volatility(
             selected = swaps[reference]
             if target.term is None or target.strike_kind != "ATM":
                 raise ExposureCcsMarketError(f"unsupported IR calibration target {request.factor}")
-            config_date = selected.surface.calendar().advance(
-                ql.Date.from_date(asof), expiry, selected.surface.businessDayConvention())
-            value = float(selected.surface.volatility(config_date, _period(target.term.source), 0.0))
+            # Source volume lookup is the surface's configured expiry
+            # coordinate, independently of QL SwaptionHelper's exercise date.
+            coordinate = (ql.Date.from_date(target.expiry_date)
+                          if target.expiry_date is not None
+                          else selected.surface.optionDateFromTenor(expiry))
+            value = float(selected.surface.volatility(coordinate, _period(target.term.source), 0.0))
         else:
             selected = fxvols[reference]
             if target.term is not None or target.strike_kind != "ATMF":

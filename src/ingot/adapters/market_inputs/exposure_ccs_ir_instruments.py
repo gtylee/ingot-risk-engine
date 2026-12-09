@@ -138,9 +138,14 @@ def _target_schedule(
     short_name = surface.short_swap_index_base
     long_name = surface.swap_index_base
     short_tenor = _period_years(ql.Period(short_name.rsplit("-", 1)[-1]))
-    term = parse_period(target.term.source)
+    try:
+        term = parse_period(target.term.source)
+    except ValueError as exc:
+        raise ExposureCcsMarketError("dated swaption term requires a separately resolved exact-date helper") from exc
     term_period = ql.Period(term.amount, {"D": ql.Days, "W": ql.Weeks,
                                            "M": ql.Months, "Y": ql.Years}[term.unit])
+    if term.unit not in {"M","Y"}:
+        raise ExposureCcsMarketError("unsupported sub-month or day/week swaption helper term")
     rounded_term_years = int(_period_years(term_period) + 0.5)
     swap_index_name = long_name if rounded_term_years > short_tenor else short_name
     index_name, fixed_frequency, fixed_day_counter = _swap_terms(
@@ -151,8 +156,19 @@ def _target_schedule(
     except (ValueError, RuntimeError) as exc:
         raise ExposureCcsMarketError(
             f"unsupported selected ORE floating index {index_name!r}") from exc
-    expiry = surface.surface.optionDateFromTenor(ql.Period(target.expiry.source))
+    if isinstance(index, ql.OvernightIndex):
+        raise ExposureCcsMarketError("overnight swap-index calibration requires the ORE OIS helper and is unsupported")
     calendar = index.fixingCalendar()
+    # IrModelBuilder passes period/period coordinates to QL SwaptionHelper.
+    # Its exercise date uses the selected underlying index calendar and BDC,
+    # not the (possibly different) surface optionDateFromTenor convention.
+    # An explicitly resolved date/period helper instead uses the date itself.
+    explicit_expiry = getattr(target, "expiry_date", None)
+    if explicit_expiry is not None:
+        expiry = ql.Date.from_date(explicit_expiry)
+    else:
+        expiry = calendar.advance(ql.Date.from_date(asof), ql.Period(target.expiry.source),
+                                  index.businessDayConvention())
     start = index.valueDate(calendar.adjust(expiry))
     end = calendar.advance(start, term_period, index.businessDayConvention())
     return _TargetSchedule(swap_index_name, index_name, fixed_frequency,
@@ -238,6 +254,8 @@ def _swap_terms(name: str, conventions_root: ET.Element) -> tuple[str, str, str]
     swaps = [node for node in conventions_root.findall("./Swap")
              if _one(node, "./Id") == swap_id]
     if len(swaps) != 1:
+        if any(_one(node, "./Id") == swap_id for node in conventions_root.findall("./OIS")):
+            raise ExposureCcsMarketError("overnight swap-index calibration requires the ORE OIS helper and is unsupported")
         raise ExposureCcsMarketError(f"selected ORE swap convention {swap_id!r} is missing or duplicated")
     return (_one(swaps[0], "./Index"), _one(swaps[0], "./FixedFrequency"),
             _one(swaps[0], "./FixedDayCounter"))
@@ -293,21 +311,22 @@ def _instrument_for_target(
     )
     expiry_date = _pydate(expiry)
     start_date, end_date = _pydate(start), _pydate(end)
+    # QL SwaptionHelper::blackPrice constructs Normal/Bachelier or shifted
+    # Black on Actual365Fixed(), independently of the selected surface clock
+    # used to pick the observed volatility and of the LGM discount curve clock.
+    helper_volatility_clock = "ACT/365F"
     if surface.quote_type == "Normal":
         quote_volatility = target_volatility
         quote_provenance = (
             f"ORE selected normal surface={request.surface.object_reference};"
             f"source_sha256={surface.source_sha256!r};vol={target_volatility!r}")
     elif surface.quote_type == "Lognormal":
-        if canonical_day_counter(surface.surface.dayCounter().name()) != "ACT/365F":
-            raise ExposureCcsMarketError(
-                "selected lognormal CCS swaption surface requires an ACT/365F Black price clock")
         provisional = SwaptionQuote(
             f"{request.factor}:{target.ordinal}:{target.expiry.source}x{target.term.source}",
             expiry_date, start_date, end_date, None, 0.0, True,
             provenance="selected-lognormal-surface-provisional",
             volatility_reference_date=asof,
-            volatility_day_counter=surface.surface.dayCounter().name(),
+            volatility_day_counter=helper_volatility_clock,
         )
         resolved = compile_instrument(provisional, asof, discount_curve, convention,
                                       projection_curve=projection_curve)
@@ -332,7 +351,7 @@ def _instrument_for_target(
         expiry_date, start_date, end_date, None, quote_volatility, True,
         provenance=quote_provenance,
         volatility_reference_date=asof,
-        volatility_day_counter=surface.surface.dayCounter().name(),
+        volatility_day_counter=helper_volatility_clock,
     )
     instrument = compile_instrument(quote, asof, discount_curve, convention,
                                     projection_curve=projection_curve)

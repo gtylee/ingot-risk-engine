@@ -320,7 +320,7 @@ def _validate_curve(inst: SwaptionInstrument, curve: DateDiscountCurve, projecti
     if (projection_curve is None) != (inst.projection_curve_digest is None):
         raise ValueError("projection curve presence differs from resolved instrument")
     if projection_curve is not None:
-        if (projection_curve.reference_date!=inst.asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)
+        if (projection_curve.reference_date!=inst.asof
                 or source_curve_digest(projection_curve)!=inst.projection_curve_digest):
             raise ValueError("projection curve source or clock differs from resolved instrument")
         projection_values=tuple(float(projection_curve.discount_date(d)) for d in inst.curve_dates)

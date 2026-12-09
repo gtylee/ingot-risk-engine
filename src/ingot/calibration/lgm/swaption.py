@@ -97,8 +97,8 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     profile = convention.profile
     if quote.expiry < asof: raise ValueError("expired swaption quote")
     if asof!=curve.reference_date: raise ValueError("instrument asof must equal the source curve reference date")
-    if projection_curve is not None and (projection_curve.reference_date!=asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)):
-        raise ValueError("projection curve reference date or clock differs from discount curve")
+    if projection_curve is not None and projection_curve.reference_date!=asof:
+        raise ValueError("projection curve reference date differs from discount curve")
     source_digest=source_curve_digest(curve)
     frequency, day_count = convention.fixed_frequency, convention.fixed_day_count
     _calendar_from_name(profile.calendar)  # Reject profile calendars outside the supported ORE subset.
@@ -159,29 +159,23 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
         index_accrual=float(index.dayCounter().yearFraction(value,index.maturityDate(value)))
         floating.append(FloatingCoupon(pydate(coupon.accrualStartDate()),pydate(coupon.accrualEndDate()),fixing,value_date,index_maturity,pydate(cashflow.date()),float(coupon.accrualPeriod()),index_accrual,pydate(projected_end),projection_accrual))
     if not floating: raise ValueError("resolved floating schedule is empty")
-    float_pv=0.0
+    # Same-curve and explicit projection use the SAME resolved coupon
+    # convention, including indexed or at-par stub forecast dates. The
+    # projection/discount clocks may differ: each curve is queried by date.
+    projection=curve if projection_curve is None else projection_curve
+    projection_p0=_discount_date(projection,asof)
+    if not isfinite(projection_p0) or abs(projection_p0-1.0)>1e-10:
+        raise ValueError("projection curve must be normalized to 1.0 on asof")
     projected_float_pv=0.0
     for coupon in floating:
-        p_value=_discount_date(curve,coupon.value_date)
-        # Euribor forecasts from the fixing value date to the index maturity;
-        # the resulting fixing is applied over the coupon's contractual
-        # accrual, which can differ for adjusted irregular periods.
-        p_maturity=_discount_date(curve,coupon.index_maturity_date)
-        projection=projection_curve or curve
-        p_projected_value=_discount_date(projection,coupon.value_date)
-        p_projected_maturity=_discount_date(projection,coupon.projection_maturity_date)
-        p_coupon_end=_discount_date(curve,coupon.accrual_end)
+        p_value=_discount_date(projection,coupon.value_date)
+        p_maturity=_discount_date(projection,coupon.projection_maturity_date)
         p_payment=_discount_date(curve,coupon.payment_date)
-        if any(not isfinite(x) or x<=0 for x in (p_value,p_maturity,p_coupon_end,p_payment)):
+        if any(not isfinite(x) or x<=0 for x in (p_value,p_maturity,p_payment)):
             raise ValueError("floating schedule discount factors must be finite and positive")
-        # The resolved swap index forward uses the coupon accrual end for its
-        # par rate. Keep the index's own value/maturity projection separately
-        # for conditional LGM coupon cashflows (including adjusted stubs).
-        contract_fwd=(p_value/p_coupon_end-1.0)/coupon.coupon_accrual
-        index_fwd=(p_projected_value/p_projected_maturity-1.0)/coupon.projection_accrual
-        float_pv += (contract_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
-        projected_float_pv += (index_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
-    forward=(projected_float_pv if projection_curve is not None else float_pv)/annuity
+        index_fwd=(p_value/p_maturity-1.0)/coupon.projection_accrual
+        projected_float_pv+=(index_fwd+coupon.spread)*coupon.coupon_accrual*p_payment
+    forward=projected_float_pv/annuity
     if quote.strike is not None and convention.smile_policy == "atm_only" and abs(quote.strike-forward)>1e-12:
         raise ValueError("numeric strike against an ATM volatility requires smile_policy='flat_normal'")
     if quote.strike is None: quote=replace(quote,strike=forward)
@@ -202,7 +196,7 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
                               curve_dates=curve_dates,curve_discounts=curve_discounts,schedule=fs,
                               floating_schedule=tuple(floating),expiry_time=expiry_time,quote_expiry_time=quote_expiry_time,
                               volatility_reference_date=volatility_reference_date,volatility_day_counter=quote.volatility_day_counter,annuity=annuity,
-                              forward=forward,projection_forward=projected_float_pv/annuity,target_price=target,
+                              forward=forward,projection_forward=forward,target_price=target,
                               projection_curve_digest=source_curve_digest(projection_curve) if projection_curve is not None else None,
                               projection_discounts=projection_discounts)
 
