@@ -1,6 +1,6 @@
 # INGOT notebook journey
 
-Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For a detailed look at calibration conventions, see **16 curve and volatility calibration**. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression**.
+Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For a detailed look at calibration conventions, see **16 curve and volatility calibration**. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression → 17 exact and adaptive market risk**.
 
 | Notebook | Question and output | Evidence status |
 |---|---|---|
@@ -9,6 +9,7 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | [14_native_cpu_aad_and_xva.ipynb](14_native_cpu_aad_and_xva.ipynb) | How do we differentiate a swap NPV, mixed-currency portfolio XVA and a physical model parameter? | Synthetic, CPU float64 AAD; separate market/model risk, independent common-random-number bumps, explicit supported-scope limits. Requires optional Torch. |
 | [15_exact_portfolio_compression.ipynb](15_exact_portfolio_compression.ipynb) | How can repeated swap cashflows share calculation work without changing legal netting or economic exposure? | Synthetic exact linear aggregation, uncompressed native repricing comparison and per-trade drilldown. Net-only/static credit scope; no active CSA, nonlinear products or compressed AAD claim. |
 | [16_curve_and_volatility_calibration.ipynb](16_curve_and_volatility_calibration.ipynb) | How do quote conventions, overnight averaging/compounding, futures fixings, secondary curves, swaption premium clocks and cap/floor stripping affect calibration? | Synthetic/source-driven teaching examples, independent QuantLib repricing and explicit unsupported-scope checks; no native ORE executable or source checkout required. QuantLib 1.44 for overnight optionlet pricing. |
+| [17_market_risk_and_adaptive_tail.ipynb](17_market_risk_and_adaptive_tail.ipynb) | How do physical rates/FX shocks become signed losses, weighted VaR/ES and adaptive exact repricing? | Synthetic three-currency exact scalar/slab comparison, analytically guaranteed interval toy, explicit statistical fallback. No claim of fitted-bound certification or ORE market-risk parity. |
 | `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
 | `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Bounded curve and EUR cap/floor evidence; not every market configuration is accepted. |
 | `06_xml_sensitivity_and_streams.ipynb` | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
@@ -20,10 +21,10 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 
 `04_synthetic_exposure_xva.ipynb` explains exposure arithmetic using invented marks. `05_fx_model_clock_and_carry.ipynb` isolates FX orientation and deterministic carry. `08_raw_exposure_capfloor.ipynb` and `09_resettable_ccs_cashflows.ipynb` require a reviewed original `Examples/Exposure/Input` folder supplied with `INGOT_EXPOSURE_INPUT`. `10_minimalsetup_dual_clock_xva.ipynb` requires two reviewed MinimalSetup input roots in `INGOT_MINIMAL_SETUP_NATIVE_INPUT` and `INGOT_MINIMAL_SETUP_PYTHONORE_INPUT`; it is an advanced source-bound diagnostic. All optional cases consume raw files only.
 
-## Next: explicit AAD or large net-only XVA
+## Next: explicit AAD, large net-only XVA or market risk
 
 Lessons 01–13 teach the ordinary calculation and component contracts.
-Lessons 14 and 15 explain the optional AAD and compressed net-only APIs;
+Lessons 14, 15 and 17 explain the optional AAD, compressed net-only and physical market-risk APIs;
 the same ideas also have separately runnable command-line examples:
 
 - [Native float64 AAD](../examples/native_python_aad.py): install the
@@ -34,6 +35,11 @@ the same ideas also have separately runnable command-line examples:
   from the repository root. See the [prepared request and net-only output
   contract](../docs/super-swap-compression.md). This is synthetic benchmark
   data, not an example of universal ORE-portability.
+- [Exact and adaptive market risk](../docs/market-risk-tail.md): lesson 17
+  separates P-measure shocks and empirical VaR/ES from Q-measure XVA.
+  The optional research benchmark `python scripts/benchmark_market_risk_surrogate.py --sizes 2000 10000`
+  compares AAD-informed statistical loss proxies with exact prices; install `.[aad,test]`
+  for that benchmark. Lesson 17 itself does not require Torch.
 
 Only lesson 10 requires its historical companion reference inputs; the
 ordinary native Python and XML workflows do not require that old project.
@@ -46,7 +52,7 @@ Use explicit keyword arguments for INGOT constructors and function calls, includ
 
 Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
 
-From the repository root, run the self-contained native and core lessons (including compression in 15 and calibration in 16) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
+From the repository root, run the self-contained native and core lessons (including compression in 15, calibration in 16 and market risk in 17) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
 
 ```sh
 RUN_DIR=$(mktemp -d /tmp/ingot-notebook-run.XXXXXX)
@@ -66,6 +72,7 @@ names = [
     "13_native_mixed_portfolio_pricing",
     "15_exact_portfolio_compression",
     "16_curve_and_volatility_calibration",
+    "17_market_risk_and_adaptive_tail",
     "01_raw_ore_pricing", "02_market_curves_and_optionlets",
     "06_xml_sensitivity_and_streams", "03_lgm_simulation",
     "07_calibrated_eur_swap_xva", "11_csa_margin_and_closeout",
@@ -89,6 +96,9 @@ for name in names:
 PYTHON
 ```
 
+Lesson 17 is included by default. Its independent ordinary scalar pricing deliberately starts
+QuantLib coupon workers for 64 scenarios and can take around a minute; the prepared 10,000-row
+comparison is much faster. Allow sufficient time for a fresh execution.
 The optional cases require the reviewed original raw input roots as described above. No notebook calls native ORE, reads ExpectedOutput, or uses saved reports to produce prices.
 
 ## Evidence labels
@@ -113,3 +123,10 @@ the reduction in straight-bond value under an issuer call, independent
 equity-call Black pricing, and convertible lattice convergence. These are
 synthetic teaching examples; refer to [current status](../docs/current-status.md)
 for native oracle comparisons.
+
+Lesson 17 was independently executed in a fresh Jupyter in-process kernel on
+9 December 2026: 13 executable cells, four rendered charts, all numerical
+assertions passed. On the six-trade synthetic book, the prepared 10,000-row
+loop and typed slab calls took 1.0163 s and 0.0595 s respectively, with
+matching losses and empirical 99%/99.9% VaR and ES. See the
+[scope and evidence](../docs/market-risk-tail.md); timings are illustrative.

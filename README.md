@@ -78,6 +78,7 @@ These are explicit choices, not changes to the ordinary default route.
 | --- | --- |
 | Calculate PyTorch/AAD derivatives | Install the `aad` extra. Use the [typed AAD APIs](docs/aad-architecture.md) for the represented NPV, frozen-model XVA, curve-quote and model-risk chains. Separate frozen collateral/exercise and source CCS graph components exist; no unified XML calibration/CSA/exercise AAD engine. |
 | Use CPU Torch on ORE XML | `ingot Input/ore.xml --scenario-backend torch-cpu` selects forward conditional pricing for eligible CCS-containing swaps with inactive CSA; it is not full-workflow AAD. |
+| Compute weighted physical market VaR/ES | `MarketShockBatch`, `run_exact_market_risk`, and `prepare_batched_exact` / `run_batched_market_risk` for local fixed/term-index IRS and direct-reporting deliverable FX on built zero nodes. Adaptive rank refinement requires real hard loss bounds for conditional certification or full weighted exact fallback; learned proxy intervals are not certified. [Scope and benchmarks](docs/market-risk-tail.md). |
 | Value a large linear netted book | `prepare_compressed_portfolio` resolves reusable, auditable contractual cashflow coefficients; `ingot.run(CompressedAnalyticsRequest(...))` selects market/model/scenarios/credit/backend separately. [Compressed portfolio API](docs/super-swap-compression.md): local term IRS and deliverable FX forwards, native multicurrency LGM/static credit, net-only float64 economic exposure, with original-trade drilldown. Not per-trade ORE float32 cube/report equality. |
 
 ```sh
@@ -89,6 +90,11 @@ python examples/native_python_aad.py --numpy-only
 ```
 
 The default installation and ordinary import do not load Torch.
+
+For deterministic physical (P) market-risk scenarios, the [market-risk guide](docs/market-risk-tail.md)
+and [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) demonstrate exact rates/FX scenario values,
+weighted VaR/ES and adaptive tail selection. This native P-risk workflow is distinct from XVA and ORE MarketRisk
+sensitivity reports. Statistical loss surrogates remain an optional research prototype, not certified bounds.
 
 ## Measured performance
 
@@ -151,6 +157,7 @@ and [AAD performance with explicit derivative scope](docs/aad-multicurrency-perf
 | --- | --- |
 | Check supported products and remaining limits | [Current status](docs/current-status.md) |
 | Learn the valuation flow | [Notebook journey](notebooks/README.md), [developer walkthrough](docs/developer-walkthrough.md) |
+| Calculate physical scenario VaR and ES | [Exact/adaptive market risk guide](docs/market-risk-tail.md), [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) |
 | Understand layers and source/model ownership | [Architecture](docs/architecture.md), [folder rules](AGENTS.md) |
 | Reproduce evidence or extend the engine | [Validation guide](docs/validation-infrastructure.md), [test setup](docs/parallel-unit-tests.md) |
 | Find detailed mathematical and source notes | [Documentation index](docs/README.md) |

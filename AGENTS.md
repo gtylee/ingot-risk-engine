@@ -52,12 +52,21 @@ This is the design contract for all changes. It describes intended ownership, no
 | `collateral/` | CSA terms, settled/pending VM, margin, MPOR gap flows and frozen balance mechanics | Product mark computation, source XML, funding model |
 | `risk_factors/` | Canonical factor keys, representations, units, identities and registry | Bump arithmetic or repricing |
 | `sensitivity/` | Configured bumps, repricing orchestration, delta/gamma/cross-gamma, par conversion and stress | Hardcoded selected curve IDs, duplicated pricing, report rendering |
+| `market_risk/` | Explicit P-measure physical scenario batches and source receipts; exact valuation orchestration, weighted empirical loss reduction, conditional hard-interval tail refinement and separately labelled research proxies | Q-measure path generation, XVA/exposure/collateral, XML/report assembly, duplicate product or curve pricing, hard-coded currency/curve roles, treating learned error bands as certified bounds |
 | `reports/` | Typed results-to-ORE schema rendering and publication; generic report analytics | Source-specific XML, pinned example references, pricing/calibration or oracle comparison |
 | `provenance/` | Canonical hashes, manifests, source and model lineage, run identity | Numeric algorithms or oracle-output reuse |
 | `validation/` | Independent comparison, tolerance/evidence contracts and acceptance status | Runtime dependencies or producing candidate prices from reference results |
 | `validation/fast/` | Fast raw-only validation and recorded comparisons, explicitly distinguishing diagnostics from accepted gates | Claiming native parity without evidence or feeding recorded output into runtime |
 
 Source-specific modules still present outside the adapter layer are migration debt, not a precedent. Move source selection to adapters, reusable calculations to their owner, and fixture assertions into tests. Do not relocate generic maths into adapters merely to pass a currency-string scan.
+
+## Market-risk contracts
+
+- Keep physical (P) scenario shocks separate from risk-neutral (Q) exposure/XVA paths. Preserve an explicit base valuation, ordered source factor definitions/units, currency and scenario IDs/weights. Signed loss is base PV minus scenario PV, including gains.
+- Resolve all economic roles and currency conversions from the source portfolio and configuration. Reuse existing product, curve and AAD kernels; do not introduce an alternative pricing model in market-risk orchestration. Reject unsupported, mismatched or missing source data.
+- Exact first: benchmark the best available full exact route on the same scenario population before adding any proxy. Separate plan/setup, fit/calibration, warm prediction, exact repricing and risk reduction costs.
+- Use one weighted empirical VaR/fractional-mass ES implementation. A hard interval certificate is conditional on genuine proved/caller-guaranteed bounds; a learned residual envelope is only statistical. Budget-limited proxy results remain uncertified even at zero indicative width. Only a full positive-weight exact reference removes that dependency.
+- Protect training/calibration/holdout independence, source identity, exact fallback outside the observed training envelope, and immutable scenario/valuation receipts. A training envelope is not the full statistical support of a distribution. Research results do not establish ORE parity or prospective guarantees.
 
 ## Other repository folders
 
