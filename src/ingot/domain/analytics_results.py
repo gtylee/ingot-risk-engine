@@ -16,6 +16,8 @@ from ingot.market.native_recipe_types import NativeCurveCalibration
 from ingot.products.bond_terms import BondPrice
 from ingot.products.inflation_bond_terms import InflationBondPrice
 from ingot.products.mbs_terms import MbsPrice
+from ingot.products.bond_forward import BondForwardPrice
+from ingot.products.bond_repo import BondRepoPrice
 from ingot.products.callable_bond_terms import CallableBondPrice
 from ingot.products.convertible_bond import ConvertibleBondPrice
 from ingot.products.equity_option import EquityOptionPrice
@@ -83,7 +85,8 @@ class NativeTradeValuation:
         object.__setattr__(self, "currency", _currency(self.currency, "valuation currency"))
         if isinstance(self.npv, bool) or not isinstance(self.npv, (int, float)) or not isfinite(self.npv):
             raise ValueError("trade NPV must be finite")
-        if self.product_type not in {"Swap", "Bond", "EquityOption", "CallableBond", "ConvertibleBond", "InflationBond", "MBS"}:
+        if self.product_type not in {"Swap", "Bond", "EquityOption", "CallableBond", "ConvertibleBond", "InflationBond", "MBS",
+                                    "BondForward", "BondRepo"}:
             raise ValueError("native valuation must declare its supported product type")
 
 
@@ -98,6 +101,8 @@ class NativePricingResult:
     convertible_bonds: tuple[ConvertibleBondPrice, ...] = ()
     inflation_bonds: tuple[InflationBondPrice, ...] = ()
     mbs_pools: tuple[MbsPrice, ...] = ()
+    bond_forwards: tuple[BondForwardPrice, ...] = ()
+    bond_repos: tuple[BondRepoPrice, ...] = ()
 
     def __post_init__(self) -> None:
         trades, flows = tuple(self.trades), tuple(self.cashflows)
@@ -119,6 +124,8 @@ class NativePricingResult:
             ("convertible_bonds", ConvertibleBondPrice, "ConvertibleBond", "signed_npv"),
             ("inflation_bonds", InflationBondPrice, "InflationBond", "signed_npv"),
             ("mbs_pools", MbsPrice, "MBS", "signed_npv"),
+            ("bond_forwards", BondForwardPrice, "BondForward", "signed_npv"),
+            ("bond_repos", BondRepoPrice, "BondRepo", "signed_npv"),
         ):
             details = tuple(getattr(self, name))
             if any(not isinstance(row, cls) or (name == "bonds" and isinstance(row, InflationBondPrice))

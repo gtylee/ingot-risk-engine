@@ -23,6 +23,8 @@ from ingot.products.bond_terms import BondContract, BondCreditTerms
 from ingot.products.callable_bond_terms import CallableBondContract, CallableBondModel, G2CallableModel, HullWhiteCallableModel
 from ingot.products.inflation_bond_terms import InflationBondContract
 from ingot.products.mbs_terms import MbsPoolContract
+from ingot.products.bond_forward import BondForwardContract
+from ingot.products.bond_repo import BondRepoContract
 from ingot.market.inflation import InflationCurve
 from ingot.products.convertible_terms import ConvertibleBondContract
 
@@ -200,9 +202,11 @@ class NativeProductMarketInputs:
             raise ValueError(f"missing bond credit curve {contract.credit_curve_id!r}")
         return matches[0]
 
-    def security_for(self, contract: BondContract) -> NativeBondSecuritySettings:
+    def security_for(self, contract: BondContract, *,
+                     default_spread_on_income_curve: bool = True) -> NativeBondSecuritySettings:
         return next((row for row in self.bond_security if row.security_id == contract.security_id),
-                    NativeBondSecuritySettings(contract.security_id, 0.0))
+                    NativeBondSecuritySettings(
+                        contract.security_id, 0.0, spread_on_income_curve=default_spread_on_income_curve))
 
     def equity_for(self, contract: EquityOptionContract | ConvertibleBondContract) -> NativeEquityMarketSelection:
         matches = [row for row in self.equities if
@@ -253,6 +257,20 @@ class NativeProductMarketInputs:
             self.callable_model_for(contract)
             if ql.Period(self.security_for(contract.bond).recovery_timestep) != ql.Period("3M"):
                 raise ValueError("callable tree does not support security recovery timestep settings")
+        elif isinstance(contract, (BondForwardContract, BondRepoContract)):
+            self.validate_trade(contract.bond, market, configuration)
+            if ql.Period(self.security_for(contract.bond).recovery_timestep) != ql.Period("3M"):
+                raise ValueError("bond financing does not support security recovery timestep settings")
+            if isinstance(contract, BondForwardContract):
+                curve_id(contract.discount_curve_id, "bond forward payoff discount")
+                if not contract.bond.issue_date <= market.asof < contract.forward_maturity:
+                    raise ValueError("bond forward requires issued bond and pre-maturity valuation")
+            else:
+                index = contract.cash_leg.index_name
+                if index is not None:
+                    if index not in configuration.projection_curves:
+                        raise ValueError(f"missing repo financing projection binding for {index!r}")
+                    curve_id(configuration.projection_curves[index], "repo financing projection")
         elif isinstance(contract, MbsPoolContract):
             curve_id(contract.discount_curve_id, "MBS discount")
             if contract.balance_date != market.asof:

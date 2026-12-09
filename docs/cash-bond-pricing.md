@@ -145,3 +145,6 @@ here. See [CPI bonds and mortgage pools](deterministic-inflation-mortgage-bonds.
 for separate deterministic product contracts. A new source adapter must reject unsupported legal terms
 rather than silently omit them. The ORE discounting builder has additional
 security-spread/credit-curve behaviours beyond this initial bounded kernel.
+
+For deterministic forward delivery and financing of the same cash bond, see
+[bond forwards and repo](bond-financing.md).

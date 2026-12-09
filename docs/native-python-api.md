@@ -124,6 +124,31 @@ Two additional deterministic products use the same market inventory:
   cashflows, per-100 quote and weighted-average life.
 
 See [CPI bonds and mortgage pools](deterministic-inflation-mortgage-bonds.md).
+
+Two deterministic **securities financing** contracts reuse the underlying
+ordinary bond, its principal ledger and the common market configuration:
+
+- `BondForwardContract` selects the underlying bond's explicit income
+  curve for carry, plus its separate forward payoff discount curve ID.
+  Strike is a total currency amount or a per-100 quote, with an explicit
+  clean/dirty basis, long/short direction and cash/physical settlement.
+  See `pricing.bond_forwards` for accrued interest, carry and entitled
+  bond cashflows, net forward payoff and any dated compensation payment.
+- `BondRepoContract` values an **already drawn** financing cash leg with
+  explicit financing principal, coupon schedule, payer direction and
+  `include_security_leg` decision. The bond's income curve discounts
+  the financing liability; the common named-index bindings select term
+  or overnight funding projections. `pricing.bond_repos` separates
+  the cash and security NPVs and retains their respective cashflow evidence.
+
+Both contracts require an explicit income role, non-credit plain
+underlying bond and ex-payment marks. They reject unsupported settlement
+and credit-dependent conventions, rather than substituting cash bond or
+swap prices. See [bond forwards and repo](bond-financing.md) for the
+distinct date clocks, units, native source conventions and limitations.
+Setting `cashflows=False` suppresses all detailed financing payment
+rows, including the nested repo security cashflows, while retaining NPVs
+and curve identities.
 Cashflow suppression also removes the CPI/MBS detailed rows but preserves
 the underlying valuation and source receipts. All products are still
 restricted to reporting currency in this native dispatcher. Callable,

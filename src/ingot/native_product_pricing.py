@@ -8,6 +8,8 @@ from ingot.products.bond import price_bond
 from ingot.products.bond_terms import BondContract, BondPrice
 from ingot.products.inflation_bond import price_inflation_bond
 from ingot.products.inflation_bond_terms import InflationBondContract, InflationBondPrice
+from ingot.products.bond_forward import BondForwardContract, BondForwardPrice, price_bond_forward
+from ingot.products.bond_repo import BondRepoContract, BondRepoPrice, price_bond_repo
 from ingot.products.mbs import price_mbs
 from ingot.products.mbs_terms import MbsPoolContract, MbsPrice
 from ingot.products.equity_option import EquityOptionPrice, price_equity_option
@@ -48,6 +50,43 @@ def price_native_inflation_bond(
         security_spread=security.security_spread,
         spread_on_income_curve=security.spread_on_income_curve,
         include_reference_date_flows=request.settings.include_settlement_date_flows,
+    )
+
+
+def price_native_bond_forward(
+    request: AnalyticsRequest, contract: BondForwardContract, resolved_market: MarketInputs,
+) -> BondForwardPrice:
+    """Bind real underlying projection curves and a separate payoff discount."""
+    security = request.product_market.security_for(
+        contract.bond, default_spread_on_income_curve=False)
+    projections = {index: request.market_configuration.projection_curves[index]
+                   for index in contract.bond.floating_indices}
+    return price_bond_forward(
+        contract=contract, market=resolved_market, projection_curve_ids=projections,
+        security_spread=security.security_spread,
+        spread_on_income_curve=security.spread_on_income_curve,
+        today_fixing=request.settings.today_fixing,
+        use_at_par_coupons_curves=request.settings.use_at_par_coupons_curves,
+        use_at_par_coupons_trades=request.settings.use_at_par_coupons_trades,
+    )
+
+
+def price_native_bond_repo(
+    request: AnalyticsRequest, contract: BondRepoContract, resolved_market: MarketInputs,
+) -> BondRepoPrice:
+    """Bind underlying and financing index projections from common configuration."""
+    security = request.product_market.security_for(contract.bond)
+    selected = request.market_configuration.projection_curves
+    projections = {index: selected[index] for index in contract.bond.floating_indices}
+    cash_index = contract.cash_leg.index_name
+    return price_bond_repo(
+        contract=contract, market=resolved_market, bond_projection_curve_ids=projections,
+        cash_projection_curve_id=selected[cash_index] if cash_index is not None else None,
+        security_spread=security.security_spread,
+        spread_on_income_curve=security.spread_on_income_curve,
+        today_fixing=request.settings.today_fixing,
+        use_at_par_coupons_curves=request.settings.use_at_par_coupons_curves,
+        use_at_par_coupons_trades=request.settings.use_at_par_coupons_trades,
     )
 
 

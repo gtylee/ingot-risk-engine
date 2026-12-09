@@ -17,6 +17,8 @@ from .products.bond_terms import (
 from .cashflows.schedules import ScheduleTerms
 from .products.principal_schedule import PrincipalRepayment, PrincipalSchedule
 from .products.inflation_bond_terms import InflationBondContract, InflationBondPrice
+from .products.bond_forward import BondForwardContract, BondForwardPrice
+from .products.bond_repo import BondRepoContract, BondRepoPrice
 from .products.mbs_terms import (
     MbsPoolContract, MbsPrice, MbsConstantCPR, MbsPSA, MbsRefinancingCPR,
 )
@@ -59,4 +61,5 @@ __all__ = [
     "InflationCurve", "InflationSeasonality", "G2CallableModel",
     "MbsPoolContract", "MbsPrice", "MbsConstantCPR", "MbsPSA", "MbsRefinancingCPR",
     "NativeMbsSecuritySettings",
+    "BondForwardContract", "BondForwardPrice", "BondRepoContract", "BondRepoPrice",
 ]

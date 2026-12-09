@@ -17,11 +17,14 @@ from ingot.domain.equity_option import EquityOptionContract
 from ingot.products.bond_terms import BondContract
 from ingot.products.inflation_bond_terms import InflationBondContract
 from ingot.products.mbs_terms import MbsPoolContract
+from ingot.products.bond_forward import BondForwardContract
+from ingot.products.bond_repo import BondRepoContract
 from ingot.products.callable_bond_terms import CallableBondContract
 from ingot.products.convertible_terms import ConvertibleBondContract
 from ingot.native_product_pricing import (
     price_native_bond, price_native_equity, price_native_callable, price_native_convertible,
     price_native_inflation_bond, price_native_mbs,
+    price_native_bond_forward, price_native_bond_repo,
 )
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
@@ -54,6 +57,7 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
     trade_results: list[NativeTradeValuation] = []
     bond_values, equity_values, callable_values, convertible_values = [], [], [], []
     inflation_values, mbs_values = [], []
+    bond_forward_values, repo_values = [], []
     resolved_market = replace(request.market, curves=tuple(built.values()), fixings=fixing_history)
     for trade in request.portfolio.trades:
         if isinstance(trade, CallableBondContract):
@@ -67,6 +71,23 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
             convertible_values.append(value)
             trade_results.append(NativeTradeValuation(
                 trade.trade_id, trade.currency, value.signed_npv, "ConvertibleBond"))
+            continue
+        if isinstance(trade, BondForwardContract):
+            value = price_native_bond_forward(request, trade, resolved_market)
+            bond_forward_values.append(value if cashflows_requested else replace(
+                value, carry_cashflows=(), entitled_cashflows=(), cashflows=()))
+            trade_results.append(NativeTradeValuation(
+                trade_id=trade.trade_id, currency=trade.currency,
+                npv=value.signed_npv, product_type="BondForward"))
+            continue
+        if isinstance(trade, BondRepoContract):
+            value = price_native_bond_repo(request, trade, resolved_market)
+            repo_values.append(value if cashflows_requested else replace(
+                value, financing_cashflows=(), underlying_price=replace(
+                    value.underlying_price, cashflows=())))
+            trade_results.append(NativeTradeValuation(
+                trade_id=trade.trade_id, currency=trade.currency,
+                npv=value.signed_npv, product_type="BondRepo"))
             continue
         if isinstance(trade, MbsPoolContract):
             value = price_native_mbs(request, trade, resolved_market)
@@ -131,10 +152,12 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
             raise ValueError(f"non-finite portfolio valuation for {trade.trade_id!r}")
         trade_results.append(NativeTradeValuation(
             trade.trade_id, request.context.base_currency, npv))
-    return NativePricingResult(request.context, tuple(trade_results), tuple(cashflows),
-                               tuple(bond_values), tuple(equity_values),
-                               tuple(callable_values), tuple(convertible_values),
-                               tuple(inflation_values), tuple(mbs_values))
+    return NativePricingResult(
+        context=request.context, trades=tuple(trade_results), cashflows=tuple(cashflows),
+        bonds=tuple(bond_values), equity_options=tuple(equity_values),
+        callable_bonds=tuple(callable_values), convertible_bonds=tuple(convertible_values),
+        inflation_bonds=tuple(inflation_values), mbs_pools=tuple(mbs_values),
+        bond_forwards=tuple(bond_forward_values), bond_repos=tuple(repo_values))
 
 
 @overload
@@ -162,7 +185,8 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest) -> AnalyticsResu
     scenario_requested = analytics.simulation or analytics.exposure or analytics.xva
     unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
                         if not isinstance(trade, (Swap, BondContract, EquityOptionContract,
-                                                  CallableBondContract, ConvertibleBondContract, InflationBondContract, MbsPoolContract)))
+                                                  CallableBondContract, ConvertibleBondContract, InflationBondContract, MbsPoolContract,
+                                                  BondForwardContract, BondRepoContract)))
     if unsupported:
         raise UnsupportedAnalyticsError(
             "native deterministic pricing does not support these trades: " + ", ".join(unsupported))
@@ -175,6 +199,10 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest) -> AnalyticsResu
             isinstance(trade, (CallableBondContract, ConvertibleBondContract))
             for trade in request.portfolio.trades):
         raise UnsupportedAnalyticsError("callable/convertible bond pricing requires ex-payment marks")
+    if request.settings.include_settlement_date_flows and any(
+            isinstance(trade, (BondForwardContract, BondRepoContract))
+            for trade in request.portfolio.trades):
+        raise UnsupportedAnalyticsError("bond forward/repo pricing requires ex-payment marks")
     if scenario_requested and (request.model is None or request.scenario is None):
         raise UnsupportedAnalyticsError("simulation requires explicit native model and scenario configuration")
     if analytics.xva and request.credit is None:
