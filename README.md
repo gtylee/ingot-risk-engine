@@ -128,8 +128,10 @@ AAD experiment required about 3.14× its own forward time; applying that
 ratio illustratively to the 13.40-second INGOT CLI gives about **42 seconds**.
 The 84-swap CCS portfolio is not a validated end-to-end AAD workload and this
 42-second figure is not a forecast or a measured apples-to-apples speedup.
-Actual ORE sensitivity engines can reuse calculations or parallelize;
-the comparison is explicitly a naive full-rerun scenario.
+Native ORE also implements computation-graph AAD (see its upstream
+`Examples/Performance/ore_cvasensi.ipynb`); this is not a comparison
+against ORE AAD or its optimized sensitivity engine. The comparison is
+explicitly a naive serial full-rerun scenario.
 
 See [matched calculation and report benchmarks](docs/performance.md),
 [compression evidence and reduced-sharing stress](docs/super-swap-compression.md)

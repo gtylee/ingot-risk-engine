@@ -214,8 +214,11 @@ multiplier to the 84-swap CLI time gives an illustrative 42.0s at 22 axes
 **if** an equivalent supported AAD scope and cost ratio were achievable.
 This is not an observed runtime, does not assert AAD support for the mixed
 CCS XML portfolio, and does not extrapolate AAD cost to 100 factors.
-Do not compare this hypothetical figure directly against actual ORE risk
-performance.
+Native ORE itself implements computation-graph AAD and has a prototype
+CVA sensitivity example at the pinned source revision
+(`Examples/Performance/run_cvasensi.py` and `ore_cvasensi.ipynb`). Its AAD
+route was **not** timed here. Do not compare this hypothetical figure
+directly against actual ORE risk or AAD performance.
 
 ## Streaming the large CLI reports
 
