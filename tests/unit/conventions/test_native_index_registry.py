@@ -352,3 +352,49 @@ def test_single_currency_custom_index_observed_today_matches_lgm_and_aad():
     graph = evaluate_lgm_xva(plan, backend=NumericalBackend.numpy())
     compare_all_paths(plan, graph, native)
     assert plan.selection.index_convention_identity == req.market.index_conventions.identity
+
+
+def test_native_scenario_registry_receipt_rejects_recompiled_known_index_and_binds_slices():
+    from ingot.native_cross_currency import resolve_cross_currency_source
+    from ingot.native_coupon_bindings import (
+        bind_native_coupon_paths, native_swap_fixing_days, select_native_coupon_bindings,
+    )
+    from ingot.native_scenarios import compile_native_swap_cashflows
+    from ingot.scenario_pricing.lgm_swap_paths import price_lgm_swap_path_marks
+    from ingot.simulation.path_slices import ParentBoundPathSlice
+    req=_configured_cross_request()
+    registry=req.market.index_conventions
+    market,_,bindings,_=resolve_cross_currency_source(req)
+    assert market.paths.index_convention_identity==registry.identity
+    swaps=tuple(t for t in req.portfolio.trades if isinstance(t,Swap))
+    changed=dict(registry.definitions)
+    known=changed["USD-LIBOR-3M"]
+    changed[known.identifier]=replace(known,day_counter="A360")
+    changed_registry=IndexConventionRegistry(changed)
+    changed_flows=compile_native_swap_cashflows(swaps,req.settings,changed_registry)
+    assert changed_flows!=bindings.cashflows
+    with pytest.raises(ValueError,match="index convention registry differs"):
+        bind_native_coupon_paths(changed_flows,market,
+            fixing_days_by_leg=native_swap_fixing_days(swaps,changed_registry),
+            fixings=req.market.fixings,today_fixing=req.settings.today_fixing,
+            index_conventions=changed_registry)
+    with pytest.raises(ValueError,match="index convention registry differs"):
+        bind_native_coupon_paths(bindings.cashflows,market,
+            fixing_days_by_leg=native_swap_fixing_days(swaps,registry),
+            fixings=req.market.fixings,today_fixing=req.settings.today_fixing)
+    sliced=ParentBoundPathSlice.from_parent(market.paths,3,8)
+    assert sliced.paths.index_convention_identity==registry.identity
+    with pytest.raises(ValueError,match="exact parent run"):
+        replace(sliced,paths=replace(sliced.paths,index_convention_identity=None))
+    with pytest.raises(ValueError,match="SHA256"):
+        replace(sliced.paths,index_convention_identity="bad")
+    child=replace(market,paths=sliced.paths)
+    bound=bind_native_coupon_paths(bindings.cashflows,child,
+            fixing_days_by_leg=native_swap_fixing_days(swaps,registry),
+            fixings=req.market.fixings,today_fixing=req.settings.today_fixing,
+            index_conventions=registry)
+    actual=price_lgm_swap_path_marks(select_native_coupon_bindings(bound,
+                                                      flows=bindings.cashflows,as_swaps=True))
+    expected=price_lgm_swap_path_marks(bindings)
+    for trade,values in expected.marks.items():
+        np.testing.assert_array_equal(actual.marks[trade],values[:,3:8])

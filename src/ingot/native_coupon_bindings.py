@@ -20,6 +20,13 @@ from ingot.scenario_pricing.lgm_swap_paths import (
 )
 
 
+def _require_index_conventions(market, conventions):
+    if not isinstance(market,LgmScenarioMarket) or not isinstance(conventions,IndexConventionRegistry):
+        raise TypeError("typed native coupon market/index conventions required")
+    if market.paths.index_convention_identity != conventions.identity:
+        raise ValueError("bound index convention registry differs from native scenario source")
+
+
 def native_swap_fixing_days(trades, conventions: IndexConventionRegistry = IndexConventionRegistry()) -> dict[tuple[str, int], int]:
     """Resolve explicit or native index fixing lags on each swap leg."""
     return {
@@ -45,10 +52,7 @@ def bind_native_coupon_paths(
     forecast, if selected, is frozen once on the t0 market. Future fixings
     are observed on their own exact grid date, not a later update.
     """
-    if not isinstance(market, LgmScenarioMarket):
-        raise TypeError("resolved native LGM scenario market required")
-    if not isinstance(index_conventions,IndexConventionRegistry):
-        raise TypeError("typed index convention registry required")
+    _require_index_conventions(market,index_conventions)
     if not isinstance(fixing_days_by_leg, Mapping) or not isinstance(fixings, Mapping):
         raise TypeError("native coupon fixing policies require explicit mappings")
     if today_fixing not in {"historical", "projected"}:
@@ -171,8 +175,7 @@ def bind_native_swap_paths(
     Financing continues to use the term-only portfolio binder; there is no
     newly implied overnight or custom-index funding/security product support.
     """
-    if not isinstance(market,LgmScenarioMarket) or not isinstance(index_conventions,IndexConventionRegistry):
-        raise TypeError("typed native swap path market/index conventions required")
+    _require_index_conventions(market,index_conventions)
     if today_fixing not in {"historical","projected"}:
         raise ValueError("today fixing must be historical or projected")
     if not isinstance(fixing_days_by_leg,Mapping) or not isinstance(fixings,Mapping):

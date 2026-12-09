@@ -74,6 +74,9 @@ Source-calibrated and XML-translated markets also carry an immutable
 `index_convention_identity` receipt. Removing or substituting their registry
 without its matching source binding fails; ordinary curve-node bumps preserve
 the receipt. Caller-created markets may omit the source receipt.
+Native stochastic paths also retain the selected index registry identity;
+the shared coupon binder and exact path slices check that identity before
+reusing the generated state.
 
 A registry is immutable and belongs to one request (not a global configuration).
 Resolved schedules, coupon evaluation and valuation receipts bind the selected

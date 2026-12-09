@@ -218,7 +218,8 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                                 asof, grid.model_clock, path_ids)
     paths = ScenarioPaths(states, fx, numeraires, grid, path_ids,
                           ccy, ccy, "LGM", identity, param_fps,
-                          model_identity, fps, _grid_fingerprint(grid))
+                          model_identity, fps, _grid_fingerprint(grid),
+                          index_convention_identity=request.market.index_conventions.identity)
     market = LgmScenarioMarket(paths, spec,
         {code:LgmCurveBinding(code,ref,views[ref]) for code,ref in discount_ids.items()},
         {index:LgmCurveBinding(index_ccys[index],ref,views[ref]) for index,ref in projection_ids.items()},

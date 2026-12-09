@@ -288,3 +288,32 @@ def test_native_term_only_financing_consumers_cannot_silently_omit_overnight_row
         select_native_coupon_bindings(bindings,flows=bindings.cashflows)
     with pytest.raises(ValueError,match="cannot drop native overnight"):
         next(iter_native_coupon_local_amounts(bindings))
+
+
+def test_overnight_only_binding_checks_source_registry_even_without_term_ledger():
+    from ingot.native_coupon_bindings import bind_native_swap_paths,native_swap_fixing_days
+    from ingot.scenario_pricing.lgm_swap_paths import price_lgm_swap_path_marks
+    req,_=_single_request()
+    trade=req.portfolio.trades[0]
+    first=trade.legs[1]
+    second=replace(first,payer=True,notional=first.notional*.8)
+    trade=replace(trade,legs=(first,second))
+    req=replace(req,portfolio=Portfolio((trade,)))
+    registry=req.market.index_conventions
+    book=compile_native_swap_path_book(req.portfolio.trades,req.settings,
+                                       registry,allow_overnight=True)
+    assert not book.term_cashflows
+    market=_market(req,book.term_cashflows,{c.curve_id:c.resolve(ASOF) for c in req.market.curves},
+                   overnight_coupons=book.overnight_coupons)
+    assert market.paths.index_convention_identity==registry.identity
+    kwargs=dict(flows=(),market=market,fixing_days_by_leg=native_swap_fixing_days(
+        req.portfolio.trades,registry),fixings=req.market.fixings,today_fixing=req.settings.today_fixing,
+        overnight_coupons=book.overnight_coupons)
+    bound=bind_native_swap_paths(**kwargs,index_conventions=registry)
+    assert price_lgm_swap_path_marks(bound).marks[trade.trade_id].shape[1]==len(market.paths.path_ids)
+    with pytest.raises(ValueError,match="index convention registry differs"):
+        bind_native_swap_paths(**kwargs)
+    changed=IndexConventionRegistry({first.index:replace(registry.definitions[first.index],
+                                                         settlement_days=0)})
+    with pytest.raises(ValueError,match="index convention registry differs"):
+        bind_native_swap_paths(**kwargs,index_conventions=changed)
