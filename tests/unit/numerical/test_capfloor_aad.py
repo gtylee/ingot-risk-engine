@@ -80,6 +80,26 @@ CASES = [
 ]
 
 
+def _snapshot_index_history(index):
+    # QuantLib's timeSeries() inserts an empty history if none existed.
+    # Preserve both the actual entries and whether the name existed at all.
+    if index.name() not in ql.IndexManager.instance().histories():
+        return None
+    series = index.timeSeries()
+    return tuple(zip(series.dates(), series.values(), strict=True))
+
+
+def _restore_index_history(index, previous):
+    index.clearFixings()
+    if previous is not None:
+        if previous:
+            dates, values = zip(*previous, strict=True)
+            index.addFixings(dates, values, True)
+        else:
+            index.timeSeries()  # restore an originally present empty history
+
+
+
 def oracle(plan, values, raw):
     trade, context, market, config, quote, at_par = raw
     rates = dict(zip(plan.risk_axis.keys, values, strict=True))
@@ -100,17 +120,23 @@ def oracle(plan, values, raw):
     settings = ql.Settings.instance()
     old, old_today, old_par = settings.evaluationDate, settings.enforcesTodaysHistoricFixings, ql.IborCoupon.usingAtParCoupons()
     index = None
-    added = False
+    history_captured = False
+    previous = None
+    manager = ql.IndexManager.instance()
+    histories_before = set(manager.histories())
     try:
         settings.evaluationDate = qdate(ASOF)
         settings.enforcesTodaysHistoricFixings = True
         (ql.IborCoupon.createAtParCoupons if at_par else ql.IborCoupon.createIndexedCoupons)()
         index = make_index(trade.index,forwarding_curve=handles[config.projection_curves[trade.index]])
-        if market.fixings:
-            assert index.name() not in ql.IndexManager.instance().histories()
-            for (_,day),value in market.fixings.items():
+        # The independent QuantLib oracle consumes only the provided
+        # fixings, not histories left legitimately by other test cases.
+        previous = _snapshot_index_history(index)
+        history_captured = True
+        index.clearFixings()
+        for (name,day),value in market.fixings.items():
+            if name == trade.index:
                 index.addFixing(qdate(day), value)
-            added = True
         leg = make_leg(trade,index,at_par)
         live_coupons = [ql.as_floating_rate_coupon(flow) for flow in leg if flow.date() > qdate(ASOF)]
         assert len(live_coupons) == len(plan.optionlets)
@@ -125,10 +151,14 @@ def oracle(plan, values, raw):
         instrument.setPricingEngine(engine)
         return trade.position * instrument.NPV()
     finally:
-        if added:
-            index.clearFixings()
-        (ql.IborCoupon.createAtParCoupons if old_par else ql.IborCoupon.createIndexedCoupons)()
-        settings.evaluationDate,settings.enforcesTodaysHistoricFixings = old,old_today
+        try:
+            if history_captured:
+                _restore_index_history(index, previous)
+                assert _snapshot_index_history(index) == previous
+                assert set(manager.histories()) == histories_before
+        finally:
+            (ql.IborCoupon.createAtParCoupons if old_par else ql.IborCoupon.createIndexedCoupons)()
+            settings.evaluationDate,settings.enforcesTodaysHistoricFixings = old,old_today
 
 
 def prepare(raw):

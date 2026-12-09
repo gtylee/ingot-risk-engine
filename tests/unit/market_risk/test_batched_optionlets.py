@@ -167,3 +167,80 @@ def test_known_only_live_optionlet_is_not_reforecast_or_vol_sensitive():
         exact,exact.factor_values,(trade,context,market,config,vol,at_par)),abs=1e-7)
     with pytest.raises(ValueError,match="missing supplied historical fixing"):
         prepare_batched_exact(**dict(kwargs,market=replace(market,fixings={})))
+
+
+@pytest.mark.parametrize("ambient_nonempty", [False, True])
+def test_known_optionlet_oracle_and_batched_path_preserve_caller_history(ambient_nonempty):
+    """Reproduce the shared-interpreter CI ordering, with a conflicting GBP fixing."""
+    import QuantLib as ql
+    from ingot.conventions.indices import make_index
+
+    raw = native_source("GBP-LIBOR-3M", "normal", True, False, True, False, "floor", 1.)
+    trade, context, market, config, vol, at_par = raw
+    index = make_index(trade.index)
+    unrelated = ql.Euribor3M()
+    manager = ql.IndexManager.instance()
+
+    def snapshot(named_index):
+        if named_index.name() not in manager.histories():
+            return None
+        series = named_index.timeSeries()
+        return tuple((day.serialNumber(), value)
+                     for day, value in zip(series.dates(), series.values(), strict=True))
+
+    previous = tuple(snapshot(item) for item in (index, unrelated))
+    previous_names = set(manager.histories())
+    fixing_date = ql.Date.from_date(next(iter(market.fixings))[1])
+    settings = ql.Settings.instance()
+    settings_before = (settings.evaluationDate, settings.enforcesTodaysHistoricFixings,
+                       ql.IborCoupon.usingAtParCoupons())
+
+    def assert_unchanged():
+        assert set(manager.histories()) == ambient_names
+        assert tuple(snapshot(item) for item in (index, unrelated)) == ambient_values
+        assert (settings.evaluationDate, settings.enforcesTodaysHistoricFixings,
+                ql.IborCoupon.usingAtParCoupons()) == settings_before
+
+    try:
+        index.clearFixings()
+        if ambient_nonempty:
+            # This conflicts with the actual supplied negative-rate fixing.
+            # It must not be used by the native plan or independent oracle.
+            index.addFixing(fixing_date, .075)
+        else:
+            index.timeSeries()  # registered but empty is a distinct state
+        unrelated.clearFixings()
+        unrelated.addFixing(ql.Date(4, 1, 2016), .023)
+        ambient_names = set(manager.histories())
+        ambient_values = tuple(snapshot(item) for item in (index, unrelated))
+
+        plan = prepare_capfloor_npv(trade,context,market,config,quote=vol,at_par=at_par)
+        assert {row.observed_fixing for row in plan.optionlets if row.observed_fixing is not None} == {
+            value for value in market.fixings.values()}
+        assert_unchanged()
+        request = dict(portfolio=Portfolio((trade,)), context=context, market=market,
+            market_configuration=config, optionlet_vols={trade.trade_id:vol},
+            settings=ValuationSettings(use_at_par_coupons_trades=at_par))
+        batch_plan = prepare_batched_exact(**request)
+        result = reprice_batched_exact(batch_plan, ("base",), batch_plan.factor_keys,
+            np.asarray(batch_plan.base_values)[None,:], base_id="ambient-history",
+            return_trade_npvs=True)
+        assert_unchanged()
+        expected = oracle(plan,plan.factor_values,raw)
+        assert_unchanged()
+        assert result.trade_npvs[0,0] == pytest.approx(expected,abs=1e-7,rel=1e-12)
+        # The production path must not use the ambient history as a substitute.
+        with pytest.raises(ValueError,match="missing supplied historical fixing"):
+            prepare_batched_exact(**dict(request,market=replace(market,fixings={})))
+        assert_unchanged()
+    finally:
+        for named_index, rows in zip((index, unrelated), previous, strict=True):
+            named_index.clearFixings()
+            if rows is not None:
+                if rows:
+                    named_index.addFixings([ql.Date(serial) for serial,_ in rows],
+                                           [value for _,value in rows], True)
+                else:
+                    named_index.timeSeries()
+        assert set(manager.histories()) == previous_names
+        assert tuple(snapshot(item) for item in (index, unrelated)) == previous
