@@ -39,3 +39,14 @@ def test_torch_order_statistic_matches_numpy_when_available():
     actual = native_pfe_order_statistic(values, .25)
     np.testing.assert_array_equal(actual.numpy(), [3.0, 0.0])
     assert native_pfe_rank(31, .95) == 29
+
+
+def test_pfe_is_positive_zero_and_output_only():
+    values = np.array([-0.0, -0.0])
+    result = native_pfe_order_statistic(values, .95)
+    assert result == 0.0 and not np.signbit(result)
+    torch = pytest.importorskip("torch")
+    actual = native_pfe_order_statistic(torch.tensor(values, requires_grad=True), .95)
+    assert not actual.requires_grad and not bool(torch.signbit(actual))
+    half_rank = native_pfe_order_statistic(torch.arange(31, dtype=torch.float64), .95)
+    assert half_rank.item() == 29.0

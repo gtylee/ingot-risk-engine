@@ -40,7 +40,9 @@ def native_pfe_order_statistic(
     if getattr(values, "ndim", 0) < 1:
         raise ValueError("PFE values must have at least one dimension")
     ndim = int(values.ndim)
-    axis = int(path_axis)
+    if type(path_axis) is not int:
+        raise ValueError("path_axis must be an integer")
+    axis = path_axis
     if axis < 0:
         axis += ndim
     if axis < 0 or axis >= ndim:
@@ -51,7 +53,7 @@ def native_pfe_order_statistic(
         if np.iscomplexobj(values):
             raise TypeError("PFE values must be real")
         selected = np.take(np.partition(values, rank, axis=axis), rank, axis=axis)
-        return np.maximum(selected, 0.0)
+        return np.where(selected > 0.0, selected, 0.0)
     try:
         import torch
     except ModuleNotFoundError as exc:  # pragma: no cover - only non-NumPy input
@@ -60,8 +62,8 @@ def native_pfe_order_statistic(
         raise TypeError("values must be a NumPy array or a Torch tensor")
     if values.is_complex():
         raise TypeError("PFE values must be real")
-    selected = torch.kthvalue(values, rank + 1, dim=axis).values
-    return torch.clamp_min(selected, 0.0)
+    selected = torch.kthvalue(values.detach(), rank + 1, dim=axis).values
+    return torch.where(selected > 0.0, selected, torch.zeros_like(selected))
 
 
 __all__ = ["native_pfe_rank", "native_pfe_order_statistic"]
