@@ -156,7 +156,7 @@ jobs:
           python -c 'import sys; import ingot; assert "torch" not in sys.modules; import torch; assert torch.version.cuda is None; print(torch.__version__)'
       - name: Run numerical and native typed AAD regression
         run: |
-          python -m pytest -q --junitxml=/tmp/ingot-torch-aad.xml tests/unit/numerical tests/unit/domain/test_valuation_ir.py tests/unit/api/test_native_analytics.py tests/unit/products/test_bachelier_tails.py tests/unit/scenario_pricing/test_lgm_conditional_market.py tests/unit/scenario_pricing/test_lgm_exercise_paths.py tests/unit/scenario_pricing/test_ccs_lgm_path_pricing.py tests/unit/calibration/test_lgm.py tests/unit/simulation/test_cross_asset_lgm.py tests/unit/exposure/test_kernels.py tests/unit/exposure/test_compact_cube_storage.py
+          python -m pytest -q --junitxml=/tmp/ingot-torch-aad.xml tests/unit/numerical tests/unit/domain/test_valuation_ir.py tests/unit/api/test_native_analytics.py tests/unit/products/test_bachelier_tails.py tests/unit/scenario_pricing/test_lgm_conditional_market.py tests/unit/scenario_pricing/test_lgm_exercise_paths.py tests/unit/scenario_pricing/test_ccs_lgm_path_pricing.py tests/unit/calibration/test_lgm.py tests/unit/simulation/test_cross_asset_lgm.py tests/unit/exposure/test_kernels.py tests/unit/exposure/test_compact_cube_storage.py tests/unit/exposure/test_pfe_rank.py
           python examples/native_python_aad.py
       - name: Archive CPU Torch test result
         if: always()

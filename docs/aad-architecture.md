@@ -480,6 +480,35 @@ is attempted; a graph evaluation of an explicit full path set still
 retains its full graph. This is prototype-scale CPU float64 evidence, not
 a production-size memory or performance claim.
 
+### PFE and report boundary
+
+PFE is an output statistic, not a differentiable AAD objective. INGOT keeps
+the native order-statistic convention in one backend-independent helper:
+
+```python
+from ingot.exposure import native_pfe_order_statistic
+
+# marks are [path, date]; the result is a non-negative [date] vector
+pfe = native_pfe_order_statistic(pathwise_net_marks, 0.95, path_axis=0)
+```
+
+The selected zero-based path index is exactly
+`floor(q * (n_paths - 1) + 0.5)`. This explicit half-up rule matters at a
+tie, where a generic Torch nearest-quantile operation can choose a different
+path through its round-to-even convention. NumPy uses `partition`; an
+installed CPU Torch tensor uses `kthvalue`. Neither path changes the graph or
+produces a gradient. Reports should materialize this value only after all
+path slabs have been combined, then pass it to the existing ORE exposure
+report composer along with EPE/ENE and source identity. In particular, a
+per-slab PFE must never be averaged.
+
+The ordinary ORE XML CLI remains NumPy-first and does not silently import
+Torch. Selecting the optional Torch AAD route is an explicit typed API choice;
+the source XML, scenario identity, path order and report provenance remain
+unchanged. Unsupported products, exercise policies, collateral/MPOR choices
+or cross-currency combinations continue to fail closed rather than silently
+falling back to a different model.
+
 **Independent native proof:** a GBP single swap (64 paths, 12 exact event
 dates, 768 marks) and USD opposing two-trade single-net book (64 paths,
 19 event dates, 2,432 marks). On the tested CPU, all raw and once-deflated

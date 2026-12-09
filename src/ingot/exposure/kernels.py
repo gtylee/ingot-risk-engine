@@ -16,6 +16,7 @@ import numpy as np
 
 from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
+from ingot.exposure.pfe import native_pfe_order_statistic
 
 
 def _dates(values: Sequence[date]) -> tuple[date, ...]:
@@ -301,7 +302,6 @@ def _aggregate_profile_values(
         raise ValueError("quantile must lie in [0, 1]")
     values = (cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks).array
     npaths, ndates = values.shape[1:]
-    rank = int(math.floor(quantile * (npaths - 1) + 0.5))
     # Work in small date blocks: vectorized clipping/order statistics need
     # only one netting set's current [path,date] marks, never a second cube.
     date_batch = 16
@@ -333,8 +333,7 @@ def _aggregate_profile_values(
             # array. Python's sum starts at integer zero, so even a singleton
             # -0.0 yields +0.0 in the old pathwise net. Clamp all zero ranks
             # explicitly to +0.0 to keep native tie/signed-zero semantics.
-            ranked = np.partition(net, rank, axis=0)[rank]
-            pfe[start:stop] = np.where(ranked > 0., ranked, 0.)
+            pfe[start:stop] = native_pfe_order_statistic(net, quantile, path_axis=0)
         result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
                                   cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return result
