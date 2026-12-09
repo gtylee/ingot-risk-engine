@@ -16,11 +16,10 @@ from ingot.exposure import (
 )
 from ingot.exposure.array_storage import Float64Array
 from ingot.exposure.kernels import ExposureProfiles, DeflatedExposureProfiles
-from ingot.native_cross_currency import CrossCurrencyLgmRequest
 from ingot.native_scenarios import build_native_lgm_market, native_credit_inputs
 from ingot.numerical.backend import NumericalBackend
-from ingot.portfolio_compression.compiler import prepare_compressed_lgm
-from ingot.portfolio_compression.contracts import CompressedLgmPlan, PricingBucket, PricingShapeKey
+from ingot.portfolio_compression.contracts import CompressedPortfolio, PricingBucket, PricingShapeKey
+from ingot.portfolio_compression.request import CompressedAnalyticsRequest
 from ingot.portfolio_compression.pricing import price_compressed_net_marks
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
@@ -72,24 +71,23 @@ class CompressedTradeDrilldown:
 
 
 @dataclass(frozen=True, slots=True)
-class CompressedLgmResult:
+class CompressedAnalyticsResult:
     """Net-only economic result, never a per-trade native float32 report cube."""
 
-    plan: CompressedLgmPlan
+    request: CompressedAnalyticsRequest
     paths: ScenarioPaths = field(repr=False)
     raw_net_cube: NetMarkCube
     deflated_net_cube: NetMarkCube
     profiles: Mapping[str, ExposureProfiles]
     deflated_profiles: Mapping[str, DeflatedExposureProfiles]
     xva: NativeXvaResult
-    backend: str
     _source_market: LgmScenarioMarket = field(repr=False, compare=False)
     precision: str = "float64_economic_netting_before_positive_parts"
 
     def __post_init__(self):
-        nets = self.plan.netting_sets
+        nets = self.portfolio.netting_sets
         paths = self.paths
-        if (self._source_market.paths is not paths or self.backend not in {"numpy", "torch-cpu"}
+        if (self._source_market.paths is not paths
                 or any(cube.netting_sets != nets or cube.identity != paths.identity
                        or cube.dates != paths.grid.calendar_dates for cube in
                            (self.raw_net_cube,self.deflated_net_cube))
@@ -104,10 +102,18 @@ class CompressedLgmResult:
         object.__setattr__(self,"deflated_profiles",MappingProxyType(dict(self.deflated_profiles)))
 
     @property
+    def portfolio(self) -> CompressedPortfolio:
+        return self.request.portfolio
+
+    @property
+    def backend(self) -> str:
+        return self.request.backend
+
+    @property
     def npv_by_netting_set(self):
         marks = self.raw_net_cube.values.array
         return MappingProxyType({net: float(marks[i,:,0].mean())
-                                 for i,net in enumerate(self.plan.netting_sets)})
+                                 for i,net in enumerate(self.portfolio.netting_sets)})
 
     @property
     def npv(self):
@@ -126,23 +132,21 @@ def _backend(name):
     raise ValueError("compressed LGM backend must be numpy or torch-cpu")
 
 
-def build_compressed_market(plan: CompressedLgmPlan):
-    """Simulate on all original event dates, not merely nonzero net cashflows."""
-    if not isinstance(plan, CompressedLgmPlan):
-        raise TypeError("compiled compression plan required")
-    request = plan.request
-    asof = request.context.asof
-    curves = {curve.curve_id: curve.resolve(asof) for curve in request.market.curves}
-    market, samples = build_native_lgm_market(request, plan.market_grid_flows, curves,
+def _build_lgm_market(request: CompressedAnalyticsRequest):
+    """Simulate on all original event dates, not merely nonzero cashflows."""
+    plan, native = request.portfolio, request._native_request
+    asof = native.context.asof
+    curves = {curve.curve_id: curve.resolve(asof) for curve in native.market.curves}
+    market, _samples = build_native_lgm_market(native, plan.market_grid_flows, curves,
         initial_fx_spots={factor.pair: spot.rate for factor,spot in
-                          zip(request.model.fx_factors,request.spots,strict=True)},
+                          zip(native.model.fx_factors,native.spots,strict=True)},
         additional_payment_dates=plan.fx_payment_dates)
     return market
 
 
-def _net_profiles(plan, market, raw, backend):
+def _net_profiles(request, market, raw):
     paths = market.paths
-    dates, nets, identity = paths.grid.calendar_dates, plan.netting_sets, paths.identity
+    dates, nets, identity = paths.grid.calendar_dates, request.portfolio.netting_sets, paths.identity
     # Internal reuse of established cube/profile kernels with exactly one
     # synthetic row per legal net. These internal row IDs are never exposed
     # as trade IDs, nor used for trade-level reporting/allocation.
@@ -150,43 +154,45 @@ def _net_profiles(plan, market, raw, backend):
                             paths.path_ids, identity)
     assignments = NettingAssignments(nets, nets)
     deflated = deflate_marks(internal, numeraire_paths_from_scenario(paths, paths.measure_currency))
-    quantile = plan.request.scenario.pfe_quantile
+    quantile = request.scenario.pfe_quantile
     profiles = aggregate_raw_exposures(internal, assignments, quantile=quantile)
     dprofiles = aggregate_exposures(deflated, assignments, quantile=quantile)
-    credits = native_credit_inputs(plan.request, dates, paths.grid.model_clock, nets)
+    credits = native_credit_inputs(request._native_request, dates, paths.grid.model_clock, nets)
     xva = NativeXvaResult({net: compute_cva_dva(dprofiles[net], credits[net]) for net in nets})
     axes = nets, dates, paths.path_ids, paths.base_currency, paths.grid.model_clock, identity
-    return CompressedLgmResult(plan, paths, NetMarkCube(*axes, False, internal.marks),
-        NetMarkCube(*axes, True, deflated.values), profiles, dprofiles, xva, backend, market)
+    return CompressedAnalyticsResult(request, paths, NetMarkCube(*axes, False, internal.marks),
+        NetMarkCube(*axes, True, deflated.values), profiles, dprofiles, xva, market)
 
 
-def evaluate_compressed_lgm(plan: CompressedLgmPlan, *, backend: str = "numpy",
-                            workspace_bytes: int = 64*1024**2) -> CompressedLgmResult:
-    """Run only net-level path values using precompiled exact source coefficients."""
-    ops = _backend(backend)
-    market = build_compressed_market(plan)
-    raw = price_compressed_net_marks(market, plan.pricing_buckets, plan.netting_sets,
-                                     backend=ops, workspace_bytes=workspace_bytes)
-    return _net_profiles(plan, market, raw, backend)
+def _execute_lgm(request):
+    market = _build_lgm_market(request)
+    portfolio = request.portfolio
+    raw = price_compressed_net_marks(market, portfolio.pricing_buckets, portfolio.netting_sets,
+                                     backend=_backend(request.backend), workspace_bytes=request.workspace_bytes)
+    return _net_profiles(request, market, raw)
 
 
-def run_compressed_lgm(request: CrossCurrencyLgmRequest, *, backend: str = "numpy",
-                       workspace_bytes: int = 64*1024**2) -> CompressedLgmResult:
-    """Public native, opt-in, exact economic portfolio compression entrypoint."""
-    return evaluate_compressed_lgm(prepare_compressed_lgm(request), backend=backend,
-                                   workspace_bytes=workspace_bytes)
+def execute_compressed(request: CompressedAnalyticsRequest) -> CompressedAnalyticsResult:
+    """Execute an explicit model request on a previously compressed portfolio."""
+    if not isinstance(request,CompressedAnalyticsRequest):
+        raise TypeError("execute_compressed requires a typed CompressedAnalyticsRequest")
+    if request.model_kind == "lgm":
+        return _execute_lgm(request)
+    # Fail closed for future model types unless their exact valuation
+    # implementation is deliberately added to the dispatch.
+    raise ValueError(f"no compressed analytics implementation for {request.model_kind!r}")
 
 
-def compressed_trade_drilldown(result: CompressedLgmResult, trade_id: str, *, backend: str = "numpy"):
+def compressed_trade_drilldown(result: CompressedAnalyticsResult, trade_id: str, *, backend: str = "numpy"):
     """Audit and value one source trade, without changing fixing or scenario IDs."""
-    if not isinstance(result, CompressedLgmResult):
+    if not isinstance(result, CompressedAnalyticsResult):
         raise TypeError("one resolved compression result required")
-    audit = result.plan.audit.contributions_for(trade_id)
-    trade = next(t for t in result.plan.request.portfolio.trades if t.trade_id == trade_id)
+    audit = result.portfolio.audit.contributions_for(trade_id)
+    trade = next(t for t in result.portfolio.source.portfolio.trades if t.trade_id == trade_id)
     net = trade.netting_set
     groups = {}
     for contribution in audit:
-        key = PricingShapeKey.from_contract(result.plan.buckets[contribution.bucket_id].key)
+        key = PricingShapeKey.from_contract(result.portfolio.buckets[contribution.bucket_id].key)
         if key.netting_set != net:
             raise ValueError("trade audit maps across legal netting sets")
         constant, slope = groups.setdefault(key, ([], []))

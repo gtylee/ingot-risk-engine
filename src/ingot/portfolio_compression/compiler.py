@@ -10,10 +10,13 @@ from ingot.cashflows.schedules import compile_schedule
 from ingot.conventions.indices import resolve_index
 from ingot.domain.trades import Swap, SwapLeg, FXForward
 from ingot.errors import UnsupportedAnalyticsError
-from ingot.native_cross_currency import CrossCurrencyLgmRequest
+from ingot.domain.analytics_request import Portfolio, ValuationSettings
+from ingot.domain.context import ValuationContext
+from ingot.market.native_inputs import MarketConfiguration
+from ingot.portfolio_compression.source import CompressionSource
 from ingot.portfolio_compression.contracts import (
     CashflowBucketKey, CashflowBucket, PricingShapeKey, PricingBucket,
-    TradeBucketAudit, CompressedLgmPlan, _audit_bucket_totals, _representative_flow,
+    TradeBucketAudit, CompressedPortfolio, _audit_bucket_totals, _representative_flow,
 )
 from ingot.scenario_pricing.lgm_swap_paths import local_swap_coupon_amount
 
@@ -26,11 +29,11 @@ _GEOMETRY_FIELDS = tuple(f.name for f in fields(SwapLeg)
 
 
 class _Compiler:
-    def __init__(self, request):
-        self.request = request
-        self.asof = request.context.asof
-        self.discounts = request.market_configuration.discount_curves
-        self.projections = request.market_configuration.projection_curves
+    def __init__(self, source):
+        self.source = source
+        self.asof = source.context.asof
+        self.discounts = source.market_configuration.discount_curves
+        self.projections = source.market_configuration.projection_curves
         self.geometry = {}
         self.leg_bindings = {}
         self.keys = []
@@ -92,10 +95,10 @@ class _Compiler:
                 else:
                     fixing = index.fixing_date
                     if fixing <= self.asof:
-                        if fixing == self.asof and self.request.settings.today_fixing == "projected":
+                        if fixing == self.asof and self.source.settings.today_fixing == "projected":
                             raise UnsupportedAnalyticsError("compression requires an observed today fixing or strictly future term fixing")
                         try:
-                            rate = self.request.market.fixings[(leg.index, fixing)]
+                            rate = self.source.fixings[(leg.index, fixing)]
                         except KeyError as exc:
                             raise ValueError(f"missing historical swap fixing: {(leg.index, fixing)}") from exc
                     kind = "observed" if rate is not None else "simulated"
@@ -112,6 +115,11 @@ class _Compiler:
         if len({leg.currency for leg in trade.legs}) != 1:
             raise UnsupportedAnalyticsError("linear compression currently supports local IRS, not CCS")
         for leg_number, leg in enumerate(trade.legs, 1):
+            if leg.currency not in self.discounts:
+                raise ValueError("local swap currency requires an explicitly configured discount curve")
+            if leg.leg_type == "float" and (leg.index not in self.projections
+                    or not leg.index.startswith(leg.currency+"-")):
+                raise ValueError("local indexed coupon requires its exact named projection role")
             # Validate each source economic term, not just the first geometry
             # representative cached under identical schedule conventions.
             if leg.leg_type == "fixed" and leg.spread != 0:
@@ -133,6 +141,8 @@ class _Compiler:
     def fx_forward(self, trade):
         if trade.maturity <= self.asof:
             return
+        if not {trade.bought_currency,trade.sold_currency} <= set(self.discounts):
+            raise ValueError("deliverable FX currencies require explicitly configured discount curves")
         self.fx_payment_dates.add(trade.maturity)
         for leg, currency, amount in ((1, trade.bought_currency, trade.bought_amount),
                                       (2, trade.sold_currency, -trade.sold_amount)):
@@ -172,24 +182,26 @@ def _pricing_shapes(buckets):
                  for shape,a,b in zip(shapes,constants,slopes,strict=True)), tuple(membership)
 
 
-def prepare_compressed_lgm(request: CrossCurrencyLgmRequest) -> CompressedLgmPlan:
-    """Prepare immutable economic coefficients and compact trade audit without paths.
+def prepare_compressed_portfolio(
+    portfolio: Portfolio, *, context: ValuationContext,
+    market_configuration: MarketConfiguration, fixings, settings: ValuationSettings = ValuationSettings(),
+) -> CompressedPortfolio:
+    """Resolve contractual coefficients and compact audit WITHOUT a model or paths.
 
-    This typed, opt-in native route does not rewrite source trades or legal
-    agreements.  Fixed rates/spreads can differ because they combine into
-    signed deterministic intercepts; simulated index dependence remains a
-    distinct signed slope on the exact named fixing and period.
+    No curve node values, model, scenario, credit or backend selection enters
+    this portfolio's identity. An execution request validates those separately.
+    Fixed rates/spreads combine into deterministic intercepts; simulated
+    index dependence retains a slope on the exact named fixing and period.
     """
-    if not isinstance(request, CrossCurrencyLgmRequest):
-        raise TypeError("compressed LGM requires a typed CrossCurrencyLgmRequest")
-    if request.settings.include_settlement_date_flows or request.settings.use_at_par_coupons_trades:
+    source = CompressionSource(portfolio,context,market_configuration,fixings,settings)
+    if settings.include_settlement_date_flows or settings.use_at_par_coupons_trades:
         raise UnsupportedAnalyticsError("compression requires indexed term and ex-payment native marks")
-    compiler = _Compiler(request)
-    for trade in request.portfolio.trades:
+    compiler = _Compiler(source)
+    for trade in portfolio.trades:
         compiler.add(trade)
     if not compiler.keys:
-        raise UnsupportedAnalyticsError("compressed LGM requires live contractual payments")
-    audit = TradeBucketAudit(tuple(t.trade_id for t in request.portfolio.trades),
+        raise UnsupportedAnalyticsError("compression requires live contractual payments")
+    audit = TradeBucketAudit(tuple(t.trade_id for t in portfolio.trades),
         compiler.offsets, compiler.members, compiler.legs, compiler.flows, compiler.constants, compiler.slopes)
     totals = _audit_bucket_totals(audit,len(compiler.keys))
     buckets = tuple(CashflowBucket(key,constant,slope,count)
@@ -197,5 +209,5 @@ def prepare_compressed_lgm(request: CrossCurrencyLgmRequest) -> CompressedLgmPla
     pricing, membership = _pricing_shapes(buckets)
     reps = tuple(_representative_flow(bucket.key, i) for i, bucket in enumerate(buckets)
                  if bucket.key.kind != "fx_delivery")
-    return CompressedLgmPlan._from_compiler(request,buckets,pricing,membership,audit,
+    return CompressedPortfolio._from_compiler(source,buckets,pricing,membership,audit,
         tuple(compiler.counterparties),reps,tuple(sorted(compiler.fx_payment_dates)),len(compiler.geometry))

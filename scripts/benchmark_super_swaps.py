@@ -21,12 +21,12 @@ from ingot import (
     DatedCurve, FXForward, MarketConfiguration, MarketInputs, ModelConfiguration,
     NativeCreditConfiguration, NativeNettingCredit, NativeScenarioConfiguration,
     Portfolio, Swap, SwapLeg, ValuationContext, ValuationSettings,
+    prepare_compressed_portfolio, CompressedAnalyticsRequest, run,
 )
 from ingot.credit import HazardRateNodes
 from ingot.market.fx_spot import FxSpotQuote
 from ingot.native_cross_currency import CrossCurrencyLgmRequest, run_cross_currency_lgm
 from ingot.native_scenarios import compile_native_swap_cashflows
-from ingot.portfolio_compression import prepare_compressed_lgm, evaluate_compressed_lgm
 from ingot.simulation.cross_asset_lgm import FxLgmFactor
 from ingot.simulation.lgm import LGMParams
 
@@ -178,7 +178,7 @@ def compare(result, req):
     elapsed=perf_counter()-start
     assert paths.identity==result.paths.identity, "CRN path source differs"
     raw_error=deflated_error=profile_error=xva_error=0.
-    for i, net in enumerate(result.plan.netting_sets):
+    for i, net in enumerate(result.portfolio.netting_sets):
         rows=[j for j,trade in enumerate(req.portfolio.trades) if trade.netting_set==net]
         for actual, expected, raw in (
             (result.raw_net_cube.values.array[i],exposure.raw_cube.marks.array[rows].sum(0),True),
@@ -217,10 +217,12 @@ def main():
     req=make_request(args.trades,args.paths,diverse=args.diverse)
     source=perf_counter()-start
     start=perf_counter()
-    plan=prepare_compressed_lgm(req)
+    plan=prepare_compressed_portfolio(req.portfolio,context=req.context,
+        market_configuration=req.market_configuration,fixings=req.market.fixings,settings=req.settings)
     compile_time=perf_counter()-start
     start=perf_counter()
-    result=evaluate_compressed_lgm(plan,backend=args.backend)
+    result=run(CompressedAnalyticsRequest(plan,req.market,req.model,req.scenario,req.credit,
+        req.spots,backend=args.backend))
     evaluation=perf_counter()-start
     n,d=len(result.paths.path_ids),len(result.paths.grid.calendar_dates)
     assert n==args.paths and (d>=243 if args.diverse else d==243)

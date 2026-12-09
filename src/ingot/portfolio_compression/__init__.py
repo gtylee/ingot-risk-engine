@@ -1,15 +1,15 @@
-"""Native opt-in exact linear portfolio coefficient compression."""
+"""Model-independent linear portfolio compression and explicit analytics dispatch."""
 from ingot.portfolio_compression.contracts import (
     CashflowBucketKey, CashflowBucket, PricingShapeKey, PricingBucket,
-    TradeBucketAudit, TradeContribution, CompressedLgmPlan,
+    TradeBucketAudit, TradeContribution, CompressedPortfolio,
 )
-from ingot.portfolio_compression.compiler import prepare_compressed_lgm
+from ingot.portfolio_compression.request import CompressedAnalyticsRequest
+from ingot.portfolio_compression.compiler import prepare_compressed_portfolio
 from ingot.portfolio_compression.engine import (
-    NetMarkCube, CompressedTradeDrilldown, CompressedLgmResult,
-    evaluate_compressed_lgm, run_compressed_lgm, compressed_trade_drilldown,
+    NetMarkCube, CompressedTradeDrilldown, CompressedAnalyticsResult, execute_compressed,
 )
 
 __all__ = ["CashflowBucketKey", "CashflowBucket", "PricingShapeKey", "PricingBucket",
-           "TradeBucketAudit", "TradeContribution", "CompressedLgmPlan", "prepare_compressed_lgm",
-           "NetMarkCube", "CompressedTradeDrilldown", "CompressedLgmResult",
-           "evaluate_compressed_lgm", "run_compressed_lgm", "compressed_trade_drilldown"]
+           "TradeBucketAudit", "TradeContribution", "CompressedPortfolio",
+           "prepare_compressed_portfolio", "CompressedAnalyticsRequest", "execute_compressed",
+           "NetMarkCube", "CompressedTradeDrilldown", "CompressedAnalyticsResult"]

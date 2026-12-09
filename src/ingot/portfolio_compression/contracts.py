@@ -9,7 +9,7 @@ from math import isfinite, fsum
 import numpy as np
 
 from ingot.domain.cashflows import CashflowSpec
-from ingot.native_cross_currency import CrossCurrencyLgmRequest
+from ingot.portfolio_compression.source import CompressionSource
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,10 +253,10 @@ def _representative_flow(key, bucket_id):
 
 def _plan_fingerprint(plan):
     """Bind source, all coefficient levels, membership and full event geometry."""
-    request = plan.request
-    digest = sha256(repr((request.context, request.market, request.market_configuration,
-        request.model, request.scenario, request.credit, request.spots, request.settings)).encode())
-    for trade in request.portfolio.trades:
+    source = plan.source
+    digest = sha256(repr((source.context,source.market_configuration,
+                          source.fixings,source.settings)).encode())
+    for trade in source.portfolio.trades:
         digest.update(repr(trade).encode())
     for name in ("buckets","pricing_buckets","bucket_to_pricing","netting_sets",
                  "market_grid_flows","fx_payment_dates","schedule_geometry_count"):
@@ -272,10 +272,10 @@ _COMPILED = object()
 
 
 @dataclass(frozen=True, slots=True)
-class CompressedLgmPlan:
-    """Prepared source book and audit, before scenarios or any path cube."""
+class CompressedPortfolio:
+    """Model-independent resolved source book, audit and contractual identity."""
 
-    request: CrossCurrencyLgmRequest = field(repr=False)
+    source: CompressionSource = field(repr=False)
     buckets: tuple[CashflowBucket, ...]
     pricing_buckets: tuple[PricingBucket, ...]
     bucket_to_pricing: tuple[int, ...]
@@ -289,9 +289,13 @@ class CompressedLgmPlan:
 
     def __post_init__(self, _seal):
         if _seal is not _COMPILED:
-            raise ValueError("compression plans must be created by prepare_compressed_lgm")
-        ids = tuple(t.trade_id for t in self.request.portfolio.trades)
-        nets = tuple(dict.fromkeys(t.netting_set for t in self.request.portfolio.trades))
+            raise ValueError("compressed portfolios must be created by prepare_compressed_portfolio")
+        if not isinstance(self.source,CompressionSource) or not isinstance(self.audit,TradeBucketAudit):
+            raise TypeError("compiled portfolios require immutable typed source and membership")
+        for name in ("buckets","pricing_buckets","bucket_to_pricing","netting_sets","market_grid_flows","fx_payment_dates"):
+            object.__setattr__(self,name,tuple(getattr(self,name)))
+        ids = tuple(t.trade_id for t in self.source.portfolio.trades)
+        nets = tuple(dict.fromkeys(t.netting_set for t in self.source.portfolio.trades))
         if (self.audit.trade_ids != ids or self.netting_sets != nets
                 or len(self.bucket_to_pricing) != len(self.buckets) or not self.buckets
                 or sum(b.contribution_count for b in self.buckets) != self.audit.contribution_count
@@ -306,9 +310,9 @@ class CompressedLgmPlan:
         object.__setattr__(self, "identity", _plan_fingerprint(self))
 
     @classmethod
-    def _from_compiler(cls, request, buckets, pricing_buckets, membership, audit,
+    def _from_compiler(cls, source, buckets, pricing_buckets, membership, audit,
                        netting_sets, flows, payments, geometry_count):
-        return cls(request, buckets, pricing_buckets, membership, audit, netting_sets,
+        return cls(source, buckets, pricing_buckets, membership, audit, netting_sets,
                    flows, payments, geometry_count, _seal=_COMPILED)
 
     def _validate_economics(self):
@@ -324,7 +328,7 @@ class CompressedLgmPlan:
         for bucket,a,b in zip(self.pricing_buckets,constants,slopes,strict=True):
             if (bucket.constant,bucket.rate_slope,bucket.contract_bucket_count) != (fsum(a),fsum(b),len(a)):
                 raise ValueError("pricing shape totals do not match contractual buckets")
-        trades = self.request.portfolio.trades
+        trades = self.source.portfolio.trades
         legal = tuple(dict.fromkeys((t.netting_set,t.counterparty) for t in trades))
         legal_ids = {key:i for i,key in enumerate(legal)}
         trade_roles = np.fromiter((legal_ids[(t.netting_set,t.counterparty)] for t in trades),dtype=np.intp)

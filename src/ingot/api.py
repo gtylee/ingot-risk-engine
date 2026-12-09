@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from math import isfinite
+from typing import overload
 
 from ingot.cashflows.ore_swap import SwapLegInput, evaluate_ore_swap_leg
 from ingot.cashflows.native_swaps import native_swap_schedule
@@ -23,6 +24,9 @@ from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
 from ingot.native_scenarios import run_native_scenario
 from ingot.native_risk import run_native_sensitivity
+from ingot.portfolio_compression import (
+    CompressedAnalyticsRequest, CompressedAnalyticsResult, execute_compressed,
+)
 
 
 
@@ -117,15 +121,25 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
                                tuple(callable_values), tuple(convertible_values))
 
 
-def run(request: AnalyticsRequest) -> AnalyticsResult:
+@overload
+def run(request: AnalyticsRequest) -> AnalyticsResult: ...
+
+
+@overload
+def run(request: CompressedAnalyticsRequest) -> CompressedAnalyticsResult: ...
+
+
+def run(request: AnalyticsRequest | CompressedAnalyticsRequest) -> AnalyticsResult | CompressedAnalyticsResult:
     """Run requested typed pricing, exact-event LGM exposure/XVA and NPV risk.
 
     Curve quote recipes bootstrap once in the base market. Risk reprices
     against each independently rebuilt shifted market. Scenario dependencies
     (paths and, for XVA, exposure) are returned with their explicit identity.
     """
+    if isinstance(request, CompressedAnalyticsRequest):
+        return execute_compressed(request)
     if not isinstance(request, AnalyticsRequest):
-        raise TypeError("run requires an AnalyticsRequest")
+        raise TypeError("run requires an AnalyticsRequest or CompressedAnalyticsRequest")
     analytics = request.analytics
     if analytics.calibration:
         raise UnsupportedAnalyticsError("native LGM calibration requests are not yet available")
