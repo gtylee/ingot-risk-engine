@@ -86,6 +86,20 @@ class OreTorchScenarioMarket:
             self._vectors[key] = compute()
         return self._vectors[key]
 
+    def _node_recipe(self, binding, row, valuation, time, projection):
+        """Exact source-clock recipe; a frozen graph adapter may bind a snapshot."""
+        moving = self.source_market._moving_curve
+        key = (binding.currency, id(binding.curve), row, projection)
+        recipe = moving._recipes.get(key)
+        if recipe is None:
+            recipe = moving._node_recipe(binding, row, valuation, time, projection)
+            moving._recipes[key] = recipe
+            if len(moving._recipes) > _RECIPE_CACHE_CAPACITY:
+                moving._recipes.popitem(last=False)
+        else:
+            moving._recipes.move_to_end(key)
+        return recipe
+
     def _log_nodes(self, binding, row, valuation, time):
         moving = self.source_market._moving_curve
         projection = any(binding is candidate for candidate in moving.projection_curves.values())
@@ -94,15 +108,7 @@ class OreTorchScenarioMarket:
             # Share the existing source-clock scalar geometry, including the
             # projection-vs-discount clock distinction. Do not substitute the
             # native direct dated-curve formula for moving ORE curves.
-            recipe = moving._recipes.get(key)
-            if recipe is None:
-                recipe = moving._node_recipe(binding, row, valuation, time, projection)
-                moving._recipes[key] = recipe
-                if len(moving._recipes) > _RECIPE_CACHE_CAPACITY:
-                    moving._recipes.popitem(last=False)
-            else:
-                moving._recipes.move_to_end(key)
-            coefficients = self._tensor(recipe)
+            coefficients = self._tensor(self._node_recipe(binding, row, valuation, time, projection))
             state = self._tensor(self.paths.rate_states[binding.currency][row, self.path_start:self.path_stop])[:, None]
             ratio, delta, drift = coefficients.T
             ratio = self._source_ratio(binding, row, valuation, time, projection, ratio)
@@ -137,7 +143,8 @@ class OreTorchScenarioMarket:
             self._coordinate_cache[maturity] = self.source_market._coordinates(code, valuation, maturity)
         return self._coordinate_cache[maturity]
 
-    def _interpolation_point(self, binding, valuation, maturity):
+    def _interpolation_geometry(self, binding):
+        """Bind the exact target role clock and extrapolation policy."""
         target_curve = getattr(binding.curve, "term_structure", None)
         if target_curve is None:
             raise UnsupportedInputError("selected scenario curve has no source term structure")
@@ -147,11 +154,15 @@ class OreTorchScenarioMarket:
             geometry = self.source_market.conditional_curve_grid.moving_geometry(
                 self.paths.identity.clock_reference_date, target_curve.dayCounter())
             self._geometry[key] = geometry
+        return geometry, bool(target_curve.allowsExtrapolation())
+
+    def _interpolation_point(self, binding, valuation, maturity):
+        geometry, allow_extrapolation = self._interpolation_geometry(binding)
         target = float(geometry.day_counter.yearFraction(self._ql_date(valuation), self._ql_date(maturity)))
         times = geometry.times
         if not isfinite(target) or target < 0.0:
             raise ValueError("moving Torch scenario maturity precedes valuation")
-        if target > times[-1] and not target_curve.allowsExtrapolation():
+        if target > times[-1] and not allow_extrapolation:
             raise ValueError("moving Torch scenario maturity exceeds configured tenor horizon")
         if target >= times[-1]:
             left, right = len(times) - 2, len(times) - 1
