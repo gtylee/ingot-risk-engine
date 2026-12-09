@@ -8,6 +8,8 @@ The dual-tail policy shares a memo, not extra information between selectors.
 from __future__ import annotations
 
 import argparse
+from fractions import Fraction
+from math import ceil
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -58,7 +60,7 @@ def case_rows(n,seed,shifted):
 
 def run_policy(policy,rows,ids,pred,radius,mandatory,losses):
     name,fraction,method,target_levels=policy
-    n=len(rows); requested_target=int(np.ceil(fraction*n))
+    n=len(rows); requested_target=ceil(Fraction(str(fraction))*n)
     target=max(requested_target,len(mandatory))
     index={key:i for i,key in enumerate(ids)}
     weights=np.ones(n)
