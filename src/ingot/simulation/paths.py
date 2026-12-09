@@ -1,7 +1,7 @@
 """Validated scenario output arrays and run/grid identity."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from types import MappingProxyType
 from typing import Iterator, Mapping
@@ -72,7 +72,6 @@ class ScenarioPaths:
         object.__setattr__(self, "model_fingerprints", MappingProxyType(dict(self.model_fingerprints)))
         object.__setattr__(self, "curve_fingerprints", MappingProxyType(dict(self.curve_fingerprints)))
 
-
     @property
     def array_fingerprint(self) -> str:
         """Hash exact immutable values, shapes and ordered factor axes on demand."""
@@ -94,7 +93,7 @@ class _ImmutablePathArrays(Mapping[str, np.ndarray]):
     """
 
     shape: tuple[int, int]
-    _buffers: Mapping[str, bytes]
+    _buffers: Mapping[str, bytes] = field(repr=False)
 
     def __post_init__(self):
         object.__setattr__(self, "_buffers", MappingProxyType(dict(self._buffers)))

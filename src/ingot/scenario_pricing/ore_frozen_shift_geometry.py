@@ -12,6 +12,7 @@ import QuantLib as ql
 from ingot.conventions.daycounts import day_counter
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +108,12 @@ class OreFrozenShiftGeometry:
                 )
 
         roles = {}
-        moving = market._moving_curve
+        # Independent local recipe builder also avoids any previously cached
+        # tenor dates, not only the previous scalar node recipes.
+        moving = MovingLgmCurveGrid(
+            paths, spec, market.discount_curves, market.projection_curves,
+            market.conditional_discount_curves, market.conditional_projection_curves, grid,
+        )
         for projection, bindings in ((False, market.discount_curves), (True, market.projection_curves)):
             for binding in bindings.values():
                 key = projection, binding.currency, binding.reference
