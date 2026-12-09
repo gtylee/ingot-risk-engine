@@ -54,7 +54,8 @@ def _safe_filename(value: str | None, fallback: str) -> str:
     return value
 
 
-def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
+def build_original_exposure_ccs_cli_manifest(source: Path, *,
+                                             scenario_backend: str = "numpy") -> CcsCliManifest:
     """Compute supported raw outputs once; never read existing native reports."""
     assembly = assemble_exposure_market(Path(source))
     active = assembly.report_request.active_by_name
@@ -113,7 +114,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
         if (xva.parameter("cubeFile") != cube_name or xva.parameter("scenarioFile") != scenario_name):
             raise ValueError("CCS simulation and XVA cube or aggregation filenames differ")
         try:
-            run = build_original_exposure_ccs_xva(source, market=assembly)
+            run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
         except (ValueError, RuntimeError, ArithmeticError) as exc:
             block("simulation", "simulation", (cube_name, scenario_name), str(exc))
             block("xva", "xva", (raw_name, net_name, "xva.csv"), str(exc))
@@ -152,6 +153,12 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
                     publish("inactive_cva_sensitivity_and_colva", "xva", side)
             artifacts.append(_artifact("DVA", "xva", (), status="NOT_REQUESTED", requested=False,
                                        blockers=("CVA-only source; DVA diagnostic is not published as an adjustment",)))
+            if scenario_backend != "numpy":
+                artifacts.append(MappingProxyType(dict(_artifact(
+                    "scenario_backend", "simulation", (), requested=False),
+                    backend=scenario_backend, device="cpu", dtype="float64",
+                    scope="frozen-source primal swap pricing; native float32 cube and report composition",
+                    source_sha256=dict(run.source_sha256))))
     else:
         for name in set(active).intersection({"simulation", "xva"}):
             block(name, name, (), "CCS original path route requires both simulation and XVA")

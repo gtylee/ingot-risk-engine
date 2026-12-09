@@ -62,6 +62,7 @@ def _entrypoint_working_directory(
 
 def dispatch_ore_capability(
     ore_xml: Path, *, working_directory: Path | None = None,
+    scenario_backend: str = "numpy",
 ) -> EngineCapabilityDispatch:
     """Resolve source-bounded engine capabilities before generic ORE parsing.
 
@@ -69,6 +70,22 @@ def dispatch_ore_capability(
     capability with invalid parameters returns ``INVALID_SUPPORTED`` and must
     fail closed instead of falling through to another engine path.
     """
+    if scenario_backend != "numpy":
+        # Opt-in route is capability-guarded before preparing any reports.
+        # Ordinary NumPy routing is unchanged, including legacy diagnostics.
+        from ingot.adapters.original_cli_reports import build_original_cli_reports, select_original_cli_capability
+        capability = select_original_cli_capability(Path(ore_xml))
+        if scenario_backend != "torch-cpu" or capability != "exposure_ccs_original":
+            return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
+                error="CPU Torch scenario backend currently supports only configured CCS/local swap portfolios with inactive CSA")
+        prepared = build_original_cli_reports(Path(ore_xml), capability, scenario_backend=scenario_backend)
+        if not prepared.complete:
+            blockers = tuple(reason for item in prepared.artifacts for reason in item.get("blockers", ())
+                             if item.get("requested"))
+            return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
+                error=prepared.error or "; ".join(blockers) or prepared.diagnostic)
+        return EngineCapabilityDispatch("original_cli_reports", EngineCapabilityStatus.RESOLVED,
+                                        prepared_result=prepared)
     from ingot.adapters.minimal_setup_profile import minimal_setup_profile_matches
     from ingot.adapters.minimal_setup_request import (
         MinimalSetupRequest, resolve_minimal_setup_request,
@@ -123,7 +140,7 @@ def dispatch_ore_capability(
 
 
 
-def run(ore_xml: Path):
+def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     """Parse, compile, price and report one request.
 
     Source-bounded ordinary routes are dispatched before generic ORE parsing.
@@ -132,7 +149,8 @@ def run(ore_xml: Path):
     Linear cashflows and cap/floor optionlets share the built market but use
     separate typed valuation paths before they are combined into one result.
     """
-    dispatch = dispatch_ore_capability(Path(ore_xml))
+    dispatch = (dispatch_ore_capability(Path(ore_xml)) if scenario_backend == "numpy" else
+                dispatch_ore_capability(Path(ore_xml), scenario_backend=scenario_backend))
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:

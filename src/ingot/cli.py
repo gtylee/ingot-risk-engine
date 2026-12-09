@@ -252,10 +252,11 @@ def _write_cli_log(
         temporary_path.unlink(missing_ok=True)
 
 
-def _ordinary_run(ore_xml: Path) -> int:
+def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
     try:
+        backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
         dispatch = dispatch_ore_capability(
-            ore_xml, working_directory=_case_root(Path(ore_xml)))
+            ore_xml, working_directory=_case_root(Path(ore_xml)), **backend_options)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
         configuration = _plan_ordinary_publication(ore_xml, dispatch)
@@ -369,6 +370,15 @@ def main(argv: list[str] | None = None) -> int:
         return _compatibility_run(tokens)
     if tokens and any(token in ("--pinned-input", "--diagnostic-output") for token in tokens):
         return _compatibility_run(tokens)
+    if "--scenario-backend" in tokens:
+        parser = _IngotArgumentParser(prog="ingot", add_help=False, allow_abbrev=False)
+        parser.add_argument("ore_xml", type=Path)
+        parser.add_argument("--scenario-backend", choices=("numpy", "torch-cpu"), required=True)
+        try:
+            args = parser.parse_args(tokens)
+            return _ordinary_run(args.ore_xml, scenario_backend=args.scenario_backend)
+        except ValueError as exc:
+            return _error(str(exc))
     if len(tokens) != 1:
         return _usage_error()
     return _ordinary_run(Path(tokens[0]))
