@@ -11,7 +11,7 @@ bumps or a policy-aware method instead.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 import math
 from typing import Sequence
 
@@ -46,12 +46,15 @@ class FrozenCollateralTape:
     initial_vm: float
     terms: CsaTerms
     path_count: int
+    stop_index: int
 
     def __post_init__(self) -> None:
         dates = tuple(self.dates)
         if not dates or any(type(x) is not date for x in dates) or tuple(sorted(dates)) != dates:
             raise ValueError("collateral tape dates must be ordered dates")
         n, paths = len(dates), self.path_count
+        if type(self.stop_index) is not int or not 0 <= self.stop_index < n:
+            raise ValueError("collateral tape stop must be on the value grid")
         if type(paths) is not int or paths <= 0:
             raise ValueError("collateral tape requires a positive path count")
         if len(self.target_modes) != n or len(self.transfer_active) != n:
@@ -83,15 +86,7 @@ class CollateralAdjointPaths:
 
 @dataclass(frozen=True, slots=True)
 class FrozenMporTape:
-    """Stable-branch MPOR snapshots built from frozen collateral tapes.
-
-    Each default event is an alternative ledger run: the default-date call is
-    suppressed and outstanding transfers are cancelled after due settlement.
-    The resulting settled balance is then accrued to the supplied closeout
-    date with a frozen remuneration factor.  This is the same convention as
-    :func:`ingot.collateral.closeout.collateralized_closeout_paths`; it does
-    not invent an MPOR horizon or infer a gap-cashflow policy.
-    """
+    """Alternative default snapshots following the native closeout convention."""
 
     dates: tuple[date, ...]
     default_indices: tuple[int, ...]
@@ -147,6 +142,7 @@ def build_frozen_collateral_tape(
     frozen_dates: Sequence[date] = (), cancel_pending_dates: Sequence[date] = (),
     initial_vm: float = 0.0,
     remuneration_fixings: PathwiseFixingLedger | None = None,
+    stop_after: date | None = None,
 ) -> FrozenCollateralTape:
     """Capture ledger branches and constants for stable-branch differentiation.
 
@@ -163,12 +159,18 @@ def build_frozen_collateral_tape(
     if not math.isfinite(float(initial_vm)):
         raise ValueError("initial_vm must be finite")
     # Validate settlement dates and all existing source contracts up front.
-    collateral_paths(dates, matrix, schedule, terms,
+    native = collateral_paths(dates, matrix, schedule, terms,
                       frozen_dates=frozen_dates,
                       cancel_pending_dates=cancel_pending_dates,
+                      stop_after=stop_after,
                       initial_vm=initial_vm,
                       remuneration_fixings=remuneration_fixings)
     index = {day: i for i, day in enumerate(dates)}
+    if any(day not in index for day in (*frozen_dates, *cancel_pending_dates)):
+        raise ValueError("frozen and cancelled dates must lie on the value grid")
+    if stop_after is not None and stop_after not in index:
+        raise ValueError("stop date must lie on the value grid")
+    stop = len(dates)-1 if stop_after is None else index[stop_after]
     frozen = {index[day] for day in frozen_dates}
     cancelled = {index[day] for day in cancel_pending_dates}
     calls = {index[day] for day in schedule.call_dates}
@@ -176,6 +178,9 @@ def build_frozen_collateral_tape(
     for row in matrix:
         mode_row = []
         for value in row:
+            if terms.threshold_received == terms.threshold_posted == 0.0:
+                mode_row.append(1)  # signed target is linear everywhere
+                continue
             if value == terms.threshold_received or value == -terms.threshold_posted:
                 raise ValueError("collateral AAD is undefined at a threshold kink")
             mode_row.append(1 if value > terms.threshold_received else
@@ -187,14 +192,22 @@ def build_frozen_collateral_tape(
     active: list[tuple[bool, ...]] = [tuple(False for _ in range(paths)) for _ in dates]
     due_indices = [-1] * len(dates)
     factors_rows: list[tuple[float, ...]] = []
+    settled_live = np.zeros(paths, dtype=bool)
     previous = dates[0]
     for i, day in enumerate(dates):
+        if i > stop:
+            factors_rows.append((1.0,) * paths)
+            continue
+        if (day > previous and terms.remuneration_spread_receive != terms.remuneration_spread_pay
+                and np.any((np.asarray(settled) == 0.0) & settled_live)):
+            raise ValueError("collateral AAD is undefined at an asymmetric remuneration sign kink")
         factors = _remuneration_factors(previous, day, terms, remuneration_fixings, settled)
         factors_rows.append(tuple(float(x) for x in factors))
         settled = [x * f for x, f in zip(settled, factors)]
         for due, transfer in tuple(pending):
             if due == i:
                 settled = [x + y for x, y in zip(settled, transfer)]
+                settled_live |= active[index[day - timedelta(days=terms.settlement_lag_days)]]
                 pending.remove((due, transfer))
         if i in calls and i not in frozen:
             pending_total = [sum(transfer[p] for _, transfer in pending) for p in range(paths)]
@@ -204,27 +217,35 @@ def build_frozen_collateral_tape(
                 - settled[p] - pending_total[p]
                 for p in range(paths)
             ]
-            if any(abs(x) == terms.minimum_transfer_amount for x in residual):
+            if terms.minimum_transfer_amount > 0 and any(abs(x) == terms.minimum_transfer_amount for x in residual):
                 raise ValueError("collateral AAD is undefined at an MTA kink")
-            row_active = tuple(abs(x) >= terms.minimum_transfer_amount and x != 0.0 for x in residual)
+            row_active = tuple(abs(x) >= terms.minimum_transfer_amount for x in residual)
             active[i] = row_active
             if any(row_active):
-                due = i + terms.settlement_lag_days
-                if due >= len(dates):
+                due_day = day + timedelta(days=terms.settlement_lag_days)
+                if due_day not in index:
                     raise ValueError("settlement date is missing from the exact value grid")
+                due = index[due_day]
                 due_indices[i] = due
                 transfer = [x if row_active[p] else 0.0 for p, x in enumerate(residual)]
                 if due == i:
                     settled = [x + y for x, y in zip(settled, transfer)]
+                    settled_live |= row_active
                 else:
                     pending.append((due, transfer))
         if i in cancelled:
             pending.clear()
         previous = day
-    return FrozenCollateralTape(dates, tuple(sorted(calls)), tuple(sorted(frozen)),
+    tape = FrozenCollateralTape(dates, tuple(sorted(calls)), tuple(sorted(frozen)),
                                 tuple(sorted(cancelled)), tuple(modes), tuple(active),
                                 tuple(due_indices), tuple(factors_rows), float(initial_vm),
-                                terms, paths)
+                                terms, paths, stop)
+    replay = replay_frozen_collateral(matrix, tape, backend=NumericalBackend.numpy())
+    for computed, expected in zip((replay.settled, replay.pending, replay.target),
+                                  (native.settled, native.pending, native.target), strict=True):
+        if not np.allclose(computed, expected, rtol=1e-13, atol=1e-10):
+            raise ValueError("frozen collateral tape does not reproduce native ledger")
+    return tape
 
 
 def replay_frozen_collateral(values, tape: FrozenCollateralTape, *,
@@ -247,10 +268,11 @@ def replay_frozen_collateral(values, tape: FrozenCollateralTape, *,
     for i in range(len(tape.dates)):
         factor = backend.array(np.asarray(tape.remuneration_factors[i], dtype=np.float64))
         settled = settled * factor
-        for due, transfer in tuple(pending):
-            if due == i:
-                settled = settled + transfer
-                pending.remove((due, transfer))
+        if i <= tape.stop_index:
+            for due, transfer in tuple(pending):
+                if due == i:
+                    settled = settled + transfer
+                    pending.remove((due, transfer))
         value_row = matrix[i]
         zero = settled * 0.0
         receive = value_row - tape.terms.threshold_received
@@ -258,6 +280,11 @@ def replay_frozen_collateral(values, tape: FrozenCollateralTape, *,
         mode = tape.target_modes[i]
         target = backend.where(bool_mask(tuple(x == 1 for x in mode)), receive, zero)
         target = target + backend.where(bool_mask(tuple(x == -1 for x in mode)), posted, zero)
+        if i > tape.stop_index:
+            settled_rows.append(settled)
+            pending_rows.append(zero)
+            target_rows.append(target)
+            continue
         if i in tape.call_indices and i not in tape.frozen_indices:
             pending_total = settled * 0.0
             for _, transfer in pending:
@@ -288,14 +315,7 @@ def build_frozen_mpor_tape(
     terms: CsaTerms, *, remuneration_fixings: PathwiseFixingLedger | None = None,
     initial_vm: float = 0.0,
 ) -> FrozenMporTape:
-    """Capture native closeout/MPOR branch decisions for stable AAD replay.
-
-    ``closeout_schedule`` must use exact dates already present on ``dates``.
-    The native ledger remains the reference: this helper only records its
-    default-date snapshots and accrual factors.  It rejects threshold/MTA
-    kinks through :func:`build_frozen_collateral_tape` and leaves default,
-    settlement, remuneration and gap-payment policy as frozen inputs.
-    """
+    """Capture exact-date native closeout branch choices and accrual factors."""
     dates = tuple(dates)
     if dates != margin_schedule.dates:
         raise ValueError("value and margin schedule dates must match exactly")
@@ -311,11 +331,19 @@ def build_frozen_mpor_tape(
         tape = build_frozen_collateral_tape(
             dates, matrix, margin_schedule, terms,
             frozen_dates=(default,), cancel_pending_dates=(default,),
+            stop_after=default,
             initial_vm=initial_vm, remuneration_fixings=remuneration_fixings,
         )
         # Replay the baseline with NumPy to obtain the native settled snapshot.
         snapshot = replay_frozen_collateral(
             matrix, tape, backend=NumericalBackend.numpy()).settled[index[default]]
+        if closeout > default and terms.remuneration_spread_receive != terms.remuneration_spread_pay:
+            live = np.zeros(matrix.shape[1], dtype=bool)
+            for row, due in enumerate(tape.transfer_due_indices):
+                if 0 <= due <= index[default]:
+                    live |= tape.transfer_active[row]
+            if np.any((snapshot == 0.0) & live):
+                raise ValueError("MPOR AAD is undefined at a frozen remuneration sign kink")
         factors.append(tuple(float(x) for x in _remuneration_factors(
             default, closeout, terms, remuneration_fixings, list(snapshot))))
         tapes.append(tape)

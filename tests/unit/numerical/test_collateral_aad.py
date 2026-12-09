@@ -105,3 +105,44 @@ def test_frozen_mpor_snapshot_matches_ledger_and_replays_gap_graph():
     dx, dgap = torch.autograd.grad(actual.raw_exposure.sum(), (x, gap))
     assert dx[4, 0].item() == pytest.approx(1.0)
     assert dgap[0, 0].item() == pytest.approx(1.0)
+
+
+def test_irregular_grid_settles_by_calendar_date_not_row_offset():
+    dates = tuple(date(2024, 1, day) for day in (1, 2, 4, 5))
+    values = np.array([[0., 0.], [2., -3.], [2.2, -2.7], [2.4, -2.6]])
+    schedule = MarginEventSchedule(dates, (dates[1],))
+    terms = CsaTerms(currency="USD", settlement_lag_days=2,
+                     threshold_received=1., threshold_posted=1., minimum_transfer_amount=.25)
+    tape = build_frozen_collateral_tape(dates, values, schedule, terms)
+    assert tape.transfer_due_indices[1] == 2
+    actual = replay_frozen_collateral(values, tape, backend=NumericalBackend.numpy())
+    np.testing.assert_array_equal(actual.settled, ((0., 0.), (0., 0.), (1., -2.), (1., -2.)))
+
+
+def test_default_cancels_pending_transfers_and_does_not_process_later_calls():
+    dates = tuple(date(2024, 1, i) for i in range(1, 6))
+    values = np.array([[0.], [2.], [2.2], [2.4], [3.]])
+    schedule = MarginEventSchedule(dates, (dates[1], dates[4]))
+    closeout = CloseoutSchedule((dates[2],), (dates[4],))
+    terms = CsaTerms(currency="USD", settlement_lag_days=2,
+                     threshold_received=1., threshold_posted=1., minimum_transfer_amount=.25)
+    tape = build_frozen_mpor_tape(dates, values, schedule, closeout, terms)
+    result = replay_frozen_mpor(values, tape, backend=NumericalBackend.numpy())
+    assert result.frozen_collateral.item() == 0.0
+    assert result.raw_exposure.item() == 3.0
+
+
+def test_zero_threshold_and_mta_are_linear_but_live_asymmetric_remuneration_is_not():
+    torch = pytest.importorskip("torch")
+    dates = tuple(date(2024, 1, i) for i in range(1, 5))
+    values = np.array([[0.], [0.], [1.], [2.]])
+    schedule = MarginEventSchedule(dates, (dates[1],))
+    terms = CsaTerms(currency="USD")
+    tape = build_frozen_collateral_tape(dates, values, schedule, terms)
+    x = torch.tensor(values, dtype=torch.float64, requires_grad=True)
+    output = replay_frozen_collateral(x, tape)
+    grad, = torch.autograd.grad(output.settled[-1].sum(), x)
+    assert grad[1].item() == 1.0
+    asymmetric = CsaTerms(currency="USD", remuneration_spread_pay=.01)
+    with pytest.raises(ValueError, match="remuneration sign kink"):
+        build_frozen_collateral_tape(dates, values, schedule, asymmetric)
