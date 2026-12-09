@@ -198,3 +198,81 @@ Regenerate the frozen memo from the original source recipe if absent:
 ```sh
 PYTHONPATH=src python scripts/benchmark_bermudan_budget_sweep.py --memo /tmp/bermudan-frozen.npz --output /tmp/bermudan-budget-sweep.json
 ```
+
+## Fresh independent validation: fixed 4% succeeds once; lower budgets and drift fail
+
+The three policies above were frozen before either new holdout. The original
+cubic model uses the same 256-row train/calibration folds and exact anchor;
+the original source digests and residual radius EUR 5,250.97 were reproduced.
+Fit time was 10.473 s. The fresh same-distribution background draw has 10,000
+rows (seed 28741); the shifted 2,000-row case uses seed 28742 and fixed factor
+means (-1.4, 0.65, -0.5, 0.8) and scales (1.25, 1.25, 1.3, 1.2).
+Both include six new explicit stress cases, all mandatory. The shifted
+distribution means lower rates, steeper slope, lower projection basis
+and higher model sigma with wider dispersion; it is a synthetic drift
+stressor, not a historical market forecast. All policies were run unchanged.
+
+Each policy first performed actual selected GSR valuations without access to
+the heldout oracle. The dual-tail method shared exact valuations between
+independent selectors; each selector knew only its mandatory and requested
+rows. The full reference was computed independently afterwards. Every
+selected exact valuation matched the corresponding full result bitwise.
+Warm timing includes selection, actual valuations, prediction and empirical
+risk calculation; cold adds the unchanged fit.
+
+### Same distribution, 10,000 fresh scenarios
+
+Full exact reference: 199.437 s. EUR 20,684.30 VaR99 / 23,087.01 ES99,
+EUR 25,577.09 VaR99.9 / 28,151.26 ES99.9. Mandatory rows increased to
+174, leaving just one discretionary exact row at the deliberately aggressive
+175 budget.
+
+| Frozen strategy | Exact rows | 99% VaR / ES error | 99.9% VaR / ES error | True 99 / 99.9 IDs repriced | Warm / cold |
+|---|---:|---:|---:|---:|---:|
+| Cubic top 1.75%, 99.9 target only | 175 | EUR 502 / 822 | EUR 1,309 / 396 | 10/101, 8/11 | 3.51 / 13.99 s |
+| Cubic dual 250 each, shared union | 311 | EUR 38.39 / 13.20 | EUR 0 / 0 | 98/101, 11/11 | 6.20 / 16.67 s |
+| Cubic shared top 4% | 400 | EUR 0 / 0 | EUR 0 / 0 | 101/101, 11/11 | 7.66 / 18.13 s |
+
+The 175-row strategy **fails** its intended 99.9 gate (5.12% VaR error).
+Dual 250 nearly succeeds but **fails** the predeclared 0.1% relative
+criterion (0.186% VaR99 error); excluded actual loss EUR 21,577.89 still
+exceeds the true VaR99. The 400-row strategy passes both numerical and
+membership checks on this independent same-distribution draw; largest
+excluded actual loss EUR 20,385.45 is below both VaR boundaries.
+Its actual speedup was **26.0x warm, 11.0x cold**. However, 46 observed
+contradictions in the learned error envelope mean this is not a hard
+certificate; even a zero observed error remains statistical.
+
+### Shifted regime, 2,000 fresh scenarios
+
+Full exact reference: 39.054 s. EUR 20,399.99 VaR99 / 23,906.09 ES99,
+EUR 27,001.32 VaR99.9 / 29,772.62 ES99.9. Mandatory rows increased
+dramatically to 506 (25.3%); all three predeclared scaled caps (35,
+50 per confidence, 80) expanded to this floor and no discretionary
+rows remained. All three produce the same approximate risk:
+
+- 99% VaR / ES errors EUR 1,794.81 / 1,584.30 (8.80% / 6.63%);
+  only 3/21 true tail rows were repriced.
+- 99.9% VaR / ES errors EUR 2,581.02 / 0.00 (9.56% / 0%);
+  2/3 true tail rows were repriced. Despite exact ES, the distinct VaR
+  boundary is still unpriced.
+- Worst excluded actual loss EUR 27,001.32; 152 observed interval
+  contradictions; nonstress empirical coverage fell to 92.38%.
+- All six explicit stresses were priced. Warm approximately 10 s, cold
+  20.4 s, only 3.9x/1.9x speedup respectively, **all risk gates fail**.
+
+**Decision:** retain the simple shared 4% strategy as an in-distribution
+research candidate only. Do not deploy a universal fixed repricing cap.
+Envelope exceptions should have a separately reserved discretionary
+tail budget or trigger abstention/full exact fallback on regime drift.
+Any revised allocation or drift trigger must be trained/calibrated
+without either fresh holdout and tested against a further independent
+reference. Do not tune on these failures.
+
+Raw receipt:
+[benchmark-results/bermudan-fresh-validation.json](benchmark-results/bermudan-fresh-validation.json).
+Reproduce with:
+
+```sh
+PYTHONPATH=src python scripts/benchmark_bermudan_fresh_validation.py --output /tmp/bermudan-fresh.json
+```
