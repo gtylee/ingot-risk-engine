@@ -92,7 +92,9 @@ def native_swap_request_from_ore(
     source = sha256(repr(tuple(sorted(snapshot.source_sha256.items()))).encode()).hexdigest()
     return AnalyticsRequest(
         request.context, Portfolio(request.portfolio),
-        MarketInputs(asof, tuple(curves.values()), fixings, f"ore-selected:{source}", conventions),
+        MarketInputs(asof, tuple(curves.values()), fixings, f"ore-selected:{source}",
+                     index_conventions=conventions,
+                     index_convention_identity=conventions.binding_identity),
         MarketConfiguration(selector.selected_configuration, discounts, projections),
         ValuationSettings(
             today_fixing="projected" if request.imply_todays_fixings else "historical",

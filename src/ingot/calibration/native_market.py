@@ -162,6 +162,7 @@ class CalibrationResult:
             asof=self.asof, curves=tuple(self._curves[key] for key in ids),
             fixings=self._fixings, provenance="native-market-calibration",
             index_conventions=self.index_conventions,
+            index_convention_identity=self.index_conventions.binding_identity,
         )
 
 

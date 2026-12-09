@@ -73,6 +73,7 @@ class MarketInputs:
     fixings: Mapping[tuple[str, date], float]
     provenance: str
     index_conventions: IndexConventionRegistry = field(default_factory=IndexConventionRegistry, repr=False)
+    index_convention_identity: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if type(self.asof) is not date:
@@ -86,6 +87,16 @@ class MarketInputs:
             raise ValueError("all market curves must start on market asof")
         if not isinstance(self.index_conventions, IndexConventionRegistry):
             raise TypeError("typed index convention registry required")
+        provenance = _text(self.provenance, "market provenance")
+        # Source transport owns this receipt, including an explicitly empty
+        # registry. Ordinary caller-created markets need not have a receipt.
+        if ((provenance == "native-market-calibration" or provenance.startswith("ore-selected:"))
+                and self.index_convention_identity is None):
+            raise ValueError("source-bound index convention identity is required")
+        if (self.index_convention_identity is not None
+                and (not isinstance(self.index_convention_identity, str)
+                     or self.index_convention_identity != self.index_conventions.binding_identity)):
+            raise ValueError("source-bound index convention identity differs from registry")
         # The older inline quote/adjoint recipe has its own exact standard-
         # index compiler. Keep custom helper conventions on calibrate_market
         # until its quote residual Jacobian can consume the same registry.
@@ -108,7 +119,7 @@ class MarketInputs:
             fixings[key] = float(value)
         object.__setattr__(self, "curves", curves)
         object.__setattr__(self, "fixings", MappingProxyType(fixings))
-        object.__setattr__(self, "provenance", _text(self.provenance, "market provenance"))
+        object.__setattr__(self, "provenance", provenance)
 
 
 @dataclass(frozen=True, slots=True)

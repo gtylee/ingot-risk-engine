@@ -39,6 +39,11 @@ class IndexConventionRegistry:
         object.__setattr__(self, "identity",
             sha256(repr(tuple(ordered.items())).encode()).hexdigest() if ordered else None)
 
+    @property
+    def binding_identity(self) -> str:
+        """Source transport receipt, also binding an explicitly empty registry."""
+        return self.identity or sha256(repr(()).encode()).hexdigest()
+
     def merge(self, *registries: IndexConventionRegistry) -> IndexConventionRegistry:
         combined = dict(self.definitions)
         for registry in registries:

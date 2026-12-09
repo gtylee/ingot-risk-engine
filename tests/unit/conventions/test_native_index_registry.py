@@ -258,6 +258,60 @@ def test_request_scoped_registry_calibration_matches_curve_receipt_and_native_tr
         CalibrationRequest(ASOF, (discount, conflicting), index_conventions=registry)
 
 
+
+def test_source_bound_known_index_registry_cannot_silently_fall_back_after_transport():
+    from ingot import CalibrationRequest, calibrate_market
+    from ingot.market.native_calibration_types import (
+        YieldCurveRecipe, DepositSegment, RateQuote, ResolvedDepositConventionSpec,
+    )
+    # A known family would otherwise silently use the library's default
+    # economics if a source-configured date/day-count override were dropped.
+    spec = IndexOverrideSpec("CAD-CDOR-3M", "CA", "A360", 1, "P", False)
+    registry = IndexConventionRegistry({spec.identifier: spec})
+    segment = DepositSegment(
+        ResolvedDepositConventionSpec("registered", True, index_name="CAD-CDOR"),
+        (RateQuote("known family with configured economics", "3M", .049,
+                   forward_start_days=1),))
+    projection = YieldCurveRecipe("projection", "CAD", (segment,), extrapolate=True)
+    calibration = calibrate_market(request=CalibrationRequest(
+        ASOF, (_curves()[0], projection), index_conventions=registry))
+    market = calibration.to_market_inputs()
+    assert market.index_convention_identity == registry.binding_identity
+    empty = IndexConventionRegistry()
+    other = IndexConventionRegistry({spec.identifier:replace(spec, settlement_days=2)})
+    for substitute in (empty, other):
+        with pytest.raises(ValueError, match="identity differs from registry"):
+            replace(market, index_conventions=substitute)
+    with pytest.raises(ValueError, match="identity differs from registry"):
+        replace(market, index_convention_identity="0" * 64)
+    with pytest.raises(ValueError, match="identity is required"):
+        replace(market, index_conventions=empty, index_convention_identity=None)
+    bumped = replace(market, curves=tuple(replace(curve, knots=tuple(
+        (day, df if day == ASOF else df*.9999) for day, df in curve.knots))
+        if curve.curve_id == "projection" else curve for curve in market.curves))
+    assert bumped.index_convention_identity == market.index_convention_identity
+    assert bumped.index_conventions == registry
+    req = _native_request(spec)
+    trade = req.portfolio.trades[0]
+    trade = replace(trade, legs=tuple(replace(leg, start=date(2024, 4, 15),
+        end=date(2024,10,15)) for leg in trade.legs))
+    req = replace(req, portfolio=Portfolio((trade,)), market=market)
+    source_npv = run(req).pricing.npvs[trade.trade_id]
+    assert run(replace(req, market=bumped)).pricing.npvs[trade.trade_id] != source_npv
+    assert prepare_swap_npv(req).selection.index_convention_identity == registry.identity
+    # An explicitly unbound manual market is legitimate, not an incorrectly
+    # labelled calibrated source. Its two different conventions really price
+    # differently: it is precisely this accidental substitution we prevent.
+    manual = MarketInputs(ASOF, market.curves, {}, "manual")
+    assert manual.index_convention_identity is None
+    assert run(replace(req,market=manual)).pricing.npvs[trade.trade_id] != source_npv
+    default_source = calibrate_market(request=CalibrationRequest(
+        ASOF,(_curves()[0],))).to_market_inputs()
+    assert default_source.index_convention_identity == empty.binding_identity
+    with pytest.raises(ValueError, match="identity differs from registry"):
+        replace(default_source, index_conventions=registry)
+
+
 def test_custom_term_deterministic_real_aad_vs_native_rate_bumps():
     pytest.importorskip("torch")
     from ingot.conventions.daycounts import year_fraction

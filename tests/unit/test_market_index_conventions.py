@@ -476,11 +476,17 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
     # adapter rather than being rejected or replaced by standard names.
     from ingot.adapters.native_request import native_swap_request_from_ore
     from ingot.adapters.ore_market_build import build_source_bound_market
-    from ingot import run as native_run
+    from ingot import IndexConventionRegistry, run as native_run
     imported_snapshot = load_market_snapshot(parsed)
     imported = native_swap_request_from_ore(
         parsed, imported_snapshot, build_source_bound_market(parsed, imported_snapshot))
-    assert imported.market.index_conventions.definitions[index_name] == override
+    registry = imported.market.index_conventions
+    assert registry.definitions[index_name] == override
+    assert imported.market.index_convention_identity == registry.binding_identity
+    with pytest.raises(ValueError, match="identity differs from registry"):
+        replace(imported.market, index_conventions=IndexConventionRegistry())
+    with pytest.raises(ValueError, match="identity differs from registry"):
+        replace(imported.market, index_convention_identity="f" * 64)
     assert native_run(imported).pricing.npvs[f"{currency}_RENAMED"] == pytest.approx(
         manual_npv, abs=1e-8)
 
