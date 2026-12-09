@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from datetime import date
-from hashlib import sha256
 from inspect import getsource
+from functools import lru_cache
 from types import MappingProxyType
 from typing import Mapping
 
@@ -18,6 +18,7 @@ from ingot.market_builders.helper_curve import bootstrap_helper_curve
 from ingot.market.native_inputs import DatedCurve, MarketInputs, MarketConfiguration
 from ingot.market.native_recipe_types import (
     DepositQuote, SwapRateQuote, NativeCurveRecipe, NativeCurveCalibration, _FREQUENCIES,
+    native_curve_recipe_provenance,
 )
 from ingot.sensitivity.coupon_mode import coupon_mode
 from ingot.sensitivity.par_instruments import _without_todays_fixing
@@ -172,9 +173,9 @@ def build_native_curve(
             recipe.curve_id, entries, asof=_ql_date(asof),
             day_counter=day_counter(recipe.day_count), extrapolate=recipe.extrapolate)
         nodes = tuple((_pydate(day), float(df)) for day, df in frozen.nodes())
-    identity = sha256(repr((asof, recipe, dependency)).encode()).hexdigest()
     result = DatedCurve(recipe.curve_id, recipe.currency, nodes, recipe.day_count,
-                       extrapolate=recipe.extrapolate, provenance=f"native-quotes:{identity}")
+                       extrapolate=recipe.extrapolate,
+                       provenance=native_curve_recipe_provenance(asof, recipe, dependency))
     evidence = NativeCurveCalibration(
         recipe.curve_id, result.resolve(asof).source_identity, pillars, dependency)
     return result, evidence
@@ -201,17 +202,21 @@ def resolve_native_curves(market: MarketInputs) -> tuple[Mapping[str, DatedCurve
     return MappingProxyType(built), tuple(evidence)
 
 
+# Capture actual owners once (instrumentation wrappers may count build calls).
+# Fingerprint lazily so legacy cold import does not require source inspection.
+_NATIVE_CURVE_BUILD_OWNERS = (
+    _native_curve_helpers, native_curve_geometry_receipt, build_native_curve,
+    bootstrap_helper_curve, DatedCurve.resolve, make_index, _without_todays_fixing,
+    coupon_mode, native_curve_recipe_provenance)
+
+
+@lru_cache(maxsize=1)
 def _native_curve_builder_fingerprint() -> str:
-    """Bind the actual executable helper/build owners and native runtime version."""
+    """Bind actual executable helper/build owners and native runtime version."""
     return stable_digest((
         "native-inline-curve-builder-v1", ql.__version__,
-        *(getsource(owner) for owner in (
-            _native_curve_helpers, native_curve_geometry_receipt, build_native_curve,
-            bootstrap_helper_curve, DatedCurve.resolve, make_index, _without_todays_fixing, coupon_mode)),
+        *(getsource(owner) for owner in _NATIVE_CURVE_BUILD_OWNERS),
     ))
-
-
-_NATIVE_CURVE_BUILDER_HASH = _native_curve_builder_fingerprint()
 
 
 def resolve_native_curves_incremental(
@@ -222,7 +227,7 @@ def resolve_native_curves_incremental(
     return resolve_incremental_native_curve_graph(
         market, cache=cache, market_configuration=market_configuration,
         build_curve=build_native_curve, geometry_receipt=native_curve_geometry_receipt,
-        builder_hash=_NATIVE_CURVE_BUILDER_HASH)
+        builder_hash=_native_curve_builder_fingerprint())
 
 
 __all__ = ["build_native_curve", "resolve_native_curves", "resolve_native_curves_incremental"]

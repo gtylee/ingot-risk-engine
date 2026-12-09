@@ -8,7 +8,9 @@ from typing import Mapping
 
 from ingot.domain.validation import _date, _finite, _text
 from ingot.market.native_inputs import DatedCurve, MarketInputs, MarketConfiguration
-from ingot.market.native_recipe_types import NativeCurveRecipe, NativeCurveCalibration, SwapRateQuote
+from ingot.market.native_recipe_types import (
+    NativeCurveRecipe, NativeCurveCalibration, SwapRateQuote, native_curve_recipe_provenance,
+)
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_graph.cache import BuildResult, MarketBuildCache, MarketCacheSnapshot, stable_digest
 from ingot.market_graph.planning import MarketDependencyGraph
@@ -270,6 +272,11 @@ def resolve_incremental_native_curve_graph(
             expected = dependency.source_identity if dependency is not None else None
             if item.calibration is None or item.calibration.dependency_identity != expected:
                 raise ValueError("native curve calibration receipt differs from selected dependency")
+            curve = item.curve
+            if (curve.currency != source.currency or curve.day_count != source.day_count
+                    or curve.extrapolate != source.extrapolate or curve.interpolation != "LogLinearDiscount"
+                    or curve.provenance != native_curve_recipe_provenance(market.asof, source, expected)):
+                raise ValueError("native curve artifact differs from current recipe provenance")
         artifacts[record.node_key] = item
     order = _cold_order(market)
     result = NativeIncrementalCurveResult(
