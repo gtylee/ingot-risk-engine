@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 from types import MappingProxyType
-from typing import Mapping
+from typing import Iterator, Mapping
 
 import numpy as np
 
@@ -47,12 +47,9 @@ class ScenarioPaths:
         if self.grid_fingerprint != expected_grid:
             raise ValueError("scenario grid differs from the grid used to generate these paths")
         ndate, npath = len(self.grid.calendar_dates), len(paths)
-        rates = {str(k).upper(): _validated_path_array(v, (ndate, npath), f"rate_states[{k}]")
-                 for k, v in self.rate_states.items()}
-        fx = {str(k).upper(): _validated_path_array(v, (ndate, npath), f"fx_spots[{k}]", positive=True)
-              for k, v in self.fx_spots.items()}
-        nums = {str(k).upper(): _validated_path_array(v, (ndate, npath), f"numeraires[{k}]", positive=True)
-                for k, v in self.numeraires.items()}
+        rates = _ImmutablePathArrays.from_values(self.rate_states, (ndate, npath), "rate_states")
+        fx = _ImmutablePathArrays.from_values(self.fx_spots, (ndate, npath), "fx_spots", positive=True)
+        nums = _ImmutablePathArrays.from_values(self.numeraires, (ndate, npath), "numeraires", positive=True)
         if set(rates) != set(self.model_fingerprints) or set(rates) != set(nums):
             raise ValueError("scenario model fingerprints, rates, and numeraires must cover the same currencies")
         if not rates or any(not isinstance(v, str) or not v for v in self.model_fingerprints.values()):
@@ -66,9 +63,9 @@ class ScenarioPaths:
         for currency, values in nums.items():
             if not np.allclose(values[0], 1.0, rtol=0.0, atol=1e-12):
                 raise ValueError(f"{currency} numeraire must be normalized to N(0)=1")
-        object.__setattr__(self, "rate_states", MappingProxyType(rates))
-        object.__setattr__(self, "fx_spots", MappingProxyType(fx))
-        object.__setattr__(self, "numeraires", MappingProxyType(nums))
+        object.__setattr__(self, "rate_states", rates)
+        object.__setattr__(self, "fx_spots", fx)
+        object.__setattr__(self, "numeraires", nums)
         object.__setattr__(self, "path_ids", paths)
         object.__setattr__(self, "base_currency", self.base_currency.upper())
         object.__setattr__(self, "measure_currency", self.measure_currency.upper())
@@ -76,14 +73,64 @@ class ScenarioPaths:
         object.__setattr__(self, "curve_fingerprints", MappingProxyType(dict(self.curve_fingerprints)))
 
 
-def _validated_path_array(value, shape, name, *, positive=False):
-    result = np.array(value, dtype=float, copy=True)
-    if result.shape != shape or not np.isfinite(result).all():
-        raise ValueError(f"{name} must be a finite [date, path] array with shape {shape}")
-    if positive and np.any(result <= 0):
-        raise ValueError(f"{name} must contain positive values")
-    result.setflags(write=False)
-    return result
+    @property
+    def array_fingerprint(self) -> str:
+        """Hash exact immutable values, shapes and ordered factor axes on demand."""
+        digest = sha256()
+        for name, arrays in (("rate_states", self.rate_states), ("fx_spots", self.fx_spots),
+                             ("numeraires", self.numeraires)):
+            digest.update(name.encode())
+            arrays.update_digest(digest)
+        return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class _ImmutablePathArrays(Mapping[str, np.ndarray]):
+    """Own exact bytes; expose fresh zero-copy views with separate metadata.
+
+    Unlike an owning ndarray made readonly, neither view data nor its base can
+    be made writable. Reshaping/retyping a returned view also cannot alter the
+    owner's dimensions. Input validation and storage share one immutable copy.
+    """
+
+    shape: tuple[int, int]
+    _buffers: Mapping[str, bytes]
+
+    def __post_init__(self):
+        object.__setattr__(self, "_buffers", MappingProxyType(dict(self._buffers)))
+
+    @classmethod
+    def from_values(cls, values, shape, name, *, positive=False):
+        buffers = {}
+        for key, value in values.items():
+            array = np.asarray(value, dtype=np.float64)
+            label = f"{name}[{key}]"
+            if array.shape != shape:
+                raise ValueError(f"{label} must be a finite [date, path] array with shape {shape}")
+            # Take the snapshot before validating, and do not expose mutable
+            # ndarray ownership even if the original array was readonly.
+            buffer = array.tobytes(order="C")
+            stored = np.frombuffer(buffer, dtype=np.float64)
+            if not np.isfinite(stored).all():
+                raise ValueError(f"{label} must be a finite [date, path] array with shape {shape}")
+            if positive and np.any(stored <= 0):
+                raise ValueError(f"{label} must contain positive values")
+            buffers[str(key).upper()] = buffer
+        return cls(shape, buffers)
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        return np.frombuffer(self._buffers[key], dtype=np.float64).reshape(self.shape)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._buffers)
+
+    def __len__(self) -> int:
+        return len(self._buffers)
+
+    def update_digest(self, digest):
+        digest.update(repr((self.shape, tuple(self._buffers))).encode())
+        for buffer in self._buffers.values():
+            digest.update(buffer)
 
 
 def _grid_fingerprint(grid: SimulationGrid) -> str:

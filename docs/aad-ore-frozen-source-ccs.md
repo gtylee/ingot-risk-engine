@@ -22,6 +22,17 @@ Two distinct operations are provided:
   enter FX drift and domestic numeraire as well as conditional discount
   ratios; projection-only shifts affect forward-rate lookups.
 
+The plan identity also binds an exact receipt of the ordered scenario-array
+bytes and moving-curve role geometry. ScenarioPaths owns immutable float64
+bytes and exposes fresh zero-copy NumPy views, so changing a returned view's
+write flag or shape cannot change the path owner. At plan construction the
+moving source recipes, physical tenor spans, interpolation knots and supported
+civil clock/extrapolation policies are validated and frozen once. Existing
+plans do not read live mutable QuantLib curve values or cached recipe arrays;
+a subsequent plan rejects source roles that differ from the original run's
+event discount or sampled grid receipt. This preserves the original physical
+risk definition even if a caller later recalibrates its live market.
+
 The graph returns raw/deflated trade marks, netting-set profiles, NPV and
 static unsecured CVA/DVA endpoint contributions. Slabs use the complete
 source path count as denominator; caller recombines endpoint contributions

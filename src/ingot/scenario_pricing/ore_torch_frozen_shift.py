@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 
 import numpy as np
-import QuantLib as ql
 
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 from ingot.scenario_pricing.ore_torch_market import OreTorchScenarioMarket
+from ingot.scenario_pricing.ore_frozen_shift_geometry import OreFrozenShiftGeometry
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +29,7 @@ class OreFrozenShiftPlan:
     spot_pairs: tuple[str, ...] = field(init=False)
     factor_ids: tuple[tuple[str, str], ...] = field(init=False)
     base_values: tuple[float, ...] = field(init=False)
+    geometry: OreFrozenShiftGeometry = field(init=False, repr=False)
     identity: str = field(init=False)
 
     def __post_init__(self):
@@ -64,11 +65,14 @@ class OreFrozenShiftPlan:
         factor_ids = tuple(("continuous_zero_shift", ref) for ref in refs) + tuple(
             ("modeled_fx_spot", pair) for pair in pairs)
         bases = (0.,)*len(refs)+tuple(spots)
-        payload = (market.paths.identity, market.paths.model_spec_fingerprint, model,
+        geometry = OreFrozenShiftGeometry.from_market(market)
+        payload = (market.paths.identity, market.paths.model_spec_fingerprint,
+                   market.paths.array_fingerprint, geometry.identity, model,
                    projections, tuple(sorted(provenance.items())), factor_ids, bases)
         for name,value in (("model_references",model),("projection_references",projections),
                 ("curve_references",refs),("spot_pairs",tuple(pairs)),("factor_ids",factor_ids),
-                ("base_values",bases),("identity",sha256(repr(payload).encode()).hexdigest())):
+                ("base_values",bases),("geometry",geometry),
+                ("identity",sha256(repr(payload).encode()).hexdigest())):
             object.__setattr__(self,name,value)
 
 
@@ -95,20 +99,24 @@ class OreTorchFrozenShiftMarket(OreTorchScenarioMarket):
         self._model_index = {ccy:self._curve_index[ref] for ccy,ref in plan.model_references}
         self._spot_index = {pair:i+len(plan.curve_references) for i,pair in enumerate(plan.spot_pairs)}
         self._tenor_spans = {}
-        self._generator_clock = dict(self.spec.rate_curves)[self.measure_currency].term_structure.dayCounter()
+
+    def _node_recipe(self, binding, row, valuation, time, projection):
+        return self.plan.geometry.role(binding, projection).recipes[row]
+
+    def _interpolation_geometry(self, binding):
+        projection = any(binding is role for role in self.source_market.projection_curves.values())
+        geometry = self.plan.geometry.role(binding, projection)
+        key = projection, binding.currency, binding.reference
+        if key not in self._geometry:
+            # Local metadata view only; snapshot remains immutable.
+            self._geometry[key] = geometry, geometry.allow_extrapolation
+        return self._geometry[key]
 
     def _source_ratio(self,binding,row,valuation,time,projection,ratio):
-        key = (row, projection)
+        key = row, projection
         spans = self._tenor_spans.get(key)
         if spans is None:
-            q_valuation = ql.Date.from_date(valuation)
-            curve_time = (float(self._generator_clock.yearFraction(
-                ql.Date.from_date(self.paths.identity.clock_reference_date),q_valuation))
-                if projection else time)
-            tenors = self.source_market.conditional_curve_grid.node_dates(valuation)[1:]
-            spans = self.backend.array(tuple(
-                (curve_time+self._generator_clock.yearFraction(q_valuation,ql.Date.from_date(day)))-curve_time
-                for day in tenors))
+            spans = self.backend.array(self.plan.geometry.spans[key])
             self._tenor_spans[key] = spans
         if spans.shape != ratio.shape:
             raise ValueError("physical tenor shift geometry differs from native moving nodes")

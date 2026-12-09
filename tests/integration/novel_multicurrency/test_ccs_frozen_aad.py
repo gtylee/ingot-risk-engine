@@ -41,7 +41,9 @@ from ingot.scenario_pricing.ccs_lgm_shift_graph import (
     evaluate_frozen_ccs_graph_block,
 )
 from ingot.scenario_pricing.ccs_lgm_torch import price_torch_ccs_lgm_marks
-from ingot.scenario_pricing.ore_torch_frozen_shift import OreFrozenShiftPlan
+from ingot.scenario_pricing.ore_torch_frozen_shift import (
+    OreFrozenShiftPlan, OreTorchFrozenShiftMarket,
+)
 from ingot.scenario_pricing.ore_torch_market import OreTorchScenarioMarket
 
 from .cases import _execute, _raw_hashes, original_sources
@@ -226,6 +228,45 @@ def test_frozen_ccs_aad_matches_independent_crn_bumps(original_sources, tmp_path
             path_start=0, path_stop=1,
         )
     assert _raw_hashes(case) == source_hashes
+
+    # Review reproducer: a readonly owning ndarray previously permitted
+    # re-enabling writes and altered a foreign conditional bond at the
+    # exact same plan identity. Every path family now owns immutable bytes.
+    identity = physical.identity
+    market = physical.source_market
+    foreign = market.spec.currencies[1]
+    date, maturity = plan.dates[1], plan.dates[12]
+    baseline = OreTorchFrozenShiftMarket(physical, factors).conditional_bond(
+        foreign, date, maturity
+    ).detach()
+    for arrays in (market.paths.rate_states, market.paths.fx_spots, market.paths.numeraires):
+        key = next(iter(arrays))
+        exposed = arrays[key]
+        with pytest.raises(ValueError):
+            exposed.setflags(write=True)
+        exposed.shape = (exposed.size,)
+        assert arrays[key].shape == (len(plan.dates), len(plan.path_ids))
+
+    # Mutating live QuantLib term structures or scalar caches after plan
+    # construction must neither change existing frozen economics nor allow
+    # a new plan to inherit an unchanged scenario discount receipt.
+    model_curve = dict(market.spec.rate_curves)[foreign]
+    live_curve = model_curve.term_structure
+    try:
+        model_curve._curve = ql.FlatForward(
+            live_curve.referenceDate(), .15, live_curve.dayCounter()
+        )
+        model_curve._curve.enableExtrapolation()
+        market._moving_curve._recipes.clear()
+        frozen = OreTorchFrozenShiftMarket(physical, factors).conditional_bond(
+            foreign, date, maturity
+        ).detach()
+        torch.testing.assert_close(frozen, baseline, rtol=0., atol=0.)
+        assert physical.identity == identity
+        with pytest.raises(ValueError, match="source curve geometry changed|source curve values changed"):
+            OreFrozenShiftPlan(market)
+    finally:
+        model_curve._curve = live_curve
 
 
 def test_torch_ccs_primal_matches_fresh_native_cube(original_sources, tmp_path):
