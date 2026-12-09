@@ -6,14 +6,15 @@ from math import isfinite
 import xml.etree.ElementTree as ET
 
 from ingot.capfloor import CapFloorCalibrationSpec
-from ingot.capfloor.quotes import decode_normal_capfloor_quote
+from ingot.capfloor.conventions import _period
+from ingot.capfloor.quotes import decode_capfloor_quote
 from ingot.conventions.indices import resolve_index
 from ingot.domain import CapFloorTrade, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 
 
-def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str],...]:
+def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str,str],...]:
     trades={}
     for trade in request.portfolio:
         if not isinstance(trade,CapFloorTrade):
@@ -22,7 +23,9 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str],
             index=resolve_index(trade.index,tenor=trade.index_period)
         except ValueError as exc:
             raise UnsupportedInputError(f"invalid cap/floor source index/tenor: {exc}") from exc
-        if index.overnight or index.currency!=trade.currency:
+        if index.overnight:
+            raise UnsupportedInputError("overnight cap/floor RateComputationPeriod/ONCapSettlementDays require an OIS optionlet pricer")
+        if index.currency!=trade.currency:
             raise UnsupportedInputError("cap/floor source trade currency and index differ")
         trades[index.name]=trade.currency
     if not trades:
@@ -38,7 +41,7 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str],
             raise UnsupportedInputError(f"missing selected cap/floor volatility role for {currency}")
         nodes=[node for node in root.findall("./CapFloorVolatilities/CapFloorVolatility")
                if (node.findtext("CurveId") or "").strip()==parts[2]]
-        if len(nodes)!=1 or (nodes[0].findtext("IborIndex") or "").strip().upper()!=index:
+        if len(nodes)!=1 or _configured_index(nodes[0])!=index:
             raise UnsupportedInputError(f"selected cap/floor volatility {reference} does not bind index {index}")
         stripping_ref=capfloor_stripping_discount_reference(root,nodes[0],currency)
         pricing_ref=role.objects["DiscountingCurves"].values.get(currency)
@@ -49,7 +52,11 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str],
             raise UnsupportedInputError(
                 f"distinct cap/floor stripping DiscountCurve {stripping_ref!r} is outside the ordinary "
                 f"same-curve scope; selected pricing discount is {pricing_ref!r}")
-        result.append((index,currency,nodes[0],stripping_ref))
+        projection_ref=role.objects["IndexForwardingCurves"].values.get(index, "")
+        projection_parts=projection_ref.split("/")
+        if len(projection_parts)!=3 or projection_parts[:2]!=["Yield",currency] or not projection_parts[-1]:
+            raise UnsupportedInputError("cap/floor projection reference is not the selected index yield curve")
+        result.append((index,currency,nodes[0],stripping_ref,projection_ref))
     return tuple(result)
 
 
@@ -94,86 +101,133 @@ def _quote_currency(node,index,currency):
     return selected
 
 
-def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:
-    """Read the actual selected cap/floor surface and its typed settings."""
-    result: dict[str, CapFloorCalibrationSpec] = {}
-    for index, currency, node, stripping_ref in _selected_nodes(request):
-        curve_id = (node.findtext("./CurveId") or "").strip()
-        if not curve_id:
-            raise ValueError("cap/floor volatility configuration is missing CurveId")
-        volatility_type = (node.findtext("./VolatilityType") or "Normal").strip()
-        calendar = (node.findtext("./Calendar") or "").strip()
-        bdc = (node.findtext("./BusinessDayConvention") or "").strip()
-        day_counter = (node.findtext("./DayCounter") or "").strip()
-        include_atm = _include_atm(node)
-        period = index.rsplit("-", 1)[-1]
-        def setting(name: str, default: str) -> str:
-            nodes = node.findall(name)
-            if not nodes:
-                return default
-            if (len(nodes) != 1 or not (nodes[0].text or "").strip()
-                    or nodes[0].attrib or len(nodes[0])):
-                raise UnsupportedInputError(f"empty or ambiguous cap/floor {name}")
-            return nodes[0].text.strip()
+def _setting(node, name, default=None):
+    rows = node.findall(name)
+    if not rows and default is not None:
+        return default
+    if (len(rows) != 1 or not (rows[0].text or "").strip() or rows[0].attrib or len(rows[0])):
+        raise UnsupportedInputError(f"empty or ambiguous cap/floor {name}")
+    return rows[0].text.strip()
 
-        interpolate_on = setting("InterpolateOn", "TermVolatilities")
-        time_interpolation = setting("TimeInterpolation", "LinearFlat")
-        strike_interpolation = setting("StrikeInterpolation", "LinearFlat")
-        if interpolate_on.lower() == "termvolatilities":
-            # ORE's default term-volatility branch uses a bicubic term surface
-            # followed by Cubic/Cubic stripped optionlet interpolation when
-            # Extrapolation=Linear. Do not silently substitute the explicitly
-            # configured linear optionlet branch or its flat continuation.
-            method = setting("InterpolationMethod", "BicubicSpline")
-            extrapolation = setting("Extrapolation", "None")
-            if method != "BicubicSpline" or extrapolation != "Linear":
-                raise UnsupportedInputError("only normal bicubic cap/floor term vols with Linear extrapolation are supported")
-            if node.find("TimeInterpolation") is not None or node.find("StrikeInterpolation") is not None:
-                raise UnsupportedInputError("explicit optionlet interpolation settings in term-vol config are unsupported")
-        elif interpolate_on.lower() in {"optionletvolatilities", "optionlet"}:
-            if (time_interpolation.lower() not in {"linear", "linearflat"}
-                    or strike_interpolation.lower() not in {"linear", "linearflat"}):
-                raise UnsupportedInputError(
-                    "only linear cap/floor optionlet time/strike interpolation is supported")
-        else:
-            raise UnsupportedInputError("unsupported cap/floor volatility InterpolateOn")
-        if volatility_type.lower() != "normal":
-            raise UnsupportedInputError("only normal cap/floor volatility is supported")
-        result[index] = CapFloorCalibrationSpec(
-            index, curve_id, period, calendar, bdc, day_counter,
-            input_type="TermVolatilities", volatility_type=volatility_type,
-            interpolate_on=interpolate_on, include_atm=include_atm,
-            settlement_days=int(setting("SettlementDays", "0")),
-            quote_currency=_quote_currency(node,index,currency),
-            stripping_discount_reference=stripping_ref,
-            at_par_coupons=request.use_at_par_coupons_curves,
-        )
-    return result
+
+def _configured_index(node):
+    # ORE retains deprecated IborIndex; conflicting definitions are rejected.
+    names = [name for name in ("Index", "IborIndex") if node.find(name) is not None]
+    if len(names) != 1:
+        raise UnsupportedInputError("cap/floor Index (or deprecated IborIndex) must be explicit and unique")
+    return _setting(node, names[0]).upper()
+
+
+def _flag(node, name, default="false"):
+    value = _setting(node, name, default).casefold()
+    if value not in {"true", "false", "y", "n", "1", "0"}:
+        raise UnsupportedInputError(f"invalid cap/floor {name} flag")
+    return value in {"true", "y", "1"}
+
+
+def _selected_axes(node):
+    tenor_values = tuple(t.strip().upper() for t in _setting(node,"Tenors").split(","))
+    strike_text = _setting(node,"Strikes","")
+    if not strike_text:
+        raise UnsupportedInputError("ATM-only cap/floor surfaces are outside absolute-strike scope")
+    try:
+        strike_values = tuple(float(k.strip()) for k in strike_text.split(","))
+    except ValueError as exc:
+        raise UnsupportedInputError("invalid cap/floor strike axis") from exc
+    if (not all(tenor_values) or len(set(tenor_values))!=len(tenor_values)
+            or len(set(strike_values))!=len(strike_values)
+            or any(not isfinite(k) for k in strike_values)):
+        raise UnsupportedInputError("selected cap/floor quote grid must be explicit and unique")
+    for tenor in tenor_values:
+        _period(tenor)
+    return tenor_values, strike_values
+
+
+def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
+    allowed = {"CurveId", "CurveDescription", "VolatilityType", "OutputVolatilityType", "Extrapolation",
+               "InterpolateOn", "InputType", "TimeInterpolation", "StrikeInterpolation", "InterpolationMethod",
+               "IncludeAtm", "AtmTenors", "Calendar", "BusinessDayConvention", "DayCounter", "Tenors", "Strikes",
+               "Index", "IborIndex", "Currency", "DiscountCurve", "QuoteIncludesIndexName", "OptionalQuotes",
+               "SettlementDays", "RateComputationPeriod", "ONCapSettlementDays", "Report"}
+    tags = tuple(child.tag for child in node)
+    if len(set(tags)) != len(tags) or set(tags)-allowed:
+        raise UnsupportedInputError(f"unsupported or ambiguous cap/floor configuration: {sorted(set(tags)-allowed)}")
+    _selected_axes(node)
+    if _flag(node,"OptionalQuotes"):
+        raise UnsupportedInputError("optional/sparse cap/floor quote grids are unsupported")
+    if _setting(node,"RateComputationPeriod","0D")!="0D" or _setting(node,"ONCapSettlementDays","0")!="0":
+        raise UnsupportedInputError("overnight cap/floor RateComputationPeriod and ONCapSettlementDays are unsupported")
+    input_type = _setting(node,"InputType","TermVolatilities")
+    interpolate_on = _setting(node,"InterpolateOn","TermVolatilities")
+    if interpolate_on not in {"TermVolatilities","OptionletVolatilities"}:
+        raise UnsupportedInputError("unsupported cap/floor InterpolateOn")
+    # ORE ignores InterpolateOn for direct optionlet input.
+    if input_type == "OptionletVolatilities":
+        interpolate_on = "OptionletVolatilities"
+    extrapolation = _setting(node,"Extrapolation")
+    if extrapolation not in {"None","Flat","Linear"}:
+        raise UnsupportedInputError("unsupported cap/floor Extrapolation")
+    if input_type=="TermVolatilities" and _setting(node,"InterpolationMethod","BicubicSpline") not in {"Bilinear","BicubicSpline"}:
+        raise UnsupportedInputError("unsupported cap/floor term surface InterpolationMethod")
+    time_interp = _setting(node,"TimeInterpolation","LinearFlat")
+    strike_interp = _setting(node,"StrikeInterpolation","LinearFlat")
+    if interpolate_on == "TermVolatilities":
+        if _setting(node,"InterpolationMethod","BicubicSpline") != "BicubicSpline" or extrapolation != "Linear":
+            raise UnsupportedInputError("only normal bicubic cap/floor term vols with Linear extrapolation are supported")
+        if node.find("TimeInterpolation") is not None or node.find("StrikeInterpolation") is not None:
+            raise UnsupportedInputError("explicit optionlet interpolation settings in term-vol config are unsupported")
+    try:
+        settlement = int(_setting(node,"SettlementDays","0"))
+    except ValueError as exc:
+        raise UnsupportedInputError("invalid cap/floor SettlementDays") from exc
+    return CapFloorCalibrationSpec(index, _setting(node,"CurveId"), index.rsplit("-",1)[-1],
+        _setting(node,"Calendar"), _setting(node,"BusinessDayConvention"), _setting(node,"DayCounter"),
+        settlement_days=settlement, input_type=input_type, volatility_type=_setting(node,"VolatilityType"),
+        interpolate_on=interpolate_on, include_atm=_include_atm(node), quote_currency=_quote_currency(node,index,currency),
+        stripping_discount_reference=stripping_ref, projection_reference=projection_ref, at_par_coupons=request.use_at_par_coupons_curves,
+        output_volatility_type=_setting(node,"OutputVolatilityType","Normal"), time_interpolation=time_interp,
+        strike_interpolation=strike_interp, quote_includes_index_name=_flag(node,"QuoteIncludesIndexName"),
+        # ORE enables extrapolation on the final constructed adapter. For
+        # optionlet interpolation, Linear/LinearFlat are the actual policies.
+        allow_extrapolation=True)
+
+
+def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:
+    """Read the same validated selected configuration used by quote closure."""
+    return {index: _source_spec(request,index,currency,node,strip_ref,projection_ref)
+            for index,currency,node,strip_ref,projection_ref in _selected_nodes(request)}
 
 
 @dataclass(frozen=True,slots=True)
 class CapFloorQuoteSelection:
-    """Configured raw normal-volatility quote axes for one selected surface."""
+    """Configured raw quote axes and optional shift for one selected surface."""
     currency: str
     index: str
     period: str
     tenors: frozenset[str]
     strikes: frozenset[float]
+    volatility_type: str = "Normal"
+    quote_includes_index_name: bool = False
 
     def __post_init__(self):
         try:
             index=resolve_index(self.index,tenor=self.period)
         except ValueError as exc:
             raise UnsupportedInputError(f"invalid cap/floor quote index/tenor: {exc}") from exc
-        if (index.overnight or index.currency!=self.currency or not self.tenors or not self.strikes
+        if (self.volatility_type not in {"Normal","Lognormal","ShiftedLognormal"}
+                or type(self.quote_includes_index_name) is not bool
+                or index.overnight or index.currency!=self.currency or not self.tenors or not self.strikes
                 or any(not isfinite(k) for k in self.strikes)):
             raise UnsupportedInputError("invalid selected absolute cap/floor quote grid or currency")
 
     def coordinate(self,quote_id: str):
-        coordinate=decode_normal_capfloor_quote(quote_id,currency=self.currency,index=self.index,
-                                                rate_period=self.period)
+        coordinate=decode_capfloor_quote(quote_id,currency=self.currency,index=self.index,
+            rate_period=self.period,volatility_type=self.volatility_type,
+            quote_includes_index_name=self.quote_includes_index_name)
         if coordinate is None:
             return None
+        if coordinate == ("SHIFT",0.):
+            return coordinate
         tenor,strike=coordinate
         return coordinate if tenor in self.tenors and strike in self.strikes else None
 
@@ -184,28 +238,23 @@ class CapFloorQuoteSelection:
             if coordinate is not None:
                 found.append(coordinate)
         required={(tenor,strike) for tenor in self.tenors for strike in self.strikes}
+        if self.volatility_type == "ShiftedLognormal":
+            required.add(("SHIFT",0.))
         if len(found)!=len(set(found)):
             raise UnsupportedInputError("duplicate selected cap/floor quote coordinate")
         if set(found)!=required:
-            raise UnsupportedInputError(f"missing configured normal cap/floor quotes for {self.currency}/{self.period}")
+            raise UnsupportedInputError(f"missing configured {self.volatility_type.lower()} cap/floor quotes for {self.currency}/{self.period}")
 
 
 def capfloor_quote_selections(request: RunRequest) -> tuple[CapFloorQuoteSelection,...]:
-    """Retain only the declared normal vol tenors/strikes of used role(s)."""
+    """Retain declared quote type, tenor/strike axes and input shift of used roles."""
     selections=[]
-    for index,currency,node,_ in _selected_nodes(request):
-        tenor_values=tuple(t.strip().upper() for t in (node.findtext("Tenors") or "").split(",") if t.strip())
-        strike_values=tuple(float(k.strip()) for k in (node.findtext("Strikes") or "").split(",") if k.strip())
-        if (not tenor_values or len(set(tenor_values))!=len(tenor_values)
-                or not strike_values or len(set(strike_values))!=len(strike_values)
-                or any(not isfinite(k) for k in strike_values)):
-            raise UnsupportedInputError("selected cap/floor quote grid must be explicit and unique")
-        if (node.findtext("VolatilityType") or "Normal").strip().casefold()!="normal":
-            raise UnsupportedInputError("only selected normal cap/floor quote surfaces are supported")
-        _include_atm(node)
+    for index,currency,node,strip_ref,projection_ref in _selected_nodes(request):
+        spec = _source_spec(request,index,currency,node,strip_ref,projection_ref)
+        tenor_values,strike_values=_selected_axes(node)
         selections.append(CapFloorQuoteSelection(
             _quote_currency(node,index,currency), index, index.rsplit("-",1)[-1],
-            frozenset(tenor_values),frozenset(strike_values)))
+            frozenset(tenor_values),frozenset(strike_values),spec.volatility_type,spec.quote_includes_index_name))
     return tuple(selections)
 
 

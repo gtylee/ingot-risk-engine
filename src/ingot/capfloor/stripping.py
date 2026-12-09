@@ -1,4 +1,4 @@
-"""Normal optionlet stripping against term-volatility helpers."""
+"""Source normal optionlet surfaces: direct quotes or calibrated term-vol helpers."""
 from __future__ import annotations
 from math import sqrt
 import QuantLib as ql
@@ -7,7 +7,7 @@ from .cubic_stripping import strip_cubic_normal_optionlets
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import make_index, resolve_index
 from .conventions import _calendar, _convention, _day_counter, _period, _qldate, _pydate
-from .quotes import CapFloorCalibrationSpec, _quote_rows
+from .quotes import CapFloorCalibrationSpec, _quote_rows, source_shift_quote
 from .surface import CapFloorMarket, NormalOptionletSurface, _LinearOptionletAdapter
 
 
@@ -15,7 +15,8 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
                          points: dict[str, dict[float, tuple[float, str]]],
                          strikes: list[float], asof: ql.Date,
                          calendar: ql.Calendar, day_counter: ql.DayCounter,
-                         discount_curve: ql.YieldTermStructure) -> tuple[tuple[ql.Date, ...], tuple[tuple[float, ...], ...]]:
+                         discount_curve: ql.YieldTermStructure, *, input_volatility_type="Normal",
+                         input_shift=0.0) -> tuple[tuple[ql.Date, ...], tuple[tuple[float, ...], ...]]:
     """Recover optionlet vols from configured term-vol helper prices.
 
     For each expiry/strike the configured term quote is repriced on the helper
@@ -49,10 +50,16 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
             helper_type = ql.CapFloor.Floor if atm > strike else ql.CapFloor.Cap
             helper = _native_helper(index, tenor, strike, asof, calendar, helper_type)
             quote_vol = points[expiry][strike][0]
-            flat_vol = ql.ConstantOptionletVolatility(asof, calendar, ql.Following,
-                                                       quote_vol, day_counter, ql.Normal)
-            helper.setPricingEngine(ql.BachelierCapFloorEngine(
-                discount_handle, ql.OptionletVolatilityStructureHandle(flat_vol)))
+            if input_volatility_type == "Normal":
+                flat_vol = ql.ConstantOptionletVolatility(asof, calendar, ql.Following,
+                                                           quote_vol, day_counter, ql.Normal)
+                helper.setPricingEngine(ql.BachelierCapFloorEngine(
+                    discount_handle, ql.OptionletVolatilityStructureHandle(flat_vol)))
+            else:
+                flat_vol = ql.ConstantOptionletVolatility(asof, calendar, ql.Following,
+                    quote_vol, day_counter, ql.ShiftedLognormal, input_shift)
+                helper.setPricingEngine(ql.BlackCapFloorEngine(discount_handle,
+                    ql.OptionletVolatilityStructureHandle(flat_vol), input_shift))
             target = float(helper.NPV())
 
             fixing_times = [day_counter.yearFraction(asof, c.fixingDate()) for c in coupons]
@@ -114,11 +121,12 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
 
 
 def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFloorCalibrationSpec) -> CapFloorMarket:
-    """Strip selected normal term-vol quotes against the explicit built curve.
+    """Resolve source-bound direct normal optionlets or strip term volatilities.
 
-    The returned market carries quote identifiers and refuses volatility
-    queries outside its expiry/strike domain rather than extrapolating an
-    unvalidated surface.
+    Linear stripping maps normal, lognormal and shifted-lognormal source
+    helper prices into normal output optionlet volatilities. The native
+    source adapter follows ORE's independent interpolation/continuation
+    policies; caller-constructed specs default to no extrapolation.
     """
     if getattr(snapshot, "asof", None) != getattr(built_market, "asof", None):
         raise ValueError("snapshot and built market as-of dates differ")
@@ -145,6 +153,14 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
                 or evidence.get("object_reference")!=spec.stripping_discount_reference
                 or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)):
             raise UnsupportedInputError("cap/floor stripping DiscountCurve does not bind the built source pricing discount")
+    if spec.projection_reference is not None:
+        curve_id=spec.projection_reference.rsplit("/",1)[-1]
+        selected=getattr(snapshot,"index_forward_curves",{}).get(index_key)
+        evidence=getattr(built_market,"provenance",{}).get(f"forward:{index_key}",{})
+        if (selected!=curve_id or evidence.get("curve_id")!=curve_id
+                or evidence.get("object_reference")!=spec.projection_reference
+                or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)):
+            raise UnsupportedInputError("cap/floor projection reference does not bind the built source index curve")
     calendar, convention, dc = _calendar(spec.calendar), _convention(spec.business_day_convention), _day_counter(spec.day_counter)
     index = make_index(index_key, tenor=spec.rate_period, forwarding_curve=forward_curve,
                        override=getattr(built_market, "index_overrides", {}).get(index_key))
@@ -154,13 +170,23 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
         row = points[expiry]
         if set(row) != set(strikes):
             raise UnsupportedInputError("cap/floor term-vol grid must be rectangular; missing strike quotes are not filled")
+    shift, shift_key = source_shift_quote(snapshot, spec)
     old_eval = ql.Settings.instance().evaluationDate
     old_mode = ql.IborCoupon.usingAtParCoupons()
     eval_date = _qldate(snapshot.asof)
     ql.Settings.instance().evaluationDate = eval_date
     (ql.IborCoupon.createAtParCoupons if spec.at_par_coupons else ql.IborCoupon.createIndexedCoupons)()
     try:
-        if spec.interpolate_on.lower() == "termvolatilities":
+        if spec.input_type == "OptionletVolatilities":
+            # ORE populateFixingDates uses the final coupon's fixing on the
+            # index's default MakeCapFloor schedule, not a surface tenor date.
+            fixing_dates_qld = tuple(max(eval_date+1,
+                ql.as_floating_rate_coupon(ql.MakeCapFloor(ql.CapFloor.Cap, _period(expiry), index, .04).floatingLeg()[-1]).fixingDate())
+                for expiry in expiries)
+            vol_rows = tuple(tuple(points[e][k][0] for k in strikes) for e in expiries)
+            adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes),vol_rows,
+                spec.time_interpolation == "LinearFlat", spec.strike_interpolation == "LinearFlat")
+        elif spec.interpolate_on == "TermVolatilities":
             grid = strip_cubic_normal_optionlets(
                 asof=eval_date, calendar=calendar, convention=convention, day_counter=dc,
                 index=index, discount_curve=discount_curve, expiries=tuple(expiries),
@@ -169,21 +195,26 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
             fixing_dates_qld, vol_rows, adapter = grid.fixing_dates, grid.vols, grid
         else:
             fixing_dates_qld, vol_rows = _strip_native_linear(index, expiries, points, strikes,
-                                                              eval_date, calendar, dc, discount_curve)
-            adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes), vol_rows)
+                                                              eval_date, calendar, dc, discount_curve,
+                                                              input_volatility_type=spec.volatility_type, input_shift=shift)
+            adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes), vol_rows,
+                spec.time_interpolation == "LinearFlat", spec.strike_interpolation == "LinearFlat")
         fixing_dates = tuple(_pydate(d) for d in fixing_dates_qld)
         fixing_times = tuple(float(dc.yearFraction(eval_date, d)) for d in fixing_dates_qld)
         strike_rows = tuple(tuple(strikes) for _ in fixing_dates)
-        term_expiry_dates = tuple(_pydate(calendar.advance(eval_date, _period(e), convention)) for e in expiries)
+        term_expiry_dates = (fixing_dates if spec.input_type == "OptionletVolatilities" else
+            tuple(_pydate(calendar.advance(eval_date, _period(e), convention)) for e in expiries))
         term_quote_ids = tuple(tuple(sorted((strike, qid) for strike, (vol, qid) in points[e].items())) for e in expiries)
         source_rows = tuple(tuple(
             min(term_quote_ids[min(range(len(term_expiry_dates)), key=lambda j: abs((term_expiry_dates[j] - fixing).days))],
                 key=lambda pair: abs(pair[0] - strike))[1]
             for strike in strike_row
         ) for fixing, strike_row in zip(fixing_dates, strike_rows))
-        provenance = ";".join(qid for row in term_quote_ids for _, qid in row)
+        provenance = ";".join([qid for row in term_quote_ids for _, qid in row] + ([shift_key] if shift_key else []))
         normal = NormalOptionletSurface(index_key, fixing_dates, fixing_times, strike_rows, vol_rows,
-                                        source_rows, term_expiry_dates, term_quote_ids, provenance, adapter, spec.day_counter)
+                                        source_rows, term_expiry_dates, term_quote_ids, provenance, adapter, spec.day_counter,
+                                        allow_extrapolation=spec.allow_extrapolation,
+                                        calibration_quote_ids=(shift_key,) if shift_key else ())
         return CapFloorMarket({index_key: normal}, {index_key: provenance})
     finally:
         ql.Settings.instance().evaluationDate = old_eval
