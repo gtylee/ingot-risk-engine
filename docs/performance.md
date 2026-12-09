@@ -278,6 +278,13 @@ both manifests were complete. The output count also includes log/manifest.
 The lean runtime is a different **output workload**, not an equal-output
 valuation speedup; it retains the same calibrated paths and global profiles.
 
+After integrating the exact binary32 exposure aggregation optimization (and
+separate opt-in compressed portfolio API), the same ordinary uncompressed
+lean source at `b511c9d` took **12.968 s** and **1.330 GiB** peak RSS. All
+103 output file hashes, including log/manifest, were identical to `5c335cd`;
+all raw source hashes were unchanged. This measures the existing source CLI,
+not the separate net-only compression mode.
+
 ## Bounded swap pricing and native precision storage
 
 The CCS/IRS source path retains the original full configured Sobol simulation
