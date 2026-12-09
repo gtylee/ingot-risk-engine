@@ -84,6 +84,7 @@ def _bday(name: str) -> int:
     table = {"F": ql.Following, "FOLLOWING": ql.Following,
              "MF": ql.ModifiedFollowing, "MODIFIEDFOLLOWING": ql.ModifiedFollowing,
              "P": ql.Preceding, "PRECEDING": ql.Preceding,
+             "HMMF": ql.HalfMonthModifiedFollowing, "HALFMONTHMODIFIEDFOLLOWING": ql.HalfMonthModifiedFollowing,
              "U": ql.Unadjusted, "UNADJUSTED": ql.Unadjusted}
     try:
         return table[name.strip().upper()]
@@ -92,14 +93,11 @@ def _bday(name: str) -> int:
 
 
 def _day_counter(name: str) -> ql.DayCounter:
-    normalized = name.strip().upper().replace(" ", "")
-    if normalized in {"A360", "ACT/360", "ACTUAL/360"}:
-        return ql.Actual360()
-    if normalized in {"A365", "A365F", "ACT/365", "ACT/365F", "ACTUAL/365(FIXED)"}:
-        return ql.Actual365Fixed()
-    if normalized in {"30/360", "30U/360"}:
-        return ql.Thirty360(ql.Thirty360.USA)
-    raise UnsupportedInputError(f"unsupported day counter {name!r}")
+    from ingot.conventions.daycounts import day_counter
+    try:
+        return day_counter(name)
+    except ValueError as exc:
+        raise UnsupportedInputError(f"unsupported day counter {name!r}") from exc
 
 
 def _fx_adjusted_value_date(request: RunRequest, trade: FXForward) -> date:

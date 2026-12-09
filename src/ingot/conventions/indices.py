@@ -4,12 +4,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from hashlib import sha256
-from typing import Callable, Mapping
+from typing import Mapping
 
 import QuantLib as ql
 
 from ingot.conventions.calendars import resolve_calendar
 from ingot.conventions.daycounts import day_counter
+from ingot.conventions.index_families import (IndexFactory, _DIRECT_TERM, _EXT_TERM,
+                                               _TERM_TENORS, _OVERNIGHT_FACTORIES)
 from ingot.conventions.index_identity import (index_period, canonical_index_tenor,
                                                canonical_index_declaration_id, literal_index_tenor)
 
@@ -22,9 +24,6 @@ def _date(value: date) -> ql.Date:
 
 def _python_date(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
-
-
-IndexFactory = Callable[[ql.YieldTermStructureHandle], ql.IborIndex]
 
 
 def _explicit_currency(code: str) -> ql.Currency:
@@ -82,27 +81,6 @@ class IndexOverrideSpec:
         object.__setattr__(self, "identifier", identifier)
 
 
-# Native ORE indexparser.cpp routes these families to the corresponding
-# QuantLib constructors. Unlike the older five-ccy list, additional standard
-# families are admitted through their actual constructors, not guessed lags.
-_DIRECT_TERM = {
-    "AUD-BBSW": "Bbsw", "AUD-LIBOR": "AUDLibor",
-    "EUR-EURIBOR365": "Euribor365", "EUR-LIBOR": "EURLibor",
-    "CAD-CDOR": "Cdor", "CAD-LIBOR": "CADLibor",
-    "CNY-SHIBOR": "Shibor", "JPY-TIBOR": "Tibor", "SEK-LIBOR": "SEKLibor",
-    "DKK-LIBOR": "DKKLibor", "PLN-WIBOR": "Wibor",
-    "ZAR-JIBAR": "Jibar", "RON-ROBOR": "Robor",
-}
-# Exact QuantExt constructor fields from the pinned headers (family name,
-# settlement, QL calendar, day counter, roll, EOM). Do not substitute the
-# similarly named modern QL Bkbm/Nibor where their conventions differ.
-_EXT_TERM = {
-    "NZD-BKBM": ("NZD-BKBM", 2, "NZD", "ACT/ACT", "MF", False),
-    "NOK-NIBOR": ("NOK-NIBOR", 2, "NOK", "ACT/360", "MF", False),
-    "HKD-HIBOR": ("HKD-HIBOR", 0, "HKD", "ACT/365F", "MF", False),
-}
-
-
 def _term_factory(family: str, tenor: str) -> IndexFactory:
     period = index_period(tenor)
     if family in _DIRECT_TERM:
@@ -136,45 +114,6 @@ def _term_factory(family: str, tenor: str) -> IndexFactory:
         # ORE's indexparser maps RUB-MOSPRIME to QuantLib::Mosprime.
         return lambda handle: ql.Mosprime(period, handle)
     raise AssertionError(f"unregistered index family {family!r}")
-
-
-_TERM_TENORS = {
-    "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "4M", "5M", "6M",
-                               "7M", "8M", "9M", "10M", "11M", "12M", "1Y"}),
-    "GBP-LIBOR": frozenset({"1W", "2W", "1M", "2M", "3M", "6M", "9M", "12M"}),
-    "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
-    "CHF-LIBOR": frozenset({"1W", "2W", "3W", "1M", "2M", "3M", "6M", "12M"}),
-    "JPY-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
-    "SEK-STIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
-    "RUB-MOSPRIME": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
-}
-_OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
-    "EUR-EONIA": lambda handle: ql.Eonia(handle),
-    "EUR-ESTER": lambda handle: ql.Estr(handle),
-    "EUR-ESTR": lambda handle: ql.Estr(handle),
-    "GBP-SONIA": lambda handle: ql.Sonia(handle),
-    "USD-SOFR": lambda handle: ql.Sofr(handle),
-    "USD-FEDFUNDS": lambda handle: ql.FedFunds(handle),
-    # QuantExt PrimeIndex: zero settlement, Federal Reserve calendar, ACT/360.
-    "USD-PRIME": lambda handle: ql.OvernightIndex(
-        "Prime", 0, ql.USDCurrency(), ql.UnitedStates(ql.UnitedStates.FederalReserve),
-        ql.Actual360(), handle,
-    ),
-    # Pinned QuantExt CHFTois: one settlement day, Switzerland, Actual/360.
-    "CHF-TOIS": lambda handle: ql.OvernightIndex(
-        "CHF-TOIS", 1, ql.CHFCurrency(), ql.Switzerland(), ql.Actual360(), handle,
-    ),
-    # ORE's index parser maps JPY-TONAR to QuantLib::Tonar.
-    "JPY-TONAR": lambda handle: ql.Tonar(handle),
-    "AUD-AONIA": lambda handle: ql.Aonia(handle),
-    # Pinned QuantExt corra.hpp, chfsaron.hpp and sora.hpp.
-    "CAD-CORRA": lambda handle: ql.OvernightIndex(
-        "CORRA", 0, ql.CADCurrency(), ql.Canada(), ql.Actual365Fixed(), handle),
-    "CHF-SARON": lambda handle: ql.OvernightIndex(
-        "CHF-SARON", 0, ql.CHFCurrency(), ql.Switzerland(), ql.Actual360(), handle),
-    "SGD-SORA": lambda handle: ql.OvernightIndex(
-        "SGD-SORA", 0, ql.SGDCurrency(), ql.Singapore(), ql.Actual365Fixed(), handle),
-}
 
 
 def find_index_override(name: str, *, tenor: str | None = None,

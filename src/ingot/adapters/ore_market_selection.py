@@ -20,6 +20,7 @@ OBJECTS = {
     "FxSpots": ("FxSpot", "pair"),
     "FxVolatilities": ("FxVolatility", "pair"),
     "SwaptionVolatilities": ("SwaptionVolatility", "currency"),
+    "SwapIndexCurves": ("SwapIndex", "name"),
     "CapFloorVolatilities": ("CapFloorVolatility", "currency"),
     "DefaultCurves": ("DefaultCurve", "name"),
     "EquityCurves": ("EquityCurve", "name"),
@@ -47,7 +48,12 @@ def _section(root: ET.Element, section: str, identifier: str) -> dict[str, tuple
         key = raw_key
         if section in {"DiscountingCurves", "FxSpots", "FxVolatilities", "SwaptionVolatilities", "CapFloorVolatilities"}:
             key = key.upper()
-        value = (child.text or "").strip()
+        if section == "SwapIndexCurves":
+            if len(child) != 1 or child[0].tag != "Discounting" or child[0].attrib or list(child[0]):
+                raise MarketSelectionError(f"unsupported SwapIndexCurves discounting binding {raw_key!r}")
+            value = (child[0].text or "").strip()
+        else:
+            value = (child.text or "").strip()
         if not key or not value or key in result:
             raise MarketSelectionError(f"empty or duplicate {section} key {key!r}")
         result[key] = (value, raw_key)

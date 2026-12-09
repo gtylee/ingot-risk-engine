@@ -8,6 +8,7 @@ from typing import Callable, Mapping
 
 import QuantLib as ql
 
+from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import (IndexDates, IndexOverrideSpec, make_index,
                                        resolve_index_dates)
 from ingot.domain import CashflowSpec
@@ -18,15 +19,6 @@ def _ql_date(value: date) -> ql.Date:
     if isinstance(value, datetime) or not isinstance(value, date):
         raise ValueError("expected a calendar date")
     return ql.Date(value.day, value.month, value.year)
-
-
-def _day_count(name: str) -> ql.DayCounter:
-    key = name.strip().upper().replace(" ", "")
-    if key in {"ACT/360", "A360", "ACTUAL/360"}:
-        return ql.Actual360()
-    if key in {"ACT/365F", "A365F", "ACTUAL/365(FIXED)"}:
-        return ql.Actual365Fixed()
-    raise ValueError(f"unsupported coupon day count {name!r}")
 
 
 def ql_ibor_coupon_projection_period(index: ql.IborIndex, fixing_date: ql.Date,
@@ -84,7 +76,7 @@ def compile_ibor_coupon(spec: CashflowSpec, *, coupon_day_count: str,
         raise ValueError("coupon fixing date differs from the index fixing calendar and lag")
     if spec.index_maturity_date is not None and spec.index_maturity_date != dates.maturity_date:
         raise ValueError("cashflow index maturity differs from the index convention")
-    day_count = _day_count(coupon_day_count)
+    day_count = day_counter(coupon_day_count)
     payment_accrual = float(day_count.yearFraction(_ql_date(spec.accrual_start), _ql_date(spec.accrual_end)))
     if abs(payment_accrual - spec.accrual) > 1e-12:
         raise ValueError("cashflow accrual differs from the coupon day count")

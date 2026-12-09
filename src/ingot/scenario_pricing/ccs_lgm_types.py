@@ -146,6 +146,7 @@ class LgmCCSPathBindings:
         last = dates[-1]
         if not isinstance(self.asof_fixing_treatment, AsOfFixingTreatment):
             raise ValueError("explicit CCS as-of fixing treatment is required")
+        exact = self.asof_fixing_treatment is AsOfFixingTreatment.NATIVE_EXACT_EVENT
         update_asof = self.asof_fixing_treatment is AsOfFixingTreatment.ORE_UPDATE_INTERVAL
         def unresolved(day):
             return day > asof or (update_asof and day == asof)
@@ -173,9 +174,15 @@ class LgmCCSPathBindings:
                 backfill = index_backfills.get(key)
                 if backfill is None:
                     continue
-                expected = bisect_right(dates, coupon.fixing_date)
-                if (expected >= len(dates) or dates[expected] != backfill.update_date):
-                    raise ValueError("ORE index backfill must use the first scenario date after fixing")
+                expected = (bisect_left(dates, coupon.fixing_date) if exact else
+                            bisect_right(dates, coupon.fixing_date))
+                if (expected >= len(dates) or dates[expected] != backfill.update_date
+                        or exact and (backfill.update_date != coupon.fixing_date
+                                      or backfill.update_date != backfill.forecast_fixing_date
+                                      or (backfill.value_date, backfill.maturity_date, backfill.accrual) !=
+                                      (periods[key].value_date, periods[key].maturity_date, periods[key].accrual))):
+                    raise ValueError("native index backfill must use exact fixing date/period" if exact else
+                                     "ORE index backfill must use the first scenario date after fixing")
         active_resets = {key for key in source_fx_fixing_pairs(self.book, asof) if unresolved(key[1])}
         if set(reset_periods) != active_resets:
             raise ValueError("FX reset periods must resolve every active future reset exactly")
@@ -190,9 +197,13 @@ class LgmCCSPathBindings:
         if set(fx_backfills) != required_fx_backfills:
             raise ValueError("ORE FX backfills must resolve every reset before the grid horizon")
         for key, backfill in fx_backfills.items():
-            expected = bisect_right(dates, key[1])
-            if (expected >= len(dates) or dates[expected] != backfill.update_date):
-                raise ValueError("ORE FX backfill must use the first scenario date after fixing")
+            expected = (bisect_left(dates, key[1]) if exact else bisect_right(dates, key[1]))
+            if (expected >= len(dates) or dates[expected] != backfill.update_date
+                    or exact and (backfill.update_date != key[1]
+                                  or backfill.forecast_fixing_date != key[1]
+                                  or backfill.value_date != reset_periods[key].value_date)):
+                raise ValueError("native FX backfill must use exact fixing date/period" if exact else
+                                 "ORE FX backfill must use the first scenario date after fixing")
         if any(not isfinite(value) for value in rates.values()):
             raise ValueError("observed index fixings must be finite")
         if any(not isfinite(value) or value <= 0 for value in fx.values()):
