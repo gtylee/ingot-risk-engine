@@ -49,13 +49,18 @@ historical fixings, index/calendar/day-count, currency/FX roles, model and
 credit dependencies. An unsupported analytic can make an otherwise valid
 pricing request incomplete.
 
-## Optional native tensor/AAD lane (separate from the default dispatcher)
+## Optional tensor/AAD lanes (separate from the default dispatcher)
 
 | Verified opt-in capability | Scope / evidence |
 | --- | --- |
 | Deterministic NPV AAD | Shared float64 NumPy/Torch fixed/term-IBOR swaps, FRAs, deliverable FX forwards and Bachelier/shifted-Black optionlets on explicitly resolved inputs. |
-| Market-quote NPV AAD | Source-resolved deposit/swap bootstrap Jacobian and bounded implicit calibration adjoint, independently verified by full native quote rebootstrap. Not all helper families or stochastic quote risk. |
+| Market-quote NPV AAD | Source-resolved deposit/swap bootstrap Jacobian and bounded implicit calibration adjoint, independently verified by full native quote rebootstrap. Not all helper families; the stochastic bridge below is separately scoped. |
 | Frozen-model stochastic XVA AAD | Local fixed/term-indexed swaps and deliverable FX forwards under explicit multi-currency LGM/FX dynamics, static bilateral credit, complete legal netting and domestic deflation. Physical built zero nodes and oriented FX spot leaves; no model/credit recalibration. |
+| Stochastic curve-quote risk | Implicit deposit/swap curve adjoint projects the fixed-model NPV/CVA/DVA physical node cotangents to raw quote units. FX spot leaves remain explicit; no joint model recalibration. |
+| Model-risk AAD | Regenerated ordered LGM/FX paths for native local swaps and deliverable FX forwards: alpha, kappa, sigma and interior correlation directions on fixed source curves, static credit and CRNs; separate resolved local normal/Black volatility-basket projections. No arbitrary ORE model basket or joint quote/model recalibration. |
+| Frozen policy kernels | Native collateral transfer masks and exact-date MPOR replay on typed already-netted marks; physical exercise payment replay on native stopping events. Stable-branch derivatives only, not switch risk or a combined heterogeneous graph. |
+| Source CCS physical risk | Explicit source-bound graph for the CCS partition, continuous-zero parallel curve shifts and modeled FX spot levels; frozen parameters, IR states, fixings and static credit. Separate from full XML dispatch and not the raw quote axis. |
+| Optional ORE XML Torch forward | Explicit `--scenario-backend torch-cpu` for eligible source-selected CCS-containing swap books with inactive CSA. Native report schemas, global PFE and storage conventions are preserved; no full-workflow AAD. |
 | Dense CPU stress | 1,000 mixed trades, five currencies, 2,048 paths and 243 dates. Existing block arithmetic forward-only objective harness 11.28s (786MiB peak), all three objectives × 22 Greeks 35.35s (897MiB peak) including preparation. No full raw cube, PFE, CSA, model calibration or ORE report timing. |
 
 See [optional AAD architecture](aad-architecture.md),
@@ -127,9 +132,10 @@ projection counts as acceptance of the full original stressed book.
 - General native Python multi-currency calibration/XVA or bond/equity risk.
   The file-based source lanes have broader tested features than the public
   in-memory `AnalyticsRequest` route.
-- General stochastic quote/model/credit sensitivity, collateral/exercise/PFE
-  derivatives, ORE XML AAD dispatch and broad production performance/sign-off.
-  The separately scoped frozen-parameter native path above is implemented.
+- General stochastic quote/model/credit sensitivity, switching-policy or PFE
+  derivatives, combined collateral/exercise model adjoints, ORE XML AAD
+  dispatch and broad production performance/sign-off. Separately prepared
+  curve-quote, model-risk, CCS, and frozen-policy slices are documented above.
 
 ## Engineering checkpoint
 

@@ -198,8 +198,12 @@ The default `run(AnalyticsRequest)` dispatcher described above is unchanged.
 Separately selected typed numerical APIs support deterministic NPV AAD,
 bounded deposit/swap quote-bootstrap adjoints, and frozen-model
 multicurrency LGM/FX initial built-node and oriented-spot NPV/CVA/DVA
-sensitivities on local term swaps and deliverable FX forwards. The
-ordinary installation and NumPy forward path do not load Torch.
+sensitivities on local term swaps and deliverable FX forwards. Separate
+explicit plans support the bounded stochastic curve-quote bridge,
+regenerated LGM/FX model-parameter paths and resolved model-volatility
+basket projections. Frozen collateral/MPOR and exercise payment kernels
+replay a selected native policy; they do not differentiate the decisions.
+The ordinary installation and NumPy forward path do not load Torch.
 
 ```sh
 python -m pip install -e '.[aad,test]'
@@ -210,8 +214,12 @@ python examples/native_python_aad.py --numpy-only
 Read the [AAD architecture](aad-architecture.md), [current multicurrency
 source contract and API](aad-multicurrency-lgm.md) and [performance
 scope](aad-multicurrency-performance.md). Those opt-in APIs are not selected
-by an ordinary ORE XML or `run` request and do not infer raw quote/model
-calibration or collateral/exercise sensitivities.
+by an ordinary ORE XML or `run` request. The separately selected XML
+`--scenario-backend torch-cpu` option is conditional-mark **forward** pricing
+only; it does not infer or combine raw quote/model or collateral/exercise
+derivatives. See the [source CCS graph](aad-ore-frozen-source-ccs.md) and
+[frozen-policy contract](aad-collateral-mpor.md) for separately prepared
+risk plans.
 
 ## Scope still to integrate
 

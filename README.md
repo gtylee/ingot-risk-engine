@@ -64,10 +64,26 @@ python examples/native_python_aad.py --numpy-only
 
 The opt-in APIs include scoped deterministic NPV and calibration-quote
 adjoints, and frozen-model multicurrency local term-swap/deliverable FX
-forward NPV/CVA/DVA adjoints. These are not transparently enabled by the
-ORE XML CLI or the ordinary `AnalyticsRequest`. Read the [AAD API and
-scope](docs/aad-architecture.md), [multicurrency example and semantics](docs/aad-multicurrency-lgm.md)
-and [measured performance](docs/aad-multicurrency-performance.md).
+forward NPV/CVA/DVA adjoints. Separately prepared APIs extend these with
+stochastic curve-quote risk, model-parameter risk and resolved model-volatility
+basket projections, source-bound CCS parallel curve/FX spot risk, and frozen
+collateral/MPOR or exercise cashflow policies. These are scoped derivatives,
+not a general combined XVA recalibration engine.
+
+For eligible ORE XML CCS-containing portfolios with inactive CSA, select
+CPU Torch **forward-only** scenario pricing explicitly:
+
+```sh
+ingot Input/ore.xml --scenario-backend torch-cpu
+```
+
+The default remains NumPy; the option fails closed for unsupported source
+configurations. It does not differentiate the XML workflow. Read the
+[AAD API and scope](docs/aad-architecture.md), [multicurrency example and
+semantics](docs/aad-multicurrency-lgm.md), [source CCS
+risk](docs/aad-ore-frozen-source-ccs.md), [collateral and exercise
+policies](docs/aad-collateral-mpor.md) and [measured
+performance](docs/aad-multicurrency-performance.md).
 
 ### 2. ORE XML: use the existing file layout
 
@@ -118,8 +134,8 @@ python scripts/run_unit_tests_parallel.py --workers 24 --output-dir /tmp/ingot-u
 python scripts/architecture/check_architecture.py
 ```
 
-The separate CPU-Torch CI job runs the focused numerical regression and
-optional native AAD example. The default CI jobs remain no-Torch. To
+The separate CPU-Torch CI job runs the focused numerical regression,
+pinned raw-source XML forward checks and optional native AAD example. The default CI jobs remain no-Torch. To
 exercise the same optional gate locally, install the `aad` extra and run
 `python -m pytest -q tests/unit/numerical tests/unit/domain/test_valuation_ir.py`.
 

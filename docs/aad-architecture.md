@@ -2,8 +2,8 @@
 
 ## First implemented slice
 
-The ordinary `ingot.run(AnalyticsRequest)` path, ORE XML adapters, market
-bootstrap, scenario engine and reports remain unchanged. The optional
+The ordinary `ingot.run(AnalyticsRequest)` path and default NumPy ORE XML
+workflow retain their existing semantics. The optional
 `ingot.aad` path shares one backend-neutral numerical formula between NumPy
 and Torch. It uses the existing native swap schedule, QuantLib contractual
 fixed coupon amounts, index conventions and `ql_ibor_coupon_projection_period`
@@ -599,6 +599,35 @@ frozen by accident. This is **initial built-node risk with fixed CRNs,
 model parameters and credit**, not a full stochastic model calibration
 adjoint. It does not modify the ordinary native/ORE API dispatcher.
 
+## Separate stochastic derivative entry points
+
+These explicitly prepared APIs compose independently checked pieces of the
+native engine; none automatically turns a default XML or native request
+into a fully differentiable recalibration workflow.
+
+| Entry point | What varies | What stays fixed |
+| --- | --- | --- |
+| `ingot.aad_xva_quotes.differentiate_lgm_xva_implicit_quotes` | Resolved deposit/swap market-curve quotes, through an implicit residual adjoint, and the original physical gradient axes | Model parameters, CRNs, static credit and supported product scope. FX spot remains an explicitly oriented physical coordinate, not a bootstrap quote. |
+| `ingot.aad_model_xva.PreparedCrossAssetModelXva` and `differentiate_cross_asset_model_xva` | Ordered native LGM alpha/kappa, FX sigma, interior correlation directions through regenerated CRN paths and conditional valuation | Source market curves, spots, static credit and typed local term-swap/deliverable-FX-forward economics. No CSA, MPOR, exercise or PFE derivative. |
+| `ingot.aad_model_quote_projection.project_fx_model_xva_quotes` / `project_lgm_model_xva_quotes` | An already prepared model gradient projected through a verified caller-resolved Black/normal-vol basket | Other model/market factors and the fitted helper geometry. No raw ORE calibration-basket adapter or joint curve/model chain. |
+| `ingot.scenario_pricing.ccs_lgm_shift_graph.OreFrozenCcsGraphPlan` / `evaluate_frozen_ccs_graph_block` | Source CCS marks and net exposure/XVA under continuous-zero parallel curve shifts and modeled domestic-per-foreign FX spots | Source geometry, calibrated model parameters, IR states, observed fixings and static credit. No joint local-swap/CCS/CSA graph or raw quote risk. |
+| `ingot.aad_mpor_xva.prepare_mpor_xva` / `evaluate_mpor_xva` | Already-netted graph marks, optional graph numeraires and accumulated gap amounts | Native settled and pending collateral branches, exact closeout dates and default probabilities. True kinks fail closed. |
+| `ingot.aad_exercise.prepare_frozen_exercise_cashflows` / `replay_frozen_exercise_cashflows` | Graph-bearing dated fee/coupon amounts on selected exercise paths | Native exercise decision and payment event. No derivative of optimal-stopping/refit policy. |
+
+The market-quote bridge uses the exact validated quote-to-node closure and
+checks that the supplied calibration and market identities belong together.
+The model-parameter plan regenerates native ordered transitions using the
+same Sobol coordinates, with an explicit memory estimate and contiguous
+path slabs. Separate local model-calibration projections require resolved
+helper clocks, curve and spot geometry and fitted model identity. Their
+local implicit solves require finite, sufficiently conditioned systems and
+small residuals. These are not a claim of every native ORE calibration
+recipe, joint quote/model risk or sensitivity through active constraints.
+
+For policy arithmetic and native test evidence, read
+[the collateral/MPOR and exercise note](aad-collateral-mpor.md) and
+[the source CCS physical-risk note](aad-ore-frozen-source-ccs.md).
+
 ## Staged roadmap (architecture review)
 
 1. Continue smooth cashflow kernels with OIS compounding and additional
@@ -613,9 +642,9 @@ adjoint. It does not modify the ordinary native/ORE API dispatcher.
    differentiable bootstrap or market model recalibration.
 3. Extend the verified fixed-CRN native LGM stochastic slice to more products,
    larger path batches and explicitly calibrated parameters under the
-   same source clocks and economic gates. The next distinct chain is
-   model recalibration, not an unexplained differentiation of frozen
-   simulated state. Preserve net-before-sign and once-only deflation;
+   same source clocks and economic gates. The bounded model-risk and calibration-basket slices above are separate
+   chains; an integrated source-driven joint market/model recalibration
+   workflow remains a further milestone. Preserve net-before-sign and once-only deflation;
    validate global path-weighted objectives rather than averaged
    per-slab quantiles.
 4. PFE ranking, discrete CSA margin/transfer thresholds and exercise
@@ -631,7 +660,8 @@ adjoint. It does not modify the ordinary native/ORE API dispatcher.
 The optional native two-currency rates/FX frozen-model implementation
 extends the shared sparse path compiler and objective adjoint.
 [Scope, FX carry derivation and independent checks](aad-cross-currency-lgm.md).
-This does not implement calibration adjoints or expand ORE XML support.
+This earlier two-currency milestone does not itself implement calibration
+adjoints or expand ORE XML support.
 
 The subsequent [multicurrency extension](aad-multicurrency-lgm.md) replaces
 the two-currency source limit with an explicitly ordered native LGM/FX

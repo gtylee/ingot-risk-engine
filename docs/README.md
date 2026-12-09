@@ -19,7 +19,8 @@ These explain the current supported use, API and engineering workflow.
 ## Optional tensor and adjoint risk
 
 The ordinary native/ORE routes remain independent of Torch. These are
-scoped, separately selected native APIs, not a blanket change to the
+scoped, separately selected APIs, with opt-in CPU Torch forward pricing
+for eligible CCS-containing ORE XML books, not a blanket change to the
 default analytics dispatcher. Start at the runnable
 [typed native AAD example](../examples/native_python_aad.py).
 
@@ -29,6 +30,8 @@ default analytics dispatcher. Start at the runnable
 - [Two-currency baseline proof](aad-cross-currency-lgm.md)
 - [Current multicurrency native scope](aad-multicurrency-lgm.md)
 - [Dense multicurrency forward and AAD performance](aad-multicurrency-performance.md)
+- [Frozen collateral/MPOR and exercise policy derivatives](aad-collateral-mpor.md)
+- [ORE-source CCS physical risk](aad-ore-frozen-source-ccs.md)
 
 ## Market construction and conventions
 
