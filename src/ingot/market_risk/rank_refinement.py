@@ -6,12 +6,13 @@ need full positive-weight exact repricing or remain uncertified.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from fractions import Fraction
 from math import isfinite
 from numbers import Real
 from typing import Callable, Literal, Mapping, Sequence
 
 import numpy as np
+
+from ingot.market_risk.empirical_tail import EmpiricalWeights, finite_vector, validate_confidence
 
 
 Assurance = Literal["guaranteed", "statistical"]
@@ -62,7 +63,7 @@ class TailRiskBounds:
 
 @dataclass(frozen=True, slots=True)
 class RefinementStep:
-
+    """One atomic callback batch and its resulting risk envelope."""
 
     mode: Literal["initial", "rank_tail", "statistical_full_reference"]
     repriced_ids: tuple[str, ...]
@@ -95,7 +96,7 @@ class TailRefinementResult:
 
     @property
     def is_certified(self) -> bool:
-
+        """True for genuine caller-guaranteed or fully exact weighted support."""
         return self.certification != "statistical_estimate_only"
 
     @property
@@ -104,7 +105,7 @@ class TailRefinementResult:
 
 
 class LossIntervalContradiction(ValueError):
-
+    """An exact loss contradicts the asserted hard interval."""
 
     def __init__(self, scenario_id: str, lower: float, upper: float, exact: float):
         self.scenario_id = scenario_id
@@ -118,136 +119,46 @@ class LossIntervalContradiction(ValueError):
 
 
 class ExactRepriceError(RuntimeError):
-
+    """The callback failed or produced an invalid aligned batch."""
 
     def __init__(self, scenario_ids: tuple[str, ...], detail: str):
         self.scenario_ids = scenario_ids
         super().__init__(f"exact repricing failed for {len(scenario_ids)} scenarios: {detail}")
 
 
-def _finite_vector(values, name: str, *, size: int | None = None) -> np.ndarray:
-    try:
-        source = np.asarray(values)
-        if source.dtype.kind not in "iuf":
-            raise TypeError("numeric, non-boolean values required")
-        vector = np.asarray(source, dtype=np.float64)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name} must be a finite numeric vector") from exc
-    if (vector.ndim != 1 or not len(vector) or not np.isfinite(vector).all()
-            or (size is not None and len(vector) != size)):
-        raise ValueError(f"{name} must be a finite nonempty aligned vector")
-    return vector.copy()
-
-
 def _intervals(lower, upper) -> tuple[np.ndarray, np.ndarray]:
-    lo = _finite_vector(lower, "lower loss bounds")
-    hi = _finite_vector(upper, "upper loss bounds", size=len(lo))
+    lo = finite_vector(lower, "lower loss bounds")
+    hi = finite_vector(upper, "upper loss bounds", size=len(lo))
     if np.any(lo > hi):
         raise ValueError("each lower loss bound must not exceed its upper bound")
     return lo, hi
 
 
-def _confidence(value) -> float:
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
-        raise ValueError("confidence must be strictly between zero and one")
-    confidence = float(value)
-    if not isfinite(confidence) or not 0 < confidence < 1:
-        raise ValueError("confidence must be strictly between zero and one")
-    return confidence
-
-
-@dataclass(frozen=True, slots=True)
-class _EmpiricalMass:
-    """Exact binary masses and decimal confidence."""
-
-    confidence: float
-    support: tuple[int, ...]
-    masses: tuple[int, ...]
-    target_numerator: int
-    denominator: int
-    tail_numerator: int
-    tail_influence: np.ndarray
-
-    @classmethod
-    def from_weights(cls, size: int, confidence: float, weights):
-        q = Fraction(str(confidence))
-        if weights is None:
-            support = tuple(range(size))
-            masses = (1,) * size
-        else:
-            raw = _finite_vector(weights, "scenario weights", size=size)
-            if np.any(raw < 0) or not np.any(raw > 0):
-                raise ValueError("scenario weights must be nonnegative with positive total mass")
-            support = tuple(int(i) for i in np.flatnonzero(raw > 0))
-            ratios = [float(raw[i]).as_integer_ratio() for i in support]
-            common = max(denominator for _, denominator in ratios)
-            masses = tuple(numerator * (common // denominator)
-                           for numerator, denominator in ratios)
-        total = sum(masses)
-        target_numerator = total * q.numerator
-        tail_numerator = total * (q.denominator - q.numerator)
-        influence = np.zeros(size, dtype=np.float64)
-        for i, mass in zip(support, masses, strict=True):
-            influence[i] = min(mass * q.denominator, tail_numerator) / tail_numerator
-        influence.setflags(write=False)
-        return cls(confidence, support, masses, target_numerator,
-                   q.denominator, tail_numerator, influence)
-
-    def risk(self, losses: np.ndarray) -> tuple[float, float, float]:
-        support = np.asarray(self.support, dtype=np.intp)
-        order = np.argsort(losses[support], kind="stable")
-        values = losses[support[order]]
-        ordered_masses = tuple(self.masses[int(i)] for i in order)
-
-
-        cumulative = 0
-        for value, mass in zip(values, ordered_masses, strict=True):
-            cumulative += mass
-            if cumulative * self.denominator >= self.target_numerator:
-                var = float(value)
-                break
-        else:
-            raise ArithmeticError("positive scenario mass did not reach confidence")
-
-        # Fractional worst-tail atom and exact binary loss products.
-        remainder = self.tail_numerator
-        terms = []
-        for value, mass in zip(reversed(values), reversed(ordered_masses), strict=True):
-            take = min(mass * self.denominator, remainder)
-            numerator, denominator = float(value).as_integer_ratio()
-            terms.append((take * numerator, denominator))
-            remainder -= take
-            if remainder == 0:
-                tail_cutoff = float(value)
-                break
-        if remainder:
-            raise ArithmeticError("insufficient empirical tail mass")
-        common = max(denominator for _, denominator in terms)
-        numerator = sum(value * (common // denominator) for value, denominator in terms)
-        expected_shortfall = numerator / (common * self.tail_numerator)
-        return var, expected_shortfall, tail_cutoff
-
-    def bounds(self, lower: np.ndarray, upper: np.ndarray) -> TailRiskBounds:
-        lo_var, lo_es, lo_cutoff = self.risk(lower)
-        if np.array_equal(lower, upper):
-            hi_var, hi_es, hi_cutoff = lo_var, lo_es, lo_cutoff
-        else:
-            hi_var, hi_es, hi_cutoff = self.risk(upper)
-        return TailRiskBounds(
-            self.confidence, lo_var, hi_var, lo_es, hi_es, lo_cutoff, hi_cutoff)
+def _bounds(mass: EmpiricalWeights, confidence: float,
+            lower: np.ndarray, upper: np.ndarray) -> TailRiskBounds:
+    lo = mass.ordered(lower).tail(confidence)
+    hi = lo if np.array_equal(lower, upper) else mass.ordered(upper).tail(confidence)
+    return TailRiskBounds(
+        confidence, lo.var, hi.var, lo.expected_shortfall, hi.expected_shortfall,
+        lo.tail_cutoff, hi.tail_cutoff,
+    )
 
 
 def loss_risk_bounds(lower, upper, *, confidence: float, weights=None) -> TailRiskBounds:
     """Evaluate endpoints; no claim true losses belong to the intervals."""
     lo, hi = _intervals(lower, upper)
-    mass = _EmpiricalMass.from_weights(len(lo), _confidence(confidence), weights)
-    return mass.bounds(lo, hi)
+    level = validate_confidence(confidence)
+    mass = EmpiricalWeights.from_weights(len(lo), weights)
+    return _bounds(mass, level, lo, hi)
 
 
 def _tolerance(value, name: str) -> float:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{name} must be nonnegative and finite")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be nonnegative and finite") from exc
     if not isfinite(result) or result < 0:
         raise ValueError(f"{name} must be nonnegative and finite")
     return result
@@ -259,7 +170,7 @@ def _tight(bounds: TailRiskBounds, var_tolerance: float, es_tolerance: float) ->
 
 def _eligible_rows(
     lower: np.ndarray, upper: np.ndarray, bounds: TailRiskBounds,
-    mass: _EmpiricalMass, var_tolerance: float, es_tolerance: float,
+    mass: EmpiricalWeights, var_tolerance: float, es_tolerance: float,
 ) -> np.ndarray:
     """Rank candidates cross the VaR band; ES candidates can exceed
     the lower fractional-tail cutoff (not necessarily left VaR).
@@ -276,7 +187,7 @@ def _eligible_rows(
 
 def _priority(
     candidates: np.ndarray, lower: np.ndarray, upper: np.ndarray,
-    bounds: TailRiskBounds, mass: _EmpiricalMass,
+    bounds: TailRiskBounds, tail_influence: np.ndarray,
     var_tolerance: float, es_tolerance: float,
 ) -> np.ndarray:
     """Deterministic impact heuristic."""
@@ -290,7 +201,7 @@ def _priority(
     if bounds.var_width > var_tolerance:
         score += np.maximum(0.0, np.minimum(hi, qhi) - np.maximum(lo, qlo))
     if bounds.es_width > es_tolerance:
-        score += mass.tail_influence[candidates] * np.maximum(
+        score += tail_influence[candidates] * np.maximum(
             0.0, hi - np.maximum(lo, bounds.tail_cutoff_lower / magnitude))
     # Stable source order breaks ties.
     order = np.argsort(-score, kind="stable")
@@ -317,7 +228,7 @@ def _scenario_ids(scenario_ids: Sequence[str], size: int) -> tuple[str, ...]:
         ids = tuple(scenario_ids)
     except TypeError as exc:
         raise ValueError("scenario IDs must be a unique aligned sequence of nonempty strings") from exc
-    if (len(ids) != size or any(not isinstance(item, str) or not item.strip() for item in ids)
+    if (len(ids) != size or any(not isinstance(item, str) or not item.strip() or item != item.strip() for item in ids)
             or len(set(ids)) != size):
         raise ValueError("scenario IDs must be a unique aligned sequence of nonempty strings")
     return ids
@@ -337,7 +248,7 @@ def _actual_exact_losses(
     for scenario_id, exact in exact_losses.items():
         if scenario_id not in positions:
             raise ValueError(f"unknown exact-loss scenario ID {scenario_id!r}")
-        value = _finite_vector([exact], "exact loss")[0]
+        value = finite_vector([exact], "exact loss")[0]
         i = positions[scenario_id]
         if not lower[i] <= value <= upper[i]:
             if assurance == "guaranteed":
@@ -355,7 +266,7 @@ def _callback_values(exact_reprice, batch_ids: tuple[str, ...]) -> np.ndarray:
     except Exception as exc:
         raise ExactRepriceError(batch_ids, "callback raised an exception") from exc
     try:
-        return _finite_vector(returned, "exact repriced losses", size=len(batch_ids))
+        return finite_vector(returned, "exact repriced losses", size=len(batch_ids))
     except ValueError as exc:
         raise ExactRepriceError(batch_ids, str(exc)) from exc
 
@@ -398,14 +309,16 @@ def refine_tail_risk(
         raise ValueError("statistical_fallback must be boolean")
     if max_reprices is not None and (type(max_reprices) is not int or max_reprices < 0):
         raise ValueError("max_reprices must be a nonnegative integer or None")
-    mass = _EmpiricalMass.from_weights(len(lo), _confidence(confidence), weights)
+    level = validate_confidence(confidence)
+    mass = EmpiricalWeights.from_weights(len(lo), weights)
+    tail_influence = mass.tail_influence(level)
     budget = len(mass.support) if max_reprices is None else max_reprices
     var_tol = _tolerance(var_tolerance, "var_tolerance")
     es_tol = _tolerance(es_tolerance, "es_tolerance")
 
     known, contradictions = _actual_exact_losses(ids, lo, hi, exact_losses, assurance)
     active = set(mass.support)
-    bounds = mass.bounds(lo, hi)
+    bounds = _bounds(mass, level, lo, hi)
     trace = [RefinementStep("initial", (), tuple(contradictions), bounds)]
     repriced: list[str] = []
 
@@ -427,7 +340,7 @@ def refine_tail_risk(
         candidates = _eligible_rows(lo, hi, bounds, mass, var_tol, es_tol)
         if len(candidates):
             mode = "rank_tail"
-            ordered = _priority(candidates, lo, hi, bounds, mass, var_tol, es_tol)
+            ordered = _priority(candidates, lo, hi, bounds, tail_influence, var_tol, es_tol)
         elif fallback:
             mode = "statistical_full_reference"
             # Even apparently exact or low-risk proxy rows are untrusted.
@@ -450,7 +363,7 @@ def refine_tail_risk(
         for i, value in zip(batch, values, strict=True):
             known[i] = float(value)
             lo[i] = hi[i] = value
-        current = mass.bounds(lo, hi)
+        current = _bounds(mass, level, lo, hi)
         if not batch_contradictions:
             bounds = _nested(bounds, current)
         else:
