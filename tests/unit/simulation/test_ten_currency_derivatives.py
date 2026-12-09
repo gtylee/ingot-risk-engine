@@ -141,33 +141,7 @@ def test_ten_currency_term_and_compounded_on_initial_independent_ql():
             np.testing.assert_allclose(marks[row,:,0],expected,atol=2e-7,rtol=1e-10)
 
 
-def _ccs(req):
-    # A foreign/foreign resettable CCS with explicit zero-lag FX rate; two
-    # different notionals share the same named quote/fixing, not reset amount.
-    start=date(2024,6,3); mid=date(2024,7,3); end=date(2024,8,5)
-    a,b="AUD","NZD"
-    contracts=[]
-    keys={}
-    for number,foreign_amount in enumerate((700000.,1100000.)):
-        trade_id=f"reset-{number}"
-        coupons=[]; principal=[]
-        for i,(s,e) in enumerate(((start,mid),(mid,end)),1):
-            idx=_index(a,False,ql.YieldTermStructureHandle())
-            fixing=idx.fixingDate(ql.Date.from_date(s)).to_date()
-            reset=ResetNotional(a,foreign_amount,"FX-TEST-AUD-NZD","FX-TEST-AUD-NZD",s,b,a,b)
-            keys[(reset.source_fx_index,s)]=s
-            accrual=(e-s).days/365
-            coupons.extend((CCSCoupon(trade_id,1,i,s,e,e,accrual,a,True,None,TERM[a],.001,
-                        fixing,foreign_amount,None,None),
-                            CCSCoupon(trade_id,2,i,s,e,e,accrual,b,False,.032,None,0.,None,
-                        None,reset,None)))
-            principal.extend((CCSPrincipalEvent(trade_id,2,f"{trade_id}:{i}:start","start",s,b,False,-1,None,reset),
-                              CCSPrincipalEvent(trade_id,2,f"{trade_id}:{i}:end","end",e,b,False,1,None,reset)))
-        principal.extend((CCSPrincipalEvent(trade_id,1,f"{trade_id}:a-start","start",start,a,True,-1,foreign_amount,None),
-                          CCSPrincipalEvent(trade_id,1,f"{trade_id}:a-end","end",end,a,True,1,foreign_amount,None)))
-        contracts.append(CCSContract(trade_id,"cp","net",tuple(coupons),tuple(principal),(a,b)))
-    book=CCSContractBook(tuple(contracts),sha256(repr(contracts).encode()).hexdigest(),"b"*64)
-    return NativeCcsComposition(req,book,keys,{})
+from tests.fixtures.ten_currency_reset_book import _ccs
 
 
 def test_ten_currency_resettable_cross_foreign_shared_path_and_exact_observation():
