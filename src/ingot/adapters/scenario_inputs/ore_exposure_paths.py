@@ -207,6 +207,11 @@ class _GridCurveView:
         return self._source_discount(value_date)
 
     @property
+    def source_reference(self) -> str:
+        """Exact physical source curve reference, independent of its role clock."""
+        return self._reference
+
+    @property
     def term_structure(self):
         """Expose the selected QuantLib curve for sampling-recipe validation."""
         return self._curve

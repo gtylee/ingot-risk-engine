@@ -17,6 +17,8 @@ path order, and the point at which discounting occurs.
 | Change cap/floor stripping or valuation | `src/ingot/capfloor/` | Keep term quotes distinct from optionlet vols and keep index/coupon accrual separate. |
 | Change report shape or CSV fields | `src/ingot/reports/ore_csv.py` | Update its explicit schema and external comparator tolerance declarations together. |
 | Adapt a pinned ORE example into report inputs | `src/ingot/adapters/report_inputs/` | Keep raw XML, portfolio selectors, provenance checks and source-only field population here; keep schemas and serializers reusable under `src/ingot/reports/`. |
+| Change shared resolved tensor arithmetic or adjoints | `src/ingot/numerical/`, explicit `aad*.py` APIs | Resolve convention geometry before the graph, share NumPy/Torch formulas and keep derivation scope explicit. |
+| Compile a large net-only linear portfolio | `src/ingot/portfolio_compression/` | Aggregate only economically identical contractual shapes within legal nets; preserve original identity for optional drilldown. |
 | Change scenario math | `src/ingot/simulation/` | Preserve model-time units, labelled measure, seed and path axis. |
 | Change pathwise swap lifecycle | `src/ingot/scenario_pricing/` | Include event dates, retain fixed coupons after fixing, remove paid coupons from remaining value. |
 | Change netting or CVA/DVA kernels | `src/ingot/exposure/kernels.py` | Keep raw and deflated types separate; net before applying positive/negative parts. |
@@ -199,8 +201,9 @@ For each netting set and path, trades are summed first. With net value
 $$EPE_s(t)=\frac1N\sum_p \max(V[s,p,t],0),\qquad
 ENE_s(t)=\frac1N\sum_p \max(-V[s,p,t],0).$$
 
-PFE uses the non-negative rounded order statistic with index
-`floor(q*(n-1)+0.5)`. The kernel does not substitute a closeout horizon or
+PFE uses the non-negative half-up order statistic with index
+`floor(q*(n-1)+0.5)` over the complete path population. Path slabs must not
+be reduced into separate quantiles and averaged. The kernel does not substitute a closeout horizon or
 calculate margin-period exposure.
 
 `CreditInputs` requires non-empty provenance for the caller-supplied survival
@@ -280,7 +283,31 @@ negative parts pathwise and weighting by the independent default increments at
 [`collateral-mechanics.md`](collateral-mechanics.md) for the full event-order,
 gap-cashflow and closeout-deflation contract and input limitations.
 
-## 8. Evidence, tests and extension steps
+## 8. Optional adjoints and net-only execution
+
+The standard flow above uses ordinary pricing, calibrated source paths and
+the native exposure/report precision conventions. Two explicitly selected
+execution contracts reuse its numerical semantics:
+
+- [Optional AAD](aad-architecture.md) resolves immutable contractual
+  coefficients and curve geometry before evaluating a float64 NumPy or
+  Torch graph. Frozen-model NPV/CVA/DVA adjoints net every live trade on the
+  same legal net before taking positive/negative parts. Gradients across
+  discrete collateral/exercise switches and PFE rank changes are excluded.
+  The model-risk and calibration-quote APIs have their own stated dependency
+  and conditioning assumptions.
+- [Net-only compression](super-swap-compression.md) aggregates exact linear
+  contractual contributions sharing the same priced shape inside one legal
+  net, and values the resulting terms on the same native LGM/FX state. It
+  retains an auditable original portfolio and event/path identities. The
+  reordered sum is an economic float64 alternative; it is not a promise of
+  matching every uncompressed trade's native report rounding.
+
+Neither mode silently changes ordinary `AnalyticsRequest` behavior. For
+large source-file calculations use [lean output](cli-compatibility.md#lean-ccs-containing-swap-reports)
+when large cube transport is unnecessary; this is independent of compression.
+
+## 9. Evidence, tests and extension steps
 
 Use the evidence label that matches the run:
 

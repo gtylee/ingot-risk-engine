@@ -46,6 +46,4 @@ market quote bytes before checking contractual prices; a changed external
 fixture cannot silently pass as the reviewed configuration.
 The selected curve's `Tolerance` must be present and equal the pinned
 `1e-12` value; the current builder does not accept arbitrary ORE bootstrap
-accuracy settings. The pinned-source test locates Engine under
-`~/Documents/Engine` by default, or `INGOT_PINNED_ORE_ENGINE` when set, and
-checks all three file hashes before using their bytes.
+accuracy settings. The pinned-source test uses the staged public source corpus (see [portable CI fixtures](parallel-unit-tests.md)), or the explicit `INGOT_PINNED_ORE_ENGINE` override for an external source tree. It checks all three file hashes before using their bytes.

@@ -1,12 +1,17 @@
 """ORE multi-trade cube serializers with bounded row streaming."""
 from __future__ import annotations
 
+import csv
+from io import StringIO
 from xml.etree import ElementTree as ET
 
 import numpy as np
 
 from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments
-from ingot.reports.chunks import ReportChunks, csv_chunks, text_chunks
+from ingot.reports.chunks import ReportChunks, text_chunks
+
+
+_PATH_ROW_BLOCK = 2048
 
 
 def _stored_matrix(cube: DiscountedMarkCube) -> np.ndarray:
@@ -23,14 +28,33 @@ def _stored_matrix(cube: DiscountedMarkCube) -> np.ndarray:
     return values
 
 
-def _report_rows(ids, labels, matrix, dates, paths):
-    yield ("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value")
-    for i, (identifier, label) in enumerate(zip(ids, labels, strict=True)):
-        yield (identifier, label, 0, dates[0], 0, 0, f"{matrix[i, 0, 0]:.4f}")
-    for i, (identifier, label) in enumerate(zip(ids, labels, strict=True)):
+def _quoted_prefix(identifier: str, label: str) -> str:
+    # Use the existing CSV dialect for the only two fields that can require
+    # quoting. In particular, a quote, comma or embedded newline in an ID
+    # must retain csv.writer's exact escaping and terminator semantics.
+    with StringIO(newline="") as buffer:
+        csv.writer(buffer, lineterminator="\n").writerow((identifier, label))
+        return buffer.getvalue()[:-1] + ","
+
+
+def _report_lines(ids, labels, matrix, dates, paths):
+    yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
+    prefixes = tuple(_quoted_prefix(identifier, label)
+                     for identifier, label in zip(ids, labels, strict=True))
+    for i, prefix in enumerate(prefixes):
+        yield f"{prefix}0,{dates[0]},0,0,{matrix[i, 0, 0]:.4f}\n"
+    # The sample axis is already validated contiguous. Preformat invariant
+    # suffixes once per path, not once per trade/date. Each row conversion
+    # allocates at most one bounded block of Python float scalars.
+    suffixes = tuple(f"{path + 1},0," for path in paths)
+    for i, prefix in enumerate(prefixes):
         for d, day in enumerate(dates[1:], 1):
-            for p in paths:
-                yield (identifier, label, d, day, p + 1, 0, f"{matrix[i, p, d]:.4f}")
+            dated_prefix = f"{prefix}{d},{day},"
+            for start in range(0, len(paths), _PATH_ROW_BLOCK):
+                stop = min(start + _PATH_ROW_BLOCK, len(paths))
+                block = matrix[i, start:stop, d].tolist()
+                for suffix, value in zip(suffixes[start:stop], block, strict=True):
+                    yield f"{dated_prefix}{suffix}{value:.4f}\n"
 
 
 def stream_ore_cube_reports(cube: DiscountedMarkCube,
@@ -51,8 +75,8 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
     ids, labels = cube.trade_ids, assignments.netting_sets
     dates, paths = tuple(day.isoformat() for day in cube.dates), cube.path_ids
     return (
-        ReportChunks(lambda: csv_chunks(_report_rows(ids, labels, values, dates, paths))),
-        ReportChunks(lambda: csv_chunks(_report_rows(nets, ("",) * len(nets), net_values, dates, paths))),
+        ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths))),
+        ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths))),
     )
 
 
@@ -78,10 +102,14 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml):
     for i in range(len(ids)):
         yield f"{i},0,0,0,{values[i, 0, 0]:.9g}\n"
         for d in range(1, len(dates)):
-            for p in paths:
-                value = values[i, p, d]
-                if value != 0.0:
-                    yield f"{i},{d},{p},0,{value:.9g}\n"
+            prefix = f"{i},{d},"
+            for start in range(0, len(paths), _PATH_ROW_BLOCK):
+                block = values[i, start:start + _PATH_ROW_BLOCK, d]
+                # Native sparse output omits both signs of zero, but always
+                # publishes t0. flatnonzero preserves increasing path order.
+                indices = np.flatnonzero(block)
+                for offset, value in zip(indices.tolist(), block[indices].tolist(), strict=True):
+                    yield f"{prefix}{start + offset},0,{value:.9g}\n"
 
 
 def stream_ore_serialized_cube(cube: DiscountedMarkCube, *,

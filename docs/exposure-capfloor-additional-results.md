@@ -135,7 +135,7 @@ mistyped fields, and the separate scenario-mark conversion contract. With
 the pinned raw source tree available, run:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest \
+PYTHONPATH=src python -m pytest \
   tests/unit/reports/test_capfloor_additional_results.py \
   tests/unit/reports/test_additional_results.py \
   tests/unit/scenario_pricing/test_capfloor_paths.py -q
@@ -143,3 +143,24 @@ PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest \
 
 The test fixture skips when that external pinned source tree is absent. No
 stored reference output is required at runtime.
+
+### Portable last-bit arithmetic and reuse checks
+
+GitHub Linux CI #8 at `b43a8ea` ran the same pinned raw source but the
+three unrounded original cap/floor/collar NPVs differed from the prior
+Mac checkpoint by at most 3.51e-10 USD (48.3 gross-PV float64 ULPs).
+These are separately accumulated 43–86 optionlet contributions, so the
+cross-platform checkpoint uses 64 gross-PV ULPs, bounded by its original
+1e-10 floor and a strict 1e-9 ceiling. This remains hundreds of times
+tighter than half the six-decimal native monetary reporting unit; that
+independent native report gate is unchanged.
+
+The market reuse tests independently compare all computed fields and the
+entire serialized configured CSV exactly against the same platform's
+default construction. The cross-platform schema fingerprint separately
+preserves all 1,624 ordered row identities/types, categorical values,
+dates and explicitly empty doubles; every one of the 1,323 nonempty
+numeric fields must retain the requested twelve-decimal format. This
+avoids treating a last-bit libm difference in a computed numeric string
+as a source schema or object-reuse error. No pricing formula, native
+reference value, source checksum or economic reporting tolerance changes.

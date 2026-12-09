@@ -1,5 +1,7 @@
 # Original ORE Examples coverage
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 This is a historical source inventory and prioritization snapshot. The earlier bounded acceptance rerun on `be1b549` is documented in [ore-example-acceptance-be1b549.md](ore-example-acceptance-be1b549.md). For later verified gates, start with [current status](current-status.md); classifications below retain their original meaning.
 
 ## Source and method
@@ -65,9 +67,9 @@ No lane produced a complete report manifest, so **zero** cases were eligible for
 
 For a lane to count as accepted, every requested active analytic must have its declared output report, a declared report schema, exact ordered columns, valid unique nonempty typed keys, nonempty rows, correct CSV width, valid required fields and dates, finite numeric values, and a SHA-256 entry. Only field-specific `#N/A` markers present in the INGOT report serializer are accepted. Comparisons use the existing versioned `REPORT_SCHEMAS` contract for NPV/cashflow: explicit key columns, units, per-field absolute/relative tolerances, and exact text columns. Unknown numeric fields or undeclared analytic schemas remain incomplete; no tolerance is fitted from reference outputs.
 
-The output JSON records the full INGOT/ORE commits, Python/QuantLib versions, worktree and effective Python-source hashes, runner command/hash, report contracts, staged file hashes, active sensitivity data, and case statuses. The bounded run artifacts were written outside the repository to `/private/tmp/ore-examples-inventory-final.json` and `/private/tmp/ore-examples-fast-final.json`.
+The output JSON records the full INGOT/ORE commits, Python/QuantLib versions, worktree and effective Python-source hashes, runner command/hash, report contracts, staged file hashes, active sensitivity data, and case statuses. The bounded run artifacts were written outside the repository to `ore-examples-inventory-final.json` and `ore-examples-fast-final.json`.
 
-## Next original scenarios to unlock
+## Historical next-scenario priorities
 
 | Priority | Original scenario | Why it is next | Current boundary |
 | --- | --- | --- | --- |
@@ -80,16 +82,18 @@ The output JSON records the full INGOT/ORE commits, Python/QuantLib versions, wo
 
 CSA/MPOR acceptance should follow the multi-currency and exposure lifecycle gates. Secondary municipal, spread, and curve-ratio cases stay last. The inventory already records their raw conventions and terms so those cases can be selected without copying generated data.
 
-## Reproduction
+## Historical reproduction
+
+Set `ORE_SOURCE_ROOT` to the exact pinned native source checkout and use the reviewed Python/QuantLib environment. This inventory is separate from today's [portable regression fixtures](parallel-unit-tests.md).
 
 ```bash
-env -u INGOT_NATIVE_ORACLE /private/tmp/pythonore-venv/bin/python -B \
-  scripts/ore_example_inventory.py \
-  --output /private/tmp/ore-examples-inventory-final.json
+env -u INGOT_NATIVE_ORACLE python -B \
+  scripts/ore_example_inventory.py --ore-root "$ORE_SOURCE_ROOT" \
+  --output /tmp/ore-examples-inventory-final.json
 
-env -u INGOT_NATIVE_ORACLE /private/tmp/pythonore-venv/bin/python -B \
-  scripts/run_ore_examples_fast.py \
-  --inventory /private/tmp/ore-examples-inventory-final.json \
+env -u INGOT_NATIVE_ORACLE python -B \
+  scripts/run_ore_examples_fast.py --ore-root "$ORE_SOURCE_ROOT" --python "$(command -v python)" \
+  --inventory /tmp/ore-examples-inventory-final.json \
   --derive-pricing-only --compare-pythonore --timeout 90 \
-  --output /private/tmp/ore-examples-fast-final.json
+  --output /tmp/ore-examples-fast-final.json
 ```

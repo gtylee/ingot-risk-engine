@@ -29,10 +29,20 @@ def store_native_swap_cube(discounted_cube):
         values, values.shape, name="native stored marks"))
 
 
-def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None = None):
+def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None = None,
+                                scenario_backend: str = "numpy"):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
     if path_batch_size is not None and (type(path_batch_size) is not int or path_batch_size <= 0):
         raise ValueError("path batch size must be a positive integer")
+    if scenario_backend not in {"numpy", "torch-cpu"}:
+        raise UnsupportedInputError("scenario backend must be numpy or torch-cpu")
+    price = price_portfolio_marks
+    if scenario_backend == "torch-cpu":
+        # Explicit opt-in, never load Torch on the default ORE route.
+        from ingot.numerical.backend import NumericalBackend
+        NumericalBackend.torch("cpu")
+        from ingot.adapters.scenario_inputs.ore_torch_swap_plan import price_torch_ore_swap_marks
+        price = price_torch_ore_swap_marks
     assembly.assert_sources_unchanged()
     load_exposure_fixings(assembly)
     ccs_market = assembly.ccs_calibration_market
@@ -73,6 +83,6 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
     if type(batch_size) is not int or batch_size <= 0:
         raise ValueError("path batch size must be a positive integer")
     raw_marks, raw_cube, stored = price_batched_swap_marks(
-        assembly, market_run, book, path_batch_size=batch_size, price=price_portfolio_marks)
+        assembly, market_run, book, path_batch_size=batch_size, price=price)
     assembly.assert_sources_unchanged()
     return market_run, raw_marks, raw_cube, stored

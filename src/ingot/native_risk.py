@@ -14,20 +14,6 @@ from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.arithmetic import SensitivityResult, bump_and_reprice
 
 
-def native_zero_node_factor(curve_id: str, pillar: date) -> RiskFactorKey:
-    """Continuously compounded zero rate at one explicitly supplied curve knot."""
-    if type(pillar) is not date:
-        raise ValueError("zero-node pillar must be a calendar date")
-    return RiskFactorKey("ZERO_RATE", curve_id, {"date": pillar})
-
-
-def native_quote_factor(curve_id: str, quote_id: str) -> RiskFactorKey:
-    """Raw decimal-rate quote within one explicit curve bootstrap recipe."""
-    if not isinstance(quote_id, str) or not quote_id.strip():
-        raise ValueError("quote identity is required")
-    return RiskFactorKey("CURVE_QUOTE", curve_id, {"quote": quote_id.strip()})
-
-
 def _base_factor_values(request: AnalyticsRequest) -> Mapping[RiskFactorKey, float]:
     specs = {curve.curve_id: curve for curve in request.market.curves}
     # Only bind risk to curves selected by this portfolio or their transitive
@@ -117,4 +103,4 @@ def run_native_sensitivity(
                             cross_pairs=request.risk.cross_pairs)
 
 
-__all__ = ["native_zero_node_factor", "native_quote_factor", "run_native_sensitivity"]
+__all__ = ["run_native_sensitivity"]

@@ -46,15 +46,19 @@ def _artifact(name, analytic, files, *, status="COMPLETE", blockers=(), requeste
                              "row_count": None, "blockers": tuple(blockers)})
 
 
-def _safe_filename(value: str | None, fallback: str) -> str:
-    value = value or fallback
+def _optional_filename(value: str | None) -> str | None:
+    # Native ORE's optional output filenames enable their respective dump;
+    # EXPOSURE and XVA in one request share the generated paths in memory.
+    if not value:
+        return None
     path = Path(value)
     if value in {".", ".."} or path.is_absolute() or path.name != value:
         raise ValueError(f"unsafe configured CCS report filename {value!r}")
     return value
 
 
-def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
+def build_original_exposure_ccs_cli_manifest(source: Path, *,
+                                             scenario_backend: str = "numpy") -> CcsCliManifest:
     """Compute supported raw outputs once; never read existing native reports."""
     assembly = assemble_exposure_market(Path(source))
     active = assembly.report_request.active_by_name
@@ -70,6 +74,9 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
     def block(name, analytic, files, reason):
         artifacts.append(_artifact(name, analytic, files, status="UNSUPPORTED", blockers=(reason,)))
 
+    def omitted(name, analytic):
+        artifacts.append(_artifact(name, analytic, (), status="NOT_REQUESTED", requested=False))
+
     book = compile_exposure_swap_portfolio(assembly)
     population = build_original_exposure_ccs_reports(source, market=assembly, book=book.cross_currency)
     local = price_local_exposure_swaps(assembly, book.ordinary)
@@ -80,12 +87,18 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
     npv_name = active["npv"].output_file("npv.csv")
     publish("npv", "npv", {npv_name: render_ore_npv_report(
         sorted(npvs, key=lambda row: row.trade_id), number_format=OreNpvNumberFormat.SOURCE_FIXED)})
-    publish("additional_results", "npv", {"additional_results.csv": render_native_additional_results(
-        (*population.additional_results, *local.additional_results), precision=population.additional_results_precision)})
-    publish("cashflows", "cashflow", {active["cashflow"].output_file("flows.csv"):
-        render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows),
-            key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no)),
-            number_format=OreCashflowNumberFormat.SOURCE_FIXED)})
+    if (active["npv"].parameter("additionalResults") or "N").upper() == "Y":
+        publish("additional_results", "npv", {"additional_results.csv": render_native_additional_results(
+            (*population.additional_results, *local.additional_results), precision=population.additional_results_precision)})
+    else:
+        omitted("additional_results", "npv")
+    if "cashflow" in active:
+        publish("cashflows", "cashflow", {active["cashflow"].output_file("flows.csv"):
+            render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows),
+                key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no)),
+                number_format=OreCashflowNumberFormat.SOURCE_FIXED)})
+    else:
+        omitted("cashflows", "cashflow")
 
     if "curves" in active:
         coverage = inspect_original_curves_report(assembly)
@@ -106,39 +119,69 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
 
     if "simulation" in active and "xva" in active:
         sim, xva = active["simulation"], active["xva"]
-        cube_name = _safe_filename(sim.parameter("cubeFile"), "cube.csv.gz")
-        scenario_name = _safe_filename(sim.parameter("aggregationScenarioDataFileName"), "scenariodata.csv.gz")
-        raw_name = _safe_filename(xva.parameter("rawCubeOutputFile"), "rawcube.csv")
-        net_name = _safe_filename(xva.parameter("netCubeOutputFile"), "netcube.csv")
-        if (xva.parameter("cubeFile") != cube_name or xva.parameter("scenarioFile") != scenario_name):
+        cube_name = _optional_filename(sim.parameter("cubeFile"))
+        aggregation_name = _optional_filename(sim.parameter("aggregationScenarioDataFileName"))
+        # ORE's XvaAnalytic::writeCube returns both transport cubes when
+        # simulation/cubeFile is nonempty. The aggregation filename alone
+        # is only an output-name override, not a switch to write a cube.
+        scenario_name = (aggregation_name or "scenariodata.csv.gz") if cube_name else None
+        raw_name = _optional_filename(xva.parameter("rawCubeOutputFile"))
+        net_name = _optional_filename(xva.parameter("netCubeOutputFile"))
+        # A configured XVA file reference is not a request to load from disk
+        # when exposure is active. If supplied, retain the source consistency
+        # check; an omitted reference uses the in-memory simulation result.
+        xva_cube = _optional_filename(xva.parameter("cubeFile"))
+        xva_scenario = _optional_filename(xva.parameter("scenarioFile"))
+        if ((xva_cube is not None and xva_cube != cube_name)
+                or (xva_scenario is not None and xva_scenario != scenario_name)):
             raise ValueError("CCS simulation and XVA cube or aggregation filenames differ")
+        sim_files = tuple(name for name in (cube_name, scenario_name) if name is not None)
+        xva_files = tuple(name for name in (raw_name, net_name, "xva.csv") if name is not None)
+        if cube_name is None:
+            omitted("scenario_cube", "simulation")
+        if scenario_name is None:
+            omitted("aggregation_scenario_data", "simulation")
+        if raw_name is None:
+            omitted("raw_npv_cube", "xva")
+        if net_name is None:
+            omitted("netting_cube", "xva")
         try:
-            run = build_original_exposure_ccs_xva(source, market=assembly)
+            run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
         except (ValueError, RuntimeError, ArithmeticError) as exc:
-            block("simulation", "simulation", (cube_name, scenario_name), str(exc))
-            block("xva", "xva", (raw_name, net_name, "xva.csv"), str(exc))
+            block("simulation", "simulation", sim_files, str(exc))
+            block("xva", "xva", xva_files, str(exc))
         else:
             if dict(run.ordinary_pricing_t0_npv_base) != ordinary:
                 raise ValueError("ordinary and scenario pricing source assembly differed")
-            try:
-                cube_text, scenario_text = stream_lgm_simulation_artifacts(
-                    run.market_run.generated_paths, run.market_run.pricing_market,
-                    run.discounted_cube, assembly)
-            except (ValueError, RuntimeError, ArithmeticError) as exc:
-                block("simulation", "simulation", (cube_name, scenario_name), str(exc))
+            if sim_files:
+                try:
+                    cube_text, scenario_text = stream_lgm_simulation_artifacts(
+                        run.market_run.generated_paths, run.market_run.pricing_market,
+                        run.discounted_cube, assembly)
+                except (ValueError, RuntimeError, ArithmeticError) as exc:
+                    block("simulation", "simulation", sim_files, str(exc))
+                else:
+                    assert cube_name is not None and scenario_name is not None
+                    publish("scenario_cube", "simulation", {cube_name: cube_text})
+                    publish("aggregation_scenario_data", "simulation", {scenario_name: scenario_text})
             else:
-                publish("scenario_cube", "simulation", {cube_name: cube_text})
-                publish("aggregation_scenario_data", "simulation", {scenario_name: scenario_text})
+                # The active analytic ran and was used for XVA; neither
+                # transport filename was selected. This is not a skipped run.
+                artifacts.append(_artifact("scenario_in_memory", "simulation", ()))
 
-            raw_text, net_text = stream_ore_cube_reports(run.discounted_cube, run.assignments)
-            publish("raw_npv_cube", "xva", {raw_name: raw_text})
+            if raw_name is not None or net_name is not None:
+                raw_text, net_text = stream_ore_cube_reports(run.discounted_cube, run.assignments)
+                if raw_name is not None:
+                    publish("raw_npv_cube", "xva", {raw_name: raw_text})
             if run.active_exposure_by_netting_set:
                 publish("active_csa_net_exposure_cva_diagnostic", "xva",
                         render_active_ccs_diagnostic_reports(run))
-                block("active_csa_native_xva", "xva", (net_name, "xva.csv"),
+                block("active_csa_native_xva", "xva", tuple(name for name in (net_name, "xva.csv")
+                                                             if name is not None),
                       "active CSA CVA and net exposure computed; native net cube, trade allocation and collateral side reports unresolved")
             else:
-                publish("netting_cube", "xva", {net_name: net_text})
+                if net_name is not None:
+                    publish("netting_cube", "xva", {net_name: net_text})
                 publish("cva_and_exposure", "xva", render_original_exposure_ccs_native_reports(run))
                 try:
                     side = build_source_inactive_csa_side_reports(
@@ -152,6 +195,12 @@ def build_original_exposure_ccs_cli_manifest(source: Path) -> CcsCliManifest:
                     publish("inactive_cva_sensitivity_and_colva", "xva", side)
             artifacts.append(_artifact("DVA", "xva", (), status="NOT_REQUESTED", requested=False,
                                        blockers=("CVA-only source; DVA diagnostic is not published as an adjustment",)))
+            if scenario_backend != "numpy":
+                artifacts.append(MappingProxyType(dict(_artifact(
+                    "scenario_backend", "simulation", (), requested=False),
+                    backend=scenario_backend, device="cpu", dtype="float64",
+                    scope="frozen-source primal swap pricing; native float32 cube and report composition",
+                    source_sha256=dict(run.source_sha256))))
     else:
         for name in set(active).intersection({"simulation", "xva"}):
             block(name, name, (), "CCS original path route requires both simulation and XVA")

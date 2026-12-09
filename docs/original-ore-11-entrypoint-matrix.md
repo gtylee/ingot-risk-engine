@@ -1,5 +1,7 @@
 # Original ORE 11-entrypoint matrix
 
+Historical scratch artifact names in this note identify the recorded receipts; they are not distributed files or default runtime paths.
+
 > **Checkpoint evidence.** This note preserves the recorded scope, results and limitations of its stated implementation revision; later work may have superseded individual blockers. See [current status](current-status.md) for today’s supported scopes.
 
 ## Run and interpretation
@@ -10,7 +12,7 @@ acceptance-wave branch based on `acce6a06e695fb6bfa618c120e391bae6f072f4e`.
 The original matrix invocation used Python 3.12.13 and QuantLib 1.44. It did
 not invoke the ORE executable; the later fresh native comparison is documented
 below. The full JSON result is
-`/private/tmp/ingot-numerical-acceptance-wave-11-entrypoints-final.json`.
+`ingot-numerical-acceptance-wave-11-entrypoints-final.json`.
 
 The matrix reports `HARNESS_COMPLETED` because all 11 raw entrypoints and
 their requested lanes were classified. This is a harness result, not numerical
@@ -20,16 +22,16 @@ The matrix counts are one complete original report manifest, one incomplete
 original request, nine unsupported original requests, one derived pricing-only
 run, and one not-required derived run.
 
-Command used:
+Historical command, with a caller-supplied `ORE_SOURCE_ROOT` and the compatible Python environment. The legacy comparison option also required the exact historical reference checkout at the runner's configured lane (the old runner is not a general portable CI command):
 
 ```text
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python scripts/run_ore_examples_fast.py \
-  --ore-root /Users/gordonlee/Documents/Engine \
+PYTHONPATH=src python scripts/run_ore_examples_fast.py \
+  --ore-root "$ORE_SOURCE_ROOT" \
   --commit bf423b2bfe863914618ff8062a28c58038a0d0ab \
-  --python /private/tmp/pythonore-venv/bin/python \
+  --python "$(command -v python)" \
   --derive-pricing-only --compare-pythonore --compare-recorded \
   --reference-lane historical \
-  --output /private/tmp/ingot-numerical-acceptance-wave-11-entrypoints-final.json \
+  --output /tmp/ingot-numerical-acceptance-wave-11-entrypoints-final.json \
   --timeout 600
 ```
 
@@ -117,7 +119,7 @@ request. It is a fast diagnostic using the INGOT path engine; it is not a
 fresh native ORE comparison or proof that the native simulation implementation
 matches. No market or model inputs were fitted to the recorded values. The
 full path-count comparison is saved at
-`/private/tmp/ingot-numerical-acceptance-wave-minimalsetup-xva-pathcount.json`.
+`ingot-numerical-acceptance-wave-minimalsetup-xva-pathcount.json`.
 
 ### Fresh native ORE comparison (2026-12-06)
 
@@ -163,7 +165,7 @@ scenario and pathwise mark reports differ. The runner therefore reports
 `fresh_matched_native_acceptance_status=NOT_ACHIEVED`, and leaves the original
 simulation/XVA request incomplete. No native output was read by INGOT runtime
 code or copied into an oracle record. The complete keyed comparison manifest
-is `/private/tmp/ingot-minimal-native-bf4232-20261206-run2/native-comparison.json`.
+is `ingot-minimal-native-bf4232-20261206-run2/native-comparison.json`.
 
 ### Raw-only cube-precision recheck (2026-12-06)
 
@@ -190,13 +192,13 @@ PFE rows also match for both trade and netting-set profiles.
 The original MinimalSetup input was rerun with 1,000 paths and seed 42. All 11
 raw dependency files match the saved native run's SHA-256 values, and the
 pre-fix and post-fix path artifact hashes are identical. The run wrote to
-`/private/tmp/ingot-minimalsetup-precision-final-2e621b5-20261206`; it did not
+`ingot-minimalsetup-precision-final-2e621b5-20261206`; it did not
 invoke ORE or read native output into INGOT. It exits 2 because the original
 simulation/XVA request remains incomplete. The saved native reference is
-`/private/tmp/ingot-minimal-native-bf4232-20261206-run2/Examples/MinimalSetup/Output`.
+`ingot-minimal-native-bf4232-20261206-run2/Examples/MinimalSetup/Output`.
 
 All report headers and row keys match. The complete comparison is recorded in
-`/private/tmp/ingot-minimalsetup-precision-comparison-20261206.json`.
+`ingot-minimalsetup-precision-comparison-20261206.json`.
 
 | Report | Matched keys | Differing numeric cells | Maximum absolute difference |
 | --- | ---: | ---: | ---: |

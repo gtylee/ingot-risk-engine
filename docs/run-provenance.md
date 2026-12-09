@@ -141,5 +141,5 @@ with TemporaryDirectory() as temporary:
 Run the focused checks with:
 
 ```bash
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m pytest tests/unit/provenance -q
+PYTHONPATH=src python -m pytest tests/unit/provenance -q
 ```

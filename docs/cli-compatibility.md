@@ -31,6 +31,40 @@ INGOT follows that channel and status. Its usage names INGOT, version output is
 surface. For `--hash`, this Python build says that no source hash is embedded;
 it does not print an ORE version or claim an unavailable revision.
 
+## Lean CCS-containing swap reports
+
+The default source behavior remains unchanged, including full configured
+publication. For the supported CCS-containing swap exposure route, use
+ordinary native ORE XML controls to request fewer output files without
+changing the calculation:
+
+| Analytic | Parameters |
+| --- | --- |
+| NPV | Keep `active=Y`; set `additionalResults=N` if individual pricing details are unnecessary. |
+| Cashflow | Set `active=N` if no cashflow file is required. |
+| Simulation | Keep `active=Y`; set `cubeFile` and `aggregationScenarioDataFileName` empty to omit saved cube/scenario files. |
+| XVA | Keep `active=Y`, CVA and requested exposure profiles enabled; set `cubeFile`, `scenarioFile`, `rawCubeOutputFile`, `netCubeOutputFile` empty. |
+
+In the native convention, the nonempty simulation `cubeFile` controls both
+persisted simulation cube and aggregation scenario publication. With a cube
+requested, a missing aggregation filename defaults to `scenariodata.csv.gz`.
+Raw/net CSV publication is independently controlled. When supplied, XVA
+cube/scenario references must match the selected simulation outputs in this
+bounded route. This is not an XVA-only loader for arbitrary external cubes.
+
+The calibrated simulation, native mark storage, complete legal-net exposure
+and XVA still execute. The manifest records in-memory scenario completion
+and marks omitted outputs `NOT_REQUESTED`; it does not make missing analytics
+look successful. The 84-swap benchmark retained NPV/XVA, all 89 requested
+exposure profiles, and configured small side reports in 103 files (1.69MB).
+See [the measured lean vs full-publication results](performance.md#same-calculation-lean-output-configuration).
+Other source routes retain their own explicit output contracts.
+
+The optional `ingot ore.xml --scenario-backend torch-cpu` switch selects
+float64 CPU Torch forward pricing for eligible source CCS-containing swaps
+with inactive CSA. Install `.[aad]` first. The default is NumPy; the switch
+does not provide XML AAD Greeks or enable unsupported products/CSA modes.
+
 ## Fresh Example 51 run
 
 The comparison copied only `Examples/Legacy/Example_51/Input` and the shared
@@ -75,18 +109,13 @@ The fresh native output directory contained ten files:
 | `todaysmarketcalibration.csv` | — | Not emitted by the supported INGOT path. |
 | `todaysmarketcalibration_cashflows.csv` | — | Not emitted by the supported INGOT path. |
 
-### Integration checklist for report owners
+### Scope of this recorded comparison
 
-- Decide whether the seven absent data and pricing sidecars are in scope for an
-  ordinary Example 51 request. The CLI does not create placeholder files.
-- Review the 266 signed-zero `AccruedAmount` renderings and the 64 small
-  present-value text differences in each PV column. This CLI change does not
-  alter cashflow schemas, calculations, or numeric formatting.
-- If ORE-style detailed logs are required, define the log-field contract and
-  owner. The new log only records the INGOT command outcome and configured
-  report names.
-- Keep the observed parity bounded to this raw Example 51 run. It does not
-  establish support for other ORE analytics or report sidecars.
+The seven absent sidecars were not reproduced as placeholders. The recorded
+signed-zero rendering differences and small PV text residuals remain explicit.
+INGOT's log records its own outcome and configured reports, not native ORE's
+detailed engine trace. This raw Example 51 run establishes only its stated
+report contract, not every ORE analytic or sidecar.
 
 The native output inventory and CSV comparison above came from generated files
 in the temporary run roots after both calculations completed. They are
@@ -119,7 +148,7 @@ validation environment, and no plotting function is called. Run this focused
 acceptance check with:
 
 ```sh
-/private/tmp/pythonore-venv/bin/python -m pytest -q tests/integration/test_pinned_example51_launcher.py
+python -m pytest -q tests/integration/test_pinned_example51_launcher.py
 ```
 
 ## Output planning before valuation

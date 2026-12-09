@@ -38,18 +38,31 @@ def _tail_polynomial(inverse_square):
     return value
 
 
+def _regular_time_value(x, stddev, *, exp_fn, erfc_fn):
+    return stddev * (exp_fn(-0.5 * x * x) / _SQRT_TWO_PI
+                     - x * (0.5 * erfc_fn(x / _SQRT_TWO)))
+
+
+def _deep_time_value(x, stddev, *, exp_fn, log_fn):
+    polynomial = _tail_polynomial((1.0 / x) ** 2)
+    return exp_fn(log_fn(stddev) - 0.5 * x * x - _LOG_SQRT_TWO_PI
+                  - 2.0 * log_fn(x) + log_fn(polynomial))
+
+
 def _scalar_time_value(moneyness: float, stddev: float) -> float:
     x = abs(moneyness) / stddev
     if x < _TAIL_START:
         # Evaluate the out-of-the-money tail directly, never 1-CDF.
-        return stddev * (exp(-0.5 * x * x) / _SQRT_TWO_PI
-                         - 0.5 * x * erfc(x / _SQRT_TWO))
+        return _regular_time_value(x, stddev, exp_fn=exp, erfc_fn=erfc)
     # The exact OTM premium is stddev * phi(x)/x^2 * I(x).
     # Combine scale and density before exponentiation, avoiding premature
     # underflow if the normal density alone falls below floating precision.
-    polynomial = _tail_polynomial((1.0 / x) ** 2)
-    return exp(log(stddev) - 0.5 * x * x - _LOG_SQRT_TWO_PI
-               - 2.0 * log(x) + log(polynomial))
+    return _deep_time_value(x, stddev, exp_fn=exp, log_fn=log)
+
+
+def _array_erfc(values):
+    return np.fromiter((erfc(float(z)) for z in values.flat), dtype=float,
+                       count=values.size).reshape(values.shape)
 
 
 def bachelier_unit_value(forward, strike: float, stddev: float, call: bool):
@@ -78,15 +91,40 @@ def bachelier_unit_value(forward, strike: float, stddev: float, call: bool):
     regular = x < _TAIL_START
     premium = np.empty_like(x)
     moderate = x[regular]
-    survival = np.fromiter((0.5 * erfc(z / _SQRT_TWO) for z in moderate),
-                           dtype=float, count=moderate.size)
-    premium[regular] = stddev * (np.exp(-0.5 * moderate * moderate) / _SQRT_TWO_PI
-                                - moderate * survival)
+    premium[regular] = _regular_time_value(moderate, stddev, exp_fn=np.exp,
+                                           erfc_fn=_array_erfc)
     deep = x[~regular]
     if deep.size:
-        polynomial = _tail_polynomial((1.0 / deep) ** 2)
         with np.errstate(over="ignore", under="ignore"):
-            premium[~regular] = np.exp(log(stddev) - 0.5 * deep * deep
-                                       - _LOG_SQRT_TWO_PI - 2.0 * np.log(deep)
-                                       + np.log(polynomial))
+            premium[~regular] = _deep_time_value(deep, stddev, exp_fn=np.exp, log_fn=np.log)
     return intrinsic + premium
+
+
+def bachelier_graph_value(forward, strike, stddev, call: bool, *, ops):
+    """Strictly positive stddev graph on the same stable OTM time-value math.
+
+    Safe inactive branch arguments avoid undefined derivatives spilling from
+    ``where``. At ATM choose the positive signed branch; its intrinsic minus
+    half-delta time value gives the smooth +/-0.5 option delta.
+    """
+    ops.validate(forward)
+    ops.validate(strike)
+    ops.validate_positive(stddev)
+    signed = forward - strike if call else strike - forward
+    positive = signed >= 0.0
+    zero = ops.array(0.0)
+    intrinsic = ops.where(positive, signed, zero)
+    x = ops.where(positive, signed, -signed) / stddev
+    ops.validate(x)
+    regular = x < _TAIL_START
+    mild = ops.where(regular, x, zero)
+    deep = ops.where(regular, ops.array(_TAIL_START), x)
+    # The asymptotic branch uses the same coefficients and log-domain
+    # scaling as the existing production tail kernel.
+    a = _regular_time_value(mild, stddev, exp_fn=ops.exp, erfc_fn=ops.erfc)
+    b = _deep_time_value(deep, stddev, exp_fn=ops.exp, log_fn=ops.log)
+    premium = ops.where(regular, a, b)
+    ops.validate_nonnegative(premium)
+    result = intrinsic + premium
+    ops.validate(result)
+    return result

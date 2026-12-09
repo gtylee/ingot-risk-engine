@@ -154,6 +154,7 @@ class ExposureCCSXvaRun:
 def build_original_exposure_ccs_xva(
     ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
     path_batch_size: int | None = None,
+    scenario_backend: str = "numpy",
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
@@ -171,8 +172,10 @@ def build_original_exposure_ccs_xva(
     assembly.assert_sources_unchanged()
     source = source_netting_contract(assembly)
     book, xva_params = source.book, source.params
+    if scenario_backend == "torch-cpu" and source.active_terms:
+        raise UnsupportedInputError("Torch source swap route supports inactive CSA only")
     market_run, raw_marks, raw_cube, stored = build_calibrated_swap_marks(
-        assembly, book, path_batch_size=path_batch_size)
+        assembly, book, path_batch_size=path_batch_size, scenario_backend=scenario_backend)
     if raw_cube.currency != xva_params["baseCurrency"]:
         raise UnsupportedInputError("CCS XVA reporting currency differs from configured model measure")
     deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly, book=book.cross_currency)

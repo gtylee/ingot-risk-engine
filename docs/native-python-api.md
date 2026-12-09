@@ -1,6 +1,6 @@
 # Native Python pricing and analytics
 
-This is the feature guide for direct `ingot.run(AnalyticsRequest(...))` calls, not a description of all ORE-file routes. Those have a different, broader source scope; compare [current status](current-status.md). Start with the examples and [notebooks](../notebooks/README.md).
+This is the guide for file-free `ingot.run(AnalyticsRequest(...))` calls and the separately prepared `CompressedAnalyticsRequest` near the end. It does not describe every ORE-file route or the [explicit AAD APIs](aad-architecture.md). Those have a different, broader source scope; compare [current status](current-status.md). Start with the examples and [notebooks](../notebooks/README.md).
 
 INGOT exposes a native, in-memory pricing and analytics entrypoint. Callers
 provide typed portfolio contracts, market inputs, fixing history, selected
@@ -192,9 +192,57 @@ The typed native price and cashflow PVs agree with the equivalent ordinary
 ORE input fixture; the existing ordinary ORE engine/report route has not yet
 been switched. There is no hidden fallback from an unsupported conversion.
 
+## Optional native AAD entry points
+
+The default `run(AnalyticsRequest)` dispatcher described above is unchanged.
+Separately selected typed numerical APIs support deterministic NPV AAD,
+bounded deposit/swap quote-bootstrap adjoints, and frozen-model
+multicurrency LGM/FX initial built-node and oriented-spot NPV/CVA/DVA
+sensitivities on local term swaps and deliverable FX forwards. Separate
+explicit plans support the bounded stochastic curve-quote bridge,
+regenerated LGM/FX model-parameter paths and resolved model-volatility
+basket projections. Frozen collateral/MPOR and exercise payment kernels
+replay a selected native policy; they do not differentiate the decisions.
+The ordinary installation and NumPy forward path do not load Torch.
+
+```sh
+python -m pip install -e '.[aad,test]'
+python examples/native_python_aad.py
+python examples/native_python_aad.py --numpy-only
+```
+
+Read the [AAD architecture](aad-architecture.md), [current multicurrency
+source contract and API](aad-multicurrency-lgm.md) and [performance
+scope](aad-multicurrency-performance.md). Those opt-in APIs are not selected
+by an ordinary ORE XML or `run` request. The separately selected XML
+`--scenario-backend torch-cpu` option is conditional-mark **forward** pricing
+only; it does not infer or combine raw quote/model or collateral/exercise
+derivatives. See the [source CCS graph](aad-ore-frozen-source-ccs.md) and
+[frozen-policy contract](aad-collateral-mpor.md) for separately prepared
+risk plans.
+
+## Optional net-only compressed portfolio request
+
+`prepare_compressed_portfolio` resolves the original local fixed/term-IBOR
+swap and deliverable-FX-forward contracts into signed linear cashflow
+coefficients on their exact legal-net/currency/curve/fixing geometry. Its
+model-independent `CompressedPortfolio` includes the original source and
+an auditable contribution map; it can be reused across compatible curve
+values, model parameters and scenario selections.
+
+`CompressedAnalyticsRequest` is a separate explicitly selected request
+object passed to `ingot.run`. It binds the actual dated market, model,
+scenario, credit and FX spots, plus the optional CPU backend. The current
+implementation executes native multicurrency LGM with static bilateral
+credit and computes net-only NPV, EPE/ENE/PFE and CVA/DVA. It preserves the
+original event grid and can drill down to an original trade on the same
+paths; it does not produce a full per-trade cube or claim native ORE float32
+report parity. Other models, product types and collateral/exercise policies
+fail closed. See the [executable example and precise scope](super-swap-compression.md).
+
 ## Scope still to integrate
 
-Native swaption-model calibration, multi-currency stochastic paths, FX,
+For the ordinary default dispatcher, native swaption-model calibration, multi-currency stochastic paths, FX,
 cap/floor, exercise, collateral/MPOR, funding, broader quote recipes (OIS,
 FRA/futures, basis, etc.), bond/equity scenario/risk analytics, XVA sensitivity and ordinary ORE adapter
 convergence remain separate work. Unsupported request combinations fail

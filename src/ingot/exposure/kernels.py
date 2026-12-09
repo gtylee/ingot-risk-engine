@@ -16,6 +16,8 @@ import numpy as np
 
 from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
+from ingot.exposure.aggregation import exposure_profile_block, native_float32_date_batch
+from ingot.exposure.pfe import native_pfe_order_statistic
 
 
 def _dates(values: Sequence[date]) -> tuple[date, ...]:
@@ -301,40 +303,33 @@ def _aggregate_profile_values(
         raise ValueError("quantile must lie in [0, 1]")
     values = (cube.values if isinstance(cube, DiscountedMarkCube) else cube.marks).array
     npaths, ndates = values.shape[1:]
-    rank = int(math.floor(quantile * (npaths - 1) + 0.5))
     # Work in small date blocks: vectorized clipping/order statistics need
     # only one netting set's current [path,date] marks, never a second cube.
-    date_batch = 16
     result = {}
     for ns in dict.fromkeys(assignments.netting_sets):
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
+        date_batch = native_float32_date_batch(len(inds), npaths) if values.dtype == np.float32 else 16
         epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
         for start in range(0, ndates, date_batch):
             stop = min(ndates, start + date_batch)
+            if values.dtype == np.float32:
+                block = (values[inds[0]:inds[0]+1, :, start:stop] if len(inds) == 1
+                         else values[inds, :, start:stop])
+                epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_block(block, quantile)
+                del block  # avoid retaining one block while allocating the next
+                continue
+            # Arbitrary double marks retain the original per-date ordered
+            # reduction, without allocating a block of copied trade marks.
             if len(inds) == 1:
-                # A singleton net is already its original trade mark;
-                # only exact negative zero needs canonicalisation, below.
                 net = values[inds[0], :, start:stop]
             else:
                 net = np.empty((npaths, stop - start), dtype=float)
                 for offset, d in enumerate(range(start, stop)):
                     rows = values[inds, :, d].tolist()
-                    # Preserve the original ordered Python-float sum,
-                    # including CPython's compensated sum on newer releases.
-                    # zip supplies each path's trades in that exact order.
                     net[:, offset] = [sum(path) for path in zip(*rows, strict=True)]
-            # Sign splitting is vectorized; the Python sum still receives
-            # one list of floats per date in the original path-axis order.
-            epe[start:stop] = [sum(row) / npaths
-                               for row in np.maximum(net, 0.).T.tolist()]
-            ene[start:stop] = [sum(row) / npaths
-                               for row in np.maximum(-net, 0.).T.tolist()]
-            # Only the selected order statistic matters, not a sorted path
-            # array. Python's sum starts at integer zero, so even a singleton
-            # -0.0 yields +0.0 in the old pathwise net. Clamp all zero ranks
-            # explicitly to +0.0 to keep native tie/signed-zero semantics.
-            ranked = np.partition(net, rank, axis=0)[rank]
-            pfe[start:stop] = np.where(ranked > 0., ranked, 0.)
+            epe[start:stop] = [sum(row) / npaths for row in np.maximum(net, 0.).T.tolist()]
+            ene[start:stop] = [sum(row) / npaths for row in np.maximum(-net, 0.).T.tolist()]
+            pfe[start:stop] = native_pfe_order_statistic(net, quantile, path_axis=0)
         result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
                                   cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return result
@@ -375,8 +370,29 @@ def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) ->
         raise TypeError("CVA/DVA requires numeraire-deflated exposure profiles")
     if profiles.dates != credit.dates or profiles.clock_id != credit.clock_id:
         raise ValueError("exposure and credit date/clock grids must match")
-    cva = dva = 0.0
-    for i in range(1, len(profiles.dates)):
-        cva += (1 - credit.counterparty_recovery) * profiles.epe[i] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
-        dva += (1 - credit.own_recovery) * profiles.ene[i] * (credit.own_survival[i-1] - credit.own_survival[i])
+    cva, dva = cva_dva_endpoint_values(profiles.epe, profiles.ene, credit)
     return XvaResult(cva, dva)
+
+
+def cva_dva_endpoint_range(epe, ene, credit: CreditInputs, *, date_start: int):
+    """Contiguous endpoint contributions on the original global credit grid.
+
+    The first local date is credit-bearing unless it is the global as-of.
+    No additional discount is applied to already-deflated exposures.
+    """
+    if (type(date_start) is not int or date_start < 0 or len(epe) != len(ene)
+            or not len(epe) or date_start + len(epe) > len(credit.dates)):
+        raise ValueError("exposure slice must align to the original credit dates")
+    cva = dva = 0.0
+    for local in range(1 if date_start == 0 else 0, len(epe)):
+        i = date_start + local
+        cva = cva + (1 - credit.counterparty_recovery) * epe[local] * (credit.counterparty_survival[i-1] - credit.counterparty_survival[i])
+        dva = dva + (1 - credit.own_recovery) * ene[local] * (credit.own_survival[i-1] - credit.own_survival[i])
+    return cva, dva
+
+
+def cva_dva_endpoint_values(epe, ene, credit: CreditInputs):
+    """Shared full-grid endpoint arithmetic for already-deflated profiles."""
+    if len(epe) != len(credit.dates) or len(ene) != len(credit.dates):
+        raise ValueError("full exposure profile must match credit dates")
+    return cva_dva_endpoint_range(epe, ene, credit, date_start=0)

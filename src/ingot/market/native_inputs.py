@@ -3,14 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from hashlib import sha256
-import json
 from math import isfinite
 from types import MappingProxyType
 from typing import Mapping
 
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.domain.validation import _currency, _text
+from ingot.domain.curve_identity import dated_curve_source_identity
 from ingot.market.native_recipe_types import NativeCurveRecipe
 
 
@@ -56,10 +55,9 @@ class DatedCurve:
     def resolve(self, asof: date) -> DatedDiscountCurveInput:
         if self.knots[0][0] != asof:
             raise ValueError(f"curve {self.curve_id!r} must start on valuation date")
-        payload = (self.curve_id, self.currency, self.day_count, self.interpolation,
-                   self.extrapolate, self.provenance,
-                   tuple((day.isoformat(), df) for day, df in self.knots))
-        identity = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+        identity = dated_curve_source_identity(
+            self.curve_id, self.currency, self.day_count, self.interpolation,
+            self.extrapolate, self.provenance, self.knots)
         return DatedDiscountCurveInput(asof, self.curve_id, identity, self.day_count,
                                        self.knots, extrapolation=self.extrapolate)
 

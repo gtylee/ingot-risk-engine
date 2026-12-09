@@ -17,6 +17,24 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 
 `04_synthetic_exposure_xva.ipynb` explains exposure arithmetic using invented marks. `05_fx_model_clock_and_carry.ipynb` isolates FX orientation and deterministic carry. `08_raw_exposure_capfloor.ipynb` and `09_resettable_ccs_cashflows.ipynb` require a reviewed original `Examples/Exposure/Input` folder supplied with `INGOT_EXPOSURE_INPUT`. `10_minimalsetup_dual_clock_xva.ipynb` requires two reviewed MinimalSetup input roots in `INGOT_MINIMAL_SETUP_NATIVE_INPUT` and `INGOT_MINIMAL_SETUP_PYTHONORE_INPUT`; it is an advanced source-bound diagnostic. All optional cases consume raw files only.
 
+## Next: explicit AAD or large net-only XVA
+
+The 13 lessons teach the ordinary calculation and component contracts.
+The current optional AAD and compressed net-only APIs have separately
+runnable examples:
+
+- [Native float64 AAD](../examples/native_python_aad.py): install the
+  optional `.[aad]` extra, or pass `--numpy-only` to demonstrate the common
+  forward arithmetic without Torch. See [AAD scope and units](../docs/aad-architecture.md).
+- [Compressed linear portfolio](../scripts/benchmark_super_swaps.py):
+  start with `python scripts/benchmark_super_swaps.py --trades 100 --paths 32`
+  from the repository root. See the [prepared request and net-only output
+  contract](../docs/super-swap-compression.md). This is synthetic benchmark
+  data, not an example of universal ORE-portability.
+
+Only lesson 10 requires its historical companion reference inputs; the
+ordinary native Python and XML workflows do not require that old project.
+
 ## Run in fresh kernels
 
 Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.

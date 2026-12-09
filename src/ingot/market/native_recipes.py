@@ -1,7 +1,7 @@
 """Resolve typed caller-owned quote recipes using reusable rate helpers."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import date
 from hashlib import sha256
 from types import MappingProxyType
@@ -30,11 +30,16 @@ def _ql_curve(curve: DatedCurve):
     return result
 
 
-def build_native_curve(
+@contextmanager
+def native_curve_helpers(
     asof: date, recipe: NativeCurveRecipe, *,
     discount_curve: DatedCurve | None = None,
-) -> tuple[DatedCurve, NativeCurveCalibration]:
-    """Build and independently reprice each resolved helper; return no QL handles."""
+):
+    """One serial helper resolver for primal bootstrap and residual geometry.
+
+    Yield actual QL helpers only while their evaluation date, coupon mode and
+    today-fixing isolation are active. Callers must not retain live handles.
+    """
     if not isinstance(recipe, NativeCurveRecipe) or type(asof) is not date:
         raise TypeError("calendar asof and typed native curve recipe required")
     if (recipe.discount_curve_id is None) != (discount_curve is None):
@@ -85,12 +90,21 @@ def build_native_curve(
             entries.sort(key=lambda row: row[2].latestDate())
             if len({row[2].latestDate().serialNumber() for row in entries}) != len(entries):
                 raise ValueError("duplicate curve helper pillar")
-            frozen, pillars = bootstrap_helper_curve(
-                recipe.curve_id, entries, asof=_ql_date(asof),
-                day_counter=day_counter(recipe.day_count), extrapolate=recipe.extrapolate)
-            nodes = tuple((_pydate(day), float(df)) for day, df in frozen.nodes())
+            yield tuple(entries), dependency
     finally:
         ql.Settings.instance().evaluationDate = previous_date
+
+
+def build_native_curve(
+    asof: date, recipe: NativeCurveRecipe, *,
+    discount_curve: DatedCurve | None = None,
+) -> tuple[DatedCurve, NativeCurveCalibration]:
+    """Build and independently reprice each resolved helper; return no QL handles."""
+    with native_curve_helpers(asof, recipe, discount_curve=discount_curve) as (entries, dependency):
+        frozen, pillars = bootstrap_helper_curve(
+            recipe.curve_id, entries, asof=_ql_date(asof),
+            day_counter=day_counter(recipe.day_count), extrapolate=recipe.extrapolate)
+        nodes = tuple((_pydate(day), float(df)) for day, df in frozen.nodes())
     identity = sha256(repr((asof, recipe, dependency)).encode()).hexdigest()
     result = DatedCurve(recipe.curve_id, recipe.currency, nodes, recipe.day_count,
                        extrapolate=recipe.extrapolate, provenance=f"native-quotes:{identity}")

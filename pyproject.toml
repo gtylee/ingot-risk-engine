@@ -12,6 +12,7 @@ dependencies = ["QuantLib>=1.30", "numpy>=1.24"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "matplotlib>=3.8", "pandas>=2"]
+aad = ["torch>=2.7"]
 
 [project.scripts]
 ingot = "ingot.cli:main"

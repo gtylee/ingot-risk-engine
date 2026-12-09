@@ -22,8 +22,7 @@ results (`CurrencyLgmConfig`, `LgmCalibrationConfig`, `LgmMarketInputs`,
 (`MultiCcyLgmParams`, `LgmFxHybrid`). These modules are architectural references
 only; INGOT must implement its own types and behavior.
 
-The read-only PythonORE checkout at `/private/tmp/pythonorerunner-input-only-fx`
-is pinned to `e2dff507ce68d30a8f23aa067f4a7112270bf635`. It is a formula and
+The read-only historical PythonORE source was pinned to `e2dff507ce68d30a8f23aa067f4a7112270bf635`. It is a formula and
 test reference only; native ORE remains the acceptance oracle.
 
 ## Data flow

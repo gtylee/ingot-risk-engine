@@ -207,6 +207,36 @@ def test_parameter_curve_grid_and_path_arrays_are_bound_and_validated():
         paths.rate_states["EUR"][0,0]=1.0
 
 
+def test_path_receipt_owns_immutable_bytes_and_fresh_array_metadata():
+    from hashlib import sha256
+
+    paths, _, _ = run()
+    receipt = paths.array_fingerprint
+    for arrays in (paths.rate_states, paths.numeraires):
+        key = next(iter(arrays))
+        original = arrays[key]
+        expected = sha256(original.tobytes()).hexdigest()
+        with pytest.raises(ValueError):
+            original.setflags(write=True)
+        with pytest.raises(ValueError):
+            original.base.setflags(write=True)
+        # Metadata belongs only to the returned view, not the storage owner.
+        original.shape = (original.size,)
+        assert arrays[key].shape == (len(paths.grid.calendar_dates), len(paths.path_ids))
+        assert sha256(arrays[key].tobytes()).hexdigest() == expected
+    assert paths.array_fingerprint == receipt
+
+    # A genuinely new array value produces a different receipt, even if
+    # the caller deliberately assigns the same scenario run ID.
+    states = {key: value.copy() for key, value in paths.rate_states.items()}
+    states["EUR"][1, 0] += .1
+    changed = replace(paths, rate_states=states)
+    assert changed.identity == paths.identity
+    assert changed.array_fingerprint != receipt
+    states["EUR"][1, 0] += .1
+    assert changed.rate_states["EUR"][1, 0] != states["EUR"][1, 0]
+
+
 def test_calibrated_parameter_reference_date_clock_and_provenance_are_bound():
     paths,_,curve=run()
     calibrated=LGMParams.constant(.0,.03,model_reference_date=ASOF,

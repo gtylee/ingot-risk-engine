@@ -16,7 +16,7 @@ from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.conventions.indices import make_index
 from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_tokens, _day_counter
 from ingot.reports.minimal_setup_simulation import (
-    AggregationScenarioReportValues, render_aggregation_scenario_data_report,
+    AggregationScenarioReportValues, stream_aggregation_scenario_data_report,
 )
 from ingot.reports.chunks import ReportChunks, gzip_report
 from ingot.reports.ore_cube import stream_ore_serialized_cube
@@ -98,7 +98,7 @@ def stream_lgm_simulation_artifacts(
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
     *, process=None,
-) -> tuple[ReportChunks, bytes]:
+) -> tuple[ReportChunks, ReportChunks]:
     """Bind source-selected LGM paths and serialize their native depth-one cube.
 
     A source-validated marginal supplies its resolved process metadata, since
@@ -120,7 +120,7 @@ def stream_lgm_simulation_artifacts(
             or process.day_counter != paths.grid.model_clock):
         raise ValueError("source LGM simulation reports require the complete configured sample axis")
     cube_report = stream_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
-    aggregation = render_aggregation_scenario_data_report(_aggregation_values(market, raw))
+    aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw))
     return gzip_report(cube_report, compresslevel=1), aggregation
 
 
@@ -131,4 +131,4 @@ def render_lgm_simulation_artifacts(
     """Materialize source-bound reports for in-memory consumers."""
     stream, aggregation = stream_lgm_simulation_artifacts(
         generated, market, cube, assembly, process=process)
-    return b"".join(stream.iter_bytes()), aggregation
+    return b"".join(stream.iter_bytes()), b"".join(aggregation.iter_bytes())

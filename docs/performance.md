@@ -143,12 +143,12 @@ saved ORE outputs were supplied to INGOT.
 
 ## Streaming the large CLI reports
 
-Dense computation is only one memory cost. The depth-one CCS and linear
-source routes now stream raw/net CSV rows and compressed sparse simulation
+Dense computation is only one memory cost. The first depth-one CCS and linear
+source routes streamed raw/net CSV rows and compressed sparse simulation
 cubes into the existing transactional report staging area. The publication
 contract owns the actual staged byte count and SHA-256 rather than a
-pre-materialized report string. Other routes (e.g. exercise and MPOR) and the
-aggregation-scenario buffer remain unchanged.
+pre-materialized report string. At that checkpoint the other routes (e.g.
+exercise and MPOR) and the aggregation-scenario buffer remained unchanged.
 
 For the same original 84-swap, 128-path full CLI source, the separate paired
 INGOT benchmark was:
@@ -177,8 +177,113 @@ A separate actual linear FRA + USD OIS source test produced all 17 identical
 files totaling 1,283,011 bytes, including the manifest; elapsed time changed
 5.388 → 5.349 s, peak RSS 106.73 → 105.44 MiB. This is a transport-only
 change, not a reduction in simulated paths, reporting coverage or numerical
-precision. Higher-path streaming report timings have not yet been measured;
-the 2,048 core peak RSS above still includes the dense valuation cubes.
+precision; the 2,048 core peak RSS above still includes the dense valuation
+cubes.
+
+### Full 84-swap × 2,048-path CLI serialization (9 December 2026)
+
+A subsequent optimization removes repeated CSV quoting, scalar array indexing
+and sparse zero scans. It prequotes the original text-field dialect once per
+trade/net, preserves the exact fixed/scientific float formatting, and scans
+nonzero sparse marks in original coordinate order. The aggregation-scenario
+report now captures immutable float64 matrices and streams gzip bytes at the
+existing depth-one publication boundary. Its eager API still uses one-shot
+gzip for caller-selected compression levels (including zero). Other eager
+product-report routes have not been converted to deferred publication.
+
+The matched full CLI run used the same raw-only 84-trade, five-currency book
+(60 local swaps and 24 CCS, 2,048 paths, 243 dates including t0), default NumPy
+backend, the same source files and Python 3.13/NumPy 2.1.1/QuantLib 1.44, one
+CPU thread for numeric kernels. Both ran `python -m ingot Input/ore.xml` in
+the same scratch case with all NPV, cashflow, simulation and XVA outputs
+requested. The stopwatch includes startup, valuation, report rendering,
+compression and transactional publication; receipt hashing was outside it.
+
+| Exact checkpoint | Full CLI elapsed | Peak RSS |
+| --- | ---: | ---: |
+| `0e6a847`, previous report transport | 70.686 s | 1.759 GiB |
+| `bf95a3f`, batched rows and scenario streaming | **35.099 s** | **1.356 GiB** |
+
+The baseline's separate first measurement was 70.41 s and produced the
+same bytes. The paired run is a **2.01×** end-to-end speedup and **22.9%**
+lower peak RSS (child-process resource measurement). Every one of the
+**109 files**, including the log and manifest, had identical SHA-256 and
+size: **2,425,042,232 bytes** total. All 13 raw source-file hashes matched
+before and after each run; no expected/oracle outputs were read. Both
+CLI exits were zero and both manifests complete. This is one controlled
+pair on the Mac Studio, not a native ORE speed ratio or a statistical
+speed guarantee. The two report sets were hashed in sequence and removed
+rather than retaining duplicate gigabytes of CSVs.
+
+| Output file | SHA-256 (both revisions) |
+| --- | --- |
+| `rawcube.csv` | `69e8ba0f67636636a76fac409e6aa99dd5127550b532312009ad59152ecdbcdc` |
+| `netcube.csv` | `580c060d06c4586a873c26e30a9657adf945ff12d4d45dcdacb186e6ea6fac17` |
+| `cube.csv.gz` | `baeacfeaacef2cfa2bc3ffeeabee070105a2c3f9293461ae9060f17c11a85ed2` |
+| `scenariodata.csv.gz` | `6730cfb76a9efddd288235f448912bf6c62a092b3deca96b7ae04ac377860b0e` |
+| `ingot_original_report_manifest.json` | `e63329b0bcb6a09e4cf4feb8a6b5ef0dc3dda05d4af5592287ee63a778b6a316` |
+| `xva.csv` | `f7cff36f5cf82a807692a8125365f9f8dcb64d88cee91b883ec684986afe357a` |
+
+The raw portfolio and simulation digests were
+`b9f2e0f3d1b5f04da06f9b9088cb5b5f3dea6e394b32de434291d77bf4d3d80d`
+and `7c82f65d236d95f8300225deda2bdb8c3124ae37fa47bda8b2b92e8747c8f448`.
+Focused report regressions also check CSV escaping for quotes, commas,
+newlines and Unicode, exact signed zero/edge float formatting, odd path
+blocks, repeatable immutable snapshots, and exact gzip headers and payloads.
+
+
+### Same calculation, lean output configuration
+
+The bounded source CCS-containing swap route also honours native ORE's
+optional report transport. For one combined exposure/XVA run, retain the
+active `npv`, `simulation` and `xva` analytics, `cva=Y`,
+`exposureProfiles=Y` and `exposureProfilesByTrade=Y`. Select only the summary
+outputs with these changes in `ore.xml`:
+
+- `npv/additionalResults=N`, `cashflow/active=N`;
+- omit or empty `simulation/cubeFile` and
+  `simulation/aggregationScenarioDataFileName`;
+- omit or empty `xva/cubeFile`, `xva/scenarioFile`,
+  `xva/rawCubeOutputFile` and `xva/netCubeOutputFile`.
+
+The in-memory path calculation, netting, native float32 mark storage, all
+path ranks and CVA are unchanged. In ORE C++ `oreapp.cpp` enables
+`writeCube` for a nonempty `simulation/cubeFile`; `XvaAnalytic` returns both
+simulation cube and scenario data under that switch. The aggregation name
+alone is not an independent write switch. If the cube is requested and the
+aggregation name omitted, ORE uses `scenariodata.csv.gz`. The raw and net
+CSV selectors are independent. A supplied XVA file reference must still
+match the selected simulation output in this bounded adapter; XVA-only
+file loading is not implemented by this route. The manifest explicitly
+records omitted reports as `NOT_REQUESTED` and confirms in-memory simulation
+completed. No unrequested large transport is prepared or serialized.
+
+On the identical 84-trade, five-currency, 2,048-path, 243-date source, the
+lean configuration at exact `5c335cd` produced:
+
+| Workload | Wall time | Peak RSS | Output bytes |
+| --- | ---: | ---: | ---: |
+| Optimized full publication (`bf95a3f`) | 35.099 s | 1.356 GiB | 2,425,042,232 |
+| Lean source output (`5c335cd`) | **14.325 s** | **1.342 GiB** | **1,688,122** |
+
+A separate lean run at `6a73ccb` took 13.905 s and produced exactly the same
+103 file hashes, including its manifest, as the corrected `5c335cd` run.
+Only the `ore.xml` report controls differed from the full source; all 12 other
+raw input hashes were unchanged. All 101 retained financial files were
+byte-identical to the full output: NPV, XVA, all 84 trade and five netting-set
+exposure profiles (including global EPE/ENE/PFE), and ten small native inactive
+CSA side reports. ORE's individual exposure publication includes those side
+reports; they are not large scenario dumps. Both CLI runs exited zero and
+both manifests were complete. The output count also includes log/manifest.
+The lean runtime is a different **output workload**, not an equal-output
+valuation speedup; it retains the same calibrated paths and global profiles.
+
+After integrating the exact binary32 exposure aggregation optimization (and
+separate opt-in compressed portfolio API), the same ordinary uncompressed
+lean source at `b511c9d` took **12.968 s** and **1.330 GiB** peak RSS. All
+103 output file hashes, including log/manifest, were identical to `5c335cd`;
+all raw source hashes were unchanged. This measures the existing source CLI,
+not the separate net-only compression mode.
 
 ## Bounded swap pricing and native precision storage
 

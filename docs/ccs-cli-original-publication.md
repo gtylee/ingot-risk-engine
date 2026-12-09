@@ -6,6 +6,11 @@ analytics. The deterministic and simulated markets are constructed from
 unchanged XML, quotes and historical fixings, not from saved ORE reports. The
 source adapter validates its supported inactive-CSA, CVA-only contract.
 
+The following is the original source-publication receipt. Current eligible
+swap books also support explicit [lean output controls](cli-compatibility.md#lean-ccs-containing-swap-reports)
+and optional CPU Torch forward evaluation. Those do not widen the original
+calibration, CSA or side-report acceptance scope.
+
 ## Raw-only exercise
 
 Stage the original Exposure CCS case's raw Input files and its referenced

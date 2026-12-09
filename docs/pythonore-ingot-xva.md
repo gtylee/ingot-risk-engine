@@ -34,21 +34,22 @@ The bounded original ORE Examples run inventories 398 pinned `ore*.xml` entrypoi
 
 ## Reproduce
 
-Use `/private/tmp/pythonore-venv/bin/python` with QuantLib 1.44 and no `INGOT_NATIVE_ORACLE` setting:
+Historical reproduction uses Python with QuantLib 1.44 and no `INGOT_NATIVE_ORACLE` setting. Set `ORE_SOURCE_ROOT` to the reviewed native checkout. The old XVA diagnostic and matrix reference lanes still expect the pinned external PythonORE source and environment at their configured locations; these commands document that historical comparison, not a portable default regression:
 
 ```bash
-env -u INGOT_NATIVE_ORACLE PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -B \
+env -u INGOT_NATIVE_ORACLE PYTHONPATH=src python -B \
   scripts/compare_pythonore_xva.py --paths 1024 --seed 53 \
-  --output /private/tmp/pythonore-ingot-xva.json
+  --output /tmp/pythonore-ingot-xva.json
 
-env -u INGOT_NATIVE_ORACLE /private/tmp/pythonore-venv/bin/python -B \
-  scripts/compare_pythonore.py --lane current \
-  --output /private/tmp/pythonore-six-current-xva-check.json
+env -u INGOT_NATIVE_ORACLE python -B \
+  scripts/compare_pythonore.py --lane current --pythonore-root /path/to/pinned/reference \
+  --pythonore-python "$(command -v python)" \
+  --output /tmp/pythonore-six-current-xva-check.json
 
-env -u INGOT_NATIVE_ORACLE /private/tmp/pythonore-venv/bin/python -B \
-  scripts/ore_example_inventory.py --output /private/tmp/ore-examples-inventory-xva.json
-env -u INGOT_NATIVE_ORACLE /private/tmp/pythonore-venv/bin/python -B \
-  scripts/run_ore_examples_fast.py --inventory /private/tmp/ore-examples-inventory-xva.json \
+env -u INGOT_NATIVE_ORACLE python -B \
+  scripts/ore_example_inventory.py --ore-root "$ORE_SOURCE_ROOT" --output /tmp/ore-examples-inventory-xva.json
+env -u INGOT_NATIVE_ORACLE python -B \
+  scripts/run_ore_examples_fast.py --ore-root "$ORE_SOURCE_ROOT" --python "$(command -v python)" --inventory /tmp/ore-examples-inventory-xva.json \
   --derive-pricing-only --compare-pythonore --timeout 90 \
-  --output /private/tmp/ore-examples-fast-xva.json
+  --output /tmp/ore-examples-fast-xva.json
 ```

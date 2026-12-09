@@ -8,7 +8,7 @@ from .domain.context import ValuationContext
 from .domain.native_analytics import (NativeScenarioConfiguration, NativeCreditConfiguration,
     NativeNettingCredit, NativeSensitivityConfiguration, NativeExposureResult, NativeXvaResult)
 from .market.native_recipe_types import DepositQuote, SwapRateQuote, NativeCurveRecipe, NativeCurveCalibration
-from .native_risk import native_zero_node_factor, native_quote_factor
+from .risk_factors.native_keys import native_zero_node_factor, native_quote_factor
 from .domain.trades import CapFloorTrade, FXForward, Swap, SwapLeg
 from .domain.equity_option import EquityOptionContract
 from .products.bond_terms import BondContract, BondCreditTerms, BondPrice
@@ -25,12 +25,16 @@ from .market.native_product_inputs import (
     NativeCallableBondModelSelection, NativeConvertibleSettings,
 )
 from .market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
+from .portfolio_compression import (
+    CompressedPortfolio, CompressedAnalyticsRequest, CompressedAnalyticsResult, prepare_compressed_portfolio,
+)
 
 __all__ = [
     "AnalyticsRequest", "AnalyticsResult", "AnalyticsSelection", "CapFloorTrade",
     "DatedCurve", "FXForward", "MarketConfiguration", "MarketInputs",
     "ModelConfiguration", "Portfolio", "Swap", "SwapLeg", "ValuationContext",
-    "ValuationSettings", "run",
+    "ValuationSettings", "run", "CompressedPortfolio", "CompressedAnalyticsRequest",
+    "CompressedAnalyticsResult", "prepare_compressed_portfolio",
     "NativeScenarioConfiguration", "NativeCreditConfiguration", "NativeNettingCredit",
     "NativeSensitivityConfiguration", "NativeExposureResult", "NativeXvaResult",
     "DepositQuote", "SwapRateQuote", "NativeCurveRecipe", "NativeCurveCalibration",

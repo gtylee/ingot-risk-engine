@@ -1,6 +1,9 @@
 """Original Exposure cap/floor pricing diagnostic; saved outputs are not inputs."""
 
 from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
+from tests.fixtures.capfloor_comparisons import (
+    assert_capfloor_checkpoint_npvs, capfloor_npv_rounding_atol,
+)
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -100,19 +103,38 @@ def test_source_fixing_pin_fails_closed(tmp_path):
         _source_fixings(replace(case, source_paths=tuple(paths)))
 
 
-def test_capfloor_pricing_reuses_the_resolved_role_objects(monkeypatch):
-    if not ORE.exists():
-        pytest.skip('pinned original Exposure snapshot unavailable')
-    case = read_raw_usd_capfloor_case(ORE)
+def test_capfloor_pricing_reuses_the_resolved_role_objects(monkeypatch, source_context, result):
+    case, assembly = source_context
     import ingot.adapters.ore_exposure_market as market_module
 
     def unexpected_rebuild(*_args, **_kwargs):
         raise AssertionError('pricing rebuilt a market already present in the assembly')
 
     monkeypatch.setattr(market_module, 'read_raw_usd_capfloor_case', unexpected_rebuild)
-    assembly = assemble_exposure_market(ORE, capfloor_case=case)
-    result = price_original_exposure_capfloors(ORE, case=case, assembly=assembly)
-    assert result.spot_usd_per_eur == pytest.approx(
-        assembly.available_fx_spots['FX/EUR/USD'], abs=0)
-    assert tuple(trade.usd_npv for trade in result.trades) == pytest.approx(
-        (-33040.494948997621, 17982.499505528165, 15057.995443469454), abs=1e-10)
+    monkeypatch.setattr(market_module, 'assemble_exposure_market', unexpected_rebuild)
+    reused = price_original_exposure_capfloors(ORE, case=case, assembly=assembly)
+    assert reused.spot_usd_per_eur == assembly.available_fx_spots['FX/EUR/USD']
+    # Exact within-process equality of all optionlet prices, source hashes,
+    # and economics verifies reuse without comparing libm's last bits
+    # against a different platform.
+    assert reused == result
+    assert_capfloor_checkpoint_npvs(reused.trades)
+
+
+def test_capfloor_rounding_budget_accepts_linux_only_at_sub_report_precision():
+    from math import ulp
+
+    # Actual CI #8 residuals, with independently computed gross PVs
+    # from the original pinned source (43/43/86 optionlets).
+    cases = (
+        (-33040.494948997621, -33040.49494899786, 33040.49494899762),
+        (17982.499505528165, 17982.499505528052, 17982.499505528165),
+        (15057.995443469454, 15057.995443469805, 51022.99445452578),
+    )
+    for expected, linux, gross in cases:
+        assert abs(linux - expected) > 1e-10
+        assert abs(linux - expected) <= capfloor_npv_rounding_atol(gross)
+        assert capfloor_npv_rounding_atol(gross) == 64 * ulp(gross)
+    assert capfloor_npv_rounding_atol(1.0) == 1e-10
+    assert capfloor_npv_rounding_atol(1e12) == 1e-9
+    assert capfloor_npv_rounding_atol(cases[-1][-1]) < 5e-10

@@ -14,7 +14,9 @@
 Each lane must be checked out at its exact full hash. The default run compares six supported single-swap fixtures: `minimal_eur_swap`, `eur_ois_bootstrap`, and the four `validation/swap_*` cases. Add `--case` to select cases. Run the pinned Python 3.12.13 / QuantLib 1.44 environment with:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python scripts/compare_pythonore.py --lane current
+PYTHONPATH=src python scripts/compare_pythonore.py --lane current \
+  --pythonore-root /path/to/pinned/reference \
+  --pythonore-python "$(command -v python)"
 ```
 
 For every engine, the runner stages a fresh raw `Input/` tree, rejects symlinks and path escapes, resolves declared setup and active-analytic file dependencies, and hashes the staged inputs. It hashes effective importable source files (including untracked files), runner, contracts, adapters, outputs, commits, dirty status, commands, dependencies, and runtime settings. Python virtual-environment interpreter paths are preserved instead of resolved through their symlinks. Native ORE is never invoked; generated or expected outputs never enter runtime inputs.
@@ -71,4 +73,4 @@ The seven unresolved imported files are each marked `export-ignore` in `.gitattr
 
 ## Test results
 
-Using `/private/tmp/pythonore-venv/bin/python` (Python 3.12.13, QuantLib 1.44) with `INGOT_NATIVE_ORACLE` unset, the final full suite passed: **134 passed, 11 native tests skipped**. The hardened current lane again passed all six single swaps and 261 cashflow rows; the historical minimal EUR lane passed 60 rows. No C++ ORE run was performed. Calibration, CSA integration, native parity, and end-to-end XML pricing performance remain outside this harness.
+Using `python` (Python 3.12.13, QuantLib 1.44) with `INGOT_NATIVE_ORACLE` unset, the final full suite passed: **134 passed, 11 native tests skipped**. The hardened current lane again passed all six single swaps and 261 cashflow rows; the historical minimal EUR lane passed 60 rows. No C++ ORE run was performed. Calibration, CSA integration, native parity, and end-to-end XML pricing performance remain outside this harness.

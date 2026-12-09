@@ -551,3 +551,18 @@ and only an absent direct pair allows an unambiguous configured cross.
 Deterministic and stochastic FX simulations now share that initialized
 traded rate. Opt-in native tests independently reproduce both the raw
 stress boundary and time-zero local/reporting NPVs.
+
+### Portable implied-normal-volatility checkpoint
+
+Linux CI #8 (`b43a8ea`) observed 0.01357075823102173 versus the stored
+0.013570758226 flat normal par volatility on the same source cap helper;
+the earlier Mac recomputation gave 0.013570758229102845 (largest of its
+60 comparisons; the next discrepancy was 5.75e-13). The implied-volatility
+helper uses the existing native NewtonSafe solver with 1e-6 x-accuracy,
+not an exact symbolic inverse. The source-recorded quotes have twelve
+decimal places. The portable base-vol check permits ten last printed
+quanta (absolute 1e-11, zero relative tolerance), equivalent to 1e-7 vol
+basis points and ten million times tighter than the source one-bp shift.
+Every original raw/par axis and source checksum, matrix condition and
+linear residual, and all 148 independent cap/floor par delta rows at
+money-report rounding remain checked. No model/solver/output change.

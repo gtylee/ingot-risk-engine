@@ -416,7 +416,7 @@ def test_shared_fx_fixing_keeps_each_trade_reset_principal_and_coupon_amount():
 
 def test_source_ccs_asof_rate_and_fx_fixing_forecast_then_update_not_freeze():
     from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
-    from ingot.scenario_pricing.ccs_lgm import _backfilled_rates,_backfilled_fx,_coupon_rate,_reset_quote
+    from ingot.scenario_pricing.ccs_lgm_cashflows import CcsPathCashflows
     market=_market()
     original=_book()
     contract=original.contracts[0]
@@ -435,8 +435,9 @@ def test_source_ccs_asof_rate_and_fx_fixing_forecast_then_update_not_freeze():
     projected=build_lgm_ccs_path_bindings(book,market,**kwargs,observed_fixings={},observed_fx_fixings={})
     assert next(iter(observed.index_backfills.values())).update_date==DATES[1]
     assert next(iter(observed.fx_reset_backfills.values())).update_date==DATES[1]
-    np.testing.assert_array_equal(_coupon_rate(float_coupon,ASOF,observed,_backfilled_rates(observed)),[.99,.99])
-    np.testing.assert_array_equal(_reset_quote(reset,ASOF,observed,_backfilled_fx(observed)),[1.9,1.9])
+    evaluator=CcsPathCashflows(observed)
+    np.testing.assert_array_equal(evaluator.coupon_rate(float_coupon,ASOF,evaluator.backfilled_rates()),[.99,.99])
+    np.testing.assert_array_equal(evaluator.reset_quote(reset,ASOF,evaluator.backfilled_fx()),[1.9,1.9])
     assert not np.array_equal(price_ccs_lgm_marks(observed).marks["CCS-ANALYTIC"][0],
                               price_ccs_lgm_marks(projected).marks["CCS-ANALYTIC"][0])
     np.testing.assert_array_equal(price_ccs_lgm_marks(observed).marks["CCS-ANALYTIC"][1:],
@@ -444,22 +445,21 @@ def test_source_ccs_asof_rate_and_fx_fixing_forecast_then_update_not_freeze():
 
 
 def test_vector_fx_reset_preserves_scalar_orientation_and_rejects_bad_quotes(monkeypatch):
-    from ingot.scenario_pricing import ccs_lgm
-    from types import SimpleNamespace
+    from ingot.scenario_pricing.ccs_lgm_cashflows import CcsPathCashflows
     market = _market()
     reset = _book().contracts[0].coupons[0].reset_notional
-    bindings = SimpleNamespace(market=market)
+    evaluator = CcsPathCashflows(_bindings(_book(), market))
     count = len(market.paths.path_ids)
     quote = np.linspace(.8, 1.4, count)
-    monkeypatch.setattr(ccs_lgm, "_reset_quote", lambda *args: quote)
+    monkeypatch.setattr(CcsPathCashflows, "reset_quote", lambda *args: quote)
     for oriented in (reset, replace(reset, fx_base_currency="USD", fx_quote_currency="EUR")):
-        actual = ccs_lgm._reset_notional(oriented, "EUR", DATES[1], None, bindings, {})
+        actual = evaluator.reset_notional(oriented, "EUR", DATES[1], None, {})
         expected = np.asarray([oriented.amount(float(x)) for x in quote])
         np.testing.assert_array_equal(actual, expected)
     for invalid in (0., -1., np.nan, np.inf):
         quote[0] = invalid
         with pytest.raises(ValueError, match="finite and positive"):
-            ccs_lgm._reset_notional(reset, "EUR", DATES[1], None, bindings, {})
+            evaluator.reset_notional(reset, "EUR", DATES[1], None, {})
 
 
 def test_parent_bound_slices_preserve_actual_reset_marks_and_identity():
@@ -544,3 +544,90 @@ def test_batched_raw_native_storage_all_paths_and_global_pfe_with_odd_tail():
     assert default_swap_path_batch_size(84,243) == 2048
     assert default_swap_path_batch_size(1000,243) < 2048
     assert default_swap_path_batch_size(10**7,243) == 1
+
+
+def test_ccs_tensor_graph_retains_fixing_reset_and_contiguous_path_dependencies():
+    torch = pytest.importorskip("torch")
+    from contextlib import nullcontext
+    from ingot.numerical.backend import NumericalBackend
+    from ingot.scenario_pricing.ccs_lgm_torch import (
+        evaluate_torch_ccs_lgm_marks, price_torch_ccs_lgm_marks,
+    )
+
+    source = _market()
+    bound = _bindings(_book(), source)
+
+    class TensorMarket:
+        """Test all CCS product dependencies, not a raw ORE market graph."""
+        def __init__(self, shifts, path_start=0, path_stop=2):
+            self.source_market, self.paths = source, source.paths
+            self.measure_currency = source.measure_currency
+            self.backend = NumericalBackend.torch("cpu")
+            self.shifts = shifts
+            self.path_start, self.path_stop = path_start, path_stop
+            self.path_count = path_stop-path_start
+
+        def const(self, values):
+            return self.backend.array(np.array(values[self.path_start:self.path_stop],
+                                               dtype=np.float64, copy=True))
+
+        def reuse_bonds_by_row(self):
+            return nullcontext()
+
+        def conditional_bond(self, currency, valuation, maturity, *, curve=None):
+            base = self.const(source.conditional_bond(currency, valuation, maturity, curve=curve))
+            return base * torch.exp(-self.shifts[0] * ((maturity-valuation).days/365.))
+
+        def forward_rate(self, index, valuation, value, maturity, accrual):
+            # A distinct live projection shift, including ORE pseudo-fixing rows.
+            base = self.const(source.forward_rate(index, valuation,value,maturity,accrual))
+            return base + self.shifts[1]
+
+        def fx_spot(self, base, quote, valuation):
+            spot = self.const(source.fx_spot(base,quote,valuation))
+            direction = 1 if quote == self.measure_currency else -1
+            return spot * torch.exp(direction * self.shifts[2])
+
+        def fx_forward(self, base, quote, valuation, maturity):
+            return self.fx_spot(base,quote,valuation)*self.conditional_bond(
+                base,valuation,maturity)/self.conditional_bond(quote,valuation,maturity)
+
+        def fx_index_forward(self, base, quote, valuation, spot_date, fixing_value):
+            return self.fx_spot(base,quote,valuation)*(
+                self.conditional_bond(base,valuation,fixing_value) /
+                self.conditional_bond(base,valuation,spot_date))*(
+                self.conditional_bond(quote,valuation,spot_date) /
+                self.conditional_bond(quote,valuation,fixing_value))
+
+        def cashflow_mark(self, currency, amount, valuation, payment):
+            value=amount*self.conditional_bond(currency,valuation,payment)
+            return value if currency==self.measure_currency else value*self.fx_spot(
+                currency,self.measure_currency,valuation)
+
+    base = torch.zeros(3,dtype=torch.float64,requires_grad=True)
+    graph = evaluate_torch_ccs_lgm_marks(bound,TensorMarket(base))
+    primal = price_torch_ccs_lgm_marks(bound,TensorMarket(base))
+    native = price_ccs_lgm_marks(bound)
+    assert primal.identity==native.identity and primal.source_sha256==native.source_sha256
+    for trade in native.marks:
+        np.testing.assert_allclose(primal.marks[trade],native.marks[trade],atol=2e-10,rtol=1e-13)
+    objective = sum(value[:-1].sum() for value in graph.values())
+    (gradient,) = torch.autograd.grad(objective,base)
+    assert torch.isfinite(gradient).all() and (gradient.abs()>0).all()
+    def objective_at(values):
+        return sum(v[:-1].sum() for v in evaluate_torch_ccs_lgm_marks(bound,TensorMarket(values)).values())
+    h=1e-5
+    for i in range(3):
+        bump=torch.zeros_like(base);bump[i]=h
+        expected=(objective_at(bump)-objective_at(-bump))/(2*h)
+        torch.testing.assert_close(gradient[i],expected,atol=1e-4,rtol=1e-7)
+    # Recompute using a later date and a contiguous path slice; backfilled
+    # dependencies still come from the original earlier source update dates.
+    slab=evaluate_torch_ccs_lgm_marks(bound,TensorMarket(base,1,2),date_start=2,date_stop=4)
+    for trade,values in slab.items():
+        torch.testing.assert_close(values,graph[trade][2:4,1:2],rtol=0,atol=0)
+    with pytest.raises(ValueError,match="complete bound path axes"):
+        price_torch_ccs_lgm_marks(bound,TensorMarket(base,1,2))
+    bad=TensorMarket(base);bad.source_market=_market()
+    with pytest.raises(ValueError,match="exact bound source"):
+        evaluate_torch_ccs_lgm_marks(bound,bad)

@@ -2,10 +2,10 @@
 
 The unchanged `Examples/Exposure/Input/ore_fra.xml` source at ORE `bf423b2b` has four trades. The standalone diagnostic consumes its pinned source files, builds the previously accepted EUR1D/EUR6M and USD1D market curves, and produces 61 signed dated cashflows and EUR NPVs. It does not execute the `curves`, `simulation`, or `xva` analytics requested by the original run and does not write ORE reports.
 
-Run with the local checkout and QuantLib 1.44 environment:
+For this historical raw-only diagnostic use the checked-out source and QuantLib 1.44 environment; set `ORE_SOURCE_ROOT` to an isolated staged copy of the pinned native inputs:
 
 ```sh
-PYTHONPATH=src /private/tmp/pythonore-venv/bin/python -m ingot.products.exposure_fra_pricing /Users/gordonlee/Documents/Engine/Examples/Exposure/Input/ore_fra.xml
+PYTHONPATH=src python -m ingot.products.exposure_fra_pricing "$ORE_SOURCE_ROOT/Examples/Exposure/Input/ore_fra.xml"
 ```
 
 The FRA uses the source `QuantExt::IborFraCoupon` convention: six-month indexed Euribor fixing, the actual contractual accrual to the adjusted 2035 end date, payment at the 2016 start date, and settlement amount `N(F-K)tau/(1+F tau)`. An independently constructed QuantLib indexed coupon reproduces that amount to `1e-8`. The averaged overnight coupons use `AverageONIndexedCouponPricer`'s default Takada calculation, `log(P(start)/P(end))/tau + spread`, with the source 3M schedule. The fixed leg uses a 6M schedule and 30/360. The combined swap NPV equals its two separately listed legs within `1e-7` EUR; the independent forward/log-ratio checks have maximum residual `2.1e-15`.

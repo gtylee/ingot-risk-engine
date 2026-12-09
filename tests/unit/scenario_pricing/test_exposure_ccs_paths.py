@@ -3,6 +3,7 @@
 from tests.fixtures.test_source_roots import NATIVE_EXAMPLES, NATIVE_ROOT
 from datetime import date, timedelta
 from dataclasses import replace
+from math import ulp
 from pathlib import Path
 
 import numpy as np
@@ -161,6 +162,28 @@ def test_deterministic_report_population_reuses_bound_path_marks(setup, stochast
     assert "not converted to the original ORE scenario cube" in population.scenario_limitation
 
 
+def _closeout_rounding_atol(gross: float) -> float:
+    # Raw marks + gap payments - frozen VM is a subtraction of large
+    # values. The Linux residual was 0.5 ULP of the gross absolute terms
+    # (about EUR83.34m). Keep the original floor and a one-gross-ULP
+    # allowance, capped at EUR1.5e-8, not a relative tolerance on exposure.
+    return max(1e-9, min(1.5e-8, ulp(gross)))
+
+
+def test_closeout_rounding_allowance_is_bounded():
+    expected = -58437.86883246899
+    linux_actual = -58437.86883247644
+    gross = 83335437.60275118
+    assert abs(linux_actual - expected) > 1e-9
+    atol = _closeout_rounding_atol(gross)
+    assert atol == ulp(gross) < 1.5e-8
+    assert _closeout_rounding_atol(1.) == 1e-9
+    assert _closeout_rounding_atol(1e12) == 1.5e-8
+    np.testing.assert_allclose(linux_actual, expected, rtol=0, atol=atol)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(expected + 2e-8, expected, rtol=0, atol=atol)
+
+
 def test_original_ccs_path_values_feed_resolved_active_csa_closeout(zero_vol_path_values):
     setup, paths, values = zero_vol_path_values
     book, curves, projections, market, spot, _ = setup
@@ -182,16 +205,18 @@ def test_original_ccs_path_values_feed_resolved_active_csa_closeout(zero_vol_pat
     selected = tuple(i for i, assigned in enumerate(inputs.assignments.netting_sets)
                      if assigned == netting_set)
     close_row = values.dates.index(closeout)
-    expected = []
     for path in range(len(values.identity.path_ids)):
-        raw_mark = sum(inputs.marks.marks[i][path][close_row] for i in selected)
-        gap = sum(inputs.payments.amounts[payment][path]
-                  * numeraire.values[path][close_row]
-                  / numeraire.values[path][values.dates.index(payment_date)]
-                  for payment, payment_date in enumerate(inputs.payments.payment_dates)
-                  if default < payment_date <= closeout)
-        expected.append(raw_mark + gap - result.frozen_collateral[0][path])
-    np.testing.assert_allclose(result.raw_exposure[0], expected, rtol=0, atol=1e-9)
+        marks = tuple(inputs.marks.marks[i][path][close_row] for i in selected)
+        gap_payments = tuple(inputs.payments.amounts[payment][path]
+                             * numeraire.values[path][close_row]
+                             / numeraire.values[path][values.dates.index(payment_date)]
+                             for payment, payment_date in enumerate(inputs.payments.payment_dates)
+                             if default < payment_date <= closeout)
+        frozen = result.frozen_collateral[0][path]
+        expected = sum(marks) + sum(gap_payments) - frozen
+        gross = sum(abs(value) for value in (*marks, *gap_payments, frozen))
+        np.testing.assert_allclose(result.raw_exposure[0][path], expected, rtol=0,
+                                   atol=_closeout_rounding_atol(gross))
     assert any(abs(value) > 1e-8 for value in result.frozen_collateral[0])
     assert result.currency == "EUR"
     assert result.identity == values.identity

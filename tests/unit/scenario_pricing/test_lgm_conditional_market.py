@@ -687,3 +687,77 @@ def test_forward_and_fx_row_reuse_is_exact_bound_and_metadata_safe(monkeypatch):
         np.testing.assert_array_equal(market.forward_rate(*args), forward)
         assert calls.count("_forward_rate") == 3
     assert not market._row_vectors._entries and market._row_vectors._bytes == 0
+
+
+def test_ore_torch_frozen_market_preserves_source_moving_curve_clocks():
+    torch = pytest.importorskip('torch')
+    from ingot.scenario_pricing.ore_torch_market import OreTorchScenarioMarket
+
+    grid = ScenarioCurveGrid(('1M', '3M', '6M', '1Y', '2Y', '5Y', '10Y'),
+                             'LogLinear', 'FlatFwd', 'a' * 64)
+    market, _params, _views = _market_with_moving_grid(grid)
+    bound = OreTorchScenarioMarket(market)
+    assert bound.source_market is market and bound.paths is market.paths
+    assert bound.path_count == len(market.paths.path_ids)
+    with market.reuse_bonds_by_row(), bound.reuse_bonds_by_row(), torch.no_grad():
+        for value in DATES:
+            maturity = value + timedelta(days=95)
+            for code in market.spec.currencies:
+                expected = market.conditional_bond(code, value, maturity)
+                actual = bound.conditional_bond(code, value, maturity)
+                assert actual.dtype == torch.float64 and actual.device.type == 'cpu'
+                np.testing.assert_allclose(actual.numpy(), expected, rtol=2e-14, atol=2e-14)
+            expected = market.forward_rate('USD-LIBOR-3M', value, value, maturity, .25)
+            actual = bound.forward_rate('USD-LIBOR-3M', value, value, maturity, .25)
+            np.testing.assert_allclose(actual.numpy(), expected, rtol=2e-12, atol=2e-14)
+            for base, quote in (('USD','EUR'), ('EUR','USD')):
+                np.testing.assert_array_equal(bound.fx_spot(base, quote, value).numpy(),
+                                              market.fx_spot(base, quote, value))
+                np.testing.assert_allclose(bound.fx_forward(base, quote, value, maturity).numpy(),
+                    market.fx_forward(base, quote, value, maturity), rtol=2e-14, atol=2e-14)
+                np.testing.assert_allclose(bound.fx_index_forward(base, quote, value,
+                    value + timedelta(days=2), maturity).numpy(), market.fx_index_forward(
+                    base, quote, value, value + timedelta(days=2), maturity), rtol=2e-14, atol=2e-14)
+            np.testing.assert_allclose(bound.cashflow_mark('USD', 123456., value, maturity).numpy(),
+                market.cashflow_mark('USD', 123456., value, maturity), rtol=2e-14, atol=2e-9)
+    assert not bound._vectors and not bound._nodes
+
+
+def test_ore_torch_frozen_market_rejects_non_moving_curve_source():
+    pytest.importorskip('torch')
+    from ingot.errors import UnsupportedInputError
+    from ingot.scenario_pricing.ore_torch_market import OreTorchScenarioMarket
+    market, _params, _curves = _market()
+    with pytest.raises(UnsupportedInputError, match='moving-tenor'):
+        OreTorchScenarioMarket(market)
+
+
+def test_ore_torch_row_prefetch_matches_scalar_source_queries_on_path_slice():
+    torch = pytest.importorskip('torch')
+    from ingot.scenario_pricing.ore_torch_market import OreTorchScenarioMarket
+
+    grid = ScenarioCurveGrid(('1M', '3M', '6M', '1Y', '2Y', '5Y', '10Y'),
+                             'LogLinear', 'FlatFwd', 'b' * 64)
+    market, _params, _views = _market_with_moving_grid(grid)
+    bound = OreTorchScenarioMarket(market, path_start=1, path_stop=2)
+    assert bound.path_count == 1 and bound.paths is market.paths
+    curve = market.conditional_projection_curves['USD-LIBOR-3M']
+    day = DATES[1]
+    maturity = day + timedelta(days=95)
+    later = day + timedelta(days=190)
+    bonds = [('EUR', maturity, None), ('USD', maturity, None),
+             ('USD', maturity, curve), ('USD', later, curve), ('EUR', day, None)]
+    forwards = [('USD-LIBOR-3M', day + timedelta(days=2), maturity, .25),
+                ('USD-LIBOR-3M', maturity, later, .25)]
+    with bound.reuse_bonds_by_row(), torch.no_grad():
+        bound.prefetch_bonds(day, bonds)
+        bound.prefetch_forwards(day, forwards)
+        for currency, end, source in bonds:
+            expected = market.conditional_bond(currency, day, end, curve=source)[1:2]
+            actual = bound.conditional_bond(currency, day, end, curve=source)
+            np.testing.assert_allclose(actual.numpy(), expected, rtol=2e-14, atol=2e-14)
+        for index, start, end, accrual in forwards:
+            expected = market.forward_rate(index, day, start, end, accrual)[1:2]
+            actual = bound.forward_rate(index, day, start, end, accrual)
+            np.testing.assert_allclose(actual.numpy(), expected, rtol=2e-12, atol=2e-14)
+    assert not bound._vectors and not bound._nodes and not bound._coordinate_cache

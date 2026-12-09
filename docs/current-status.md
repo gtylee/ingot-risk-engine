@@ -1,13 +1,23 @@
 # Current capability and verification status
 
-**8 December 2026 · documentation snapshot `0de5f0a`**
+**9 December 2026 · locally verified candidate `5d535c6`**
 
-INGOT is a usable developer-stage Python engine with two distinct entry
-surfaces. Use the [native API](native-python-api.md) for typed in-memory
-requests, or the [ORE XML CLI](cli-compatibility.md) for source compatibility.
-Both share numerical components; the implemented source configurations and
-product/analytic combinations differ. Neither surface is a blanket promise
-of support for every product, convention, calibration or report.
+INGOT is a developer-stage Python pricing and risk engine. Choose the
+interface to match the calculation:
+
+| If you want to … | Start here |
+| --- | --- |
+| Price a typed portfolio or run the ordinary native swap analytics | [`ingot.run(AnalyticsRequest)`](native-python-api.md) |
+| Run an existing supported ORE input with its configured reports | [ORE XML CLI](cli-compatibility.md) |
+| Compute derivatives on explicit resolved inputs, with optional CPU Torch | [AAD APIs](aad-architecture.md) |
+| Run net-only XVA on a large eligible linear portfolio without constructing each trade's full cube | [`ingot.run(CompressedAnalyticsRequest)`](super-swap-compression.md) |
+
+These share financial components but have different validated capability
+boundaries. The optional tensor and compressed paths do not silently replace
+the ordinary dispatcher. The eleven original ORE acceptance results below
+remain historical, economically scoped comparisons, not fresh complete
+reruns at this candidate. The latest local engineering checkpoint is at the
+end of this page.
 
 ## How to read evidence
 
@@ -32,7 +42,7 @@ pricing input. See [validation infrastructure](validation-infrastructure.md).
 | Curve construction | Configured direct zero, discount/projection OIS/IBOR helpers, selected FRA, tenor-basis, FX-forward/basis and ratio recipes, credit and inflation curves for bounded sources. | Dated log-linear discount curves and typed deposit/swap quote recipes with named dependencies. |
 | Ordinary pricing | Selected fixed/term and overnight IRS, FRA, deliverable forwards, FX options, CCS including reset notionals, caps/floors/collars, swaption/callable and other named source slices; not all combinations. | Same reporting-currency fixed/term and overnight swaps; fixed/FRN, callable and convertible bonds and European equity options for selected deterministic contracts. |
 | Simulation | Source-fitted multi-currency LGM/FX, calibrated market roles, exact/moving implied curves and selected Sobol coordinates; scoped trailing-factor projections are identified. | Explicit caller-supplied single-currency term-swap LGM parameters and event-date grid, with distinct discount/projection curves and clocks. |
-| Conditional product marks | Named term IRS, averaged/compounded overnight, FRA, FX products, CCS and optionlet/exercise lanes; see actual composable subset below. | Fixed/term-IBOR indexed swap coupon path marks. No native non-swap XVA. |
+| Conditional product marks | Named term IRS, averaged/compounded overnight, FRA, FX products, CCS and optionlet/exercise lanes; see actual composable subset below. | Fixed/term-IBOR indexed swap coupon path marks in the ordinary request; the explicit multicurrency, AAD and compressed lanes below have separate scopes. |
 | Static credit / XVA | Source-bound survival/recovery, netting, once-deflated exposure, unilateral/bilateral CVA/DVA, and explicitly selected funding fields on represented routes. | Static bilateral uncollateralized CVA/DVA over exact netting-set credit configurations. |
 | Exercise | Original physical/cash European, Bermudan and supported American observation conventions, callable swap, source physical Bermudan broken coupons and penalties. | Deterministic selected callable/convertible bonds, not native swaption/XVA integration. |
 | Collateral / MPOR | Exact selected Symmetric predecessor/default-cube source reports and scoped active same/foreign-currency CSA diagnostics. | Lower-level typed cash margin/closeout components; not exposed as a complete native `run` CSA/MPOR workflow. |
@@ -43,6 +53,39 @@ the table. A contract and configured market must resolve their actual
 historical fixings, index/calendar/day-count, currency/FX roles, model and
 credit dependencies. An unsupported analytic can make an otherwise valid
 pricing request incomplete.
+
+## Optional tensor/AAD lanes (separate from the default dispatcher)
+
+| Verified opt-in capability | Scope / evidence |
+| --- | --- |
+| Deterministic NPV AAD | Shared float64 NumPy/Torch fixed/term-IBOR swaps, FRAs, deliverable FX forwards and Bachelier/shifted-Black optionlets on explicitly resolved inputs. |
+| Market-quote NPV AAD | Source-resolved deposit/swap bootstrap Jacobian and bounded implicit calibration adjoint, independently verified by full native quote rebootstrap. Not all helper families; the stochastic bridge below is separately scoped. |
+| Frozen-model stochastic XVA AAD | Local fixed/term-indexed swaps and deliverable FX forwards under explicit multi-currency LGM/FX dynamics, static bilateral credit, complete legal netting and domestic deflation. Physical built zero nodes and oriented FX spot leaves; no model/credit recalibration. |
+| Stochastic curve-quote risk | Implicit deposit/swap curve adjoint projects the fixed-model NPV/CVA/DVA physical node cotangents to raw quote units. FX spot leaves remain explicit; no joint model recalibration. |
+| Model-risk AAD | Regenerated ordered LGM/FX paths for native local swaps and deliverable FX forwards: alpha, kappa, sigma and interior correlation directions on fixed source curves, static credit and CRNs; separate resolved local normal/Black volatility-basket projections. No arbitrary ORE model basket or joint quote/model recalibration. |
+| Frozen policy kernels | Native collateral transfer masks and exact-date MPOR replay on typed already-netted marks; physical exercise payment replay on native stopping events. Stable-branch derivatives only, not switch risk or a combined heterogeneous graph. |
+| Source CCS physical risk | Explicit source-bound graph for the CCS partition, continuous-zero parallel curve shifts and modeled FX spot levels; frozen parameters, IR states, fixings and static credit. Separate from full XML dispatch and not the raw quote axis. |
+| Optional ORE XML Torch forward | Explicit `--scenario-backend torch-cpu` for eligible source-selected CCS-containing swap books with inactive CSA. Native report schemas, global PFE and storage conventions are preserved; no full-workflow AAD. |
+| Dense CPU stress | 1,000 mixed trades, five currencies, 2,048 paths and 243 dates. Existing block arithmetic forward-only objective harness 11.28s (786MiB peak), all three objectives × 22 Greeks 35.35s (897MiB peak) including preparation. No full raw cube, PFE, CSA, model calibration or ORE report timing. |
+
+See [optional AAD architecture](aad-architecture.md),
+[multicurrency source scope and native all-bump checks](aad-multicurrency-lgm.md)
+and [exact stress and benchmark provenance](aad-multicurrency-performance.md).
+These native synthetic source receipts are not new C++ ORE example
+comparisons or evidence of unrestricted original XML compatibility.
+
+## Optional net-only compressed execution
+
+The explicitly prepared [compressed portfolio and executable request](super-swap-compression.md)
+separate reusable contractual coefficients from model/market/scenario
+selection. Current execution supports local fixed/term-indexed IRS and plain
+deliverable FX forwards with native multicurrency LGM and static bilateral
+credit. Complete legal-net profiles and XVA avoid a full per-trade cube;
+individual trade drilldown uses the original event/path identity. Exact
+contractual coefficient aggregation changes summation order and therefore
+does not claim native ORE per-trade float32 cube/report equality. This is
+not automatic compression of ordinary `AnalyticsRequest`, XML, optional
+products, CSA/MPOR or a general alternative model implementation.
 
 ## The eleven original ORE acceptance goals
 
@@ -79,6 +122,9 @@ new combinations rather than simply replaying the accepted examples.
 | Independent source case | Observed result |
 | --- | --- |
 | 12-trade heterogeneous unsecured book (EUR/USD/GBP; IRS, plain/reset CCS, FX forwards, cap/collar, FRA, averaged/compounded ON) | [Actual original CLI](heterogeneous-exposure-marks.md) completes with 12 NPVs, 298 flows, 15,564 raw/3,891 net marks at 16 paths, 15 XVA rows matching native print precision. |
+| 14-trade optionlet/IRS and 12-trade FRA/overnight mixed books, five currencies, 128 paths | [Fresh paired cases](tough-capfloor-fra-books.md): all 17 and 15 XVA rows respectively match native print precision; optionlet, FRA and overnight variants retain their own exact source boundaries. |
+| 32 local/resettable CCS and IRS, five currencies, 512 paths | [Five-currency near-offset stress](nastier-five-currency-validation.md): 33 XVA rows byte-identical, net CVA €344,265.15 versus standalone gross €3,087,669.67; both complete requested analytics. |
+| 16 heterogeneous trades, five legal nets, four active CSAs, up to 128 paths | [Active mixed-CSA stress](active-mixed-csa-stress.md): 165,904 keyed raw marks in the largest case, profile max €0.01, all five net CVAs exact cents. Native trade allocation and collateral reports remain diagnostic/partial; exercise alongside active CSA still unsupported. |
 | 84-swap, 5-netting-set near-offset projection, 128 paths, monthly grid | [Stress projection](gross-offset-portfolio-stress.md): 2,602,068 reported raw marks, 154,885 net marks, all 89 XVA rows byte-identical at its tested baseline. |
 | 32-swap active CSA/MPOR, 5 currencies, 128-path EUR and 16-path GBP CSA variants | [Net CVA diagnostic](active-csa-mixed-swap-validation.md): €21,128.85 and €22,213.73 at native display precision respectively. Foreign collateral is converted along the selected scenario FX paths. Missing trade allocation/collateral side reports remain explicit. |
 | Three-currency market risk, five trades | [Multi-pair source risk](market-risk-additional-swaps.md): 120 raw, 137 par and 1,907 scenario rows exact, 144 par rates, 146 selected factor rows. |
@@ -94,6 +140,20 @@ above preserve their own explicit terms and distinguish static unsecured,
 active collateral diagnostic, and exercise-aware lanes. No result from a
 projection counts as acceptance of the full original stressed book.
 
+## Current performance options
+
+- The [matched full-publication benchmark](performance.md)
+  on 84 swaps, five currencies, 2,048 paths and 243 dates took 70.686s before
+  the report optimization and 35.099s afterwards; all 109 files were
+  byte-identical (2.425GB). A separately configured lean report run at
+  `b511c9d` took 12.968s, producing 103 files (1.69MB), all byte-identical to the
+  lean baseline. The expensive scenario calculation still runs. See the
+  [exact output controls](cli-compatibility.md#lean-ccs-containing-swap-reports).
+- The 100,000-trade synthetic [net-only compression benchmark](super-swap-compression.md)
+  took 4.476s for compilation plus evaluation with 0.555GiB peak RSS. This is
+  a different workload and output contract, not a measured speedup over a
+  fully uncompressed per-trade 100,000-trade run.
+
 ## Not yet a general ORE replacement
 
 - Full source-file analytics and report coverage for every configuration,
@@ -105,19 +165,26 @@ projection counts as acceptance of the full original stressed book.
   arbitrary inflation/credit/commodity/equity joint dynamics, and 14-currency
   modern source configuration coverage.
 - General native Python multi-currency calibration/XVA or bond/equity risk.
-  The file-based source lanes have broader tested features than the public
-  in-memory `AnalyticsRequest` route.
-- XVA Greeks, PyTorch/AAD and broad production performance/sign-off.
+  Explicit frozen LGM/FX and compressed native requests cover selected linear
+  portfolios; source-file routes have broader tested product/analytic combinations.
+- General stochastic quote/model/credit sensitivity, switching-policy or PFE
+  derivatives, combined collateral/exercise model adjoints, ORE XML AAD
+  dispatch and broad production performance/sign-off. Separately prepared
+  curve-quote, model-risk, CCS, and frozen-policy slices are documented above.
 
 ## Engineering checkpoint
 
-At exact `0de5f0a9acadf71504177cd5c4b0836ad3786024`, the 24-process unit suite
-passed 2,383 tests (1 skipped, no failures) in 132.023s plus 4.362s of
-collection, across 270 modules. The architecture gate reported zero current,
-new or stale findings. That is an exact candidate regression receipt, not a
-new 11-example native rerun. [Performance evidence](performance.md) records
-matched computation improvements with separately pinned commits and verifies
-unchanged numerical outputs; later candidate figures are identified there.
+At exact local engineering candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
+the portable 24-process unit suite passed **2,720 tests** (141 expected
+skips, no failures) across 300 modules: 136.924s execution plus 4.403s
+collection. The final `5d535c6` changes only the independent compression
+validator; all four validator tests passed separately. In the real CPU
+Torch environment 370 focused tests passed. The non-native integration
+gate passed six tests with 111 opt-in tests skipped. The architecture gate
+reported zero findings. These are local receipts; the hosted CI outcome
+for the final candidate is separate. No fresh eleven-example native run
+is implied. See [test instructions](parallel-unit-tests.md) and
+[performance evidence](performance.md) for explicit comparison scopes.
 
 For the corresponding calculations and constraints, use the
 [documentation index](README.md). For running the engine, start at the

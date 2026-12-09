@@ -283,12 +283,12 @@ def _build_capfloor(source: Path) -> OriginalCliReportBundle:
                    manifest.artifacts)
 
 
-def _build_ccs(source: Path) -> OriginalCliReportBundle:
+def _build_ccs(source: Path, *, scenario_backend: str = "numpy") -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.exposure_ccs_manifest import (
         build_original_exposure_ccs_cli_manifest,
     )
 
-    manifest = build_original_exposure_ccs_cli_manifest(source)
+    manifest = build_original_exposure_ccs_cli_manifest(source, scenario_backend=scenario_backend)
     return _bundle("exposure_ccs_original", source, manifest.requested_analytics,
                    manifest.reports, manifest.requested_artifacts_complete,
                    manifest.scope, manifest.artifacts)
@@ -367,7 +367,7 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 
 
 def build_original_cli_reports(
-    ore_xml: str | Path, capability: str,
+    ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
 ) -> OriginalCliReportBundle:
     """Build existing typed report bundles selected from raw ORE capabilities."""
     source = Path(ore_xml).resolve()
@@ -384,7 +384,12 @@ def build_original_cli_reports(
         "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
     }
     try:
-        bundle = builders[capability](source)
+        if scenario_backend == "numpy":
+            bundle = builders[capability](source)
+        elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
+            bundle = _build_ccs(source, scenario_backend=scenario_backend)
+        else:
+            raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
         from ingot.adapters.report_inputs.source_calibration_publication import attach_source_calibration_reports
 
         return attach_source_calibration_reports(bundle) if capability.startswith("exposure_") else bundle

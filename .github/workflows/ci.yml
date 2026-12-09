@@ -21,6 +21,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e '.[test]'
+      - name: Verify default install and NumPy-only AAD entry point
+        run: |
+          python -c 'import importlib.util, sys; import ingot; assert importlib.util.find_spec("torch") is None; assert "torch" not in sys.modules'
+          python examples/native_python_aad.py --numpy-only
       # Public pinned raw inputs and separately staged recorded reports.
       # No native executable or private PythonORE checkout in CI.
       - uses: actions/checkout@v4
@@ -54,6 +58,19 @@ jobs:
       - name: Check architecture boundaries
         run: python scripts/architecture/check_architecture.py
       - run: python scripts/run_unit_tests_parallel.py --shards 2 --output-dir /tmp/ingot-unit-shards tests/unit
+      - name: Archive unit test receipts and module logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-unit-receipts
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            /tmp/ingot-unit-shards/summary.json
+            /tmp/ingot-unit-shards/module-durations.json
+            /tmp/ingot-unit-shards/collection.log
+            /tmp/ingot-unit-shards/enumeration.txt
+            /tmp/ingot-unit-shards/module-*/pytest.log
 
   nonnative-integration:
     name: Non-native integration checks
@@ -100,3 +117,82 @@ jobs:
         env:
           INGOT_ORIGINAL_CLI_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_original_dispatch && '1' || '0' }}
         run: python scripts/run_unit_tests_parallel.py --shards 1 --output-dir /tmp/ingot-integration-shards tests/integration
+      - name: Archive integration test receipts and module logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-integration-receipts
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            /tmp/ingot-integration-shards/summary.json
+            /tmp/ingot-integration-shards/module-durations.json
+            /tmp/ingot-integration-shards/collection.log
+            /tmp/ingot-integration-shards/enumeration.txt
+            /tmp/ingot-integration-shards/module-*/pytest.log
+
+
+  cpu-torch-aad:
+    name: Optional CPU Torch AAD tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # Explicit CPU wheel, no CUDA runtime or GPU requirement. The normal
+      # fast-unit/integration jobs continue to install only the test extra.
+      - run: python -m pip install 'torch==2.7.1' --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e '.[test,aad]'
+      - name: Confirm CPU Torch and lazy ordinary imports
+        run: |
+          python -m pip check
+          python -c 'import sys; import ingot; assert "torch" not in sys.modules; import torch; assert torch.version.cuda is None; print(torch.__version__)'
+      # Reuse the pinned raw-source corpus for the explicitly selected ORE
+      # XML/Torch forward route; no native executable or oracle dumps.
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenSourceRisk/Engine
+          ref: 0b2fc17a0baa908f883808edb7b250f8c262d783
+          path: .ci-ore-source
+          persist-credentials: false
+          sparse-checkout: |
+            Examples/Input
+            Examples/Legacy/Example_51/Input
+            Examples/Legacy/Example_51/run.py
+            Examples/ore_examples_helper.py
+            Examples/MinimalSetup/Input
+            Examples/CurveBuilding/Input
+            Examples/Exposure/Input
+            Examples/ExposureWithCollateral/Input
+            Examples/MarketRisk/Input
+            Examples/Products/Input
+            OREData/test/input/yieldcurve/mm_future/before_ibor_start
+            Examples/CurveBuilding/ExpectedOutput/consistency/ois
+            Examples/Exposure/ExpectedOutput/fra
+            Examples/Legacy/Example_51/ExpectedOutput
+            Examples/MarketRisk/ExpectedOutput/Sensi
+            Examples/MarketRisk/ExpectedOutput/SMRC
+          sparse-checkout-cone-mode: false
+      - name: Stage verified source for optional Torch XML regression
+        run: |
+          python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
+          echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
+      - name: Run numerical and native typed AAD regression
+        run: |
+          python -m pytest -q --junitxml=/tmp/ingot-torch-aad.xml tests/unit/numerical tests/unit/domain/test_valuation_ir.py tests/unit/api/test_native_analytics.py tests/unit/products/test_bachelier_tails.py tests/unit/scenario_pricing/test_lgm_conditional_market.py tests/unit/scenario_pricing/test_lgm_exercise_paths.py tests/unit/scenario_pricing/test_ccs_lgm_path_pricing.py tests/unit/calibration/test_lgm.py tests/unit/simulation/test_cross_asset_lgm.py tests/unit/exposure/test_kernels.py tests/unit/exposure/test_compact_cube_storage.py tests/unit/exposure/test_pfe_rank.py tests/unit/test_ore_torch_source_cli.py tests/unit/scenario_pricing/test_frozen_exercise_aad.py tests/unit/exposure/test_exact_binary32_aggregation.py tests/unit/test_ore_source_lean_reports.py tests/unit/portfolio_compression
+          python examples/native_python_aad.py
+      - name: Archive CPU Torch test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-cpu-torch-receipt
+          retention-days: 7
+          if-no-files-found: warn
+          path: /tmp/ingot-torch-aad.xml
