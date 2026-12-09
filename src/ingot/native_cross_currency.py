@@ -18,7 +18,7 @@ from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.fx_spot import FxSpotQuote
 from ingot.market.native_inputs import MarketConfiguration, MarketInputs
 from ingot.native_scenarios import (
-    _bindings, _xva, build_native_lgm_market, native_exposure_from_marks,
+    _bindings, _xva, prepare_native_lgm_market, native_exposure_from_marks,
 )
 from ingot.scenario_pricing.lgm_fx import price_lgm_fx_forward
 from ingot.scenario_pricing.lgm_swap_paths import price_lgm_swap_path_marks
@@ -58,8 +58,8 @@ class CrossCurrencyLgmRequest:
             projection_curves=self.market_configuration.projection_curves)
 
 
-def resolve_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_overnight: bool = False):
-    """Generate native exact paths from the typed source; no oracle input."""
+def prepare_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_overnight: bool = False):
+    """Compile the complete source ledger and exact grid/role plan without simulation."""
     if not isinstance(request,CrossCurrencyLgmRequest):
         raise TypeError("typed CrossCurrencyLgmRequest required")
     swaps=tuple(t for t in request.portfolio.trades if isinstance(t,Swap))
@@ -75,13 +75,20 @@ def resolve_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_ove
             f.index is not None and f.fixing_date==asof and f.pay_date>asof for f in flows):
         raise UnsupportedAnalyticsError("cross-currency AAD requires observed today fixing or strictly future fixing")
     curves={c.curve_id:c.resolve(asof) for c in request.market.curves}
-    market,samples=build_native_lgm_market(request,flows,curves,
+    prepared=prepare_native_lgm_market(request,flows,curves,
         initial_fx_spots={factor.pair:spot.rate for factor,spot in
                           zip(request.model.fx_factors,request.spots,strict=True)},
         additional_payment_dates=tuple(t.maturity for t in forwards),
         overnight_coupons=book.overnight_coupons)
-    bindings=(_bindings(request,flows,market,overnight_coupons=book.overnight_coupons)
-              if flows or book.overnight_coupons else None)
+    return prepared,book,forwards
+
+
+def resolve_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_overnight: bool = False):
+    """Generate native exact paths from the typed source; no oracle input."""
+    prepared,book,forwards=prepare_cross_currency_source(request,allow_overnight=allow_overnight)
+    market,samples=prepared.generate()
+    bindings=(_bindings(request,book.term_cashflows,market,overnight_coupons=book.overnight_coupons)
+              if book.term_cashflows or book.overnight_coupons else None)
     return market,samples,bindings,forwards
 
 

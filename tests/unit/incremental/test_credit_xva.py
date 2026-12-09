@@ -10,7 +10,7 @@ from ingot.credit.curves import SurvivalProbabilityNodes
 from ingot.domain.analytics_request import Portfolio
 from ingot.domain.native_analytics import NativeCreditConfiguration
 from ingot.exposure import native as native_exposure
-from ingot import native_cross_currency, native_scenarios
+from ingot import native_cross_currency, native_lgm_generation
 from ingot.incremental import credit as incremental
 from tests.unit.numerical.test_lgm_cross_currency_aad import cross_request
 
@@ -47,7 +47,7 @@ def _count_calls(monkeypatch):
             return original(*args, **kwargs)
         monkeypatch.setattr(module, attribute, counted)
 
-    wrap(native_scenarios, "simulate_cross_asset_paths", "simulation")
+    wrap(native_lgm_generation, "simulate_cross_asset_paths", "simulation")
     wrap(native_cross_currency, "price_lgm_swap_path_marks", "swap")
     wrap(native_cross_currency, "price_lgm_fx_forward", "fx")
     wrap(native_cross_currency, "native_exposure_from_marks", "exposure")
