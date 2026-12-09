@@ -120,7 +120,11 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
     if "simulation" in active and "xva" in active:
         sim, xva = active["simulation"], active["xva"]
         cube_name = _optional_filename(sim.parameter("cubeFile"))
-        scenario_name = _optional_filename(sim.parameter("aggregationScenarioDataFileName"))
+        aggregation_name = _optional_filename(sim.parameter("aggregationScenarioDataFileName"))
+        # ORE's XvaAnalytic::writeCube returns both transport cubes when
+        # simulation/cubeFile is nonempty. The aggregation filename alone
+        # is only an output-name override, not a switch to write a cube.
+        scenario_name = (aggregation_name or "scenariodata.csv.gz") if cube_name else None
         raw_name = _optional_filename(xva.parameter("rawCubeOutputFile"))
         net_name = _optional_filename(xva.parameter("netCubeOutputFile"))
         # A configured XVA file reference is not a request to load from disk
@@ -153,17 +157,13 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                 try:
                     cube_text, scenario_text = stream_lgm_simulation_artifacts(
                         run.market_run.generated_paths, run.market_run.pricing_market,
-                        run.discounted_cube, assembly, include_cube=cube_name is not None,
-                        include_aggregation=scenario_name is not None)
+                        run.discounted_cube, assembly)
                 except (ValueError, RuntimeError, ArithmeticError) as exc:
                     block("simulation", "simulation", sim_files, str(exc))
                 else:
-                    if cube_name is not None:
-                        assert cube_text is not None
-                        publish("scenario_cube", "simulation", {cube_name: cube_text})
-                    if scenario_name is not None:
-                        assert scenario_text is not None
-                        publish("aggregation_scenario_data", "simulation", {scenario_name: scenario_text})
+                    assert cube_name is not None and scenario_name is not None
+                    publish("scenario_cube", "simulation", {cube_name: cube_text})
+                    publish("aggregation_scenario_data", "simulation", {scenario_name: scenario_text})
             else:
                 # The active analytic ran and was used for XVA; neither
                 # transport filename was selected. This is not a skipped run.

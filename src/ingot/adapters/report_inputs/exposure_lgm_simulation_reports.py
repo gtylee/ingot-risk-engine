@@ -97,8 +97,8 @@ def stream_lgm_simulation_artifacts(
     market: LgmScenarioMarket,
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
-    *, process=None, include_cube: bool = True, include_aggregation: bool = True,
-) -> tuple[ReportChunks | None, ReportChunks | None]:
+    *, process=None,
+) -> tuple[ReportChunks, ReportChunks]:
     """Bind source-selected LGM paths and serialize their native depth-one cube.
 
     A source-validated marginal supplies its resolved process metadata, since
@@ -119,12 +119,9 @@ def stream_lgm_simulation_artifacts(
             or process.seed != generated.stream_seed
             or process.day_counter != paths.grid.model_clock):
         raise ValueError("source LGM simulation reports require the complete configured sample axis")
-    cube_report = (gzip_report(stream_ore_serialized_cube(
-        cube, scenario_generator_xml=_generator_xml(raw, process)), compresslevel=1)
-        if include_cube else None)
-    aggregation = (stream_aggregation_scenario_data_report(_aggregation_values(market, raw))
-                   if include_aggregation else None)
-    return cube_report, aggregation
+    cube_report = stream_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
+    aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw))
+    return gzip_report(cube_report, compresslevel=1), aggregation
 
 
 def render_lgm_simulation_artifacts(
@@ -134,5 +131,4 @@ def render_lgm_simulation_artifacts(
     """Materialize source-bound reports for in-memory consumers."""
     stream, aggregation = stream_lgm_simulation_artifacts(
         generated, market, cube, assembly, process=process)
-    assert stream is not None and aggregation is not None
     return b"".join(stream.iter_bytes()), b"".join(aggregation.iter_bytes())

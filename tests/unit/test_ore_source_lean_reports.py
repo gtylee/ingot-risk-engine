@@ -35,7 +35,7 @@ def test_lean_source_omits_transport_but_retains_exact_summary_and_profiles(tmp_
     assert {"npv.csv", "xva.csv"} <= before.keys()
     assert any(name.startswith("exposure_trade_") for name in before)
     assert any(name.startswith("exposure_nettingset_") for name in before)
-    full_receipt, full_artifacts = _status(output)
+    _, full_artifacts = _status(output)
     assert all(full_artifacts[name]["status"] == "COMPLETE" for name in (
         "scenario_cube", "aggregation_scenario_data", "raw_npv_cube", "netting_cube"))
 
@@ -47,7 +47,8 @@ def test_lean_source_omits_transport_but_retains_exact_summary_and_profiles(tmp_
     sim = config.find("./Analytics/Analytic[@type='simulation']")
     xva = config.find("./Analytics/Analytic[@type='xva']")
     _remove(sim, "cubeFile")
-    sim.find("./Parameter[@name='aggregationScenarioDataFileName']").text = ""
+    # ORE's aggregation filename alone is only a name, not a writeCube switch.
+    sim.find("./Parameter[@name='aggregationScenarioDataFileName']").text = "scenariodata.csv.gz"
     xva.find("./Parameter[@name='cubeFile']").text = ""
     _remove(xva, "scenarioFile")
     _remove(xva, "rawCubeOutputFile")
@@ -77,17 +78,18 @@ def test_lean_source_omits_transport_but_retains_exact_summary_and_profiles(tmp_
     assert artifacts["scenario_in_memory"]["requested"] is True
     assert artifacts["cva_and_exposure"]["status"] == "COMPLETE"
 
-    # Individual native selectors also work independently: retain the
-    # scenario-data and net CSV, but not the sparse simulation or raw cube.
-    sim.find("./Parameter[@name='aggregationScenarioDataFileName']").text = "scenariodata.csv.gz"
+    # A configured simulation cube enables both sparse cube and scenario data;
+    # an empty aggregation name uses ORE's native default filename. Raw/net
+    # XVA output selectors are independent of this pair.
+    ET.SubElement(sim, "Parameter", name="cubeFile").text = "cube.csv.gz"
+    sim.find("./Parameter[@name='aggregationScenarioDataFileName']").text = ""
     xva.find("./Parameter[@name='netCubeOutputFile']").text = "netcube.csv"
     config.write(source)
     assert main([str(source)]) == 0
     partial = _outputs(output)
-    assert partial.keys() == lean.keys() | {"scenariodata.csv.gz", "netcube.csv"}
+    assert partial.keys() == lean.keys() | {"cube.csv.gz", "scenariodata.csv.gz", "netcube.csv"}
     assert all(partial[name] == before[name] for name in partial.keys() - _RECEIPTS)
     _, artifacts = _status(output)
-    for selected in ("aggregation_scenario_data", "netting_cube"):
+    for selected in ("scenario_cube", "aggregation_scenario_data", "netting_cube"):
         assert artifacts[selected]["status"] == "COMPLETE"
-    for omitted in ("scenario_cube", "raw_npv_cube"):
-        assert artifacts[omitted]["status"] == "NOT_REQUESTED"
+    assert artifacts["raw_npv_cube"]["status"] == "NOT_REQUESTED"
