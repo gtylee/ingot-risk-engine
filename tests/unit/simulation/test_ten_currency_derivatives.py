@@ -9,7 +9,7 @@ import pytest
 import QuantLib as ql
 
 from ingot import (DatedCurve, MarketInputs, MarketConfiguration, ModelConfiguration,
-                   Portfolio, Swap, SwapLeg, NativeScenarioConfiguration, NativeNettingCredit,
+                   Portfolio, Swap, SwapLeg, FXForward, NativeScenarioConfiguration, NativeNettingCredit,
                    NativeCreditConfiguration, ValuationContext, IndexConventionRegistry,
                    IndexOverrideSpec)
 from ingot.credit import HazardRateNodes
@@ -68,7 +68,7 @@ def _index(code,overnight,handle):
     return ql.OvernightIndex("independent-"+code,0,ccy,cal,dc,handle)
 
 
-def request(paths=4,zero=False,overnight=True):
+def request(paths=4,zero=False,overnight=True,forwards=False):
     curves=[]; trades=[]; projections={}; discounts={}
     for i,code in enumerate(CODES):
         discounts[code]=f"disc-{code}"
@@ -88,6 +88,11 @@ def request(paths=4,zero=False,overnight=True):
                   SwapLeg(payer=False,leg_type="float",index=name,spread=.001,
                           fixing_days_explicit=False,**common))
             trades.append(Swap(name,"cp","net",legs))
+    if forwards:
+        trades.extend((
+            FXForward("cad-fx","cp","net",END,"USD",800000.,"CAD",1081000.),
+            FXForward("cross-fx","cp","net",END,"SGD",500000.,"HKD",2900000.),
+        ))
     rate_params={c:LGMParams.constant(0. if zero else .01,.03,model_reference_date=ASOF,
                                     model_day_counter="ACT/365F",provenance="manual-test") for c in CODES}
     factors=tuple(FxLgmFactor(c,"CAD",(),(0. if zero else .1,)) for c in CODES[1:])
@@ -166,7 +171,14 @@ def _ccs(req):
 
 
 def test_ten_currency_resettable_cross_foreign_shared_path_and_exact_observation():
-    req=request(overnight=False)
+    req=request(paths=8,forwards=True)
+    first_credit=req.credit.netting_sets[0]
+    second_credit=replace(first_credit,netting_set="second",counterparty="cp2",
+                          counterparty_curve=replace(first_credit.counterparty_curve,obligor="cp2"))
+    req=replace(req,portfolio=Portfolio(tuple(
+        replace(t,netting_set="second",counterparty="cp2") if i%2 else t
+        for i,t in enumerate(req.portfolio.trades))),
+        credit=NativeCreditConfiguration((first_credit,second_credit)))
     comp=_ccs(req)
     market,marks,ccs=resolve_native_ccs_composition(comp)
     from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_paths
@@ -218,7 +230,8 @@ def test_ten_currency_resettable_cross_foreign_shared_path_and_exact_observation
     assert np.all(marks["reset-0"][-1]==0)
     paths,exposure,xva=run_native_ccs_composition(comp)
     assert paths.identity==market.paths.identity and xva.cva>=0
-    assert exposure.raw_cube.marks.array.shape==(12,req.scenario.path_count,len(dates))
+    assert set(xva.by_netting_set)=={"net","second"}
+    assert exposure.raw_cube.marks.array.shape==(24,req.scenario.path_count,len(dates))
     for i,assignment in enumerate(comp.assignments):
         np.testing.assert_array_equal(exposure.raw_cube.marks.array[i],marks[assignment.trade_id].T)
     assert all(p.update_date==key[1] for key,p in ccs.fx_reset_backfills.items())
