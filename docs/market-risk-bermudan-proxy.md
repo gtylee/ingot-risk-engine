@@ -117,3 +117,84 @@ Reproduce in a development environment with QuantLib and NumPy:
 ```sh
 PYTHONPATH=src python scripts/benchmark_bermudan_proxy.py --sizes 2000 10000 --output /tmp/bermudan-proxy.json
 ```
+
+## Retrospective lower-budget sweep (not a fresh validation)
+
+Reconstructed the original 10k physical source and both fit folds once; all
+three source digests, fitted radii, explicit base and previously reported
+VaR/ES values match exactly. Repricing the full reference again took
+202.148 s. The frozen memo contains the original row levels, exact losses,
+quadratic/cubic predictions and stress-envelope decisions. It permits rapid
+replay of selection policies: selectors receive the exact values of only
+explicitly requested IDs; actual excluded losses and membership are checked
+after selection. Replay speed is **not** live pricing speed.
+
+155 mandatory exact scenarios include all six explicit stresses; therefore
+0.5% and 1% total repricing are infeasible with the unchanged safety policy.
+The equal-weight 99% ES uses the worst 100 losses and the distinct left-VaR
+boundary makes 101 true tail IDs. The 99.9% equivalents are 10 and 11.
+Mandatory rows overlap 7 / 4 true tail IDs, respectively. Even omniscient
+selection would need at least 249 total exact rows to cover both tails
+(including all mandatory scenarios), and 162 for 99.9% alone.
+
+| Frozen cubic strategy | Total exact | 99% VaR / ES error | 99.9% VaR / ES error | True 99% / 99.9% IDs exact | Worst excluded loss |
+|---|---:|---:|---:|---:|---:|
+| Simple proxy rank (99.9% only) | 175 (1.75%) | EUR 569 / 700 | EUR 0 / 0 | 27/101, 11/11 | EUR 25,064.26 |
+| Independent 250-budget interval passes, shared exact union | 303 (3.03%) | EUR 8.60 / 6.36 | EUR 0 / 0 | 99/101, 11/11 | EUR 21,054.62 |
+| Simple shared proxy rank | 400 (4%) | EUR 3.97 / 2.70 | EUR 0 / 0 | 100/101, 11/11 | EUR 20,963.30 |
+| Simple shared proxy rank | 500 (5%) | EUR 0 / 0 | EUR 0 / 0 | 101/101, 11/11 | EUR 19,315.10 |
+
+The true VaR boundaries are EUR 20,692.86 and 25,939.16. At 175 exact rows,
+the excluded maximum is below the 99.9% boundary; that confidence is
+recovered completely. At 303 and 400 the 99% metric error is tiny but
+excluded actual losses still exceed the true 99% boundary. They must not be
+described as complete exact-tail membership. At 500 both empirical values
+and all true membership match on this sample. None is certified; the
+cubic residual intervals have 38 observed contradictions in each of these
+strategies. No mandatory stress is missed.
+
+Quadratic at 225 total with 16-row 99% refinement obtains deceptively
+small 99% VaR/ES error (EUR 0.09 / 18.79), but only 46/101 true tail IDs
+are priced and excluded actual loss reaches EUR 28,940.05. This is why
+observed metric error alone cannot determine a defensible operating point.
+Quadratic simple 500 gets 99% errors EUR 3.97 / 3.62 but misses one true
+tail; it required the original 655 to recover both exact tails. Cubic
+complexity is useful at the lower budget.
+
+Per-row average exact valuation cost suggests 3.54 / 6.13 / 8.09 / 10.11 s
+for the four cubic strategies, excluding selection overhead (not measured
+fresh-price timings). Cold fit adds approximately 10.6 s for this
+unchanged book and source.
+
+**Predeclared candidates for future independent validation:**
+1. For 99.9% only, cubic + all mandatory exceptions + highest proxy losses
+   up to 175 total for 10k scenarios. Do not use these risk results at 99%.
+2. For both levels, cubic + independently budget each 99% and 99.9% interval
+   pass at 250 total (128-row callback slab), share exact values and report
+   their union. On this replay it was 303; with 155 mandatory rows the
+   unconditional upper count is 345. This is not a guarantee of a fixed
+   303-row budget on a different holdout.
+3. Simpler fixed-budget fallback candidate: cubic shared top rank at 400
+   (approximation) or 500 (observed exact sample recovery, not assurance).
+
+If mandatory rows exceed a stated budget, fail closed/increase the budget
+rather than waive stresses. On an independent scenario draw, report the
+predeclared candidate's actual unique count and cold/warm timings, all four
+relative and monetary errors, excluded maximum and tail membership; use
+<=0.1% relative error as a research acceptance target, not a bound.
+Fully exact fallback remains mandatory for certification. These strategies
+are selected retrospectively, and the current replay cannot independently
+validate them.
+
+Full compressed sweep receipt:
+[benchmark-results/bermudan-budget-sweep.json.gz](benchmark-results/bermudan-budget-sweep.json.gz).
+It contains every tested budget (including finer 160–300 steps), model and
+strategy, actual unique exact count, exact-tail coverage, inferred tail
+precision, worst excluded loss, contradictions and estimated valuation cost.
+The memo is a reproducible scratch artifact; SHA-256
+`d5242ce98d5b9797765882d2c93b0a997ae821e2aa81aed062cf9c34a737e578`.
+Regenerate the frozen memo from the original source recipe if absent:
+
+```sh
+PYTHONPATH=src python scripts/benchmark_bermudan_budget_sweep.py --memo /tmp/bermudan-frozen.npz --output /tmp/bermudan-budget-sweep.json
+```
