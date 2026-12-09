@@ -63,7 +63,7 @@ def resolve_cross_currency_source(request: CrossCurrencyLgmRequest):
         raise TypeError("typed CrossCurrencyLgmRequest required")
     swaps=tuple(t for t in request.portfolio.trades if isinstance(t,Swap))
     forwards=tuple(t for t in request.portfolio.trades if isinstance(t,FXForward))
-    flows=compile_native_swap_cashflows(swaps,request.settings)
+    flows=compile_native_swap_cashflows(swaps, request.settings, request.market.index_conventions)
     asof=request.context.asof
     if (not any(f.pay_date>asof for f in flows) and not any(t.maturity>asof for t in forwards)):
         raise UnsupportedAnalyticsError("cross-currency LGM requires live contractual payments")

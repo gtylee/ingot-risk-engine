@@ -39,7 +39,7 @@ class SwapLegInput:
         if not isinstance(self.terms, ScheduleTerms):
             raise TypeError("resolved swap schedule terms are required")
         if self.terms.index_name is not None:
-            convention = resolve_index(self.terms.index_name)
+            convention = resolve_index(self.terms.index_name, override=self.terms.index_override)
             if convention.currency != currency:
                 raise ValueError("swap leg currency does not match its configured index")
         overrides = tuple((day, float(rate)) for day, rate in self.historical_overrides)
@@ -139,9 +139,9 @@ class PreparedSwapLegGeometry:
         if not isinstance(self.terms, ScheduleTerms):
             raise TypeError("prepared coupon geometry requires ScheduleTerms")
         terms = self.terms
-        index = resolve_index(terms.index_name) if terms.index_name else None
+        index = resolve_index(terms.index_name, override=terms.index_override) if terms.index_name else None
         if index is not None and index.overnight:
-            terms = replace(terms, index_name=None, fixed_rate=0.0)
+            terms = replace(terms, index_name=None, fixed_rate=0.0, index_override=None)
         object.__setattr__(self, "coupons", compile_schedule(terms))
 
     def require_matching_terms(self, terms: ScheduleTerms) -> None:
@@ -176,7 +176,7 @@ def evaluate_ore_swap_leg(
     terms = leg.terms
     if discount_curve.reference_date != asof or discount_curve.source_identity == "":
         raise ValueError("dated discount curve at valuation date is required")
-    index = resolve_index(terms.index_name) if terms.index_name else None
+    index = resolve_index(terms.index_name, override=terms.index_override) if terms.index_name else None
     if index is not None and index.currency != leg.currency:
         raise ValueError("swap leg currency does not match its index convention")
     projection_curve = projection_curves.get(terms.index_name) if index is not None else None
@@ -242,7 +242,8 @@ def evaluate_ore_swap_leg(
                     coupon.accrual_start, coupon.accrual_end, coupon.payment_date,
                     economic_terms.notional, economic_terms.spread,
                     _floating_day_count(terms.coupon_day_count),
-                    index_name=index_name, fixing_days=terms.fixing_days), context)
+                    index_name=index_name, fixing_days=terms.fixing_days,
+                    index_override=terms.index_override), context)
                 for coupon, economic_terms in zip(selected_coupons, selected_terms, strict=True))
             evaluation_values = evaluate_historical_overnight_batch(requests)
         else:
@@ -251,7 +252,7 @@ def evaluate_ore_swap_leg(
                     index_name, coupon.accrual_start, coupon.accrual_end,
                     coupon.payment_date, economic_terms.notional,
                     _floating_day_count(terms.coupon_day_count), spread=economic_terms.spread,
-                    fixing_days=terms.fixing_days),
+                    fixing_days=terms.fixing_days, index_override=terms.index_override),
                 context)
                 for coupon, economic_terms in zip(selected_coupons, selected_terms, strict=True))
             evaluation_values = evaluate_historical_ibor_batch(requests)

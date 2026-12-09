@@ -5,7 +5,7 @@ from datetime import date
 from typing import Mapping
 from math import isfinite
 
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.domain.cashflows import CashflowSpec
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
@@ -16,11 +16,11 @@ from ingot.scenario_pricing.lgm_swap_paths import (
 )
 
 
-def native_swap_fixing_days(trades) -> dict[tuple[str, int], int]:
+def native_swap_fixing_days(trades, conventions: IndexConventionRegistry = IndexConventionRegistry()) -> dict[tuple[str, int], int]:
     """Resolve explicit or native index fixing lags on each swap leg."""
     return {
         (trade.trade_id, number): (
-            leg.fixing_days if leg.fixing_days_explicit else make_index(leg.index).fixingDays())
+            leg.fixing_days if leg.fixing_days_explicit else conventions.make(leg.index).fixingDays())
         for trade in trades if isinstance(trade, Swap)
         for number, leg in enumerate(trade.legs, 1) if leg.leg_type == "float"
     }
@@ -31,6 +31,7 @@ def bind_native_coupon_paths(
     fixing_days_by_leg: Mapping[tuple[str, int], int],
     fixings: Mapping[tuple[str, date], float],
     today_fixing: str,
+    index_conventions: IndexConventionRegistry = IndexConventionRegistry(),
 ) -> LgmCouponPathBindings:
     """Bind one coupon ledger to the existing shared exact-event LGM state.
 
@@ -42,6 +43,8 @@ def bind_native_coupon_paths(
     """
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("resolved native LGM scenario market required")
+    if not isinstance(index_conventions,IndexConventionRegistry):
+        raise TypeError("typed index convention registry required")
     if not isinstance(fixing_days_by_leg, Mapping) or not isinstance(fixings, Mapping):
         raise TypeError("native coupon fixing policies require explicit mappings")
     if today_fixing not in {"historical", "projected"}:
@@ -70,12 +73,12 @@ def bind_native_coupon_paths(
             continue
         name, fixing = flow.index, flow.fixing_date
         if name not in indices:
-            index_spec = resolve_index(name)
+            index_spec = index_conventions.resolve(name)
             if index_spec.overnight:
                 raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
             if index_spec.currency != flow.currency:
                 raise ValueError("live coupon index currency differs from its payment currency")
-            indices[name] = make_index(name)
+            indices[name] = index_conventions.make(name)
         if name not in market.projection_curves or market.projection_curves[name].currency != flow.currency:
             raise ValueError("live coupon index has no matching shared projection role")
         if (flow.index_value_date is None or flow.index_maturity_date is None

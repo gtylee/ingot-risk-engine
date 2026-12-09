@@ -10,6 +10,7 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.conventions.indices import make_index, resolve_deposit_index, resolve_index_from_map
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.domain.validation import _finite, _text
 from ingot.errors import UnsupportedInputError
 from ingot.market.curves import build_helper_curve_with_evidence
@@ -189,15 +190,21 @@ def _average_segment(recipe, segment, inventory):
                                 segment_tag="AverageOIS", projection_curve=recipe.curve_id), specs, values
 
 
-def _compile_recipe(recipe):
+def _compile_recipe(recipe, conventions: IndexConventionRegistry):
+    declared = recipe.index_overrides
+    registry = conventions.merge(IndexConventionRegistry(declared))
+    currency_definitions = {key: spec for key, spec in registry.definitions.items()
+                            if key.startswith(recipe.currency + "-")}
+    working = (replace(recipe, index_overrides=currency_definitions)
+               if currency_definitions != declared else recipe)
     quote_specs, segments, values, indices = [], [], {}, {}
     for segment in recipe.segments:
         if isinstance(segment, FuturesSegment):
-            kind, fields, specs, quotes = _future_segment(recipe, segment, indices)
+            kind, fields, specs, quotes = _future_segment(working, segment, indices)
         elif isinstance(segment, AverageOisSegment):
-            kind, fields, specs, quotes = _average_segment(recipe, segment, indices)
+            kind, fields, specs, quotes = _average_segment(working, segment, indices)
         else:
-            kind, fields, specs, quotes = _ordinary_segment(recipe, segment, indices)
+            kind, fields, specs, quotes = _ordinary_segment(working, segment, indices)
         policy = segment.pillar_policy
         segments.append(CurveHelperSegmentSpec(
             segment_type=kind, convention_id=segment.convention.identifier,
@@ -207,16 +214,18 @@ def _compile_recipe(recipe):
         ))
         quote_specs.extend(specs)
         values.update(quotes)
-    if set(recipe.index_overrides) - set(indices):
+    if set(declared) - set(indices):
         raise ValueError("yield recipe contains an unused index override")
+    used = {key: spec for key, spec in currency_definitions.items() if key in indices}
+    effective = replace(recipe, index_overrides=used) if used != declared else recipe
     return SelectedCurveSpec(
         curve_id=recipe.curve_id, currency=recipe.currency, interpolation_variable="Discount",
         interpolation_method="LogLinear", day_counter=recipe.day_count,
         extrapolate=recipe.extrapolate, extrapolation_method="ContinuousForward",
-        quote_specs=tuple(quote_specs), index_overrides=recipe.index_overrides,
+        quote_specs=tuple(quote_specs), index_overrides=effective.index_overrides,
         helper_segments=tuple(segments), discount_curve_id=recipe.discount_curve_id or recipe.curve_id,
         at_par_coupons=recipe.use_at_par_coupons,
-    ), values, indices
+    ), values, indices, effective
 
 
 def _selected_fixings(asof, fixings, indices):
@@ -289,6 +298,7 @@ def build_yield_curve(
     dependency_curves: Mapping[str, DatedCurve] | None = None,
     fixings: Mapping[tuple[str, date], float] | None = None,
     capture_cashflows: bool = True,
+    index_conventions: IndexConventionRegistry = IndexConventionRegistry(),
 ) -> tuple[DatedCurve, YieldCurveCalibration]:
     """Calibrate native segments and return immutable priced evidence.
 
@@ -303,7 +313,9 @@ def build_yield_curve(
     if type(capture_cashflows) is not bool:
         raise ValueError("capture_cashflows must be boolean")
     dependencies, receipts = _dependencies(asof, recipe, dependency_curves)
-    spec, quote_values, indices = _compile_recipe(recipe)
+    if not isinstance(index_conventions, IndexConventionRegistry):
+        raise TypeError("typed index convention registry required")
+    spec, quote_values, indices, recipe = _compile_recipe(recipe, index_conventions)
     selected = _selected_fixings(asof, fixings, indices)
     spec = replace(spec, calibration_fixings=selected)
     with (source_curve_ql_state(asof, at_par_coupons=recipe.use_at_par_coupons),

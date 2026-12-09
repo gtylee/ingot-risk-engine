@@ -1,7 +1,7 @@
 """Source-independent native market inputs for Python valuation requests."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from math import isfinite
 from types import MappingProxyType
@@ -10,7 +10,9 @@ from typing import Mapping
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.domain.validation import _currency, _text
 from ingot.domain.curve_identity import dated_curve_source_identity
-from ingot.market.native_recipe_types import NativeCurveRecipe
+from ingot.market.native_recipe_types import NativeCurveRecipe, SwapRateQuote
+from ingot.conventions.registry import IndexConventionRegistry
+from ingot.errors import UnsupportedAnalyticsError
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,7 @@ class MarketInputs:
     curves: tuple[DatedCurve | NativeCurveRecipe, ...]
     fixings: Mapping[tuple[str, date], float]
     provenance: str
+    index_conventions: IndexConventionRegistry = field(default_factory=IndexConventionRegistry, repr=False)
 
     def __post_init__(self) -> None:
         if type(self.asof) is not date:
@@ -81,6 +84,18 @@ class MarketInputs:
             raise ValueError("market curve IDs must be unique")
         if any(curve.knots[0][0] != self.asof for curve in curves if isinstance(curve, DatedCurve)):
             raise ValueError("all market curves must start on market asof")
+        if not isinstance(self.index_conventions, IndexConventionRegistry):
+            raise TypeError("typed index convention registry required")
+        # The older inline quote/adjoint recipe has its own exact standard-
+        # index compiler. Keep custom helper conventions on calibrate_market
+        # until its quote residual Jacobian can consume the same registry.
+        if any(isinstance(curve, NativeCurveRecipe)
+               and any(isinstance(row, SwapRateQuote)
+                       and self.index_conventions.override(row.index_name) is not None
+                       for row in curve.quotes) for curve in curves):
+            raise UnsupportedAnalyticsError(
+                "inline quote recipes do not yet support configured index conventions; "
+                "calibrate_market then transport exact dated nodes")
         fixings: dict[tuple[str, date], float] = {}
         for (index, fixing_date), value in self.fixings.items():
             key = (_text(index, "fixing index").upper(), fixing_date)

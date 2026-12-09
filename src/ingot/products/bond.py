@@ -18,6 +18,7 @@ from ingot.cashflows.amounts import discounted_cashflow_value
 from ingot.cashflows.schedules import _calendar, _ql_date, _pydate
 from ingot.conventions.daycounts import day_counter
 from ingot.domain.validation import _finite
+from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_inputs import MarketInputs
 from ingot.products.bond_terms import BondContract, BondCreditTerms, BondCashflowValue, BondPrice
 from ingot.products.bond_cashflows import (
@@ -111,6 +112,8 @@ def price_bond(
     """
     if not isinstance(contract, BondContract) or not isinstance(market, MarketInputs):
         raise TypeError("resolved BondContract and MarketInputs are required")
+    if market.index_conventions:
+        raise UnsupportedAnalyticsError("bond pricing does not yet propagate configured index conventions")
     _finite(security_spread, "security_spread")
     if (today_fixing not in {"historical", "projected"} or
             any(type(flag) is not bool for flag in (spread_on_income_curve,

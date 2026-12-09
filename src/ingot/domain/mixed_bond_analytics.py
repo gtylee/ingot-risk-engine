@@ -105,6 +105,9 @@ class MixedAssetLgmRequest:
             (self.settings, ValuationSettings), (self.product_market, NativeProductMarketInputs)):
             if not isinstance(value, cls):
                 raise TypeError("explicit typed mixed-asset LGM source is required")
+        if self.market.index_conventions:
+            raise UnsupportedAnalyticsError(
+                "mixed-asset financing does not yet support a configured index registry")
         spots = validate_native_lgm_configuration(context=self.context, market=self.market,
             market_configuration=self.market_configuration, model=self.model,
             scenario=self.scenario, spots=self.spots, settings=self.settings, minimum_currencies=1)

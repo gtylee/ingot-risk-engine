@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, field, asdict
 from datetime import date, datetime
 from math import isfinite
 from pathlib import Path
@@ -11,6 +11,8 @@ import json
 import os
 import subprocess
 import sys
+
+from ingot.conventions.indices import IndexOverrideSpec
 
 
 def _date(value: date, name: str) -> date:
@@ -39,11 +41,12 @@ class HistoricalIborCashflow:
     reference_period_end: date | None = None
     ex_coupon_date: date | None = None
     fixing_days: int | None = None
+    index_override: IndexOverrideSpec | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         from ingot.conventions.indices import resolve_index
         try:
-            convention = resolve_index(self.index_name)
+            convention = resolve_index(self.index_name, override=self.index_override)
         except ValueError as exc:
             raise ValueError("unsupported named IBOR index") from exc
         if convention.overnight:
@@ -99,6 +102,7 @@ class HistoricalOvernightCashflow:
     day_count: str = "Actual/360"
     index_name: str = "EUR-EONIA"
     fixing_days: int | None = None
+    index_override: IndexOverrideSpec | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         for name in ("accrual_start", "accrual_end", "payment_date"):
@@ -112,7 +116,7 @@ class HistoricalOvernightCashflow:
             raise ValueError("unsupported overnight coupon day count")
         from ingot.conventions.indices import resolve_index
         try:
-            convention = resolve_index(self.index_name)
+            convention = resolve_index(self.index_name, override=self.index_override)
         except ValueError as exc:
             raise ValueError("unsupported named overnight index") from exc
         if not convention.overnight:
@@ -267,7 +271,8 @@ def _context_payload(context: QuantLibCouponContext) -> dict:
 
 def _cashflow_payload(cashflow) -> dict:
     return {field.name: value.isoformat() if isinstance(value := getattr(cashflow, field.name), date)
-            else value for field in fields(cashflow)}
+            else asdict(value) if isinstance(value, IndexOverrideSpec) else value
+            for field in fields(cashflow)}
 
 
 def _isolated_worker(mode: str, payload: dict, label: str, expected: int) -> tuple[dict, ...]:
@@ -326,7 +331,7 @@ def evaluate_historical_ibor_batch(
     if any(not isinstance(row, HistoricalIborEvaluationRequest) for row in rows):
         raise TypeError("historical IBOR evaluation requests are required")
     output: list[QLCashflowValue | None] = [None] * len(rows)
-    groups = _groups(rows, lambda row: (row.cashflow.index_name, row.context))
+    groups = _groups(rows, lambda row: (row.cashflow.index_name, row.cashflow.index_override, row.context))
     for entries in groups.values():
         context = entries[0][1].context
         payload = _context_payload(context)
@@ -348,7 +353,7 @@ def evaluate_historical_overnight_batch(
         raise TypeError("historical overnight evaluation requests are required")
     output: list[QLOvernightValue | None] = [None] * len(rows)
     for entries in _groups(rows, lambda row: (
-            row.context, row.cashflow.index_name, row.cashflow.fixing_days)).values():
+            row.context, row.cashflow.index_name, row.cashflow.fixing_days, row.cashflow.index_override)).values():
         context = entries[0][1].context
         payload = _context_payload(context)
         payload["cashflows"] = [_cashflow_payload(row.cashflow) for _, row in entries]

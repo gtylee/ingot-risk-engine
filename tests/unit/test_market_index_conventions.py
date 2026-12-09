@@ -472,6 +472,57 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
     assert float(csv_rows[0]["NPV"]) == pytest.approx(manual_npv, abs=1e-6)
     assert (tmp_path / "Output" / "flows.csv").is_file()
 
+    # The same source-selected definitions must survive the typed native
+    # adapter rather than being rejected or replaced by standard names.
+    from ingot.adapters.native_request import native_swap_request_from_ore
+    from ingot.adapters.ore_market_build import build_source_bound_market
+    from ingot import run as native_run
+    imported_snapshot = load_market_snapshot(parsed)
+    imported = native_swap_request_from_ore(
+        parsed, imported_snapshot, build_source_bound_market(parsed, imported_snapshot))
+    assert imported.market.index_conventions.definitions[index_name] == override
+    assert native_run(imported).pricing.npvs[f"{currency}_RENAMED"] == pytest.approx(
+        manual_npv, abs=1e-8)
+
+    if currency == "ZAR" and recipe == "deposit":
+        # The same raw configured source also compiles to a native exact-event
+        # stochastic book. Use strictly future fixings rather than freezing
+        # an implied-today quote as if it were a source historical fixing.
+        portfolio_path = raw_input / "portfolio.xml"
+        text = portfolio_path.read_text().replace("20160205", "20160307").replace("20170205", "20170307")
+        portfolio_path.write_text(text)
+        source_request = read_request(ore)
+        source_snapshot = load_market_snapshot(source_request)
+        native = native_swap_request_from_ore(
+            source_request, source_snapshot, build_source_bound_market(source_request, source_snapshot))
+        from ingot import (AnalyticsSelection, ModelConfiguration, NativeScenarioConfiguration,
+                           NativeCreditConfiguration, NativeNettingCredit)
+        from ingot.credit import HazardRateNodes
+        from ingot.simulation.lgm import LGMParams
+        from ingot.aad_lgm import prepare_lgm_xva, evaluate_lgm_xva
+        from ingot.aad import NumericalBackend
+        import numpy as np
+        horizon = date(2019, 2, 5)
+        hazard = HazardRateNodes("BANK", asof, "ACT/365F", (asof, horizon),
+                                 (.02, .02), "error", "synthetic source credit")
+        own = HazardRateNodes("OWN", asof, "ACT/365F", (asof, horizon),
+                               (.018, .018), "error", "synthetic own credit")
+        native = replace(native,
+            model=ModelConfiguration({currency: LGMParams.constant(
+                .01, .03, model_reference_date=asof, model_day_counter="ACT/365F",
+                provenance="manual-configured-source")}, {currency:curve_id},
+                (currency,), (), ((1.,),), currency, "ACT/365F"),
+            scenario=NativeScenarioConfiguration((asof, date(2016,9,5), date(2017,4,5)), 33, 17),
+            credit=NativeCreditConfiguration((NativeNettingCredit(f"{currency}_NS", "BANK", hazard, own, .4, .4),)),
+            analytics=AnalyticsSelection(pricing=False, cashflows=False, simulation=True, exposure=True, xva=True))
+        expected = native_run(native)
+        graph = evaluate_lgm_xva(prepare_lgm_xva(native), backend=NumericalBackend.numpy())
+        np.testing.assert_allclose(graph.raw_marks, expected.exposure.raw_cube.marks.array, atol=1e-7, rtol=1e-12)
+        np.testing.assert_allclose(graph.deflated_marks, expected.exposure.deflated_cube.values.array, atol=1e-7, rtol=1e-12)
+        assert graph.cva[0] == pytest.approx(expected.xva.cva, abs=1e-7)
+        assert graph.dva[0] == pytest.approx(expected.xva.dva, abs=1e-7)
+
+
 
 
 def test_non_index_deposit_uses_explicit_calendar_and_day_count(tmp_path: Path) -> None:

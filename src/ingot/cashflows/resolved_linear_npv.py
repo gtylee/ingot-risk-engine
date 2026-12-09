@@ -30,6 +30,8 @@ def prepare_fra_npv(contract: AdvanceFraContract, context: ValuationContext,
     if (not isinstance(contract, AdvanceFraContract) or not isinstance(configuration, MarketConfiguration)
             or not isinstance(context, ValuationContext) or not isinstance(market, MarketInputs)):
         raise TypeError("typed advance FRA and market configuration required")
+    if market.index_conventions:
+        raise UnsupportedAnalyticsError("FRA AAD does not yet propagate configured index conventions")
     index_spec = resolve_index(contract.index)
     if index_spec.overnight or context.base_currency != contract.currency:
         raise UnsupportedAnalyticsError("FRA AAD supports term IBOR and trade-currency NPV only")

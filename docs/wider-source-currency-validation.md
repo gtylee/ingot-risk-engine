@@ -135,15 +135,29 @@ Validated scopes:
   mutating the base QuantLib calendar, and handle leap-year as-of dates.
 
 Specialized native QuantExt calendars/indexes (including MYR and PHP
-calendar versions that differ from the current QuantLib classes), unsupported day counts,
-custom overnight traded coupons, and the broader original fourteen-currency
-Products XML recipe remain explicit scope boundaries. Native Python
-trade analytics (including stochastic/AAD) do not yet transport arbitrary
-explicit index overrides from calibration into all coupon engines; automatic
-transport of such recipes is rejected rather than repricing their indices
-with unmodified defaults. This does not restrict ordinary native pricing
-or cross-asset simulation using the supported standard named-index
-constructors.
+calendar versions that differ from the current QuantLib classes), unsupported
+day counts and the broader original fourteen-currency Products XML recipe
+remain explicit scope boundaries. The native Python API now accepts an
+immutable `IndexConventionRegistry` with explicit term or overnight index
+declarations. Standalone yield calibration binds the selected declarations
+into its helper receipts and transports the registry with the dated market.
+Ordinary deterministic native swap pricing supports those term and compounded
+overnight coupons. The native stochastic local term-swap/FX-forward route
+and frozen-model built-node/spot AAD use the same selected term declarations;
+this is independently checked for a custom GBP index and a simultaneous
+USD known-family override, with actual QuantLib cashflow/history checks,
+NumPy/Torch path and exposure comparisons, and fresh common-random-number
+central bumps. A custom ZAR ordinary XML fixture also passes the typed
+native adapter and then the native term-swap scenario path with an explicitly
+supplied model. This is not direct specialized ORE Exposure XML or custom
+stochastic overnight parity.
+
+Custom stochastic overnight coupons still require their daily fixing and
+compounding path semantics. Specialized exercise/CSA/capfloor/bond and
+quote/model-calibration AAD routes are not automatically generalized by the
+registry. Unsupported combinations reject the new registry rather than
+silently using a default index. See [the native API guide](native-python-api.md)
+for the transport contract and supported paths.
 
 Fresh native ORE C++ and INGOT runs on three separately copied, byte-identical
 synthetic raw input sets also verify the configured index behaviour. The

@@ -138,8 +138,7 @@ def test_typed_native_custom_deposit_curve_matches_independent_ql():
     assert receipt.recipe.index_overrides[declaration.identifier] == declaration
     public = calibrate_market(request=CalibrationRequest(asof=ASOF, curves=(recipe,)))
     assert public.curve_calibration(recipe.curve_id).recipe == recipe
-    with pytest.raises(UnsupportedInputError, match="does not yet carry explicit index conventions"):
-        public.to_market_inputs()
+    assert dict(public.to_market_inputs().index_conventions.definitions) == {declaration.identifier: declaration}
 
 
 def test_typed_native_custom_overnight_ois_matches_independent_ql():

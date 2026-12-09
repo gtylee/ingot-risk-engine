@@ -10,7 +10,7 @@ import numpy as np
 from ingot.cashflows.native_swaps import native_swap_schedule
 from ingot.cashflows.schedules import compile_schedule
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
-from ingot.conventions.indices import resolve_index
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.curve_views import curve_fingerprint
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
@@ -44,10 +44,13 @@ from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
 def _compile(request: AnalyticsRequest) -> tuple[CashflowSpec, ...]:
-    return compile_native_swap_cashflows(request.portfolio.trades, request.settings)
+    return compile_native_swap_cashflows(request.portfolio.trades, request.settings,
+                                         request.market.index_conventions)
 
 
-def compile_native_swap_cashflows(trades, settings) -> tuple[CashflowSpec, ...]:
+def compile_native_swap_cashflows(trades, settings,
+                                 conventions: IndexConventionRegistry = IndexConventionRegistry()
+                                 ) -> tuple[CashflowSpec, ...]:
     """Shared native indexed swap schedule compilation."""
     if settings.include_settlement_date_flows:
         raise UnsupportedAnalyticsError("native XVA uses ex-payment marks, excluding today's settlements")
@@ -58,11 +61,15 @@ def compile_native_swap_cashflows(trades, settings) -> tuple[CashflowSpec, ...]:
         if not isinstance(trade, Swap) or len(trade.legs) < 2:
             raise UnsupportedAnalyticsError("native LGM requires swaps with at least two legs")
         for number, leg in enumerate(trade.legs, 1):
-            terms = native_swap_schedule(leg)
+            terms = native_swap_schedule(leg, conventions)
             if leg.leg_type == "fixed" and leg.spread != 0:
                 raise UnsupportedAnalyticsError("native LGM does not support a fixed leg spread")
-            if leg.leg_type == "float" and resolve_index(leg.index).overnight:
-                raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
+            if leg.leg_type == "float":
+                index = conventions.resolve(leg.index)
+                if index.currency != leg.currency:
+                    raise ValueError("native LGM floating index currency differs from leg")
+                if index.overnight:
+                    raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
             for coupon in compile_schedule(terms):
                 index = coupon.index_dates
                 flows.append(CashflowSpec(
@@ -151,7 +158,7 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
     for flow in live_flows:
         if flow.index is None:
             continue
-        index = resolve_index(flow.index)
+        index = request.market.index_conventions.resolve(flow.index)
         if index.overnight:
             raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
         if index.currency != flow.currency:
@@ -217,6 +224,8 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                     grid_dates, grid.model_times, path_ids, model.correlation)
     if additional:
         fingerprints += (("additional-yield-roles", tuple(sorted(additional.items()))),)
+    if request.market.index_conventions:
+        fingerprints += (request.market.index_conventions.identity,)
     model_identity = sha256(repr(fingerprints).encode()).hexdigest()
     identity = ScenarioIdentity(f"native-lgm:{model_identity}", ccy, ccy, "LGM",
                                 asof, grid.model_clock, path_ids)
@@ -233,9 +242,11 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
 def _bindings(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
               market: LgmScenarioMarket) -> LgmSwapPathBindings:
     """Preserve the existing swap-only request route with shared coupon binding."""
+    registry = request.market.index_conventions
     bound = bind_native_coupon_paths(
-        flows=flows, market=market, fixing_days_by_leg=native_swap_fixing_days(request.portfolio.trades),
-        fixings=request.market.fixings, today_fixing=request.settings.today_fixing)
+        flows=flows, market=market, fixing_days_by_leg=native_swap_fixing_days(request.portfolio.trades,registry),
+        fixings=request.market.fixings, today_fixing=request.settings.today_fixing,
+        index_conventions=registry)
     return select_native_coupon_bindings(bound, flows=flows, as_swaps=True)
 
 
