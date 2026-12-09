@@ -14,7 +14,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
+from ingot.exposure.array_storage import BlockFloat64Array, Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
 from ingot.exposure.aggregation import exposure_profile_block, native_float32_date_batch
 from ingot.exposure.pfe import native_pfe_order_statistic
@@ -43,7 +43,7 @@ class TradeMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    marks: Float64Array
+    marks: Float64Array | BlockFloat64Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -63,8 +63,13 @@ class TradeMarkCube:
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("mark currency/clock must match scenario identity")
         object.__setattr__(self, "currency", self.currency.upper())
-        object.__setattr__(self, "marks", Float64Array.from_values(
-            self.marks, (len(ids), len(paths), len(dates)), name="marks"))
+        shape = (len(ids), len(paths), len(dates))
+        if type(self.marks) is BlockFloat64Array:
+            if self.marks.shape != shape:
+                raise ValueError(f"marks must have dimensions {shape}")
+        else:
+            object.__setattr__(self, "marks", Float64Array.from_values(
+                self.marks, shape, name="marks"))
         object.__setattr__(self, "path_ids", paths)
 
 
@@ -131,7 +136,7 @@ class DiscountedMarkCube:
     """
     trade_ids: tuple[str, ...]
     dates: tuple[date, ...]
-    values: Float64Array | NativeStoredFloat32Array
+    values: Float64Array | BlockFloat64Array | NativeStoredFloat32Array
     currency: str
     clock_id: str
     path_ids: tuple[int | str, ...]
@@ -150,9 +155,14 @@ class DiscountedMarkCube:
             raise ValueError("currency, clock_id, and one unique path_id per path are required")
         if self.currency.upper() != self.identity.base_currency or self.clock_id != self.identity.day_counter:
             raise ValueError("discounted mark currency/clock must match scenario identity")
-        owner = NativeStoredFloat32Array if isinstance(self.values, NativeStoredFloat32Array) else Float64Array
-        object.__setattr__(self, "values", owner.from_values(
-            self.values, (len(ids), len(paths), len(dates)), name="discounted marks"))
+        shape = (len(ids), len(paths), len(dates))
+        if type(self.values) is BlockFloat64Array:
+            if self.values.shape != shape:
+                raise ValueError(f"discounted marks must have dimensions {shape}")
+        else:
+            owner = NativeStoredFloat32Array if isinstance(self.values, NativeStoredFloat32Array) else Float64Array
+            object.__setattr__(self, "values", owner.from_values(
+                self.values, shape, name="discounted marks"))
         object.__setattr__(self, "path_ids", paths)
 
 
@@ -285,7 +295,15 @@ def deflate_marks(cube: TradeMarkCube, numeraires: NumerairePaths) -> Discounted
     # Each mark is divided once in float64 on aligned axes. The immutable
     # output constructor rejects overflow/nonfinite results, as before.
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        values = np.divide(cube.marks.array, numeraires.values.array[None, :, :])
+        if type(cube.marks) is BlockFloat64Array:
+            numeraire = numeraires.values.array
+            if cube.marks.transpose_rows:
+                numeraire = numeraire.T
+            rows = tuple(Float64Array.from_values(np.divide(row.array, numeraire),
+                         row.shape, name="deflated trade row") for row in cube.marks.rows)
+            values = BlockFloat64Array.from_rows(rows, transpose_rows=cube.marks.transpose_rows)
+        else:
+            values = np.divide(cube.marks.array, numeraires.values.array[None, :, :])
     return DiscountedMarkCube(cube.trade_ids, cube.dates, values,
         cube.currency, cube.clock_id, cube.path_ids, cube.identity)
 
