@@ -16,6 +16,7 @@ import numpy as np
 
 from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
+from ingot.exposure.aggregation import exposure_profile_block
 from ingot.exposure.pfe import native_pfe_order_statistic
 
 
@@ -311,28 +312,22 @@ def _aggregate_profile_values(
         epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
         for start in range(0, ndates, date_batch):
             stop = min(ndates, start + date_batch)
+            if values.dtype == np.float32:
+                block = (values[inds[0]:inds[0]+1, :, start:stop] if len(inds) == 1
+                         else values[inds, :, start:stop])
+                epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_block(block, quantile)
+                continue
+            # Arbitrary double marks retain the original per-date ordered
+            # reduction, without allocating a block of copied trade marks.
             if len(inds) == 1:
-                # A singleton net is already its original trade mark;
-                # only exact negative zero needs canonicalisation, below.
                 net = values[inds[0], :, start:stop]
             else:
                 net = np.empty((npaths, stop - start), dtype=float)
                 for offset, d in enumerate(range(start, stop)):
                     rows = values[inds, :, d].tolist()
-                    # Preserve the original ordered Python-float sum,
-                    # including CPython's compensated sum on newer releases.
-                    # zip supplies each path's trades in that exact order.
                     net[:, offset] = [sum(path) for path in zip(*rows, strict=True)]
-            # Sign splitting is vectorized; the Python sum still receives
-            # one list of floats per date in the original path-axis order.
-            epe[start:stop] = [sum(row) / npaths
-                               for row in np.maximum(net, 0.).T.tolist()]
-            ene[start:stop] = [sum(row) / npaths
-                               for row in np.maximum(-net, 0.).T.tolist()]
-            # Only the selected order statistic matters, not a sorted path
-            # array. Python's sum starts at integer zero, so even a singleton
-            # -0.0 yields +0.0 in the old pathwise net. Clamp all zero ranks
-            # explicitly to +0.0 to keep native tie/signed-zero semantics.
+            epe[start:stop] = [sum(row) / npaths for row in np.maximum(net, 0.).T.tolist()]
+            ene[start:stop] = [sum(row) / npaths for row in np.maximum(-net, 0.).T.tolist()]
             pfe[start:stop] = native_pfe_order_statistic(net, quantile, path_axis=0)
         result[ns] = profile_type(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
                                   cube.currency, cube.clock_id, cube.path_ids, cube.identity)
