@@ -91,8 +91,9 @@ class NativeSwaptionSurface:
         return sha256(repr((self.recipe.source_digest, self.curve_dependencies)).encode()).hexdigest()
 
     def volatility(self, expiry: date | str, term: str) -> float:
-        option = ql.Date.from_date(expiry) if type(expiry) is date else ql.Period(expiry)
-        return float(self.recipe.build().volatility(
+        surface = self.recipe.build()
+        option = ql.Date.from_date(expiry) if type(expiry) is date else surface.optionDateFromTenor(ql.Period(expiry))
+        return float(surface.volatility(
             option, ql.Period(term), 0.0, self.recipe.extrapolate,
         ))
 
