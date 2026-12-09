@@ -30,6 +30,14 @@ class NativeSwapGeometryKey:
     index_registry_identity: str
     legs: tuple[SwapLeg, ...]
 
+    def __post_init__(self):
+        legs = tuple(self.legs)
+        if (type(self.asof) is not date or not isinstance(self.index_registry_identity, str)
+                or not self.index_registry_identity or not legs
+                or any(not isinstance(leg, SwapLeg) for leg in legs)):
+            raise ValueError("geometry key requires exact dated contractual swap legs")
+        object.__setattr__(self, "legs", legs)
+
 
 @dataclass(frozen=True, slots=True)
 class PreparedNativeSwapGeometry:
@@ -38,6 +46,18 @@ class PreparedNativeSwapGeometry:
     key: NativeSwapGeometryKey
     legs: tuple[PreparedSwapLegGeometry, ...]
     required_fixings: tuple[tuple[str, date], ...]
+
+    def __post_init__(self):
+        legs = tuple(self.legs)
+        keys = tuple(tuple(key) for key in self.required_fixings)
+        if (not isinstance(self.key, NativeSwapGeometryKey) or len(legs) != len(self.key.legs)
+                or any(not isinstance(geometry, PreparedSwapLegGeometry) for geometry in legs)
+                or len(keys) != len(set(keys))
+                or any(len(key) != 2 or not isinstance(key[0], str)
+                       or type(key[1]) is not date or key[1] > self.key.asof for key in keys)):
+            raise ValueError("prepared swap geometry and fixing dependencies differ from dated key")
+        object.__setattr__(self, "legs", legs)
+        object.__setattr__(self, "required_fixings", keys)
 
 
 def native_swap_geometry_key(
@@ -144,9 +164,10 @@ def price_native_swap(
         except KeyError as exc:
             raise ValueError(f"missing explicit market binding for swap leg: {exc.args[0]}") from exc
         geometry = prepared_geometry.legs[leg_no] if prepared_geometry is not None else None
-        terms = (native_swap_schedule(leg, index_conventions) if geometry is None else replace(
-            geometry.terms, notional=leg.notional, spread=leg.spread,
-            fixed_rate=leg.fixed_rate if leg.leg_type == "fixed" else None))
+        # Reconstruct the cheap actual terms for the existing evaluator's
+        # matching guard. Cached coupon geometry may never supply economics
+        # or change a caller's selected conventions.
+        terms = native_swap_schedule(leg, index_conventions)
         typed_leg = SwapLegInput(trade.trade_id, leg_no + 1, leg.currency, terms)
         values = evaluate_ore_swap_leg(
             typed_leg, asof=context.asof,

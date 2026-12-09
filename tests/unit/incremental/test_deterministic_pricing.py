@@ -270,3 +270,17 @@ def test_wrong_dated_materialization_is_rejected_and_state_is_live_only():
         previous.entries["bad"] = previous.entries["swap"]
     with pytest.raises(TypeError):
         update_deterministic_pricing(object(),built)
+
+
+def test_old_built_quote_curve_cannot_be_used_after_raw_recipe_change():
+    req = _request_book()
+    built = _built(req)
+    state = update_deterministic_pricing(req,built)
+    projection = next(c for c in req.market.curves if c.curve_id==PROJECTION)
+    changed = _replace_curve(req,replace(projection,quotes=(
+        *projection.quotes[:-1],replace(projection.quotes[-1],rate=projection.quotes[-1].rate+.002))))
+    with pytest.raises(ValueError,match="quote curve provenance"):
+        update_deterministic_pricing(changed,built,previous=state)
+    updated = update_deterministic_pricing(changed,_built(changed),previous=state)
+    assert updated.repriced_trade_ids==("historical","offset")
+    _assert_cold(changed,updated)

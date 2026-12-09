@@ -25,6 +25,8 @@ from ingot.incremental.deterministic_types import (
     FxLocalLegValue, LocalPricingKey, LocalTradePricing, ReportingPricingKey, TradePricingEntry,
 )
 from ingot.market.native_inputs import DatedCurve
+from ingot.market.native_recipe_types import NativeCurveRecipe, native_curve_recipe_provenance
+from ingot.conventions.daycounts import day_counter
 from ingot.native_cross_currency import CrossCurrencyLgmRequest
 from ingot.native_product_pricing import price_native_bond
 from ingot.products.bond_cashflows import compile_bond_cashflows
@@ -62,7 +64,18 @@ def _materialized_curves(request, built):
                 or curve.currency != claimed.currency
                 or isinstance(claimed, DatedCurve) and claimed != curve):
             raise ValueError("materialized physical curve differs from selected market source")
-    return result, {key: curve.resolve(request.context.asof) for key, curve in result.items()}
+    inputs = {key: curve.resolve(request.context.asof) for key, curve in result.items()}
+    for key, recipe in source.items():
+        if not isinstance(recipe, NativeCurveRecipe):
+            continue
+        dependency = (inputs[recipe.discount_curve_id].source_identity
+                      if recipe.discount_curve_id is not None else None)
+        curve = result[key]
+        if (curve.provenance != native_curve_recipe_provenance(request.context.asof, recipe, dependency)
+                or curve.extrapolate != recipe.extrapolate
+                or day_counter(curve.day_count).name() != day_counter(recipe.day_count).name()):
+            raise ValueError("materialized quote curve provenance differs from selected recipe/dependency")
+    return result, inputs
 
 
 def _history(request, trades):
