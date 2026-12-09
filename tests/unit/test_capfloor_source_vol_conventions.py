@@ -431,7 +431,7 @@ def test_unrepresented_overnight_source_controls_fail_closed(tmp_path,tag,value)
 @pytest.mark.parametrize("field,value,expected",[
     ("IsInArrears","false","in-arrears"), ("FixingDays","2","fixing lag"),
     ("Lookback","2D","Lookback"), ("PaymentLag","2","PaymentLag"),
-    ("StartDate","20160201","started or historical"),
+    ("StartDate","20160201","missing historical fixing"),
 ])
 def test_unrepresented_overnight_trade_controls_fail_closed(tmp_path,field,value,expected):
     if not hasattr(ql,"BlackCompoundingOvernightIndexedCouponPricer"):
@@ -476,3 +476,33 @@ def test_explicit_shift_fields_follow_pinned_native_parser(tmp_path,source_model
     surface=build_optionlet_market(snapshot,market,spec).surface(spec.index)
     assert surface.displacement==expected_shift
     np.testing.assert_allclose(_npvs(req),expected,rtol=0.,atol=5.1e-7)
+
+
+def test_started_overnight_source_cap_and_floor_match_fresh_native_receipt(tmp_path):
+    """ORE bf423b2, same raw input: four known SONIA observations, projected rest."""
+    import csv
+    request = _stage_overnight_gbp(tmp_path)
+    path = request.curve_config_file.parent / "portfolio_swap.xml"
+    tree = ET.parse(path)
+    for node in tree.findall(".//ScheduleData/Rules/StartDate"):
+        node.text = "20160201"
+    tree.write(path)
+    request.fixing_data_file.write_text(
+        "20160201 GBP-SONIA 0.04\n20160202 GBP-SONIA 0.03\n"
+        "20160203 GBP-SONIA 0.025\n20160204 GBP-SONIA 0.018\n"
+    )
+    np.testing.assert_allclose(_npvs(request), (63052.008862, 36333.518269), rtol=0., atol=5.1e-7)
+    with (tmp_path / "Output/flows.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 14  # The earlier start adds a short final stub per trade.
+    for row, expected_pv, expected_accrued, expected_vol, expected_eff_vol, label in (
+        (rows[0], 1161.9542708423, 25.7637, .0085991781, .0048537939, "Cap"),
+        (rows[7], 110.1774353250, 2.4429, .0078739726, .0044444527, "Floor"),
+    ):
+        assert row["FlowType"] == "InterestProjected"
+        assert row["fixingDate"] == "2016-07-29"
+        assert float(row["fixingValue"]) == pytest.approx(.0213357235, abs=5.1e-11)
+        assert float(row["PresentValue"]) == pytest.approx(expected_pv, abs=1e-8)
+        assert float(row["AccruedAmount"]) == pytest.approx(expected_accrued, abs=5.1e-5)
+        assert float(row[label + "Volatility"]) == pytest.approx(expected_vol, abs=5.1e-11)
+        assert float(row["Effective" + label + "Volatility"]) == pytest.approx(expected_eff_vol, abs=5.1e-11)

@@ -125,6 +125,7 @@ class CapFloorOptionletValue:
     strike: float | None = None
     fixing_value: float | None = None
     effective_volatility: float | None = None
+    accrued_amount: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

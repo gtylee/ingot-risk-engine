@@ -56,8 +56,21 @@ class OptionletSurface:
         if any(not isfinite(v) or v < 0 for row in self.volatilities for v in row):
             raise ValueError("optionlet vols must be finite and non-negative")
 
+    @property
+    def calibration_input_quote_ids(self) -> tuple[str, ...]:
+        """Complete conservative input identity, including displacement quotes.
+
+        This is the input universe of the calibrated surface, not a claim that
+        each input changes every output node. An exact per-node sensitivity
+        graph would need independent perturb-and-recalibration receipts.
+        """
+        return tuple(dict.fromkeys((
+            *(quote_id for row in self.term_quote_ids for _, quote_id in row),
+            *self.calibration_quote_ids,
+        )))
+
     def source_quote_ids(self, fixing_date: date, strike: float) -> tuple[str, ...]:
-        """Select the nearest expiry/strike input nodes used for provenance."""
+        """Select indicative nearby source labels, not full bootstrap dependencies."""
         if not self.term_expiry_dates:
             return ()
         expiry_ix = min(range(len(self.term_expiry_dates)),

@@ -26,7 +26,7 @@ from .native_calibration_types import (
     CapFloorCurveBinding, CapFloorVolQuoteReceipt, NativeCapFloorCalibration,
     NativeOvernightOptionletDiagnostic,
 )
-from .overnight import forward_overnight_optionlet
+from .overnight import forward_overnight_optionlet, overnight_optionlet_history
 from .stripping import calibrate_bound_optionlets
 
 
@@ -148,8 +148,9 @@ def calibrate_capfloor(*, asof: date, recipe: CapFloorVolRecipe,
 def native_overnight_optionlet_diagnostic(*, calibration: NativeCapFloorCalibration,
                                          curves: Mapping[str,DatedCurve],
                                          contract: CapFloorContract,
-                                         optionlet: CapFloorOptionlet) -> NativeOvernightOptionletDiagnostic:
-    """Evaluate one explicit wholly-future O/N coupon with the same native engine.
+                                         optionlet: CapFloorOptionlet,
+                                         historical_fixings: Mapping[date, float] | None = None) -> NativeOvernightOptionletDiagnostic:
+    """Evaluate one explicit O/N coupon with the same native engine.
 
     The pricing discount is distinct from the stripping dependency.
     Rebinding a changed market to a frozen quote receipt is rejected.
@@ -172,9 +173,13 @@ def native_overnight_optionlet_diagnostic(*, calibration: NativeCapFloorCalibrat
                 or abs(optionlet.coupon_accrual-_day_counter(contract.coupon_day_count).yearFraction(start,end))>1e-12
                 or abs(optionlet.index_accrual-index.dayCounter().yearFraction(start,end))>1e-12):
             raise ValueError("diagnostic coupon accrual/fixing terms differ from native index geometry")
-        fwd,vol,effective,rate=forward_overnight_optionlet(
-            ValuationContext(asof=asof,base_currency=contract.currency),contract,optionlet,index,
-            calibration.surface)
+        supplied = {} if historical_fixings is None else historical_fixings
+        if not isinstance(supplied,Mapping) or any(type(day) is not date or day > asof for day in supplied):
+            raise ValueError("historical fixings require calendar dates no later than asof")
+        with overnight_optionlet_history(index, supplied):
+            fwd,vol,effective,rate=forward_overnight_optionlet(
+                ValuationContext(asof=asof,base_currency=contract.currency),contract,optionlet,index,
+                calibration.surface)
         df=float(bound.pricing_discount.discount(_qldate(optionlet.pay_date)))
         pv=contract.position*optionlet.notional*optionlet.coupon_accrual*rate*df
     if (not all(isfinite(value) for value in (fwd,vol,effective,rate,df,pv))

@@ -4,9 +4,13 @@ ORE's direct optionlet surface uses the first fixing of the last coupon of
 MakeOISCapFloor, whose start is advanced by its configured SettlementDays;
 ONCapSettlementDays is used in the term-strip helper instead. QuantLib 1.44
 exposes a matching BlackCompoundingOvernightIndexedCouponPricer. We do not
-approximate started coupons or alternate observation policies.
+approximate alternate observation policies; historical fixings are supplied explicitly.
 """
 from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import timedelta
+from math import isfinite
 
 import QuantLib as ql
 
@@ -51,31 +55,64 @@ def overnight_coupon(index, start, end, pay, nominal, day_counter):
                                     index, 1., 0., dayCounter=day_counter)
 
 
-def forward_overnight_optionlet(context, contract, row, index, surface):
-    """Price the native QL backward-looking option, using the source first-fixing vol.
+@contextmanager
+def overnight_optionlet_history(index, historical_fixings):
+    """Replace the selected index's global history for one valuation context."""
+    original = index.timeSeries()
+    previous = tuple(zip(original.dates(), original.values()))
+    if any(not isfinite(float(value)) for value in historical_fixings.values()):
+        raise ValueError("overnight optionlet historical fixings must be finite")
+    settings = ql.Settings.instance()
+    old_today = settings.enforcesTodaysHistoricFixings
+    try:
+        settings.enforcesTodaysHistoricFixings = False
+        index.clearFixings()
+        if historical_fixings:
+            index.addFixings([_qldate(d) for d in historical_fixings],
+                             list(historical_fixings.values()))
+        yield
+    finally:
+        try:
+            index.clearFixings()
+            if previous:
+                index.addFixings([d for d, _ in previous], [v for _, v in previous])
+        finally:
+            settings.enforcesTodaysHistoricFixings = old_today
 
-    A constant one-coupon vol handle retains the smile's interpolated value
-    at that first fixing. QuantLib applies the start/end fixing-time damping
-    (rather than ordinary term Black/Bachelier time to last fixing) internally.
+
+def forward_overnight_optionlet(context, contract, row, index, surface):
+    """Value an ordinary compounded overnight option with exact known fixings.
+
+    QuantExt's global pricer queries the smile at max(first fixing, asof+1)
+    and damps the volatility over the original fixing interval. The same
+    QuantLib backward-looking coupon pricer consumes that constant vol on
+    the resolved fixing geometry. Fully fixed coupons have no time value.
     """
-    if (row.first_fixing_date <= context.asof or row.fixing_value is not None
-            or row.gearing != 1. or row.spread != 0.):
-        raise UnsupportedInputError("overnight cap/floor requires wholly future unit-geared zero-spread coupons")
+    if row.fixing_value is not None or row.gearing != 1. or row.spread != 0.:
+        raise UnsupportedInputError("overnight cap/floor requires unit-geared zero-spread coupons with daily fixings")
     coupon = overnight_coupon(index,row.coupon_start,row.coupon_end,row.pay_date,row.notional,
                              _day_counter(contract.coupon_day_count))
     fixes = coupon.fixingDates()
     if (fixes[0] != _qldate(row.first_fixing_date) or fixes[-1] != _qldate(row.fixing_date)):
         raise ValueError("overnight optionlet fixing geometry differs from resolved coupon")
-    vol = surface.volatility(row.first_fixing_date,row.strike)
+    missing = [d for d in fixes if d < _qldate(context.asof) and not index.hasHistoricalFixing(d)]
+    if missing:
+        raise UnsupportedInputError(f"missing historical fixing for {contract.index} on {missing[0].to_date()}")
+    fwd = float(coupon.rate())
+    call = contract.option_type == "cap"
+    if row.fixing_date <= context.asof:
+        intrinsic = fwd - row.strike if call else row.strike - fwd
+        return fwd, 0., 0., max(intrinsic, 0.)
+    quote_date = max(row.first_fixing_date, context.asof + timedelta(days=1))
+    vol = surface.volatility(quote_date,row.strike)
     volatility_type = ql.Normal if surface.volatility_type == "Normal" else ql.ShiftedLognormal
     handle = ql.OptionletVolatilityStructureHandle(ql.ConstantOptionletVolatility(
         _qldate(context.asof),index.fixingCalendar(),ql.Following,vol,
         _day_counter(surface.day_counter),volatility_type,surface.displacement))
-    call = contract.option_type == "cap"
     capped = ql.CappedFlooredOvernightIndexedCoupon(coupon,row.strike if call else ql.nullDouble(),
                                                     ql.nullDouble() if call else row.strike,True,False)
     pricer = ql.BlackCompoundingOvernightIndexedCouponPricer(handle,False)
     capped.setPricer(pricer)
     option_rate=float(capped.rate())
     effective=float(capped.effectiveCapletVolatility() if call else capped.effectiveFloorletVolatility())
-    return float(coupon.rate()), vol, effective, option_rate
+    return fwd, vol, effective, option_rate
