@@ -198,3 +198,15 @@ def test_native_surface_rejects_invalid_matrix_and_dependency_bindings():
     split_discount = replace(source, long_index=replace(source.long_index, discount_curve_id="d2"))
     with pytest.raises(ValueError, match="common selected discount"):
         fit_native_lgm(replace(recipe, surface=split_discount), {"d": d, "d2": d, "p3": p, "p6": p})
+
+@pytest.mark.parametrize("quote_type", ["Normal", "Lognormal"])
+def test_native_atm_surface_rejects_off_atm_strike(quote_type):
+    surface = term_surface(quote_type)
+    target = SwaptionCalibrationTarget(target_id="off-atm", expiry="1Y", term="5Y", strike=.06)
+    recipe = LgmFitRecipe(model_id="off-atm", surface=surface, targets=(target,),
+                          kappa=.03, model_day_count="ACT/360")
+    _, d=curve(.019,360,"discount")
+    _, p3=curve(.026,365,"three-month")
+    _, p6=curve(.028,365,"six-month")
+    with pytest.raises(ValueError, match="off-ATM"):
+        resolve_native_swaption_targets(recipe,{"d":d,"p3":p3,"p6":p6})

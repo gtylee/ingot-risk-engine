@@ -7,7 +7,7 @@ and ORE sources; this module does not parse XML or construct an adapter.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
 from math import isfinite, sqrt
@@ -156,13 +156,15 @@ def resolve_native_swaption_targets(
         vol = surface_target_volatility(surface, geometry, term=target.term)
         with source_curve_ql_state(surface_recipe.asof, at_par_coupons=selected.coupon_projection == "at_par"):
             instrument = resolve_swaption_instrument(
-                target=target, coordinates=geometry, selected=selected,
+                target=replace(target, strike=None), coordinates=geometry, selected=selected,
                 surface_calendar=surface_recipe.calendar, source_volatility=vol,
                 quote_type=surface_recipe.quote_type, asof=surface_recipe.asof,
                 model_day_count=recipe.model_day_count, premium_day_count=recipe.premium_day_count,
                 discount_curve=discount, projection_curve=projection,
                 quote_provenance=f"native-swaption:{surface_recipe.surface_id}:{surface_recipe.source_digest}",
             )
+        if target.strike is not None and abs(target.strike - instrument.forward) > 1e-12:
+            raise ValueError("ATM surface cannot supply an off-ATM strike volatility")
         rows.append(ResolvedSwaptionTarget(
             target.target_id, instrument, geometry.surface_expiry.to_date(),
             geometry.surface_term_years, geometry.swap_index_name, selected.discount_curve_id,
