@@ -111,9 +111,12 @@ class StageExecution:
     result: object
     stages: tuple[StageCount, ...]
     artifacts: Mapping[str, object] = field(default_factory=dict)
+    fallback_reason: str | None = None
 
     def __post_init__(self):
         require_digest(self.source_digest, "execution source")
+        if self.fallback_reason is not None:
+            require_name(self.fallback_reason, "fallback reason")
         stages = tuple(self.stages)
         if (not stages or any(type(row) is not StageCount for row in stages)
                 or len({row.stage for row in stages}) != len(stages)):

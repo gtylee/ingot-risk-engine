@@ -4,6 +4,7 @@ from .session import (
     IncrementalFallback, IncrementalOutcome, IncrementalSession,
     StageAdapter, StaleGenerationError,
 )
+from .native_adapter import NativeIncrementalAdapter
 from .types import (
     ChangeSet, CreditChange, CurveChange, DiscountNodeChange, FixingChange,
     IncrementalSnapshot, KeyDiff, QuoteChange, RequestReplacement,
@@ -16,5 +17,5 @@ __all__ = [
     "DiscountNodeChange", "FixingChange", "SpotChange", "CreditChange",
     "RequestReplacement", "KeyDiff", "SemanticDiff", "ExecutionReceipt",
     "StageCount", "StageExecution", "StageAdapter", "IncrementalFallback",
-    "StaleGenerationError",
+    "StaleGenerationError", "NativeIncrementalAdapter",
 ]

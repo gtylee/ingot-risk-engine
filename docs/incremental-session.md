@@ -16,10 +16,13 @@ session inputs yet.
 Use a typed request constructed as in the native Python examples:
 
 ```python
-from ingot.incremental import ChangeSet, IncrementalSession, TradeChange
+from ingot.incremental import (
+    ChangeSet, IncrementalSession, NativeIncrementalAdapter, TradeChange,
+)
 
 session, initial = IncrementalSession.open(
     request,
+    adapter=NativeIncrementalAdapter(),
     artifact_budget_bytes=64 * 1024**2,
 )
 
@@ -66,10 +69,21 @@ reused.
 
 ## Execution and retention
 
-The default session adapter safely invokes the complete existing native
+Without an adapter, the session safely invokes the complete existing native
 engine for every changed source, and records a single observed full-run
-invocation. It does **not** claim selective curve/calibration, pricing,
-path-generation or XVA savings. If the source is unchanged and the last
+invocation. The opt-in `NativeIncrementalAdapter()` composes the exact
+scoped stages:
+
+| Request and edit | Reuse scope |
+| --- | --- |
+| Ordinary pricing, raw deposit/swap quote recipes or dated curves | Physical curve dependency cache; calibrated recipe changes invalidate their dependency closure. Every applicable helper geometry receipt is still checked. |
+| Ordinary pricing, native local swaps and selected credit-free fixed/term bonds | Existing compiled trade dependency geometry, local price and reporting conversion. The dependency-geometry count for bonds does not include private schedule compilation within a new native bond price. Cashflow-report selection is applied after pricing. |
+| Native cross-currency local swap/FX static XVA, credit-only edit | Identical paths, raw marks and once-deflated exposure profiles; reintegrate only changed static-credit netting rows. |
+| Native cross-currency XVA, any noncredit edit or missing retained generation | Full existing path valuation and ordered net aggregation; reseed the immutable credit generation for subsequent credit-only updates. |
+| Other ordinary supported cold analytics/products | Full existing native run with an explicit reason; no selective-reuse claim. |
+
+No selective scenario path regeneration, exercise/collateral/MPOR,
+issuer-credit/WWR, AAD or general market-risk optimization is implied. If the source is unchanged and the last
 result is retained, a no-op returns the same immutable result without calling
 the engine or incrementing the generation. If the result was too large to
 retain, the unchanged source is recalculated at the same generation.
@@ -80,7 +94,12 @@ source digest, typed native result, immutable current artifacts and observed
 `StageCount(stage, computed, reused, unit)` entries. This is the integration
 seam for selective market construction, local trade geometry/price reuse and
 static-credit reintegration; each adapter must prove its own dependency
-closure and cold parity. An explicit `IncrementalFallback` executes cold on
+closure and cold parity. The provided native adapter emits observed curve
+nodes/bootstraps, helper geometry receipts, trade dependency preparation,
+local pricing and reporting conversion, or path generation/marks/profile
+and credit-integration counts as applicable. The cross-currency deterministic
+stage's standalone local/FX value proof does not make cross-currency path
+updates selectively repriceable. An explicit `IncrementalFallback` executes cold on
 a source outside its reuse scope. Other exceptions roll back; they are not
 silently swallowed. Any completed candidate-stage work discarded before a
 fallback belongs in the exception's `discarded_stages` receipt.
@@ -111,5 +130,8 @@ fresh native cold runs at every successful state. For the supported
 cross-currency book, raw/deflated arrays, each profile and XVA are compared
 exactly, including a near-offset book. These tests establish the session's
 source and transactional mechanics for the existing native lanes. They are
-not additional product/ORE parity claims or proof of a selective performance
-gain before an independently validated adapter is attached.
+not additional product/ORE parity claims or proof of general selective performance. Additional integrated tests spy on
+actual market, geometry, local price and credit calls; they also check
+unsupported fallbacks and that a failed pricing transaction does not leak
+a newly built market into the retained cache. Performance depends on the
+book, edited dependencies and retained artifact budget.

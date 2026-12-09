@@ -11,7 +11,7 @@ from ingot.api import run
 from ingot.domain.analytics_request import AnalyticsSelection, Portfolio
 from ingot.incremental import (
     ChangeSet, CreditChange, CurveChange, DiscountNodeChange, FixingChange,
-    IncrementalFallback, IncrementalSession, IncrementalSnapshot, QuoteChange,
+    IncrementalFallback, IncrementalSession, IncrementalSnapshot, NativeIncrementalAdapter, QuoteChange,
     RequestReplacement, SemanticDiff, SpotChange, StageCount, StageExecution,
     StaleGenerationError, TradeChange,
 )
@@ -332,7 +332,8 @@ def test_one_generation_competing_writers_only_one_may_commit():
     assert session.snapshot.generation == 1
 
 
-def test_stateful_seeded_quote_and_fixing_revisions_match_cold_every_generation():
+@pytest.mark.parametrize("use_incremental", [False, True])
+def test_stateful_seeded_quote_and_fixing_revisions_match_cold_every_generation(use_incremental):
     from tests.unit.api.test_native_analytics import _recipe_market, ASOF as asof, DISCOUNT
     # Ordinary native pricing accepts inline raw quote recipes. Cross-currency
     # stochastic native source accepts frozen dated curves, so exercise each
@@ -340,7 +341,8 @@ def test_stateful_seeded_quote_and_fixing_revisions_match_cold_every_generation(
     original = replace(analytics_request(full=False), market=_recipe_market(),
                        scenario=None, credit=None, model=None, risk=None,
                        analytics=AnalyticsSelection())
-    session, open_result = IncrementalSession.open(original)
+    session, open_result = IncrementalSession.open(
+        original, adapter=NativeIncrementalAdapter() if use_incremental else None)
     rng = np.random.default_rng(1597)
     trade = original.portfolio.trades[0]
     extra = replace(_change_trade(trade, .04001), trade_id="near-offset")
@@ -369,6 +371,11 @@ def test_stateful_seeded_quote_and_fixing_revisions_match_cold_every_generation(
                            replace(expected, market=replace(expected.market, curves=updated_curves)))
     assert quote_result.changes.quotes.modified == ((DISCOUNT, "deposit-3Y"),)
     assert quote_result.changes.curves.modified == (DISCOUNT,)
+    if use_incremental:
+        counts = {row.stage: row for row in quote_result.receipt.stages}
+        assert counts["curve_bootstraps"].computed == 2
+        assert counts["local_trade_pricing"].computed == 2
+        assert counts["trade_dependency_geometry"].reused == 2
     # Distinct projection recipe itself remains unchanged, but a cold
     # reference confirms its calibrated dependency and fitted nodes update.
     previous = expected
@@ -398,10 +405,12 @@ def test_stateful_seeded_quote_and_fixing_revisions_match_cold_every_generation(
     assert restored.snapshot.source_digest == open_result.snapshot.source_digest
 
 
-def test_stateful_seeded_move_net_credit_and_near_offset_path_aggregation():
+@pytest.mark.parametrize("use_incremental", [False, True])
+def test_stateful_seeded_move_net_credit_and_near_offset_path_aggregation(use_incremental):
     source = cross_request(paths=11)
     rng = np.random.default_rng(917)
-    session, first = IncrementalSession.open(source)
+    session, first = IncrementalSession.open(
+        source, adapter=NativeIncrementalAdapter() if use_incremental else None)
     expected = source
     original = source.portfolio.trades[0]
     # Exact economic near-offset preserves original leg order but has
@@ -433,8 +442,8 @@ def test_stateful_seeded_move_net_credit_and_near_offset_path_aggregation():
     assert moved_result.changes.credit_nets.added == ("separate",)
     assert moved_result.result[1].assignments.netting_sets[-1] == "separate"
     assert set(moved_result.result[2].by_netting_set) == {"net", "separate"}
-    # A credit-only edit is a safe cold fallback with exact raw/stored paths
-    # unchanged until the optional credit adapter is wired in.
+    # A credit-only edit leaves all raw/stored paths unchanged. The adapter
+    # reuses them, while the independent cold reference recomputes them.
     adjusted_credit = replace(credit, netting_sets=(
         replace(credit.netting_sets[0], counterparty_recovery=float(rng.uniform(.3, .6))),
         second_credit))
@@ -443,6 +452,14 @@ def test_stateful_seeded_move_net_credit_and_near_offset_path_aggregation():
     assert credit_result.result[0].array_fingerprint == moved_result.result[0].array_fingerprint
     assert (credit_result.result[1].raw_cube.marks._buffer ==
             moved_result.result[1].raw_cube.marks._buffer)
+    if use_incremental:
+        assert moved_result.receipt.execution == "full_fallback"
+        assert credit_result.receipt.execution == "incremental"
+        assert credit_result.result[0] is moved_result.result[0]
+        assert credit_result.result[1] is moved_result.result[1]
+        counts = {row.stage: row for row in credit_result.receipt.stages}
+        assert counts["path_generation"].computed == 0
+        assert counts["credit_integration"] == StageCount("credit_integration", 1, 1, "netting set")
 
     before, retained = session.snapshot, session.result
     # Invalid credit coverage failure occurs in real XVA after path pricing.

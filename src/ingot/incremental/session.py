@@ -322,6 +322,9 @@ class IncrementalSession:
                 discarded = exc.discarded_stages
                 candidate = _cold(snapshot)
         _validate_result(snapshot, candidate)
+        if candidate.fallback_reason is not None:
+            execution = "cold" if parent is None else "full_fallback"
+            reason = candidate.fallback_reason
         retained, artifacts, size = _retain(candidate, self._artifact_budget_bytes)
         receipt = ExecutionReceipt(
             snapshot.generation, snapshot.source_digest,
