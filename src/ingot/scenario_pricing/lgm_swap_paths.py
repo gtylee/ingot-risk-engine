@@ -369,7 +369,8 @@ def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
         if term.backfill_key is not None:
             rate = backfilled[term.backfill_key]
         elif isinstance(rate, ResolvedForwardSource):
-            rate = _evaluate_forward(market, rate)
+            rate = (market.projected_coupon_rate(flow, rate) if hasattr(market,"projected_coupon_rate")
+                    else _evaluate_forward(market, rate))
         scale = flow.notional * flow.accrual
         amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread)
         yield flow, term.row, market.cashflow_mark(
