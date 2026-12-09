@@ -191,6 +191,25 @@ The simulation file hashes by path count are:
 - 1,024: `d8dae6da4a488fc4f28bdb21b7b71422410f55fbef6e9ceed3d221bf714bca4f`
 - 2,048: `7c82f65d236d95f8300225deda2bdb8c3124ae37fa47bda8b2b92e8747c8f448`
 
+### Illustrative native ORE size extrapolation
+
+Using the measured 252.588s native CLI at 84 trades and 2,048 paths as
+the anchor, a proportional model gives the following **unmeasured**
+illustrations with the same 243 dates and output scope:
+
+| Trades | Paths | Assumed scaling | Projected native ORE wall time |
+| ---: | ---: | --- | ---: |
+| 84 | 4,096 | 2× paths | 505 s (8.4 min) |
+| 84 | 8,192 | 4× paths | 1,010 s (16.8 min) |
+| 1,000 | 2,048 | 1,000/84× similarly structured trades | 3,007 s (50.1 min) |
+
+These projections assume constant marginal work and unchanged process and
+output configuration; initialization costs, valuation complexity, netting,
+cache reuse, memory pressure and native parallelism can change actual
+scaling. The separate synthetic INGOT AAD and compressed books have
+different economics and outputs; no native speed ratio is inferred from
+their timings.
+
 ### Illustrative full-rerun versus AAD extrapolation
 
 For a central-bump calculation with a base plus two independent full CLI

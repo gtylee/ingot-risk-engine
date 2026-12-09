@@ -111,6 +111,14 @@ additional auxiliary reports (about 6.60 MB versus INGOT's 1.69 MB), so the
 same requested financial scope is not an identical output-byte workload.
 This comparison does not establish strict pathwise parity.
 
+**Native ORE scale extrapolation (not measured):** assuming wall time is
+proportional to paths beyond the 2,048-path point, the same 84-swap book
+would take about **8.4 minutes at 4,096 paths** or **16.8 minutes at 8,192
+paths**. Assuming instead proportional scaling with trade count, 1,000
+similarly structured swaps at 2,048 paths would be roughly **50 minutes**.
+Both are simple projections, not a benchmark of ORE's optimized large-book
+or multithreaded execution.
+
 ### Optional AAD and compression
 
 | Workload and scope | Measured result |
