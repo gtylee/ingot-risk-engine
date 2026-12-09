@@ -87,7 +87,7 @@ def secondary_dependency_ids(node: ET.Element) -> tuple[str, ...] | None:
     if segment.tag == "Simple" and (segment.findtext("Type") or "").strip() == "BMA Basis Swap":
         discount = (node.findtext("DiscountCurve") or "").strip()
         projection = (segment.findtext("ProjectionCurve") or "").strip()
-        return (discount, projection) if discount and projection else None
+        return (discount or projection, projection) if projection else None
     return None
 
 

@@ -217,9 +217,10 @@ def test_configured_zero_spread_support_is_not_bound_to_eur_or_example_ids(tmp_p
         "20160205 ZERO/YIELD_SPREAD/GBP/SOURCE_LABEL/A365/3Y -0.002\n"
     )
     asof_ql = ql.Date.from_date(asof)
-    base = ql.DiscountCurve(
-        [asof_ql, ql.Date(5, ql.February, 2021)], [1.0, 0.84], ql.Actual365Fixed()
-    )
+    from ingot.market_builders.curve_nodes import DiscountCurveNodes
+    base = DiscountCurveNodes.from_quantlib(
+        [asof_ql, ql.Date(5, ql.February, 2021)], [1.0, 0.84]
+    ).to_quantlib(ql.Actual365Fixed(), extrapolate=False)
     closure = build_curvebuilding_secondary_curves(
         CurveBuildingSecondarySources(config, conventions, market, asof=asof),
         ("GBP_CUSTOM_FUNDING",),
@@ -228,3 +229,156 @@ def test_configured_zero_spread_support_is_not_bound_to_eur_or_example_ids(tmp_p
     assert closure.curve_ids == ("GBP_CUSTOM_FUNDING",)
     assert tuple(quote.spread for quote in closure.zero_spread_quotes) == (0.001, -0.002)
     assert set(closure.curves) == {"GBP_CUSTOM_FUNDING"}
+
+
+def test_secondary_worker_preserves_mixed_source_clock_and_range_policy(tmp_path):
+    """Zero spread exposes numeric clock loss even with identical dated nodes."""
+    config = tmp_path / "curveconfig.xml"
+    config.write_text("""<CurveConfiguration><YieldCurves>
+      <YieldCurve><CurveId>FUNDING</CurveId><Currency>GBP</Currency>
+      <DiscountCurve/><Segments><ZeroSpread><Type>Zero Spread</Type><Quotes>
+      <Quote>ZERO/YIELD_SPREAD/GBP/LABEL/A365/1Y</Quote>
+      <Quote>ZERO/YIELD_SPREAD/GBP/LABEL/A365/3Y</Quote>
+      </Quotes><Conventions>ZERO</Conventions><ReferenceCurve>REF</ReferenceCurve>
+      </ZeroSpread></Segments></YieldCurve></YieldCurves></CurveConfiguration>""")
+    conventions = tmp_path / "conventions.xml"
+    conventions.write_text("""<Conventions><Zero><Id>ZERO</Id><TenorBased>true</TenorBased>
+      <DayCounter>A365</DayCounter><Compounding>Continuous</Compounding>
+      <CompoundingFrequency>Daily</CompoundingFrequency></Zero></Conventions>""")
+    market = tmp_path / "market.txt"
+    market.write_text("20160205 ZERO/YIELD_SPREAD/GBP/LABEL/A365/1Y 0.001\n"
+                      "20160205 ZERO/YIELD_SPREAD/GBP/LABEL/A365/3Y -0.002\n")
+    anchor = ql.Date.from_date(ASOF)
+    from ingot.market_builders.curve_nodes import DiscountCurveNodes
+    reference = DiscountCurveNodes.from_quantlib(
+        [anchor, anchor+367, anchor+811, anchor+1825],
+        [1.0, .98, .94, .8]).to_quantlib(ql.Actual360(), extrapolate=False)
+    sources = CurveBuildingSecondarySources(config, conventions, market, asof=ASOF)
+    closure = build_curvebuilding_secondary_curves(sources, ("FUNDING",), {"REF": reference})
+    dep, = closure.dependencies
+    assert dep.curve_id == "REF"
+    assert dep.day_counter_name == "Actual/360"
+    assert not dep.extrapolate
+    reconstructed = dep.to_quantlib()
+    assert reconstructed.times() == reference.times()
+    assert reconstructed.discounts() == reference.discounts()
+    with pytest.raises(RuntimeError):
+        reconstructed.discount(anchor+2000)
+    result = closure.curves["FUNDING"]
+    independent = ql.PiecewiseZeroSpreadedTermStructure(
+        ql.YieldTermStructureHandle(reference),
+        [ql.QuoteHandle(ql.SimpleQuote(x)) for x in (.001, -.002)],
+        [anchor + ql.Period(1, ql.Years), anchor + ql.Period(3, ql.Years)],
+        ql.Continuous, ql.Daily)
+    assert result.dayCounter().name() == independent.dayCounter().name()
+    for days in range(1, 1096, 17):
+        assert result.discount(anchor+days) == pytest.approx(
+            independent.discount(anchor+days), rel=0, abs=1e-14)
+
+
+def test_secondary_transport_rejects_nonlinear_source_instead_of_resampling():
+    from ingot.adapters.market_inputs.curvebuilding_raw_secondary import CurveBuildingSecondaryDependency
+    anchor = ql.Date.from_date(ASOF)
+    reference = ql.ZeroCurve([anchor, anchor+365, anchor+730],
+                             [.03, .02, .06], ql.Actual365Fixed())
+    with pytest.raises(CurveBuildingRawError, match="owned jump-free log-linear discount"):
+        CurveBuildingSecondaryDependency.from_curve("REF", reference)
+
+
+@pytest.mark.parametrize(("index_name", "native_knots", "lockout"), [
+    ("USD-LIBOR-3M", (.98266938392903325, .94495798178519896, .9088444881584623), 0),
+    ("USD-SOFR", (.98288094309092999, .94512004155705365, .90901219151927082), 2),
+])
+def test_raw_bma_separate_curves_payment_lags_and_reference_index(
+        tmp_path, index_name, native_knots, lockout):
+    """Independent pinned C++ BMASwapRateHelper (native BMA settlement day=1)."""
+    from ingot.market_builders.curve_nodes import DiscountCurveNodes
+
+    anchor = ql.Date.from_date(ASOF)
+    config = tmp_path / "curveconfig.xml"
+    quotes = [f"BMA_SWAP/RATIO/USD/3M/{k}Y" for k in (1, 2, 3)]
+    quote_nodes = "".join(f"<Quote>{key}</Quote>" for key in quotes)
+    config.write_text(f"""<CurveConfiguration><YieldCurves>
+      <YieldCurve><CurveId>MUNICIPAL</CurveId><Currency>USD</Currency>
+      <DiscountCurve>DISCOUNT</DiscountCurve><Segments><Simple>
+      <Type>BMA Basis Swap</Type><Quotes>{quote_nodes}</Quotes>
+      <Conventions>BMA</Conventions><ProjectionCurve>REFERENCE</ProjectionCurve>
+      </Simple></Segments></YieldCurve></YieldCurves></CurveConfiguration>""")
+    conventions = tmp_path / "conventions.xml"
+    conventions.write_text(f"""<Conventions><BMABasisSwap><Id>BMA</Id>
+      <Index>{index_name}</Index><BMAIndex>USD-SIFMA</BMAIndex>
+      <BMAPaymentCalendar>TARGET</BMAPaymentCalendar>
+      <BMAPaymentConvention>Following</BMAPaymentConvention>
+      <BMAPaymentLag>3</BMAPaymentLag><IndexPaymentCalendar>US</IndexPaymentCalendar>
+      <IndexPaymentConvention>Following</IndexPaymentConvention>
+      <IndexPaymentLag>2</IndexPaymentLag><IndexSettlementDays>5</IndexSettlementDays>
+      <IndexPaymentPeriod>6M</IndexPaymentPeriod>
+      <OvernightLockouDays>{lockout}</OvernightLockouDays>
+      </BMABasisSwap></Conventions>""")
+    market = tmp_path / "market.txt"
+    market.write_text("".join(f"20160205 {key} {quote:.17g}\n"
+                              for key, quote in zip(quotes, (.7, .75, .8))))
+    fixings = tmp_path / "fixings.txt"
+    bma = ql.BMAIndex()
+    fixings.write_text("".join(f"{(anchor-k).ISO()} USD-SIFMA .021\n"
+                               for k in range(1, 41)
+                               if bma.isValidFixingDate(anchor-k)))
+    discount = DiscountCurveNodes.from_quantlib(
+        [anchor, anchor+340, anchor+880, anchor+1826],
+        [1., .993, .951, .902]).to_quantlib(ql.Actual365Fixed())
+    projection = DiscountCurveNodes.from_quantlib(
+        [anchor, anchor+364, anchor+715, anchor+1826],
+        [1., .977, .931, .815]).to_quantlib(ql.Actual360())
+    closure = build_curvebuilding_secondary_curves(
+        CurveBuildingSecondarySources(config, conventions, market, fixings, ASOF),
+        ("MUNICIPAL",), {"DISCOUNT": discount, "REFERENCE": projection})
+    curve = closure.curves["MUNICIPAL"]
+    assert [d.serialNumber() for d in curve.dates()] == [42405, 42782, 43146, 43510]
+    assert curve.discounts() == pytest.approx((1., *native_knots), rel=0., abs=3e-12)
+    assert max(abs(p.residual) for p in closure.bma_pillars) < 1e-8
+    assert {v.curve_id: v.day_counter_name for v in closure.dependencies} == {
+        "DISCOUNT": "Actual/365 (Fixed)", "REFERENCE": "Actual/360"}
+    binding, = closure.bma_bindings
+    assert binding.discount_curve_id == "DISCOUNT"
+    assert binding.projection_curve_id == "REFERENCE"
+    assert binding.index_id == index_name
+    assert binding.index_settlement_days == 5
+    assert binding.index_payment_period == "6M" and binding.index_payment_lag == 2
+    assert binding.overnight_lockout_days == lockout
+    assert binding.requested_bma_payment_lag == 3
+    assert binding.effective_bma_payment_lag == 0
+
+
+def test_secondary_transport_rejects_jump_curve_without_owned_no_jump_receipt():
+    from ingot.adapters.market_inputs.curvebuilding_raw_secondary import CurveBuildingSecondaryDependency
+    anchor = ql.Date.from_date(ASOF)
+    curve = ql.DiscountCurve(
+        [anchor, anchor+365, anchor+730], [1., .97, .93], ql.Actual365Fixed(),
+        ql.NullCalendar(), [ql.QuoteHandle(ql.SimpleQuote(.98))], [anchor+180])
+    with pytest.raises(CurveBuildingRawError, match="owned jump-free"):
+        CurveBuildingSecondaryDependency.from_curve("REF", curve)
+
+
+def test_bma_fallback_to_selected_projection_and_explicit_unsupported_modes():
+    from ingot.adapters.report_inputs.curvebuilding_source_candidates import secondary_dependency_ids
+    curve = ET.fromstring("""<YieldCurve><Currency>USD</Currency><DiscountCurve/>
+      <Segments><Simple><Type>BMA Basis Swap</Type><Conventions>BMA</Conventions>
+      <ProjectionCurve>REF</ProjectionCurve><Quotes>
+      <Quote>BMA_SWAP/RATIO/USD/3M/1Y</Quote></Quotes></Simple></Segments></YieldCurve>""")
+    conventions = ET.fromstring("""<Conventions><BMABasisSwap><Id>BMA</Id>
+      <Index>USD-SOFR</Index><BMAIndex>USD-SIFMA</BMAIndex>
+      </BMABasisSwap></Conventions>""")
+    quotes = {"BMA_SWAP/RATIO/USD/3M/1Y": .7}
+    definition, references, *_ = bma_definition("BMA", curve, conventions, quotes)
+    assert definition["discount_curve_id"] == definition["projection_curve_id"] == "REF"
+    assert references == {"REF"}
+    assert secondary_dependency_ids(curve) == ("REF", "REF")
+    assert definition["index_payment_period"] == ql.BMAIndex().tenor()
+    # Use only the source's actual typo, not a silently ignored parameter.
+    ET.SubElement(conventions.find("BMABasisSwap"), "OvernightLockoutDays").text = "2"
+    with pytest.raises(CurveBuildingRawError, match="unsupported or duplicate"):
+        bma_definition("BMA", curve, conventions, quotes)
+    conventions.find("BMABasisSwap").remove(conventions.find(".//OvernightLockoutDays"))
+    ET.SubElement(curve, "YieldCurveDayCounter").text = "A360"
+    with pytest.raises(CurveBuildingRawError, match="target interpolation, clock"):
+        bma_definition("BMA", curve, conventions, quotes)
