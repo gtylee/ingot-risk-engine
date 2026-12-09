@@ -10,24 +10,30 @@ import numpy as np
 from ingot.cashflows.native_swaps import native_swap_schedule
 from ingot.cashflows.schedules import compile_schedule
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.indices import resolve_index
 from ingot.curve_views import curve_fingerprint
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
 from ingot.domain.native_analytics import NativeExposureResult, NativeXvaResult
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
-from ingot.exposure import (
-    CreditInputs, TradeMarkCube, NettingAssignments, deflate_marks,
-    numeraire_paths_from_scenario, aggregate_exposures, aggregate_raw_exposures,
-    compute_cva_dva,
+from ingot.exposure import CreditInputs, NettingAssignments
+from ingot.exposure.native import (
+    CounterpartyMarkAssignment, netting_assignments, credit_inputs_for_assignments,
+    exposure_from_mark_assignments, xva_for_assignments,
 )
 from ingot.market.native_scenario_curves import NativeScenarioCurve, process_time
+from ingot.native_scenario_roles import (
+    additional_role_bindings, validate_materialized_curve_roles, curve_query_horizons,
+)
+from ingot.native_coupon_bindings import (
+    bind_native_coupon_paths, native_swap_fixing_days, select_native_coupon_bindings,
+)
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
-from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
+from ingot.scenario_pricing.lgm_yield_roles import yield_role_fingerprint_key
 from ingot.scenario_pricing.lgm_swap_paths import (
-    IndexPeriod, IndexBackfill, LgmSwapPathBindings, price_lgm_swap_path_marks,
+    LgmSwapPathBindings, price_lgm_swap_path_marks,
 )
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
@@ -89,18 +95,25 @@ def _market(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
 def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                             curves: Mapping[str, DatedDiscountCurveInput], *,
                             initial_fx_spots: Mapping[str, float],
-                            additional_payment_dates=()):
+                            additional_payment_dates=(),
+                            additional_curve_query_dates=(),
+                            additional_yield_curves: Mapping[str, str] | None = None):
     """Exact native event grid, dated curves, ordered stream and LGM state.
 
-    Existing single-currency public route retains its original guard and
-    fingerprint. Opt-in cross-currency source supplies oriented FX spots.
+    Existing routes retain the original identity when no extra yield roles
+    or query horizons are needed. Actual payment/reset/expiry events enter
+    the Sobol grid; extra curve-query dates extend deterministic curve views
+    only. Additional roles use the same local currency factor, not a
+    separately simulated funding or security process.
     """
     asof, ccy = request.context.asof, request.context.base_currency
     config, model = request.scenario, request.model
     if config is None or model is None:
         raise UnsupportedAnalyticsError("simulation requires explicit model and scenario configuration")
     currencies = model.currencies
-    if any(model.model_discount_curves[code] != request.market_configuration.discount_curves[code]
+    if model.measure_currency != ccy or request.market.asof != asof:
+        raise ValueError("native LGM context, measure currency and market asof must agree")
+    if any(model.model_discount_curves[code] != request.market_configuration.discount_curves.get(code)
            for code in currencies):
         raise UnsupportedAnalyticsError(
             "native LGM requires the model discount curve to be the selected pricing discount curve")
@@ -110,26 +123,63 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
             "native LGM requires explicitly supplied parameters; calibrated-source linkage is not yet supported")
     if config.observation_dates[0] != asof:
         raise ValueError("scenario observations must start on valuation date")
-    payment_dates = {flow.pay_date for flow in flows if flow.pay_date > asof}
-    payment_dates.update(d for d in additional_payment_dates if d > asof)
+    flows = tuple(flows)
+    if any(not isinstance(flow, CashflowSpec) for flow in flows):
+        raise TypeError("native LGM grid requires compiled CashflowSpec coupon rows")
+    extra_payments = tuple(additional_payment_dates)
+    if any(type(day) is not date for day in extra_payments):
+        raise ValueError("native LGM additional payments require calendar dates")
+    live_flows = tuple(flow for flow in flows if flow.pay_date > asof)
+    if any(flow.currency not in currencies for flow in live_flows):
+        raise ValueError("live coupon payment currency is not an ordered model currency")
+    if any(flow.fixing_date is not None and flow.fixing_date > flow.pay_date
+           for flow in live_flows):
+        raise ValueError("coupon fixing cannot follow its payment on native LGM grid")
+    payment_dates = {flow.pay_date for flow in live_flows}
+    payment_dates.update(d for d in extra_payments if d > asof)
     if payment_dates and max(payment_dates) > config.observation_dates[-1]:
         raise ValueError("scenario observation horizon must cover all future payments")
     dates = set(config.observation_dates) | payment_dates
-    dates.update(flow.fixing_date for flow in flows if flow.pay_date > asof
-                 and flow.fixing_date is not None and flow.fixing_date > asof)
+    dates.update(flow.fixing_date for flow in live_flows
+                 if flow.fixing_date is not None and flow.fixing_date > asof)
     grid_dates = tuple(sorted(dates))
     grid = SimulationGrid(grid_dates,
         tuple(process_time(model.process_clock, asof, day) for day in grid_dates),
         model.process_clock)
     discount_ids = {code:model.model_discount_curves[code] for code in currencies}
-    index_ids = {flow.index for flow in flows if flow.index is not None and flow.pay_date > asof}
-    projection_ids = {index: request.market_configuration.projection_curves[index]
-                      for index in index_ids}
-    index_ccys = {flow.index:flow.currency for flow in flows if flow.index in index_ids}
-    through = max((grid_dates[-1], *(flow.index_maturity_date for flow in flows
-                  if flow.index_maturity_date is not None and flow.pay_date > asof)))
-    views = {ref: NativeScenarioCurve(curves[ref], model.process_clock, through)
-             for ref in set(discount_ids.values()) | set(projection_ids.values())}
+    index_ccys = {}
+    for flow in live_flows:
+        if flow.index is None:
+            continue
+        index = resolve_index(flow.index)
+        if index.overnight:
+            raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
+        if index.currency != flow.currency:
+            raise ValueError("coupon index currency differs from selected payment currency")
+        if (flow.fixing_date is None or flow.index_value_date is None
+                or flow.index_maturity_date is None or flow.index_accrual is None):
+            raise ValueError("native LGM requires explicit resolved term-coupon index geometry")
+        index_ccys[flow.index] = flow.currency
+    projection_ids = {}
+    for index in index_ccys:
+        if index not in request.market_configuration.projection_curves:
+            raise ValueError(f"native LGM requires explicit projection role for {index!r}")
+        projection_ids[index] = request.market_configuration.projection_curves[index]
+    additional = additional_role_bindings(additional_yield_curves, currencies)
+    roles = (*discount_ids.items(), *((index_ccys[index], ref) for index,ref in projection_ids.items()),
+             *((code, ref) for ref, code in additional.items()))
+    validate_materialized_curve_roles(request.market, curves, roles, asof)
+    expected_pairs = {factor.pair for factor in model.fx_factors}
+    if (not isinstance(initial_fx_spots, Mapping) or set(initial_fx_spots) != expected_pairs
+            or any(isinstance(value, bool) or not np.isfinite(value) or value <= 0.0
+                   for value in initial_fx_spots.values())):
+        raise ValueError("native LGM requires positive oriented initial spots for every modeled FX pair")
+    through = max((grid_dates[-1], *(flow.index_maturity_date for flow in live_flows
+                  if flow.index_maturity_date is not None)))
+    refs = set(discount_ids.values()) | set(projection_ids.values()) | set(additional)
+    horizons = curve_query_horizons(refs, through, asof, additional_curve_query_dates)
+    views = {ref: NativeScenarioCurve(curves[ref], model.process_clock, horizons[ref])
+             for ref in refs}
     model_curves = tuple((code,views[discount_ids[code]]) for code in currencies)
     spec = CrossAssetLgmSpec(ccy, currencies, params, model_curves,
                              model.fx_factors, model.correlation, "LGM", model.process_clock)
@@ -148,6 +198,11 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
         if code in fps and fps[code] != fps[ref]:
             raise ValueError("curve identifiers cannot conflict with the model currency binding")
         fps[code] = fps[ref]
+    for ref, code in additional.items():
+        receipt_key = yield_role_fingerprint_key(ref, code)
+        if receipt_key in fps:
+            raise ValueError("curve identifiers cannot conflict with reserved native yield-role receipts")
+        fps[receipt_key] = fps[ref]
     param_fps = {code:parameter_fingerprint(p) for code,p in params}
     # Preserve exact historical single-currency identity. The wider source
     # additionally fingerprints ordered FX factors and oriented input spots.
@@ -160,6 +215,8 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                     tuple(sorted(fps.items())), tuple(sorted(projection_ids.items())),
                     parameter_identity, config.seed, stream.algorithm,
                     grid_dates, grid.model_times, path_ids, model.correlation)
+    if additional:
+        fingerprints += (("additional-yield-roles", tuple(sorted(additional.items()))),)
     model_identity = sha256(repr(fingerprints).encode()).hexdigest()
     identity = ScenarioIdentity(f"native-lgm:{model_identity}", ccy, ccy, "LGM",
                                 asof, grid.model_clock, path_ids)
@@ -168,53 +225,28 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                           model_identity, fps, _grid_fingerprint(grid))
     market = LgmScenarioMarket(paths, spec,
         {code:LgmCurveBinding(code,ref,views[ref]) for code,ref in discount_ids.items()},
-        {index:LgmCurveBinding(index_ccys[index],ref,views[ref]) for index,ref in projection_ids.items()})
+        {index:LgmCurveBinding(index_ccys[index],ref,views[ref]) for index,ref in projection_ids.items()},
+        additional_yield_curves={ref:LgmCurveBinding(code,ref,views[ref]) for ref,code in additional.items()})
     return market,samples
 
 
 def _bindings(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
               market: LgmScenarioMarket) -> LgmSwapPathBindings:
-    asof = request.context.asof
-    indices, leg_days, periods, backfills, observed = {}, {}, {}, {}, {}
-    legs = {(trade.trade_id, i): leg for trade in request.portfolio.trades if isinstance(trade,Swap)
-            for i, leg in enumerate(trade.legs, 1)}
-    for flow in flows:
-        if flow.index is None or flow.pay_date <= asof:
-            continue
-        name, fixing = flow.index, flow.fixing_date
-        if name not in indices:
-            indices[name] = make_index(name)
-        leg = legs[(flow.trade_id, flow.leg_no)]
-        leg_days[(flow.trade_id, flow.leg_no)] = (
-            leg.fixing_days if leg.fixing_days_explicit else indices[name].fixingDays())
-        period = IndexPeriod(flow.index_value_date, flow.index_maturity_date, flow.index_accrual)
-        if fixing <= asof:
-            key = (name, fixing)
-            if fixing == asof and request.settings.today_fixing == "projected":
-                observed[key] = float(market.forward_rate(
-                    name, asof, period.value_date, period.maturity_date, period.accrual)[0])
-            else:
-                if key not in request.market.fixings:
-                    raise ValueError(f"missing historical swap fixing: {key}")
-                observed[key] = request.market.fixings[key]
-        else:
-            key = (flow.trade_id, flow.leg_no, flow.cashflow_no)
-            periods[key] = period
-            # Shared swap kernel's update record also supports exact-event
-            # fixings: the update and forecast occur on the fixing date itself.
-            backfills[key] = IndexBackfill(fixing, fixing, period)
-    return LgmSwapPathBindings(market, flows, indices, leg_days, observed, periods, backfills,
-                               AsOfFixingTreatment.RESOLVED_AT_T0)
+    """Preserve the existing swap-only request route with shared coupon binding."""
+    bound = bind_native_coupon_paths(
+        flows=flows, market=market, fixing_days_by_leg=native_swap_fixing_days(request.portfolio.trades),
+        fixings=request.market.fixings, today_fixing=request.settings.today_fixing)
+    return select_native_coupon_bindings(bound, flows=flows, as_swaps=True)
+
+
+def _counterparty_assignments(request):
+    return tuple(CounterpartyMarkAssignment(
+        trade_id=trade.trade_id, netting_set=trade.netting_set, counterparty=trade.counterparty)
+        for trade in request.portfolio.trades)
 
 
 def _netting(request: AnalyticsRequest) -> NettingAssignments:
-    counterparties = {}
-    for trade in request.portfolio.trades:
-        existing = counterparties.setdefault(trade.netting_set, trade.counterparty)
-        if existing != trade.counterparty:
-            raise ValueError("a netting set cannot mix counterparties")
-    return NettingAssignments(tuple(trade.trade_id for trade in request.portfolio.trades),
-                              tuple(trade.netting_set for trade in request.portfolio.trades))
+    return netting_assignments(_counterparty_assignments(request))
 
 
 def native_credit_inputs(request: AnalyticsRequest, dates: tuple[date, ...], clock_id: str,
@@ -222,31 +254,18 @@ def native_credit_inputs(request: AnalyticsRequest, dates: tuple[date, ...], clo
     """Sample explicit static credit using the exact event-grid clock and netting."""
     if request.credit is None:
         raise UnsupportedAnalyticsError("XVA requires explicit static netting-set credit configuration")
-    configured = {row.netting_set: row for row in request.credit.netting_sets}
-    if set(configured) != set(netting_sets):
+    assignments = _counterparty_assignments(request)
+    if set(netting_sets) != {row.netting_set for row in assignments}:
         raise ValueError("credit inputs must cover each portfolio netting set exactly")
-    result = {}
-    counterparties = {trade.netting_set: trade.counterparty for trade in request.portfolio.trades}
-    for netting, config in configured.items():
-        if (counterparties[netting] != config.counterparty
-                or config.counterparty_curve.reference_date != dates[0]):
-            raise ValueError("credit counterparty/reference date differs from netting set")
-        cp, own = config.counterparty_curve, config.own_curve
-        # Survival curves retain their own dated clocks; the sampled values
-        # bind to the same effective date axis as the scenario profile.
-        credit = CreditInputs(
-            dates, tuple(cp.survival(d) for d in dates), tuple(own.survival(d) for d in dates),
-            config.counterparty_recovery, config.own_recovery, clock_id,
-            f"native:{netting};{cp.provenance};{own.provenance}")
-        result[netting] = credit
-    return result
+    return credit_inputs_for_assignments(credit=request.credit, assignments=assignments,
+        dates=dates, clock_id=clock_id)
 
 
 def _xva(request: AnalyticsRequest, exposure: NativeExposureResult) -> NativeXvaResult:
-    credits = native_credit_inputs(request, exposure.raw_cube.dates, exposure.raw_cube.clock_id,
-                                   tuple(exposure.profiles))
-    return NativeXvaResult({netting: compute_cva_dva(exposure.deflated_profiles[netting], credit)
-                            for netting, credit in credits.items()})
+    if request.credit is None:
+        raise UnsupportedAnalyticsError("XVA requires explicit static netting-set credit configuration")
+    return xva_for_assignments(credit=request.credit, exposure=exposure,
+        assignments=_counterparty_assignments(request))
 
 
 def run_native_scenario(request: AnalyticsRequest,
@@ -266,15 +285,6 @@ def run_native_scenario(request: AnalyticsRequest,
 
 def native_exposure_from_marks(request,paths,marks):
     """Shared exact netting, once-only domestic deflation, native profiles."""
-    assignments = _netting(request)
-    if set(marks)!=set(assignments.trade_ids):
-        raise ValueError("native marks must exactly cover portfolio trade IDs")
-    raw = TradeMarkCube(assignments.trade_ids, paths.grid.calendar_dates,
-                        np.stack([marks[trade].T for trade in assignments.trade_ids]),
-                        paths.base_currency, paths.grid.model_clock, paths.path_ids, paths.identity)
-    deflated = deflate_marks(raw, numeraire_paths_from_scenario(paths, paths.measure_currency))
-    quantile = request.scenario.pfe_quantile
-    return NativeExposureResult(
-        raw, deflated, assignments, aggregate_raw_exposures(raw, assignments, quantile=quantile),
-        aggregate_exposures(deflated, assignments, quantile=quantile),
-        request.scenario.observation_dates)
+    return exposure_from_mark_assignments(paths=paths, marks=marks,
+        assignments=_counterparty_assignments(request), quantile=request.scenario.pfe_quantile,
+        observations=request.scenario.observation_dates)

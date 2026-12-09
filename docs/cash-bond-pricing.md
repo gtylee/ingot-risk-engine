@@ -148,3 +148,7 @@ security-spread/credit-curve behaviours beyond this initial bounded kernel.
 
 For deterministic forward delivery and financing of the same cash bond, see
 [bond forwards and repo](bond-financing.md).
+
+For the separate, explicitly attributed native LGM cash-holding and derivative
+scenario lane, see [mixed bond exposure and XVA](native-mixed-bond-exposure.md).
+It does not add cash holdings to ordinary derivative counterparty exposure.

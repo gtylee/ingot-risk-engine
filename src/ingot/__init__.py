@@ -1,6 +1,11 @@
 """Public INGOT package surface."""
 
 from .api import run
+from .native_mixed_bond_xva import (
+    BondExposureAttribution, HoldingSleeveDistribution, MixedAssetLgmRequest,
+    MixedAssetLgmResult, FinancingExposureAttribution, CrossProductNettingAttestation,
+    run_mixed_asset_lgm,
+)
 from .domain.analytics_request import (AnalyticsRequest, AnalyticsSelection,
                                        ModelConfiguration, Portfolio, ValuationSettings)
 from .domain.analytics_results import AnalyticsResult
@@ -62,6 +67,9 @@ __all__ = [
     "MbsPoolContract", "MbsPrice", "MbsConstantCPR", "MbsPSA", "MbsRefinancingCPR",
     "NativeMbsSecuritySettings",
     "BondForwardContract", "BondForwardPrice", "BondRepoContract", "BondRepoPrice",
+    "BondExposureAttribution", "HoldingSleeveDistribution", "MixedAssetLgmRequest",
+    "MixedAssetLgmResult", "FinancingExposureAttribution", "CrossProductNettingAttestation",
+    "run_mixed_asset_lgm",
 ]
 
 from .calibration.native_market import CalibrationRequest, CalibrationResult, calibrate_market
