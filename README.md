@@ -92,14 +92,44 @@ The default installation and ordinary import do not load Torch.
 
 ## Measured performance
 
-These are separate, precisely scoped local measurements on an Apple Silicon
-CPU, not a universal speed ratio:
+### Native ORE versus INGOT: matched lean CLI
 
-| Workload | Observed result |
+Fresh sequential runs on the same Apple Silicon machine, with 84 swaps
+(60 IRS and 24 CCS), five currencies, five inactive-CSA netting sets,
+243 dates including t0, and identical raw XML and seeded Monte Carlo inputs.
+Both engines calculate NPV, exposure and CVA and publish their lean reports;
+cube dumps and cashflow/additional-result reports are disabled.
+
+| Monte Carlo paths | Native ORE | INGOT | Wall-time ratio | XVA agreement |
+| ---: | ---: | ---: | ---: | --- |
+| 128 | 16.13 s | 9.09 s | 1.78× | All 89 rows byte-identical |
+| 1,024 | 120.14 s | 10.46 s | 11.48× | All 89 rows byte-identical |
+| 2,048 | 252.59 s | 13.40 s | **18.85×** | All 89 rows byte-identical |
+
+These are single measured runs, not general speed claims. Native ORE writes
+additional auxiliary reports (about 6.60 MB versus INGOT's 1.69 MB), so the
+same requested financial scope is not an identical output-byte workload.
+This comparison does not establish strict pathwise parity.
+
+### Optional AAD and compression
+
+| Workload and scope | Measured result |
 | --- | --- |
-| 84 swaps, five currencies, 2,048 paths, 243 dates; full CLI reports | **70.69 → 35.10 s** after report optimization. All 109 files byte-identical (2.425 GB). |
-| Same ordinary uncompressed book, lean NPV/XVA/exposure output | **12.97 s**, 1.69 MB of reports, retained financial bytes identical to the full calculation. Different output workload, same valuation. |
-| 100,000 synthetic linear trades, five legal nets, 2,048 paths, 243 dates; compressed native net-only execution | **4.48 s** compile plus evaluation, 0.56 GiB peak RSS; repeated contractual shapes allow extensive compression. Synthetic request construction is separate; no uncompressed 100k baseline or per-trade report claim. |
+| 100 synthetic IRS/FX forwards, 1,024 paths, 58 dates; all 22 physical market axes, three objectives (NPV/CVA/DVA), frozen model | Native INGOT bump-and-reprice **80.79 s** vs CPU Torch AAD **1.11 s** (72.6×), independently reconciled. |
+| 1,000 synthetic IRS/FX forwards, five currencies, 2,048 paths, 243 dates; frozen-model NPV/CVA/DVA | Forward-only **11.28 s**, all 66 derivatives **35.35 s** including preparation. No full cube, PFE, active CSA or ORE XML AAD claim. |
+| 100,000 synthetic linear trades, five legal nets, 2,048 paths, 243 dates | **4.48 s** exact net-only compression compile plus evaluation, 0.56 GiB peak RSS. Repeated contractual shapes; no per-trade cube or uncompressed 100k baseline. |
+
+**Illustrative sensitivity extrapolation (not a measured ORE risk run):**
+a naive central-difference calculation with a base run and two independent
+full calculations per factor would require 45 runs for 22 factors. Applying
+the 2,048-path CLI times above gives about **3.16 hours for ORE vs 10.05
+minutes for INGOT** without reuse or parallelism. The separate 1,000-trade
+AAD experiment required about 3.14× its own forward time; applying that
+ratio illustratively to the 13.40-second INGOT CLI gives about **42 seconds**.
+The 84-swap CCS portfolio is not a validated end-to-end AAD workload and this
+42-second figure is not a forecast or a measured apples-to-apples speedup.
+Actual ORE sensitivity engines can reuse calculations or parallelize;
+the comparison is explicitly a naive full-rerun scenario.
 
 See [matched calculation and report benchmarks](docs/performance.md),
 [compression evidence and reduced-sharing stress](docs/super-swap-compression.md)
