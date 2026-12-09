@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
+import csv
 
 import QuantLib as ql
 import pytest
@@ -413,6 +414,64 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
         manual_npv += amount * market.discount_curves[currency].discount(_qld(row.pay_date))
     priced = price(request.context, request.portfolio, evaluated, market)
     assert priced.npvs[f"{currency}_RENAMED"] == pytest.approx(manual_npv, abs=5e-12)
+
+    # Independently exercise the public raw loader and CLI. No typed request
+    # or calibrated market is passed to the engine from the test.
+    legs = []
+    for leg in (fixed, floating):
+        data = (f"<FixedLegData><Rates><Rate>{leg.fixed_rate}</Rate></Rates></FixedLegData>"
+                if leg.leg_type == "fixed" else
+                f"<FloatingLegData><Index>{index_name}</Index><Spreads><Spread>0</Spread>"
+                "</Spreads><IsInArrears>false</IsInArrears></FloatingLegData>")
+        legs.append(f"""<LegData>
+          <LegType>{'Fixed' if leg.leg_type == 'fixed' else 'Floating'}</LegType>
+          <Payer>{str(leg.payer).lower()}</Payer><Currency>{leg.currency}</Currency>
+          <Notionals><Notional>{leg.notional}</Notional></Notionals>
+          <DayCounter>{leg.day_count}</DayCounter>
+          <PaymentConvention>{leg.payment_convention}</PaymentConvention>{data}
+          <ScheduleData><Rules><StartDate>{leg.start:%Y%m%d}</StartDate>
+          <EndDate>{leg.end:%Y%m%d}</EndDate><Tenor>{leg.tenor}</Tenor>
+          <Calendar>{leg.calendar}</Calendar><Convention>{leg.convention}</Convention>
+          <TermConvention>{leg.term_convention}</TermConvention><Rule>Forward</Rule>
+          <EndOfMonth>false</EndOfMonth></Rules></ScheduleData></LegData>""")
+    raw_input = tmp_path / "Input"
+    raw_input.mkdir()
+    for source in (market_data, conventions, curve_config, market_config):
+        (raw_input / source.name).write_bytes(source.read_bytes())
+    (raw_input / "portfolio.xml").write_text(f"""<Portfolio>
+      <Trade id="{currency}_RENAMED"><TradeType>Swap</TradeType>
+      <Envelope><CounterParty>BANK</CounterParty><NettingSetId>{currency}_NS</NettingSetId>
+      <AdditionalFields/></Envelope><SwapData>{''.join(legs)}</SwapData></Trade>
+      </Portfolio>""")
+    ore = raw_input / "ore.xml"
+    ore.write_text(f"""<ORE><Setup>
+      <Parameter name="asofDate">{asof.isoformat()}</Parameter>
+      <Parameter name="inputPath">Input</Parameter><Parameter name="outputPath">Output</Parameter>
+      <Parameter name="marketDataFile">market.txt</Parameter>
+      <Parameter name="curveConfigFile">curveconfig.xml</Parameter>
+      <Parameter name="conventionsFile">conventions.xml</Parameter>
+      <Parameter name="marketConfigFile">todaysmarket.xml</Parameter>
+      <Parameter name="portfolioFile">portfolio.xml</Parameter>
+      <Parameter name="implyTodaysFixings">Y</Parameter>
+      <Parameter name="useAtParCouponsTrades">N</Parameter>
+      </Setup><Markets><Parameter name="pricing">default</Parameter></Markets>
+      <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter>
+      <Parameter name="baseCurrency">{currency}</Parameter>
+      <Parameter name="outputFileName">npv.csv</Parameter></Analytic>
+      <Analytic type="cashflow"><Parameter name="active">Y</Parameter>
+      <Parameter name="outputFileName">flows.csv</Parameter></Analytic></Analytics></ORE>""")
+    from ingot.adapters.ore_input import read_request
+    from ingot.engine import run
+    parsed = read_request(ore)
+    assert parsed.portfolio[0].legs[1].index == index_name
+    result = run(ore)
+    assert result.npvs[f"{currency}_RENAMED"] == pytest.approx(manual_npv, abs=1e-9)
+    with (tmp_path / "Output" / "npv.csv").open() as report:
+        csv_rows = list(csv.DictReader(report))
+    assert len(csv_rows) == 1
+    assert float(csv_rows[0]["NPV"]) == pytest.approx(manual_npv, abs=1e-6)
+    assert (tmp_path / "Output" / "flows.csv").is_file()
+
 
 
 def test_non_index_deposit_uses_explicit_calendar_and_day_count(tmp_path: Path) -> None:
