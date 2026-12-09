@@ -204,8 +204,8 @@ def stream_aggregation_scenario_data_report(values: AggregationScenarioReportVal
     snapshots = {}
     shape = len(dates), len(paths)
     for qualifier, matrix in value_map.items():
-        if matrix.shape != shape:
-            raise ValueError("aggregation scenario report matrix shape changed")
+        if matrix.dtype != np.dtype(np.float64) or matrix.shape != shape:
+            raise ValueError("aggregation scenario report matrix dtype or shape changed")
         snapshot = np.frombuffer(matrix.tobytes(order="C"), dtype=np.float64).reshape(shape)
         if not np.isfinite(snapshot).all():
             raise ValueError("aggregation scenario report matrix must contain finite values")

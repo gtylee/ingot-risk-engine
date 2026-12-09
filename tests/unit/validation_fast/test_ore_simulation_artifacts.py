@@ -250,6 +250,13 @@ def test_aggregation_stream_matches_eager_bytes_on_odd_blocks_and_captures_sourc
     rates[0, 0] = np.nan
     with pytest.raises(ValueError, match="finite values"):
         stream_aggregation_scenario_data_report(report)
+    rates[0, 0] = 99.0
+    # A caller-owned ndarray can alter its own dtype metadata without changing
+    # its shape or buffer length. Do not reinterpret it as a float64 snapshot.
+    rates.dtype = np.int64
+    with pytest.raises(ValueError, match="dtype or shape changed"):
+        stream_aggregation_scenario_data_report(report)
+    assert b"".join(stream.iter_bytes()) == expected_gzip
 
 def test_rawcube_and_netcube_match_float_npvcube_units_once_deflated():
     asof = date(2016, 2, 5)

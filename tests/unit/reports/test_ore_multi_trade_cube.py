@@ -60,6 +60,13 @@ def test_cube_rejects_marks_not_stored_at_native_precision():
         render_ore_serialized_cube(invalid, scenario_generator_xml="<Simulation/>")
 
 
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_cube_rejects_nonfinite_values_before_publication(value):
+    with pytest.raises(ValueError, match="finite"):
+        _cube((((20., value, 0.), (20., -5., 0.)),
+               ((-10., -3., 0.), (-10., 8., 0.))))
+
 def test_native_depth_three_cube_signed_flow_roundtrip(tmp_path):
     from ingot.reports.ore_cube_flows import render_ore_cube_with_flows, render_ore_cube_flow_reports
 
