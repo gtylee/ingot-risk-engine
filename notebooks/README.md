@@ -1,6 +1,6 @@
 # INGOT notebook journey
 
-Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For a detailed look at calibration conventions, see **16 curve and volatility calibration**. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression → 17 exact/adaptive market risk and importance sampling → 18 proxy-stratified PFE → 19 ten-currency native XVA**.
+Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For a detailed look at calibration conventions, see **16 curve and volatility calibration**. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression → 17 exact/adaptive market risk and importance sampling → 18 proxy-stratified PFE → 19 ten-currency native XVA → 20 incremental analytics**.
 
 | Notebook | Question and output | Evidence status |
 |---|---|---|
@@ -12,6 +12,7 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | [17_market_risk_and_adaptive_tail.ipynb](17_market_risk_and_adaptive_tail.ipynb) | How do physical rates/FX shocks become signed losses, weighted VaR/ES, adaptive exact repricing and importance-sampled tails? | Synthetic three-currency exact scalar/slab comparison, hard-interval toy, statistical fallback and likelihood-ratio-weighted Gaussian sampling at equal pricing budget. No ORE MarketRisk parity or estimated-bound certification. |
 | [18_proxy_stratified_pfe.ipynb](18_proxy_stratified_pfe.ipynb) | How can cheap frozen/dynamic delta rankings guide exact exposure sampling, and how do probability weights and CDF uncertainty affect PFE? | Synthetic four-option idealized frozen-VM closeout; independent QuantLib full-pool comparison, exact selected IDs, measured 100/250/500-price error and cost. No full CSA or ORE nearest-rank replacement. |
 | [19_ten_currency_native_xva.ipynb](19_ten_currency_native_xva.ipynb) | Ten currencies, one future: a visual journey through exposure, 95%/99% PFE, XVA and proxy-stratified tail sampling. | Synthetic 19-factor, 2,048-path native API demonstration; independent QuantLib t0 values, exposure and credit integration, a separately seeded 256-path proxy pilot and repeated finite-pool sampling comparison, exact seeded replay and zero-volatility carry checks. No native ORE parity or broader floating-convention claim. |
+| [20_incremental_analytics.ipynb](20_incremental_analytics.ipynb) | Can we amend one of 100 swaps without repricing the other 99, and change static credit without recomputing paths? | Executed native quote-built swap benchmark with exact fresh full-result comparisons, actual rebuild/reuse stage counts, sequential edit rollback, bounded cache and QuantLib runtime guard; a separate two-currency static-credit book compares every mark and profile. Noncredit stochastic edits explicitly run full valuation. |
 | `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
 | `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Bounded curve and EUR cap/floor evidence; not every market configuration is accepted. |
 | `06_xml_sensitivity_and_streams.ipynb` | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
@@ -34,10 +35,10 @@ in lessons 01, 02 and 07.
 
 `04_synthetic_exposure_xva.ipynb` explains exposure arithmetic using invented marks. `05_fx_model_clock_and_carry.ipynb` isolates FX orientation and deterministic carry. `08_raw_exposure_capfloor.ipynb` and `09_resettable_ccs_cashflows.ipynb` require a reviewed original `Examples/Exposure/Input` folder supplied with `INGOT_EXPOSURE_INPUT`. `10_minimalsetup_dual_clock_xva.ipynb` requires two reviewed MinimalSetup input roots in `INGOT_MINIMAL_SETUP_NATIVE_INPUT` and `INGOT_MINIMAL_SETUP_PYTHONORE_INPUT`; it is an advanced source-bound diagnostic. All optional cases consume raw files only.
 
-## Next: explicit AAD, large net-only XVA, market risk or sampled PFE
+## Next: explicit AAD, compression, market risk, sampled PFE or incremental updates
 
 Lessons 01–13 teach the ordinary calculation and component contracts.
-Lessons 14, 15, 17 and 18 explain the optional AAD, compressed net-only, physical market-risk and sampled-PFE APIs;
+Lessons 14, 15, 17, 18 and 20 explain the optional AAD, compressed net-only, physical market-risk, sampled-PFE and incremental session APIs;
 the same ideas also have separately runnable command-line examples:
 
 - [Native float64 AAD](../examples/native_python_aad.py): install the
@@ -64,6 +65,8 @@ the same ideas also have separately runnable command-line examples:
   closeout marks from a fixed nominal pool. It is separate from P-measure VaR/ES,
   does not accept unequal importance-sampling masses, and does not require Torch.
 
+- [Incremental analytics sessions](../docs/incremental-session.md): lesson 20 opens a typed versioned session, shows exact curve/trade reuse, static credit-only integration, source-compatible fallback and transactional guards. It does not require Torch.
+
 Only lesson 10 requires its historical companion reference inputs; the
 ordinary native Python and XML workflows do not require that old project.
 
@@ -75,7 +78,7 @@ Use explicit keyword arguments for INGOT constructors and function calls, includ
 
 Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
 
-From the repository root, run the self-contained native and core lessons (including compression in 15, calibration in 16, market risk in 17, sampled PFE in 18 and ten-currency XVA in 19) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
+From the repository root, run the self-contained native and core lessons (including compression in 15, calibration in 16, market risk in 17, sampled PFE in 18, ten-currency XVA in 19 and incremental edits in 20) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
 
 ```sh
 RUN_DIR=$(mktemp -d /tmp/ingot-notebook-run.XXXXXX)
@@ -98,6 +101,7 @@ names = [
     "17_market_risk_and_adaptive_tail",
     "18_proxy_stratified_pfe",
     "19_ten_currency_native_xva",
+    "20_incremental_analytics",
     "01_raw_ore_pricing", "02_market_curves_and_optionlets",
     "06_xml_sensitivity_and_streams", "03_lgm_simulation",
     "07_calibrated_eur_swap_xva", "11_csa_margin_and_closeout",
@@ -124,7 +128,7 @@ PYTHON
 Lesson 17 is included by default. Its independent ordinary scalar pricing deliberately starts
 QuantLib coupon workers for 64 scenarios and can take around a minute; the prepared 10,000-row
 comparison is much faster. Allow sufficient time for a fresh execution. The importance-sampling section runs a smaller live equal-budget experiment than the archived two-million-row benchmark. Lesson 18 performs a live 50,000-path independent QuantLib validation and a separate larger draw; archived results are used only for the accuracy and cost charts.
-The optional cases require the reviewed original raw input roots as described above. No notebook calls native ORE, reads ExpectedOutput, or uses saved reports to produce prices.
+Lesson 20 deliberately performs three complete 100-swap native valuations to validate one incremental edit against an independent cold result; allow roughly two minutes or longer on a slower machine. Its smaller portfolio and credit sections run separately. The optional cases require the reviewed original raw input roots as described above. No notebook calls native ORE, reads ExpectedOutput, or uses saved reports to produce prices.
 
 ## Evidence labels
 
@@ -161,3 +165,21 @@ The expanded lesson 17 (importance sampling) was subsequently independently exec
 Lesson 18 was independently executed from a fresh kernel on 9 December 2026: 12 code cells and four charts, all assertions passed. All 50,000 fixed-pool closeout marks matched independent QuantLib within 7.46e-14 USD; the separate larger 200,000-path draw and archived 100-replicate benchmark are described in the [PFE estimator and evidence](../docs/proxy-stratified-pfe.md). These executed lessons are not new native ORE acceptance claims.
 
 Lesson 19 was independently executed from a fresh in-process Jupyter kernel on 9 December 2026: 15 code cells and eight charts, all assertions passed. The synthetic CAD-reporting book has 26 trades, 19 factors, 21 exact event dates and 2,048 paths (1,118,208 marks). Native calculation took 0.473 s, excluding charts and independent validation. All 26 initial values agreed with independent QuantLib within CAD 3.5e-10; independently calculated exposure profiles agreed within CAD 5.11e-9, and CVA/DVA within CAD 4.55e-13. The separate zero-volatility calculation matched analytical marks within CAD 4.66e-10. Timing is illustrative; this is not a native ORE speed or general floating-index parity claim.
+
+Lesson 20 was independently executed in a fresh in-process Jupyter kernel on
+9 December 2026 against the reviewed incremental source checkpoint
+f1bb0b3adfb9cb5dd7081b9dd3d437a950f03567: **14 executable cells, three embedded
+figures, all assertions passed**. In the synthetic 100-swap quote-built book,
+the first ordinary complete valuation took 32.967 s and session opening
+33.156 s. One fixed-rate amendment took 0.409 s versus 33.781 s for a fresh
+full valuation (82.6× in this run, complete typed result exact); zero curve
+bootstraps, zero schedule compilations and one local trade reprice were
+required. The no-op took 1.869 ms. Six smaller sequential edits matched fresh
+complete results, including curve-dependency invalidation. In the separate
+four-trade, 512-path two-currency static-credit book, the recovery-only update
+took 12.215 ms versus 59.501 ms for fresh full valuation; every mark/profile
+and CVA/DVA matched, with zero path/mark/exposure recomputations and one of two
+netting credit rows reintegrated. An FX spot edit correctly ran full fallback.
+Stale generations, invalid quotes, zero retained budget and runtime calendar
+mutation were explicitly exercised. Timing is illustrative, not a claim of
+general incremental XVA or ORE parity.
