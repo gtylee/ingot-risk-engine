@@ -1,6 +1,6 @@
 # Market risk: exact scenario valuation, VaR and adaptive tails
 
-**Start with [notebook 17](../notebooks/17_market_risk_and_adaptive_tail.ipynb).** It builds a synthetic three-currency portfolio, values exactly the same scenarios two ways, and shows how to find the loss tail without claiming certainty from a fitted model. No native ORE executable or external Fast Risk repository is required.
+**Start with [notebook 17](../notebooks/17_market_risk_and_adaptive_tail.ipynb).** It builds a synthetic three-currency portfolio, values exactly the same scenarios two ways, shows how to find the loss tail without claiming certainty from a fitted model, and compares ordinary with likelihood-ratio-weighted Gaussian sampling at equal exact pricing budgets. No native ORE executable or external Fast Risk repository is required.
 
 ## What are we measuring?
 
@@ -71,6 +71,14 @@ For a portfolio containing cap/floor trades, pass an explicit `optionlet_vols={t
 
 The workspace limit bounds transient numerical slab arrays; the output-byte limit bounds retained numeric NPV, loss and weight vectors, not all Python receipts, source data, geometry or reducer temporaries. For a different product or raw-quote market, provide an independent exact valuation callback via `run_exact_market_risk`. The caller must bind the portfolio, market dependencies, currency and receipt to each absolute physical mapping, rebuilding affected sources as needed. Do not use a built-in prepared plan through that value-only callback: use its typed bridge so source validation cannot be bypassed.
 
+## When should we change the sampling distribution instead?
+
+[Defensive Gaussian importance sampling](market-risk-importance-sampling.md) is a different solution to the rare-loss problem. It keeps a specified synthetic Gaussian P model and the exact market pricing function, but draws latent scenarios from a frozen defensive mixture with a nonzero nominal component. The exact raw likelihood ratio is target density divided by proposal density. Use the normalized weighted empirical distribution or the separate direct strict-survival and tail-excess estimators. Never treat normalized mass as a raw likelihood ratio for the latter. A deterministic, independent 2d+1-price gradient pilot is charged to the valuation budget; this is not AAD or a hard loss bound.
+
+In the actual six-trade synthetic experiment, a 4,097-price budget (including base and the full 43-price pilot for the tilted method), with 100 repeats and a separate two-million-price nominal reference, gave direct 99.9% VaR/ES relative RMSE 0.37%/0.56%, versus 4.44%/5.12% for nominal sampling. See the [recorded receipt](benchmark-results/gaussian-importance-sampling.json) and [mathematics](market-risk-importance-sampling.md) for source and proposal details, direct-vs-normalized estimates and reference uncertainty. These are errors against a finite sample of an assumed P distribution, not a calibrated production P model, certified risk bounds or a wall-clock speedup claim.
+
+For exposure risk, the separate [proxy-stratified PFE estimator](proxy-stratified-pfe.md) instead partitions a frozen **equal-mass nominal path population** and revalues a random sample in every stratum. It consumes exact net/closeout marks with design weights, not market-risk losses or proposal likelihoods. Its weighted-left PFE convention does not change ordinary full Monte Carlo ORE nearest-rank PFE. Do not combine the two weighting designs implicitly.
+
 ## When can we skip exact valuations?
 
 Suppose each true scenario loss $L_i$ is known to lie inside a **genuine mathematical interval** $[\ell_i,u_i]$. Weighted VaR and ES are monotone in every loss. Thus computing each risk statistic on the lower and upper vectors gives bounds on the corresponding global risk statistic. Exact repricing of one scenario collapses only its interval. Rank refinement chooses the remaining positive-mass intervals able to change the current tail range. This is not simply sorting a proxy and pricing its top 1%.
@@ -89,7 +97,7 @@ A 99% empirical residual coverage estimate is neither a simultaneous guarantee o
 
 ### Exact linear scenario pricing and an analytically bounded toy
 
-At the notebook-17 checkpoint (9 December 2026), an Apple Silicon execution using Python 3.14.6, QuantLib 1.44 and NumPy 2.5.5 ran all 13 executable cells in a fresh Jupyter in-process kernel. Notebook outputs are retained as measured illustrations, not timing requirements.
+At the original notebook-17 checkpoint (9 December 2026), an Apple Silicon execution using Python 3.14.6, QuantLib 1.44 and NumPy 2.5.5 ran all 13 executable cells in a fresh Jupyter in-process kernel. Notebook outputs are retained as measured illustrations, not timing requirements.
 
 | Teaching workload | Observed result |
 | --- | --- |

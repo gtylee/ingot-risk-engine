@@ -174,7 +174,7 @@ experiment. Independent 100,000-draw reference blocks estimate its approximate M
 standard errors; see the receipt. These are errors versus a finite Monte Carlo reference,
 not production error guarantees nor a claim of a 12× wall-clock speedup.
 
-The research receipt records raw numerical results, reference uncertainty
+The [actual research receipt](benchmark-results/gaussian-importance-sampling.json) records raw numerical results, reference uncertainty
 diagnostics, independent seeds, exact compiled plan and model identities,
 the source notebook hash, the loading and mixture parameters. It should
 be read together with the analytic standard-normal VaR/ES and likelihood
