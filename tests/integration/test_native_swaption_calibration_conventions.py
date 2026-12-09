@@ -185,3 +185,104 @@ def test_native_tagged_a360_surface_with_legacy_quotes_present(tmp_path):
         assert _six_digits(instrument.target_price) == float(calibration[6])
         assert _six_digits(alpha) == float(calibration[8])
     assert max(abs(value) for value in fit.price_residuals) < 1e-8
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                    reason="fresh native swaption comparison is opt-in")
+@pytest.mark.parametrize("variant", ["OIS", "AVERAGE-OIS", "DATED", "DATED_SINGLE"])
+def test_native_exposure_overnight_and_dated_grid_conventions(tmp_path, variant):
+    """Fresh ORE with both O/N modes or all four source date/period branches."""
+    from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
+        build_exposure_ccs_ir_calibration_inputs, fit_exposure_ccs_ir_basket,
+    )
+    from ingot.adapters.model_inputs.calibration_request_types import CalibrationDateSpec
+    from ingot.adapters.ore_exposure_market import assemble_exposure_market
+    from ingot.adapters.ore_market_selection import resolve_market_roles
+    from ingot.calibration.lgm.types import OvernightSwaptionConvention
+
+    executable = Path(os.environ.get("INGOT_ORE_EXECUTABLE", str(
+        ORE_GIT_ROOT / "build/apple-make-relwithdebinfo-arm64/App/ORE"))).resolve()
+    if not executable.is_file():
+        pytest.skip("native ORE executable unavailable")
+    original = NATIVE_ROOT / "Examples"
+    candidate = tmp_path / "candidate/Examples"
+    native = tmp_path / "native/Examples"
+    shutil.copytree(original / "Input", candidate / "Input")
+    shutil.copytree(original / "Exposure/Input", candidate / "Exposure/Input")
+    case = candidate / "Exposure/Input"
+    simulation = case / "simulation_ccs.xml"
+    tree = ET.parse(simulation)
+    tree.find(".//Samples").text = "4"
+    if variant.startswith("DATED"):
+        currency = "EUR"
+        basket = tree.find(".//InterestRateModels/LGM[@ccy='EUR']/CalibrationSwaptions")
+        expiries = [item.strip() for item in basket.findtext("Expiries").split(",")]
+        terms = [item.strip() for item in basket.findtext("Terms").split(",")]
+        if variant == "DATED_SINGLE":
+            expiries, terms = ["2017-02-06"], ["2022-08-22"]
+        else:
+            # Keep all four coordinate branches. The maturity falls on Saturday,
+            # exercising actual schedule adjustment.
+            expiries[1], terms[2], expiries[3], terms[3] = (
+                "2018-02-05", "2036-08-23", "2022-02-07", "2036-08-23")
+        basket.find("Expiries").text = ", ".join(expiries)
+        basket.find("Terms").text = ", ".join(terms)
+    else:
+        currency = "USD"
+        conventions = candidate / "Input/conventions.xml"
+        conv = ET.parse(conventions)
+        # The raw input already contains both native OIS and AverageOIS
+        # conventions. Replace only the two calibration swap-index references.
+        for node in conv.findall("SwapIndex"):
+            if node.findtext("Id") in {"USD-CMS-1Y", "USD-CMS-30Y"}:
+                node.find("Conventions").text = f"USD-{variant}-CONVENTIONS"
+        conv.write(conventions, encoding="utf-8", xml_declaration=True)
+    tree.write(simulation, encoding="utf-8", xml_declaration=True)
+    entry = case / "ore_ccs.xml"
+    tree = ET.parse(entry)
+    tree.find("./Setup/Parameter[@name='logMask']").text = "255"
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+    shutil.copytree(candidate, native)
+    subprocess.run([str(executable), "Input/ore_ccs.xml"], cwd=native / "Exposure",
+                   timeout=120, capture_output=True, text=True, check=True)
+    assert not (candidate / "Exposure/Output").exists()
+    log = (native / "Exposure/Output/ccs/log.txt").read_text().splitlines()
+    start = next(i for i, line in enumerate(log) if f": LGM {currency} calibration errors:" in line)
+    log = log[start:]
+    count = 1 if variant == "DATED_SINGLE" else 11
+    native_basket = _native_rows(log, ": Basket details:", count)
+    native_fit = _native_rows(log, ": Calibration details (with time grid = calibration swaption expiries):", count)
+
+    assembly = assemble_exposure_market(entry)
+    role = resolve_market_roles(ET.fromstring(entry.read_bytes()),
+                                assembly.source_files["marketConfigFile"])["lgmcalibration"]
+    selected = assembly.ccs_calibration_market
+    bound = build_exposure_ccs_ir_calibration_inputs(
+        market=selected, role=role, source_files=assembly.source_files).baskets[f"IR:{currency}"]
+    fit = fit_exposure_ccs_ir_basket(bound)
+    assert len(bound.instruments) == count
+    if variant == "DATED_SINGLE":
+        assert not fit.alpha_times
+        assert not bound.request.parameters[0].knot_expiry_candidates
+        assert isinstance(bound.request.targets[0].expiry, CalibrationDateSpec)
+        assert isinstance(bound.request.targets[0].term, CalibrationDateSpec)
+    elif variant == "DATED":
+        targets = bound.request.targets
+        assert isinstance(targets[1].expiry, CalibrationDateSpec)
+        assert isinstance(targets[2].term, CalibrationDateSpec)
+        assert isinstance(targets[3].expiry, CalibrationDateSpec)
+        assert isinstance(targets[3].term, CalibrationDateSpec)
+        assert bound.instruments[2].quote.swap_end == date(2036, 8, 25)
+        assert bound.instruments[3].quote.swap_end == date(2036, 8, 25)
+    else:
+        expected = "compound" if variant == "OIS" else "simple_telescopic"
+        assert all(isinstance(inst.convention, OvernightSwaptionConvention)
+                   and inst.convention.averaging_method == expected
+                   for inst in bound.instruments)
+    for instrument, alpha, row, calibration in zip(
+            bound.instruments, fit.alpha_values, native_basket, native_fit, strict=True):
+        assert _six_digits(instrument.forward) == float(row[4])
+        assert _six_digits(instrument.annuity) == float(row[5])
+        assert _six_digits(instrument.target_price) == float(calibration[6])
+        assert _six_digits(alpha) == float(calibration[8])
+    assert max(abs(value) for value in fit.price_residuals) < 1e-8

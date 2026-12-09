@@ -117,7 +117,7 @@ def test_selected_helper_exercise_and_price_clock_are_not_surface_conventions(
         vol_type, explicit_expiry):
     """Independent QL helper, differing surface/index EOM rules and three clocks."""
     from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _instrument_for_target
-    from ingot.adapters.market_inputs.exposure_ccs_calibration_market import _target_volatility
+    from ingot.adapters.market_inputs.exposure_ccs_target_volatility import target_volatility
     from ingot.conventions.indices import make_index
 
     asof = date(2024, 1, 31)
@@ -161,7 +161,7 @@ def test_selected_helper_exercise_and_price_clock_are_not_surface_conventions(
         assert surface_date == ql.Date(2, 4, 2024)
         expected = ql.Date(28, 3, 2024) if explicit_expiry is None else surface_date
         assert schedule.expiry == expected
-        vol, = _target_volatility(request, {reference: surface}, {}, asof)
+        vol, = target_volatility(request, {reference: surface}, {}, asof, conventions)
         assert vol == pytest.approx(matrix[0][1])
         instrument, _ = _instrument_for_target(
             request, target, surface, vol, discount, projection, "Yield/EUR/P",

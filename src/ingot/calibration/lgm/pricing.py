@@ -10,7 +10,7 @@ import numpy as np
 
 from ingot.calibration.lgm.swaption import DateDiscountCurve, source_curve_digest
 from ingot.calibration.lgm.types import (
-    FloatingCoupon, SwaptionInstrument, SwaptionPriceDiagnostics,
+    FloatingCoupon, OvernightSwaptionConvention, SwaptionInstrument, SwaptionPriceDiagnostics,
 )
 from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation import LGM1F, LGMParams
@@ -72,6 +72,8 @@ def _prepare_pricing_context(
     projection_curve: DateDiscountCurve | None = None,
 ) -> _PricingContext:
     """Cache curve dates, model times and contractual terms for repeated prices."""
+    if isinstance(inst.convention, OvernightSwaptionConvention):
+        raise ValueError("overnight helper calibration requires the native proRata payoff; generic Ibor Gaussian valuation is unsupported")
     basis = 360.0 if inst.convention.model_day_count.upper() == "ACT/360" else 365.0
     loading_model = LGM1F(LGMParams.constant(
         0.0, kappa, model_reference_date=asof,

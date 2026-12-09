@@ -74,12 +74,38 @@ class FxMarketOrientation:
 
 
 @dataclass(frozen=True, slots=True)
+class CalibrationDateSpec:
+    """An exact calendar coordinate; never coerce a source date into a tenor."""
+
+    date: date
+    source: str
+
+    def __post_init__(self) -> None:
+        if (isinstance(self.date, datetime) or not isinstance(self.date, date)
+                or not self.source.strip()):
+            raise ValueError("invalid exact calibration coordinate")
+        try:
+            if date.fromisoformat(self.source) != self.date:
+                raise ValueError("exact calibration coordinate differs from its source date")
+        except ValueError as exc:
+            raise ValueError("invalid exact calibration coordinate source") from exc
+
+
+CalibrationCoordinate = PeriodSpec | CalibrationDateSpec
+
+
+def _valid_coordinate(value: CalibrationCoordinate) -> bool:
+    return (isinstance(value, CalibrationDateSpec)
+            or (isinstance(value, PeriodSpec) and value.amount > 0 and bool(value.source)))
+
+
+@dataclass(frozen=True, slots=True)
 class CalibrationTargetRequest:
     """One requested volatility-surface coordinate, with no quote value."""
 
     ordinal: int
-    expiry: PeriodSpec
-    term: PeriodSpec | None
+    expiry: CalibrationCoordinate
+    term: CalibrationCoordinate | None
     strike_kind: Literal["ATM", "ATMF", "ABSOLUTE"]
     absolute_strike: float | None
     surface: MarketObjectReference
@@ -88,7 +114,7 @@ class CalibrationTargetRequest:
 
     def __post_init__(self) -> None:
         if (isinstance(self.ordinal, bool) or self.ordinal < 0
-                or not self.expiry.source or self.expiry.amount <= 0
+                or not _valid_coordinate(self.expiry)
                 or self.strike_kind not in {"ATM", "ATMF", "ABSOLUTE"}
                 or (self.strike_kind == "ABSOLUTE") != (self.absolute_strike is not None)
                 or (self.absolute_strike is not None
@@ -96,9 +122,11 @@ class CalibrationTargetRequest:
                 or (self.expiry_date is not None
                     and (isinstance(self.expiry_date, datetime)
                          or not isinstance(self.expiry_date, date)))
+                or (isinstance(self.expiry, CalibrationDateSpec)
+                    and self.expiry_date != self.expiry.date)
                 or not self.expiry_date_rule.strip()):
             raise ValueError("invalid calibration target request")
-        if self.term is not None and self.term.amount <= 0:
+        if self.term is not None and not _valid_coordinate(self.term):
             raise ValueError("calibration swaption term must be positive")
 
 
@@ -111,7 +139,7 @@ class CalibrationParameterRequest:
     calibration_type: str
     initial_values: tuple[float, ...]
     configured_time_grid: tuple[float, ...]
-    knot_expiry_candidates: tuple[PeriodSpec, ...]
+    knot_expiry_candidates: tuple[CalibrationCoordinate, ...]
     effective_knot_rule: str
     time_basis: str
 
@@ -121,7 +149,9 @@ class CalibrationParameterRequest:
                 or not self.initial_values
                 or not all(isfinite(value) for value in self.initial_values)
                 or not all(isfinite(value) and value >= 0 for value in self.configured_time_grid)
-                or not self.knot_expiry_candidates or not self.effective_knot_rule.strip()
+                or (self.name == "Sigma" and not self.knot_expiry_candidates)
+                or any(not _valid_coordinate(item) for item in self.knot_expiry_candidates)
+                or not self.effective_knot_rule.strip()
                 or not self.time_basis.strip()):
             raise ValueError("invalid calibration parameter request")
         object.__setattr__(self, "initial_values", tuple(self.initial_values))
@@ -185,6 +215,7 @@ class FactorCalibrationRequest:
                            or item.role != "fxcalibration" for item in self.discount_curves)
                     or self.surface.role != "fxcalibration"
                     or any(target.term is not None or target.strike_kind == "ATM"
+                           or not isinstance(target.expiry, PeriodSpec)
                            for target in self.targets)
                     or any(parameter.name != "Sigma" for parameter in self.parameters)):
                 raise ValueError("FX calibration request has inconsistent source objects or targets")
