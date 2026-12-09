@@ -174,7 +174,7 @@ projection counts as acceptance of the full original stressed book.
 
 ## Engineering checkpoint
 
-At exact production candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
+At exact local engineering candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
 the portable 24-process unit suite passed **2,720 tests** (141 expected
 skips, no failures) across 300 modules: 136.924s execution plus 4.403s
 collection. The final `5d535c6` changes only the independent compression

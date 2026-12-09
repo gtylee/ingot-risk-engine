@@ -3,9 +3,10 @@
 ## Choose a risk calculation
 
 These are opt-in APIs, not an automatic extension of ordinary `run`.
-Use the [native AAD example](../examples/native_python_aad.py) for deterministic
-PV and physical zero-node sensitivity. Use the documented explicit
-prepared contracts for more extensive results:
+Use the [native AAD example](../examples/native_python_aad.py) for a small
+multicurrency IRS/FX portfolio's frozen-model NPV, CVA and DVA sensitivities
+to physical zero nodes and oriented FX spot quotes. Use the documented
+explicit prepared contracts for more extensive results:
 
 | Goal | Verified implementation |
 | --- | --- |
@@ -15,7 +16,7 @@ prepared contracts for more extensive results:
 | Market-quote and model-parameter risk | Later sections here cover bounded curve-quote and ordered LGM/FX model risk; not arbitrary joint recalibration. |
 | Collateral/MPOR or physical exercise arithmetic | [Frozen-policy replay](aad-collateral-mpor.md); no policy-switch derivative claim. |
 | Source CCS physical risk | [Explicit source-bound CCS graph](aad-ore-frozen-source-ccs.md). |
-| Faster optional XML valuation | [Explicit CPU Torch forward](cli-compatibility.md#lean-ccs-containing-swap-reports), not full XML AAD. |
+| Optional CPU Torch XML forward valuation | [Explicit CPU Torch forward](cli-compatibility.md#lean-ccs-containing-swap-reports), not a universal speedup or full XML AAD. |
 
 All real Torch validation uses float64 CPU. The default installation can
 run ordinary NumPy calculations without importing Torch. Older milestone

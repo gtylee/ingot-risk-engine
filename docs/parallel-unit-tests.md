@@ -103,7 +103,7 @@ INGOT_NATIVE_ORACLE=1 INGOT_PINNED_ENGINE_SOURCE=/path/to/historical/ORE \
 
 ## Current verification checkpoint
 
-At exact production candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
+At exact local engineering candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
 the portable 24-process unit run collected 2,861 outcomes across 300
 modules: **2,720 passed, 141 expected skips, no failures**. Collection
 4.403s, execution 136.924s; total **141.327s**, within the 180s target.
