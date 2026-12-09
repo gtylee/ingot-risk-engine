@@ -349,7 +349,7 @@ def test_native_typed_recipe_canonicalizes_declaration_keys(declared, canonical)
 @pytest.mark.parametrize("alias", [
     "MYR", "MY", "MYS", "PHP", "PH", "PHL", "IE", "IRL", "BE", "BEL", "BEF",
     "CO", "COL", "COP", "CY", "CYP", "GR", "GRC", "LU", "LUX", "LUF",
-    "NL", "NLD", "PE", "PER", "PEN", "ES", "ESP",
+    "NL", "NLD", "PE", "PER", "PEN", "ES", "ESP", "FR", "FRF", "FRANCE",
 ])
 def test_quant_ext_only_calendar_alias_fails_closed(alias):
     # These are explicit QuantExt calendars in the pinned ORE parser. A

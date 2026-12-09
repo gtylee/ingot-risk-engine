@@ -76,7 +76,6 @@ _CALENDAR_GROUPS = (
     (("IT", "ITA", "ITL"), "Italy"),
     (("DE", "DEU", "GERMANY", "GERMANSETTLEMENT", "FRA"),
      lambda: ql.Germany(ql.Germany.Settlement)),
-    (("FRANCE",), "France"),
 )
 _CALENDAR_ALIASES = {alias: factory for aliases, factory in _CALENDAR_GROUPS for alias in aliases}
 
