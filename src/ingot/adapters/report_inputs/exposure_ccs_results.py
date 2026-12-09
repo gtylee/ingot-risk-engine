@@ -41,17 +41,16 @@ def _source_analytics(root: ET.Element):
         active = request.active_by_name
         npv = active.get("npv")
         cashflow = active.get("cashflow")
-        if npv is None or cashflow is None:
-            raise ExposureCCSReportError(
-                "raw CCS request must enable NPV additionalResults and cashflow reports")
-        if (npv.parameter("additionalResults") != "Y"
-                or npv.parameter("additionalResultsReportPrecision") != "12"):
-            raise ExposureCCSReportError(
-                "raw CCS request must enable NPV additionalResults and cashflow reports")
+        if npv is None:
+            raise ExposureCCSReportError("raw CCS request must enable NPV reports")
+        additional = (npv.parameter("additionalResults") or "N").upper()
+        if additional not in {"Y", "N"} or (additional == "Y"
+                and npv.parameter("additionalResultsReportPrecision") != "12"):
+            raise ExposureCCSReportError("raw CCS additionalResults requires a supported flag and precision 12")
         if not request.base_currency:
             raise ExposureCCSReportError("CCS report requires selected baseCurrency")
         if (npv.output_file("npv.csv") != "npv.csv"
-                or cashflow.output_file("flows.csv") != "flows.csv"):
+                or (cashflow is not None and cashflow.output_file("flows.csv") != "flows.csv")):
             raise ExposureCCSReportError("raw CCS report output names differ from the pinned contract")
         return request
     except OreReportRequestError as exc:
