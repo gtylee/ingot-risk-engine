@@ -83,3 +83,25 @@ def test_rank_controls_fail_closed_on_extreme_and_padded_input():
     with pytest.raises(ValueError, match="scenario IDs"):
         refine_tail_risk((" first ", "second"), [0., 1.], [2., 3.], lambda _: [],
                          assurance="guaranteed")
+
+
+@pytest.mark.parametrize("masked", [
+    np.ma.array([100., 2.], mask=[True, False]),
+    np.ma.array([100., 2.], mask=False),
+    [np.ma.array(100., mask=True), 2.],
+    [np.ma.array(100., mask=False), 2.],
+    [np.ma.masked, 2.],
+])
+def test_masked_losses_and_weights_never_materialize_hidden_observations(masked):
+    with pytest.raises(ValueError, match="masked"):
+        weighted_var_es(masked, [1., 1.], .99)
+    with pytest.raises(ValueError, match="masked"):
+        EmpiricalWeights.from_weights(2, masked)
+    with pytest.raises(ValueError, match="masked"):
+        EmpiricalWeights.from_weights(2).ordered(masked)
+    with pytest.raises(ValueError, match="masked"):
+        loss_risk_bounds(masked, [100., 2.], confidence=.99)
+    with pytest.raises(ValueError, match="masked"):
+        loss_risk_bounds([0., 0.], masked, confidence=.99)
+    with pytest.raises(ValueError, match="masked"):
+        loss_risk_bounds([0., 1.], [2., 3.], weights=masked, confidence=.99)

@@ -12,7 +12,9 @@ from typing import Callable, Literal, Mapping, Sequence
 
 import numpy as np
 
-from ingot.market_risk.empirical_tail import EmpiricalWeights, finite_vector, validate_confidence
+from ingot.market_risk.empirical_tail import (
+    EmpiricalWeights, contains_masked_array, finite_vector, validate_confidence,
+)
 
 
 Assurance = Literal["guaranteed", "statistical"]
@@ -39,13 +41,15 @@ class TailRiskBounds:
     tail_cutoff_upper: float
 
     def __post_init__(self) -> None:
-        if (not 0.0 < self.confidence < 1.0
-                or not all(map(isfinite, (
-                    self.var_lower, self.var_upper,
-                    self.expected_shortfall_lower, self.expected_shortfall_upper,
-                    self.tail_cutoff_lower, self.tail_cutoff_upper,
-                )))
-                or self.var_lower > self.var_upper
+        fields = (
+            "var_lower", "var_upper", "expected_shortfall_lower", "expected_shortfall_upper",
+            "tail_cutoff_lower", "tail_cutoff_upper",
+        )
+        values = finite_vector(tuple(getattr(self, field) for field in fields), "tail-risk bounds")
+        object.__setattr__(self, "confidence", validate_confidence(self.confidence))
+        for field, value in zip(fields, values, strict=True):
+            object.__setattr__(self, field, float(value))
+        if (self.var_lower > self.var_upper
                 or self.expected_shortfall_lower > self.expected_shortfall_upper
                 or self.tail_cutoff_lower > self.tail_cutoff_upper
                 or not self.var_lower <= self.tail_cutoff_lower <= self.expected_shortfall_lower
@@ -63,12 +67,18 @@ class TailRiskBounds:
 
 @dataclass(frozen=True, slots=True)
 class RefinementStep:
-    """One atomic callback batch and its resulting risk envelope."""
+    """A callback batch or completed bulk fallback, and its risk envelope.
+
+    A full-budget statistical fallback needs only the final distribution,
+    so its one step records all callback slabs without intermediate sorts.
+    Batch sizes partition repriced_ids in callback order.
+    """
 
     mode: Literal["initial", "rank_tail", "statistical_full_reference"]
     repriced_ids: tuple[str, ...]
     contradicted_ids: tuple[str, ...]
     bounds: TailRiskBounds
+    callback_batch_sizes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,8 +232,8 @@ def _nested(previous: TailRiskBounds, current: TailRiskBounds) -> TailRiskBounds
 
 
 def _scenario_ids(scenario_ids: Sequence[str], size: int) -> tuple[str, ...]:
-    if isinstance(scenario_ids, (str, bytes)):
-        raise ValueError("scenario IDs must be a unique aligned sequence of nonempty strings")
+    if isinstance(scenario_ids, (str, bytes)) or contains_masked_array(scenario_ids):
+        raise ValueError("scenario IDs must be a unique aligned sequence of nonempty strings without masks")
     try:
         ids = tuple(scenario_ids)
     except TypeError as exc:
@@ -231,7 +241,7 @@ def _scenario_ids(scenario_ids: Sequence[str], size: int) -> tuple[str, ...]:
     if (len(ids) != size or any(not isinstance(item, str) or not item.strip() or item != item.strip() for item in ids)
             or len(set(ids)) != size):
         raise ValueError("scenario IDs must be a unique aligned sequence of nonempty strings")
-    return ids
+    return tuple(map(str, ids))
 
 
 def _actual_exact_losses(
@@ -271,6 +281,52 @@ def _callback_values(exact_reprice, batch_ids: tuple[str, ...]) -> np.ndarray:
         raise ExactRepriceError(batch_ids, str(exc)) from exc
 
 
+def _reprice_batch(
+    batch: tuple[int, ...], ids: tuple[str, ...], exact_reprice,
+    lower: np.ndarray, upper: np.ndarray, known: dict[int, float], assurance: Assurance,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Validate a full callback slab before collapsing its intervals."""
+    if not batch or any(i in known for i in batch):
+        raise ArithmeticError("rank refinement selected no new scenarios")
+    batch_ids = tuple(ids[i] for i in batch)
+    values = _callback_values(exact_reprice, batch_ids)
+    contradicted = []
+    for i, value in zip(batch, values, strict=True):
+        if not lower[i] <= value <= upper[i]:
+            if assurance == "guaranteed":
+                raise LossIntervalContradiction(ids[i], lower[i], upper[i], value)
+            contradicted.append(ids[i])
+    for i, value in zip(batch, values, strict=True):
+        known[i] = float(value)
+        lower[i] = upper[i] = value
+    return batch_ids, tuple(contradicted)
+
+
+def _bulk_statistical_reference(
+    remaining: tuple[int, ...], ids: tuple[str, ...], exact_reprice,
+    lower: np.ndarray, upper: np.ndarray, known: dict[int, float], batch_size: int,
+    mass: EmpiricalWeights, confidence: float,
+) -> RefinementStep:
+    """Price a funded full reference in slabs, reducing only at completion."""
+    repriced: list[str] = []
+    contradicted: list[str] = []
+    sizes: list[int] = []
+    for start in range(0, len(remaining), batch_size):
+        batch_ids, batch_contradicted = _reprice_batch(
+            remaining[start:start + batch_size], ids, exact_reprice,
+            lower, upper, known, "statistical",
+        )
+        repriced.extend(batch_ids)
+        contradicted.extend(batch_contradicted)
+        sizes.append(len(batch_ids))
+    # All positive-weight rows are now exact. Zero-weight intervals do not
+    # participate, so one sorted distribution suffices even if they differ.
+    bounds = _bounds(mass, confidence, lower, lower)
+    return RefinementStep(
+        "statistical_full_reference", tuple(repriced), tuple(contradicted), bounds, tuple(sizes),
+    )
+
+
 def refine_tail_risk(
     scenario_ids: Sequence[str],
     lower,
@@ -292,8 +348,11 @@ def refine_tail_risk(
     Explicit `guaranteed` asserts genuine intervals; contradictions raise.
     `statistical` contradictions are recorded and remaining proxy bounds
     never certify. Default fallback prices all unresolved positive-weight
-    rows, unless repricing budget runs out. Callback outputs must match the
-    ordered unique IDs, and whole batches are validated before committing.
+    rows, unless repricing budget runs out. If the budget funds every
+    unresolved positive-weight row, use source-order slabs and reduce once
+    at the end rather than rerank a distribution whose entirety is needed.
+    Otherwise prioritise influential rows as before. Callback outputs must
+    match the ordered unique IDs; whole batches are validated before committing.
     The budget counts new scenarios; input arrays are not modified.
     Tolerances are absolute loss-currency widths, not valuation errors.
     """
@@ -322,6 +381,19 @@ def refine_tail_risk(
     trace = [RefinementStep("initial", (), tuple(contradictions), bounds)]
     repriced: list[str] = []
 
+    # A funded statistical fallback cannot finish early on proxy bounds.
+    # Sorting and reranking every small slab is therefore wasted work.
+    unresolved = tuple(i for i in mass.support if i not in known)
+    if (assurance == "statistical" and statistical_fallback and unresolved
+            and budget >= len(unresolved)):
+        step = _bulk_statistical_reference(
+            unresolved, ids, exact_reprice, lo, hi, known, batch_size, mass, level,
+        )
+        bounds = step.bounds
+        repriced.extend(step.repriced_ids)
+        contradictions.extend(step.contradicted_ids)
+        trace.append(step)
+
     while True:
         fully_exact = active.issubset(known)
         tight = _tight(bounds, var_tol, es_tol)
@@ -349,20 +421,7 @@ def refine_tail_risk(
             raise ArithmeticError("non-tight risk bounds have no influencing interval")
 
         batch = tuple(int(i) for i in ordered[:min(batch_size, remaining)])
-        if not batch or any(i in known for i in batch):
-            raise ArithmeticError("rank refinement selected no new scenarios")
-        batch_ids = tuple(ids[i] for i in batch)
-        values = _callback_values(exact_reprice, batch_ids)
-        batch_contradictions = []
-        for i, value in zip(batch, values, strict=True):
-            if not lo[i] <= value <= hi[i]:
-                if assurance == "guaranteed":
-                    raise LossIntervalContradiction(ids[i], lo[i], hi[i], value)
-                batch_contradictions.append(ids[i])
-        # Apply only a validated batch.
-        for i, value in zip(batch, values, strict=True):
-            known[i] = float(value)
-            lo[i] = hi[i] = value
+        batch_ids, batch_contradictions = _reprice_batch(batch, ids, exact_reprice, lo, hi, known, assurance)
         current = _bounds(mass, level, lo, hi)
         if not batch_contradictions:
             bounds = _nested(bounds, current)
@@ -371,7 +430,7 @@ def refine_tail_risk(
             bounds = current
         repriced.extend(batch_ids)
         contradictions.extend(batch_contradictions)
-        trace.append(RefinementStep(mode, batch_ids, tuple(batch_contradictions), bounds))
+        trace.append(RefinementStep(mode, batch_ids, batch_contradictions, bounds, (len(batch_ids),)))
 
     fully_exact = active.issubset(known)
     if fully_exact:

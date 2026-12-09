@@ -10,6 +10,20 @@ from numbers import Real
 import numpy as np
 
 
+def contains_masked_array(values) -> bool:
+    """Reject masked-array semantics before NumPy can discard the mask.
+
+    Even a currently unmasked MaskedArray is not the plain observation
+    contract; callers must explicitly resolve missing-data policy first.
+    """
+    if np.ma.isMaskedArray(values):
+        return True
+    if isinstance(values, np.ndarray):
+        return False
+    return (isinstance(values, Sequence) and not isinstance(values, (str, bytes))
+            and any(contains_masked_array(item) for item in values))
+
+
 def _contains_bool(values) -> bool:
     if isinstance(values, (bool, np.bool_)):
         return True
@@ -20,10 +34,14 @@ def _contains_bool(values) -> bool:
 
 
 def finite_vector(values, name: str, *, size: int | None = None) -> np.ndarray:
-    """Owned, finite real float64 vector; reject mixed Boolean/numeric input."""
+    """Owned, finite real float64 vector; reject masks and Boolean input."""
+    if contains_masked_array(values):
+        raise ValueError(f"{name} must not contain masked arrays")
+    if _contains_bool(values):
+        raise ValueError(f"{name} must be real numeric values")
     try:
         raw = np.asarray(values)
-        if raw.dtype.kind not in "iuf" or _contains_bool(values):
+        if raw.dtype.kind not in "iuf":
             raise ValueError(f"{name} must be real numeric values")
         if raw.ndim != 1 or not raw.size:
             raise ValueError(f"{name} must be a nonempty one-dimensional vector")

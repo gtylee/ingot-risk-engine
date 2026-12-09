@@ -423,3 +423,143 @@ def test_seeded_10k_hard_interval_selective_reprice_matches_full_reference(confi
     assert len(calls) == result.reprice_count
     assert result.is_certified and not result.full_exact_reference
     assert result.tolerances_met
+
+
+@pytest.mark.parametrize("masked_result", [
+    np.ma.array([2.], mask=True),
+    np.ma.array([2.], mask=False),
+    [np.ma.masked],
+    [np.ma.array(2., mask=False)],
+])
+def test_masked_callback_never_collapses_an_interval(masked_result):
+    # Exercise both certified rank selection and funded statistical fallback.
+    for assurance in ("guaranteed", "statistical"):
+        known_inputs = [0., 1.]
+        calls = []
+
+        def callback(batch):
+            calls.append(batch)
+            return masked_result
+
+        with pytest.raises(ExactRepriceError, match="masked") as excinfo:
+            refine_tail_risk(_ids(2), known_inputs, [2., 3.], callback, confidence=.75,
+                             assurance=assurance, batch_size=1)
+        assert excinfo.value.scenario_ids == calls[0]
+        assert len(calls) == 1
+        assert known_inputs == [0., 1.]
+
+
+def test_masked_ids_and_preknown_losses_are_invalid_before_callback():
+    ids = _ids(2)
+    callback = lambda _: pytest.fail("invalid inputs must fail before repricing")
+    with pytest.raises(ValueError, match="scenario IDs"):
+        refine_tail_risk(np.ma.array(ids, mask=False), [0., 1.], [2., 3.], callback,
+                         assurance="guaranteed")
+    with pytest.raises(ValueError, match="masked"):
+        refine_tail_risk(ids, [0., 1.], [2., 3.], callback,
+                         assurance="guaranteed", exact_losses={ids[0]: np.ma.array(1., mask=True)})
+
+
+def test_tail_bounds_direct_constructor_rejects_boolean_and_masked_values():
+    from ingot.market_risk.rank_refinement import TailRiskBounds
+
+    from dataclasses import replace
+
+    bounds = TailRiskBounds(.99, 1., 2., 3., 4., 2., 3.)
+    for valid_field in ("var_lower", "var_upper", "expected_shortfall_lower",
+                        "expected_shortfall_upper", "tail_cutoff_lower", "tail_cutoff_upper"):
+        for invalid in (True, np.bool_(True), np.ma.array(2., mask=True)):
+            with pytest.raises(ValueError):
+                replace(bounds, **{valid_field: invalid})
+    with pytest.raises(ValueError):
+        replace(bounds, confidence=True)
+
+
+def test_refinement_receipt_owns_immutable_source_and_callback_data():
+    from dataclasses import FrozenInstanceError
+
+    ids = list(_ids(2))
+    original_ids = tuple(ids)
+    lo, hi = np.array([0., 1.]), np.array([2., 3.])
+    returned = np.array([1., 2.])
+    weights = [1., 2.]
+    result = refine_tail_risk(ids, lo, hi, lambda _: returned, weights=weights,
+                              confidence=.75, assurance="statistical", batch_size=2)
+    ids[0] = "replacement"
+    lo[:] = hi[:] = returned[:] = 100.
+    weights[:] = [100., 0.]
+    assert result.scenario_ids == original_ids
+    assert result.exact_losses == tuple(zip(original_ids, (1., 2.), strict=True))
+    assert result.final_lower == result.final_upper == (1., 2.)
+    assert result.trace[-1].repriced_ids == original_ids
+    assert result.trace[-1].callback_batch_sizes == (2,)
+    with pytest.raises(FrozenInstanceError):
+        result.certification = "caller_guaranteed_intervals"
+
+
+def test_full_budget_statistical_fallback_prices_100k_in_bounded_slabs_and_sorts_once(monkeypatch):
+    from ingot.market_risk.empirical_tail import EmpiricalWeights
+    from ingot.market_risk.exact_reference import weighted_var_es
+
+    rng = np.random.default_rng(857)
+    n = 100_000
+    ids = _ids(n)
+    truth = rng.normal(0., 50., size=n)
+    estimates = truth + rng.normal(0., 4., size=n)
+    lower, upper = estimates - 2., estimates + 2.
+    weights = rng.uniform(.01, 10., size=n)
+    weights[::100] = 0.
+    known = {ids[1]: float(truth[1])}
+    oracle = weighted_var_es(truth, weights, .999)
+    expected_ids = tuple(key for key, weight in zip(ids, weights, strict=True) if weight and key not in known)
+    expected_contradictions = {ids[i] for i in np.flatnonzero(
+        ((truth < lower) | (truth > upper)) & (weights > 0))}
+    lookup = dict(zip(ids, truth, strict=True))
+    calls = []
+    sort_calls = []
+    ordered = EmpiricalWeights.ordered
+
+    def callback(batch):
+        calls.append(batch)
+        return [lookup[key] for key in batch]
+
+    def counted_ordered(self, losses):
+        sort_calls.append(self.size)
+        return ordered(self, losses)
+
+    monkeypatch.setattr(EmpiricalWeights, "ordered", counted_ordered)
+    result = refine_tail_risk(
+        ids, lower, upper, callback, weights=weights, confidence=.999,
+        assurance="statistical", exact_losses=known, batch_size=32,
+        max_reprices=len(expected_ids),
+    )
+    # Two initial endpoint sorts, then just one full-reference reducer.
+    # Do not rerank all 100k scenarios once per 32-row pricing slab.
+    assert sort_calls == [n, n, n]
+    assert result.full_exact_reference and result.is_certified
+    assert result.stop_reason == "full_exact_reference"
+    assert result.reprice_count == len(expected_ids)
+    assert result.repriced_ids == expected_ids
+    assert tuple(key for batch in calls for key in batch) == expected_ids
+    assert 1 <= min(map(len, calls)) <= max(map(len, calls)) <= 32
+    assert result.bounds.var_lower == result.bounds.var_upper == oracle.var
+    assert result.bounds.expected_shortfall_lower == result.bounds.expected_shortfall_upper == oracle.expected_shortfall
+    assert set(result.contradicted_ids) == expected_contradictions
+    assert len(result.trace) == 2
+    bulk = result.trace[-1]
+    assert bulk.mode == "statistical_full_reference"
+    assert bulk.repriced_ids == result.repriced_ids
+    assert bulk.callback_batch_sizes == tuple(map(len, calls))
+    assert set(result.trace[0].contradicted_ids) | set(bulk.contradicted_ids) == expected_contradictions
+
+
+def test_limited_statistical_budget_preserves_tail_priority_and_uncertified_status():
+    ids = _ids(3)
+    callback, calls = _lookup(ids, [100., 2., 20.])
+    result = refine_tail_risk(ids, [-50., 1., 10.], [-40., 3., 30.], callback,
+                              confidence=.9, assurance="statistical", max_reprices=1,
+                              batch_size=1)
+    assert calls == [ids[-1]]  # not the first apparently safe proxy row
+    assert result.stop_reason == "budget_exhausted"
+    assert not result.is_certified
+    assert result.trace[-1].callback_batch_sizes == (1,)
