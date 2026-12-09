@@ -276,3 +276,123 @@ def test_failed_survival_or_second_net_integration_does_not_mutate_generation(mo
     assert raw.tobytes() == before_bytes
     result = incremental.rerun_credit_only_xva(base, credit=valid)
     _assert_cold_parity(result, base)
+
+
+@pytest.mark.parametrize("selected_calendar", ["schedule", "index_fixing"])
+def test_selected_quantlib_calendar_drift_rejects_reuse_until_restored(selected_calendar):
+    """Real schedule/index holiday overrides change cold marks despite identical source."""
+    import QuantLib as ql
+    from ingot.conventions.calendars import resolve_calendar
+    from ingot.conventions.runtime import quantlib_runtime_identity
+
+    request = _request()
+    base = incremental.prepare_credit_only_xva(request)
+    original_runtime = quantlib_runtime_identity()
+    assert base.receipt.quantlib_runtime_identity == original_runtime
+    if selected_calendar == "schedule":
+        calendar = resolve_calendar(request.portfolio.trades[0].legs[0].calendar)
+        holiday = ql.Date(2, 4, 2025)
+    else:
+        # This fixture uses UK settlement for schedules but London Stock
+        # Exchange for the actual selected index's fixing calendar.
+        index = request.portfolio.trades[0].legs[1].index
+        calendar = request.market.index_conventions.make(index).fixingCalendar()
+        holiday = ql.Date(27, 3, 2024)
+    assert calendar.isBusinessDay(holiday)
+    assert holiday not in calendar.removedHolidays()
+    changed_credit = _changed_credit(request.credit, {
+        "net": {"counterparty_curve": _hazard(request.credit.netting_sets[0], .05)},
+    })
+    calendar.addHoliday(holiday)
+    try:
+        assert quantlib_runtime_identity() != original_runtime
+        # Same source, but cold native marks have genuinely changed.
+        other_paths, other_exposure, _ = native_cross_currency.run_cross_currency_lgm(request)
+        assert other_exposure != base.exposure
+        if selected_calendar == "index_fixing":
+            assert other_paths.grid.calendar_dates != base.paths.grid.calendar_dates
+        with pytest.raises(ValueError, match="QuantLib runtime changed"):
+            incremental.assert_credit_only_source(base, replace(request, credit=changed_credit))
+        with pytest.raises(ValueError, match="QuantLib runtime changed"):
+            incremental.rerun_credit_only_xva(base, credit=changed_credit)
+        with pytest.raises(ValueError, match="QuantLib runtime changed"):
+            incremental.rerun_credit_only_xva(base, credit=request.credit)
+        # A fresh generation can bind this actual environment, instead of
+        # silently applying its credit to unrelated stale marks.
+        fresh = incremental.prepare_credit_only_xva(replace(request, credit=changed_credit))
+        assert fresh.receipt.quantlib_runtime_identity != original_runtime
+        assert fresh.receipt.valuation_source_digest == base.receipt.valuation_source_digest
+        assert fresh.receipt.generation_id != base.receipt.generation_id
+        assert fresh.exposure == other_exposure
+    finally:
+        calendar.removeHoliday(holiday)
+    assert quantlib_runtime_identity() == original_runtime
+    result = incremental.rerun_credit_only_xva(base, credit=changed_credit)
+    assert result.receipt.quantlib_runtime_identity == original_runtime
+    _assert_cold_parity(result, base)
+    with pytest.raises(ValueError, match="QuantLib runtime changed"):
+        incremental.rerun_credit_only_xva(fresh, credit=changed_credit)
+
+
+def test_quantlib_runtime_drift_during_prepare_or_credit_integration_cannot_publish(monkeypatch):
+    import QuantLib as ql
+    from ingot.conventions.calendars import resolve_calendar
+    from ingot.conventions.runtime import quantlib_runtime_identity
+
+    request = _request()
+    initial = quantlib_runtime_identity()
+    base = incremental.prepare_credit_only_xva(request)
+    calendar = resolve_calendar(request.portfolio.trades[0].legs[0].calendar)
+    holiday = ql.Date(2, 4, 2025)
+    assert calendar.isBusinessDay(holiday) and holiday not in calendar.removedHolidays()
+    run = incremental.run_cross_currency_lgm
+    compute = incremental.compute_cva_dva
+
+    def after_run(*args, **kwargs):
+        actual = run(*args, **kwargs)
+        calendar.addHoliday(holiday)
+        return actual
+
+    def after_credit(*args, **kwargs):
+        actual = compute(*args, **kwargs)
+        calendar.addHoliday(holiday)
+        return actual
+
+    changed_credit = _changed_credit(request.credit, {"net": {"counterparty_recovery": .25}})
+    for attribute, injected, operation in (
+        ("run_cross_currency_lgm", after_run,
+         lambda: incremental.prepare_credit_only_xva(request)),
+        ("compute_cva_dva", after_credit,
+         lambda: incremental.rerun_credit_only_xva(base, credit=changed_credit)),
+    ):
+        try:
+            with monkeypatch.context() as context:
+                context.setattr(incremental, attribute, injected)
+                with pytest.raises(ValueError, match="QuantLib runtime changed"):
+                    operation()
+        finally:
+            calendar.removeHoliday(holiday)
+        assert quantlib_runtime_identity() == initial
+        assert base.receipt.generation == 0
+        assert base.request.credit == request.credit
+    restored = incremental.rerun_credit_only_xva(base, credit=changed_credit)
+    _assert_cold_parity(restored, base)
+
+
+def test_quantlib_valuation_setting_drift_rejects_noop():
+    import QuantLib as ql
+    from ingot.conventions.runtime import quantlib_runtime_identity
+
+    base = incremental.prepare_credit_only_xva(_request())
+    settings = ql.Settings.instance()
+    previous = settings.includeReferenceDateEvents
+    before = quantlib_runtime_identity()
+    try:
+        settings.includeReferenceDateEvents = not previous
+        assert quantlib_runtime_identity() != before
+        with pytest.raises(ValueError, match="QuantLib runtime changed"):
+            incremental.rerun_credit_only_xva(base, credit=base.request.credit)
+    finally:
+        settings.includeReferenceDateEvents = previous
+    assert quantlib_runtime_identity() == before
+    assert incremental.rerun_credit_only_xva(base, credit=base.request.credit) is base

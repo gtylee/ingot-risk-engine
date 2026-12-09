@@ -6,7 +6,10 @@ profiles. Only changed static credit rows are integrated on the original
 once-deflated profiles; the native endpoint kernel is the sole XVA arithmetic.
 
 This is an in-memory generation, not a portable cache format, CSA/MPOR or
-funding engine. Failed updates never publish a partial generation.
+funding engine. Failed updates never publish a partial generation. Runtime
+calendar and valuation-setting drift is rejected before cache reuse and
+before generation publication; there must be no concurrent, out-of-band
+QuantLib state mutation during a calculation.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ from ingot.exposure.native import (
     validate_credit_coverage,
 )
 from ingot.native_cross_currency import CrossCurrencyLgmRequest, run_cross_currency_lgm
+from ingot.conventions.runtime import quantlib_runtime_identity
 from ingot.provenance.canonical import canonical_digest
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.paths import ScenarioPaths
@@ -96,6 +100,7 @@ class CreditOnlyXvaReceipt:
     parent_generation_id: str | None
     valuation_source_digest: str
     credit_digest: str
+    quantlib_runtime_identity: str
     scenario_identity: ScenarioIdentity
     grid_fingerprint: str
     model_spec_fingerprint: str
@@ -169,7 +174,7 @@ def _publish(
     *, request: CrossCurrencyLgmRequest, paths: ScenarioPaths,
     exposure: NativeExposureResult, xva: NativeXvaResult,
     assignments: tuple[CounterpartyMarkAssignment, ...],
-    source_digest: str, parent: CreditOnlyXvaReceipt | None,
+    source_digest: str, runtime_identity: str, parent: CreditOnlyXvaReceipt | None,
     changed: tuple[str, ...], reused: tuple[str, ...],
 ) -> CreditOnlyXvaGeneration:
     _validate_valuation_basis(request, paths, exposure, xva, assignments,
@@ -178,23 +183,33 @@ def _publish(
     version = 0 if parent is None else parent.generation + 1
     parent_id = None if parent is None else parent.generation_id
     generation_id = canonical_digest((
-        "native-credit-only-generation-v1", version, parent_id, source_digest,
-        credit_digest, paths.identity.run_id, paths.grid_fingerprint,
+        "native-credit-only-generation-v2", version, parent_id, source_digest,
+        credit_digest, runtime_identity, paths.identity.run_id, paths.grid_fingerprint,
         paths.model_spec_fingerprint, _CREDIT_BASIS, _INTEGRATION,
     ))
     receipt = CreditOnlyXvaReceipt(
         generation=version, generation_id=generation_id,
         parent_generation_id=parent_id, valuation_source_digest=source_digest,
-        credit_digest=credit_digest, scenario_identity=paths.identity,
+        credit_digest=credit_digest, quantlib_runtime_identity=runtime_identity,
+        scenario_identity=paths.identity,
         grid_fingerprint=paths.grid_fingerprint,
         model_spec_fingerprint=paths.model_spec_fingerprint,
         assignments=assignments, changed_netting_sets=changed, reused_netting_sets=reused,
     )
+    _require_runtime(runtime_identity)
     generation = object.__new__(CreditOnlyXvaGeneration)
     for name, value in (("request", request), ("paths", paths),
                         ("exposure", exposure), ("xva", xva), ("receipt", receipt)):
         object.__setattr__(generation, name, value)
     return generation
+
+
+def _require_runtime(expected: str) -> None:
+    # QuantLib calendars/settings have process-global mutable state that
+    # is not described by the otherwise immutable typed native request.
+    # Check before reusing the old valuation and after doing new work.
+    if quantlib_runtime_identity() != expected:
+        raise ValueError("QuantLib runtime changed since credit valuation; prepare a fresh generation")
 
 
 def prepare_credit_only_xva(request: CrossCurrencyLgmRequest) -> CreditOnlyXvaGeneration:
@@ -204,10 +219,12 @@ def prepare_credit_only_xva(request: CrossCurrencyLgmRequest) -> CreditOnlyXvaGe
     assignments = _assignments(request)
     _validate_static_credit(credit=request.credit, assignments=assignments, request=request)
     source_digest = _valuation_source_digest(request)
+    runtime_identity = quantlib_runtime_identity()
     paths, exposure, xva = run_cross_currency_lgm(request)
     return _publish(
         request=request, paths=paths, exposure=exposure, xva=xva,
-        assignments=assignments, source_digest=source_digest, parent=None,
+        assignments=assignments, source_digest=source_digest,
+        runtime_identity=runtime_identity, parent=None,
         changed=tuple(row.netting_set for row in request.credit.netting_sets), reused=(),
     )
 
@@ -227,6 +244,7 @@ def _require_generation(generation: CreditOnlyXvaGeneration) -> CreditOnlyXvaRec
             or set(receipt.changed_netting_sets) | set(receipt.reused_netting_sets)
                != set(generation.xva.by_netting_set)):
         raise ValueError("credit-only generation lineage or valuation basis differs")
+    _require_runtime(receipt.quantlib_runtime_identity)
     _validate_valuation_basis(
         generation.request, generation.paths, generation.exposure,
         generation.xva, receipt.assignments,
@@ -297,7 +315,8 @@ def rerun_credit_only_xva(
     return _publish(
         request=request, paths=generation.paths, exposure=generation.exposure,
         xva=xva, assignments=receipt.assignments,
-        source_digest=receipt.valuation_source_digest, parent=receipt,
+        source_digest=receipt.valuation_source_digest,
+        runtime_identity=receipt.quantlib_runtime_identity, parent=receipt,
         changed=changed, reused=reused,
     )
 
