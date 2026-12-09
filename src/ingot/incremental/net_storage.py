@@ -27,8 +27,10 @@ def estimate_cube_workspace(book, previous, changed, groups, affected) -> tuple[
     """New row bytes and conservative peak additional net-stage workspace.
 
     Count changed deflation rows, one temporary divide/finite-validation row,
-    and affected-net bounded reduction/profile scratch. Existing path/mark
-    owners remain immutable inputs; no full-cube assembly or RSS promise.
+    and affected-net bounded reduction/profile scratch, including the
+    numeric arrays retained across all selected nets until conversion.
+    Existing path/mark owners remain immutable inputs; no full-cube
+    assembly or RSS promise.
     """
     npaths = len(book.paths.path_ids)
     ndates = len(book.paths.grid.calendar_dates)
@@ -37,6 +39,18 @@ def estimate_cube_workspace(book, previous, changed, groups, affected) -> tuple[
     row_scratch = row_bytes + row_bytes // 8 if changed else 0
     profile_bytes = 2 * len(affected) * 3 * (
         getsizeof(()) + ndates * (getsizeof(0.) + calcsize("P")))
+    # Each aggregation call retains every affected net's three numeric
+    # profiles until _aggregate_profile_values converts them to tuples.
+    # Raw and deflated calls run sequentially, so one complete numeric
+    # collection can coexist with both sets of tuple outputs. Counting all
+    # arrays here (including ndarray/tuple/dictionary headers) is essential
+    # for books with many small legal nets; max per-net scratch alone is not.
+    if affected:
+        numeric_profile_bytes = len(affected) * (
+            3 * (getsizeof(np.empty(0, dtype=np.float64)) + ndates * 8)
+            + getsizeof((None, None, None))) + getsizeof(groups)
+    else:
+        numeric_profile_bytes = 0
     aggregate_scratch = max((float64_net_workspace_bytes(len(groups[key]), npaths, ndates)
                              for key in affected), default=0)
     # New shell/lookup metadata only when row layout changed; small constant
@@ -44,7 +58,8 @@ def estimate_cube_workspace(book, previous, changed, groups, affected) -> tuple[
     rebuild = (previous is None or changed or
                previous.exposure.raw_cube.trade_ids != tuple(book.marks))
     metadata = (1024 + 256 * len(book.marks)) if rebuild else 0
-    return new_bytes, new_bytes + metadata + max(row_scratch, profile_bytes + aggregate_scratch)
+    return new_bytes, new_bytes + metadata + max(
+        row_scratch, profile_bytes + numeric_profile_bytes + aggregate_scratch)
 
 
 def assemble_block_cubes(

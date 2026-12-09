@@ -1,12 +1,18 @@
 """Prove row-backed updates never materialize, with independent scalar netting."""
 from dataclasses import replace
+from datetime import timedelta
 from math import floor
+from struct import calcsize
+from sys import getsizeof
 
+import numpy as np
 import pytest
 
 from ingot.domain.analytics_request import Portfolio
+from ingot.domain.native_analytics import NativeCreditConfiguration
 from ingot.domain.trades import FXForward
 from ingot.exposure.array_storage import BlockFloat64Array
+from ingot.exposure.aggregation import float64_net_workspace_bytes
 from ingot.incremental import net_exposure as incremental
 from ingot.incremental.audit import immutable_storage_bytes
 from ingot.incremental.native_lgm_book import update_same_grid_trade_marks
@@ -90,3 +96,60 @@ def test_block_publication_validation_and_exact_late_update_never_assemble_dense
     _assert_cold(later)
     assert later.exposure.raw_cube.marks.array.flags.c_contiguous
     assert later.exposure.deflated_cube.values.array.flags.writeable is False
+
+
+def test_many_small_affected_nets_reserve_all_numeric_profiles(monkeypatch):
+    # A quantile-only change keeps marks/deflation intact but reaggregates
+    # every legal net. At one path, retained date profiles (not path/cube
+    # scratch) dominate the 100-net, 243-date incremental workspace.
+    request = _request(paths=1)
+    seed_grid = _prepare(request).paths.grid.calendar_dates
+    observations = set(seed_grid)
+    day = seed_grid[0]
+    while len(observations) < 243:
+        day += timedelta(days=1)
+        observations.add(day)
+    assert day <= seed_grid[-1]
+    request = replace(request, scenario=replace(request.scenario, observation_dates=tuple(sorted(observations))))
+    template = request.credit.netting_sets[0]
+    forward = next(t for t in request.portfolio.trades if isinstance(t, FXForward))
+    extra_nets = tuple(replace(template, netting_set=f"small-net-{i}") for i in range(98))
+    extra_trades = tuple(replace(forward, trade_id=f"small-fx-{i}", netting_set=net.netting_set)
+                         for i, net in enumerate(extra_nets))
+    request = replace(request, portfolio=Portfolio(trades=request.portfolio.trades + extra_trades),
+                      credit=NativeCreditConfiguration(netting_sets=request.credit.netting_sets + extra_nets))
+    before = _prepare(request)
+    proposed = replace(request, scenario=replace(request.scenario, pfe_quantile=.5))
+    book = update_same_grid_trade_marks(before.book, proposed)
+    ndates = len(book.paths.grid.calendar_dates)
+    npaths = len(book.paths.path_ids)
+    group_sizes = {key: len([t for t in request.portfolio.trades if t.netting_set == key])
+                   for key in before.exposure.profiles}
+    count = len(group_sizes)
+    assert (count, npaths, ndates) == (100, 1, 243)
+    # Independent reproduction of the former budget: it allowed both
+    # tuple outputs and one net's scratch, while omitting all other arrays.
+    former_budget = (2 * count * 3 * (getsizeof(()) + ndates * (getsizeof(0.) + calcsize("P")))
+                     + max(float64_net_workspace_bytes(n, npaths, ndates) for n in group_sizes.values()))
+    retained_numeric_bytes = count * 3 * getsizeof(np.empty(ndates, dtype=np.float64))
+
+    def prohibited(_):
+        raise AssertionError("profile aggregation requested dense block materialization")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(BlockFloat64Array, "array", property(prohibited))
+        with pytest.raises(incremental.NettingReaggregationIncompatible, match="workspace budget"):
+            incremental.update_netting_xva(before, book, max_cube_bytes=former_budget)
+        result = incremental.update_netting_xva(before, book)
+        budget = result.receipt.cube_workspace_bytes
+        assert budget >= former_budget + retained_numeric_bytes
+        assert len(result.receipt.reaggregated_netting_sets) == count
+        assert result.receipt.cube_payload_bytes == 0
+        assert result.exposure.raw_cube is before.exposure.raw_cube
+        assert result.exposure.deflated_cube is before.exposure.deflated_cube
+        with pytest.raises(incremental.NettingReaggregationIncompatible, match="workspace budget"):
+            incremental.update_netting_xva(before, book, max_cube_bytes=budget - 1)
+        accepted = incremental.update_netting_xva(before, book, max_cube_bytes=budget)
+        assert accepted.exposure == result.exposure
+        assert accepted.xva == result.xva
+    _assert_cold(accepted)
