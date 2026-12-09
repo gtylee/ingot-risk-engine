@@ -75,8 +75,8 @@ class CrossAssetModelGraph:
         for name, value in result.items():
             object.__setattr__(self, name, value)
         object.__setattr__(self, "identity", sha256(repr((self.keys, self.values,
-            spec.factor_order, spec.process_clock, tuple((p.alpha_times, p.kappa_times,
-                p.scaling, p.shift) for _, p in spec.rate_params),
+            spec.factor_order, spec.measure, spec.process_clock, tuple((p.alpha_times, p.kappa_times,
+                p.scaling, p.shift,p.model_reference_date,p.model_day_counter,p.provenance) for _, p in spec.rate_params),
             tuple(f.sigma_times for f in spec.fx_factors))).encode()).hexdigest())
 
     def correlation(self, parameters):

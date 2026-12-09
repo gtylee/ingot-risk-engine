@@ -9,6 +9,7 @@ identified directly with the quoted volatility.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from hashlib import sha256
 from math import isfinite, sqrt
 
@@ -19,6 +20,7 @@ from ingot.numerical.backend import NumericalBackend
 from ingot.products.black_option import black_graph_value, black_scalar_value
 from ingot.numerical.model_risk_aad import project_calibration_quote_adjoint
 from ingot.simulation.cross_asset_lgm import cross_asset_fx_variance
+from ingot.scenario_identity import canonical_day_counter
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,8 @@ class ResolvedFxCalibrationQuote:
     model_forward: float
     model_discount: float
     provenance: str = "explicit-quote"
+    expiry_date: date|None = None
+    model_time_clock: str|None = None
 
     def __post_init__(self):
         if (not isinstance(self.quote_id,str) or not self.quote_id.strip()
@@ -45,6 +49,11 @@ class ResolvedFxCalibrationQuote:
                 (self.model_expiry,self.quote_expiry,self.volatility,self.strike,
                  self.helper_forward,self.helper_discount,self.model_forward,self.model_discount))):
             raise ValueError("resolved FX quote must specify positive pricing coordinates and option orientation")
+        if (self.expiry_date is None)!=(self.model_time_clock is None) or (
+                self.expiry_date is not None and type(self.expiry_date) is not date):
+            raise ValueError("dated FX helper requires an explicit model-time clock")
+        if self.model_time_clock is not None:
+            object.__setattr__(self,"model_time_clock",canonical_day_counter(self.model_time_clock))
         object.__setattr__(self,"pair",self.pair.upper())
 
 

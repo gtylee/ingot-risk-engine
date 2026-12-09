@@ -164,7 +164,17 @@ class LgmNormalVolCalibrationAdjoint:
         object.__setattr__(self,"identity",sha256(repr((fit.calibration_digest,fit.quote_digest,
             self.alpha_jacobian,self.quote_jacobian)).encode()).hexdigest())
 
+    def validate_source(self):
+        """Revalidate actual calibration instrument/curve receipts before reuse."""
+        fit=self.calibration
+        if source_curve_digest(self.curve)!=fit.source_curve_digest:
+            raise ValueError("LGM calibration discount curve receipt changed")
+        for inst in fit.instruments:
+            projection=self.projection_curve if self.projection_curves is None else self.projection_curves.get(inst.projection_curve_digest)
+            _validate_curve(inst,self.curve,projection)
+
     def project(self,alpha_gradient):
         """Raw quote derivatives of an objective, from its calibrated alpha cotangent."""
+        self.validate_source()
         return project_calibration_quote_adjoint(alpha_gradient,self.alpha_jacobian,self.quote_jacobian,
             model_identity=self.calibration.calibration_digest,quote_identity=self.identity)
