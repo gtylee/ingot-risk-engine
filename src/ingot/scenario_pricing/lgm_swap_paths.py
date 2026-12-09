@@ -213,7 +213,8 @@ def _index_period(index: ql.IborIndex, fixing_date: date) -> IndexPeriod:
     return IndexPeriod(_pydate(value), _pydate(maturity), accrual)
 
 
-def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int) -> IndexPeriod:
+def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int, *,
+                   at_par: bool = True) -> IndexPeriod:
     if flow.fixing_date is None:
         raise ValueError("floating swap cashflow has no fixing date")
     # Match the native IborCouponPricer: value-date lag is the INDEX lag,
@@ -221,7 +222,7 @@ def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int) ->
     # for e.g. a 2-day coupon on a 0-day index. Reuse deterministic convention.
     value, maturity, accrual = ql_ibor_coupon_projection_period(
         index, _qdate(flow.fixing_date), _qdate(flow.accrual_end),
-        fixing_days=fixing_days, at_par=True)
+        fixing_days=fixing_days, at_par=at_par)
     return IndexPeriod(_pydate(value), _pydate(maturity), accrual)
 
 
@@ -230,6 +231,7 @@ def build_lgm_swap_path_bindings(
     ibor_indices: Mapping[str, ql.IborIndex],
     fixing_days_by_leg: Mapping[tuple[str, int], int],
     observed_fixings: Mapping[FixingKey, float],
+    use_at_par_coupons: bool = True,
 ) -> LgmSwapPathBindings:
     """Bind selected fixings and the pinned ORE next-grid-update backfill rule.
 
@@ -238,6 +240,8 @@ def build_lgm_swap_path_bindings(
     fixing if present; otherwise forecast it on the t0 scenario market.
     """
     flows = tuple(cashflows)
+    if type(use_at_par_coupons) is not bool:
+        raise TypeError("explicit ORE coupon projection mode must be boolean")
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("source-configured LgmScenarioMarket is required")
     asof, dates = market.paths.grid.calendar_dates[0], market.paths.grid.calendar_dates
@@ -255,7 +259,7 @@ def build_lgm_swap_path_bindings(
         except KeyError as exc:
             raise ValueError(f"missing resolved swap index or fixing-day setting: {exc.args[0]}") from exc
         key = flow.trade_id, flow.leg_no, flow.cashflow_no
-        periods[key] = _coupon_period(index, flow, days)
+        periods[key] = _coupon_period(index, flow, days, at_par=use_at_par_coupons)
         if flow.fixing_date < dates[-1]:
             update_index = bisect_right(dates, flow.fixing_date)
             if update_index >= len(dates):

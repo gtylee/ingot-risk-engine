@@ -20,7 +20,8 @@ from ingot.native_cross_currency import run_cross_currency_lgm
 from ingot.exposure import DiscountedMarkCube, NettingAssignments, CreditInputs, aggregate_exposures, compute_cva_dva
 from ingot.scenario_identity import ScenarioIdentity
 from tests.fixtures.test_source_roots import ORE_GIT_ROOT
-from .ten_currency_oracle import prepare_case, typed_source_request, CREDIT, CCP, CURRENCIES
+from examples.ten_currency_fixed_linear_source import prepare_case, CREDIT, CCP
+from .ten_currency_oracle import typed_source_request
 from .ten_currency_external_marks import reprice_external_market
 
 FIXTURE=Path(__file__).resolve().parents[2]/"fixtures/ten_currency_curves/Input"
@@ -97,10 +98,9 @@ def test_ten_currency_native_pricing_external_paths_and_static_exposure(tmp_path
                 v=actual[tid,di+1,path]
                 arr[i,pi,di+1]=v
                 error=abs(v-replay.marks[i,pi,di])
-                # Explicitly record the residual first-date JPY forecast gap;
-                # no fitted correction or broad tolerance hiding other lanes.
-                limit=.70 if tid=="IRS-JPY" and di==0 else .035
-                assert error<=limit,(tid,day,path,error)
+                # One uniform, unchanged ordinary bound for all currencies.
+                # Coupon forecast and realised standalone index dates are distinct.
+                assert error<=.035,(tid,day,path,error)
     errors=np.abs(arr[:,:,1:]-replay.marks)
     assert float(np.mean(errors))<.006
     # Independent downstream calculation on *native* stored deflated marks

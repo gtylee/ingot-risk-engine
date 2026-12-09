@@ -57,16 +57,17 @@ def _calibrate(config, path: str) -> bool:
 
 
 def lgm_calibration_descriptor(config) -> CalibrationInputDescriptor:
-    if (_config_value(config, "CalibrationType").casefold() != "bootstrap"
+    active = (_calibrate(config, "Volatility/Calibrate")
+              or _calibrate(config, "Reversion/Calibrate"))
+    calibration_type = _config_value(config, "CalibrationType").casefold()
+    if (calibration_type not in ({"bootstrap"} if active else {"bootstrap", "none"})
             or _config_value(config, "Volatility/VolatilityType").casefold() != "hagan"
             or _config_value(config, "Reversion/ReversionType").casefold() != "hullwhite"):
         raise UnsupportedInputError(
-            f"{config.currency} LGM supports only Bootstrap/Hagan alpha/HullWhite reversion")
+            f"{config.currency} LGM supports Hagan alpha/HullWhite reversion with Bootstrap or inactive None calibration")
     expiries = _strings(config, "CalibrationSwaptions/Expiries")
     terms = _strings(config, "CalibrationSwaptions/Terms")
     strikes = _strings(config, "CalibrationSwaptions/Strikes")
-    active = (_calibrate(config, "Volatility/Calibrate")
-              or _calibrate(config, "Reversion/Calibrate"))
     if ((active and not expiries) or len(expiries) != len(terms)
             or (strikes and len(strikes) != len(expiries))):
         raise UnsupportedInputError(f"{config.currency} LGM calibration basket is misaligned")
@@ -75,10 +76,11 @@ def lgm_calibration_descriptor(config) -> CalibrationInputDescriptor:
 
 
 def fx_calibration_descriptor(config) -> CalibrationInputDescriptor:
-    if (_config_value(config, "CalibrationType").casefold() != "bootstrap"
+    active = _calibrate(config, "Sigma/Calibrate")
+    calibration_type = _config_value(config, "CalibrationType").casefold()
+    if (calibration_type not in ({"bootstrap"} if active else {"bootstrap", "none"})
             or _config_value(config, "Sigma/ParamType").casefold() not in {"constant", "piecewise"}):
         raise UnsupportedInputError(f"{config.foreign_currency} FX CalibrationType or sigma type is unsupported")
-    active = _calibrate(config, "Sigma/Calibrate")
     expiries = _strings(config, "CalibrationOptions/Expiries")
     strikes = _strings(config, "CalibrationOptions/Strikes")
     if ((active and (not expiries or _config_value(config, "Sigma/ParamType").casefold() != "piecewise"))
@@ -92,11 +94,6 @@ def fx_calibration_descriptor(config) -> CalibrationInputDescriptor:
 def fixed_lgm_parameters(
     config, asof: date, day_counter: str, digest: str,
 ) -> tuple[LGMParams, CalibrationInputDescriptor]:
-    if (_config_value(config, "CalibrationType").casefold() != "bootstrap"
-            or _config_value(config, "Volatility/VolatilityType").casefold() != "hagan"
-            or _config_value(config, "Reversion/ReversionType").casefold() != "hullwhite"):
-        raise UnsupportedInputError(
-            f"{config.currency} LGM supports only Bootstrap/Hagan alpha/HullWhite reversion")
     descriptor = lgm_calibration_descriptor(config)
     if descriptor.active:
         raise UnsupportedInputError(
