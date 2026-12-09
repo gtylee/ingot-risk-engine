@@ -16,33 +16,51 @@ provenance test helpers to the import path. No optional pytest plugin is needed.
 
 ## Which check-ins require hosted CI?
 
-The CI workflow always starts on a push or pull request. Its cheap source
-classifier compares exact Git trees before scheduling the existing required
-unit, integration and CPU Torch jobs. Only verified presentation-only edits
-skip those expensive jobs; their original check names remain in the workflow
-and GitHub reports a job-level skip as success. We deliberately do not use
-workflow-level path filters, which can leave required checks pending.
+The CI workflow starts on a push or pull request. Its cheap source classifier
+compares exact Git trees before scheduling the existing required unit,
+integration and CPU Torch jobs. Verified demonstration-notebook, documentation
+and raster-only changes skip those expensive jobs; their original check names
+remain in the workflow and GitHub reports a job-level skip as success. We do
+not use workflow-level path filters, which can leave required checks pending.
 
-A non-code check-in can contain:
+An eligible lightweight check-in can contain:
 
 - Regular UTF-8 changes/additions to the root README, the notebook README
   or Markdown under docs.
 - Recognized raster images (PNG, JPEG, GIF, WebP) under docs, notebooks or
   assets.
-- Modifications to an existing, readable version 4.5 notebook that leave
-  every ordered code cell's identity, exact source and relevant metadata
-  unchanged. Markdown cells, stored outputs, execution counts and known
-  execution timestamp receipts may change. The notebook-level metadata
-  remains exact.
+- New or modified regular files under `notebooks/` with the `.ipynb` extension,
+  matching the bounded version 4.5 markdown/code notebook structure. The
+  classifier parses JSON and checks cell IDs, code/markdown layouts,
+  execution counts and outputs. Code cells, source, notebook metadata,
+  order and stored execution outputs are intentionally allowed to change.
+  Nothing in a notebook is executed by this classifier. Unsupported/raw
+  cell layouts or older notebook versions require full CI.
 
-Code, executable notebook source/metadata, new notebooks, scripts, tests,
-fixtures, dependencies, workflow files, unfamiliar paths or format changes,
-deletions, renames and file-mode changes all run the full suite. Missing
-history, Git errors, a failed classifier, a new/forced branch or an
-unproven comparison also require full CI. For PRs, both the exact event
-head and the actual tested merge tree must be safely comparable to the
-event base. The small classifier is read from that base revision, not the
-proposed checkout; introducing or changing it requires ordinary CI.
+Demonstration notebooks are not part of the required engine tests. Their
+executable cells should be rerun locally with the intended dependencies
+and stored outputs checked before review, or validated separately as
+appropriate. A lightweight classification is not an execution receipt
+or an assertion that the notebook's new financial calculations are correct.
+
+Engine code, scripts, tests, fixtures, dependencies, workflow files,
+unfamiliar paths (including Python scripts under notebooks), malformed or
+oversized notebooks (over 16 MiB), deletions, renames, symlinks and mode changes
+all run full CI. Missing history, Git errors, a failed classifier, a
+new/forced branch or an unproven comparison also require full CI. In particular,
+a first push to a new feature branch has no comparable previous commit and
+can conservatively run full CI; its notebook-only PR can still use the cheap
+path after the policy is on main. Main's subsequent ordinary notebook-only
+merge push can also use the cheap path.
+
+For PRs, the classifier checks both the change from the unique merge-base
+to the PR head and the actual two-parent tested merge tree against the exact
+event base. A stale notebook-only PR no longer appears to revert unrelated
+engine changes already on the base; a code difference introduced by the
+branch or in the tested merge still runs full CI. Missing or ambiguous
+merge-base or a mismatched tested merge reference runs full CI. The small
+classifier is read from the event base revision, not the proposed checkout;
+introducing or changing it requires ordinary CI.
 
 Manually choosing Run workflow always enables all standard jobs. The separate
 full original source-dispatch option remains opt-in as described below. The

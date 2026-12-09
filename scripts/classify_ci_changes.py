@@ -2,15 +2,16 @@
 """Decide whether CI may skip expensive tests from exact Git event trees.
 
 This is a narrow allowlist, not a source-analysis heuristic. Only verified
-non-executable prose, raster assets, and notebook presentation/output edits
-are eligible. Every unknown or unavailable comparison requires the full suite.
-The workflow executes the classifier from the event's base revision.
+prose, raster assets, and structurally validated demonstration notebooks
+are eligible, including their executable cells. Notebook contents are never
+executed here or by the required heavyweight jobs. Every unknown or unavailable
+comparison requires the full suite. The workflow executes the classifier
+from the event's base revision.
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import datetime
 import json
 from math import isfinite
 from pathlib import Path, PurePosixPath
@@ -25,10 +26,6 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _CELL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _MAX_BLOB_BYTES = 16 * 1024**2
 _MAX_PATHS = 10_000
-_TIMING_KEYS = {
-    "iopub.execute_input", "iopub.status.busy", "iopub.status.idle",
-    "shell.execute_reply",
-}
 _RASTER_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
@@ -39,7 +36,7 @@ class Decision:
 
 
 class Inconclusive(ValueError):
-    """A comparison is not demonstrably limited to presentation changes."""
+    """A comparison cannot establish that changes stay in the lightweight allowlist."""
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -94,13 +91,6 @@ def _load_json(data: bytes):
                       parse_constant=_reject_constant, parse_float=_finite_float)
 
 
-def _json_signature(value) -> str:
-    # Preserve metadata types (e.g. true versus 1, 1 versus 1.0), unlike
-    # Python's dict equality. Unknown metadata changes are not ignored.
-    return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False,
-                      separators=(",", ":"))
-
-
 def _text_source(source) -> str:
     if type(source) is str:
         return source
@@ -112,6 +102,16 @@ def _text_source(source) -> str:
 def _execution_count(value):
     if value is not None and (type(value) is not int or value < 0):
         raise Inconclusive("invalid notebook execution count")
+
+
+def _validate_mimebundle(data):
+    if type(data) is not dict:
+        raise Inconclusive("invalid notebook MIME bundle")
+    for kind, value in data.items():
+        # JSON MIME types may carry any JSON value; the other standard
+        # notebook representations are strings (possibly split in lines).
+        if not re.fullmatch(r"application/(.*\+)?json", kind):
+            _text_source(value)
 
 
 def _validate_outputs(outputs):
@@ -133,6 +133,7 @@ def _validate_outputs(outputs):
             if (set(output) != fields or type(output["data"]) is not dict
                     or type(output["metadata"]) is not dict):
                 raise Inconclusive("unknown notebook display layout")
+            _validate_mimebundle(output["data"])
         elif kind == "error":
             if (set(output) != {"output_type", "ename", "evalue", "traceback"}
                     or type(output["ename"]) is not str or type(output["evalue"]) is not str
@@ -143,26 +144,14 @@ def _validate_outputs(outputs):
             raise Inconclusive("unknown notebook output type")
 
 
-def _code_metadata(metadata: dict) -> dict:
-    result = dict(metadata)
-    timing = result.get("execution")
-    # nbclient records these ISO timestamp fields during execution. Ignore
-    # only this known presentation receipt, never tags/kernel/unknown keys.
-    if type(timing) is dict and timing and set(timing) <= _TIMING_KEYS:
-        try:
-            for value in timing.values():
-                if type(value) is not str:
-                    raise ValueError
-                datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            pass
-        else:
-            del result["execution"]
-    return result
+def _validate_notebook(data: bytes) -> None:
+    """Bounded structural inspection only; never import or execute cells.
 
-
-def notebook_code_signature(data: bytes) -> str:
-    """Exact ordered executable cells + all relevant notebook/code metadata."""
+    The repository's version 4.5 markdown/code notebooks are teaching
+    artifacts, not the engine/test suite. Code, ordering, IDs, metadata and
+    outputs may change, provided both blobs satisfy this structural policy.
+    Unsupported versions, layouts or malformed JSON fail closed.
+    """
     notebook = _load_json(data)
     if (type(notebook) is not dict
             or set(notebook) != {"nbformat", "nbformat_minor", "metadata", "cells"}
@@ -171,7 +160,6 @@ def notebook_code_signature(data: bytes) -> str:
             or type(notebook["metadata"]) is not dict or type(notebook["cells"]) is not list):
         raise Inconclusive("unsupported or unreadable notebook structure")
     ids = set()
-    executable = []
     base_fields = {"cell_type", "id", "metadata", "source"}
     for cell in notebook["cells"]:
         if (type(cell) is not dict or not base_fields <= set(cell)
@@ -179,23 +167,20 @@ def notebook_code_signature(data: bytes) -> str:
                 or cell["id"] in ids or type(cell["metadata"]) is not dict):
             raise Inconclusive("invalid notebook cell identity or metadata")
         ids.add(cell["id"])
-        source = _text_source(cell["source"])
+        _text_source(cell["source"])
         kind = cell["cell_type"]
         if kind == "markdown":
             if (not set(cell) <= base_fields | {"attachments"}
                     or ("attachments" in cell and type(cell["attachments"]) is not dict)):
                 raise Inconclusive("unsupported markdown cell layout")
+            for attachment in cell.get("attachments", {}).values():
+                _validate_mimebundle(attachment)
             continue
         if kind != "code" or set(cell) != base_fields | {"execution_count", "outputs"}:
-            # Raw/unknown cells can carry executable document content.
+            # Raw/unknown cell layouts are outside this explicit schema.
             raise Inconclusive("unsupported notebook cell type or layout")
         _execution_count(cell["execution_count"])
         _validate_outputs(cell["outputs"])
-        executable.append((cell["id"], source, _code_metadata(cell["metadata"])))
-    return _json_signature({
-        "nbformat": notebook["nbformat"], "nbformat_minor": notebook["nbformat_minor"],
-        "metadata": notebook["metadata"], "code_cells": executable,
-    })
 
 
 def _blob(repo: Path, oid: str) -> bytes:
@@ -249,8 +234,9 @@ def _allowed_change(repo: Path, header: bytes, raw_path: bytes) -> bool:
               and suffix in _RASTER_SUFFIXES)
     notebook = len(parts) > 1 and parts[0] == "notebooks" and suffix == ".ipynb"
     # Unknown paths, code, configuration, fixtures and other data are not
-    # allowlisted. A new notebook has no prior executable signature to prove.
-    if not (documentation or raster or notebook) or (notebook and status != "M"):
+    # allowlisted. Demonstration notebooks may be new or modified, but are
+    # never executed by this classifier.
+    if not (documentation or raster or notebook):
         return False
     previous = () if status == "A" else (_blob(repo, before),)
     current = _blob(repo, after)
@@ -258,10 +244,12 @@ def _allowed_change(repo: Path, header: bytes, raw_path: bytes) -> bool:
         return all(_prose(data) for data in (*previous, current))
     if raster:
         return all(_raster(data, suffix) for data in (*previous, current))
-    return notebook_code_signature(previous[0]) == notebook_code_signature(current)
+    for data in (*previous, current):
+        _validate_notebook(data)
+    return True
 
 
-def _non_code_tree_diff(repo: Path, base: str, head: str) -> tuple[bool, int]:
+def _lightweight_tree_diff(repo: Path, base: str, head: str) -> tuple[bool, int]:
     raw = _git(repo, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
                "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
                "--no-relative", base, head, "--")
@@ -280,7 +268,7 @@ def _non_code_tree_diff(repo: Path, base: str, head: str) -> tuple[bool, int]:
 
 
 def classify(repo: Path, *, event_name: str, event: dict, checkout_sha: str) -> Decision:
-    """Fail closed on missing objects, invalid event details, or any code."""
+    """Fail closed on missing objects, invalid event details or non-allowlisted changes."""
     try:
         if event_name not in {"push", "pull_request"}:
             return Decision(True, "manual or unsupported event requires the full suite")
@@ -305,21 +293,28 @@ def classify(repo: Path, *, event_name: str, event: dict, checkout_sha: str) -> 
             base = _commit(repo, pr["base"]["sha"])
             head = _commit(repo, pr["head"]["sha"])
             # The actual tested merge commit must contain exactly these
-            # event parents in the expected order. Compare both the head
-            # and the tested merge tree to the event's exact base.
+            # event parents in the expected order. Compare the PR contribution
+            # from its unique merge-base, then the actual tested merge tree
+            # against the event's exact base. The latter catches merge-time
+            # changes; the former avoids treating pre-existing base engine
+            # changes absent from a stale head as PR-introduced changes.
             body = _git(repo, "cat-file", "-p", checkout).split(b"\n\n", 1)[0]
             parents = tuple(line[7:].decode("ascii") for line in body.splitlines()
                             if line.startswith(b"parent "))
             if parents != (base, head):
                 raise Inconclusive("PR checkout does not bind exact event base/head parents")
-            comparisons = ((base, head), (base, checkout))
+            common = _git(repo, "merge-base", "--all", base, head).splitlines()
+            if len(common) != 1:
+                raise Inconclusive("PR requires one exact common ancestor")
+            ancestor = _commit(repo, common[0].decode("ascii"))
+            comparisons = ((ancestor, head), (base, checkout))
         checked = []
         for base, head in comparisons:
-            allowed, count = _non_code_tree_diff(repo, base, head)
+            allowed, count = _lightweight_tree_diff(repo, base, head)
             if not allowed:
-                return Decision(True, "comparison contains code, unknown, or non-allowlisted changes")
+                return Decision(True, "comparison contains engine, unknown, or non-allowlisted changes")
             checked.append(count)
-        return Decision(False, f"verified non-code changes in exact Git trees ({checked} paths)")
+        return Decision(False, f"verified documentation/notebook/asset changes in exact Git trees ({checked} paths)")
     except Inconclusive as error:
         return Decision(True, str(error))
     except (KeyError, TypeError, ValueError, UnicodeError,

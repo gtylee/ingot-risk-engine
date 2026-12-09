@@ -123,7 +123,8 @@ def test_prose_assets_and_markdown_output_only_notebook_skip(repository):
     "tests/fixtures/input.json", "tests/fixtures/README.md", "pyproject.toml",
     ".github/workflows/ci.yml", "docs/benchmark-results/receipt.json",
     "docs/script.py", "examples/README.md", "AGENTS.md", "unknown.txt",
-    "docs/picture.svg",
+    "docs/picture.svg", "notebooks/helper.py", "notebooks/data.json",
+    "notebooks/config.toml", "examples/demo.ipynb", "src/demo.ipynb",
 ])
 def test_mixed_doc_and_unknown_or_code_path_requires_full(repository, path):
     repo, base = repository
@@ -150,7 +151,7 @@ def test_comparison_uses_whole_push_even_when_final_commit_is_docs_only(reposito
     "code_metadata", "metadata_numeric_type", "kernel", "raw_cell",
     "unknown_field", "invalid_output", "duplicate_id", "format", "new_notebook",
 ])
-def test_notebook_executable_change_or_unknown_structure_requires_full(repository, edit):
+def test_notebook_changes_have_explicit_structural_boundary(repository, edit):
     repo, base = repository
     updated = notebook()
     first = updated["cells"][1]
@@ -188,7 +189,10 @@ def test_notebook_executable_change_or_unknown_structure_requires_full(repositor
         updated["nbformat_minor"] = 4
     path = "notebooks/another.ipynb" if edit == "new_notebook" else "notebooks/demo.ipynb"
     write_notebook(repo, updated, path)
-    assert decide_push(repo, base, commit(repo)).run_full
+    malformed_or_unsupported = {
+        "raw_cell", "unknown_field", "invalid_output", "duplicate_id", "format",
+    }
+    assert decide_push(repo, base, commit(repo)).run_full is (edit in malformed_or_unsupported)
 
 
 @pytest.mark.parametrize("data", [
@@ -276,13 +280,23 @@ def test_exact_pr_head_and_merge_ref(repository, changed_code):
     assert classify(repo, event_name="pull_request", event=wrong, checkout_sha=merge).run_full
 
 
-def test_pr_merge_tree_and_diverged_base_are_both_conservative(repository):
+def test_stale_pr_notebook_contribution_and_exact_merge_can_skip(repository):
     repo, initial = repository
     base, head, merge, event = merge_pr(
-        repo, initial, change_head=lambda: write(repo, "docs/guide.md", "PR prose"),
+        repo, initial,
+        change_head=lambda: write_notebook(repo, notebook(), path="notebooks/new.ipynb"),
         change_base=lambda: write(repo, "src/example.py", "VALUE = 5\n"))
-    # The head is behind the selected base on code. Do not assume merge-base
-    # or infer that a stale base's previous check covered the tested tree.
+    # Branch contribution and actual tested merge introduce no engine changes.
+    assert not classify(repo, event_name="pull_request", event=event, checkout_sha=merge).run_full
+
+
+def test_stale_pr_engine_contribution_still_requires_full(repository):
+    repo, initial = repository
+    _, _, merge, event = merge_pr(
+        repo, initial,
+        change_head=lambda: write(repo, "src/example.py", "VALUE = 9\n"),
+        change_base=lambda: write(repo, "docs/guide.md", "Base docs update"),
+    )
     assert classify(repo, event_name="pull_request", event=event, checkout_sha=merge).run_full
 
 
@@ -359,12 +373,13 @@ def test_pr_checked_merge_tree_change_is_not_hidden_by_docs_only_head(repository
     assert classify(repo, event_name="pull_request", event=event, checkout_sha=merge).run_full
 
 
-def test_unknown_code_execution_metadata_change_does_not_skip(repository):
+def test_valid_notebook_execution_metadata_edit_is_not_executed(repository):
     repo, base = repository
     updated = notebook()
     updated["cells"][1]["metadata"]["execution"]["unknown"] = "not a recognized timing field"
+    updated["cells"][1]["source"] = "raise AssertionError('classification never runs this cell')"
     write_notebook(repo, updated)
-    assert decide_push(repo, base, commit(repo)).run_full
+    assert not decide_push(repo, base, commit(repo)).run_full
 
 
 def test_unknown_gitlink_not_hidden_by_local_ignore_submodule_config(repository):
@@ -386,3 +401,81 @@ def test_failed_classifier_output_cannot_mark_required_work_noncode(repository, 
     write(repo, "README.md", "# Prose")
     after = commit(repo)
     assert run_scope_shell(tmp_path, repo, "push", push_event(before, after), after) == "run_full=true"
+
+
+def test_new_notebook_with_code_skip_ordinary_push(repository, tmp_path):
+    repo, base = repository
+    updated = notebook()
+    updated["cells"][1]["source"] = "new_result = 2"
+    write_notebook(repo, updated, path="notebooks/22_new.ipynb")
+    head = commit(repo)
+    assert not decide_push(repo, base, head).run_full
+    assert run_scope_shell(tmp_path, repo, "push", push_event(base, head), head) == "run_full=false"
+    # No known pre-update commit for a created branch: continue to run full.
+    assert decide_push(repo, "0" * 40, head, created=True).run_full
+
+
+def test_notebook_only_pr_can_skip_with_trusted_base_policy(repository, tmp_path):
+    repo, base = repository
+    new = notebook()
+    new["cells"][1]["source"] = "new_result = 2"
+    _, _, merge, event = merge_pr(
+        repo, base, change_head=lambda: write_notebook(
+            repo, new, path="notebooks/22_new.ipynb"))
+    assert run_scope_shell(tmp_path, repo, "pull_request", event, merge) == "run_full=false"
+
+
+@pytest.mark.parametrize("bad", ["oversize", "symlink", "executable", "outside", "malformed_new"])
+def test_notebook_non_regular_malformed_or_outside_path_requires_full(repository, bad):
+    repo, base = repository
+    if bad == "oversize":
+        updated = notebook()
+        updated["cells"][0]["source"] = "a" * (16 * 1024**2)
+        write_notebook(repo, updated)
+    elif bad == "symlink":
+        target = repo / "notebooks/demo.ipynb"
+        target.unlink()
+        target.symlink_to("../README.md")
+    elif bad == "executable":
+        (repo / "notebooks/demo.ipynb").chmod(0o755)
+    elif bad == "outside":
+        write_notebook(repo, notebook(), path="assets/demo.ipynb")
+    else:
+        write(repo, "notebooks/bad-new.ipynb", "{")
+    assert decide_push(repo, base, commit(repo)).run_full
+
+
+def test_mixed_new_notebook_and_engine_change_requires_full(repository):
+    repo, base = repository
+    write_notebook(repo, notebook(), path="notebooks/22_new.ipynb")
+    write(repo, "src/example.py", "VALUE = 9\n")
+    assert decide_push(repo, base, commit(repo)).run_full
+
+
+def test_notebook_deleted_renamed_or_repaired_invalid_state_requires_full(repository):
+    repo, base = repository
+    (repo / "notebooks/demo.ipynb").rename(repo / "notebooks/renamed.ipynb")
+    renamed = commit(repo)
+    assert decide_push(repo, base, renamed).run_full
+    write(repo, "notebooks/renamed.ipynb", "{")
+    invalid = commit(repo)
+    write_notebook(repo, notebook(), path="notebooks/renamed.ipynb")
+    assert decide_push(repo, invalid, commit(repo)).run_full
+
+
+@pytest.mark.parametrize("bad", ["attachment", "mime_data", "execution_count"])
+def test_malformed_nested_notebook_layout_requires_full(repository, bad):
+    repo, base = repository
+    updated = notebook()
+    if bad == "attachment":
+        updated["cells"][0]["attachments"] = {"figure.png": "not a MIME bundle"}
+    elif bad == "mime_data":
+        updated["cells"][1]["outputs"] = [{
+            "output_type": "display_data",
+            "data": {"image/png": {"unexpected": "not text"}},
+            "metadata": {},
+        }]
+    else:
+        updated["cells"][1]["execution_count"] = True
+    write_notebook(repo, updated)
+    assert decide_push(repo, base, commit(repo)).run_full

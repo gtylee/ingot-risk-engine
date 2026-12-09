@@ -62,7 +62,7 @@ jobs:
             fi
           fi
           if [[ "$run_full" == false ]]; then
-            echo "Verified non-code changes: expensive required jobs will report skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "Verified documentation/notebook/asset changes: expensive required jobs will report skipped." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Full CI required: code change, manual run, or unproven comparison." >> "$GITHUB_STEP_SUMMARY"
           fi
