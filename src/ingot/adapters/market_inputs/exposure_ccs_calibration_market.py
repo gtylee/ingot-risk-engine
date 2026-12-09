@@ -27,8 +27,9 @@ from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMa
 from ingot.adapters.market_inputs.exposure_ccs_calibration_binding import (
     BoundCcsCalibrationRequest, bind_ccs_calibration_requests,
 )
+from ingot.adapters.market_inputs.exposure_ccs_swaption_config import CcsSwaptionSurface
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
-    CcsFxSpot, CcsFxVolSurface, CcsSwaptionSurface, build_ccs_volatility_market,
+    CcsFxSpot, CcsFxVolSurface, build_ccs_volatility_market,
 )
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.errors import UnsupportedInputError

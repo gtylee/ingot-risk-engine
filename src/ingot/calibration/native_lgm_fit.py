@@ -24,7 +24,7 @@ from ingot.calibration.lgm.types import LGMCalibrationSpec, SwaptionInstrument
 from ingot.calibration.swaption_surface import SwaptionVolRecipe
 from ingot.calibration.swaption_targets import (
     SwaptionCalibrationTarget, resolve_helper_geometry, resolve_swaption_instrument,
-    surface_target_volatility,
+    surface_target_volatility, surface_target_shift,
 )
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.scenario_identity import canonical_day_counter
@@ -91,6 +91,7 @@ class ResolvedSwaptionTarget:
     projection_curve_id: str
     source_volatility: float
     quote_type: str
+    source_shift: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,11 +155,13 @@ def resolve_native_swaption_targets(
         if discount.reference_date != surface_recipe.asof or projection.reference_date != surface_recipe.asof:
             raise ValueError("surface and selected curves must share asof")
         vol = surface_target_volatility(surface, geometry, term=target.term)
+        shift = surface_target_shift(surface, geometry, term=target.term)
         with source_curve_ql_state(surface_recipe.asof, at_par_coupons=selected.coupon_projection == "at_par"):
             instrument = resolve_swaption_instrument(
                 target=replace(target, strike=None), coordinates=geometry, selected=selected,
                 surface_calendar=surface_recipe.calendar, source_volatility=vol,
                 quote_type=surface_recipe.quote_type, asof=surface_recipe.asof,
+                source_shift=shift,
                 model_day_count=recipe.model_day_count, premium_day_count=recipe.premium_day_count,
                 discount_curve=discount, projection_curve=projection,
                 quote_provenance=f"native-swaption:{surface_recipe.surface_id}:{surface_recipe.source_digest}",
@@ -168,7 +171,7 @@ def resolve_native_swaption_targets(
         rows.append(ResolvedSwaptionTarget(
             target.target_id, instrument, geometry.surface_expiry.to_date(),
             geometry.surface_term_years, geometry.swap_index_name, selected.discount_curve_id,
-            selected.projection_curve_id, vol, surface_recipe.quote_type,
+            selected.projection_curve_id, vol, surface_recipe.quote_type, shift,
         ))
     result = tuple(sorted(rows, key=lambda row: row.instrument.quote.expiry))
     if len({row.instrument.quote.expiry for row in result}) != len(result):
@@ -191,7 +194,7 @@ def _original_implied_volatility(row: ResolvedSwaptionTarget, price: float) -> f
     option = ql.Option.Call if inst.quote.payer else ql.Option.Put
     try:
         deviation = float(ql.blackFormulaImpliedStdDev(
-            option, strike, forward, price, inst.annuity, 0.0, ql.nullDouble(), 1e-12, 100))
+            option, strike, forward, price, inst.annuity, row.source_shift, ql.nullDouble(), 1e-12, 100))
     except RuntimeError:
         return None
     return deviation / sqrt(inst.quote_expiry_time)

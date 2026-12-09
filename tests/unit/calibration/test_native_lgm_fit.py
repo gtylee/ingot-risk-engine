@@ -51,10 +51,11 @@ def term_surface(quote_type, projection="at_par"):
         short_index=short, long_index=long, calendar="TARGET",
         business_day_convention="ModifiedFollowing", day_count="ACT/360",
         quote_type=quote_type, extrapolate=True,
+        tenor_shifts=(.03, .05) if quote_type == "ShiftedLognormal" else (),
     )
 
 
-@pytest.mark.parametrize("quote_type", ["Normal", "Lognormal"])
+@pytest.mark.parametrize("quote_type", ["Normal", "Lognormal", "ShiftedLognormal"])
 @pytest.mark.parametrize("projection", ["indexed", "at_par"])
 def test_native_term_fit_surface_premium_and_model_clocks(quote_type, projection):
     source = term_surface(quote_type, projection)
@@ -67,9 +68,10 @@ def test_native_term_fit_surface_premium_and_model_clocks(quote_type, projection
         ),
         kappa=.03, model_day_count="ACT/360",
     )
+    shifted = quote_type == "ShiftedLognormal"
     qd, d = curve(.019, 360, "discount")
-    q3, p3 = curve(.026, 365, "three-month")
-    q6, p6 = curve(.028, 365, "six-month")
+    q3, p3 = curve(-.006 if shifted else .026, 365, "three-month")
+    q6, p6 = curve(-.004 if shifted else .028, 365, "six-month")
     fit = fit_native_lgm(recipe, {"d": d, "p3": p3, "p6": p6})
     assert fit.model_id == "eur-lgm"
     assert fit.surface_id == source.surface_id
@@ -85,6 +87,7 @@ def test_native_term_fit_surface_premium_and_model_clocks(quote_type, projection
         [ql.Period("1Y"), ql.Period("2Y")], [ql.Period("1Y"), ql.Period("5Y")],
         [[ql.QuoteHandle(ql.SimpleQuote(vol)) for vol in row] for row in source.volatilities],
         ql.Actual360(), True, ql.Normal if quote_type == "Normal" else ql.ShiftedLognormal,
+        [list(source.tenor_shifts)]*2 if shifted else [],
     )
     independent.enableExtrapolation()
     with source_curve_ql_state(ASOF, at_par_coupons=projection == "at_par"):
@@ -102,7 +105,7 @@ def test_native_term_fit_surface_premium_and_model_clocks(quote_type, projection
                 qexpiry, qend, ql.QuoteHandle(ql.SimpleQuote(row.source_volatility)),
                 index, ql.Period("1Y"), ql.Actual365Fixed(), ql.Actual360(),
                 ql.YieldTermStructureHandle(qd), ql.BlackCalibrationHelper.PriceError,
-                ql.nullDouble(), 1., qtype,
+                ql.nullDouble(), 1., qtype, row.source_shift,
             )
             native = helper.swaption().underlying()
             assert inst.quote.swap_start == native.startDate().to_date()
@@ -116,6 +119,12 @@ def test_native_term_fit_surface_premium_and_model_clocks(quote_type, projection
             expected = independent.volatility(
                 independent.timeFromReference(surface_expiry), row.surface_term_years, 0.0)
             assert row.source_volatility == pytest.approx(expected, abs=1e-14)
+            if shifted:
+                assert inst.forward < 0.
+                assert row.source_shift == pytest.approx(independent.shift(
+                    independent.timeFromReference(surface_expiry), row.surface_term_years), abs=1e-14)
+            else:
+                assert row.source_shift == 0.
     last = fit.residuals[1].target.instrument.floating_schedule[-1]
     if projection == "indexed":
         assert last.projection_maturity_date == last.index_maturity_date
@@ -210,3 +219,12 @@ def test_native_atm_surface_rejects_off_atm_strike(quote_type):
     _, p6=curve(.028,365,"six-month")
     with pytest.raises(ValueError, match="off-ATM"):
         resolve_native_swaption_targets(recipe,{"d":d,"p3":p3,"p6":p6})
+
+
+def test_shifted_surface_rejects_missing_negative_and_other_type_shift_data():
+    source = term_surface("ShiftedLognormal")
+    for shifts in ((), (.03,), (-.01, .05), (float("nan"), .05)):
+        with pytest.raises(ValueError, match="shift"):
+            replace(source, tenor_shifts=shifts)
+    with pytest.raises(ValueError, match="shift quotes"):
+        replace(source, quote_type="Lognormal")

@@ -65,7 +65,7 @@ def test_missing_tagged_quote_does_not_fall_back_to_legacy(tmp_path):
 
 
 @pytest.mark.parametrize(("field", "value", "message"), [
-    ("VolatilityType", "ShiftedLognormal", "shifted volatility requires explicit shift"),
+    ("VolatilityType", "ShiftedLognormal", "selected CCS market quote is missing"),
     ("OutputVolatilityType", "Lognormal", "OutputVolatilityType conversion"),
     ("Interpolation", "SABR", "unsupported swaption interpolation"),
     ("ModelShift", "0.01", "ModelShift/OutputShift"),
@@ -81,3 +81,28 @@ def test_unsupported_source_surface_transformations_fail_closed(tmp_path, field,
     child.text = value
     with pytest.raises(ExposureCcsMarketError, match=message):
         _swaption_surface(REFERENCE, root, _quotes(tmp_path), ASOF, HASHES)
+
+
+def test_tagged_shifted_source_requires_explicit_per_tenor_displacements(tmp_path):
+    root = _config()
+    root.find(".//VolatilityType").text = "ShiftedLognormal"
+    path = _quotes(tmp_path)
+    with path.open("a") as stream:
+        for expiry in ("2M", "6M"):
+            for term in ("1Y", "5Y"):
+                stream.write(f"20240131 SWAPTION/RATE_SLNVOL/USD/SOFR/{expiry}/{term}/ATM .2\n")
+        stream.write("20240131 SWAPTION/SHIFT/USD/SOFR/1Y 0.0\n")
+        # A different tag must not be accepted as the selected displacement.
+        stream.write("20240131 SWAPTION/SHIFT/USD/LEGACY/5Y .04\n")
+    with pytest.raises(ExposureCcsMarketError, match="missing: SWAPTION/SHIFT/USD/SOFR/5Y"):
+        _swaption_surface(REFERENCE, root, path, ASOF, HASHES)
+    with path.open("a") as stream:
+        stream.write("20240131 SWAPTION/SHIFT/USD/SOFR/5Y .03\n")
+    result = _swaption_surface(REFERENCE, root, path, ASOF, HASHES)
+    assert result.quote_type == "ShiftedLognormal"
+    assert result.shift_quote_keys == (
+        "SWAPTION/SHIFT/USD/SOFR/1Y", "SWAPTION/SHIFT/USD/SOFR/5Y",
+    )
+    assert result.shift_quote_values == (0., .03)
+    for expiry in ("2M", "6M"):
+        assert result.surface.shift(ql.Period(expiry), ql.Period("5Y")) == pytest.approx(.03)

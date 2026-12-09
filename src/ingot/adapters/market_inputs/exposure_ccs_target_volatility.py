@@ -7,7 +7,8 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.model_inputs.calibration_request_types import FactorCalibrationRequest
-from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsSwaptionSurface, CcsFxVolSurface
+from ingot.adapters.market_inputs.exposure_ccs_swaption_config import CcsSwaptionSurface
+from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxVolSurface
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_helper_coordinates
 from ingot.market.ql_conventions import _period

@@ -8,8 +8,9 @@ from typing import Mapping
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_swaption_config import CcsSwaptionSurface
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
-    CcsFxSpot, CcsFxVolSurface, CcsSwaptionSurface,
+    CcsFxSpot, CcsFxVolSurface,
 )
 from ingot.adapters.model_inputs.calibration_request_types import (
     CalibrationRequestSet, FactorCalibrationRequest,
