@@ -13,6 +13,8 @@ from .native_bridge import (
     BatchedStressMarket, prepare_batched_stress_market, search_batched_stress_candidates,
 )
 
+from .search_policy import StressSearchPolicy, search_nonlinear_with_policy
+
 __all__ = [
     "BasisPoints", "Percent", "LogPercent", "RatesLimit", "CreditLimit", "EquityLimit",
     "FxLimit", "VolatilityLimit", "StressLimits", "StressFactorMetadata",
@@ -20,4 +22,5 @@ __all__ = [
     "EffectiveStressLimit", "StressCandidate", "StressObjective", "StressEvaluation",
     "StressResult", "search_stress_candidates", "BatchedStressMarket",
     "prepare_batched_stress_market", "search_batched_stress_candidates",
+    "StressSearchPolicy", "search_nonlinear_with_policy",
 ]

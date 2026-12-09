@@ -68,3 +68,28 @@ unit-ball experiment. It explicitly does not claim that those research factors
 are a compiled physical stress domain or that its results generalize to all
 portfolios. A pricing refinement at another fidelity requires a separate
 source-bound run; do not silently compare or mix losses across fidelities.
+
+## Callable, convertible and equity-option portfolios
+
+Use the existing typed nonlinear pricing source, without adapting the
+financial model to the proxy:
+
+```python
+from ingot.stress import StressSearchPolicy, search_nonlinear_with_policy
+
+result = search_nonlinear_with_policy(
+    domain=nonlinear_domain,
+    prepared=prepared_nonlinear_market,
+    policy=StressSearchPolicy(strategy="balanced_proxy"),
+)
+```
+
+The prepared market is obtained from
+`ingot.stress.pricing_plan.prepare_nonlinear_stress_market`. The search validates
+the source and returns exactly priced marks at the plan's numerical fidelity
+(including the actual lattice step counts), in its reporting currency and
+signed trade order. The policy budget counts invocations within the search,
+including the base mark and failures; the previous preparation-time validation
+mark and any independent audit repricings are separate calls. A finer lattice
+requires its own prepared source, compiled domain and run. Do not interpret
+a coarse winner as the proven fine-fidelity worst stress.

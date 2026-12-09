@@ -334,7 +334,7 @@ def search_with_policy(domain: StressDomain, *, source: StressPolicySource,
 
 
 def _search_native_policy(domain, *, market, plan, objective, policy,
-                          fidelity_id, evaluation_mode):
+                          fidelity_id, evaluation_mode, evaluate_absolute=None):
     """Internal bridge shared only by source-authenticated typed preparers."""
     if (type(domain) is not StressDomain or domain.market.identity!=market.identity
             or market.pricing_plan_identity!=plan.identity or market.risk_axis!=plan.risk_axis
@@ -344,7 +344,8 @@ def _search_native_policy(domain, *, market, plan, objective, policy,
         raise ValueError("stress domain and native exact plan are different pricing sources")
     source=StressPolicySource(market.identity,plan.identity,fidelity_id,market.reporting_currency)
     def evaluate(request):
-        return StressPolicyValuation.for_request(request,plan.evaluate_absolute(request.physical_values))
+        price=plan.evaluate_absolute if evaluate_absolute is None else evaluate_absolute
+        return StressPolicyValuation.for_request(request,price(request.physical_values))
     return _run(domain,source,evaluate,objective,policy,evaluation_mode)
 
 
@@ -359,6 +360,30 @@ def search_batched_with_policy(domain: StressDomain, *, prepared,
                                  evaluation_mode="native_compiled_exact_plan")
 
 
+def search_nonlinear_with_policy(domain: StressDomain, *, prepared,
+                                objective: StressObjective=StressObjective(),
+                                policy: StressSearchPolicy=StressSearchPolicy()) -> StressPolicyResult:
+    """Search an authenticated nonlinear plan at its fixed lattice fidelity."""
+    from .pricing_plan import NonlinearStressMarket, NonlinearStressValuation
+    if type(prepared) is not NonlinearStressMarket:
+        raise TypeError("authenticated NonlinearStressMarket required")
+    plan=prepared.plan
+
+    def evaluate_absolute(values):
+        priced=plan.evaluate_trades(values)
+        if (type(priced) is not NonlinearStressValuation
+                or priced.fidelity_id!=plan.fidelity_id
+                or priced.reporting_currency!=plan.reporting_currency
+                or tuple(row.trade_id for row in priced.trades)!=plan.trade_ids):
+            raise ValueError("nonlinear valuation receipt changed source, fidelity or reporting mapping")
+        return priced.valuation
+
+    return _search_native_policy(domain,market=prepared.market,plan=plan,objective=objective,
+        policy=policy,fidelity_id=plan.fidelity_id,
+        evaluation_mode="native_fixed_coefficient_same_asof_nonlinear_repricing",
+        evaluate_absolute=evaluate_absolute)
+
+
 __all__=["StressSearchPolicy","StressPolicySource","StressPolicyRequest","StressPolicyValuation",
          "StressPolicyAttempt","StressProxyDiagnostic","StressPolicyResult","search_with_policy",
-         "search_batched_with_policy"]
+         "search_batched_with_policy","search_nonlinear_with_policy"]
