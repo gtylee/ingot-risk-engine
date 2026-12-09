@@ -33,6 +33,8 @@ class CapFloorCalibrationSpec:
     projection_reference: str | None = None
     rate_computation_period: str | None = None
     on_cap_settlement_days: int = 0
+    source_model_shift: float | None = None
+    source_output_shift: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("index", "curve_id", "rate_period", "calendar", "business_day_convention", "day_counter"):
@@ -49,6 +51,9 @@ class CapFloorCalibrationSpec:
         quote_ccy = (self.quote_currency or index.currency).strip().upper()
         if quote_ccy != index.currency or (index.overnight!=(self.rate_period=="1D")):
             raise UnsupportedInputError("cap/floor quote currency and index must agree")
+        if any(value is not None and (not isfinite(value) or value<0)
+               for value in (self.source_model_shift,self.source_output_shift)):
+            raise UnsupportedInputError("cap/floor ModelShift and OutputShift must be finite and nonnegative")
         if type(self.on_cap_settlement_days) is not int or self.on_cap_settlement_days<0:
             raise UnsupportedInputError("invalid overnight ONCapSettlementDays")
         if index.overnight:
@@ -95,6 +100,21 @@ class CapFloorCalibrationSpec:
         # or SABR conversion, not a direct linear optionlet surface.
         return (self.volatility_type if self.input_type == "OptionletVolatilities"
                 else self.output_volatility_type)
+
+    def effective_displacement(self, input_shift: float) -> float:
+        """Actual pinned ORE displacement, preserving both XML fields.
+
+        CapFloorVolatilityCurveConfig::fromXML currently assigns outputShift_
+        from ModelShift and modelShift_ from OutputShift. The non-parametric
+        term stripper reads outputShift_; the direct surface retains the
+        input displacement. The other field is retained, not silently
+        treated as a different quote or model. Tested against native CLI.
+        """
+        if self.effective_volatility_type == "Normal":
+            return 0.0
+        if self.input_type == "TermVolatilities" and self.source_model_shift is not None:
+            return self.source_model_shift
+        return input_shift
 
 
 _QUOTE_TYPES = {"Normal": "RATE_NVOL", "Lognormal": "RATE_LNVOL", "ShiftedLognormal": "RATE_SLNVOL"}

@@ -144,7 +144,7 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
                "InterpolateOn", "InputType", "TimeInterpolation", "StrikeInterpolation", "InterpolationMethod",
                "IncludeAtm", "AtmTenors", "Calendar", "BusinessDayConvention", "DayCounter", "Tenors", "Strikes",
                "Index", "IborIndex", "Currency", "DiscountCurve", "QuoteIncludesIndexName", "OptionalQuotes",
-               "SettlementDays", "RateComputationPeriod", "ONCapSettlementDays", "Report"}
+               "SettlementDays", "RateComputationPeriod", "ONCapSettlementDays", "ModelShift", "OutputShift", "Report"}
     tags = tuple(child.tag for child in node)
     if len(set(tags)) != len(tags) or set(tags)-allowed:
         raise UnsupportedInputError(f"unsupported or ambiguous cap/floor configuration: {sorted(set(tags)-allowed)}")
@@ -175,8 +175,10 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
     try:
         settlement = int(_setting(node,"SettlementDays","0"))
         on_settlement = int(_setting(node,"ONCapSettlementDays","0"))
+        model_shift = float(_setting(node,"ModelShift")) if node.find("ModelShift") is not None else None
+        output_shift = float(_setting(node,"OutputShift")) if node.find("OutputShift") is not None else None
     except ValueError as exc:
-        raise UnsupportedInputError("invalid cap/floor SettlementDays") from exc
+        raise UnsupportedInputError("invalid cap/floor SettlementDays or shift configuration") from exc
     if index_convention.overnight:
         if input_type != "OptionletVolatilities" or rate_computation_period == "0D":
             raise UnsupportedInputError("overnight cap/floor requires direct OptionletVolatilities and RateComputationPeriod")
@@ -196,7 +198,7 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
         # ORE enables extrapolation on the final constructed adapter. For
         # optionlet interpolation, Linear/LinearFlat are the actual policies.
         allow_extrapolation=True, rate_computation_period=None if rate_computation_period == "0D" else rate_computation_period,
-        on_cap_settlement_days=on_settlement)
+        on_cap_settlement_days=on_settlement, source_model_shift=model_shift, source_output_shift=output_shift)
 
 
 def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:

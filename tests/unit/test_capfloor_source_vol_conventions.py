@@ -46,8 +46,8 @@ def mutate(request, name, value):
     ("SettlementDays", "2", "settlement-day"),
     ("RateComputationPeriod", "3M", "overnight"),
     ("ONCapSettlementDays", "2", "overnight"),
-    ("ModelShift", ".01", "configuration"),
-    ("OutputShift", ".01", "configuration"),
+    ("ModelShift", "nan", "ModelShift"),
+    ("OutputShift", "-.01", "OutputShift"),
     ("Index", "EUR-EURIBOR-3M", "Index"),
 ])
 def test_unsupported_source_modes_fail_before_loading_or_pricing(tmp_path,field,value,expected):
@@ -454,3 +454,25 @@ def test_unrepresented_overnight_trade_controls_fail_closed(tmp_path,field,value
     with pytest.raises(UnsupportedInputError,match=expected):
         run(request.curve_config_file.parent/"ore.xml")
     assert not (tmp_path/"Output").exists()
+
+
+@pytest.mark.parametrize("source_model,source_output,expected_shift,expected",[
+    (None,.02,0.,(53983.931063,35152.594894)),
+    (.02,None,.02,(53392.537510,33328.293421)),
+    (.02,.03,.02,(53392.537510,33328.293421)),
+])
+def test_explicit_shift_fields_follow_pinned_native_parser(tmp_path,source_model,source_output,expected_shift,expected):
+    from ingot.capfloor import build_optionlet_market
+    req=staged(tmp_path)
+    mutate(req,"OutputVolatilityType","ShiftedLognormal")
+    if source_model is not None:
+        mutate(req,"ModelShift",str(source_model))
+    if source_output is not None:
+        mutate(req,"OutputShift",str(source_output))
+    snapshot=load_market_snapshot(req)
+    market=build_source_bound_market(req,snapshot)
+    spec=capfloor_calibration_specs(req)["EUR-EURIBOR-6M"]
+    assert (spec.source_model_shift,spec.source_output_shift)==(source_model,source_output)
+    surface=build_optionlet_market(snapshot,market,spec).surface(spec.index)
+    assert surface.displacement==expected_shift
+    np.testing.assert_allclose(_npvs(req),expected,rtol=0.,atol=5.1e-7)

@@ -184,7 +184,7 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
     output_type = spec.effective_volatility_type
     # ORE maps both lognormal labels onto QuantLib's ShiftedLognormal; absent
     # an explicit output shift, the input displacement is retained.
-    output_shift = shift if output_type != "Normal" else 0.
+    output_shift = spec.effective_displacement(shift)
     if output_type != "Normal":
         output_type = "ShiftedLognormal" if output_shift > 0 else "Lognormal"
     old_eval = ql.Settings.instance().evaluationDate
