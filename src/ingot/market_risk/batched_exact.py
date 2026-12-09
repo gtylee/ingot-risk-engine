@@ -30,7 +30,8 @@ from ingot.market.native_inputs import MarketConfiguration, MarketInputs
 from ingot.numerical.log_discount import LogDiscountPoint
 from ingot.risk_factors.types import RiskFactorDefinition, RiskFactorKey
 from ingot.sensitivity.repricing import ScenarioValuation
-from ingot.market_risk._batched_exact_slabs import _PreparedSlabs, workspace_per_row
+from ingot.market_risk._batched_exact_slabs import _PreparedSlabs, valuation_receipt, workspace_per_row
+from ingot.market_risk._batched_exact_result import BatchedExactResult, _ids
 
 
 _PLAN_TOKEN = object()
@@ -112,7 +113,7 @@ class BatchedExactPlan:
 
     def evaluate_absolute(self, values: Mapping[RiskFactorKey, float], *,
                           workspace_bytes: int = 32*1024**2) -> ScenarioValuation:
-        """One exact scenario on the complete physical axis; no factor defaults."""
+        """Low-level absolute valuation, not a batch-authenticated risk callback."""
         if not isinstance(values, Mapping) or set(values) != set(self.factor_keys):
             raise ValueError("exact absolute callback requires the plan's full physical axis")
         if type(workspace_bytes) is not int or workspace_bytes < workspace_per_row(self):
@@ -126,52 +127,11 @@ class BatchedExactPlan:
                 npv = float(np.sum(_PreparedSlabs(self).reprice(row)[0], dtype=np.float64))
         except FloatingPointError as exc:
             raise ValueError("nonfinite arithmetic in exact P-scenario repricing") from exc
-        fingerprint = sha256(self.identity.encode() + row.tobytes(order="C")).hexdigest()
-        return ScenarioValuation(npv, fingerprint)
+        return valuation_receipt(self.identity, row, npv)
 
-
-@dataclass(frozen=True, slots=True)
-class BatchedExactResult:
-    """Scenario PVs and loss sign (base minus scenario)."""
-
-    plan_identity: str
-    axis_identity: str
-    reporting_currency: str
-    scenario_ids: tuple[str | int, ...]
-    base_id: str | int
-    trade_ids: tuple[str, ...]
-    base_trade_npvs: Float64Array
-    base_npv: float
-    portfolio_npvs: Float64Array
-    losses: Float64Array
-    trade_npvs: Float64Array | None
-    values_sha256: str
-    slab_rows: int
-    measure: str = "P"
-    representation: str = "absolute_built_zero_nodes_and_oriented_spot"
-
-    def __post_init__(self):
-        n, t = len(self.scenario_ids), len(self.trade_ids)
-        arrays = (self.base_trade_npvs, self.portfolio_npvs, self.losses)
-        if (self.measure != "P" or self.representation != "absolute_built_zero_nodes_and_oriented_spot"
-                or not n or not t or len(set(self.trade_ids)) != t
-                or _ids(self.scenario_ids, self.base_id) != self.scenario_ids
-                or any(not isinstance(v, Float64Array) for v in arrays)
-                or (self.trade_npvs is not None and not isinstance(self.trade_npvs, Float64Array))
-                or any(not isinstance(v, str) or len(v) != 64 or
-                       any(c not in "0123456789abcdef" for c in v)
-                       for v in (self.plan_identity, self.axis_identity, self.values_sha256))
-                or self.base_trade_npvs.shape != (t,)
-                or self.portfolio_npvs.shape != (n,)
-                or self.losses.shape != (n,)
-                or (self.trade_npvs is not None and self.trade_npvs.shape != (n, t))
-                or not isfinite(self.base_npv)
-                or self.base_npv != float(np.sum(self.base_trade_npvs.array))
-                or (self.trade_npvs is not None and not np.array_equal(
-                    self.portfolio_npvs.array, np.sum(self.trade_npvs.array, axis=1)))
-                or not np.array_equal(self.losses.array, self.base_npv - self.portfolio_npvs.array)
-                or type(self.slab_rows) is not int or not 1 <= self.slab_rows <= n):
-            raise ValueError("invalid batched exact scenario result")
+    # The generic market-risk callback has no batch metadata. The canonical
+    # adapter checks denomination, factor definitions and source base first.
+    evaluate_absolute._ingot_requires_typed_market_risk_bridge = True
 
 
 def _spot_inventory(spots, asof, reporting, needed):
@@ -320,15 +280,6 @@ def prepare_batched_exact(
     return BatchedExactPlan(context, trade_ids, axis, base, times, receipts,
                            tuple(flows), tuple(fx), conversions, _PLAN_TOKEN)
 
-
-
-def _ids(scenario_ids, base_id):
-    ids = tuple(scenario_ids)
-    valid = lambda item: (type(item) is int or isinstance(item, str) and bool(item.strip()))
-    if (not ids or not valid(base_id) or any(not valid(item) for item in ids)
-            or len(set(ids)) != len(ids) or base_id in ids):
-        raise ValueError("scenario and explicit base IDs must be nonempty and unique")
-    return ids
 
 
 def reprice_batched_exact(

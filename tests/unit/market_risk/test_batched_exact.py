@@ -183,7 +183,8 @@ def test_batched_same_asof_mixed_book_matches_independent_native_oracles(at_par)
     assert result.trade_npvs.array[5, -1] == 0.
     assert result.losses.array[5] == 0.
     assert result.losses.array[0] != 0.
-    # The same absolute callback contract can be used by the exact risk engine.
+    # Low-level absolute valuation agrees with the slab engine; the typed
+    # batch adapter separately authenticates reporting and factor metadata.
     values = dict(zip(plan.factor_keys, scenarios[0], strict=True))
     callback = plan.evaluate_absolute(values)
     assert callback.npv == result.portfolio_npvs[0]
@@ -347,3 +348,130 @@ def test_scenario_evaluation_never_reenters_contract_or_ql_preparation(monkeypat
     result = reprice_batched_exact(plan, ("a",), plan.factor_keys,
                                    np.asarray(plan.base_values)[None, :], base_id="base")
     assert result.losses.array[0] == 0.
+
+
+def _shock_batch(plan, **changes):
+    from ingot.market_risk.shocks import MarketShockBatch, ShockAxis
+
+    # Some rate and all spot columns use relative shocks; the rest are
+    # absolute decimal-rate changes. First scenario is not the base.
+    axes = tuple(ShockAxis(definition, "relative" if j % 2 else "absolute")
+                 for j, definition in enumerate(plan.risk_axis.definitions))
+    shifts = np.random.default_rng(823).normal(0., .005, (7, len(axes)))
+    shifts[3] = 0.
+    return MarketShockBatch(**(dict(
+        scenario_ids=("stress", "flat-risk", "zero-mass", "base-like", "hedge", "up", "last"),
+        axes=axes, shocks=shifts, weights=(1., .5, 0., 1., 2., 5., 4.),
+        base_values=dict(zip(plan.factor_keys, plan.base_values, strict=True)),
+        base_id="source-market", reporting_currency=plan.reporting_currency,
+        provenance="synthetic mixed rate/FX shock source", measure="P",
+    ) | changes))
+
+
+def test_typed_bridge_preserves_full_source_identity_weights_and_bounded_slabs(monkeypatch):
+    from ingot.market_risk.batched_bridge import run_batched_market_risk
+    from ingot.market_risk.exact_reference import weighted_var_es
+    from ingot.market_risk.shocks import MarketShockBatch
+
+    plan = prepare_batched_exact(**_source())
+    batch = _shock_batch(plan)
+    received = []
+    original = MarketShockBatch.scenario_value_matrix
+
+    def bounded(source, indices=None):
+        assert indices is not None, "full target matrix materialized"
+        received.append(tuple(indices))
+        return original(source, indices)
+
+    monkeypatch.setattr(MarketShockBatch, "scenario_value_matrix", bounded)
+    result = run_batched_market_risk(plan, batch, (.5, .9, .999), workspace_bytes=16*1024)
+    assert len(received) > 1 and tuple(i for slab in received for i in slab) == tuple(range(7))
+    assert result.reporting_currency == plan.reporting_currency
+    assert result.batch_digest == batch.digest
+    assert result.base_id == batch.base_id and result.scenario_ids == batch.scenario_ids
+    np.testing.assert_array_equal(result.weights, batch.weights)
+    assert result.base == plan.evaluate_absolute(batch.base_values)
+    assert tuple(receipt.valuation for receipt in result.scenarios) == tuple(
+        plan.evaluate_absolute(batch.scenario_values(i)) for i in range(7))
+    assert result.losses[0] != 0. and result.losses[3] == 0.
+    assert result.scenarios[2].weight == 0. and result.scenarios[2].valuation.npv != 0.
+    assert result.tail_risk == tuple(weighted_var_es(result.losses, batch.weights, c)
+                                     for c in (.5, .9, .999))
+    # Cross-check the unlabelled low-level exact repricer and independent QL
+    # price for one row; the bridge adds typed binding and statistical tails.
+    raw = reprice_batched_exact(
+        plan, batch.scenario_ids, batch.factor_keys, original(batch),
+        base_id=batch.base_id,
+    )
+    np.testing.assert_array_equal(result.npvs, raw.portfolio_npvs.array)
+    np.testing.assert_allclose(result.npvs[0], _oracle(_source(), plan, original(batch)[0]).sum(),
+                               atol=8e-7, rtol=1e-12)
+    wide = run_batched_market_risk(plan, batch, (.5, .9, .999))
+    assert wide.scenarios == result.scenarios and wide.base == result.base
+    assert wide.tail_risk == result.tail_risk
+
+
+def test_typed_bridge_rejects_misdenominated_or_misaligned_source_before_valuation(monkeypatch):
+    from ingot.market_risk.batched_bridge import run_batched_market_risk
+    from ingot.market_risk.shocks import ShockAxis
+    from ingot.risk_factors.types import BuiltNodeKey
+
+    plan = prepare_batched_exact(**_source())
+    batch = _shock_batch(plan)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("misbound source attempted valuation")
+
+    monkeypatch.setattr("ingot.market_risk.batched_bridge._PreparedSlabs", forbidden)
+    with pytest.raises(ValueError, match="reporting currency"):
+        run_batched_market_risk(plan, replace(batch, reporting_currency="EUR"))
+    definition = batch.axes[0].definition
+    for edit in (
+        {"representation": "discount_factor"}, {"unit": "basis_points"},
+        {"currency": "JPY"}, {"domain": "other_node"},
+        {"source_key": BuiltNodeKey("different/raw/source")},
+    ):
+        changed = ShockAxis(replace(definition, **edit), batch.axes[0].shift_kind)
+        wrong = replace(batch, axes=(changed, *batch.axes[1:]))
+        assert wrong.factor_keys == batch.factor_keys
+        with pytest.raises(ValueError, match="physical RiskAxis"):
+            run_batched_market_risk(plan, wrong)
+    permuted = replace(batch, axes=batch.axes[::-1], shocks=batch.shocks[:, ::-1])
+    with pytest.raises(ValueError, match="physical RiskAxis"):
+        run_batched_market_risk(plan, permuted)
+    bumped = dict(batch.base_values)
+    bumped[definition.key] = np.nextafter(bumped[definition.key], np.inf)
+    wrong_base = replace(batch, base_values=bumped)
+    with pytest.raises(ValueError, match="batch base levels"):
+        run_batched_market_risk(plan, wrong_base)
+    with pytest.raises(ValueError, match="workspace"):
+        run_batched_market_risk(plan, batch, workspace_bytes=1)
+    with pytest.raises(ValueError, match="output"):
+        run_batched_market_risk(plan, batch, max_output_bytes=8)
+    with pytest.raises(ValueError, match="unique"):
+        run_batched_market_risk(plan, batch, (.9, .9))
+
+
+def test_raw_result_snapshots_ordered_metadata_and_rejects_invalid_values():
+    plan = prepare_batched_exact(**_source())
+    result = reprice_batched_exact(
+        plan, ("stress", "base-like"), plan.factor_keys, _rows(plan, 2),
+        base_id="base-market",
+    )
+    ids = list(result.scenario_ids)
+    trades = list(result.trade_ids)
+    snapshot = replace(result, scenario_ids=ids, trade_ids=trades)
+    ids.reverse()
+    trades.clear()
+    assert snapshot.scenario_ids == result.scenario_ids
+    assert snapshot.trade_ids == result.trade_ids
+    for edit in ({"reporting_currency": "BPs"}, {"scenario_ids": "xy"},
+                 {"trade_ids": "abcdefg"}, {"base_id": " stress "},
+                 {"base_npv": True}):
+        with pytest.raises(ValueError):
+            replace(result, **edit)
+
+    # Typed source geometry is factory-only and cannot be relabelled through
+    # the usual dataclass replacement API.
+    with pytest.raises(TypeError, match="source-bound"):
+        replace(plan, context=ValuationContext(ASOF, "EUR"))

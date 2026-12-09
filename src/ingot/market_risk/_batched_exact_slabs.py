@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 import numpy as np
 
 from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.products.fx_forward import deliverable_fx_forward_value
+from ingot.sensitivity.repricing import ScenarioValuation
+
+
+def valuation_receipt(plan_identity, row, npv):
+    fingerprint = sha256(plan_identity.encode() + row.astype("<f8", copy=False).tobytes(order="C")).hexdigest()
+    return ScenarioValuation(float(npv), fingerprint)
 
 
 @dataclass(slots=True)
