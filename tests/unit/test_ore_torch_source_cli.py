@@ -23,7 +23,7 @@ def test_torch_source_cli_rejects_unsupported_without_publishing(tmp_path, capsy
         "</Analytics></ORE>")
     before = "torch" in sys.modules
     assert main([str(source), "--scenario-backend", "torch-cpu"]) == 255
-    assert "supports only configured CCS/local swap portfolios" in capsys.readouterr().out
+    assert "supports only configured CCS-containing swap portfolios" in capsys.readouterr().out
     assert not (tmp_path / "Output").exists()
     assert ("torch" in sys.modules) is before
 
@@ -72,7 +72,24 @@ def test_torch_source_cli_publishes_independent_source_report_parity(tmp_path):
     assert (backend["backend"], backend["device"], backend["dtype"]) == ("torch-cpu", "cpu", "float64")
     assert backend["source_sha256"]["portfolioFile"] == sha256(source.with_name("portfolio_ccs.xml").read_bytes()).hexdigest()
     assert {p.name for p in output.iterdir()} - {"log.txt", "ingot_original_report_manifest.json"} == set(reference)
-    # Published exposure and XVA are compared exactly, including native PFE.
+    # Every published native-format artifact must be byte-identical on this
+    # exact source, including PFE, compressed cube/scenarios and XVA.
     for name, data in reference.items():
-        if name.startswith("exposure_") or name == "xva.csv" or name in {"npv.csv", "flows.csv"}:
-            assert (output / name).read_bytes() == data, name
+        assert (output / name).read_bytes() == data, name
+
+
+def test_torch_source_cli_active_csa_fails_closed(tmp_path, capsys):
+    source, output = _raw_source_case(tmp_path)
+    netting = ET.parse(source.with_name("netting.xml"))
+    definition = next(node for node in netting.findall("NettingSet")
+                      if node.findtext("NettingSetId") == "CPTY_A")
+    definition.find("ActiveCSAFlag").text = "true"
+    definition.find("CSADetails/MarginPeriodOfRisk").text = "1W"
+    netting.write(source.with_name("netting.xml"))
+    config = ET.parse(source)
+    xva = config.find("./Analytics/Analytic[@type='xva']")
+    ET.SubElement(xva, "Parameter", name="calculationType").text = "Symmetric"
+    config.write(source)
+    assert main([str(source), "--scenario-backend", "torch-cpu"]) == 255
+    assert "inactive CSA only" in capsys.readouterr().out
+    assert not output.exists()

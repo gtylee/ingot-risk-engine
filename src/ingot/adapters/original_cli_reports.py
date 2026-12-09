@@ -389,7 +389,7 @@ def build_original_cli_reports(
         elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
             bundle = _build_ccs(source, scenario_backend=scenario_backend)
         else:
-            raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS/local swap portfolios")
+            raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
         from ingot.adapters.report_inputs.source_calibration_publication import attach_source_calibration_reports
 
         return attach_source_calibration_reports(bundle) if capability.startswith("exposure_") else bundle

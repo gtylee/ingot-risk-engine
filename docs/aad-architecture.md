@@ -502,12 +502,35 @@ path slabs have been combined, then pass it to the existing ORE exposure
 report composer along with EPE/ENE and source identity. In particular, a
 per-slab PFE must never be averaged.
 
-The ordinary ORE XML CLI remains NumPy-first and does not silently import
-Torch. Selecting the optional Torch AAD route is an explicit typed API choice;
-the source XML, scenario identity, path order and report provenance remain
-unchanged. Unsupported products, exercise policies, collateral/MPOR choices
-or cross-currency combinations continue to fail closed rather than silently
-falling back to a different model.
+The rank convention is also explicit in pinned ORE source commit
+`0b2fc17a0baa908f883808edb7b250f8c262d783`, in
+`OREAnalytics/orea/aggregation/exposurecalculator.cpp` (lines 228–230) and
+`nettedexposurecalculator.cpp` (lines 428–430).
+
+The ordinary ORE XML command remains NumPy-first and does not silently
+import Torch. A separate **forward-only** route now accepts the explicit
+option below for supported original source-selected CCS-containing swap
+portfolios (including local term swaps) with inactive CSA, source-configured LGM moving-tenor curves, and
+static CVA reports:
+
+```bash
+ingot path/to/ore.xml --scenario-backend torch-cpu
+```
+
+The same raw XML, market assembly, model calibration, path IDs, contractual
+fixing/reset branches and native report schemas are used. The CPU Torch
+float64 conditional market applies ORE's moving-tenor grid, separate target
+curve clocks and discount floor, then prices the actual source coupon and
+principal cashflows. It materializes raw marks at the existing publication
+boundary, divides by the source numeraire once, stores the native float32
+cube and uses the existing exposure and credit calculations. The manifest
+records the selected backend, device, dtype and source hashes. It is not an
+AAD execution of the calibration, scenario generator or entire ORE workflow.
+
+Other source capabilities, exercise policies or active CSA/MPOR selections
+fail closed for this opt-in CLI route; they are never silently valued by
+NumPy in response to a requested Torch backend. The typed AAD API remains a
+separate explicit choice.
 
 **Independent native proof:** a GBP single swap (64 paths, 12 exact event
 dates, 768 marks) and USD opposing two-trade single-net book (64 paths,

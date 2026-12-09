@@ -29,6 +29,29 @@ class OreTorchSwapPathPlan:
     source_sha256: tuple[tuple[str, str], ...]
     identity: str
 
+    def __post_init__(self):
+        if (not isinstance(self.assembly, ExposureMarketAssembly)
+                or not isinstance(self.market_run, ExposureCCSLgmRun)
+                or not isinstance(self.book, ExposureSwapPortfolio)
+                or not isinstance(self.ccs, LgmCCSPathBindings)
+                or self.ccs.book is not self.book.cross_currency
+                or self.ccs.market is not self.market_run.pricing_market
+                or (self.ordinary is None) != (self.book.ordinary is None)
+                or (self.ordinary is not None and (not isinstance(self.ordinary, LgmSwapPathBindings)
+                    or self.ordinary.market is not self.market_run.pricing_market
+                    or self.ordinary.cashflows != self.book.ordinary.cashflows))):
+            raise UnsupportedInputError("Torch path plan requires the exact compiled source bindings")
+        hashes = tuple(sorted({**dict(self.assembly.source_sha256),
+                    **dict(self.market_run.generated_paths.source_sha256)}.items()))
+        if self.source_sha256 != hashes or self.identity != self._digest(
+                hashes, self.market_run.pricing_market.paths.identity, self.book):
+            raise UnsupportedInputError("Torch path plan source digest differs from its bindings")
+
+    @staticmethod
+    def _digest(hashes, identity, book):
+        return sha256(repr((hashes, identity, book.trade_ids,
+            tuple(book.maturities.items()), tuple(book.bindings.items()))).encode()).hexdigest()
+
     @classmethod
     def from_source(cls, assembly, market_run, book):
         if not isinstance(book, ExposureSwapPortfolio):
@@ -49,8 +72,7 @@ class OreTorchSwapPathPlan:
                                     for f in active}, observed_fixings=source.observed_fixings)
         hashes = tuple(sorted({**dict(assembly.source_sha256),
                               **dict(market_run.generated_paths.source_sha256)}.items()))
-        digest = sha256(repr((hashes, market.paths.identity, book.trade_ids,
-            tuple(book.maturities.items()), tuple(book.bindings.items()))).encode()).hexdigest()
+        digest = cls._digest(hashes, market.paths.identity, book)
         return cls(assembly, market_run, book, ccs, ordinary, hashes, digest)
 
     def evaluate(self) -> ExposureLinearPortfolioMarks:

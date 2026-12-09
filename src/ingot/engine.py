@@ -77,7 +77,7 @@ def dispatch_ore_capability(
         capability = select_original_cli_capability(Path(ore_xml))
         if scenario_backend != "torch-cpu" or capability != "exposure_ccs_original":
             return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
-                error="CPU Torch scenario backend currently supports only configured CCS/local swap portfolios with inactive CSA")
+                error="CPU Torch scenario backend currently supports only configured CCS-containing swap portfolios with inactive CSA")
         prepared = build_original_cli_reports(Path(ore_xml), capability, scenario_backend=scenario_backend)
         if not prepared.complete:
             blockers = tuple(reason for item in prepared.artifacts for reason in item.get("blockers", ())
