@@ -124,7 +124,9 @@ Use exact batching first: the matched-source 10,000-scenario IRS/FX/normal cap/f
 including both 99% and 99.9% risk reductions. The corresponding historical surrogate is slower than exact.
 Separate [callable/convertible](docs/market-risk-cached-bond-benchmarks.md) and
 [Bermudan swaption](docs/market-risk-bermudan-proxy.md) research explores selective pricing for costly
-lattices/integration engines. Learned loss envelopes are statistical, not certified bounds.
+lattices/integration engines. A fresh 10k Bermudan sample recovered both empirical tails with 4% exact pricing
+(26× warm, 11× including fit), but smaller budgets and a shifted-regime sample failed the preset tolerance.
+Learned loss envelopes are statistical, not certified bounds; require explicit exact fallback.
 
 ## Measured performance
 

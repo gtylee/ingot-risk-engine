@@ -157,7 +157,7 @@ Physical P-measure loss-tail risk is a separate native workflow from Q-measure X
 
 - [Exact physical-market VaR/ES, including flat normal optionlets, and adaptive tail repricing](market-risk-tail.md)
 - [Cached exact callable and convertible benchmark versus a statistical loss proxy](market-risk-cached-bond-benchmarks.md)
-- [Physical Bermudan GSR statistical loss-proxy benchmark and exact fallback](market-risk-bermudan-proxy.md)
+- [Physical Bermudan GSR loss-proxy research, frozen budget sweep, fresh regime-shift failures and exact fallback](market-risk-bermudan-proxy.md)
 - [Bounded sensitivity repricing](bounded-sensitivity.md)
 - [Sensitivity arithmetic](sensitivity-arithmetic.md)
 - [Sensitivity and stress XML definitions](sensitivity-stress-xml.md)
