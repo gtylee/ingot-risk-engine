@@ -70,15 +70,25 @@ class StratumSelection:
 
 def _allocate_counts(stratum_sizes: tuple[int, ...], budget: int) -> tuple[int, ...]:
     """Near-equal exact counts, capped by bucket capacity; redistribute excess."""
-    counts = [0] * len(stratum_sizes)
-    remaining = budget
-    while remaining:
-        active = [i for i, size in enumerate(stratum_sizes) if counts[i] < size]
-        share, extra = divmod(remaining, len(active))
-        for rank, i in enumerate(active):
-            take = min(share + (rank < extra), stratum_sizes[i] - counts[i])
-            counts[i] += take
-            remaining -= take
+    # Find the largest common integer water level whose capped total
+    # fits the budget. Allocate residual single observations in declared
+    # order only after establishing that level; early remainder allocation
+    # can otherwise leave an unsaturated stratum two levels above another.
+    low, high = 0, max(stratum_sizes)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if sum(min(size, middle) for size in stratum_sizes) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    counts = [min(size, low) for size in stratum_sizes]
+    remaining = budget - sum(counts)
+    for i, size in enumerate(stratum_sizes):
+        if remaining and counts[i] < size:
+            counts[i] += 1
+            remaining -= 1
+    if remaining:
+        raise ArithmeticError("capped stratum allocation did not exhaust its budget")
     return tuple(counts)
 
 

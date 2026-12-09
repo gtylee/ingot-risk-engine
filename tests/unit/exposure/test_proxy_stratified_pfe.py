@@ -83,6 +83,31 @@ def test_equal_count_capped_allocation_redistributes_and_preserves_exact_mass():
     assert result.cdf_at(100).estimate == 1.
 
 
+
+def test_water_fill_redistributes_before_assigning_ordered_remainder():
+    # Initial remainder allocation in the old algorithm produced (1,2,3,1)
+    # even though a capped common level of two is feasible.
+    plan = prepare_proxy_stratification(
+        point=_point(9), proxy_id="fixed", stratum_labels=["a"]+["b"]*2+["c"]*4+["d"]*2,
+    )
+    result = _estimate(plan, np.arange(9), 7)
+    assert [s.sample_count for s in result.selections] == [1, 2, 2, 2]
+    assert sum(result.probability_weights) == 1
+
+    # Declared stratum order breaks only truly residual ties once the
+    # common capped level is established.
+    result = _estimate(plan, np.arange(9), 6)
+    assert [s.sample_count for s in result.selections] == [1, 2, 2, 1]
+
+    # Actual recorded benchmark budgets are all common levels; no
+    # revised membership or measured result is needed for these cases.
+    pilot = prepare_proxy_stratification(
+        point=_point(50_000), proxy_id="rank", proxy_scores=np.arange(50_000),
+    )
+    for budget in (100,250,500):
+        selection = select_proxy_strata(ProxyStratifiedPfeRequest(pilot,budget,9000))
+        assert [s.sample_count for s in selection] == [budget//5]*5
+
 def test_weighted_left_inverse_exact_probability_and_native_rank_are_distinct():
     plan = prepare_proxy_stratification(
         point=_point(5), proxy_id="rank", proxy_scores=[0, 1, 2, 3, 4], stratum_cuts=(.6,),
