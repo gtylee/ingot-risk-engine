@@ -15,6 +15,7 @@ from ingot.market import native_recipes
 from ingot.market_graph import MarketBuildCache
 from ingot.market_graph.native_curves import NativeCurveArtifact
 from ingot.market_graph.types import DependencyCycleError
+from ingot.errors import UnsupportedAnalyticsError
 
 
 ASOF=date(2024,1,3)
@@ -196,7 +197,9 @@ def test_actual_ql_calendar_amendment_invalidates_selected_geometry_without_stal
     try:
         calendar.addHoliday(tomorrow)
         changed=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
-        assert _rebuilt(changed)=={"cad-disc","cad-fwd","cad-third"}
+        # Global QL runtime receipt conservatively invalidates every raw
+        # quote bootstrap; explicit input nodes remain independent.
+        assert _rebuilt(changed)=={"cad-disc","cad-fwd","cad-third","gbp-fwd"}
         assert changed.built_curves["cad-disc"].knots!=before.built_curves["cad-disc"].knots
         _cold(changed,market)
     finally:
@@ -368,3 +371,63 @@ def test_recipe_day_count_alias_preserves_cold_materialized_curve():
     _cold(built,source)
     warm=resolve_native_curves_incremental(source,cache=cache,market_configuration=cfg)
     assert warm.build.reused_count==6
+
+
+def test_market_runtime_flags_and_unrelated_primitive_calendar_amendment():
+    market,cfg=_market()
+    cache=MarketBuildCache(max_bytes=1_000_000)
+    before=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
+    recipes={"cad-disc","cad-fwd","cad-third","gbp-fwd"}
+    calendar=ql.UnitedStates(ql.UnitedStates.LiborImpact)
+    day=ql.Date(2,ql.April,2025)
+    settings=ql.Settings.instance()
+    old=settings.enforcesTodaysHistoricFixings
+    assert calendar.isBusinessDay(day)
+    try:
+        calendar.addHoliday(day)
+        changed=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
+        assert _rebuilt(changed)==recipes
+        _cold(changed,market)
+        assert resolve_native_curves_incremental(market,cache=cache,
+            market_configuration=cfg).build.reused_count==6
+    finally:
+        calendar.removeHoliday(day)
+    assert resolve_native_curves_incremental(market,cache=cache,
+        market_configuration=cfg).build.reused_count==6
+    try:
+        settings.enforcesTodaysHistoricFixings=not old
+        changed=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
+        assert _rebuilt(changed)==recipes
+        _cold(changed,market)
+    finally:
+        settings.enforcesTodaysHistoricFixings=old
+    restored=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
+    assert restored.build.reused_count==6 and restored.built_curves==before.built_curves
+
+
+def test_market_runtime_drift_mid_build_rolls_back_all_artifacts(monkeypatch):
+    market,cfg=_market()
+    cache=MarketBuildCache(max_bytes=1_000_000)
+    before=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
+    snapshot=cache.snapshot()
+    build=native_recipes.build_native_curve
+    calendar=ql.TARGET()
+    day=ql.Date(2,ql.April,2025)
+    assert calendar.isBusinessDay(day)
+
+    def drifting(asof,recipe,*,discount_curve=None):
+        result=build(asof,recipe,discount_curve=discount_curve)
+        if recipe.curve_id=="cad-disc":
+            calendar.addHoliday(day)
+        return result
+
+    monkeypatch.setattr(native_recipes,"build_native_curve",drifting)
+    try:
+        changed=_change_quote(market,"cad-disc",0,.024)
+        with pytest.raises(UnsupportedAnalyticsError,match="runtime changed"):
+            resolve_native_curves_incremental(changed,cache=cache,market_configuration=cfg)
+        assert cache.snapshot()==snapshot
+    finally:
+        calendar.removeHoliday(day)
+    restored=resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
+    assert restored.build.reused_count==6 and restored.built_curves==before.built_curves

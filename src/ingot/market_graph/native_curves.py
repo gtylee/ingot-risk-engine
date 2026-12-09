@@ -8,6 +8,8 @@ from typing import Mapping
 
 from ingot.domain.validation import _date, _finite, _text
 from ingot.conventions.daycounts import day_counter
+from ingot.conventions.runtime import quantlib_runtime_identity
+from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_inputs import DatedCurve, MarketInputs, MarketConfiguration
 from ingot.market.native_recipe_types import (
     NativeCurveRecipe, NativeCurveCalibration, SwapRateQuote, native_curve_recipe_provenance,
@@ -177,7 +179,7 @@ def _selected_fixings(market, recipe):
     return tuple(sorted((key, value) for key,value in market.fixings.items() if key[0] in names))
 
 
-def _graph_and_inputs(market, configuration, geometry_receipt, builder_hash):
+def _graph_and_inputs(market, configuration, geometry_receipt, builder_hash, runtime_identity):
     sources = {curve.curve_id: curve for curve in market.curves}
     aliases = _role_bindings(configuration, sources)
     by_curve = {key: [] for key in sources}
@@ -199,7 +201,7 @@ def _graph_and_inputs(market, configuration, geometry_receipt, builder_hash):
             # Resolved helper dates/periods are included before looking up a
             # reusable bootstrap. No term structure is retained in any key.
             inputs[_environment_key(key)] = (
-                geometry_receipt(market.asof, source),
+                runtime_identity, geometry_receipt(market.asof, source),
                 _selected_fixings(market, source))
         elif type(source) is not DatedCurve:
             raise TypeError("incremental native calibration supports exact DatedCurve/NativeCurveRecipe only")
@@ -249,7 +251,13 @@ def resolve_incremental_native_curve_graph(
     """Use one exact per-physical-curve DAG; publish only complete typed outputs."""
     if type(market) is not MarketInputs or not isinstance(cache, MarketBuildCache):
         raise TypeError("incremental native curves require MarketInputs and MarketBuildCache")
-    graph, inputs, aliases = _graph_and_inputs(market, market_configuration, geometry_receipt, builder_hash)
+    # Explicit dated nodes do not consult mutable QL calendars. For inline
+    # quote recipes, bind the conservative shared runtime once per build,
+    # including hidden calendar mutations not visible in their public token.
+    requires_runtime = any(type(item) is NativeCurveRecipe for item in market.curves)
+    runtime_identity = quantlib_runtime_identity() if requires_runtime else None
+    graph, inputs, aliases = _graph_and_inputs(
+        market, market_configuration, geometry_receipt, builder_hash, runtime_identity)
     plan = graph.build_plan(market.asof)
     # The containing session may stage at a wider granularity. Also protect
     # this standalone API if typed output receipt reconstruction were to fail.
@@ -288,6 +296,9 @@ def resolve_incremental_native_curve_graph(
         build=built, cache_snapshot=staged.snapshot(),
         configuration_id=market_configuration.configuration_id if market_configuration else None,
         role_bindings=aliases, market_provenance=market.provenance)
+    if requires_runtime and quantlib_runtime_identity() != runtime_identity:
+        raise UnsupportedAnalyticsError(
+            "QuantLib runtime changed during market calibration; discard staged artifacts")
     cache._adopt(staged)
     return result
 
