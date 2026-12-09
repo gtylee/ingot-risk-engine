@@ -149,3 +149,50 @@ INGOT_NATIVE_ORACLE=1 \
   'tests/integration/novel_multicurrency/test_active_mixed_stress.py::test_native_active_mixed_netting_economics[linear16-128]' \
   tests/integration/novel_multicurrency/test_linear_xva_controls.py::test_named_dva_and_fva_requested_fields_are_genuinely_computed
 ```
+
+## Combined source-calibrated product gate
+
+The shared calibrated-market fixture builds the 20 OIS/projection curves
+and nine spot orientations from the ten-currency raw market input, with
+independent ORE curve/payment/spot verification in
+`tests/integration/test_native_ten_currency_curves.py`. The LGM model
+parameters, additional OIS/resettable CCS contracts, credit curves, funding
+spreads and CSA terms are illustrative rather than historically calibrated.
+No native path or report output enters the native mixed-product run.
+
+In one common scenario market, the extended book comprises **41 trades**
+including all ten local term indices, all ten local overnight indices,
+deliverable FX forwards and two resettable foreign/foreign CCS. The two
+source legal netting sets have different cash thresholds/spreads and
+7- or 14-day lagged VM/MPOR. Funding curves are explicitly built with
++80bp borrowing and -40bp lending relative to the calibrated CAD OIS.
+
+The 2,048-path acceptance run inserted 412 exact events for paying/fixing,
+margin calls, settlement and closeout, generating 34,594,816 raw marks.
+Simulation, pricing and collateral/funding took 21.17s locally. The separate
+vectorised ledger reconstructs each margin date on every path; it reconciles
+raw/deflated assessed exposures and independently integrates all credit and
+funding terms using QuantLib dated discount ratios. Both legal CSAs exhibit
+genuine settled and pending cash.
+
+| Measure (CAD, 2,048 paths) | Value |
+|---|---:|
+| Unsecured CVA / DVA | 5,489.71 / 4,245.36 |
+| Active cash-CSA CVA / DVA | 3,238.35 / 205.11 |
+| FCA / FBA / FVA | 2,236.49 / -136.00 / 2,100.48 |
+| CPTY_A max absolute settled / pending | 844,858.60 / 241,140.27 |
+| CPTY_B max absolute settled / pending | 1,131,027.75 / 288,406.86 |
+
+The same test also passed at 128 paths. Reproduce the larger scale without
+enabling the separate native ORE executable tests:
+
+```sh
+INGOT_TEN_CCY_COLLATERAL_PATHS=2048 python -m pytest -q -s \
+    tests/unit/collateral/test_native_calibrated_collateral_composition.py
+```
+
+This strengthens the native mixed-product/CSA composition gate on a market
+whose initial curve economics have independently matched ORE. It is **not**
+path-by-path ORE parity for this complete active mixed product book; model
+parameters, exact-event policy, funding, CSA and credit remain explicitly
+declared native inputs.
