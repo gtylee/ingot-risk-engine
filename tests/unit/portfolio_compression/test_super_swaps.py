@@ -156,3 +156,29 @@ def test_backend_and_scope_guards():
         run_compressed_lgm(req, backend="gpu")
     with pytest.raises(TypeError):
         prepare_compressed_lgm(object())
+
+
+def test_compiled_plan_cannot_be_replaced_with_stale_audit_or_source():
+    req = repeated_request()
+    plan = prepare_compressed_lgm(req)
+    shape = replace(plan.pricing_buckets[0],constant=plan.pricing_buckets[0].constant+1e6)
+    with pytest.raises(ValueError,match="created by prepare_compressed_lgm"):
+        replace(plan,pricing_buckets=(shape,*plan.pricing_buckets[1:]))
+    with pytest.raises(ValueError,match="created by prepare_compressed_lgm"):
+        replace(plan,request=replace(req,scenario=replace(req.scenario,seed=req.scenario.seed+1)))
+    with pytest.raises(TypeError):
+        req.market.fixings[("bad",req.context.asof)] = 1.
+    with pytest.raises(TypeError):
+        req.market_configuration.discount_curves["fake"] = "curve"
+    # Even the internal factory validates independent arithmetic totals.
+    with pytest.raises(ValueError,match="pricing shape totals"):
+        type(plan)._from_compiler(req,plan.buckets,(shape,*plan.pricing_buckets[1:]),
+            plan.bucket_to_pricing,plan.audit,plan.netting_sets,plan.market_grid_flows,
+            plan.fx_payment_dates,plan.schedule_geometry_count)
+    with pytest.raises(ValueError,match="event grid"):
+        type(plan)._from_compiler(req,plan.buckets,plan.pricing_buckets,plan.bucket_to_pricing,
+            plan.audit,plan.netting_sets,plan.market_grid_flows[:-1],plan.fx_payment_dates,
+            plan.schedule_geometry_count)
+    assert plan.identity == prepare_compressed_lgm(req).identity
+    altered = replace(req,scenario=replace(req.scenario,seed=req.scenario.seed+1))
+    assert plan.identity != prepare_compressed_lgm(altered).identity

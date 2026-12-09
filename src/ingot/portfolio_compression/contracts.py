@@ -1,9 +1,10 @@
 """Exact contractual cashflow buckets and compact source trade audit membership."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, InitVar
 from datetime import date
-from math import isfinite
+from hashlib import sha256
+from math import isfinite, fsum
 
 import numpy as np
 
@@ -225,6 +226,51 @@ class TradeBucketAudit:
                          self.constants[lo:hi], self.rate_slopes[lo:hi], strict=True))
 
 
+def _audit_bucket_totals(audit: TradeBucketAudit, bucket_count: int):
+    """Exact, deterministic summation of the immutable contribution rows."""
+    members = audit.bucket_ids
+    if not len(members) or int(members.max()) >= bucket_count:
+        raise ValueError("audit references a nonexistent contractual bucket")
+    counts = np.bincount(members, minlength=bucket_count)
+    if not counts.all():
+        raise ValueError("every contractual bucket must have an original contribution")
+    order = np.argsort(members, kind="stable")
+    constants, slopes = audit.constants[order], audit.rate_slopes[order]
+    bounds = np.concatenate(([0], np.cumsum(counts)))
+    return tuple((fsum(constants[lo:hi]), fsum(slopes[lo:hi]), int(count))
+                 for lo,hi,count in zip(bounds[:-1],bounds[1:],counts,strict=True))
+
+
+def _representative_flow(key, bucket_id):
+    """A grid-only representative; never a synthetic economic or priced trade."""
+    return CashflowSpec(f"compiled-bucket-{bucket_id}", 0, 0, key.payment_date,
+        key.accrual_start, key.accrual_end, key.coupon_accrual, 1.0, False, key.currency,
+        fixed_rate=0.0 if key.kind == "fixed" else None, index=key.index,
+        fixing_date=key.fixing_date, index_value_date=key.index_value_date,
+        index_maturity_date=key.index_maturity_date, index_accrual=key.index_accrual,
+        index_day_count=key.index_day_count, coupon_day_count=key.coupon_day_count)
+
+
+def _plan_fingerprint(plan):
+    """Bind source, all coefficient levels, membership and full event geometry."""
+    request = plan.request
+    digest = sha256(repr((request.context, request.market, request.market_configuration,
+        request.model, request.scenario, request.credit, request.spots, request.settings)).encode())
+    for trade in request.portfolio.trades:
+        digest.update(repr(trade).encode())
+    for name in ("buckets","pricing_buckets","bucket_to_pricing","netting_sets",
+                 "market_grid_flows","fx_payment_dates","schedule_geometry_count"):
+        digest.update(repr(getattr(plan,name)).encode())
+    for name in ("offsets","bucket_ids","leg_numbers","cashflow_numbers","constants","rate_slopes"):
+        digest.update(memoryview(getattr(plan.audit,name)).cast("B"))
+    return digest.hexdigest()
+
+
+# Plans are compiled once; dataclasses.replace cannot accidentally manufacture
+# inconsistent economics with a stale audit/identity.
+_COMPILED = object()
+
+
 @dataclass(frozen=True, slots=True)
 class CompressedLgmPlan:
     """Prepared source book and audit, before scenarios or any path cube."""
@@ -237,10 +283,13 @@ class CompressedLgmPlan:
     netting_sets: tuple[str, ...]
     market_grid_flows: tuple[CashflowSpec, ...] = field(repr=False)
     fx_payment_dates: tuple[date, ...]
-    identity: str
     schedule_geometry_count: int
+    identity: str = field(init=False)
+    _seal: InitVar[object | None] = None
 
-    def __post_init__(self):
+    def __post_init__(self, _seal):
+        if _seal is not _COMPILED:
+            raise ValueError("compression plans must be created by prepare_compressed_lgm")
         ids = tuple(t.trade_id for t in self.request.portfolio.trades)
         nets = tuple(dict.fromkeys(t.netting_set for t in self.request.portfolio.trades))
         if (self.audit.trade_ids != ids or self.netting_sets != nets
@@ -251,8 +300,43 @@ class CompressedLgmPlan:
                 or any(PricingShapeKey.from_contract(b.key) != self.pricing_buckets[i].key
                        for b,i in zip(self.buckets,self.bucket_to_pricing,strict=True))
                 or any(b.key.netting_set not in nets for b in self.buckets)
-                or len(self.identity) != 64 or any(c not in "0123456789abcdef" for c in self.identity)):
+                or type(self.schedule_geometry_count) is not int or self.schedule_geometry_count < 0):
             raise ValueError("compressed plan does not bind the complete original source portfolio")
+        self._validate_economics()
+        object.__setattr__(self, "identity", _plan_fingerprint(self))
+
+    @classmethod
+    def _from_compiler(cls, request, buckets, pricing_buckets, membership, audit,
+                       netting_sets, flows, payments, geometry_count):
+        return cls(request, buckets, pricing_buckets, membership, audit, netting_sets,
+                   flows, payments, geometry_count, _seal=_COMPILED)
+
+    def _validate_economics(self):
+        expected = _audit_bucket_totals(self.audit,len(self.buckets))
+        for bucket,(constant,slope,count) in zip(self.buckets,expected,strict=True):
+            if (bucket.constant,bucket.rate_slope,bucket.contribution_count) != (constant,slope,count):
+                raise ValueError("contractual bucket totals do not match the source membership audit")
+        constants = [[] for _ in self.pricing_buckets]
+        slopes = [[] for _ in self.pricing_buckets]
+        for bucket,i in zip(self.buckets,self.bucket_to_pricing,strict=True):
+            constants[i].append(bucket.constant)
+            slopes[i].append(bucket.rate_slope)
+        for bucket,a,b in zip(self.pricing_buckets,constants,slopes,strict=True):
+            if (bucket.constant,bucket.rate_slope,bucket.contract_bucket_count) != (fsum(a),fsum(b),len(a)):
+                raise ValueError("pricing shape totals do not match contractual buckets")
+        trades = self.request.portfolio.trades
+        legal = tuple(dict.fromkeys((t.netting_set,t.counterparty) for t in trades))
+        legal_ids = {key:i for i,key in enumerate(legal)}
+        trade_roles = np.fromiter((legal_ids[(t.netting_set,t.counterparty)] for t in trades),dtype=np.intp)
+        bucket_roles = np.array([legal_ids[(b.key.netting_set,b.key.counterparty)] for b in self.buckets])
+        member_roles = np.repeat(trade_roles,np.diff(self.audit.offsets).astype(np.intp))
+        if not np.array_equal(member_roles,bucket_roles[self.audit.bucket_ids]):
+            raise ValueError("source audit member is assigned across a legal netting boundary")
+        expected_flows = tuple(_representative_flow(bucket.key,i) for i,bucket in enumerate(self.buckets)
+                               if bucket.key.kind != "fx_delivery")
+        expected_payments = tuple(sorted({b.key.payment_date for b in self.buckets if b.key.kind=="fx_delivery"}))
+        if self.market_grid_flows != expected_flows or self.fx_payment_dates != expected_payments:
+            raise ValueError("compressed market event grid does not match all original buckets")
 
     @property
     def compression_ratio(self):

@@ -3,19 +3,17 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import fields, replace
-from hashlib import sha256
 from math import fsum, isfinite
 
 from ingot.cashflows.native_swaps import native_swap_schedule
 from ingot.cashflows.schedules import compile_schedule
 from ingot.conventions.indices import resolve_index
-from ingot.domain.cashflows import CashflowSpec
 from ingot.domain.trades import Swap, SwapLeg, FXForward
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.native_cross_currency import CrossCurrencyLgmRequest
 from ingot.portfolio_compression.contracts import (
     CashflowBucketKey, CashflowBucket, PricingShapeKey, PricingBucket,
-    TradeBucketAudit, CompressedLgmPlan,
+    TradeBucketAudit, CompressedLgmPlan, _audit_bucket_totals, _representative_flow,
 )
 from ingot.scenario_pricing.lgm_swap_paths import local_swap_coupon_amount
 
@@ -25,42 +23,6 @@ from ingot.scenario_pricing.lgm_swap_paths import local_swap_coupon_amount
 # the key by default.
 _GEOMETRY_FIELDS = tuple(f.name for f in fields(SwapLeg)
                          if f.name not in {"notional", "payer", "fixed_rate", "spread"})
-
-
-class _Neumaier:
-    """Streaming compensated sums, bounded by the number of buckets."""
-    __slots__ = ("total", "correction")
-
-    def __init__(self):
-        self.total = self.correction = 0.0
-
-    def add(self, value):
-        current = self.total
-        updated = current + value
-        self.correction += ((current - updated) + value if abs(current) >= abs(value)
-                            else (value - updated) + current)
-        self.total = updated
-
-    def value(self):
-        result = fsum((self.total, self.correction))
-        if not isfinite(result):
-            raise ValueError("compressed cashflow coefficient overflowed")
-        return result
-
-
-class _Coefficients:
-    __slots__ = ("constant", "slope", "count")
-
-    def __init__(self):
-        self.constant, self.slope = _Neumaier(), _Neumaier()
-        self.count = 0
-
-    def add(self, constant, slope):
-        if not isfinite(constant) or not isfinite(slope):
-            raise ValueError("source cashflow coefficients must be finite")
-        self.constant.add(constant)
-        self.slope.add(slope)
-        self.count += 1
 
 
 class _Compiler:
@@ -73,7 +35,6 @@ class _Compiler:
         self.leg_bindings = {}
         self.keys = []
         self.bucket_ids = {}
-        self.coefficients = []
         self.counterparties = {}
         self.offsets = array('Q', [0])
         self.members = array('I')
@@ -89,11 +50,11 @@ class _Compiler:
             found = len(self.keys)
             self.bucket_ids[key] = found
             self.keys.append(key)
-            self.coefficients.append(_Coefficients())
         return found
 
     def contribution(self, bucket, leg, number, constant, slope):
-        self.coefficients[bucket].add(constant, slope)
+        if not isfinite(constant) or not isfinite(slope):
+            raise ValueError("source cashflow coefficients must be finite")
         self.members.append(bucket)
         self.legs.append(leg)
         self.flows.append(number)
@@ -192,23 +153,9 @@ class _Compiler:
         self.offsets.append(len(self.members))
 
 
-def _representative_flow(key, bucket_id):
-    """Retain all original event and curve geometry, even zero-cancelled buckets.
-
-    This is used only to generate the unchanged source market path grid,
-    never as a synthetic economic trade or a priced cashflow.
-    """
-    return CashflowSpec(f"compiled-bucket-{bucket_id}", 0, 0, key.payment_date,
-        key.accrual_start, key.accrual_end, key.coupon_accrual, 1.0, False, key.currency,
-        fixed_rate=0.0 if key.kind == "fixed" else None, index=key.index,
-        fixing_date=key.fixing_date, index_value_date=key.index_value_date,
-        index_maturity_date=key.index_maturity_date, index_accrual=key.index_accrual,
-        index_day_count=key.index_day_count, coupon_day_count=key.coupon_day_count)
-
-
 def _pricing_shapes(buckets):
     """Coalesce identical path VALUE shapes after preserving full contract keys."""
-    shapes, ids, sums, membership = [], {}, [], []
+    shapes, ids, constants, slopes, membership = [], {}, [], [], []
     for bucket in buckets:
         shape = PricingShapeKey.from_contract(bucket.key)
         found = ids.get(shape)
@@ -216,11 +163,13 @@ def _pricing_shapes(buckets):
             found = len(shapes)
             ids[shape] = found
             shapes.append(shape)
-            sums.append(_Coefficients())
-        sums[found].add(bucket.constant, bucket.rate_slope)
+            constants.append([])
+            slopes.append([])
+        constants[found].append(bucket.constant)
+        slopes[found].append(bucket.rate_slope)
         membership.append(found)
-    return tuple(PricingBucket(shape, coeff.constant.value(), coeff.slope.value(), coeff.count)
-                 for shape, coeff in zip(shapes, sums, strict=True)), tuple(membership)
+    return tuple(PricingBucket(shape, fsum(a), fsum(b), len(a))
+                 for shape,a,b in zip(shapes,constants,slopes,strict=True)), tuple(membership)
 
 
 def prepare_compressed_lgm(request: CrossCurrencyLgmRequest) -> CompressedLgmPlan:
@@ -236,24 +185,17 @@ def prepare_compressed_lgm(request: CrossCurrencyLgmRequest) -> CompressedLgmPla
     if request.settings.include_settlement_date_flows or request.settings.use_at_par_coupons_trades:
         raise UnsupportedAnalyticsError("compression requires indexed term and ex-payment native marks")
     compiler = _Compiler(request)
-    digest = sha256(repr((request.context, request.market, request.market_configuration,
-        request.model, request.scenario, request.credit, request.spots, request.settings)).encode())
     for trade in request.portfolio.trades:
         compiler.add(trade)
-        digest.update(repr(trade).encode())
     if not compiler.keys:
         raise UnsupportedAnalyticsError("compressed LGM requires live contractual payments")
-    buckets = tuple(CashflowBucket(key, coeff.constant.value(), coeff.slope.value(), coeff.count)
-                    for key, coeff in zip(compiler.keys, compiler.coefficients, strict=True))
-    pricing, membership = _pricing_shapes(buckets)
     audit = TradeBucketAudit(tuple(t.trade_id for t in request.portfolio.trades),
         compiler.offsets, compiler.members, compiler.legs, compiler.flows, compiler.constants, compiler.slopes)
+    totals = _audit_bucket_totals(audit,len(compiler.keys))
+    buckets = tuple(CashflowBucket(key,constant,slope,count)
+                    for key,(constant,slope,count) in zip(compiler.keys,totals,strict=True))
+    pricing, membership = _pricing_shapes(buckets)
     reps = tuple(_representative_flow(bucket.key, i) for i, bucket in enumerate(buckets)
                  if bucket.key.kind != "fx_delivery")
-    for bucket in buckets:
-        digest.update(repr(bucket).encode())
-    for name in ("offsets", "bucket_ids", "leg_numbers", "cashflow_numbers", "constants", "rate_slopes"):
-        digest.update(memoryview(getattr(audit, name)).cast('B'))
-    return CompressedLgmPlan(request, buckets, pricing, membership, audit,
-        tuple(compiler.counterparties), reps, tuple(sorted(compiler.fx_payment_dates)),
-        digest.hexdigest(), len(compiler.geometry))
+    return CompressedLgmPlan._from_compiler(request,buckets,pricing,membership,audit,
+        tuple(compiler.counterparties),reps,tuple(sorted(compiler.fx_payment_dates)),len(compiler.geometry))
