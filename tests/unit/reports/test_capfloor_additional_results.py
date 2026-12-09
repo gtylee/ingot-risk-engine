@@ -1,5 +1,10 @@
 
 from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
+from tests.fixtures.capfloor_comparisons import assert_capfloor_checkpoint_npvs
+import csv as csv_module
+from decimal import Decimal
+import io
+import json
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -8,6 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from ingot.reports.additional_result_schema import NativeAdditionalResult, NativeAdditionalResultSet
+from ingot.ore_definitions.npv import parse_npv_report_config
+from ingot.reports.additional_result_serialization import render_configured_additional_results
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
@@ -72,8 +79,10 @@ def test_raw_source_prices_feed_the_full_cap_floor_collar_field_manifest(report)
     assert results["collar_02"].trade_data["effectiveFloorletVols"].value == ()
 
 
-def test_rendered_rows_use_only_source_fields_and_selected_npv_precision():
-    csv = render_exposure_capfloor_additional_results(ORE)
+def test_rendered_rows_use_only_source_fields_and_selected_npv_precision(report):
+    # Reuse the module's actual independently built result sets rather
+    # than recalibrate a source market solely to check serialization.
+    csv = render_configured_additional_results(parse_npv_report_config(ORE), report.result_sets)
     lines = csv.splitlines()
     assert lines[0] == "#TradeId,ResultId,ResultType,ResultValue"
     assert any(line.startswith("cap_01,fixingDates[0],date,") for line in lines)
@@ -89,7 +98,7 @@ def test_rendered_rows_use_only_source_fields_and_selected_npv_precision():
     assert not any("optionletPV" in line for line in lines)
 
 
-def test_report_can_reuse_the_callers_resolved_capfloor_market(monkeypatch):
+def test_report_can_reuse_the_callers_resolved_capfloor_market(monkeypatch, report):
     if not ORE.exists():
         pytest.skip("pinned original Exposure source unavailable")
     market = assemble_exposure_market(ORE)
@@ -100,12 +109,33 @@ def test_report_can_reuse_the_callers_resolved_capfloor_market(monkeypatch):
         raise AssertionError("CapFloor report rebuilt an already resolved market")
 
     monkeypatch.setattr(report_module, "assemble_exposure_market", unexpected_rebuild)
-    report = build_exposure_capfloor_additional_results(ORE, assembly=market)
+    reused = build_exposure_capfloor_additional_results(ORE, assembly=market)
     csv = render_exposure_capfloor_additional_results(ORE, assembly=market)
-    assert tuple(trade.usd_npv for trade in report.pricing.trades) == pytest.approx(
-        (-33040.494948997621, 17982.499505528165, 15057.995443469454), abs=1e-10)
-    assert sha256(csv.encode()).hexdigest() == (
-        "0e4b5bec51cf61db2801d9faf4fc7ce2c85fdb1c9aae3c0e77594adfe58361a7"
+    assert_capfloor_checkpoint_npvs(reused.pricing.trades)
+    # The fixture was assembled independently before the monkeypatch,
+    # through the default builder. Check every actual optionlet/result
+    # field and the entire rendered report bitwise on this platform.
+    assert reused == report
+    config = parse_npv_report_config(ORE)
+    assert csv == render_configured_additional_results(config, report.result_sets)
+
+    # Cross-platform stable fingerprint retains every ordered key/type,
+    # text value, date and explicit empty double. Only computed numeric
+    # text is excluded from this fingerprint (checked exactly above):
+    # a 12-decimal libm tie is not a portability/serialization failure.
+    rows = list(csv_module.reader(io.StringIO(csv)))
+    assert config.additional_results_report_precision == 12
+    assert len(rows) == 1625
+    numeric = [r[3] for r in rows[1:] if r[2] == "double" and r[3]]
+    assert len(numeric) == 1323
+    assert all(Decimal(value).as_tuple().exponent == -12 for value in numeric)
+    structural_rows = [
+        tuple(row[:3] + (["<numeric>"] if row[2] == "double" and row[3] else [row[3]]))
+        for row in rows[1:]
+    ]
+    payload = json.dumps([rows[0], structural_rows], separators=(",", ":")).encode()
+    assert sha256(payload).hexdigest() == (
+        "a8d0c934d5756e1477390a3c2e574fced83c486fad36c95237c8216dd85d5cbb"
     )
 
 

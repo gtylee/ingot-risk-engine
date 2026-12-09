@@ -58,6 +58,19 @@ jobs:
       - name: Check architecture boundaries
         run: python scripts/architecture/check_architecture.py
       - run: python scripts/run_unit_tests_parallel.py --shards 2 --output-dir /tmp/ingot-unit-shards tests/unit
+      - name: Archive unit test receipts and module logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-unit-receipts
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            /tmp/ingot-unit-shards/summary.json
+            /tmp/ingot-unit-shards/module-durations.json
+            /tmp/ingot-unit-shards/collection.log
+            /tmp/ingot-unit-shards/enumeration.txt
+            /tmp/ingot-unit-shards/module-*/pytest.log
 
   nonnative-integration:
     name: Non-native integration checks
@@ -104,6 +117,19 @@ jobs:
         env:
           INGOT_ORIGINAL_CLI_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_original_dispatch && '1' || '0' }}
         run: python scripts/run_unit_tests_parallel.py --shards 1 --output-dir /tmp/ingot-integration-shards tests/integration
+      - name: Archive integration test receipts and module logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-integration-receipts
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            /tmp/ingot-integration-shards/summary.json
+            /tmp/ingot-integration-shards/module-durations.json
+            /tmp/ingot-integration-shards/collection.log
+            /tmp/ingot-integration-shards/enumeration.txt
+            /tmp/ingot-integration-shards/module-*/pytest.log
 
 
   cpu-torch-aad:
@@ -130,5 +156,13 @@ jobs:
           python -c 'import sys; import ingot; assert "torch" not in sys.modules; import torch; assert torch.version.cuda is None; print(torch.__version__)'
       - name: Run numerical and native typed AAD regression
         run: |
-          python -m pytest -q tests/unit/numerical tests/unit/domain/test_valuation_ir.py tests/unit/api/test_native_analytics.py tests/unit/products/test_bachelier_tails.py tests/unit/scenario_pricing/test_lgm_conditional_market.py tests/unit/scenario_pricing/test_lgm_exercise_paths.py tests/unit/scenario_pricing/test_ccs_lgm_path_pricing.py tests/unit/calibration/test_lgm.py tests/unit/simulation/test_cross_asset_lgm.py tests/unit/exposure/test_kernels.py tests/unit/exposure/test_compact_cube_storage.py
+          python -m pytest -q --junitxml=/tmp/ingot-torch-aad.xml tests/unit/numerical tests/unit/domain/test_valuation_ir.py tests/unit/api/test_native_analytics.py tests/unit/products/test_bachelier_tails.py tests/unit/scenario_pricing/test_lgm_conditional_market.py tests/unit/scenario_pricing/test_lgm_exercise_paths.py tests/unit/scenario_pricing/test_ccs_lgm_path_pricing.py tests/unit/calibration/test_lgm.py tests/unit/simulation/test_cross_asset_lgm.py tests/unit/exposure/test_kernels.py tests/unit/exposure/test_compact_cube_storage.py
           python examples/native_python_aad.py
+      - name: Archive CPU Torch test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-cpu-torch-receipt
+          retention-days: 7
+          if-no-files-found: warn
+          path: /tmp/ingot-torch-aad.xml
