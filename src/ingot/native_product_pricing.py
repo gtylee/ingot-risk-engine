@@ -8,6 +8,8 @@ from ingot.products.bond import price_bond
 from ingot.products.bond_terms import BondContract, BondPrice
 from ingot.products.inflation_bond import price_inflation_bond
 from ingot.products.inflation_bond_terms import InflationBondContract, InflationBondPrice
+from ingot.products.mbs import price_mbs
+from ingot.products.mbs_terms import MbsPoolContract, MbsPrice
 from ingot.products.equity_option import EquityOptionPrice, price_equity_option
 from ingot.products.callable_bond import price_callable_bond
 from ingot.products.callable_bond_terms import CallableBondContract, CallableBondPrice
@@ -47,6 +49,14 @@ def price_native_inflation_bond(
         spread_on_income_curve=security.spread_on_income_curve,
         include_reference_date_flows=request.settings.include_settlement_date_flows,
     )
+
+
+def price_native_mbs(
+    request: AnalyticsRequest, contract: MbsPoolContract, resolved_market: MarketInputs,
+) -> MbsPrice:
+    """Reprice deterministic pool cashflows with its explicit prepayment rule."""
+    security = request.product_market.mbs_security_for(contract)
+    return price_mbs(contract, resolved_market, discount_spread=security.discount_spread)
 
 
 def price_native_equity(

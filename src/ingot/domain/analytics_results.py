@@ -15,6 +15,7 @@ from ingot.market.native_inputs import DatedCurve
 from ingot.market.native_recipe_types import NativeCurveCalibration
 from ingot.products.bond_terms import BondPrice
 from ingot.products.inflation_bond_terms import InflationBondPrice
+from ingot.products.mbs_terms import MbsPrice
 from ingot.products.callable_bond_terms import CallableBondPrice
 from ingot.products.convertible_bond import ConvertibleBondPrice
 from ingot.products.equity_option import EquityOptionPrice
@@ -82,7 +83,7 @@ class NativeTradeValuation:
         object.__setattr__(self, "currency", _currency(self.currency, "valuation currency"))
         if isinstance(self.npv, bool) or not isinstance(self.npv, (int, float)) or not isfinite(self.npv):
             raise ValueError("trade NPV must be finite")
-        if self.product_type not in {"Swap", "Bond", "EquityOption", "CallableBond", "ConvertibleBond", "InflationBond"}:
+        if self.product_type not in {"Swap", "Bond", "EquityOption", "CallableBond", "ConvertibleBond", "InflationBond", "MBS"}:
             raise ValueError("native valuation must declare its supported product type")
 
 
@@ -96,6 +97,7 @@ class NativePricingResult:
     callable_bonds: tuple[CallableBondPrice, ...] = ()
     convertible_bonds: tuple[ConvertibleBondPrice, ...] = ()
     inflation_bonds: tuple[InflationBondPrice, ...] = ()
+    mbs_pools: tuple[MbsPrice, ...] = ()
 
     def __post_init__(self) -> None:
         trades, flows = tuple(self.trades), tuple(self.cashflows)
@@ -116,6 +118,7 @@ class NativePricingResult:
             ("callable_bonds", CallableBondPrice, "CallableBond", "signed_npv"),
             ("convertible_bonds", ConvertibleBondPrice, "ConvertibleBond", "signed_npv"),
             ("inflation_bonds", InflationBondPrice, "InflationBond", "signed_npv"),
+            ("mbs_pools", MbsPrice, "MBS", "signed_npv"),
         ):
             details = tuple(getattr(self, name))
             if any(not isinstance(row, cls) or (name == "bonds" and isinstance(row, InflationBondPrice))

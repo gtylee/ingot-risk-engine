@@ -223,3 +223,90 @@ def test_constant_face_optional_wrappers_refuse_extended_cashflow_terms(mode):
         changed = _extended_terms(wrapper.bond,mode)
         with pytest.raises((ValueError,UnsupportedInputError),match="constant-face, single-leg, non-ex-coupon"):
             replace(wrapper,bond=changed)
+
+
+@pytest.mark.parametrize("rule_name",["CPR","PSA","Refinancing"])
+def test_native_mbs_explicit_prepayment_and_discount_role(rule_name):
+    from ingot import (MbsPoolContract, MbsPrice, MbsConstantCPR, MbsPSA,
+                       MbsRefinancingCPR, NativeMbsSecuritySettings)
+    from ingot.products.mbs import price_mbs
+    from tests.unit.products.test_mbs import pool, market as mbs_market
+
+    rules = {
+        "CPR": MbsConstantCPR(annual_cpr=.12),
+        "PSA": MbsPSA(multiplier=1.5),
+        "Refinancing": MbsRefinancingCPR(mortgage_rate=.03,base_cpr=.04,
+            incentive_sensitivity=2.,min_cpr=.01,max_cpr=.15),
+    }
+    contract = pool(prepayment=rules[rule_name],holdings=-2.)
+    assert isinstance(contract,MbsPoolContract)
+    nominal = mbs_market()
+    plain = BondContract(
+        trade_id="zero-bond",security_id="zero-security",currency=contract.currency,
+        issue_date=nominal.asof,maturity_date=date(2027,1,29),settlement_days=0,
+        settlement_calendar="UK",face_amount=100000.,holdings=1.,
+        reference_curve_id=contract.discount_curve_id)
+    products = NativeProductMarketInputs(mbs_security=(
+        NativeMbsSecuritySettings(security_id=contract.security_id,discount_spread=.002),))
+    request = AnalyticsRequest(
+        context=ValuationContext(nominal.asof,contract.currency),
+        portfolio=Portfolio((plain,contract)),market=nominal,
+        market_configuration=MarketConfiguration("explicit",{},{}),product_market=products)
+    result = run(request)
+    assert [trade.product_type for trade in result.pricing.trades] == ["Bond","MBS"]
+    assert len(result.pricing.mbs_pools)==1 and isinstance(result.pricing.mbs_pools[0],MbsPrice)
+    value = result.pricing.mbs_pools[0]
+    assert value == price_mbs(contract,nominal,discount_spread=.002)
+    assert value.discount_curve_identity == dict(result.market.curve_identities)[contract.discount_curve_id]
+    assert value.discount_curve_identity == result.pricing.bonds[0].reference_curve_identity
+    assert value.signed_principal == contract.holdings*contract.outstanding_face
+    assert value.discount_spread == .002
+    with pytest.raises(ValueError,match="cash bonds do not use MBS"):
+        replace(request,product_market=NativeProductMarketInputs(mbs_security=(
+            NativeMbsSecuritySettings(plain.security_id,.002),)))
+    assert value.prepayment == rules[rule_name]
+    assert value.cashflows[-1].closing_face == 0.
+    assert result.pricing.npvs[contract.trade_id] == value.signed_npv
+    lean = run(replace(request,analytics=AnalyticsSelection(cashflows=False)))
+    assert lean.pricing.npvs == result.pricing.npvs
+    assert not lean.pricing.mbs_pools[0].cashflows
+    assert lean.pricing.mbs_pools[0].principal_schedule == value.principal_schedule
+    # Repricing a discount curve is separate from refinancing assumptions.
+    shifted = run(replace(request,market=mbs_market(rate=.055))).pricing.mbs_pools[0]
+    assert shifted.signed_npv != value.signed_npv
+    assert shifted.principal_schedule == value.principal_schedule
+    if rule_name == "Refinancing":
+        high_rate = replace(contract,prepayment=replace(contract.prepayment,mortgage_rate=.07))
+        changed = run(replace(request,portfolio=Portfolio((plain,high_rate)))).pricing.mbs_pools[0]
+        assert changed.weighted_average_life_years > value.weighted_average_life_years
+        assert changed.principal_schedule != value.principal_schedule
+
+
+def test_mbs_explicit_source_and_advanced_analytics_rejection(monkeypatch):
+    import ingot.api as api
+    from ingot import NativeBondSecuritySettings, NativeMbsSecuritySettings
+    from tests.unit.products.test_mbs import pool, market as mbs_market
+
+    contract = pool()
+    nominal = mbs_market()
+    request = AnalyticsRequest(
+        context=ValuationContext(nominal.asof,contract.currency),
+        portfolio=Portfolio((contract,)),market=nominal,
+        market_configuration=MarketConfiguration("explicit",{},{}))
+    with pytest.raises(ValueError,match="MBS discount.*currency"):
+        replace(request,portfolio=Portfolio((replace(contract,discount_curve_id="missing"),)))
+    with pytest.raises(ValueError,match="MBS discount.*currency"):
+        replace(request,market=mbs_market(currency="USD"))
+    with pytest.raises(ValueError,match="balance date"):
+        replace(request,portfolio=Portfolio((replace(contract,balance_date=date(2025,1,30)),)))
+    with pytest.raises(TypeError,match="explicit supported prepayment"):
+        replace(contract,prepayment=None)
+    with pytest.raises(ValueError,match="ordinary bond security"):
+        replace(request,product_market=NativeProductMarketInputs(
+            bond_security=(NativeBondSecuritySettings(contract.security_id,.01),)))
+    mbs_settings = NativeMbsSecuritySettings(contract.security_id,.002)
+    with pytest.raises(ValueError,match="unique typed market"):
+        NativeProductMarketInputs(mbs_security=(mbs_settings,mbs_settings))
+    monkeypatch.setattr(api,"resolve_native_curves",lambda _: pytest.fail("unsupported MBS built market"))
+    with pytest.raises(UnsupportedAnalyticsError,match="deterministic pricing only"):
+        run(replace(request,analytics=AnalyticsSelection(xva=True)))

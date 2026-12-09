@@ -16,6 +16,7 @@ from ingot.market.native_product_inputs import NativeProductMarketInputs
 from ingot.market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
 from ingot.products.bond_terms import BondContract
 from ingot.products.inflation_bond_terms import InflationBondContract
+from ingot.products.mbs_terms import MbsPoolContract
 from ingot.products.callable_bond_terms import CallableBondContract
 from ingot.products.convertible_terms import ConvertibleBondContract
 from ingot.conventions.daycounts import day_counter
@@ -43,13 +44,13 @@ class ValuationSettings:
 @dataclass(frozen=True, slots=True)
 class Portfolio:
     trades: tuple[Trade | BondContract | EquityOptionContract | CallableBondContract | ConvertibleBondContract
-                  | InflationBondContract, ...]
+                  | InflationBondContract | MbsPoolContract, ...]
 
     def __post_init__(self) -> None:
         trades = tuple(self.trades)
         if not trades or any(not isinstance(trade, (
                 Swap, FXForward, CapFloorTrade, BondContract, EquityOptionContract,
-                CallableBondContract, ConvertibleBondContract, InflationBondContract))
+                CallableBondContract, ConvertibleBondContract, InflationBondContract, MbsPoolContract))
                 for trade in trades):
             raise ValueError("portfolio requires one or more typed INGOT trades")
         ids = tuple(trade.trade_id for trade in trades)
@@ -184,7 +185,7 @@ class AnalyticsRequest:
                     if leg.leg_type == "float" and leg.index not in self.market_configuration.projection_curves:
                         raise ValueError(f"missing projection binding for {leg.index}")
             elif isinstance(trade, (BondContract, EquityOptionContract,
-                                    CallableBondContract, ConvertibleBondContract, InflationBondContract)):
+                                    CallableBondContract, ConvertibleBondContract, InflationBondContract, MbsPoolContract)):
                 if trade.currency != self.context.base_currency:
                     raise ValueError("native bond and equity pricing requires the reporting currency")
                 self.product_market.validate_trade(trade, self.market, self.market_configuration)

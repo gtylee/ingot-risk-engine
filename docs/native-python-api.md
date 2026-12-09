@@ -48,8 +48,12 @@ The native `Portfolio` can also contain `BondContract` and
 market data without duplicating yield curves:
 
 - The cash bond contract identifies its reference discount and optional
-  income curves directly by ID. A floating bond uses the common
-  `MarketConfiguration.projection_curves` named-index selection.
+  income curves directly by ID. Floating segments use the common
+  `MarketConfiguration.projection_curves` named-index selection for every
+  resolved index. `BondCouponLeg` and `BondRateStep` specify sequential,
+  stepped coupons; `PrincipalSchedule` specifies amortisation; non-credit
+  fixed/IBOR bonds may declare `BondExCouponTerms`. Settlement quotations
+  are on outstanding face.
   `BondCreditTerms` provide the exact selected hazard/survival curve and
   recovery when the contract carries a credit curve ID.
   Optional `NativeBondSecuritySettings` bind a continuous security spread,
@@ -80,7 +84,8 @@ portfolio:
 - `CallableBondContract` wraps an ordinary fixed bond and explicit
   unconditional full-principal Bermudan exercise rights. A
   `NativeCallableBondModelSelection` provides the security's
-  `HullWhiteCallableModel` mean reversion, volatility and lattice steps.
+  `HullWhiteCallableModel` mean reversion, volatility and lattice steps, or
+  `G2CallableModel` with independently supplied two-factor parameters.
   The same common reference/income curves and security spread settings
   are selected; there is no implied calibration or credit-risky tree.
 - `ConvertibleBondContract` wraps a fixed coupon bond with European whole
@@ -99,6 +104,31 @@ identity, exercise/issuer terms, clean/dirty quotations and signed amounts.
 Optional payments cannot be represented as certain realised cashflows;
 neither model emits such rows. The two models require ex-payment marks;
 requesting same-day settlement flows is rejected.
+
+Two additional deterministic products use the same market inventory:
+
+- `InflationBondContract` wraps a fixed or redemption-only bullet bond with
+  explicit CPI index, reference index level, observation lag and interpolation.
+  Set `NativeProductMarketInputs.inflation_curves=(...)` to supply its exact
+  `InflationCurve` ID, index, currency and as-of; the named curve carries its
+  own monthly CPI history and optional seasonality. `pricing.inflation_bonds`
+  retains nominal monetary and per-100 quotations plus curve and CPI evidence.
+  An uncertain principal deflation floor requires a CPI option model and is
+  explicitly unsupported.
+- `MbsPoolContract` represents an observed mortgage pool balance on the
+  valuation date. It explicitly supplies WAC, pass-through coupon, term,
+  calendar/remittance delay, prepayment rule (`MbsConstantCPR`, `MbsPSA`,
+  or `MbsRefinancingCPR`) and the named discount curve ID. An optional
+  `NativeMbsSecuritySettings` selects a continuous discount spread, not OAS.
+  `pricing.mbs_pools` retains the projected principal ledger, signed
+  cashflows, per-100 quote and weighted-average life.
+
+See [CPI bonds and mortgage pools](deterministic-inflation-mortgage-bonds.md).
+Cashflow suppression also removes the CPI/MBS detailed rows but preserves
+the underlying valuation and source receipts. All products are still
+restricted to reporting currency in this native dispatcher. Callable,
+convertible and CPI wrappers reject extended cash-bond terms that their
+specialised engines cannot represent.
 
 This deterministic mixed portfolio capability does **not** enable non-swap
 simulation, exposure, XVA or sensitivity, broader ORE callable/convertible

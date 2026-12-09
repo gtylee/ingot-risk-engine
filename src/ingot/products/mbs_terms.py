@@ -222,6 +222,7 @@ class MbsPrice:
     discount_spread: float
     principal_schedule: PrincipalSchedule
     cashflows: tuple[MbsPeriodCashflow, ...]
+    prepayment: MbsPrepaymentRule
 
 
 __all__ = ["MbsPoolContract", "MbsConstantCPR", "MbsPSA", "MbsRefinancingCPR",

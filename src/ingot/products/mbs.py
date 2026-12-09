@@ -182,7 +182,7 @@ def price_mbs(contract: MbsPoolContract, market: MarketInputs, *,
         100.0 * (npv / principal.initial_balance),
         contract.holdings * fsum(row.cash_amount for row in principal.repayments),
         contract.holdings * fsum(interest), fsum(wal), source.source_identity,
-        discount_spread, principal, tuple(marks))
+        discount_spread, principal, tuple(marks), contract.prepayment)
     if (not all(isfinite(value) for value in (
             result.signed_npv, result.price_per100, result.signed_principal, result.signed_interest,
             result.weighted_average_life_years)) or any(

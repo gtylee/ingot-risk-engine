@@ -17,6 +17,9 @@ from .products.bond_terms import (
 from .cashflows.schedules import ScheduleTerms
 from .products.principal_schedule import PrincipalRepayment, PrincipalSchedule
 from .products.inflation_bond_terms import InflationBondContract, InflationBondPrice
+from .products.mbs_terms import (
+    MbsPoolContract, MbsPrice, MbsConstantCPR, MbsPSA, MbsRefinancingCPR,
+)
 from .market.inflation import InflationCurve, InflationSeasonality
 from .products.equity_option import EquityOptionPrice
 from .products.callable_bond_terms import (
@@ -28,7 +31,7 @@ from .market.convertible_bond import IssuerCreditSpreadQuote
 from .market.equity_option import EquitySpotQuote, EquityBlackVolatilityPoint
 from .market.native_product_inputs import (
     NativeProductMarketInputs, NativeBondSecuritySettings, NativeEquityMarketSelection,
-    NativeCallableBondModelSelection, NativeConvertibleSettings,
+    NativeCallableBondModelSelection, NativeConvertibleSettings, NativeMbsSecuritySettings,
 )
 from .market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
 from .portfolio_compression import (
@@ -54,4 +57,6 @@ __all__ = [
     "ScheduleTerms", "BondCouponLeg", "BondRateStep", "BondExCouponTerms",
     "PrincipalRepayment", "PrincipalSchedule", "InflationBondContract", "InflationBondPrice",
     "InflationCurve", "InflationSeasonality", "G2CallableModel",
+    "MbsPoolContract", "MbsPrice", "MbsConstantCPR", "MbsPSA", "MbsRefinancingCPR",
+    "NativeMbsSecuritySettings",
 ]
