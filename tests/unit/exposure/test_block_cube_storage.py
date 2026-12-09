@@ -65,6 +65,10 @@ def test_block_shape_immutable_shared_rows_and_explicit_array(transpose):
     assert block[1, 1, 2] == expected[1, 1, 2]
     np.testing.assert_array_equal(block[0, :, 1:], expected[0, :, 1:])
     np.testing.assert_array_equal(block[:, 1, ...], expected[:, 1, ...])
+    # NumPy moves advanced dimensions differently when an earlier scalar
+    # index precedes a separating slice; preserve full cube indexing.
+    np.testing.assert_array_equal(block[1, :, [1, 2]], expected[1, :, [1, 2]])
+    np.testing.assert_array_equal(block[1, [0, 1], [2, 3]], expected[1, [0, 1], [2, 3]])
 
     a, b = block.array, block.array
     assert not np.shares_memory(a, b) and not np.shares_memory(a, owners[0].array)

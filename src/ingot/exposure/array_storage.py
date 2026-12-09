@@ -235,11 +235,20 @@ class BlockFloat64Array(_ImmutableArrayViews):
         # Integer trade selection and subsequent within-row indexing are
         # common public consumers. Preserve those as row-local views.
         first = index[0] if isinstance(index, tuple) and index else index
-        if isinstance(first, (int, np.integer)) and not isinstance(first, (bool, np.bool_)):
+        def basic(value):
+            return (value is None or value is Ellipsis or isinstance(value, slice)
+                    or (isinstance(value, (int, np.integer))
+                        and not isinstance(value, (bool, np.bool_))))
+        rest = index[1:] if isinstance(index, tuple) else ()
+        if (isinstance(first, (int, np.integer)) and not isinstance(first, (bool, np.bool_))
+                and all(basic(value) for value in rest)):
             row = self.row(first)
             value = row[index[1:]] if isinstance(index, tuple) and len(index) > 1 else row
             return float(value) if np.isscalar(value) else value
-        # Non-row-local NumPy indexing explicitly requests a dense value.
+        # Preserve NumPy's mixed advanced-index axis order: an integer
+        # trade selector with any advanced index is not always equivalent
+        # to indexing the 2D row. Explicit non-basic indexing requests a
+        # dense value.
         return _ImmutableArrayViews.__getitem__(self, index)
 
 
