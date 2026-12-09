@@ -17,7 +17,7 @@ from ingot.native_collateral import NativeCsa, NativeCollateralConfiguration, co
 from ingot.collateral.margin_types import CsaTerms
 from ingot.collateral.symmetric_types import MporCloseoutHorizon
 from ingot.native_ccs_scenarios import run_native_ccs_composition
-from tests.fixtures.ten_currency_calibrated_book import calibrated_book
+from examples.native_ten_currency_calibrated_book import calibrated_book
 from tests.unit.collateral.test_native_collateral_xva import _independent_ledger
 
 def test_shared_calibrated_market_collateral_and_funding():
