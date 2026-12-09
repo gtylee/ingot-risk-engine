@@ -138,3 +138,17 @@ def test_coupon_adapter_rejects_wrong_fixing_lag_maturity_and_accrual():
                             coupon_day_count="ACT/365F")
     with pytest.raises(ValueError, match="coupon day count"):
         compile_ibor_coupon(item.spec, coupon_day_count="ACT/360")
+
+
+@pytest.mark.parametrize("alias,dc",[
+    ("A365",ql.Actual365Fixed()),
+    ("ACT/ACT",ql.ActualActual(ql.ActualActual.ISDA)),
+])
+def test_named_ibor_coupon_source_clock_alias(alias,dc):
+    from dataclasses import replace
+    original=coupon()
+    start,end=original.spec.accrual_start,original.spec.accrual_end
+    accrual=dc.yearFraction(qld(start),qld(end))
+    item=compile_ibor_coupon(replace(original.spec,accrual=accrual),coupon_day_count=alias)
+    assert item.coupon_accrual==pytest.approx(accrual,abs=1e-15)
+    assert signed_coupon_amount(item,.04)==pytest.approx(-1e6*accrual*.041)

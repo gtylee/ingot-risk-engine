@@ -5,6 +5,7 @@ import numpy as np
 
 from ingot.products.ccs import CCSContract
 from .ccs_lgm_cashflows import CcsPathCashflows
+from .fixing_treatment import AsOfFixingTreatment
 from .ccs_lgm_types import (
     CouponKey, FixingKey, LgmCCSCashflowPathLedger, LgmCCSPathBindings,
     LgmCCSPathMarks, LgmCCSPathValues,
@@ -67,7 +68,9 @@ def price_ccs_lgm_marks(bindings: LgmCCSPathBindings) -> LgmCCSPathMarks:
     return LgmCCSPathMarks(
         bindings.market.paths.grid.calendar_dates, bindings.market.paths.identity,
         bindings.market.measure_currency, marks,
-        bindings.market.paths.model_spec_fingerprint, _source_hashes(bindings))
+        bindings.market.paths.model_spec_fingerprint, _source_hashes(bindings),
+        scope=("native_ccs_exact_event_marks" if bindings.asof_fixing_treatment is AsOfFixingTreatment.NATIVE_EXACT_EVENT
+               else "source_ccs_lgm_monthly_marks_no_settlement_ledger_no_xva"))
 
 
 def price_ccs_lgm_paths(bindings: LgmCCSPathBindings) -> LgmCCSPathValues:
@@ -101,7 +104,9 @@ def price_ccs_lgm_paths(bindings: LgmCCSPathBindings) -> LgmCCSPathValues:
     return LgmCCSPathValues(
         tuple(dates), market.paths.identity, market.measure_currency,
         marks, paid, tuple(ledger), market.paths.model_spec_fingerprint,
-        _source_hashes(bindings))
+        _source_hashes(bindings),
+        scope=("native_ccs_exact_event_marks_and_paid_flows" if bindings.asof_fixing_treatment is AsOfFixingTreatment.NATIVE_EXACT_EVENT
+               else "source_ccs_lgm_raw_revaluation_not_domestic_bank_account_xva"))
 
 
 __all__ = ["price_ccs_lgm_marks", "price_ccs_lgm_paths"]

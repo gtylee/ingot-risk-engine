@@ -115,7 +115,7 @@ class CcsPathCashflows:
         fixing = reset.fixing_date
         key = reset.source_fx_index, fixing
         if fixing < asof or (fixing == asof and (
-                bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+                bindings.asof_fixing_treatment is not AsOfFixingTreatment.ORE_UPDATE_INTERVAL
                 or (value_date == asof and key in bindings.observed_fx_fixings))):
             try:
                 return bindings.observed_fx_fixings[key]
@@ -176,7 +176,7 @@ class CcsPathCashflows:
         key = (coupon.trade_id, coupon.leg_no, coupon.number)
         asof = self.market.paths.identity.clock_reference_date
         if coupon.fixing_date < asof or (coupon.fixing_date == asof and (
-                bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
+                bindings.asof_fixing_treatment is not AsOfFixingTreatment.ORE_UPDATE_INTERVAL
                 or (value_date == asof and (coupon.index,asof) in bindings.observed_fixings))):
             try:
                 return bindings.observed_fixings[coupon.index, coupon.fixing_date]

@@ -253,7 +253,13 @@ class LgmScenarioMarket:
                 result = 1.0 / self.paths.fx_spots[factor.pair][row]
                 break
         else:
-            raise ValueError(f"no configured LGM FX factor for {base}/{quote}")
+            # Native models have a star of reporting-currency FX factors.
+            # A foreign/foreign quote is the ratio of the two same-path
+            # reporting quotes, never a separately sampled FX factor.
+            measure = self.measure_currency
+            if measure in {base, quote}:
+                raise ValueError(f"no configured LGM FX factor for {base}/{quote}")
+            result = self._fx_spot(base, measure, value_date) / self._fx_spot(quote, measure, value_date)
         result = np.array(result, dtype=float, copy=True)
         if result.shape != (len(self.paths.path_ids),) or not np.isfinite(result).all() or np.any(result <= 0):
             raise ValueError("scenario FX spot must be a finite positive path vector")
