@@ -46,8 +46,8 @@ def _raw_netting_values(marks: TradeMarkCube, assignments: NettingAssignments,
     if not selected:
         raise ValueError(f"netting set {netting_set!r} has no assigned raw marks")
     npaths = len(marks.path_ids)
-    values = marks.marks.array
-    return tuple(tuple(sum(float(values[i, p, d]) for i in selected)
+    values = tuple(marks.marks.row(i) for i in selected)
+    return tuple(tuple(sum(float(row[p, d]) for row in values)
                        for p in range(npaths)) for d in range(len(marks.dates)))
 
 
