@@ -45,6 +45,7 @@ This is the design contract for all changes. It describes intended ownership, no
 | `funding/` | Funding cost/benefit kernels and explicit survival/discount weights | Source parsing or collateral state construction |
 | `simulation/` | Time grids, RNG, model transitions, measures, factor paths and numeraires | Payoff valuation, source-specific assembly, report writes |
 | `scenario_pricing/` | Value resolved products on explicit scenario/curve states, with currency and measure identity | XML, data-source wrappers, exposure aggregation, hardcoded FX or rates currency |
+| `portfolio_compression/` | Reusable, model-independent linear cashflow coefficient compilation and immutable legal-net/contract audit; explicit net-only execution requests reuse the existing model, pricing and exposure kernels | XML dispatch, implicit cross-netting, duplicate model/calibration or product economics, hidden compression of ordinary requests, per-trade float32 report parity claims |
 | `lifecycle/` | Events, exercise, settlement, fixing history, chronological replay and state | Pricing shortcuts or implicit valuation currency |
 | `exposure/` | Netting, EPE/ENE/PFE, closeout and CVA/DVA integration; explicit units and deflation | Instrument pricing, collateral ledger implementation, input/output parsing |
 | `collateral/` | CSA terms, settled/pending VM, margin, MPOR gap flows and frozen balance mechanics | Product mark computation, source XML, funding model |
