@@ -90,7 +90,10 @@ or strictly future fixings). The older scalar graph, specialized ORE
 Exposure adapters, compression, cap/floor/bond and quote/model-calibration
 adjoints are not generalized by that extension. A configured index still requires an
 implemented QuantLib currency, calendar and day-count convention; this is not
-an arbitrary new QuantExt calendar implementation.
+an arbitrary new QuantExt calendar implementation. The separately verified
+[mixed cash holdings and contractual financing request](native-mixed-bond-exposure.md)
+retains its standard-index term-coupon scope; it explicitly rejects a
+custom registry or embedded bond/repo coupon override.
 
 ### Mixed deterministic portfolios
 

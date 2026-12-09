@@ -83,6 +83,7 @@ def iter_native_coupon_local_amounts(bindings: LgmCouponPathBindings):
     """
     if not isinstance(bindings, LgmCouponPathBindings):
         raise TypeError("resolved generic LGM coupon bindings required")
+    bindings.require_term_only()
     market = bindings.market
     dates = market.paths.grid.calendar_dates
     resolved_fixings = {}

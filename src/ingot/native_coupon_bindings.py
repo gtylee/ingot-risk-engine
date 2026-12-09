@@ -131,8 +131,7 @@ def select_native_coupon_bindings(
     """
     if not isinstance(bindings, LgmCouponPathBindings) or type(as_swaps) is not bool:
         raise TypeError("resolved coupon bindings and explicit swap selection required")
-    if isinstance(bindings,LgmSwapPathBindings) and bindings.overnight_coupons:
-        raise ValueError("term-only coupon subset cannot drop native overnight coupons")
+    bindings.require_term_only()
     flows = tuple(flows)
     if not flows or any(not isinstance(row, CashflowSpec) for row in flows):
         raise ValueError("coupon subset requires nonempty compiled rows")
@@ -172,7 +171,15 @@ def bind_native_swap_paths(
     Financing continues to use the term-only portfolio binder; there is no
     newly implied overnight or custom-index funding/security product support.
     """
+    if not isinstance(market,LgmScenarioMarket) or not isinstance(index_conventions,IndexConventionRegistry):
+        raise TypeError("typed native swap path market/index conventions required")
+    if today_fixing not in {"historical","projected"}:
+        raise ValueError("today fixing must be historical or projected")
+    if not isinstance(fixing_days_by_leg,Mapping) or not isinstance(fixings,Mapping):
+        raise TypeError("native coupon fixing policies require explicit mappings")
     flows,overnight = tuple(flows),tuple(overnight_coupons)
+    if any(not isinstance(c,OvernightPathCoupon) for c in overnight):
+        raise TypeError("compiled overnight path coupons required")
     term_legs={(f.trade_id,f.leg_no) for f in flows if f.index is not None}
     if not overnight:
         bound=bind_native_coupon_paths(flows,market,fixing_days_by_leg=fixing_days_by_leg,

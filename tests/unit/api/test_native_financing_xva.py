@@ -404,3 +404,21 @@ def test_realized_forward_receipt_amount_cannot_change_without_actual_mark_and_p
         lagged.frozen_discount_factors[0,0]=0.
     with pytest.raises(TypeError):
         result.forward_payoff_receipt_digests["bond-forward"]="forged-digest"
+
+
+def test_mixed_financing_custom_registry_and_embedded_coupon_overrides_fail_closed():
+    from ingot import IndexOverrideSpec, IndexConventionRegistry, BondCouponLeg
+    base, request = _build()
+    index=base.portfolio.trades[1].legs[1].index
+    currency=base.portfolio.trades[1].legs[1].currency
+    spec=IndexOverrideSpec(index,"US-SET","A365F",1,"P",False)
+    registry=IndexConventionRegistry({index:spec})
+    with pytest.raises(UnsupportedAnalyticsError,match="configured index registry"):
+        replace(request,market=replace(request.market,index_conventions=registry))
+    repo=next(t for t in request.financing_trades if isinstance(t,BondRepoContract)
+              and t.currency==currency)
+    terms=replace(repo.cash_leg,fixed_rate=None,index_name=index,index_override=spec)
+    with pytest.raises(UnsupportedAnalyticsError,match="bond repo does not yet support configured"):
+        replace(repo,cash_leg=terms)
+    with pytest.raises(UnsupportedAnalyticsError,match="cash bond coupons do not yet support configured"):
+        BondCouponLeg(terms)

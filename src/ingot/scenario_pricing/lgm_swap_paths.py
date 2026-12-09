@@ -73,6 +73,9 @@ class LgmCouponPathBindings:
     def __post_init__(self) -> None:
         self._validate_term_bindings()
 
+    def require_term_only(self) -> None:
+        """Explicit term-ledger consumer boundary."""
+
     def _validate_term_bindings(self, *, allow_empty: bool = False) -> None:
         flows = tuple(self.cashflows)
         if (not flows and not allow_empty) or any(not isinstance(item, CashflowSpec) for item in flows):
@@ -134,6 +137,10 @@ class LgmSwapPathBindings(LgmCouponPathBindings):
 
     overnight_coupons: tuple[OvernightPathCoupon,...] = ()
     overnight_observed_fixings: Mapping[FixingKey,float] = field(default_factory=dict)
+
+    def require_term_only(self) -> None:
+        if self.overnight_coupons:
+            raise ValueError("term-only coupon consumer cannot drop native overnight coupons")
 
     def __post_init__(self) -> None:
         flows,overnight = tuple(self.cashflows),tuple(self.overnight_coupons)

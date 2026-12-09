@@ -272,3 +272,19 @@ def test_direct_overnight_binding_rejects_sampled_ore_grid_and_duplicate_coupon_
                      cashflow_no=bindings.cashflows[0].cashflow_no)
     with pytest.raises(ValueError,match="coupon identities must be unique"):
         replace(bindings,overnight_coupons=(collision,*bindings.overnight_coupons[1:]))
+
+
+def test_native_term_only_financing_consumers_cannot_silently_omit_overnight_rows():
+    from ingot.native_coupon_bindings import select_native_coupon_bindings
+    from ingot.native_scenarios import _bindings
+    from ingot.scenario_pricing.native_financing_payments import iter_native_coupon_local_amounts
+    req,_=_single_request()
+    book=compile_native_swap_path_book(req.portfolio.trades,req.settings,
+                                       req.market.index_conventions,allow_overnight=True)
+    market=_market(req,book.term_cashflows,{c.curve_id:c.resolve(ASOF) for c in req.market.curves},
+                   overnight_coupons=book.overnight_coupons)
+    bindings=_bindings(req,book.term_cashflows,market,overnight_coupons=book.overnight_coupons)
+    with pytest.raises(ValueError,match="cannot drop native overnight"):
+        select_native_coupon_bindings(bindings,flows=bindings.cashflows)
+    with pytest.raises(ValueError,match="cannot drop native overnight"):
+        next(iter_native_coupon_local_amounts(bindings))

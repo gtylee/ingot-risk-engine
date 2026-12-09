@@ -217,6 +217,8 @@ def _require_bindings(plans, market, coupon_bindings):
         return
     from ingot.scenario_pricing.lgm_swap_paths import LgmCouponPathBindings
 
+    if isinstance(coupon_bindings,LgmCouponPathBindings):
+        coupon_bindings.require_term_only()
     if (not isinstance(coupon_bindings, LgmCouponPathBindings)
             or coupon_bindings.market is not market
             or coupon_bindings.cashflows != flows
