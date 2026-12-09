@@ -81,4 +81,3 @@ def reconstruct_initial_proxy(*, result, domain):
     )
     assert selected_model.name == model_table.iloc[0]["Model"]
     return selected_model, holdout_z, holdout_loss, verify_z, verify_loss
-
