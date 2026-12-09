@@ -11,6 +11,8 @@ import QuantLib as ql
 from ingot.market.ql_conventions import _day_counter, _period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.helper_pillars import HelperPillarPolicy, segment_policy
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market_builders.root_finding import solve_bisection
 from ingot.market_builders.tenor_basis import prepare_tenor_basis_quote
@@ -34,6 +36,8 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
             or spec.interpolation_method.casefold() != "loglinear"):
         raise ValueError("compounded tenor basis requires deposit/FRA then one basis segment")
     segment = basis[0]
+    if any(segment_policy(s) != HelperPillarPolicy() for s in spec.helper_segments):
+        raise ValueError("compounded tenor basis has unsupported special pillar policy")
     terms = segment.tenor_basis
     if (terms is None or not terms.spread_on_receive or terms.include_spread
             or terms.subperiod_coupon_type.casefold() != "compounding"
@@ -64,12 +68,7 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
     def curve(days, dfs, extrapolate=True):
         return DiscountCurveNodes.from_quantlib(days, dfs).to_quantlib(counter, extrapolate=extrapolate)
 
-    settings = ql.Settings.instance()
-    old_date = settings.evaluationDate
-    old_mode = ql.IborCoupon.usingAtParCoupons()
-    try:
-        settings.evaluationDate = asof_q
-        ql.IborCoupon.createAtParCoupons()
+    with source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons):
         by_quote = {item.quote_id: item for item in spec.quote_specs}
         products = sorted(((_period(by_quote[key].tenor), key) for key in segment.quote_ids if key in quotes),
                           key=lambda row: row[0])
@@ -104,6 +103,3 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
             discounts.append(exp(solved))
             pillars.append(HelperPillar(key, target, maturity.to_date(), quote, quote-target))
         return curve(dates, discounts, spec.extrapolate), tuple(pillars)
-    finally:
-        settings.evaluationDate = old_date
-        (ql.IborCoupon.createAtParCoupons if old_mode else ql.IborCoupon.createIndexedCoupons)()

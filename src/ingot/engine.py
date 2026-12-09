@@ -15,7 +15,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
-from ingot.capfloor import CapFloorMarket, price_capfloor, strip_normal_optionlets
+from ingot.capfloor import CapFloorMarket, price_capfloor, build_optionlet_market
 from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
 from ingot.adapters.ore_capfloor_vol import capfloor_calibration_specs
 from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
@@ -215,7 +215,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
         surfaces = {}
         provenance = {}
         for index, spec in calibration_specs.items():
-            market = strip_normal_optionlets(snapshot, built_market, spec)
+            market = build_optionlet_market(snapshot, built_market, spec)
             surfaces.update(market.surfaces)
             provenance.update(market.provenance)
         capfloor_market = CapFloorMarket(surfaces, provenance)

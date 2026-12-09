@@ -12,6 +12,7 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationRequestSet
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_swaption_config import swaption_source_quote_coordinates
 from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.market.ql_conventions import _bday, _day_counter, _period
 from ingot.market_types import ResolvedMarketRole
@@ -30,9 +31,12 @@ class CcsSwaptionSurface:
     max_abs_quote_residual: float
     source_sha256: tuple[tuple[str, str], ...]
     surface: ql.SwaptionVolatilityStructure
+    quote_tag: str | None = None
 
     def __post_init__(self) -> None:
         if (not self.reference or not self.curve_id or not self.qualifier
+                or (self.quote_tag is not None and (not self.quote_tag or "/" in self.quote_tag
+                                                    or any(c.isspace() for c in self.quote_tag)))
                 or not self.short_swap_index_base or not self.swap_index_base
                 or self.quote_type not in {"Normal", "Lognormal"}
                 or not self.quote_keys or len(self.quote_keys) != len(self.quote_values)
@@ -174,12 +178,7 @@ def _swaption_surface(
     if len(matches) != 1:
         raise ExposureCcsMarketError(f"selected swaption configuration {curve_id!r} is missing or duplicated")
     node = matches[0]
-    if _one(node, "Dimension").casefold() != "atm":
-        raise ExposureCcsMarketError(f"selected swaption surface {curve_id!r} is not ATM")
-    vol_type = _one(node, "VolatilityType")
-    qtype = {"normal": "RATE_NVOL", "lognormal": "RATE_LNVOL"}.get(vol_type.casefold())
-    if qtype is None:
-        raise ExposureCcsMarketError(f"unsupported swaption volatility type {vol_type!r}")
+    vol_type, qtype, quote_tag = swaption_source_quote_coordinates(node)
     short_index, long_index = _one(node, "ShortSwapIndexBase"), _one(node, "SwapIndexBase")
     qualifier = long_index.split("-", 1)[0].upper()
     if short_index.split("-", 1)[0].upper() != qualifier:
@@ -189,18 +188,21 @@ def _swaption_surface(
     if (not options or not swaps or len(options) != len(set(options))
             or len(swaps) != len(set(swaps))):
         raise ExposureCcsMarketError(f"swaption surface {curve_id!r} has empty or duplicate tenors")
-    keys = tuple(f"SWAPTION/{qtype}/{qualifier}/{expiry}/{term}/ATM"
-                 for expiry in options for term in swaps)
+    # GenericYieldVolatilityCurveConfig::quotes inserts QuoteTag immediately
+    # after the source qualifier. A tagged config cannot fall back to a
+    # legacy untagged quote even when both exist in market data.
+    prefix = f"SWAPTION/{qtype}/{qualifier}/" + (f"{quote_tag}/" if quote_tag else "")
+    keys = tuple(f"{prefix}{expiry}/{term}/ATM" for expiry in options for term in swaps)
     quotes = _market_quotes(market_file, asof, set(keys))
     calendar = _calendar(_one(node, "Calendar"))
     bdc = _bday(_one(node, "BusinessDayConvention"))
     dc = _day_counter(_one(node, "DayCounter"))
     matrix = [[ql.QuoteHandle(ql.SimpleQuote(quotes[
-        f"SWAPTION/{qtype}/{qualifier}/{expiry}/{term}/ATM"])) for term in swaps]
+        f"{prefix}{expiry}/{term}/ATM"])) for term in swaps]
         for expiry in options]
-    extrapolation = _one(node, "Extrapolation").casefold()
+    extrapolation = (_one(node, "Extrapolation", required=False) or "Flat").casefold()
     if extrapolation not in {"flat", "none"}:
-        raise ExposureCcsMarketError(f"unsupported swaption extrapolation {_one(node, 'Extrapolation')!r}")
+        raise ExposureCcsMarketError(f"unsupported swaption extrapolation {extrapolation!r}")
     surface = ql.SwaptionVolatilityMatrix(
         ql.Date.from_date(asof), calendar, bdc,
         [_period(value) for value in options], [_period(value) for value in swaps],
@@ -213,7 +215,7 @@ def _swaption_surface(
     for expiry in options:
         option_date = calendar.advance(ql.Date.from_date(asof), _period(expiry), bdc)
         for term in swaps:
-            key = f"SWAPTION/{qtype}/{qualifier}/{expiry}/{term}/ATM"
+            key = f"{prefix}{expiry}/{term}/ATM"
             residuals.append(float(surface.volatility(option_date, _period(term), 0.0)) - quotes[key])
     return CcsSwaptionSurface(
         reference=reference, curve_id=curve_id, qualifier=qualifier,
@@ -223,7 +225,7 @@ def _swaption_surface(
         max_abs_quote_residual=max(abs(value) for value in residuals),
         source_sha256=tuple((name, source_hashes[name])
                             for name in ("curveConfigFile", "marketDataFile")),
-        surface=surface,
+        surface=surface, quote_tag=quote_tag,
     )
 
 

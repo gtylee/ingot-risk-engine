@@ -8,7 +8,7 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_index_inputs import resolve_index_overrides
-from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections
+from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections, capfloor_calibration_specs
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
@@ -131,8 +131,27 @@ def load_market_snapshot(request: RunRequest, *,
     """
     pricing, discounts, forwards, spot_refs = _selected_mappings(
         request, risk_factor_keys=risk_factor_keys)
-    selected_curves = set(discounts.values()) | set(forwards.values())
+    capfloor_specs = capfloor_calibration_specs(request)
+    stripping = {index: spec.stripping_discount_reference.rsplit("/",1)[-1]
+                 for index,spec in capfloor_specs.items()}
+    selected_curves = set(discounts.values()) | set(forwards.values()) | set(stripping.values())
     curve_specs = resolve_curve_specs(request, selected_curves)
+    # Cap/floor stripping is a raw source dependency, not a pricing curve
+    # alias. Include declared upstream discount dependencies before reading quotes.
+    selected_yields={ref for role_name in ("DiscountingCurves","IndexForwardingCurves","YieldCurves")
+                     for ref in pricing.objects[role_name].values.values()}
+    while stripping:
+        pending = {spec.discount_curve_id for spec in curve_specs.values()
+                   if spec.discount_curve_id is not None} - set(curve_specs)
+        if not pending:
+            break
+        resolved = resolve_curve_specs(request, pending)
+        if any(f"Yield/{spec.currency}/{cid}" not in selected_yields for cid,spec in resolved.items()):
+            raise UnsupportedInputError("cap/floor stripping upstream yield dependency is not selected in the source market")
+        curve_specs.update(resolved)
+    for index,curve_id in stripping.items():
+        if curve_specs[curve_id].currency != capfloor_specs[index].quote_currency:
+            raise UnsupportedInputError("cap/floor stripping curve currency differs from its source index")
     for currency, curve_id in discounts.items():
         if curve_specs[curve_id].currency != currency:
             raise UnsupportedInputError(
@@ -264,4 +283,4 @@ def load_market_snapshot(request: RunRequest, *,
     return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
                           parsed_curves, discounts, forwards, spots, pricing,
                           curve_specs, spot_refs, source_sha256, index_overrides,
-                          fx_spot_conventions, fixing_source.fixings)
+                          fx_spot_conventions, fixing_source.fixings, stripping)

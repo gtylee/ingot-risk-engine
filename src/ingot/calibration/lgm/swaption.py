@@ -10,10 +10,12 @@ import numpy as np
 from ingot.curve_views import curve_fingerprint
 from ingot.products.normal_option import bachelier_unit_value
 from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+from ingot.calibration.lgm.coupon_projection import projected_coupon_amount, resolve_overnight_coupons
 from ingot.scenario_identity import canonical_day_counter
 
 from ingot.calibration.lgm.types import (
-    FixedSchedule, FloatingCoupon, SwaptionConvention, SwaptionInstrument,
+    FixedSchedule, FloatingCoupon, OvernightFloatingCoupon, OvernightSwaptionConvention,
+    SwaptionConvention, SwaptionInstrument,
     SwaptionQuote, _conventions_for_basket,
 )
 
@@ -97,17 +99,26 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     profile = convention.profile
     if quote.expiry < asof: raise ValueError("expired swaption quote")
     if asof!=curve.reference_date: raise ValueError("instrument asof must equal the source curve reference date")
-    if projection_curve is not None and (projection_curve.reference_date!=asof or canonical_day_counter(projection_curve.day_counter)!=canonical_day_counter(curve.day_counter)):
-        raise ValueError("projection curve reference date or clock differs from discount curve")
+    if projection_curve is not None and projection_curve.reference_date!=asof:
+        raise ValueError("projection curve reference date differs from discount curve")
     source_digest=source_curve_digest(curve)
     frequency, day_count = convention.fixed_frequency, convention.fixed_day_count
-    _calendar_from_name(profile.calendar)  # Reject profile calendars outside the supported ORE subset.
-    index = _configured_ibor_index(profile)
+    overnight = isinstance(convention, OvernightSwaptionConvention)
+    if overnight:
+        from ingot.conventions.indices import make_overnight_index
+        index = make_overnight_index(profile.floating_index_name)
+        if index.currency().code() != profile.currency:
+            raise ValueError("overnight index currency differs from configured profile")
+    else:
+        _calendar_from_name(profile.calendar)  # Reject unsupported declared profile calendars.
+        index = _configured_ibor_index(profile)
+        if isinstance(index, ql.OvernightIndex):
+            raise ValueError("overnight index requires explicit overnight helper convention")
     # ORE's QuantLib SwaptionHelper builds both swap legs using the selected
     # Ibor index fixing calendar. The volatility-surface calendar is used to
     # resolve the option expiry in the quote parser.
     schedule_calendar = index.fixingCalendar()
-    freq = {"1Y": ql.Period(1, ql.Years), "6M": ql.Period(6, ql.Months), "3M": ql.Period(3, ql.Months)}.get(frequency.upper())
+    freq = {"1Y": ql.Period(1, ql.Years), "6M": ql.Period(6, ql.Months), "3M": ql.Period(3, ql.Months), "1M": ql.Period(1, ql.Months)}.get(frequency.upper())
     if freq is None: raise ValueError(f"unsupported fixed frequency {frequency!r}")
     bdc = {"FOLLOWING": ql.Following, "MODIFIEDFOLLOWING": ql.ModifiedFollowing, "UNADJUSTED": ql.Unadjusted}.get(convention.business_day_convention.replace(" ", "").upper())
     if bdc is None: raise ValueError(f"unsupported business day convention {convention.business_day_convention!r}")
@@ -129,12 +140,15 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     if not isfinite(p0) or abs(p0-1.0)>1e-10: raise ValueError("discount curve must be normalized to 1.0 on asof")
     if any(not isfinite(x) or x<=0 for x in (*payment_dfs,annuity)): raise ValueError("discount factors and annuity must be finite and positive")
     floating_periods={"1M":ql.Period(1,ql.Months),"3M":ql.Period(3,ql.Months),"6M":ql.Period(6,ql.Months),"12M":ql.Period(12,ql.Months)}
-    try: float_period=floating_periods[convention.floating_frequency.upper()]
-    except KeyError as exc: raise ValueError(f"unsupported floating frequency {convention.floating_frequency!r}") from exc
+    if overnight:
+        float_period = freq
+    else:
+        try: float_period=floating_periods[convention.floating_frequency.upper()]
+        except KeyError as exc: raise ValueError(f"unsupported floating frequency {convention.floating_frequency!r}") from exc
     float_bdc={"FOLLOWING":ql.Following,"MODIFIEDFOLLOWING":ql.ModifiedFollowing,"UNADJUSTED":ql.Unadjusted}.get(convention.floating_business_day_convention.replace(" ","").upper())
     payment_bdc={"FOLLOWING":ql.Following,"MODIFIEDFOLLOWING":ql.ModifiedFollowing,"UNADJUSTED":ql.Unadjusted}.get(convention.floating_payment_convention.replace(" ","").upper())
     if float_bdc is None or payment_bdc is None: raise ValueError("unsupported floating schedule convention")
-    if index.tenor()!=float_period: raise ValueError("floating index tenor does not match the declared frequency")
+    if not overnight and index.tenor()!=float_period: raise ValueError("floating index tenor does not match the declared frequency")
     index_day_count=_day_counter_key(index.dayCounter().name())
     declared_day_count=_day_counter_key(convention.floating_day_count)
     if (index.fixingDays()!=convention.floating_fixing_days
@@ -143,45 +157,47 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     if index.businessDayConvention()!=float_bdc or bdc!=index.businessDayConvention():
         raise ValueError("swap schedule business-day convention does not match the configured index")
     float_schedule=ql.Schedule(qdate(quote.swap_start),qdate(quote.swap_end),float_period,schedule_calendar,float_bdc,float_bdc,ql.DateGeneration.Forward,False)
-    float_leg=ql.IborLeg([1.0],float_schedule,index,paymentConvention=payment_bdc)
-    floating=[]
-    for cashflow in float_leg:
-        coupon=ql.as_floating_rate_coupon(cashflow)
-        fixing=pydate(coupon.fixingDate())
-        value, projected_end, projection_accrual = ql_ibor_coupon_projection_period(
-            index, coupon.fixingDate(), coupon.accrualEndDate(),
-            fixing_days=coupon.fixingDays(),
-            at_par=convention.coupon_projection == "at_par",
-        )
-        value_date=pydate(value)
-        index_maturity=pydate(index.maturityDate(value))
-        if fixing<quote.expiry: raise ValueError("swaption exercise follows a floating reset and would require fixing history")
-        index_accrual=float(index.dayCounter().yearFraction(value,index.maturityDate(value)))
-        floating.append(FloatingCoupon(pydate(coupon.accrualStartDate()),pydate(coupon.accrualEndDate()),fixing,value_date,index_maturity,pydate(cashflow.date()),float(coupon.accrualPeriod()),index_accrual,pydate(projected_end),projection_accrual))
+    if overnight:
+        floating = resolve_overnight_coupons(float_schedule, index, convention.averaging_method)
+    else:
+        float_leg=ql.IborLeg([1.0],float_schedule,index,paymentConvention=payment_bdc)
+        floating=[]
+        for cashflow in float_leg:
+            coupon=ql.as_floating_rate_coupon(cashflow)
+            fixing=pydate(coupon.fixingDate())
+            value, projected_end, projection_accrual = ql_ibor_coupon_projection_period(
+                index, coupon.fixingDate(), coupon.accrualEndDate(),
+                fixing_days=coupon.fixingDays(),
+                at_par=convention.coupon_projection == "at_par",
+            )
+            value_date=pydate(value)
+            index_maturity=pydate(index.maturityDate(value))
+            if fixing<quote.expiry: raise ValueError("swaption exercise follows a floating reset and would require fixing history")
+            index_accrual=float(index.dayCounter().yearFraction(value,index.maturityDate(value)))
+            floating.append(FloatingCoupon(pydate(coupon.accrualStartDate()),pydate(coupon.accrualEndDate()),fixing,value_date,index_maturity,pydate(cashflow.date()),float(coupon.accrualPeriod()),index_accrual,pydate(projected_end),projection_accrual))
     if not floating: raise ValueError("resolved floating schedule is empty")
-    float_pv=0.0
+    # Same-curve and explicit projection use the SAME resolved coupon
+    # convention, including indexed or at-par stub forecast dates. The
+    # projection/discount clocks may differ: each curve is queried by date.
+    projection=curve if projection_curve is None else projection_curve
+    projection_p0=_discount_date(projection,asof)
+    if not isfinite(projection_p0) or abs(projection_p0-1.0)>1e-10:
+        raise ValueError("projection curve must be normalized to 1.0 on asof")
     projected_float_pv=0.0
     for coupon in floating:
-        p_value=_discount_date(curve,coupon.value_date)
-        # Euribor forecasts from the fixing value date to the index maturity;
-        # the resulting fixing is applied over the coupon's contractual
-        # accrual, which can differ for adjusted irregular periods.
-        p_maturity=_discount_date(curve,coupon.index_maturity_date)
-        projection=projection_curve or curve
-        p_projected_value=_discount_date(projection,coupon.value_date)
-        p_projected_maturity=_discount_date(projection,coupon.projection_maturity_date)
-        p_coupon_end=_discount_date(curve,coupon.accrual_end)
         p_payment=_discount_date(curve,coupon.payment_date)
-        if any(not isfinite(x) or x<=0 for x in (p_value,p_maturity,p_coupon_end,p_payment)):
-            raise ValueError("floating schedule discount factors must be finite and positive")
-        # The resolved swap index forward uses the coupon accrual end for its
-        # par rate. Keep the index's own value/maturity projection separately
-        # for conditional LGM coupon cashflows (including adjusted stubs).
-        contract_fwd=(p_value/p_coupon_end-1.0)/coupon.coupon_accrual
-        index_fwd=(p_projected_value/p_projected_maturity-1.0)/coupon.projection_accrual
-        float_pv += (contract_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
-        projected_float_pv += (index_fwd*coupon.coupon_accrual+coupon.spread*coupon.coupon_accrual)*p_payment
-    forward=(projected_float_pv if projection_curve is not None else float_pv)/annuity
+        if isinstance(coupon, OvernightFloatingCoupon):
+            if not isfinite(p_payment) or p_payment <= 0:
+                raise ValueError("floating payment discount must be finite and positive")
+            projected_float_pv += projected_coupon_amount(coupon, projection) * p_payment
+        else:
+            p_value=_discount_date(projection,coupon.value_date)
+            p_maturity=_discount_date(projection,coupon.projection_maturity_date)
+            if any(not isfinite(x) or x<=0 for x in (p_value,p_maturity,p_payment)):
+                raise ValueError("floating schedule discount factors must be finite and positive")
+            index_fwd=(p_value/p_maturity-1.0)/coupon.projection_accrual
+            projected_float_pv+=(index_fwd+coupon.spread)*coupon.coupon_accrual*p_payment
+    forward=projected_float_pv/annuity
     if quote.strike is not None and convention.smile_policy == "atm_only" and abs(quote.strike-forward)>1e-12:
         raise ValueError("numeric strike against an ATM volatility requires smile_policy='flat_normal'")
     if quote.strike is None: quote=replace(quote,strike=forward)
@@ -193,7 +209,8 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
     quote_basis = 360.0 if quote.volatility_day_counter == "ACT/360" else 365.0
     quote_expiry_time = (quote.expiry-volatility_reference_date).days/quote_basis
     target = bachelier_price(forward, quote.strike, quote.normal_volatility, quote_expiry_time, annuity, quote.payer)
-    float_dates={d for c in floating for d in (c.fixing_date,c.value_date,c.index_maturity_date,c.projection_maturity_date,c.payment_date,c.accrual_start,c.accrual_end)}
+    float_dates={d for c in floating for d in (c.fixing_date,c.value_date,c.projection_maturity_date,c.payment_date,c.accrual_start,c.accrual_end)}
+    float_dates.update(c.index_maturity_date for c in floating if isinstance(c, FloatingCoupon))
     curve_dates=tuple(sorted({asof,quote.expiry,quote.swap_start,quote.swap_end,*pays,*float_dates}))
     curve_discounts=tuple(_discount_date(curve,d) for d in curve_dates)
     projection_discounts=tuple(_discount_date(projection_curve,d) for d in curve_dates) if projection_curve is not None else ()
@@ -202,7 +219,7 @@ def compile_instrument(quote: SwaptionQuote, asof: date, curve: DateDiscountCurv
                               curve_dates=curve_dates,curve_discounts=curve_discounts,schedule=fs,
                               floating_schedule=tuple(floating),expiry_time=expiry_time,quote_expiry_time=quote_expiry_time,
                               volatility_reference_date=volatility_reference_date,volatility_day_counter=quote.volatility_day_counter,annuity=annuity,
-                              forward=forward,projection_forward=projected_float_pv/annuity,target_price=target,
+                              forward=forward,projection_forward=forward,target_price=target,
                               projection_curve_digest=source_curve_digest(projection_curve) if projection_curve is not None else None,
                               projection_discounts=projection_discounts)
 

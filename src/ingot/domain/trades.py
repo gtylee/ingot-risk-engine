@@ -169,6 +169,7 @@ class CapFloorTrade:
     index_day_count: str
     fixing_days: int = 2
     fixing_days_explicit: bool = True
+    in_arrears: bool = False
 
     def __post_init__(self) -> None:
         for name in ("trade_id", "counterparty", "netting_set", "index", "index_period",
@@ -193,6 +194,8 @@ class CapFloorTrade:
             raise ValueError("end must be after start")
         if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
             raise ValueError("fixing_days must be a non-negative integer")
+        if type(self.in_arrears) is not bool:
+            raise ValueError("cap/floor in_arrears must be explicit bool")
         if not isinstance(self.fixing_days_explicit, bool):
             raise ValueError("fixing_days_explicit must be bool")
 

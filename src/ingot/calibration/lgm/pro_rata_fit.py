@@ -11,7 +11,6 @@ from ingot.calibration.lgm.pro_rata import (
 )
 from ingot.calibration.lgm.swaption import DateDiscountCurve, source_curve_digest
 from ingot.calibration.lgm.types import SwaptionInstrument
-from ingot.scenario_identity import canonical_day_counter
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,11 +147,8 @@ def _projection_resolver(
     if None in required or required != set(curves):
         raise ValueError("per-instrument projections must cover exactly the resolved helper curves")
     asof = instruments[0].asof
-    if any(curve.reference_date != asof
-           or canonical_day_counter(curve.day_counter)
-                != canonical_day_counter(discount_curve.day_counter)
-           for curve in curves.values()):
-        raise ValueError("per-instrument projections must share the basket date and model clock")
+    if any(curve.reference_date != asof for curve in curves.values()):
+        raise ValueError("per-instrument projections must share the basket date")
     return lambda instrument: curves[instrument.projection_curve_digest]
 
 

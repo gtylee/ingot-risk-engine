@@ -86,7 +86,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids)
     try:
         validate_pricing_engines(setup, input_dir,
-                                 {"CapFloor" if isinstance(t, CapFloorTrade) else
+                                 {("CapFlooredOvernightIndexedCouponLeg" if t.in_arrears else "CapFloor")
+                                  if isinstance(t, CapFloorTrade) else
                                   "FxForward" if isinstance(t, FXForward) else type(t).__name__
                                   for t in portfolio})
     except UnsupportedRunConfiguration as exc:

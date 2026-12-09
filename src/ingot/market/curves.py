@@ -13,8 +13,17 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.direct_zero_curve import build_direct_zero_curve
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
+from ingot.market_builders.helper_pillars import select_typed_helper_rows
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
+from ingot.market_builders.term_helper import build_term_fra_helper, build_term_swap_helper
+from ingot.market_builders.subperiod_swap_curve import has_subperiod_swap
+from ingot.market_builders.future_helper import (
+    build_source_future_helper, source_future_history, verify_source_future_prices,
+)
+from ingot.market_builders.ois_helper import build_ois_rate_helper
+from ingot.market_builders.average_ois_curve import build_average_ois_curve, conventional_prefix
 from ingot.conventions.indices import (IndexOverrideSpec, make_index,
-                                       make_overnight_index, resolve_index)
+                                       resolve_index)
 from ingot.market_types import SelectedCurveSpec
 from .ql_conventions import _bday, _calendar, _date, _day_counter, _period, _source_calendar
 
@@ -54,14 +63,9 @@ def _make_helper_curve(asof: date, spec: SelectedCurveSpec,
                        quote_values: Mapping[str, float], *,
                        dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None
                        ) -> ql.YieldTermStructure:
-    settings = ql.Settings.instance()
-    previous_evaluation_date = settings.evaluationDate
-    settings.evaluationDate = _date(asof)
-    try:
-        return _build_helper_curve(asof, spec, quote_values,
-                                   dependency_curves=dependency_curves)
-    finally:
-        settings.evaluationDate = previous_evaluation_date
+    with (source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons),
+          source_future_history(asof, spec, quote_values)):
+        return _build_helper_curve(asof, spec, quote_values, dependency_curves=dependency_curves)
 
 
 def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
@@ -70,6 +74,13 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                         dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None):
     """Build resolved deposit/OIS/FRA/swap helpers from selected market terms."""
     curve_id = spec.curve_id
+    if has_subperiod_swap(spec):
+        from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+        selected_quotes = {item.quote_id: quote_values[item.quote_id]
+                           for item in spec.quote_specs if item.quote_id in quote_values}
+        closure = build_helper_curve_with_cashflows(asof, spec, selected_quotes,
+                                                   dependency_curves=dependency_curves)
+        return (closure.curve, closure.pillars) if with_evidence else closure.curve
     if (spec.interpolation_method.strip().lower() != "loglinear"
             or spec.interpolation_variable.strip().lower() != "discount"):
         raise UnsupportedInputError(
@@ -77,6 +88,18 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
             f"{spec.interpolation_method} interpolation")
     if not spec.helper_segments:
         raise UnsupportedInputError(f"curve {curve_id!r} has no resolved helper segment definitions")
+    if any(segment.segment_type == "Average OIS" for segment in spec.helper_segments):
+        prefix = conventional_prefix(spec)
+        prefix_curve, prefix_pillars = None, ()
+        if prefix is not None:
+            selected = {quote.quote_id for quote in prefix.quote_specs}
+            prefix_curve, prefix_pillars = _build_helper_curve(
+                asof, prefix, {key:value for key,value in quote_values.items() if key in selected},
+                with_evidence=True, dependency_curves=dependency_curves)
+        result = build_average_ois_curve(
+            asof,spec,quote_values,dict(dependency_curves or {}),
+            prefix_curve=prefix_curve,prefix_pillars=prefix_pillars)
+        return (result.curve,result.pillars) if with_evidence else result.curve
     quote_specs = {item.quote_id: item for item in spec.quote_specs}
     helpers = []
     helper_quotes: list[tuple[str, float, ql.RateHelper]] = []
@@ -86,7 +109,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
     discount_handle = ql.YieldTermStructureHandle()
     has_swap_helper = any(segment.segment_type == "Swap" for segment in spec.helper_segments)
     if has_swap_helper and spec.discount_curve_id == curve_id:
-        discount_handle = forward_curve
+        discount_handle = ql.YieldTermStructureHandle()
     elif has_swap_helper:
         if not spec.discount_curve_id:
             raise UnsupportedInputError(
@@ -157,6 +180,14 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                 helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
                 continue
 
+            if segment.segment_type == "Future" and segment.future is not None:
+                helper, _ = build_source_future_helper(
+                    spec, segment, quote_spec, float(quote_values[quote_id]), forward_curve, asof)
+                if helper is not None:
+                    helpers.append(helper)
+                    helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
+                continue
+
             if segment.segment_type == "FRA" and segment.fra is not None:
                 if not quote_spec.forward_start_tenor or not quote_spec.index_tenor:
                     raise UnsupportedInputError(
@@ -169,12 +200,14 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                 if start.units() not in {ql.Months, ql.Years} or start.length() <= 0:
                     raise UnsupportedInputError(
                         f"FRA quote {quote_id!r} has an unsupported start tenor")
-                helper = ql.FraRateHelper(quote, start, index)
+                helper = build_term_fra_helper(quote, start, index, pillar_choice=segment.pillar_choice)
                 helpers.append(helper)
                 helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
                 continue
 
             if segment.segment_type == "Swap" and segment.swap is not None:
+                if segment.projection_curve not in {None, spec.curve_id}:
+                    raise UnsupportedInputError("term swap helper cannot solve an external projection curve")
                 if quote_spec.settlement_days is None or not quote_spec.index_tenor:
                     raise UnsupportedInputError(
                         f"swap quote {quote_id!r} lacks resolved settlement or index tenor")
@@ -185,23 +218,9 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                 if not spec.discount_curve_id:
                     raise UnsupportedInputError(
                         f"swap curve {curve_id!r} has no resolved discount dependency")
-                frequency = {
-                    "annual": ql.Annual,
-                    "semiannual": ql.Semiannual,
-                    "quarterly": ql.Quarterly,
-                    "monthly": ql.Monthly,
-                }.get(segment.swap.fixed_frequency.strip().lower())
-                if frequency is None:
-                    raise UnsupportedInputError(
-                        f"unsupported swap fixed frequency {segment.swap.fixed_frequency!r}")
-                calendar = _source_calendar(segment.swap.fixed_calendar)
-                assert calendar is not None
-                helper = ql.SwapRateHelper(
-                    quote, period, calendar, frequency,
-                    _bday(segment.swap.fixed_convention),
-                    _day_counter(segment.swap.fixed_day_counter), index,
-                    ql.QuoteHandle(), ql.Period(0, ql.Days), discount_handle,
-                    quote_spec.settlement_days)
+                helper = build_term_swap_helper(
+                    quote, period, index, discount_handle, segment.swap,
+                    pillar_choice=segment.pillar_choice, at_par_coupons=spec.at_par_coupons)
                 helpers.append(helper)
                 helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
                 continue
@@ -209,56 +228,20 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
             if segment.segment_type != "OIS" or segment.ois is None:
                 raise UnsupportedInputError(
                     f"curve {curve_id!r} has an unsupported resolved helper segment")
-            terms = segment.ois
-            try:
-                index_id = resolve_index(terms.index_name).name
-            except ValueError as exc:
-                raise UnsupportedInputError(
-                    f"unsupported OIS index {terms.index_name!r} in "
-                    f"convention {terms.identifier!r}: {exc}") from exc
-            if index_id not in index_cache:
-                try:
-                    index_cache[index_id] = make_overnight_index(
-                        terms.index_name, override=spec.index_overrides.get(index_id))
-                except ValueError as exc:
-                    raise UnsupportedInputError(
-                        f"unsupported OIS index {terms.index_name!r} in "
-                        f"convention {terms.identifier!r}: {exc}") from exc
-            index = index_cache[index_id]
-            frequency = {
-                "annual": ql.Annual,
-                "semiannual": ql.Semiannual,
-                "quarterly": ql.Quarterly,
-                "monthly": ql.Monthly,
-            }.get(terms.payment_frequency.strip().lower())
-            if frequency is None:
-                raise UnsupportedInputError(
-                    f"unsupported OIS payment frequency {terms.payment_frequency!r}")
-            rule = {
-                "backward": ql.DateGeneration.Backward,
-                "forward": ql.DateGeneration.Forward,
-            }.get(terms.rule.strip().lower())
-            if rule is None:
-                raise UnsupportedInputError(f"unsupported OIS schedule rule {terms.rule!r}")
-            fixed_calendar = _source_calendar(
-                terms.fixed_calendar, fallback=index.fixingCalendar())
-            payment_calendar = _source_calendar(terms.payment_calendar)
-            helper_args = {
-                "paymentLag": terms.payment_lag,
-                "paymentConvention": _bday(terms.payment_convention),
-                "paymentFrequency": frequency,
-                "endOfMonth": terms.end_of_month,
-                "fixedCalendar": fixed_calendar,
-                "convention": _bday(terms.fixed_convention),
-                "fixedDayCount": _day_counter(terms.fixed_day_counter),
-                "rule": rule,
-            }
-            if payment_calendar is not None:
-                helper_args["paymentCalendar"] = payment_calendar
-            helper = ql.OISRateHelper(terms.spot_lag, period, quote, index, **helper_args)
+            helper, _ = build_ois_rate_helper(
+                segment.ois, period, quote, asof=asof,
+                curve_id=curve_id, currency=spec.currency,
+                projection_curve_id=segment.projection_curve,
+                discount_curve_id=spec.discount_curve_id,
+                dependency_curves=dependencies,
+                index_overrides=spec.index_overrides,
+                pillar_choice=segment.pillar_choice,
+            )
             helpers.append(helper)
             helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
 
+    helper_quotes = select_typed_helper_rows(spec.helper_segments, helper_quotes)
+    helpers = [row[2] for row in helper_quotes]
     if not helpers:
         raise UnsupportedInputError(
             f"curve {curve_id} has no available supported bootstrap quotes")
@@ -269,14 +252,14 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
     if any(segment.segment_type in {"FRA", "Swap"} for segment in spec.helper_segments):
         forward_curve.linkTo(curve)
     curve.discount(curve.maxDate())
+    verify_source_future_prices(asof, spec, curve, helper_quotes)
     if with_evidence:
         evidence_rows = []
         for quote_id, quote, helper in helper_quotes:
             implied = float(helper.impliedQuote())
             evidence_rows.append(HelperPillar(
                 quote_id, quote,
-                date(helper.latestDate().year(), helper.latestDate().month(),
-                     helper.latestDate().dayOfMonth()),
+                helper.pillarDate().to_date(),
                 implied, implied - quote))
         evidence = tuple(evidence_rows)
         if any(abs(item.residual) > 1e-8 for item in evidence):
@@ -296,16 +279,12 @@ def build_helper_curve_with_evidence(
     dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Return fixed calibrated nodes and independently repriced helper evidence."""
-    settings = ql.Settings.instance()
-    previous = settings.evaluationDate
-    settings.evaluationDate = _date(asof)
-    try:
+    with (source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons),
+          source_future_history(asof, spec, quote_values)):
         result = _build_helper_curve(asof, spec, quote_values, with_evidence=True,
                                      dependency_curves=dependency_curves)
         assert isinstance(result, tuple)
         return result
-    finally:
-        settings.evaluationDate = previous
 
 
 def _make_curve(asof: date, spec: SelectedCurveSpec,

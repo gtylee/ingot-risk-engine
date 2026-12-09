@@ -1,11 +1,13 @@
 # INGOT notebook journey
 
-Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer.
+Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression**.
 
 | Notebook | Question and output | Evidence status |
 |---|---|---|
 | `12_native_swap_portfolio_xva_and_risk.ipynb` | How do typed deposit/swap quotes become a curve graph, a two-swap portfolio, common paths, netted exposure, CVA/DVA and 1bp raw-quote risk? | Synthetic native demonstration with cashflow, deflation, independent survival integration and bump-reprice checks. |
 | `13_native_mixed_portfolio_pricing.ipynb` | How do fixed/FRN, callable, convertible and equity contracts reuse one typed market while retaining different result types? | Deterministic standalone reconciliation, independent Black formula and callable economics; convertible lattice convergence. Non-swap scenario/risk is explicitly rejected. |
+| [14_native_cpu_aad_and_xva.ipynb](14_native_cpu_aad_and_xva.ipynb) | How do we differentiate a swap NPV, mixed-currency portfolio XVA and a physical model parameter? | Synthetic, CPU float64 AAD; separate market/model risk, independent common-random-number bumps, explicit supported-scope limits. Requires optional Torch. |
+| [15_exact_portfolio_compression.ipynb](15_exact_portfolio_compression.ipynb) | How can repeated swap cashflows share calculation work without changing legal netting or economic exposure? | Synthetic exact linear aggregation, uncompressed native repricing comparison and per-trade drilldown. Net-only/static credit scope; no active CSA, nonlinear products or compressed AAD claim. |
 | `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
 | `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Bounded curve and EUR cap/floor evidence; not every market configuration is accepted. |
 | `06_xml_sensitivity_and_streams.ipynb` | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
@@ -19,9 +21,9 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 
 ## Next: explicit AAD or large net-only XVA
 
-The 13 lessons teach the ordinary calculation and component contracts.
-The current optional AAD and compressed net-only APIs have separately
-runnable examples:
+Lessons 01–13 teach the ordinary calculation and component contracts.
+Lessons 14 and 15 explain the optional AAD and compressed net-only APIs;
+the same ideas also have separately runnable command-line examples:
 
 - [Native float64 AAD](../examples/native_python_aad.py): install the
   optional `.[aad]` extra, or pass `--numpy-only` to demonstrate the common
@@ -39,7 +41,7 @@ ordinary native Python and XML workflows do not require that old project.
 
 Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
 
-From the repository root, run the self-contained native and core lessons in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root.
+From the repository root, run the self-contained native and core lessons (including compression in 15) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
 
 ```sh
 RUN_DIR=$(mktemp -d /tmp/ingot-notebook-run.XXXXXX)
@@ -57,11 +59,14 @@ output = Path(os.environ["RUN_DIR"])
 names = [
     "12_native_swap_portfolio_xva_and_risk",
     "13_native_mixed_portfolio_pricing",
+    "15_exact_portfolio_compression",
     "01_raw_ore_pricing", "02_market_curves_and_optionlets",
     "06_xml_sensitivity_and_streams", "03_lgm_simulation",
     "07_calibrated_eur_swap_xva", "11_csa_margin_and_closeout",
     "04_synthetic_exposure_xva", "05_fx_model_clock_and_carry",
 ]
+if os.environ.get("INGOT_NOTEBOOK_AAD") == "1":
+    names += ["14_native_cpu_aad_and_xva"]
 if os.environ.get("INGOT_EXPOSURE_INPUT"):
     names += ["08_raw_exposure_capfloor", "09_resettable_ccs_cashflows"]
 if all(os.environ.get(key) for key in (

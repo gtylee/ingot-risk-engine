@@ -69,7 +69,8 @@ def _term_factory(family: str, tenor: str) -> IndexFactory:
 
 
 _TERM_TENORS = {
-    "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "4M", "5M", "6M",
+                               "7M", "8M", "9M", "10M", "11M", "12M", "1Y"}),
     "GBP-LIBOR": frozenset({"1W", "2W", "1M", "2M", "3M", "6M", "9M", "12M"}),
     "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "CHF-LIBOR": frozenset({"1W", "2W", "3W", "1M", "2M", "3M", "6M", "12M"}),
@@ -84,6 +85,11 @@ _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     "GBP-SONIA": lambda handle: ql.Sonia(handle),
     "USD-SOFR": lambda handle: ql.Sofr(handle),
     "USD-FEDFUNDS": lambda handle: ql.FedFunds(handle),
+    # QuantExt PrimeIndex: zero settlement, Federal Reserve calendar, ACT/360.
+    "USD-PRIME": lambda handle: ql.OvernightIndex(
+        "Prime", 0, ql.USDCurrency(), ql.UnitedStates(ql.UnitedStates.FederalReserve),
+        ql.Actual360(), handle,
+    ),
     # Pinned QuantExt CHFTois: one settlement day, Switzerland, Actual/360.
     "CHF-TOIS": lambda handle: ql.OvernightIndex(
         "CHF-TOIS", 1, ql.CHFCurrency(), ql.Switzerland(), ql.Actual360(), handle,

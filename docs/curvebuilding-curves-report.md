@@ -93,3 +93,110 @@ The exact end-to-end CLI native regression is opt-in:
 ```sh
 INGOT_NATIVE_ORACLE=1 pytest -q tests/integration/test_native_curvebuilding_curves.py
 ```
+
+## DiscountRatio source-clock correction (9 December 2026)
+
+Native `QuantExt::DiscountRatioModifiedCurve` inherits its **base** curve's
+reference date, day counter, calendar and settlement convention. Its
+`discountImpl(t)` is `D_base(t) * D_numerator(t) / D_denominator(t)`, where
+each dependency receives the same *numeric* time. It does not query the same
+calendar date on each dependency. For example, base/denominator Actual/365
+and a numerator Actual/360 produce discount 0.8185513249057705 at 2 January
+2029 for flat continuous rates 3%, 5%, 4%, respectively (as-of 2 January
+2024); the calendar-date product was 0.815710957532.
+
+The generic builder composes QuantLib continuous zero-yield structures as
+base + numerator − denominator. That identity preserves the dependencies'
+original interpolation, including knots at fractional base-clock days and
+different reference dates, rather than inserting sampled dates into a
+log-linear curve. The input binding receipt records each configured role,
+curve reference, reference date, clock and available numeric knot times.
+QuantLib's composite forces underlying extrapolation, so the supported
+contract requires all three dependencies already allow extrapolation; a
+changed source range policy also fails closed. The composite's `maxDate`
+inspector reflects the base horizon, not ORE's sentinel maximum calendar
+date; no inference about persisted nodes or economic horizon is made from it.
+The existing isolated raw-worker transport retains exact dated node
+arithmetic only for its known jump-free log-linear aligned clocks, and
+rejects misaligned knots or other interpolation types.
+
+Independent native source probe
+`tests/integration/native_probes/discount_ratio_clock.cpp` was compiled
+against the actual native QuantExt and QuantLib libraries of ORE
+`bf423b2bfe863914618ff8062a28c58038a0d0ab` (C++ QuantLib 1.41) and compared
+with INGOT QuantLib Python 1.44. The flat-rate case is exact at binary64
+precision; across 436 values including unequal curve anchor dates,
+staggered numeric knot times, dense date sampling and extrapolation, the
+maximum absolute discount factor residual is **4.44e−16**. The native
+probe executable SHA-256 is
+`33d38799092e4efab8c3d0ec391f64668262eb6185c27dfb327a91fea198fe31`;
+its generated CSV SHA-256 is
+`24ba1a1ccbf37e6c796d28707e452e64c994c75f64d4f24a84e445c629cc9e2f`.
+The executable and its output remain independent scratch evidence, not
+runtime dependencies. The regular Python test module covers the same
+numerical identity plus live handles, non-extrapolating failure, exact
+aligned transport and nonlinear interpolation without resampling.
+
+## Secondary dependency clocks and native BMA helper alternatives
+
+Transporting a secondary dependency to the isolated worker preserves its
+actual registered day counter, original log-linear discount knots and
+extrapolation flag. The worker must echo the exact supplied typed source
+coordinates. Only fixed, owned, jump-free discount-node snapshots are
+transported this way; arbitrary native curves, jumps and nonlinear
+interpolation fail closed rather than being reconstructed as A365. This
+also applies to the reference curves used by configured zero spreads.
+
+For SIFMA BMA calibration, distinct externally selected discount and
+reference-index projection curves remain distinct. If the source omits the
+external discount ID, the native helper uses the selected reference-index
+curve. The supported target curve is the source's A365/log-linear discount
+bootstrap with LastRelevantDate pillars and continuous-forward extrapolation.
+Other target interpolation, clock, pillar or extrapolation modes fail
+closed. The last relevant term-index date is the actual coupon's fixing
+period end, not the bare index maturity applied to a fixing date.
+
+The extended helper resolves a named registered USD term or overnight
+reference index, source settlement lag, payment period and payment
+calendar/convention/lag. For overnight reference indices, it also retains
+the native end-of-month policy and the source's exact
+`OvernightLockouDays` field spelling (including its missing “t”).
+QuantLib-Python 1.44 exposes only its legacy `BMASwap` constructor; the
+implementation reuses its weekly-average BMA coupon valuation and creates
+the modern reference leg using QuantLib's existing `IborLeg` or
+`OvernightLeg`. It solves the ratio of discounted legs using the existing
+QuantLib scalar bootstrap. No new BMA coupon model is introduced.
+
+There is a source-specific distinction: the pinned native extended
+`BMASwapRateHelper` constructor in
+`QuantLib/ql/termstructures/yield/ratehelpers.cpp` initializes its BMA payment
+convention to Following and lag to zero, irrespective of the requested
+parameters. `AverageBMALeg` also advances its schedule calendar, rather
+than the supplied alternate payment calendar. The helper reproduces this
+actual calibration behavior, and the source binding receipt distinguishes
+requested from effective BMA payment terms. It does not assert that traded
+municipal swaps ignore their explicit payment terms.
+
+A fresh independent compiled source probe
+`tests/integration/native_probes/bma_ratio_conventions.cpp` uses the
+pinned ORE QuantLib C++ 1.41 `BMASwapRateHelper`: distinct A365 external
+discount and A360 projection curves; BMA settlement one or four business
+days; index settlement five business days; 6M index payments, index payment
+lag two; requested BMA lag three and alternate payment calendar; named
+LIBOR-3M or SOFR with two-day overnight lockout. The actual native
+cashflow ledger confirms the zero effective BMA lag. The source-worker
+regressions use the native default one-day BMA settlement and independently
+specified raw XML, quotes and fixings. All three native pillar dates match
+each new book exactly; maximum discount factor residual is
+**1.752e−13** (term) and **1.501e−13** (overnight). Maximum computed ratio
+quote residuals are 2.436e−12 and 2.077e−12, respectively. Original BMA
+and CurveBuilding report regressions retain their earlier numerical bounds.
+
+The independent executable SHA-256 is
+`ff2c1e97f1dddb7d8aab1033c4c6924cbae0cd151afbeb41efe2f66140c92810`;
+its generated knot CSV SHA-256 is
+`c7899ab17824f1bc31944e99bed5034958defa5860309d72d2e12aede9a2a575`
+and detailed coupon ledger SHA-256 is
+`45c0895580d378753dd6938ad9532831dae010269ebf85b8ebe62f2b9faa57a9`.
+These are independent source-convention tests, not pricing/XVA support for
+every municipal product or a general native overnight basis calibration.

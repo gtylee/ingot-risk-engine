@@ -19,7 +19,7 @@ from ingot.adapters.model_inputs.cross_asset import (
     OreSimulationModelInput,
 )
 from ingot.adapters.model_inputs.calibration_request_types import (
-    CalibrationClock,
+    CalibrationClock, CalibrationCoordinate, CalibrationDateSpec,
     CalibrationParameterRequest,
     CalibrationRequestSet,
     CalibrationTargetRequest,
@@ -128,29 +128,36 @@ def _add_period(asof: date, period: PeriodSpec) -> date:
     return date(result.year(), int(result.month()), result.dayOfMonth())
 
 
-def _knot_expiry_candidates(asof: date, expiries: tuple[PeriodSpec, ...]
-                            ) -> tuple[PeriodSpec, ...]:
+def _knot_expiry_candidates(asof: date, expiries: tuple[CalibrationCoordinate, ...],
+                            *, allow_single: bool = False) -> tuple[CalibrationCoordinate, ...]:
     """Order and deduplicate source tenors before excluding the final knot.
 
     The selected volatility surface and discount curve still determine the
     actual helper date and model time, so these remain source-tenor candidates.
     """
-    ordered: list[tuple[date, PeriodSpec]] = []
-    seen_dates: set[date] = set()
-    for period in sorted(expiries, key=lambda item: _add_period(asof, item)):
-        expiry_date = _add_period(asof, period)
-        if expiry_date not in seen_dates:
-            seen_dates.add(expiry_date)
+    def candidate_date(item: CalibrationCoordinate) -> date:
+        return item.date if isinstance(item, CalibrationDateSpec) else _add_period(asof, item)
+
+    ordered: list[tuple[date, CalibrationCoordinate]] = []
+    # Exact dates and tenor-derived dates can coincide before calendar
+    # adjustment but resolve to different helper exercises. Do not collapse
+    # those source coordinate types before resolving the market calendar.
+    seen_dates: set[tuple[type, date]] = set()
+    for period in sorted(expiries, key=candidate_date):
+        expiry_date = candidate_date(period)
+        key = (type(period), expiry_date)
+        if key not in seen_dates:
+            seen_dates.add(key)
             ordered.append((expiry_date, period))
     candidates = tuple(period for _, period in ordered[:-1])
-    if not candidates:
+    if not candidates and not (allow_single and len(expiries) == 1):
         raise ValueError("active ORE calibration needs at least two distinct expiry dates")
     return candidates
 
 
 def _parameter(config: OreComponentConfiguration | OreFxConfiguration,
                name: Literal["Volatility", "Reversion", "Sigma"],
-               *, asof: date, time_basis: str, knot_expiries: tuple[PeriodSpec, ...]
+               *, asof: date, time_basis: str, knot_expiries: tuple[CalibrationCoordinate, ...]
                ) -> CalibrationParameterRequest | None:
     prefix = "Sigma" if name == "Sigma" else name
     if not _bool_field(config, f"{prefix}/Calibrate"):
@@ -165,13 +172,33 @@ def _parameter(config: OreComponentConfiguration | OreFxConfiguration,
     configured_grid = _number_list(config, f"{prefix}/TimeGrid", required=False)
     # ORE LgmBuilder/FxBsBuilder replace this configured grid with distinct
     # target expiry times except the last one during piecewise bootstrapping.
-    knot_candidates = _knot_expiry_candidates(asof, knot_expiries)
+    knot_candidates = _knot_expiry_candidates(
+        asof, knot_expiries, allow_single=name != "Sigma")
     return CalibrationParameterRequest(
         name, parameter_type, calibration_type, initial_values, configured_grid,
         knot_candidates,
         "sorted distinct helper expiry times excluding the latest; market dates/times resolve later",
         time_basis,
     )
+
+
+def _ir_coordinate(value: str) -> CalibrationCoordinate:
+    if value[-1:].upper() in {"D", "W", "M", "Y"}:
+        return parse_period(value)
+    try:
+        # ORE permits date strings; accept unambiguous ISO exact dates here.
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"unsupported IR calibration date or period {value!r}") from exc
+    return CalibrationDateSpec(parsed, value)
+
+
+def _ir_expiry_rule(expiry: CalibrationCoordinate, term: CalibrationCoordinate) -> str:
+    if isinstance(expiry, CalibrationDateSpec):
+        return "exact source expiry date; surface queried at that date"
+    if isinstance(term, CalibrationDateSpec):
+        return "dated term helper uses selected surface optionDateFromTenor(expiry)"
+    return "period helper expiry from selected swap-index fixing calendar/BDC; surface queried by option tenor"
 
 
 def _ir_request(config: OreComponentConfiguration, roles: Mapping[str, ResolvedMarketRole],
@@ -191,19 +218,22 @@ def _ir_request(config: OreComponentConfiguration, roles: Mapping[str, ResolvedM
         raise ValueError(f"{config.currency} ORE swaption expiry and term baskets are misaligned")
     if raw_strikes and len(raw_strikes) != len(raw_expiries):
         raise ValueError(f"{config.currency} ORE swaption strike basket is misaligned")
-    expiries = tuple(parse_period(value) for value in raw_expiries)
-    terms = tuple(parse_period(value) for value in raw_terms)
+    expiries = tuple(_ir_coordinate(value) for value in raw_expiries)
+    terms = tuple(_ir_coordinate(value) for value in raw_terms)
+    if any(isinstance(expiry, CalibrationDateSpec) and expiry.date <= asof
+           for expiry in expiries):
+        raise ValueError("IR calibration exact expiry must follow the as-of date")
     strikes = raw_strikes or tuple("" for _ in expiries)
-    if len(expiries) < 2:
-        raise ValueError(f"{config.currency} ORE swaption basket needs at least two expiries")
+    # A single native IR bootstrap helper sets the sole alpha and has no
+    # interior model-time knots. FX still requires two distinct expiries.
     surface = _market_object(roles, "lgmcalibration", "SwaptionVolatilities", config.currency)
     discount_curve = _market_object(
         roles, "lgmcalibration", "DiscountingCurves", config.currency)
     targets = tuple(
         CalibrationTargetRequest(
             ordinal, expiry, term, *_strike(strike, default="ATM", family="IR"),
-            surface, None,
-            "selected swaption surface optionDateFromTenor(expiry)",
+            surface, expiry.date if isinstance(expiry, CalibrationDateSpec) else None,
+            _ir_expiry_rule(expiry, term),
         )
         for ordinal, (expiry, term, strike) in enumerate(zip(expiries, terms, strikes, strict=True))
     )

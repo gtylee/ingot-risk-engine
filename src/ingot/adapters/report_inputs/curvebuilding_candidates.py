@@ -264,12 +264,9 @@ def _verified_candidates(
             continue
         try:
             candidates[reference] = build_discount_ratio_curve(
-                ql.Date.from_date(asof),
                 dependencies[0],
                 dependencies[1],
                 dependencies[2],
-                ql.Actual365Fixed(),
-                extrapolate=True,
             )
         except (TypeError, ValueError, RuntimeError) as exc:
             blockers[reference] = f"configured DiscountRatio could not be composed: {exc}"

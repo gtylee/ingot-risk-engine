@@ -23,6 +23,8 @@ from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import (
 )
 from ingot.market_builders.bma_ratio_curve import BmaRatioQuote, bootstrap_bma_ratio_curve
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
+from ingot.conventions.daycounts import day_counter
+from ingot.conventions.indices import make_index
 from ingot.market_builders.zero_spread_curve import ZeroSpreadPoint, build_zero_spread_curve
 
 
@@ -100,7 +102,10 @@ def _build(request: dict) -> dict:
         )
         if nodes.dates[0] != asof:
             raise CurveBuildingRawError(f"dependency {curve_id} does not match the configured as-of date")
-        dependencies[curve_id] = nodes.to_quantlib(ql.Actual365Fixed())
+        if type(item["extrapolate"]) is not bool:
+            raise CurveBuildingRawError("secondary dependency extrapolation policy is missing")
+        dependencies[curve_id] = nodes.to_quantlib(
+            day_counter(item["day_counter_name"]), extrapolate=item["extrapolate"])
         dependency_wire.append(item)
     if len(dependencies) != len(dependency_wire):
         raise CurveBuildingRawError("duplicate dependency curve IDs were provided")
@@ -116,6 +121,7 @@ def _build(request: dict) -> dict:
         zero_evidence = []
         bma_nodes = []
         bma_evidence = []
+        bma_bindings = []
         while pending:
             progressed = False
             for curve_id, node in tuple(pending.items()):
@@ -173,7 +179,7 @@ def _build(request: dict) -> dict:
                     index_names={index_id, bma_index_id},
                 )
                 bma_index = ql.BMAIndex()
-                libor_index = ql.USDLibor(index_period)
+                libor_index = make_index(index_id)
                 for fixing_date, value in fixing_values[bma_index_id]:
                     bma_index.addFixing(ql.Date.from_date(fixing_date), value, True)
                 for fixing_date, value in fixing_values[index_id]:
@@ -193,16 +199,38 @@ def _build(request: dict) -> dict:
                     ql_quotes,
                     discount_curve=dependencies[definition["discount_curve_id"]],
                     projection_curve=dependencies[definition["projection_curve_id"]],
-                    index=ql.USDLibor(
-                        index_period,
-                        ql.YieldTermStructureHandle(dependencies[definition["projection_curve_id"]]),
+                    index=make_index(
+                        index_id, forwarding_curve=dependencies[definition["projection_curve_id"]],
                     ),
                     bma_settlement_days=bma_index.fixingDays(),
-                    index_settlement_days=bma_index.fixingDays(),
-                    index_payment_period=index_period,
+                    index_settlement_days=definition["index_settlement_days"],
+                    index_payment_period=definition["index_payment_period"],
                     bma_schedule_convention=bma_schedule_convention,
+                    payment_terms=definition["payment_terms"],
                 )
+                curve.enableExtrapolation()
                 dependencies[curve_id] = curve
+                terms = definition["payment_terms"]
+                bma_calendar = bma_index.fixingCalendar().name()
+                bma_bindings.append({
+                    "curve_id": curve_id,
+                    "discount_curve_id": definition["discount_curve_id"],
+                    "projection_curve_id": definition["projection_curve_id"],
+                    "index_id": index_id,
+                    "index_settlement_days": definition["index_settlement_days"],
+                    "index_payment_period": str(definition["index_payment_period"]),
+                    "index_payment_calendar": (terms.index_payment_calendar.name()
+                                               if terms else libor_index.fixingCalendar().name()),
+                    "index_payment_convention": terms.index_payment_convention if terms else ql.Following,
+                    "index_payment_lag": terms.index_payment_lag if terms else 0,
+                    "overnight_lockout_days": terms.overnight_lockout_days if terms else 0,
+                    "requested_bma_payment_calendar": terms.bma_payment_calendar.name() if terms else bma_calendar,
+                    "requested_bma_payment_convention": terms.bma_payment_convention if terms else ql.Following,
+                    "requested_bma_payment_lag": terms.bma_payment_lag if terms else 0,
+                    "effective_bma_payment_calendar": bma_calendar,
+                    "effective_bma_payment_convention": ql.Following,
+                    "effective_bma_payment_lag": 0,
+                })
                 bma_nodes.append(
                     {
                         "curve_id": curve_id,
@@ -253,6 +281,7 @@ def _build(request: dict) -> dict:
         "bootstrapped_curve_nodes": bma_nodes,
         "zero_spread_quotes": zero_evidence,
         "bma_pillars": bma_evidence,
+        "bma_bindings": bma_bindings,
         "source_sha256": hashes,
     }
 

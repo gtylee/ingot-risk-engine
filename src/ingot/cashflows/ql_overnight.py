@@ -1,4 +1,4 @@
-"""Isolated QuantLib 1.44 overnight coupon valuation for explicit flat forecasts."""
+"""Isolated QuantLib 1.44 overnight coupon valuation for explicit forecasts."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -32,6 +32,9 @@ class QlOvernightCouponSpec:
     today_fixing: str = "projected"
     rate_cutoff_days: int = 0
     telescopic_value_dates: bool = False
+    # When supplied, these exact same-asof discount knots replace the flat
+    # forecast. The index's native clock defines log-linear interpolation.
+    forecast_discount_factors: tuple[tuple[date,float], ...] = ()
 
     def __post_init__(self):
         if self.index not in ("USD-SOFR", "GBP-SONIA", "EUR-ESTR"):
@@ -63,6 +66,14 @@ class QlOvernightCouponSpec:
                 raise ValueError(f"{name} must be finite")
         if self.notional < 0:
             raise ValueError("notional must be nonnegative")
+        knots=tuple(self.forecast_discount_factors)
+        object.__setattr__(self,"forecast_discount_factors",knots)
+        if knots and (len(knots)<2 or any(not isinstance(k,tuple) or len(k)!=2 for k in knots)
+                or any(type(d) is not date or isinstance(df,bool) or not isinstance(df,(int,float))
+                       or not isfinite(df) or df<=0 for d,df in knots)
+                or knots[0]!=(self.valuation_date,1.)
+                or any(a[0]>=b[0] for a,b in zip(knots,knots[1:]))):
+            raise ValueError("forecast discount knots must be positive, ordered and anchored at as-of")
 
 
 @dataclass(frozen=True)
@@ -77,6 +88,8 @@ class QlOvernightCouponValue:
     index_fixings: tuple[float, ...]
     observed_fixings: tuple[date, ...]
     projected_fixings: tuple[date, ...]
+    interest_dates: tuple[date, ...]
+    accrual_weights: tuple[float, ...]
 
 
 def value_ql_overnight_coupon(spec: QlOvernightCouponSpec,
@@ -91,6 +104,8 @@ def value_ql_overnight_coupon(spec: QlOvernightCouponSpec,
         fixings[d.isoformat()] = float(rate)
     payload = {key: (getattr(spec, key).isoformat() if key in ("accrual_start", "accrual_end", "valuation_date")
                      else getattr(spec, key)) for key in spec.__dataclass_fields__}
+    payload["contractual_forecast_knots"]=[(day.isoformat(),df) for day,df in spec.forecast_discount_factors]
+    del payload["forecast_discount_factors"]
     payload["historical_fixings"] = fixings
     module_root = str(Path(__file__).resolve().parents[2])
     env = os.environ.copy()
@@ -103,9 +118,10 @@ def value_ql_overnight_coupon(spec: QlOvernightCouponSpec,
     data = json.loads(completed.stdout)
     for key in ("payment_date",):
         data[key] = date.fromisoformat(data[key])
-    for key in ("fixing_dates", "value_dates", "observed_fixings", "projected_fixings"):
+    for key in ("fixing_dates", "value_dates", "observed_fixings", "projected_fixings", "interest_dates"):
         data[key] = tuple(date.fromisoformat(d) for d in data[key])
     data["index_fixings"] = tuple(data["index_fixings"])
+    data["accrual_weights"] = tuple(data["accrual_weights"])
     return QlOvernightCouponValue(**data)
 
 
@@ -124,7 +140,10 @@ def _worker(payload):
     index_type, basis = {"USD-SOFR": (ql.Sofr, ql.Actual360()),
                          "GBP-SONIA": (ql.Sonia, ql.Actual365Fixed()),
                          "EUR-ESTR": (ql.Estr, ql.Actual360())}[payload["index"]]
-    curve = ql.YieldTermStructureHandle(ql.FlatForward(asof, payload["forecast_zero_rate"], basis))
+    knots=payload["contractual_forecast_knots"]
+    forecast=(ql.DiscountCurve([qdate(d) for d,_ in knots],[df for _,df in knots],basis)
+              if knots else ql.FlatForward(asof,payload["forecast_zero_rate"],basis))
+    curve=ql.YieldTermStructureHandle(forecast)
     index = index_type(curve)
     schedule = ql.Schedule([qdate(payload["accrual_start"]), qdate(payload["accrual_end"])],
                            index.fixingCalendar(), ql.Unadjusted)
@@ -169,6 +188,8 @@ def _worker(payload):
                 payment_date=pdate(coupon.date()),
                 fixing_dates=tuple(pdate(d) for d in fixing_dates),
                 value_dates=tuple(pdate(d) for d in coupon.valueDates()),
+                interest_dates=tuple(pdate(d) for d in coupon.interestDates()),
+                accrual_weights=tuple(coupon.dt()),
                 index_fixings=rates, observed_fixings=observed, projected_fixings=projected)
 
 

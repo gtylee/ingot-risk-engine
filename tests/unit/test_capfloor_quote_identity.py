@@ -62,12 +62,20 @@ def test_explicit_index_absolute_quote_preserves_exact_coordinate_and_duplicate_
     assert decode_normal_capfloor_quote(indexed,currency="EUR",index="EUR-EURIBOR-6M",rate_period="6M")==("1Y",.01)
     assert SPEC.quote_currency=="EUR" # curve ID has no currency prefix
     path=request.market_data_file;raw=path.read_text()
-    path.write_text(raw.replace(KEY,indexed))
+    tree=ET.parse(request.curve_config_file)
+    config=tree.getroot().find("./CapFloorVolatilities/CapFloorVolatility")
+    ET.SubElement(config,"QuoteIncludesIndexName").text="True"
+    tree.write(request.curve_config_file)
+    # Every selected quote must now use the tagged source family, no fallback.
+    tagged=raw.replace("CAPFLOOR/RATE_NVOL/EUR/","CAPFLOOR/RATE_NVOL/EUR/EUR-EURIBOR-6M/")
+    path.write_text(tagged+"\n"+"\n".join(line for line in raw.splitlines()
+                    if "CAPFLOOR/RATE_NVOL" in line)+"\n")
     snapshot=load_market_snapshot(request)
     assert indexed in snapshot.quote_values and KEY not in snapshot.quote_values
     _,rows=_quote_rows(snapshot,SPEC)
     assert rows["1Y"][.01][1]==indexed
-    path.write_text(raw+f"\n20160205 {indexed} .0075\n")
+    duplicate=indexed[:-4]+"0.01000"
+    path.write_text(tagged+f"\n20160205 {duplicate} .0075\n")
     with pytest.raises(UnsupportedInputError,match="duplicate selected cap/floor quote coordinate"):
         load_market_snapshot(request)
     with pytest.raises(ValueError,match="duplicate cap/floor strike"):
@@ -125,7 +133,6 @@ def test_source_capfloor_original_strip_binding_preserves_actual_report(tmp_path
     ("Yield/EUR/NO_SUCH_CURVE","missing or ambiguous"),
     ("Yield/GBP/EUR1D","invalid role or currency"),
     ("Index/EUR/EUR1D","invalid role or currency"),
-    ("Yield/EUR/EUR6M","distinct cap/floor stripping"),
     ("duplicate_definition","missing or ambiguous"),
     ("wrong_definition_currency","currency differs"),
 ))

@@ -109,15 +109,17 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
     payoff when the conventions differ.
     """
     from ingot.capfloor import CapFloorContract, CapFloorOptionlet
+    from ingot.capfloor.overnight import overnight_coupon
 
     contracts = []
     for trade in trades:
         try:
-            override = (index_overrides or {}).get(
-                resolve_index(trade.index, tenor=trade.index_period).name)
-            convention = resolve_index(trade.index, tenor=trade.index_period, override=override)
-            if convention.overnight:
-                raise ValueError("overnight indexes are not supported for cap/floor optionlets")
+            index_name=resolve_index(trade.index).name if trade.in_arrears else resolve_index(
+                trade.index,tenor=trade.index_period).name
+            override = (index_overrides or {}).get(index_name)
+            convention = resolve_index(index_name, override=override)
+            if convention.overnight!=trade.in_arrears:
+                raise ValueError("overnight cap/floor requires explicit in-arrears coupon convention")
             index = make_index(convention.name, override=override)
         except ValueError as exc:
             raise UnsupportedInputError(
@@ -140,17 +142,28 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
             start_date = _date(start)
             fixing_days = (trade.fixing_days if trade.fixing_days_explicit
                            else index.fixingDays())
-            fixing_qld = (index.fixingDate(start_date)
-                          if fixing_days == index.fixingDays()
-                          else index.fixingCalendar().advance(start_date, -fixing_days,
-                                                              ql.Days, ql.Preceding))
-            fixing = _pydate(fixing_qld)
             pay = _pydate(calendar.adjust(_date(end), _bday(trade.convention)))
+            first_fixing=None
+            if convention.overnight:
+                if (fixing_days!=index.fixingDays() or trade.gearing!=1. or trade.spread!=0.):
+                    raise UnsupportedInputError("overnight cap/floor requires native fixing lag and unit gearing/zero spread")
+                coupon=overnight_coupon(index,start,end,pay,trade.notional,coupon_dc)
+                first_fixing=_pydate(coupon.fixingDates()[0])
+                fixing=_pydate(coupon.fixingDates()[-1])
+                if first_fixing<=context.asof:
+                    raise UnsupportedInputError("started or historical overnight cap/floor coupons are unsupported")
+            else:
+                fixing_qld = (index.fixingDate(start_date)
+                              if fixing_days == index.fixingDays()
+                              else index.fixingCalendar().advance(start_date, -fixing_days,
+                                                                  ql.Days, ql.Preceding))
+                fixing = _pydate(fixing_qld)
             rows.append(CapFloorOptionlet(
                 fixing, pay, start, end,
                 index_dc.yearFraction(_date(start), _date(end)),
                 coupon_dc.yearFraction(_date(start), _date(end)),
                 trade.notional, trade.strike, trade.gearing, trade.spread,
+                first_fixing_date=first_fixing,
             ))
         contracts.append(CapFloorContract(
             trade.trade_id, trade.currency, trade.index, trade.option_type,

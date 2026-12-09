@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.model_inputs.calibration_request_types import (
-    CalibrationRequestSet, FactorCalibrationRequest,
+    CalibrationRequestSet,
 )
 from ingot.adapters.model_inputs.calibration_requests import resolve_calibration_requests
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
@@ -22,7 +22,7 @@ from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
     build_ccs_source_yield_curve,
 )
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_calibration_binding import (
     BoundCcsCalibrationRequest, bind_ccs_calibration_requests,
@@ -33,7 +33,7 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
-from ingot.market.ql_conventions import _period
+from ingot.adapters.market_inputs.exposure_ccs_target_volatility import target_volatility
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,7 +237,7 @@ def _build_curve_closure_impl(
                     curve_config_file=sources["curveConfigFile"],
                     conventions_file=sources["conventionsFile"],
                     market_file=sources["marketDataFile"],
-                    dependency_curves=dependencies,
+                    dependency_curves=dependencies, fixings_file=sources.get("fixingDataFile"),
                 )
                 curves[reference] = built.curve
                 quote_hashes[reference] = sha256(
@@ -291,39 +291,6 @@ def _build_curve_closure(
             references, sources, asof, existing, selected_spots)
 
 
-def _target_volatility(
-    request: FactorCalibrationRequest,
-    swaps: Mapping[str, CcsSwaptionSurface],
-    fxvols: Mapping[str, CcsFxVolSurface],
-    asof: date,
-) -> tuple[float, ...]:
-    reference = request.surface.object_reference
-    result = []
-    for target in request.targets:
-        expiry = _period(target.expiry.source)
-        if request.family == "IR":
-            selected = swaps[reference]
-            if target.term is None or target.strike_kind != "ATM":
-                raise ExposureCcsMarketError(f"unsupported IR calibration target {request.factor}")
-            config_date = selected.surface.calendar().advance(
-                ql.Date.from_date(asof), expiry, selected.surface.businessDayConvention())
-            value = float(selected.surface.volatility(config_date, _period(target.term.source), 0.0))
-        else:
-            selected = fxvols[reference]
-            if target.term is not None or target.strike_kind != "ATMF":
-                raise ExposureCcsMarketError(f"unsupported FX calibration target {request.factor}")
-            # FxBsBuilder::optionExpiry resolves the configured period without
-            # applying the volatility surface calendar. The surface itself
-            # has calendar-adjusted quote pillars, so query that interpolated
-            # surface at the exact option expiry used by the calibration helper.
-            value = float(selected.surface.blackVol(
-                ql.Date.from_date(asof) + expiry, 0.0, True))
-        if not isfinite(value) or value <= 0:
-            raise ExposureCcsMarketError(f"invalid surface value for {request.factor} target {target.ordinal}")
-        result.append(value)
-    return tuple(result)
-
-
 def build_exposure_ccs_calibration_market(
     *, simulation_file: Path, curve_config_file: Path, conventions_file: Path,
     market_config_file: Path, market_data_file: Path, asof: date,
@@ -350,6 +317,7 @@ def build_exposure_ccs_calibration_market(
                  else parse_ore_simulation_model(raw_simulation))
         requests = resolve_calibration_requests(model, asof=asof, market_roles=market_roles)
         config_root = ET.fromstring(source_paths["curveConfigFile"].read_bytes())
+        convention_root = ET.fromstring(source_paths["conventionsFile"].read_bytes())
     except (OSError, ET.ParseError, ValueError) as exc:
         raise ExposureCcsMarketError(f"invalid CCS simulation or curve configuration: {exc}") from exc
     references = _selected_curves(market_roles)
@@ -366,7 +334,7 @@ def build_exposure_ccs_calibration_market(
         if ref in curves:
             curve_quote_hashes[ref] = digest
             curve_residuals[ref] = residual
-    target_values = {request.factor: _target_volatility(request, swaps, fxvols, asof)
+    target_values = {request.factor: target_volatility(request, swaps, fxvols, asof, convention_root)
                      for request in requests.requests}
     quote_hashes = {}
     for reference, surface in (*swaps.items(), *fxvols.items()):

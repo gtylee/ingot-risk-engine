@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+from typing import Literal
 import re
 from ingot.scenario_identity import canonical_day_counter
 
@@ -59,7 +60,7 @@ class SwaptionModelProfile:
             raise ValueError("profile currency must be an ISO three-letter code")
         if not self.swap_index_name.startswith(f"{self.currency}-"):
             raise ValueError("swap index currency differs from the profile currency")
-        if not re.fullmatch(r"[A-Z]{3}-CMS-\d+[YMW]", self.swap_index_name):
+        if not re.fullmatch(r"[A-Z]{3}-CMS-(?:[A-Z0-9_]+-)?\d+[YMW]", self.swap_index_name):
             raise ValueError("unsupported configured ORE swap index base")
         if not self.floating_index_name.startswith(f"{self.currency}-"):
             raise ValueError("floating index currency differs from the profile currency")
@@ -96,6 +97,29 @@ class SwaptionConvention:
         if self.coupon_projection not in {"indexed", "at_par"}: raise ValueError("unsupported floating coupon projection convention")
         if isinstance(self.floating_fixing_days,bool) or not isinstance(self.floating_fixing_days,int) or self.floating_fixing_days<0: raise ValueError("floating_fixing_days must be a non-negative integer")
 
+
+
+@dataclass(frozen=True, slots=True)
+class OvernightSwaptionConvention(SwaptionConvention):
+    """Pinned ORE SwaptionHelper overnight geometry, not a term-Ibor coupon.
+
+    Simple averaging follows the source helper's telescopic zero-volatility
+    forecast. It is not a claim of an exact daily-average stochastic payoff.
+    """
+
+    averaging_method: Literal["compound", "simple_telescopic"] = "compound"
+    coupon_projection: str = "at_par"
+
+    def __post_init__(self):
+        super(OvernightSwaptionConvention, self).__post_init__()
+        if self.averaging_method not in {"compound", "simple_telescopic"}:
+            raise ValueError("unsupported overnight swaption averaging method")
+        if self.floating_frequency != self.fixed_frequency:
+            raise ValueError("overnight helper uses the fixed payment frequency")
+        if self.floating_payment_convention != "Following":
+            raise ValueError("overnight helper payments use Following")
+        if self.coupon_projection != "at_par":
+            raise ValueError("overnight helper uses its coupon accrual endpoints, not term index projection")
 
 def _conventions_for_basket(conventions, count: int) -> tuple[SwaptionConvention, ...]:
     """Resolve explicit per-quote profiles, allowing one declared shared profile."""
@@ -151,6 +175,33 @@ class FloatingCoupon:
 
 
 @dataclass(frozen=True, slots=True)
+class OvernightFloatingCoupon:
+    """Source O/N coupon endpoints and first fixing, under native helper averaging."""
+
+    accrual_start: date
+    accrual_end: date
+    fixing_date: date
+    value_date: date
+    projection_maturity_date: date
+    payment_date: date
+    coupon_accrual: float
+    averaging_method: Literal["compound", "simple_telescopic"]
+    spread: float = 0.0
+
+    def __post_init__(self):
+        if not (self.accrual_start < self.accrual_end
+                and self.fixing_date <= self.value_date < self.projection_maturity_date
+                and self.value_date == self.accrual_start
+                and self.projection_maturity_date == self.accrual_end
+                and self.payment_date >= self.accrual_end):
+            raise ValueError("invalid overnight floating coupon dates")
+        if (not isfinite(self.coupon_accrual) or self.coupon_accrual <= 0
+                or not isfinite(self.spread)
+                or self.averaging_method not in {"compound", "simple_telescopic"}):
+            raise ValueError("invalid overnight coupon economics")
+
+
+@dataclass(frozen=True, slots=True)
 class SwaptionInstrument:
     quote: SwaptionQuote
     asof: date
@@ -159,7 +210,7 @@ class SwaptionInstrument:
     curve_dates: tuple[date, ...]
     curve_discounts: tuple[float, ...]
     schedule: FixedSchedule
-    floating_schedule: tuple[FloatingCoupon, ...]
+    floating_schedule: tuple[FloatingCoupon | OvernightFloatingCoupon, ...]
     expiry_time: float
     quote_expiry_time: float
     volatility_reference_date: date
@@ -188,6 +239,11 @@ class SwaptionInstrument:
             raise ValueError("resolved floating schedule does not span the quoted swap dates")
         if any(c.accrual_end!=self.floating_schedule[i+1].accrual_start for i,c in enumerate(self.floating_schedule[:-1])):
             raise ValueError("resolved floating schedule must be contiguous")
+        overnight = isinstance(self.convention, OvernightSwaptionConvention)
+        if any(isinstance(c, OvernightFloatingCoupon) != overnight
+               or (overnight and c.averaging_method != self.convention.averaging_method)
+               for c in self.floating_schedule):
+            raise ValueError("overnight coupon type or averaging differs from the helper convention")
         if any(c.fixing_date<self.quote.expiry for c in self.floating_schedule):
             raise ValueError("resolved floating schedule contains a reset before exercise")
         if not all(isfinite(x) for x in (self.expiry_time,self.quote_expiry_time,self.annuity,self.forward,self.projection_forward,self.target_price)) or self.expiry_time < 0 or self.annuity <= 0 or self.target_price < 0:

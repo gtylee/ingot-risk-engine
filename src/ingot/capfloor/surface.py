@@ -1,6 +1,6 @@
 """Resolved optionlet surface, interpolation and market container."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from math import isfinite
 from types import MappingProxyType
@@ -11,7 +11,7 @@ from .conventions import _qldate
 
 
 @dataclass(frozen=True, slots=True)
-class NormalOptionletSurface:
+class OptionletSurface:
     index: str
     fixing_dates: tuple[date, ...]
     fixing_times: tuple[float, ...]
@@ -24,8 +24,15 @@ class NormalOptionletSurface:
     _adapter: object
     day_counter: str = "A365F"
     allow_extrapolation: bool = False
+    calibration_quote_ids: tuple[str, ...] = ()
+    volatility_type: str = "Normal"
+    displacement: float = 0.0
 
     def __post_init__(self) -> None:
+        if (self.volatility_type not in {"Normal", "Lognormal", "ShiftedLognormal"}
+                or not isfinite(self.displacement) or self.displacement < 0
+                or (self.volatility_type != "ShiftedLognormal" and self.displacement != 0)):
+            raise ValueError("invalid optionlet volatility convention/displacement")
         if not isinstance(self.index, str) or not self.index.strip():
             raise ValueError("surface index must be non-empty")
         object.__setattr__(self, "index", self.index.strip().upper())
@@ -60,12 +67,12 @@ class NormalOptionletSurface:
             return ()
         for node_strike, quote_id in row:
             if abs(node_strike - strike) <= 1e-14:
-                return (quote_id,)
+                return (quote_id, *self.calibration_quote_ids)
         for (low_strike, low_id), (high_strike, high_id) in zip(row, row[1:]):
             if low_strike < strike < high_strike:
-                return low_id, high_id
+                return (low_id, high_id, *self.calibration_quote_ids)
         nearest = min(row, key=lambda pair: abs(pair[0] - strike))
-        return (nearest[1],)
+        return (nearest[1], *self.calibration_quote_ids)
 
     def volatility(self, fixing_date: date, strike: float) -> float:
         """Query stripped vol; extrapolate only for an explicitly bound source."""
@@ -87,25 +94,32 @@ class NormalOptionletSurface:
         except UnsupportedInputError:
             raise
         except Exception as exc:
-            raise UnsupportedInputError(f"cannot interpolate calibrated normal optionlet for {self.index} on {fixing_date}") from exc
+            raise UnsupportedInputError(f"cannot interpolate calibrated optionlet for {self.index} on {fixing_date}") from exc
         if not isfinite(value) or value < 0:
             raise ValueError("interpolated optionlet volatility is invalid")
         return value
 
 
 @dataclass(frozen=True, slots=True)
+class NormalOptionletSurface(OptionletSurface):
+    """Explicit normal-only surface for scoped path-risk and exposure adapters."""
+    volatility_type: str = field(default="Normal", init=False)
+    displacement: float = field(default=0.0, init=False)
+
+
+@dataclass(frozen=True, slots=True)
 class CapFloorMarket:
-    surfaces: Mapping[str, NormalOptionletSurface]
+    surfaces: Mapping[str, OptionletSurface]
     provenance: Mapping[str, str]
 
     def __post_init__(self) -> None:
         normalized = {k.upper(): v for k, v in self.surfaces.items()}
-        if any(not isinstance(v, NormalOptionletSurface) or k != v.index for k, v in normalized.items()):
+        if any(not isinstance(v, OptionletSurface) or k != v.index for k, v in normalized.items()):
             raise ValueError("cap/floor market surfaces must be keyed by their normalized index")
         object.__setattr__(self, "surfaces", MappingProxyType(normalized))
         object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
 
-    def surface(self, index: str) -> NormalOptionletSurface:
+    def surface(self, index: str) -> OptionletSurface:
         try:
             return self.surfaces[index.upper()]
         except KeyError as exc:
@@ -114,31 +128,36 @@ class CapFloorMarket:
 
 @dataclass(frozen=True, slots=True)
 class _LinearOptionletAdapter:
-    """Native ORE's Linear/Linear optionlet interpolation in Python form."""
+    """Native ORE's independent Linear/LinearFlat time and strike interpolators."""
     asof: ql.Date
     day_counter: ql.DayCounter
     fixing_dates: tuple[ql.Date, ...]
     strikes: tuple[float, ...]
     rows: tuple[tuple[float, ...], ...]
 
-    def volatility(self, fixing_date: ql.Date, strike: float) -> float:
+    time_flat: bool = True
+    strike_flat: bool = True
+    node_time_reference: ql.Date | None = None
+
+    def volatility(self, fixing_date: ql.Date, strike: float, *, extrapolate=False) -> float:
         t = self.day_counter.yearFraction(self.asof, fixing_date)
-        times = tuple(self.day_counter.yearFraction(self.asof, d) for d in self.fixing_dates)
-        if t <= times[0]:
-            row = self.rows[0]
-        else:
-            hi = next((i for i, x in enumerate(times) if x >= t), len(times) - 1)
-            lo = max(0, hi - 1)
-            if hi == lo:
-                row = self.rows[hi]
-            else:
-                w = (t - times[lo]) / (times[hi] - times[lo])
-                row = tuple(a + w * (b - a) for a, b in zip(self.rows[lo], self.rows[hi]))
-        if strike <= self.strikes[0]:
-            return row[0]
-        if strike >= self.strikes[-1]:
-            return row[-1]
-        hi = next(i for i, x in enumerate(self.strikes) if x >= strike)
-        lo = hi - 1
-        w = (strike - self.strikes[lo]) / (self.strikes[hi] - self.strikes[lo])
-        return row[lo] + w * (row[hi] - row[lo])
+        if t < 0:
+            raise UnsupportedInputError("optionlet fixing date precedes surface reference date")
+        times = tuple(self.day_counter.yearFraction(self.node_time_reference or self.asof, d) for d in self.fixing_dates)
+        # QuantExt interpolates strike first at every fixing, then time.
+        values = tuple(_linear_section(self.strikes, row, strike, self.strike_flat)
+                       for row in self.rows)
+        return _linear_section(times, values, t, self.time_flat)
+
+
+def _linear_section(xs, ys, x, flat):
+    if len(xs) == 1:
+        return ys[0]
+    if flat and x <= xs[0]:
+        return ys[0]
+    if flat and x >= xs[-1]:
+        return ys[-1]
+    hi = max(1, next((i for i,v in enumerate(xs) if v >= x), len(xs)-1))
+    lo = hi-1
+    w = (x-xs[lo])/(xs[hi]-xs[lo])
+    return ys[lo]+w*(ys[hi]-ys[lo])

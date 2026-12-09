@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     PhysicalExerciseContract, resolve_ore_physical_exercise_trade,
 )

@@ -13,6 +13,7 @@ from ingot.calibration.lgm.swaption import (
 )
 from ingot.calibration.lgm.types import (
     CalibrationResult, FixedSchedule, FloatingCoupon, LGMCalibrationSpec,
+    OvernightFloatingCoupon, OvernightSwaptionConvention,
     SwaptionConvention, SwaptionInstrument, SwaptionPriceDiagnostics, SwaptionQuote,
 )
 from ingot.scenario_identity import canonical_day_counter

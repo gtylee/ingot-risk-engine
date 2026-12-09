@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.domain import CapFloorTrade, FXForward, Swap, SwapLeg, Trade
 from ingot.errors import UnsupportedInputError
+from ingot.conventions.indices import resolve_index
 from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
 from .ore_xml import _date_ore, _single_text, _xml
 
@@ -119,8 +120,17 @@ def _parse_capfloor_components(trade: ET.Element, trade_id: str, cp: str, ns: st
     except UnsupportedTradeTerm as exc:
         raise UnsupportedInputError(str(exc)) from exc
     currency = _single_text(leg, "./Currency", "currency").upper()
-    if (leg.findtext("./FloatingLegData/IsInArrears") or "false").strip().lower() not in {"false", "n", "0"}:
-        raise UnsupportedInputError("in-arrears cap/floor coupons are not supported")
+    index_name=_single_text(leg,"./FloatingLegData/Index","floating index")
+    try:
+        overnight=resolve_index(index_name).overnight
+    except ValueError:
+        overnight=False
+    flag=(leg.findtext("./FloatingLegData/IsInArrears") or ("true" if overnight else "false")).strip().lower()
+    if flag not in {"true","false","y","n","1","0"}:
+        raise UnsupportedInputError("invalid cap/floor IsInArrears flag")
+    arrears=flag in {"true","y","1"}
+    if arrears!=overnight:
+        raise UnsupportedInputError("only in-arrears overnight or in-advance term cap/floor coupons are supported")
     caps = data.findall("./Caps/Cap")
     floors = data.findall("./Floors/Floor")
     if not (caps or floors) or len(caps) > 1 or len(floors) > 1:
@@ -168,7 +178,7 @@ def _parse_capfloor_components(trade: ET.Element, trade_id: str, cp: str, ns: st
         _single_text(leg, "./DayCounter", "coupon day counter"),
         _single_text(leg, "./DayCounter", "index day counter"),
         int((fixing_days_node.text or "2").strip()) if fixing_days_node is not None else 2,
-        fixing_days_explicit,
+        fixing_days_explicit, arrears,
     ) for kind, option_node in choices)
 
 

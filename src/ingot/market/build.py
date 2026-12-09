@@ -31,7 +31,17 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         raise UnsupportedInputError("market snapshot lacks its resolved full TodayMarket role")
     curve_names = dict(snapshot.index_forward_curves)
     curve_names.update(snapshot.currency_discount_curves)
-    curve_ids = set(curve_names.values())
+    curve_ids = set(curve_names.values()) | set(snapshot.capfloor_stripping_curves.values())
+    # Every additional curve must lie in the explicit root dependency closure.
+    # Reject extra unbound recipes as well as missing sources.
+    while True:
+        if not curve_ids <= set(snapshot.curve_specs):
+            raise UnsupportedInputError("selected curve requires unselected discount dependency")
+        upstream = {snapshot.curve_specs[cid].discount_curve_id for cid in curve_ids
+                    if snapshot.curve_specs[cid].discount_curve_id is not None} - curve_ids
+        if not upstream:
+            break
+        curve_ids.update(upstream)
     if curve_ids != set(snapshot.curve_specs):
         raise UnsupportedInputError("selected curve specs differ from resolved market roles")
     for currency, curve_id in snapshot.currency_discount_curves.items():
@@ -64,6 +74,9 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             dependency = snapshot.curve_specs[curve_id].discount_curve_id
             dependencies = ({dependency: curves[dependency]}
                             if dependency is not None and dependency != curve_id else None)
+            fixing_digest = snapshot.curve_specs[curve_id].calibration_fixing_sha256
+            if fixing_digest is not None and fixing_digest != snapshot.source_sha256.get("fixing_data_file"):
+                raise UnsupportedInputError("calibration fixing source differs from selected market snapshot")
             curves[curve_id] = _make_curve(
                 snapshot.asof, snapshot.curve_specs[curve_id], snapshot.quote_values,
                 dependency_curves=dependencies)
@@ -122,6 +135,25 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             "compiler_source_sha256": source_digest,
             "recipe": "direct-zero" if snapshot.curve_specs[curve_id].zero_convention else "simple-overnight-deposit-ois",
         }
+    stripping = {}
+    for index,curve_id in snapshot.capfloor_stripping_curves.items():
+        currency = resolve_index(index).currency
+        if index not in forwards or currency not in discounts or snapshot.curve_specs[curve_id].currency != currency:
+            raise UnsupportedInputError("cap/floor stripping dependency differs from its projection/pricing currency")
+        reference=f"Yield/{currency}/{curve_id}"
+        source_roles=tuple((name,key,obj.source_ids[key])
+            for name in ("DiscountingCurves","IndexForwardingCurves","YieldCurves")
+            for obj in (snapshot.selected_market_role.objects[name],)
+            for key,ref in obj.values.items() if ref==reference)
+        if not source_roles:
+            raise UnsupportedInputError("cap/floor stripping dependency is not selected by market role")
+        stripping[index] = curves[curve_id]
+        provenance[f"capfloor-stripping:{index}"] = {
+            "curve_id": curve_id, "object_reference": reference, "source_roles": source_roles,
+            "curve_currency": currency, "source_sha256": snapshot.source_sha256,
+            "quote_ids": tuple(row.quote_id for row in snapshot.curve_specs[curve_id].quote_specs
+                               if row.quote_id in snapshot.quote_values),
+        }
     fx_asof: dict[tuple[str, str], float] = {}
     fixings = dict(snapshot.fixings)
     requested_indexes = set()
@@ -167,7 +199,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         # Raw ORE quotes are CCY2 per CCY1 for the pair's spot settlement date.
         fx_asof[pair] = market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
     return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
-                       fx_asof, fixings, provenance, snapshot.index_overrides)
+                       fx_asof, fixings, provenance, snapshot.index_overrides, stripping)
 
 
 def build_market_from_snapshot(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:

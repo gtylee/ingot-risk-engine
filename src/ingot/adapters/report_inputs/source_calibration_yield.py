@@ -8,8 +8,9 @@ from math import isfinite
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _overnight_index, _term_index, source_curve_ql_state,
+    _overnight_index, _term_index,
 )
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.conventions.indices import make_index
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.reports.market_calibration import CalibrationHelper, YieldCalibration

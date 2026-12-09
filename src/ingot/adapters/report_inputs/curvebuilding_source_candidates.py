@@ -87,7 +87,7 @@ def secondary_dependency_ids(node: ET.Element) -> tuple[str, ...] | None:
     if segment.tag == "Simple" and (segment.findtext("Type") or "").strip() == "BMA Basis Swap":
         discount = (node.findtext("DiscountCurve") or "").strip()
         projection = (segment.findtext("ProjectionCurve") or "").strip()
-        return (discount, projection) if discount and projection else None
+        return (discount or projection, projection) if projection else None
     return None
 
 
@@ -99,11 +99,11 @@ def is_bma_curve(node: ET.Element) -> bool:
 def supports_ccs_source_recipe(node: ET.Element) -> bool:
     supported = {
         "Deposit", "OIS", "FRA", "Swap", "Tenor Basis Swap",
-        "Tenor Basis Two Swaps", "BMA Basis Swap",
+        "Tenor Basis Two Swaps", "BMA Basis Swap", "Average OIS",
     }
     segments = node.findall("./Segments/*")
     return bool(segments) and all(
-        segment.tag in {"Simple", "TenorBasis"}
+        segment.tag in {"Simple", "TenorBasis", "AverageOIS"}
         and (segment.findtext("Type") or "").strip() in supported
         for segment in segments
     )

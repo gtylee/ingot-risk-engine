@@ -34,7 +34,7 @@ from ingot.adapters.report_inputs.curvebuilding_discountratio_calibration import
     _ratio_dependencies,
 )
 from ingot.adapters.report_inputs.curvebuilding_discountratio_contracts import (
-    UnsupportedDiscountRatioExample,
+    DiscountRatioBinding, RatioSourceCoordinate, UnsupportedDiscountRatioExample,
 )
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import _curve_nodes
 from ingot.market_builders.curve_nodes import build_discount_ratio_curve
@@ -60,6 +60,7 @@ class DiscountRatioCurveInputs:
     max_abs_helper_residual: float
     helper_cashflows: tuple[CurveBuildingRawCashflowGroup, ...] = ()
     rate_helper_cashflows: tuple[RateHelperCashflowGroup, ...] = ()
+    ratio_bindings: tuple[DiscountRatioBinding, ...] = ()
 
     def __post_init__(self) -> None:
         curves = dict(self.curves)
@@ -68,8 +69,11 @@ class DiscountRatioCurveInputs:
         helpers = tuple(self.helper_count_by_curve)
         cashflows = tuple(self.helper_cashflows)
         rate_cashflows = tuple(self.rate_helper_cashflows)
+        bindings = tuple(self.ratio_bindings)
         selected_ids = {curve_id for _, _, curve_id in selected}
-        if (not selected_ids or len(selected_ids) != len(selected)
+        if (not bindings or len({v.curve_id for v in bindings}) != len(bindings)
+                or any(v.curve_id not in selected_ids for v in bindings)
+                or not selected_ids or len(selected_ids) != len(selected)
                 or not selected_ids <= curves.keys()
                 or {item.curve_id for item in calibrations} != selected_ids
                 or {curve_id for curve_id, _ in helpers} != selected_ids
@@ -82,6 +86,7 @@ class DiscountRatioCurveInputs:
         object.__setattr__(self, "helper_count_by_curve", helpers)
         object.__setattr__(self, "helper_cashflows", cashflows)
         object.__setattr__(self, "rate_helper_cashflows", rate_cashflows)
+        object.__setattr__(self, "ratio_bindings", bindings)
 
 
 def build_discount_ratio_curve_inputs(
@@ -145,6 +150,7 @@ def build_discount_ratio_curve_inputs(
         raise UnsupportedDiscountRatioExample("selected report roles must resolve to unique curve identities")
 
     pending_ratios = selected_ids & ratio_ids
+    bindings: list[DiscountRatioBinding] = []
     while pending_ratios:
         progress = False
         for curve_id in tuple(sorted(pending_ratios)):
@@ -161,9 +167,21 @@ def build_discount_ratio_curve_inputs(
             base_id = dependencies[0][1]
             try:
                 curves[curve_id] = build_discount_ratio_curve(
-                    _ql_date(asof), curves[base_id], curves[dependencies[1][1]],
-                    curves[dependencies[2][1]], curves[base_id].dayCounter(), extrapolate=True,
+                    curves[base_id], curves[dependencies[1][1]],
+                    curves[dependencies[2][1]],
                 )
+                coordinates = []
+                for role, (currency, dependency_id) in zip(
+                        ("base", "numerator", "denominator"), dependencies):
+                    source = curves[dependency_id]
+                    ref = source.referenceDate()
+                    coordinates.append(RatioSourceCoordinate(
+                        role, f"Yield/{currency}/{dependency_id}",
+                        date(ref.year(), ref.month(), ref.dayOfMonth()),
+                        source.dayCounter().name(),
+                        tuple(source.times()) if hasattr(source, "times") else None,
+                    ))
+                bindings.append(DiscountRatioBinding(curve_id, tuple(coordinates)))
             except (KeyError, TypeError, ValueError, RuntimeError) as exc:
                 raise UnsupportedDiscountRatioExample(
                     f"configured DiscountRatio {curve_id} could not be built: {exc}"
@@ -276,6 +294,7 @@ def build_discount_ratio_curve_inputs(
         coverage, curves, selected_tuple, calibrations, report, helper_counts, max_error,
         raw.helper_cashflows,
         raw.rate_helper_cashflows + eur.rate_helper_cashflows + usd.rate_helper_cashflows,
+        tuple(sorted(bindings, key=lambda binding: binding.curve_id)),
     )
 
 

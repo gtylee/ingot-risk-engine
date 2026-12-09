@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from math import erfc, exp, isfinite, sqrt
 
+from ingot.calibration.lgm.coupon_projection import projected_coupon_amount
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.calibration.lgm.types import SwaptionInstrument
 from ingot.simulation.lgm import LGM1F, LGMParams
@@ -252,11 +253,7 @@ def compile_pro_rata_cashflows(inst: SwaptionInstrument, discount_curve,
                 break
             coupon = floating[index]
             index += 1
-            projected_rate_amount = (
-                _discount(projection_curve, coupon.value_date)
-                / _discount(projection_curve, coupon.projection_maturity_date) - 1.0
-            ) * (coupon.coupon_accrual / coupon.projection_accrual)
-            amount = projected_rate_amount + coupon.spread * coupon.coupon_accrual
+            amount = projected_coupon_amount(coupon, projection_curve)
             flat = (_discount(discount_curve, coupon.accrual_start)
                     / _discount(discount_curve, coupon.accrual_end) - 1.0)
             correction = (amount - flat) * _discount(discount_curve, coupon.payment_date)

@@ -8,6 +8,11 @@ from typing import Sequence
 
 import QuantLib as ql
 
+from ingot.market_builders.bma_ratio_instruments import (
+    BmaLegTerms, BmaRatioInstrument, build_extended_bma_instrument,
+    last_relevant_bma_date,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class BmaRatioQuote:
@@ -32,6 +37,7 @@ def _schedule(
     tenor: ql.Period,
     calendar: ql.Calendar,
     convention: int,
+    end_of_month: bool = False,
 ) -> ql.Schedule:
     return ql.Schedule(
         start,
@@ -41,28 +47,8 @@ def _schedule(
         convention,
         convention,
         ql.DateGeneration.Backward,
-        False,
+        end_of_month,
     )
-
-
-def _last_relevant_date(
-    swap: ql.BMASwap,
-    *,
-    bma_index: ql.BMAIndex,
-    bma_calendar: ql.Calendar,
-    index: ql.IborIndex,
-) -> ql.Date:
-    """Match `BMASwapRateHelper`'s LastRelevantDate rule in ORE's source."""
-    bma_maturity = bma_calendar.adjust(swap.bmaLeg()[-1].date(), ql.Following)
-    weekday = bma_maturity.weekday()
-    days_to_next_wednesday = 11 - weekday if weekday >= ql.Wednesday else ql.Wednesday - weekday
-    next_wednesday = bma_maturity + days_to_next_wednesday
-    next_fixing = bma_index.fixingCalendar().adjust(next_wednesday)
-    bma_relevant = bma_index.valueDate(next_fixing)
-
-    last_index_coupon = ql.as_floating_rate_coupon(swap.liborLeg()[-1])
-    index_relevant = index.maturityDate(last_index_coupon.fixingDate())
-    return max(bma_relevant, index_relevant)
 
 
 def bootstrap_bma_ratio_curve(
@@ -76,15 +62,17 @@ def bootstrap_bma_ratio_curve(
     index_settlement_days: int,
     index_payment_period: ql.Period,
     bma_schedule_convention: int,
+    payment_terms: BmaLegTerms | None = None,
     residual_limit: float = 1e-8,
 ) -> tuple[ql.YieldTermStructure, tuple[BmaRatioPillar, ...]]:
     """Solve the configured LIBOR/SIFMA ratio quotes sequentially.
 
-    The Python QuantLib binding exposes BMASwap with separately configured
-    schedules, but its BMASwapRateHelper overload does not expose ORE's
-    separate index payment period. This builder therefore bootstraps the same
-    QuantLib BMASwap cashflows directly and uses QuantLib's Brent solver. Each
-    quote carries its source BMA leg period from the BMA_SWAP quote term.
+    The Python QuantLib binding exposes the legacy BMASwap constructor.
+    Default term reference contracts use that native instrument directly;
+    explicit ORE helper payment/overnight terms reuse its BMA coupon leg
+    and QuantLib's term/overnight coupon constructors. Both bootstrap the
+    same native-equivalent fair ratio with QuantLib's Brent solver.
+    Each quote carries its source BMA leg period from the BMA_SWAP quote term.
     """
     rows = tuple(quotes)
     if (
@@ -113,7 +101,7 @@ def bootstrap_bma_ratio_curve(
             or row.bma_period.length() <= 0
             or not isinstance(row.tenor, ql.Period)
             or row.tenor.length() <= 0
-            or not math.isfinite(row.ratio)
+            or not math.isfinite(row.ratio) or row.ratio == 0.0
             for row in rows
         )
     ):
@@ -139,10 +127,16 @@ def bootstrap_bma_ratio_curve(
     bma_curve_handle = ql.RelinkableYieldTermStructureHandle()
     bma_index = ql.BMAIndex(bma_curve_handle)
 
-    instruments: list[tuple[ql.Date, BmaRatioQuote, ql.BMASwap]] = []
+    overnight = isinstance(forecast_index, ql.OvernightIndex)
+    if overnight and payment_terms is None:
+        raise ValueError("overnight BMA helper requires explicit payment and lockout terms")
+    instruments: list[tuple[ql.Date, BmaRatioQuote, ql.BMASwap | BmaRatioInstrument]] = []
     for row in rows:
         bma_end = bma_start + row.tenor
         index_end = index_start + row.tenor
+        index_eom = overnight and index_calendar.isEndOfMonth(index_start)
+        if index_eom:
+            index_end = index_calendar.advance(index_start, row.tenor, ql.ModifiedFollowing, True)
         bma_schedule = _schedule(
             bma_start,
             bma_end,
@@ -156,26 +150,33 @@ def bootstrap_bma_ratio_curve(
             index_payment_period,
             index_calendar,
             index.businessDayConvention(),
+            index_eom,
         )
-        swap = ql.BMASwap(
-            ql.Swap.Payer,
-            1.0,
-            index_schedule,
-            row.ratio,
-            0.0,
-            forecast_index,
-            forecast_index.dayCounter(),
-            bma_schedule,
-            bma_index,
-            bma_index.dayCounter(),
-        )
-        swap.setPricingEngine(ql.DiscountingSwapEngine(discount_handle))
-        pillar = _last_relevant_date(
-            swap,
-            bma_index=bma_base,
-            bma_calendar=bma_calendar,
-            index=forecast_index,
-        )
+        if payment_terms is not None:
+            swap = build_extended_bma_instrument(
+                asof=asof, index_schedule=index_schedule, bma_schedule=bma_schedule,
+                index=forecast_index, bma_index=bma_index, discount_curve=discount_curve,
+                terms=payment_terms)
+            pillar = last_relevant_bma_date(
+                bma_end=bma_schedule[-1], bma_index=bma_index,
+                index_leg=swap.index_leg, index=forecast_index)
+        else:
+            swap = ql.BMASwap(
+                ql.Swap.Payer,
+                1.0,
+                index_schedule,
+                row.ratio,
+                0.0,
+                forecast_index,
+                forecast_index.dayCounter(),
+                bma_schedule,
+                bma_index,
+                bma_index.dayCounter(),
+            )
+            swap.setPricingEngine(ql.DiscountingSwapEngine(discount_handle))
+            pillar = last_relevant_bma_date(
+                bma_end=bma_schedule[-1], bma_index=bma_index,
+                index_leg=tuple(swap.liborLeg()), index=forecast_index)
         if pillar <= asof:
             raise ValueError(f"BMA quote {row.quote_key} resolves before the as-of date")
         instruments.append((pillar, row, swap))

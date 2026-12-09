@@ -82,6 +82,8 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
 def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str]) -> None:
     values = _parameters(setup, "Setup")
     if "pricingEnginesFile" not in values:
+        if "CapFlooredOvernightIndexedCouponLeg" in trade_types:
+            raise UnsupportedRunConfiguration("overnight cap/floor requires explicit pricingEnginesFile")
         return
     configured = values["pricingEnginesFile"]
     if not configured:
@@ -107,7 +109,8 @@ def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: se
         products[kind] = product
     expected = {"Swap": ("DiscountedCashflows", "DiscountingSwapEngine"),
                 "FxForward": ("DiscountedCashflows", "DiscountingFxForwardEngine"),
-                "CapFloor": ("IborCapModel", "IborCapEngine")}
+                "CapFloor": ("IborCapModel", "IborCapEngine"),
+                "CapFlooredOvernightIndexedCouponLeg": ("BlackOrBachelier", "BlackOvernightIndexedCouponPricer")}
     for kind in trade_types:
         product = products.get(kind)
         if product is None or kind not in expected:

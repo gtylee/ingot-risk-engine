@@ -97,6 +97,17 @@ def test_original_discount_ratio_example_closes_all_selected_curves(example):
     assert example.source_commit == ORE_SOURCE_COMMIT
     assert coverage.case_id == "ore_discountratio_eur.xml"
     assert coverage.selected_market_configuration == "default"
+    binding, = example.ratio_bindings
+    assert binding.curve_id == "GBP-IN-EUR"
+    assert tuple((c.role, c.reference) for c in binding.coordinates) == (
+        ("base", "Yield/EUR/EUR1D"),
+        ("numerator", "Yield/GBP/GBP-IN-USD"),
+        ("denominator", "Yield/EUR/EUR-IN-USD"),
+    )
+    assert all(c.reference_date == date(2016, 2, 5)
+               and c.day_counter == "Actual/365 (Fixed)"
+               and c.knot_times and c.knot_times[0] == 0.0
+               for c in binding.coordinates)
     assert coverage.request.configuration == "default"
     assert coverage.request.output_file_name == "curves.csv"
     assert coverage.request.output_todays_market_calibration

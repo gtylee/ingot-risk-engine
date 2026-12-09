@@ -16,15 +16,15 @@ from ingot.calibration.lgm.swaption import (
     compile_instrument, normal_vol_from_price, source_curve_digest,
 )
 from ingot.calibration.lgm.types import (
-    SwaptionConvention, SwaptionModelProfile, SwaptionQuote,
+    OvernightSwaptionConvention, SwaptionConvention, SwaptionModelProfile, SwaptionQuote,
 )
-from ingot.conventions.indices import make_index
+from ingot.calibration.lgm.coupon_projection import resolve_overnight_coupons
+from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_helper_coordinates
 from ingot.curve_views import ContinuousCurveView
 from ingot.market_builders.quantlib_curve_mapping import (
     CurveRole, map_quantlib_yield_curve,
 )
 from ingot.market_types import ResolvedMarketRole
-from ingot.ore_definitions._xml_common import parse_period
 from ingot.scenario_identity import canonical_day_counter
 
 
@@ -126,6 +126,7 @@ class _TargetSchedule:
     expiry: ql.Date
     start: ql.Date
     end: ql.Date
+    averaging_method: str | None = None
 
 
 def _target_schedule(
@@ -135,28 +136,12 @@ def _target_schedule(
     """Resolve the exact selected swap-index dates without reading a curve."""
     if target.term is None or target.strike_kind != "ATM":
         raise ExposureCcsMarketError(f"unsupported selected IR calibration target {request.factor}")
-    short_name = surface.short_swap_index_base
-    long_name = surface.swap_index_base
-    short_tenor = _period_years(ql.Period(short_name.rsplit("-", 1)[-1]))
-    term = parse_period(target.term.source)
-    term_period = ql.Period(term.amount, {"D": ql.Days, "W": ql.Weeks,
-                                           "M": ql.Months, "Y": ql.Years}[term.unit])
-    rounded_term_years = int(_period_years(term_period) + 0.5)
-    swap_index_name = long_name if rounded_term_years > short_tenor else short_name
-    index_name, fixed_frequency, fixed_day_counter = _swap_terms(
-        swap_index_name, convention_root)
-    try:
-        index = make_index(index_name, forwarding_curve=ql.FlatForward(
-            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()))
-    except (ValueError, RuntimeError) as exc:
-        raise ExposureCcsMarketError(
-            f"unsupported selected ORE floating index {index_name!r}") from exc
-    expiry = surface.surface.optionDateFromTenor(ql.Period(target.expiry.source))
-    calendar = index.fixingCalendar()
-    start = index.valueDate(calendar.adjust(expiry))
-    end = calendar.advance(start, term_period, index.businessDayConvention())
-    return _TargetSchedule(swap_index_name, index_name, fixed_frequency,
-                           fixed_day_counter, index, expiry, start, end)
+    resolved = resolve_helper_coordinates(target, surface, convention_root, asof)
+    terms = resolved.terms
+    return _TargetSchedule(resolved.swap_index_name, terms.name, terms.fixed_frequency,
+                           terms.fixed_day_counter, terms.index,
+                           resolved.helper_expiry, resolved.helper_start,
+                           resolved.helper_end, terms.averaging_method)
 
 
 def _target_curve_query_dates(schedule: _TargetSchedule) -> tuple[date, ...]:
@@ -178,9 +163,15 @@ def _target_curve_query_dates(schedule: _TargetSchedule) -> tuple[date, ...]:
     dates.update(_pydate(calendar.adjust(value, convention)) for value in fixed_dates[1:])
 
     float_schedule = ql.Schedule(
-        start, end, index.tenor(), calendar, convention, convention,
-        ql.DateGeneration.Forward, False,
+        start, end, (_frequency_period(schedule.fixed_frequency)
+                     if schedule.averaging_method is not None else index.tenor()),
+        calendar, convention, convention, ql.DateGeneration.Forward, False,
     )
+    if schedule.averaging_method is not None:
+        for coupon in resolve_overnight_coupons(float_schedule, index, schedule.averaging_method):
+            dates.update((coupon.fixing_date, coupon.value_date, coupon.projection_maturity_date,
+                          coupon.accrual_start, coupon.accrual_end, coupon.payment_date))
+        return tuple(sorted(dates))
     for cashflow in ql.IborLeg(
             [1.0], float_schedule, index, paymentConvention=convention):
         coupon = ql.as_floating_rate_coupon(cashflow)
@@ -229,32 +220,6 @@ def _swap_index_discount_reference(
     return mapping.values[discounting_index]
 
 
-def _swap_terms(name: str, conventions_root: ET.Element) -> tuple[str, str, str]:
-    swap_indices = [node for node in conventions_root.findall("./SwapIndex")
-                    if _one(node, "./Id") == name]
-    if len(swap_indices) != 1:
-        raise ExposureCcsMarketError(f"selected ORE swap-index convention {name!r} is missing or duplicated")
-    swap_id = _one(swap_indices[0], "./Conventions")
-    swaps = [node for node in conventions_root.findall("./Swap")
-             if _one(node, "./Id") == swap_id]
-    if len(swaps) != 1:
-        raise ExposureCcsMarketError(f"selected ORE swap convention {swap_id!r} is missing or duplicated")
-    return (_one(swaps[0], "./Index"), _one(swaps[0], "./FixedFrequency"),
-            _one(swaps[0], "./FixedDayCounter"))
-
-
-def _period_years(period: ql.Period) -> float:
-    if period.units() == ql.Years:
-        return float(period.length())
-    if period.units() == ql.Months:
-        return period.length() / 12.0
-    if period.units() == ql.Weeks:
-        return period.length() * 7.0 / 365.0
-    if period.units() == ql.Days:
-        return period.length() / 365.0
-    raise ExposureCcsMarketError("unsupported ORE swaption term unit")
-
-
 def _instrument_for_target(
     request: FactorCalibrationRequest, target, surface, target_volatility: float,
     discount_curve: ContinuousCurveView, projection_curve: ContinuousCurveView,
@@ -276,38 +241,41 @@ def _instrument_for_target(
         ql_index.currency().code(), surface.surface.calendar().name(),
         swap_index_name, index_name,
     )
-    convention = SwaptionConvention(
+    fixed_period = _frequency_period(fixed_frequency)
+    float_period = fixed_period if schedule.averaging_method is not None else ql_index.tenor()
+    parameters = dict(
         profile=profile,
-        fixed_frequency=_frequency_period(fixed_frequency).length().__str__()
-            + ("M" if _frequency_period(fixed_frequency).units() == ql.Months else "Y"),
+        fixed_frequency=str(fixed_period.length()) + ("M" if fixed_period.units() == ql.Months else "Y"),
         business_day_convention=ql_name,
         fixed_day_count=_canonical_fixed_day_counter(fixed_day_counter),
         model_day_count=canonical_day_counter(discount_curve.day_counter),
-        floating_frequency=ql_index.tenor().length().__str__()
-            + ("M" if ql_index.tenor().units() == ql.Months else "Y"),
+        floating_frequency=str(float_period.length()) + ("M" if float_period.units() == ql.Months else "Y"),
         floating_business_day_convention=ql_name,
-        floating_payment_convention=ql_name,
+        floating_payment_convention="Following" if schedule.averaging_method is not None else ql_name,
         floating_day_count=canonical_day_counter(ql_index.dayCounter().name()),
         floating_fixing_days=int(ql_index.fixingDays()),
         coupon_projection="at_par",
     )
+    convention = (OvernightSwaptionConvention(**parameters, averaging_method=schedule.averaging_method)
+                  if schedule.averaging_method is not None else SwaptionConvention(**parameters))
     expiry_date = _pydate(expiry)
     start_date, end_date = _pydate(start), _pydate(end)
+    # QL SwaptionHelper::blackPrice constructs Normal/Bachelier or shifted
+    # Black on Actual365Fixed(), independently of the selected surface clock
+    # used to pick the observed volatility and of the LGM discount curve clock.
+    helper_volatility_clock = "ACT/365F"
     if surface.quote_type == "Normal":
         quote_volatility = target_volatility
         quote_provenance = (
             f"ORE selected normal surface={request.surface.object_reference};"
             f"source_sha256={surface.source_sha256!r};vol={target_volatility!r}")
     elif surface.quote_type == "Lognormal":
-        if canonical_day_counter(surface.surface.dayCounter().name()) != "ACT/365F":
-            raise ExposureCcsMarketError(
-                "selected lognormal CCS swaption surface requires an ACT/365F Black price clock")
         provisional = SwaptionQuote(
             f"{request.factor}:{target.ordinal}:{target.expiry.source}x{target.term.source}",
             expiry_date, start_date, end_date, None, 0.0, True,
             provenance="selected-lognormal-surface-provisional",
             volatility_reference_date=asof,
-            volatility_day_counter=surface.surface.dayCounter().name(),
+            volatility_day_counter=helper_volatility_clock,
         )
         resolved = compile_instrument(provisional, asof, discount_curve, convention,
                                       projection_curve=projection_curve)
@@ -332,7 +300,7 @@ def _instrument_for_target(
         expiry_date, start_date, end_date, None, quote_volatility, True,
         provenance=quote_provenance,
         volatility_reference_date=asof,
-        volatility_day_counter=surface.surface.dayCounter().name(),
+        volatility_day_counter=helper_volatility_clock,
     )
     instrument = compile_instrument(quote, asof, discount_curve, convention,
                                     projection_curve=projection_curve)

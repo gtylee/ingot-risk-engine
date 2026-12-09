@@ -56,6 +56,7 @@ class MarketSnapshot:
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     fx_spot_conventions: Mapping[tuple[str, str], FXSpotConventionSpec] = field(default_factory=dict)
     fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
+    capfloor_stripping_curves: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
@@ -63,7 +64,7 @@ class MarketSnapshot:
         for field in ("quote_values", "curve_quotes", "currency_discount_curves",
                       "index_forward_curves", "fx_spots", "curve_specs",
                       "fx_spot_references", "source_sha256", "index_overrides",
-                      "fx_spot_conventions", "fixings"):
+                      "fx_spot_conventions", "fixings", "capfloor_stripping_curves"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
@@ -78,12 +79,13 @@ class BuiltMarket:
     fixings: Mapping[tuple[str, date], float]
     provenance: Mapping[str, Mapping[str, Any]]
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
+    capfloor_stripping_curves: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("built market asof must be a date")
         for field in ("discount_curves", "forwarding_curves", "fx_spots_asof", "fixings",
-                      "index_overrides"):
+                      "index_overrides", "capfloor_stripping_curves"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
         provenance = {key: MappingProxyType(dict(value))
                       for key, value in self.provenance.items()}
@@ -116,6 +118,14 @@ class ResolvedMarketRole:
 
 
 @dataclass(frozen=True, slots=True)
+class FutureMarketQuoteSpec:
+    overnight: bool
+    expiry_year: int
+    expiry_month: int
+    exchange_code: str
+
+
+@dataclass(frozen=True, slots=True)
 class CurveQuoteSpec:
     """A quote and the ORE segment that declares its instrument and convention."""
     quote_id: str
@@ -129,6 +139,7 @@ class CurveQuoteSpec:
     settlement_days: int | None = None
     index_tenor: str | None = None
     basis_leg_tenors: tuple[str, str] | None = None
+    future: FutureMarketQuoteSpec | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +170,7 @@ class ResolvedOisConventionSpec:
     payment_calendar: str | None
     rule: str
     end_of_month: bool
+    rate_cutoff: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,14 +181,25 @@ class ResolvedFraConventionSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ResolvedFutureConventionSpec:
+    identifier: str
+    index_name: str
+    netting_type: str
+    date_rule: str
+    calendar: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedSwapConventionSpec:
     """Fixed-leg schedule terms and projection index selected by an ORE swap."""
     identifier: str
     index_name: str
-    fixed_calendar: str
+    fixed_calendar: str | None
     fixed_frequency: str
-    fixed_convention: str
+    fixed_convention: str | None
     fixed_day_counter: str
+    float_frequency: str | None = None
+    subperiod_coupon_type: str = "Compounding"
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +212,37 @@ class ResolvedTenorBasisConventionSpec:
     spread_on_receive: bool
     include_spread: bool
     subperiod_coupon_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedAverageOisConventionSpec:
+    """Native Average OIS fixed and overnight schedule terms."""
+
+    identifier: str
+    index_name: str
+    spot_lag: int
+    fixed_tenor: str
+    fixed_day_counter: str
+    fixed_calendar: str
+    fixed_convention: str
+    fixed_payment_convention: str
+    on_tenor: str
+    rate_cutoff: int
+    fixed_frequency: str = "Annual"  # parsed but not used by native helper
+
+
+@dataclass(frozen=True, slots=True)
+class AverageOisCompositeSpec:
+    """One composite calibration instrument has two independent source quotes."""
+
+    rate_quote_id: str
+    spread_quote_id: str
+    tenor: str
+
+    def __post_init__(self):
+        if not self.rate_quote_id or not self.spread_quote_id or not self.tenor or (
+                self.rate_quote_id == self.spread_quote_id):
+            raise ValueError("Average OIS must bind distinct rate and spread source IDs")
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +260,13 @@ class CurveHelperSegmentSpec:
     projection_curve: str | None = None
     projection_curve_pay: str | None = None
     projection_curve_receive: str | None = None
+    pillar_choice: str = "LastRelevantDate"
+    duplicate_pillar_policy: str = "KeepLast"
+    priority: int = 0
+    min_distance: int = 1
+    future: ResolvedFutureConventionSpec | None = None
+    average_ois: ResolvedAverageOisConventionSpec | None = None
+    average_ois_quotes: tuple[AverageOisCompositeSpec, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quote_ids", tuple(self.quote_ids))
@@ -227,9 +288,23 @@ class CurveHelperSegmentSpec:
         elif self.segment_type == "Tenor Basis Swap":
             valid = (self.tenor_basis is not None and self.deposit is None and self.ois is None
                      and self.fra is None and self.swap is None)
+        elif self.segment_type == "Future":
+            valid = (self.future is not None and all(item is None for item in (
+                self.deposit, self.ois, self.fra, self.swap, self.tenor_basis)))
+        elif self.segment_type == "Average OIS":
+            valid = (self.average_ois is not None and self.deposit is None and self.ois is None
+                     and self.fra is None and self.swap is None and self.tenor_basis is None)
+            composites = tuple(self.average_ois_quotes)
+            object.__setattr__(self, "average_ois_quotes", composites)
+            if (not composites or any(not isinstance(row,AverageOisCompositeSpec) for row in composites)
+                    or tuple(key for row in composites for key in (row.rate_quote_id,row.spread_quote_id)) != self.quote_ids
+                    or self.pillar_choice not in {"LastRelevantDate","MaturityDate"}):
+                raise ValueError("Average OIS segment requires exact composite source membership and pillar policy")
         else:
             valid = False
-        if not valid:
+        if (not valid or (self.segment_type != "Future" and self.future is not None)
+                or (self.segment_type != "Average OIS"
+                          and (self.average_ois is not None or self.average_ois_quotes))):
             raise ValueError("helper segment terms do not match its instrument type")
 
 
@@ -262,7 +337,13 @@ class SelectedCurveSpec:
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     helper_segments: tuple[CurveHelperSegmentSpec, ...] = ()
     discount_curve_id: str | None = None
+    at_par_coupons: bool = True
+    calibration_fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
+    calibration_fixing_sha256: str | None = None
 
     def __post_init__(self) -> None:
+        if type(self.at_par_coupons) is not bool:
+            raise ValueError("curve coupon policy must be an explicit boolean")
         object.__setattr__(self, "index_overrides", MappingProxyType(dict(self.index_overrides)))
         object.__setattr__(self, "helper_segments", tuple(self.helper_segments))
+        object.__setattr__(self, "calibration_fixings", MappingProxyType(dict(self.calibration_fixings)))

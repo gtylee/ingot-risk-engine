@@ -103,6 +103,8 @@ def _render_flows(result: PricingResult) -> str:
                 cap_strike=optionlet.strike if is_cap else None,
                 floor_volatility=optionlet.volatility if projected and not is_cap else None,
                 cap_volatility=optionlet.volatility if projected and is_cap else None,
+                effective_floor_volatility=optionlet.effective_volatility if projected and not is_cap else None,
+                effective_cap_volatility=optionlet.effective_volatility if projected and is_cap else None,
             ))
     order = {trade.trade_id: i for i, trade in enumerate(result.trades)}
     rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))

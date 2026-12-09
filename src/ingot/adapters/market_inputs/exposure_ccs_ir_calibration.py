@@ -12,7 +12,7 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     ExposureCcsCalibrationMarket,
 )
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.model_inputs.calibration_request_types import FactorCalibrationRequest
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm
 from ingot.calibration.lgm.swaption import normal_vol_from_price, source_curve_digest

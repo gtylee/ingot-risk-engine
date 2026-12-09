@@ -9,6 +9,11 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.conventions.calendars import resolve_calendar
+from ingot.conventions.indices import make_index
+from ingot.adapters.ore_exercise_conventions import validate_standard_index_declarations
+from ingot.market_builders.bma_ratio_instruments import BmaLegTerms
+
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import (
     CurveBuildingRawError,
     _period,
@@ -188,30 +193,99 @@ def bma_definition(
     quote_values: Mapping[str, float],
 ) -> tuple[dict, set[str], str, str, ql.Period, int]:
     currency = _required_text(node, "Currency", curve_id)
-    discount_curve_id = _required_text(node, "DiscountCurve", curve_id)
+    discount_curve_id = (node.findtext("DiscountCurve") or "").strip()
     segments = node.findall("./Segments/Simple")
     if len(segments) != 1 or len(node.findall("./Segments/*")) != 1:
         raise CurveBuildingRawError(f"{curve_id} must have exactly one BMA Simple segment")
     segment = segments[0]
+    if ((node.findtext("InterpolationVariable") or "Discount").strip() != "Discount"
+            or (node.findtext("InterpolationMethod") or "LogLinear").strip() != "LogLinear"
+            or (node.findtext("YieldCurveDayCounter") or "A365").strip() not in ("A365", "A365F")
+            or (segment.findtext("PillarChoice") or "LastRelevantDate").strip() != "LastRelevantDate"
+            or (node.findtext("Extrapolation") or "true").strip().lower() not in ("true", "1")
+            or (node.findtext("ExtrapolationMethod") or "ContinuousForward").strip() != "ContinuousForward"
+            or float(node.findtext("Tolerance") or "1e-12") != 1e-12):
+        raise CurveBuildingRawError("unsupported BMA target interpolation, clock or pillar convention")
     if _required_text(segment, "Type", curve_id) != "BMA Basis Swap":
         raise CurveBuildingRawError(f"{curve_id} has an unsupported Simple segment type")
     convention_id = _required_text(segment, "Conventions", curve_id)
     convention = _unique_id(conventions, "BMABasisSwap", convention_id)
-    supported_fields = {"Id", "Index", "LiborIndex", "BMAIndex"}
-    extras = {child.tag for child in convention} - supported_fields
-    if extras:
+    supported_fields = {
+        "Id", "Index", "LiborIndex", "BMAIndex",
+        "BMAPaymentCalendar", "BMAPaymentConvention", "BMAPaymentLag",
+        "IndexPaymentCalendar", "IndexPaymentConvention", "IndexPaymentLag",
+        "IndexSettlementDays", "IndexPaymentPeriod",
+        # Pinned ORE's BMABasisSwapConvention reads this exact misspelling.
+        "OvernightLockouDays",
+    }
+    tags = [child.tag for child in convention]
+    extras = set(tags) - supported_fields
+    if extras or len(tags) != len(set(tags)):
         raise CurveBuildingRawError(
-            f"BMABasisSwap convention has unsupported configured fields: {sorted(extras)[0]}"
+            f"BMABasisSwap convention has unsupported or duplicate configured fields: {sorted(extras)}"
         )
     index_id = (convention.findtext("Index") or convention.findtext("LiborIndex") or "").strip()
     bma_index_id = _required_text(convention, "BMAIndex", convention_id)
     if currency != "USD" or bma_index_id != "USD-SIFMA":
         raise CurveBuildingRawError("the supported BMA helper requires its USD-SIFMA convention")
-    match = re.fullmatch(r"USD-LIBOR-(\d+[DWMY])", index_id)
-    if match is None:
-        raise CurveBuildingRawError(f"unsupported BMA projection index {index_id!r}")
-    index_period = _period(match.group(1))
+    validate_standard_index_declarations(conventions, lane="BMA helper")
+    try:
+        index = make_index(index_id)
+    except (ValueError, KeyError, RuntimeError) as exc:
+        raise CurveBuildingRawError(f"unsupported BMA projection index {index_id!r}") from exc
+    if index.currency().code() != currency:
+        raise CurveBuildingRawError("BMA projection index currency differs from source")
+    overnight = isinstance(index, ql.OvernightIndex)
+    index_period = index.tenor()
+    bma_index = ql.BMAIndex()
     projection_curve_id = _required_text(segment, "ProjectionCurve", curve_id)
+    # Native helper uses the supplied index curve when no external discount is given.
+    discount_curve_id = discount_curve_id or projection_curve_id
+
+    def integer(tag, default):
+        value = (convention.findtext(tag) or "").strip()
+        if not value:
+            return default
+        if not re.fullmatch(r"[0-9]+", value):
+            raise CurveBuildingRawError(f"invalid BMA {tag}")
+        return int(value)
+
+    def calendar(tag, default):
+        value = (convention.findtext(tag) or "").strip()
+        if not value:
+            return default
+        result = resolve_calendar(value)
+        if result is None:
+            raise CurveBuildingRawError(f"unsupported BMA calendar {value!r}")
+        return result
+
+    def payment_convention(tag):
+        value = (convention.findtext(tag) or "Following").strip().upper().replace(" ", "")
+        table = {"F": ql.Following, "FOLLOWING": ql.Following,
+                 "MF": ql.ModifiedFollowing, "MODIFIEDFOLLOWING": ql.ModifiedFollowing,
+                 "P": ql.Preceding, "PRECEDING": ql.Preceding,
+                 "MP": ql.ModifiedPreceding, "MODIFIEDPRECEDING": ql.ModifiedPreceding,
+                 "U": ql.Unadjusted, "UNADJUSTED": ql.Unadjusted}
+        if value not in table:
+            raise CurveBuildingRawError(f"unsupported BMA payment convention {value!r}")
+        return table[value]
+
+    period = (convention.findtext("IndexPaymentPeriod") or "").strip()
+    index_payment_period = _period(period) if period else (
+        bma_index.tenor() if overnight else index_period)
+    index_settlement_days = integer("IndexSettlementDays", bma_index.fixingDays())
+    lockout = integer("OvernightLockouDays", 0)
+    if lockout and not overnight:
+        raise CurveBuildingRawError("BMA overnight lockout requires an overnight index")
+    extended = overnight or any(tag not in {"Id", "Index", "LiborIndex", "BMAIndex"}
+                                for tag in tags)
+    payment_terms = BmaLegTerms(
+        calendar("BMAPaymentCalendar", bma_index.fixingCalendar()),
+        payment_convention("BMAPaymentConvention"), integer("BMAPaymentLag", 0),
+        calendar("IndexPaymentCalendar", index.fixingCalendar()),
+        payment_convention("IndexPaymentConvention"), integer("IndexPaymentLag", 0),
+        lockout,
+    ) if extended else None
 
     quote_keys = tuple((entry.text or "").strip() for entry in segment.findall("./Quotes/Quote"))
     if not quote_keys or len(set(quote_keys)) != len(quote_keys) or any(not key for key in quote_keys):
@@ -236,7 +310,10 @@ def bma_definition(
             "discount_curve_id": discount_curve_id,
             "projection_curve_id": projection_curve_id,
             "index_id": index_id,
-            "index_period": match.group(1),
+            "index_period": str(index_period),
+            "index_payment_period": index_payment_period,
+            "index_settlement_days": index_settlement_days,
+            "payment_terms": payment_terms,
             "quotes": quote_rows,
         },
         {discount_curve_id, projection_curve_id},

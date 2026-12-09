@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
-from ingot.conventions.indices import IndexOverrideSpec
+from ingot.conventions.indices import IndexOverrideSpec, resolve_index
 from ingot.errors import UnsupportedInputError
 from .conventions import _day_counter, _period, _qldate
 
@@ -22,10 +22,15 @@ class CapFloorOptionlet:
     spread: float = 0.0
     fixing_value: float | None = None
     quote_ids: tuple[str, ...] = ()
+    first_fixing_date: date | None = None
 
     def __post_init__(self) -> None:
         for field in ("fixing_date", "pay_date", "coupon_start", "coupon_end"):
             _qldate(getattr(self, field))
+        if self.first_fixing_date is not None:
+            _qldate(self.first_fixing_date)
+            if self.first_fixing_date > self.fixing_date:
+                raise ValueError("overnight first fixing must not follow last fixing")
         if self.coupon_end <= self.coupon_start or self.pay_date < self.coupon_end:
             raise ValueError("invalid cap/floor coupon dates")
         for name in ("index_accrual", "coupon_accrual", "notional"):
@@ -77,11 +82,15 @@ class CapFloorContract:
         _day_counter(self.index_day_count)
         _day_counter(self.coupon_day_count)
         period = _period(self.index_period)
-        index_suffix = self.index.rsplit("-", 1)[-1]
-        if period != _period(index_suffix):
-            raise UnsupportedInputError(
-                f"contract index period {self.index_period} does not match index {self.index}"
-            )
+        if rows[0].first_fixing_date is not None:
+            if (not all(r.first_fixing_date is not None for r in rows)
+                    or not resolve_index(self.index).overnight or self.index_override is not None):
+                raise UnsupportedInputError("overnight cap/floor requires one explicit overnight index and fixing geometry")
+        else:
+            index_suffix = self.index.rsplit("-", 1)[-1]
+            if any(r.first_fixing_date is not None for r in rows) or period != _period(index_suffix):
+                raise UnsupportedInputError(
+                    f"contract index period {self.index_period} does not match index {self.index}")
         if self.currency != self.index[:3]:
             raise UnsupportedInputError("cap/floor currency must match index currency")
         if self.index_override is not None and self.index_override.identifier != self.index:
@@ -89,6 +98,10 @@ class CapFloorContract:
         if isinstance(self.fixing_days, bool) or not isinstance(self.fixing_days, int) or self.fixing_days < 0:
             raise ValueError("cap/floor fixing days must be a nonnegative integer")
         object.__setattr__(self, "option_type", self.option_type.lower())
+
+    @property
+    def overnight(self):
+        return self.optionlets[0].first_fixing_date is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +124,7 @@ class CapFloorOptionletValue:
     notional: float | None = None
     strike: float | None = None
     fixing_value: float | None = None
+    effective_volatility: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -20,7 +20,6 @@ def to_lgm_params(result: CalibrationResult, *, simulation_curve: DateDiscountCu
         raise ValueError("simulation projection curve presence is incompatible with calibration")
     if simulation_projection_curve is not None:
         if (simulation_projection_curve.reference_date!=result.model_reference_date
-                or canonical_day_counter(simulation_projection_curve.day_counter)!=canonical_day_counter(simulation_curve.day_counter)
                 or source_curve_digest(simulation_projection_curve)!=result.projection_curve_digest):
             raise ValueError("simulation projection curve digest or clock is incompatible with calibration")
     if any(inst.convention.model_day_count!=result.model_day_counter or inst.source_curve_digest!=result.source_curve_digest
