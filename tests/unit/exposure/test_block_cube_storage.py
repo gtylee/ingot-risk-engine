@@ -200,3 +200,33 @@ def test_storage_budget_counts_shared_rows_once_and_no_generation_chain(monkeypa
     assert old.row_owner(-1) is owners[-1] and new.row_owner(-1) is changed_owner
     assert old.payload_fingerprint != new.payload_fingerprint
     assert not hasattr(new, "_buffer")
+
+
+def test_dense_aggregation_keeps_contiguous_gather_and_block_uses_row_views(monkeypatch):
+    from ingot.exposure import NettingAssignments, aggregate_raw_exposures
+    from ingot.exposure import aggregation
+
+    # Near offset, odd path order and large cancellation must preserve the
+    # shared ordered sum rather than change the reduction for performance.
+    values = np.array([
+        [[1e16, -3., .1, -0.], [7., -1e16, 3., 1.], [-.5, 2., -3., 0.]],
+        [[-1e16, 2., -.2, 0.], [-6., 1e16, -2., -1.], [.4, -1., 2., -0.]],
+    ], dtype=np.float64)
+    dense = _raw(_dense(values))
+    block = _raw(_blocked(values))
+    assignment = NettingAssignments(IDS, ("net", "net"))
+
+    def fail(*_args, **_kwargs):
+        pytest.fail("aggregation selected the wrong storage strategy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aggregation, "exposure_profile_float64_rows", fail)
+        expected = aggregate_raw_exposures(dense, assignment, quantile=.95)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aggregation, "exposure_profile_float64_dense", fail)
+        patch.setattr(BlockFloat64Array, "array", property(fail))
+        actual = aggregate_raw_exposures(block, assignment, quantile=.95)
+
+    assert actual == expected
+    assert stable_digest(actual) == stable_digest(expected)

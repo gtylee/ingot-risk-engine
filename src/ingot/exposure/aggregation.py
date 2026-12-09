@@ -6,6 +6,7 @@ from sys import getsizeof
 
 import numpy as np
 
+from ingot.exposure.array_storage import BlockFloat64Array
 from ingot.exposure.pfe import native_pfe_order_statistic
 
 
@@ -77,9 +78,9 @@ def exposure_profile_float64_rows(rows: tuple[np.ndarray, ...], start: int, stop
                                   quantile: float):
     """Reduce canonical [path,date] trade views without stacking/copying a cube.
 
-    Both contiguous and block-backed cubes use this same exact float64
-    order. Only one date's ordered Python trade values are boxed at once,
-    and only one short [path,date] net block is allocated. No delta-netting
+    Block-backed cubes use the same exact float64 order as dense cubes.
+    Only one date's ordered Python trade values are boxed at once, and
+    only one short [path,date] net block is allocated. No delta-netting
     or rank approximation is used, even for nearly offset portfolios.
     """
     npaths = rows[0].shape[0]
@@ -89,6 +90,26 @@ def exposure_profile_float64_rows(rows: tuple[np.ndarray, ...], start: int, stop
         net = np.empty((npaths, stop - start), dtype=float)
         for offset, day in enumerate(range(start, stop)):
             net[:, offset] = _ordered_path_sums([row[:, day].tolist() for row in rows])
+    epe, ene = _ordered_positive_negative(net, npaths)
+    return epe, ene, native_pfe_order_statistic(net, quantile, path_axis=0)
+
+
+def exposure_profile_float64_dense(values: np.ndarray, indices: list[int],
+                                   start: int, stop: int, quantile: float):
+    """Retain the original fast per-date gather for contiguous dense owners.
+
+    NumPy indexes all selected trades at one date in C before boxing their
+    ordered values. This avoids a Python indexing dispatch per trade/date
+    and preserves the old contiguous cube memory-access locality. Shared
+    ordered sums, clipping and PFE are unchanged.
+    """
+    npaths = values.shape[1]
+    if len(indices) == 1:
+        net = values[indices[0], :, start:stop]
+    else:
+        net = np.empty((npaths, stop - start), dtype=float)
+        for offset, day in enumerate(range(start, stop)):
+            net[:, offset] = _ordered_path_sums(values[indices, :, day].tolist())
     epe, ene = _ordered_positive_negative(net, npaths)
     return epe, ene, native_pfe_order_statistic(net, quantile, path_axis=0)
 
@@ -166,9 +187,10 @@ def aggregate_profile_arrays(owner, assigned_nets: tuple[str, ...], *,
     """Return exact numeric profiles per selected legal net, on the stored axes."""
     npaths, ndates = owner.shape[1:]
     native_float32 = owner.dtype == np.float32
-    # Native explicitly rounded float32 inputs remain contiguous. Float64
-    # blocks expose only per-trade views; never access their dense .array.
-    values = owner.array if native_float32 else None
+    blocked = type(owner) is BlockFloat64Array
+    # Dense owners already provide the full array without copying. Block
+    # owners never materialize: all aggregation uses row views instead.
+    values = None if blocked else owner.array
     # Work in small date blocks: vectorized clipping/order statistics need
     # only one netting set's current [path,date] marks, never a second cube.
     result = {}
@@ -180,7 +202,7 @@ def aggregate_profile_arrays(owner, assigned_nets: tuple[str, ...], *,
     for ns in ordered:
         inds = [i for i, value in enumerate(assigned_nets) if value == ns]
         date_batch = native_float32_date_batch(len(inds), npaths) if native_float32 else FLOAT64_DATE_BATCH
-        rows = () if native_float32 else tuple(owner.row(i) for i in inds)
+        rows = tuple(owner.row(i) for i in inds) if blocked else ()
         epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
         for start in range(0, ndates, date_batch):
             stop = min(ndates, start + date_batch)
@@ -190,7 +212,10 @@ def aggregate_profile_arrays(owner, assigned_nets: tuple[str, ...], *,
                 epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_block(block, quantile)
                 del block  # avoid retaining one block while allocating the next
                 continue
-            epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_float64_rows(
-                rows, start, stop, quantile)
+            if blocked:
+                profile = exposure_profile_float64_rows(rows, start, stop, quantile)
+            else:
+                profile = exposure_profile_float64_dense(values, inds, start, stop, quantile)
+            epe[start:stop], ene[start:stop], pfe[start:stop] = profile
         result[ns] = epe, ene, pfe
     return result
