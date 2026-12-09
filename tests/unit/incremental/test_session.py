@@ -453,7 +453,8 @@ def test_stateful_seeded_move_net_credit_and_near_offset_path_aggregation(use_in
     assert (credit_result.result[1].raw_cube.marks._buffer ==
             moved_result.result[1].raw_cube.marks._buffer)
     if use_incremental:
-        assert moved_result.receipt.execution == "full_fallback"
+        assert moved_result.receipt.execution == "incremental"
+        assert moved_result.result[0] is added.result[0]
         assert credit_result.receipt.execution == "incremental"
         assert credit_result.result[0] is moved_result.result[0]
         assert credit_result.result[1] is moved_result.result[1]

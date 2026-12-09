@@ -128,3 +128,74 @@ python scripts/validate_super_swap_ore.py \
 ```
 
 On the prior 84-trade synthetic mixed-rates/FX source stress, the selected local swap IDs were IRS-00-0, IRS-00-1, IRS-05-1, IRS-25-0 and IRS-25-1. One native 10-leg swap produced identical summed NPV and net CVA/DVA at reporting precision. Across the 7,745 common native net-cube keys (32 paths, 243 dates including T0), the maximum absolute mark difference was EUR 0.25. Maximum EPE/ENE/PFE differences across 243 report rows were EUR 0.07/0.03/0.25 respectively. These are consistent with per-trade versus aggregated float32 mark rounding. The two native processes returned zero; the pinned native executable SHA-256 was `4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4`. No performance extrapolation is based on this small comparator.
+
+## Incremental contractual compression (separate opt-in preparation)
+
+The current exact compressed plan can be updated directly without introducing
+another valuation engine. Keep the immutable `CompressionUpdate` wrapper
+(the ordinary compiled plan alone has no runtime receipt for reuse):
+
+```python
+from ingot.portfolio_compression import (
+    prepare_incremental_compression, update_compressed_portfolio,
+    CompressedAnalyticsRequest,
+)
+from ingot import run
+
+initial = prepare_incremental_compression(
+    portfolio=portfolio,
+    context=context,
+    market_configuration=market_configuration,
+    fixings=fixings,
+    settings=settings,
+)
+updated = update_compressed_portfolio(
+    previous=initial,
+    portfolio=revised_portfolio,
+)
+print(updated.receipt)
+
+result = run(CompressedAnalyticsRequest(
+    portfolio=updated.portfolio,
+    market=market,
+    model=model,
+    scenario=scenario,
+    credit=credit,
+    spots=spots,
+))
+```
+
+Reuse requires the exact source conventions and runtime, contractual
+date/role/query-horizon grid and compatible retained trade ordering. An
+eligible amendment compiles only changed trades. Membership rows remain in
+canonical original trade order, and touched coefficient groups are summed
+from all their current contributions, never by subtracting rounded totals.
+The receipt identifies compiled/reused/add/replaced/deleted trades,
+rebuilt/reused/removed contractual and pricing buckets, and any full
+rebuild reason. A no-op returns the same validated compiled plan. Changed
+source/grid or unsupported prior provenance takes the explicit cold
+compilation path. The audit byte cap bounds retained membership, not peak RSS.
+
+This accelerates **contractual compression preparation**, not selective
+simulation/valuation of the compressed result. Execution still uses the
+existing explicit net-only API and its scope. It is deliberately separate
+from the ordinary full-trade incremental session.
+
+On a separate synthetic 100,000-trade local IRS/FXF book (128 paths, 22 dates,
+600,000 audit contribution rows, 48 contractual and 48 pricing buckets), a
+single amendment compiled 1 trade and reused 99,999; it rebuilt 2/48
+contractual buckets and 2/48 pricing shapes. Cold amended compile 1.183 s
+versus warm 0.559 s (2.12×), with exact cold plan identity and bitwise
+compressed raw/deflated marks and XVA. Compressed execution was separately
+measured at 0.183 s warm-plan versus 0.200 s cold-plan on this run; both
+execute the full existing compressed pricing route. Retained audit was
+17,600,008 bytes. These figures are specific to the measured sharing and
+source, not an uncompressed 100,000-trade runtime claim.
+
+The reproducible broader fixture is in scripts/benchmark_incremental_compression.py.
+The measured five-currency, five-net, 100,000-trade case uses 243 dates and 128
+paths: cold amended compilation 2.152 s versus warm 1.140 s (1.89×); no-op
+52.9 ms; one trade compiled and 99,999 reused; four of 1,500 coefficient
+groups rebuilt. The fresh compressed raw/deflated net cubes and XVA again
+matched exactly. Full compressed execution is still an ordinary complete
+calculation; no faster path pricing is claimed.

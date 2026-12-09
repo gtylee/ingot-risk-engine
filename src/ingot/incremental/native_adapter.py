@@ -92,9 +92,12 @@ class NativeIncrementalAdapter:
     """Use exact staged deterministic pricing and static credit-only XVA.
 
     - Ordinary typed pricing: physical curve DAG and local trade geometry/PV.
-    - Native cross-currency LGM: credit-only edits reuse unchanged paths,
-      marks and raw/deflated profiles. Any noncredit source edit runs the
-      ordinary complete model again and seeds fresh immutable credit state.
+    - Native cross-currency LGM: supported same-event-grid term/FX edits
+      reuse identical paths and unchanged trade marks, then reaggregate only
+      affected legal nets and reintegrate affected static credit. Credit-only
+      changes retain exposure; incompatible grids or other source changes
+      run the complete model again. Other exact native lanes retain the
+      phase-one static-credit-only optimization where supported.
     - Other supported cold lanes: complete run with explicit fallback; no
       stale cache, incremental model, AAD, issuer risk or collateral claim.
 
@@ -103,11 +106,17 @@ class NativeIncrementalAdapter:
     """
     market_cache_max_entries: int = 512
     market_cache_max_bytes: int = 8 * 1024**2
+    same_grid_trade_updates: bool = True
+    same_grid_max_cube_bytes: int = 512 * 1024**2
 
     def __post_init__(self):
         if (type(self.market_cache_max_entries) is not int or self.market_cache_max_entries < 1
                 or type(self.market_cache_max_bytes) is not int or self.market_cache_max_bytes < 1):
             raise ValueError("native incremental market cache entry and byte budgets must be positive")
+        if type(self.same_grid_trade_updates) is not bool:
+            raise ValueError("same_grid_trade_updates must be bool")
+        if type(self.same_grid_max_cube_bytes) is not int or self.same_grid_max_cube_bytes < 1:
+            raise ValueError("same-grid public cube byte budget must be positive")
 
     def prepare(self, snapshot: IncrementalSnapshot,
                 previous: IncrementalSnapshot | None,
@@ -119,7 +128,13 @@ class NativeIncrementalAdapter:
         if isinstance(snapshot.request, AnalyticsRequest):
             return self._deterministic(snapshot, previous_artifacts)
         if isinstance(snapshot.request, CrossCurrencyLgmRequest):
-            return self._cross_currency(snapshot, previous, previous_artifacts, changes)
+            if self.same_grid_trade_updates:
+                from .native_xva_adapter import execute_same_grid_xva
+                return execute_same_grid_xva(
+                    snapshot, previous, previous_artifacts, changes,
+                    max_cube_bytes=self.same_grid_max_cube_bytes,
+                    credit_only_fallback=self._cross_currency_credit_only)
+            return self._cross_currency_credit_only(snapshot, previous, previous_artifacts, changes)
         raise IncrementalFallback("request family outside native incremental scope")
 
     def _deterministic(self, snapshot, artifacts):
@@ -153,7 +168,7 @@ class NativeIncrementalAdapter:
         return StageExecution(snapshot.source_digest, result, counts + _trade_counts(pricing),
             {_MARKET: market.cache_snapshot, _DETERMINISTIC: pricing})
 
-    def _cross_currency(self, snapshot, previous, artifacts, changes):
+    def _cross_currency_credit_only(self, snapshot, previous, artifacts, changes):
         request = snapshot.request
         retained = artifacts.get(_CREDIT)
         if retained is not None:

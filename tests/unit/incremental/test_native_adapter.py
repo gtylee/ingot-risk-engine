@@ -93,7 +93,7 @@ def test_credit_only_adapter_actual_calls_and_exact_source_refresh(monkeypatch):
     monkeypatch.setattr(credit, "run_cross_currency_lgm", observed_run)
     monkeypatch.setattr(credit, "compute_cva_dva", observed_integrate)
 
-    session, base = IncrementalSession.open(source, adapter=NativeIncrementalAdapter())
+    session, base = IncrementalSession.open(source, adapter=NativeIncrementalAdapter(same_grid_trade_updates=False))
     assert actual == {"run": 1, "credit": 0}
     updated = session.update(ChangeSet(0, (CreditChange(changed_credit),)))
     _assert_cross_exact(updated.result, credit_reference)

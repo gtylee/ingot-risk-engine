@@ -14,6 +14,8 @@ from sys import getsizeof
 from types import MappingProxyType
 from typing import Mapping
 
+import numpy as np
+
 from ingot.market_graph.cache import stable_digest
 
 
@@ -36,7 +38,7 @@ def immutable_storage_bytes(*values: object) -> int:
         kind = type(value)
         if value is None or kind in (str, bytes, bool, int, date):
             return getsizeof(value)
-        if kind in (float, Decimal):
+        if kind in (float, Decimal, np.float64):
             if not isfinite(value):
                 raise ValueError("incremental immutable values must be finite")
             return getsizeof(value)
@@ -112,6 +114,7 @@ class StageExecution:
     stages: tuple[StageCount, ...]
     artifacts: Mapping[str, object] = field(default_factory=dict)
     fallback_reason: str | None = None
+    discarded_stages: tuple[StageCount, ...] = ()
 
     def __post_init__(self):
         require_digest(self.source_digest, "execution source")
@@ -121,6 +124,11 @@ class StageExecution:
         if (not stages or any(type(row) is not StageCount for row in stages)
                 or len({row.stage for row in stages}) != len(stages)):
             raise ValueError("execution requires unique typed stage counts")
+        discarded = tuple(self.discarded_stages)
+        if (any(type(row) is not StageCount for row in discarded)
+                or (discarded and self.fallback_reason is None)):
+            raise ValueError("discarded staged work requires an explicit fallback")
+        object.__setattr__(self, "discarded_stages", discarded)
         artifacts = dict(self.artifacts)
         for name in artifacts:
             require_name(name, "artifact")
