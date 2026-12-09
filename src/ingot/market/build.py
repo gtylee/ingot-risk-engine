@@ -8,7 +8,7 @@ try:
 except ImportError as exc:
     raise ImportError("INGOT market compilation requires QuantLib-Python") from exc
 from ingot.errors import UnsupportedInputError
-from ingot.conventions.indices import resolve_index
+from ingot.conventions.indices import resolve_index_from_map, find_index_override
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.market_types import BuiltMarket, MarketSnapshot
 from .ql_conventions import _date, _source_calendar
@@ -51,9 +51,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             raise UnsupportedInputError("discount curve binding changed after selection")
     for index, curve_id in snapshot.index_forward_curves.items():
         reference = snapshot.selected_market_role.objects["IndexForwardingCurves"].values.get(index)
-        index_id = resolve_index(index).name
-        override = snapshot.index_overrides.get(index_id)
-        currency = resolve_index(index, override=override).currency
+        currency = resolve_index_from_map(index, overrides=snapshot.index_overrides).currency
         if (reference != f"Yield/{currency}/{curve_id}"
                 or snapshot.curve_specs[curve_id].currency != currency):
             raise UnsupportedInputError("index forwarding curve binding changed after selection")
@@ -137,7 +135,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         }
     stripping = {}
     for index,curve_id in snapshot.capfloor_stripping_curves.items():
-        currency = resolve_index(index).currency
+        currency = resolve_index_from_map(index, overrides=snapshot.index_overrides).currency
         if index not in forwards or currency not in discounts or snapshot.curve_specs[curve_id].currency != currency:
             raise UnsupportedInputError("cap/floor stripping dependency differs from its projection/pricing currency")
         reference=f"Yield/{currency}/{curve_id}"
@@ -173,7 +171,7 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
                 raise UnsupportedInputError(f"cannot imply as-of fixing for {index}: no forwarding curve")
             fixings[key] = _project_asof_fixing(
                 index, request.context.asof, curve,
-                override=snapshot.index_overrides.get(resolve_index(index).name))
+                override=find_index_override(index, overrides=snapshot.index_overrides))
             curve_id = snapshot.index_forward_curves[index]
             used_quotes = tuple(item.quote_id for item in snapshot.curve_specs[curve_id].quote_specs
                                 if item.quote_id in snapshot.quote_values)

@@ -22,8 +22,8 @@ from ingot.market_builders.future_helper import (
 )
 from ingot.market_builders.ois_helper import build_ois_rate_helper
 from ingot.market_builders.average_ois_curve import build_average_ois_curve, conventional_prefix
-from ingot.conventions.indices import (IndexOverrideSpec, make_index,
-                                       resolve_index)
+from ingot.conventions.indices import (IndexOverrideSpec, make_index, resolve_deposit_index,
+                                       resolve_index_from_map)
 from ingot.market_types import SelectedCurveSpec
 from .ql_conventions import _bday, _calendar, _date, _day_counter, _period, _source_calendar
 
@@ -31,13 +31,8 @@ from .ql_conventions import _bday, _calendar, _date, _day_counter, _period, _sou
 def _deposit_index(index_name: str, tenor: str,
                    override: IndexOverrideSpec | None = None) -> ql.IborIndex:
     try:
-        try:
-            convention = resolve_index(index_name)
-        except ValueError:
-            convention = resolve_index(index_name, tenor=tenor)
-        if convention.overnight:
-            return make_index(convention.name, override=override)
-        convention = resolve_index(index_name, tenor=tenor)
+        overrides = {override.identifier: override} if override is not None else {}
+        convention = resolve_deposit_index(index_name, tenor, overrides=overrides)
         return make_index(convention.name, override=override)
     except ValueError as exc:
         raise UnsupportedInputError(
@@ -49,7 +44,7 @@ def _term_index(index_name: str, tenor: str | None,
                 forwarding_curve: ql.YieldTermStructureHandle,
                 spec: SelectedCurveSpec) -> ql.IborIndex:
     try:
-        convention = resolve_index(index_name, tenor=tenor)
+        convention = resolve_index_from_map(index_name, tenor=tenor, overrides=spec.index_overrides)
         if convention.overnight or convention.currency != spec.currency:
             raise ValueError("term index does not match the selected curve currency")
         return make_index(convention.name, forwarding_curve=forwarding_curve,
@@ -150,12 +145,8 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                         raise UnsupportedInputError(
                             f"deposit convention {terms.identifier!r} lacks a resolved index")
                     try:
-                        try:
-                            named = resolve_index(index_name)
-                        except ValueError:
-                            named = None
-                        index_id = (named.name if named is not None and named.overnight
-                                    else resolve_index(index_name, tenor=quote_spec.tenor).name)
+                        index_id = resolve_deposit_index(
+                            index_name, quote_spec.tenor, overrides=spec.index_overrides).name
                     except ValueError as exc:
                         raise UnsupportedInputError(
                             f"unsupported deposit index {index_name!r} for tenor "
@@ -193,7 +184,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                     raise UnsupportedInputError(
                         f"FRA quote {quote_id!r} lacks resolved start or index tenor")
                 index = _term_index(segment.fra.index_name, None, forward_curve, spec)
-                if resolve_index(segment.fra.index_name).tenor != quote_spec.index_tenor:
+                if resolve_index_from_map(segment.fra.index_name, overrides=spec.index_overrides).tenor != quote_spec.index_tenor:
                     raise UnsupportedInputError(
                         f"FRA quote {quote_id!r} index tenor disagrees with its convention")
                 start = _period(quote_spec.forward_start_tenor)
@@ -212,7 +203,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                     raise UnsupportedInputError(
                         f"swap quote {quote_id!r} lacks resolved settlement or index tenor")
                 index = _term_index(segment.swap.index_name, None, forward_curve, spec)
-                if resolve_index(segment.swap.index_name).tenor != quote_spec.index_tenor:
+                if resolve_index_from_map(segment.swap.index_name, overrides=spec.index_overrides).tenor != quote_spec.index_tenor:
                     raise UnsupportedInputError(
                         f"swap quote {quote_id!r} index tenor disagrees with its convention")
                 if not spec.discount_curve_id:

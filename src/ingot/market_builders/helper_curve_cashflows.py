@@ -8,7 +8,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.indices import make_index, resolve_deposit_index, resolve_index_from_map
 from ingot.market.ql_conventions import (
     _bday,
     _date,
@@ -45,15 +45,8 @@ class HelperCurveCashflowClosure:
 
 def _deposit_index(index_name: str, tenor: str, spec: SelectedCurveSpec) -> ql.IborIndex:
     try:
-        try:
-            convention = resolve_index(index_name)
-        except ValueError:
-            convention = resolve_index(index_name, tenor=tenor)
-        if convention.overnight:
-            index = make_index(convention.name, override=spec.index_overrides.get(convention.name))
-        else:
-            convention = resolve_index(index_name, tenor=tenor)
-            index = make_index(convention.name, override=spec.index_overrides.get(convention.name))
+        convention = resolve_deposit_index(index_name, tenor, overrides=spec.index_overrides)
+        index = make_index(convention.name, override=spec.index_overrides.get(convention.name))
     except ValueError as exc:
         raise ValueError(
             f"unsupported deposit index {index_name!r} for {spec.curve_id}/{tenor}") from exc
@@ -67,7 +60,7 @@ def _term_index(
     spec: SelectedCurveSpec,
 ) -> ql.IborIndex:
     try:
-        convention = resolve_index(index_name, tenor=tenor)
+        convention = resolve_index_from_map(index_name, tenor=tenor, overrides=spec.index_overrides)
         if convention.overnight or convention.currency != spec.currency:
             raise ValueError("term index does not match the selected curve currency")
         return make_index(
@@ -186,7 +179,7 @@ def _build(
                 if not quote_spec.forward_start_tenor or not quote_spec.index_tenor:
                     raise ValueError(f"{quote_id} FRA has no resolved start/index tenor")
                 index_hint = _term_index(segment.fra.index_name, None, forward_curve, spec)
-                if resolve_index(segment.fra.index_name).tenor != quote_spec.index_tenor:
+                if resolve_index_from_map(segment.fra.index_name, overrides=spec.index_overrides).tenor != quote_spec.index_tenor:
                     raise ValueError(f"{quote_id} FRA tenor differs from its index")
                 helper = build_term_fra_helper(
                     quote, _period(quote_spec.forward_start_tenor), index_hint,
@@ -198,7 +191,7 @@ def _build(
                 if quote_spec.settlement_days is None or not quote_spec.index_tenor:
                     raise ValueError(f"{quote_id} swap has no resolved settlement/index tenor")
                 index_hint = _term_index(segment.swap.index_name, None, forward_curve, spec)
-                if resolve_index(segment.swap.index_name).tenor != quote_spec.index_tenor:
+                if resolve_index_from_map(segment.swap.index_name, overrides=spec.index_overrides).tenor != quote_spec.index_tenor:
                     raise ValueError(f"{quote_id} swap tenor differs from its index")
                 helper = build_term_swap_helper(
                     quote, period, index_hint, discount_handle, segment.swap,

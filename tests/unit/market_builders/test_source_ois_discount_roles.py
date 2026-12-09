@@ -52,20 +52,38 @@ def source_files(tmp_path, *, projection=CURVE_ID, discount=DISC_ID, additional_
     return dict(curve_config_file=configuration,conventions_file=conventions,market_file=market)
 
 
-def test_selected_native_overnight_index_override_fails_closed(tmp_path):
-    files = source_files(tmp_path, discount=CURVE_ID)
+@pytest.mark.parametrize("index_name", ["EUR-EONIA", "EUR-CUSTOMON"])
+def test_selected_overnight_override_calibrates_ordinary_ois_but_not_advanced_ccs(tmp_path, index_name):
+    files = source_files(tmp_path, discount=CURVE_ID, index=index_name)
     conventions = files["conventions_file"]
     conventions.write_text(conventions.read_text().replace("</Conventions>",
-        "<OvernightIndex><Id>EUR-EONIA</Id><FixingCalendar>TARGET</FixingCalendar>"
+        f"<OvernightIndex><Id>{index_name}</Id><FixingCalendar>TARGET</FixingCalendar>"
         "<DayCounter>A365</DayCounter><SettlementDays>1</SettlementDays>"
         "</OvernightIndex></Conventions>"))
-    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
-        resolve_curve_specs(SimpleNamespace(**files), {CURVE_ID})
-    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
-        build_ore_helper_curve(asof=ASOF, curve_id=CURVE_ID, **files)
-    with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
+    spec = resolve_curve_specs(SimpleNamespace(**files), {CURVE_ID})[CURVE_ID]
+    assert spec.index_overrides[index_name].overnight
+    closure = build_ore_helper_curve(asof=ASOF, curve_id=CURVE_ID, **files, capture_cashflows=True)
+    previous = ql.Settings.instance().evaluationDate
+    ql.Settings.instance().evaluationDate = QL_ASOF
+    try:
+        index = ql.OvernightIndex("independent-on", 1, ql.EURCurrency(), ql.TARGET(),
+                                  ql.Actual365Fixed())
+        helpers = [ql.OISRateHelper(2, ql.Period(tenor), rate, index,
+                    telescopicValueDates=True, paymentLag=0, paymentFrequency=ql.Annual,
+                    paymentConvention=ql.Following, paymentCalendar=ql.TARGET(),
+                    averagingMethod=ql.RateAveraging.Compound, endOfMonth=False,
+                    fixedCalendar=ql.TARGET(), rule=ql.DateGeneration.Backward,
+                    convention=ql.ModifiedFollowing, fixedDayCount=ql.Actual360())
+                   for tenor, rate in zip(("1Y", "5Y", "10Y"), QUOTES.values(), strict=True)]
+        curve = ql.PiecewiseLogLinearDiscount(QL_ASOF, helpers, ql.Actual365Fixed())
+        assert_nodes(closure.curve, tuple((d.serialNumber(), curve.discount(d)) for d in curve.dates()))
+    finally:
+        ql.Settings.instance().evaluationDate = previous
+    assert max(abs(p.residual) for p in closure.pillars) < 1e-10
+    with pytest.raises((UnsupportedInputError, ValueError), match="unsupported|Unsupported"):
         build_ccs_source_yield_curve(asof=ASOF, reference=f"Yield/EUR/{CURVE_ID}",
                                     **files, available_curves={})
+
 
 
 def independent_ql(discount_rate, *, payment_lag=0):
@@ -169,10 +187,8 @@ def test_ois_unsupported_observation_semantics_and_bad_index_rejected(tmp_path):
     with pytest.raises(UnsupportedInputError,match="unsupported fields"):
         resolve_curve_specs(SimpleNamespace(**files),{CURVE_ID})
     files=source_files(tmp_path,index="USD-SOFR")
-    spec=resolve_curve_specs(SimpleNamespace(**files),{CURVE_ID})[CURVE_ID]
-    with pytest.raises(UnsupportedInputError,match="currency"):
-        build_helper_curve_with_evidence(ASOF,spec,QUOTES,
-            dependency_curves={DISC_ID:ql.FlatForward(QL_ASOF,.03,ql.Actual365Fixed())})
+    with pytest.raises(UnsupportedInputError, match="currency"):
+        resolve_curve_specs(SimpleNamespace(**files), {CURVE_ID})
 
 
 def test_source_ois_quote_dates_and_nonfinite_values_fail_closed(tmp_path):

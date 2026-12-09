@@ -142,6 +142,11 @@ class CalibrationResult:
                 raise UnsupportedInputError(
                     f"curve {key!r} cannot be transported losslessly: {self._curve_receipts[key].transport_reason}"
                 )
+        if any(isinstance(self._curve_receipts.get(key), YieldCurveCalibration)
+               and self._curve_receipts[key].recipe.index_overrides for key in ids):
+            raise UnsupportedInputError(
+                "automatic pricing transport does not yet carry explicit index conventions; "
+                "use the calibrated curve view and convention receipt separately")
         return MarketInputs(
             asof=self.asof, curves=tuple(self._curves[key] for key in ids),
             fixings=self._fixings, provenance="native-market-calibration",
@@ -220,16 +225,32 @@ def calibrate_market(*, request: CalibrationRequest) -> CalibrationResult:
 
     for key in recipes:
         visit(key)
+
+    def surface_curve(key):
+        curve = materialized(key)
+        pending, seen = [key], set()
+        while pending:
+            dependency = pending.pop()
+            if dependency in seen:
+                continue
+            seen.add(dependency)
+            source_recipe = recipes[dependency]
+            if isinstance(source_recipe, YieldCurveRecipe) and source_recipe.index_overrides:
+                raise UnsupportedInputError(
+                    "surface/model calibration does not yet transport explicit index conventions")
+            pending.extend(_dependencies(source_recipe))
+        return curve
+
     for recipe in request.capfloor_surfaces:
         surfaces[recipe.surface_id] = calibrate_capfloor(
             asof=request.asof, recipe=recipe,
-            curves={key: materialized(key) for key in recipe.dependency_ids},
+            curves={key: surface_curve(key) for key in recipe.dependency_ids},
         )
     for recipe in request.swaption_surfaces:
         identities = {}
         for convention in (recipe.short_index, recipe.long_index):
             for key in (convention.discount_curve_id, convention.projection_curve_id):
-                curve = materialized(key)
+                curve = surface_curve(key)
                 if curve.currency != convention.currency:
                     raise ValueError("swaption calibration curve currency mismatch")
                 identities[key] = curve.resolve(request.asof).source_identity
@@ -240,7 +261,7 @@ def calibrate_market(*, request: CalibrationRequest) -> CalibrationResult:
             for key, role in ((convention.discount_curve_id, "discount"),
                               (convention.projection_curve_id, "projection")):
                 if key not in bound:
-                    bound[key] = _continuous(materialized(key), role=role, asof=request.asof)
+                    bound[key] = _continuous(surface_curve(key), role=role, asof=request.asof)
         models[recipe.model_id] = fit_native_lgm(recipe, bound)
     # Return caller order, not graph traversal order.
     return CalibrationResult(

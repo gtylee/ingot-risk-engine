@@ -275,68 +275,72 @@ def test_index_override_exact_fixing_regression_matches_independent_quantlib() -
 
 
 def test_explicit_overnight_iborindex_override_fails_closed() -> None:
-    override = IndexOverrideSpec("USD-SOFR", "TARGET", "A360", 0,
-                                 "ModifiedFollowing", False)
-    with pytest.raises(ValueError, match="overnight IborIndex overrides are unsupported"):
-        make_index("USD-SOFR", override=override)
+    with pytest.raises(ValueError, match="index override ID"):
+        IndexOverrideSpec("USD-SOFR", "TARGET", "A360", 0,
+                          "ModifiedFollowing", False)
 
 
 @pytest.mark.parametrize("recipe", ["deposit", "direct-zero"])
+@pytest.mark.parametrize("currency,family", [("USD", "LIBOR"), ("ZAR", "LOCALTERM")])
 def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_npv(
-    tmp_path: Path, recipe: str,
+    tmp_path: Path, recipe: str, currency: str, family: str,
 ) -> None:
     asof = date(2016, 2, 5)
-    curve_id = "USD_REFERENCE_RENAMED"
-    quote_id = ("MM/RATE/USD/0D/6M" if recipe == "deposit" else
-                f"ZERO/RATE/USD/{curve_id}/A365F/1Y")
+    calendar_name = "TARGET" if currency == "USD" else "ZA"
+    independent_calendar = ql.TARGET() if currency == "USD" else ql.SouthAfrica()
+    index_family = f"{currency}-{family}"
+    index_name = f"{index_family}-6M"
+    curve_id = f"{currency}_REFERENCE_RENAMED"
+    quote_id = (f"MM/RATE/{currency}/0D/6M" if recipe == "deposit" else
+                f"ZERO/RATE/{currency}/{curve_id}/A365F/1Y")
     market_data = tmp_path / "market.txt"
     market_data.write_text(f"20160205 {quote_id} 0.021\n", encoding="utf-8")
     conventions = tmp_path / "conventions.xml"
-    zero_conventions = ("""<Zero><Id>USD-ZERO</Id><TenorBased>true</TenorBased>
+    zero_conventions = (f"""<Zero><Id>{currency}-ZERO</Id><TenorBased>true</TenorBased>
       <DayCounter>A365F</DayCounter><Compounding>Continuous</Compounding>
-      <CompoundingFrequency>Annual</CompoundingFrequency><TenorCalendar>TARGET</TenorCalendar>
-      <SpotLag>0</SpotLag><SpotCalendar>TARGET</SpotCalendar>
+      <CompoundingFrequency>Annual</CompoundingFrequency><TenorCalendar>{calendar_name}</TenorCalendar>
+      <SpotLag>0</SpotLag><SpotCalendar>{calendar_name}</SpotCalendar>
       <RollConvention>Following</RollConvention><EOM>false</EOM></Zero>"""
         if recipe == "direct-zero" else "")
-    deposit_conventions = ("""<Deposit><Id>USD-INDEX-DEP</Id><IndexBased>true</IndexBased>
-      <Index>USD-LIBOR</Index></Deposit>""" if recipe == "deposit" else "")
+    deposit_conventions = (f"""<Deposit><Id>{currency}-INDEX-DEP</Id><IndexBased>true</IndexBased>
+      <Index>{index_family}</Index></Deposit>""" if recipe == "deposit" else "")
     conventions.write_text(f"""<Conventions>{zero_conventions}{deposit_conventions}
-      <IborIndex><Id>USD-LIBOR-6M</Id><FixingCalendar>TARGET</FixingCalendar>
+      <IborIndex><Id>{index_name}</Id><FixingCalendar>{calendar_name}</FixingCalendar>
         <DayCounter>A365F</DayCounter><SettlementDays>0</SettlementDays>
         <BusinessDayConvention>ModifiedFollowing</BusinessDayConvention><EndOfMonth>false</EndOfMonth>
       </IborIndex>
     </Conventions>""", encoding="utf-8")
     if recipe == "deposit":
-        segments = f"""<Segments><Simple><Type>Deposit</Type><Conventions>USD-INDEX-DEP</Conventions>
+        segments = f"""<Segments><Simple><Type>Deposit</Type><Conventions>{currency}-INDEX-DEP</Conventions>
           <Quotes><Quote>{quote_id}</Quote></Quotes></Simple></Segments>"""
     else:
-        segments = f"""<Segments><Direct><Type>Zero</Type><Conventions>USD-ZERO</Conventions>
+        segments = f"""<Segments><Direct><Type>Zero</Type><Conventions>{currency}-ZERO</Conventions>
           <Quotes><Quote>{quote_id}</Quote></Quotes></Direct></Segments>"""
     curve_config = tmp_path / "curveconfig.xml"
     curve_config.write_text(f"""<CurveConfiguration><YieldCurves><YieldCurve>
-      <CurveId>{curve_id}</CurveId><Currency>USD</Currency>
+      <CurveId>{curve_id}</CurveId><Currency>{currency}</Currency>
       <InterpolationVariable>Discount</InterpolationVariable><InterpolationMethod>LogLinear</InterpolationMethod>
       <YieldCurveDayCounter>A365F</YieldCurveDayCounter><Extrapolation>true</Extrapolation>
       <ExtrapolationMethod>ContinuousForward</ExtrapolationMethod>{segments}
       </YieldCurve></YieldCurves></CurveConfiguration>""", encoding="utf-8")
     market_config = tmp_path / "todaysmarket.xml"
     market_config.write_text(f"""<TodaysMarket><Configuration id="default">
-      <DiscountingCurvesId>USD_DISC</DiscountingCurvesId><IndexForwardingCurvesId>USD_FWD</IndexForwardingCurvesId>
-    </Configuration><DiscountingCurves id="USD_DISC"><DiscountingCurve currency="USD">Yield/USD/{curve_id}</DiscountingCurve></DiscountingCurves>
-    <IndexForwardingCurves id="USD_FWD"><Index name="USD-LIBOR-6M">Yield/USD/{curve_id}</Index></IndexForwardingCurves>
+      <DiscountingCurvesId>{currency}_DISC</DiscountingCurvesId><IndexForwardingCurvesId>{currency}_FWD</IndexForwardingCurvesId>
+    </Configuration><DiscountingCurves id="{currency}_DISC"><DiscountingCurve currency="{currency}">Yield/{currency}/{curve_id}</DiscountingCurve></DiscountingCurves>
+    <IndexForwardingCurves id="{currency}_FWD"><Index name="{index_name}">Yield/{currency}/{curve_id}</Index></IndexForwardingCurves>
     </TodaysMarket>""", encoding="utf-8")
-    fixed = SwapLeg(True, "USD", 1_000_000, "fixed", asof, date(2017, 2, 5),
-                    "6M", "TARGET", "Following", "ModifiedFollowing", "A360", fixed_rate=0.02)
-    floating = SwapLeg(False, "USD", 1_000_000, "float", asof, date(2017, 2, 5),
-                       "6M", "TARGET", "ModifiedFollowing", "ModifiedFollowing", "A360",
-                       index="USD-LIBOR-6M", fixing_days=2, fixing_days_explicit=False)
-    request = RunRequest(ValuationContext(asof, "USD"),
-        (Swap("USD_RENAMED", "BANK", "USD_NS", (fixed, floating)),), tmp_path,
+    fixed = SwapLeg(True, currency, 1_000_000, "fixed", asof, date(2017, 2, 5),
+                    "6M", calendar_name, "Following", "ModifiedFollowing", "A360", fixed_rate=0.02)
+    floating = SwapLeg(False, currency, 1_000_000, "float", asof, date(2017, 2, 5),
+                       "6M", calendar_name, "ModifiedFollowing", "ModifiedFollowing", "A360",
+                       index=index_name, fixing_days=2, fixing_days_explicit=False)
+    request = RunRequest(ValuationContext(asof, currency),
+        (Swap(f"{currency}_RENAMED", "BANK", f"{currency}_NS", (fixed, floating)),), tmp_path,
         tmp_path / "Output", market_data, None, curve_config, conventions, market_config,
         "default", {}, True)
     snapshot = load_market_snapshot(request)
-    assert snapshot.index_forward_curves == {"USD-LIBOR-6M": curve_id}
-    override = snapshot.index_overrides["USD-LIBOR-6M"]
+    assert snapshot.index_forward_curves == {index_name: curve_id}
+    override = snapshot.index_overrides[index_name]
     assert override.settlement_days == 0 and override.day_counter == "A365F"
     market = build_market_from_snapshot(request, snapshot)
     old_eval = ql.Settings.instance().evaluationDate
@@ -345,13 +349,13 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
         if recipe == "deposit":
             independent_quote = ql.QuoteHandle(ql.SimpleQuote(0.021))
             independent_helper = ql.DepositRateHelper(
-                independent_quote, ql.Period("6M"), 0, ql.TARGET(),
+                independent_quote, ql.Period("6M"), 0, independent_calendar,
                 ql.ModifiedFollowing, False, ql.Actual365Fixed())
             independent_curve = ql.PiecewiseLogLinearDiscount(
                 _qld(asof), [independent_helper], ql.Actual365Fixed())
         else:
             q_asof = _qld(asof)
-            maturity = ql.TARGET().advance(q_asof, ql.Period("1Y"), ql.Following, False)
+            maturity = independent_calendar.advance(q_asof, ql.Period("1Y"), ql.Following, False)
             year_fraction = ql.Actual365Fixed().yearFraction(q_asof, maturity)
             discount = ql.InterestRate(0.021, ql.Actual365Fixed(), ql.Continuous,
                                        ql.Annual).discountFactor(year_fraction)
@@ -363,13 +367,13 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
     finally:
         ql.Settings.instance().evaluationDate = old_eval
     for day in (date(2016, 3, 5), date(2016, 7, 5), date(2016, 8, 5)):
-        assert market.forwarding_curves["USD-LIBOR-6M"].discount(_qld(day)) == pytest.approx(
+        assert market.forwarding_curves[index_name].discount(_qld(day)) == pytest.approx(
             independent_curve.discount(_qld(day)), abs=1e-12)
     specs = compile_cashflow_specs(request, index_overrides=snapshot.index_overrides)
     float_specs = [row for row in specs if row.index]
     assert float_specs[0].fixing_date == asof
     independent_index = ql.IborIndex(
-        "USD-LIBOR", ql.Period("6M"), 0, ql.USDCurrency(), ql.TARGET(),
+        index_family, ql.Period("6M"), 0, getattr(ql, f"{currency}Currency")(), independent_calendar,
         ql.ModifiedFollowing, False, ql.Actual365Fixed(),
         ql.YieldTermStructureHandle(independent_curve))
     first = independent_index.fixingDate(_qld(asof))
@@ -381,13 +385,13 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
     assert float_specs[0].index_accrual == pytest.approx(index_accrual, abs=1e-14)
 
     evaluated = evaluate_cashflows(request, specs, market, projection_mode=NAMED_INDEX_FORWARD)
-    first_float = next(row for row in evaluated if row.trade_id == "USD_RENAMED" and row.leg_no == 1)
+    first_float = next(row for row in evaluated if row.trade_id == f"{currency}_RENAMED" and row.leg_no == 1)
     q_asof = _qld(asof)
     start, end = independent_index.valueDate(q_asof), independent_index.maturityDate(
         independent_index.valueDate(q_asof))
     independent_fixing = (independent_curve.discount(start)
                           / independent_curve.discount(end) - 1.0) / index_accrual
-    assert market.fixings[("USD-LIBOR-6M", asof)] == pytest.approx(independent_fixing, abs=1e-14)
+    assert market.fixings[(index_name, asof)] == pytest.approx(independent_fixing, abs=1e-14)
     assert first_float.fixing_value == pytest.approx(independent_fixing, abs=1e-14)
 
     # Independently value coupon cashflows from the source-built QL curves and
@@ -406,9 +410,9 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
                     / index_fraction + leg.spread)
         accrual = ql.Actual360().yearFraction(_qld(row.accrual_start), _qld(row.accrual_end))
         amount = (-1.0 if leg.payer else 1.0) * leg.notional * rate * accrual
-        manual_npv += amount * market.discount_curves["USD"].discount(_qld(row.pay_date))
+        manual_npv += amount * market.discount_curves[currency].discount(_qld(row.pay_date))
     priced = price(request.context, request.portfolio, evaluated, market)
-    assert priced.npvs["USD_RENAMED"] == pytest.approx(manual_npv, abs=5e-12)
+    assert priced.npvs[f"{currency}_RENAMED"] == pytest.approx(manual_npv, abs=5e-12)
 
 
 def test_non_index_deposit_uses_explicit_calendar_and_day_count(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.indices import make_index, resolve_deposit_index, resolve_index_from_map
 from ingot.domain.validation import _finite, _text
 from ingot.errors import UnsupportedInputError
 from ingot.market.curves import build_helper_curve_with_evidence
@@ -54,7 +54,7 @@ class YieldCurveCalibration:
 
 
 def _registered_index(recipe, inventory, name, *, tenor=None):
-    canonical = resolve_index(name, tenor=tenor)
+    canonical = resolve_index_from_map(name, tenor=tenor, overrides=recipe.index_overrides)
     if canonical.currency != recipe.currency:
         raise ValueError("helper index currency differs from selected yield curve")
     override = recipe.index_overrides.get(canonical.name)
@@ -66,13 +66,8 @@ def _registered_index(recipe, inventory, name, *, tenor=None):
 
 
 def _deposit_index(recipe, inventory, terms, tenor):
-    try:
-        named = resolve_index(terms.index_name)
-    except ValueError:
-        named = None
-    if named is not None and named.overnight:
-        return _registered_index(recipe, inventory, named.name)
-    return _registered_index(recipe, inventory, terms.index_name, tenor=tenor)
+    canonical = resolve_deposit_index(terms.index_name, tenor, overrides=recipe.index_overrides)
+    return _registered_index(recipe, inventory, canonical.name)
 
 
 def _quote_spec(quote_id, tenor, kind, convention_id, **geometry):

@@ -85,3 +85,56 @@ The two modern-scope tests are intentional fail-closed checks with
 fresh successful native evidence, not xfails masking numerical
 failures. When the relevant native source capabilities are
 implemented, update these tests to require new correct reports.
+
+## Configured calendar and index registry
+
+The joint native rates/FX model is parameterised by an ordered currency set,
+not by a five-currency roster. Every model currency has its own discount
+curve, model parameters and explicitly oriented foreign/reporting FX
+factor; each local floating swap selects a named index and a projection
+curve. A supported calendar token is resolved from an explicit source
+registry, shared by schedule and simulation-grid compilation. Unknown
+calendars are not replaced by a weekend-only calendar.
+
+The convention factory accepts selected ORE `IborIndex` and
+`OvernightIndex` declarations, even for a previously unknown index family,
+when the currency is supported by QuantLib and the specified calendar,
+clock and roll are implemented. A term declaration requires a positive
+tenor, settlement lag, calendar, day count, business-day convention and
+end-of-month flag. An overnight declaration has the named currency/family,
+calendar, day count and settlement lag; it has no term roll or EOM.
+Explicit declarations take priority over default named-index constructors.
+No calendar or day count is inferred from an index name. QuantLib's
+process-global fixing names distinguish explicit source ID and convention
+economics, preventing collisions between unlike declarations.
+
+Validated scopes:
+
+- Standard named-index defaults now include additional QuantLib-backed
+  AUD, CAD, NZD, HKD and regional families. The independent 10- and
+  11-currency native typed LGM tests include actual AUD-BBSW, CAD-CDOR,
+  NZD-BKBM, HKD-HIBOR and ZAR-JIBAR floating coupons (as applicable),
+  separately configured projection curves, FX forwards and two legal
+  netting sets. They compare t0 values to independent QuantLib coupon
+  dates and discounted cashflows, raw/deflated marks and manually computed
+  exposure/CVA/DVA; deterministic zero-volatility carry and seeded replay
+  are also tested. This is synthetic configured-source validation, not
+  native ORE XML parity for every currency.
+- Typed standalone deposit, FRA/swap and ordinary compounded OIS helper
+  recipes resolve selected index definitions before default lookup.
+  Raw ordinary ORE helper builds and a custom ZAR term swap use explicit
+  configuration, with independent QuantLib node, fixing and price checks.
+  A custom Canadian overnight definition also calibrates independently.
+- Process calendars use the shared registry, copy the actual holiday and
+  weekend policy, support explicit holiday/business-day overrides without
+  mutating the base QuantLib calendar, and handle leap-year as-of dates.
+
+Specialized native QuantExt calendars/indexes, unsupported day counts,
+custom overnight traded coupons, and the broader original fourteen-currency
+Products XML recipe remain explicit scope boundaries. Native Python
+trade analytics (including stochastic/AAD) do not yet transport arbitrary
+explicit index overrides from calibration into all coupon engines; automatic
+transport of such recipes is rejected rather than repricing their indices
+with unmodified defaults. This does not restrict ordinary native pricing
+or cross-asset simulation using the supported standard named-index
+constructors.
