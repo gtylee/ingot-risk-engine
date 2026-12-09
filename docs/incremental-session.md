@@ -104,6 +104,17 @@ a source outside its reuse scope. Other exceptions roll back; they are not
 silently swallowed. Any completed candidate-stage work discarded before a
 fallback belongs in the exception's `discarded_stages` receipt.
 
+QuantLib calendar implementations hold process-global mutable added/removed
+holiday sets. The session binds a separate actual runtime receipt before
+execution and every reuse, including no-op. It conservatively fingerprints
+all exported primitive calendar market variants (covering hidden LIBOR joint
+calendars), QL version, coupon and relevant global settlement/fixing flags.
+Even an unrelated calendar amendment invalidates the retained generation.
+A change rejects the update without advancing the session; restore the prior
+runtime or open an independent session for intentionally different economics.
+The scoped evaluation date and explicit request histories are not ambient
+cache keys. This guard isn't a lock against concurrent external QL mutation.
+
 The session publishes the source, result, artifacts and generation receipt
 together after validation. It does not retain historical generations.
 Mutable arrays, caches and QuantLib handles are not retained. Adapters must

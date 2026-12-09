@@ -199,3 +199,57 @@ def test_fixed_bond_details_and_unsupported_equity_full_fallback():
     assert full.receipt.execution == "full_fallback"
     assert "trade family" in full.receipt.fallback_reason
     assert full.receipt.retained_artifacts == ()
+
+
+def test_session_rejects_calendar_mutation_before_noop_and_amendment():
+    import QuantLib as ql
+    request = _request()
+    session, first = IncrementalSession.open(request, adapter=NativeIncrementalAdapter())
+    calendar = ql.UnitedStates(ql.UnitedStates.Settlement)
+    day = ql.Date(2, ql.April, 2025)
+    assert calendar.isBusinessDay(day)
+    trade = request.portfolio.trades[0]
+    changes = ChangeSet(0, (TradeChange(trade.trade_id, _change_trade(trade)),))
+    try:
+        calendar.addHoliday(day)
+        cold = run(request)
+        assert cold.pricing.cashflows != first.result.pricing.cashflows
+        for update in (ChangeSet(0), changes):
+            with pytest.raises(RuntimeError, match="QuantLib runtime changed"):
+                session.update(update)
+            assert session.snapshot is first.snapshot
+            assert session.result is first.result
+            assert session.receipt is first.receipt
+    finally:
+        calendar.removeHoliday(day)
+    recovered = session.update(changes)
+    assert recovered.result == run(recovered.snapshot.request)
+    assert recovered.receipt.runtime_identity == first.receipt.runtime_identity
+
+
+def test_credit_only_session_rejects_hidden_index_calendar_mutation():
+    import QuantLib as ql
+    request = cross_request(paths=11)
+    session, first = IncrementalSession.open(request, adapter=NativeIncrementalAdapter())
+    calendar = ql.UnitedStates(ql.UnitedStates.LiborImpact)
+    day = ql.Date(2, ql.April, 2025)
+    assert calendar.isBusinessDay(day)
+    changed = replace(request.credit, netting_sets=tuple(
+        replace(row, counterparty_recovery=.51) for row in request.credit.netting_sets))
+    try:
+        calendar.addHoliday(day)
+        for updates in ((), (CreditChange(changed),)):
+            with pytest.raises(RuntimeError, match="QuantLib runtime changed"):
+                session.update(ChangeSet(0, updates))
+            assert session.snapshot is first.snapshot
+            assert session.result is first.result
+    finally:
+        calendar.removeHoliday(day)
+    amended = session.update(ChangeSet(0, (CreditChange(changed),)))
+    assert amended.result[0] is first.result[0]
+    _assert_cross_exact(amended.result, run_cross_currency_lgm(amended.snapshot.request))
+
+
+def test_zero_market_cache_budget_rejected_upfront():
+    with pytest.raises(ValueError, match="positive"):
+        NativeIncrementalAdapter(market_cache_max_bytes=0)

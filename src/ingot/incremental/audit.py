@@ -143,10 +143,12 @@ class ExecutionReceipt:
     retained_artifacts: tuple[str, ...]
     result_retained: bool
     artifact_budget_bytes: int
+    runtime_identity: str
     discarded_stages: tuple[StageCount, ...] = ()
 
     def __post_init__(self):
         require_digest(self.source_digest, "receipt source")
+        require_digest(self.runtime_identity, "QuantLib runtime")
         if self.parent_source_digest is not None:
             require_digest(self.parent_source_digest, "parent source")
         if self.execution not in {"cold", "incremental", "full_fallback", "no_op"}:

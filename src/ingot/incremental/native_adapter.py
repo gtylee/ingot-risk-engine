@@ -106,8 +106,8 @@ class NativeIncrementalAdapter:
 
     def __post_init__(self):
         if (type(self.market_cache_max_entries) is not int or self.market_cache_max_entries < 1
-                or type(self.market_cache_max_bytes) is not int or self.market_cache_max_bytes < 0):
-            raise ValueError("native incremental market cache budgets must be nonnegative (entries positive)")
+                or type(self.market_cache_max_bytes) is not int or self.market_cache_max_bytes < 1):
+            raise ValueError("native incremental market cache entry and byte budgets must be positive")
 
     def prepare(self, snapshot: IncrementalSnapshot,
                 previous: IncrementalSnapshot | None,

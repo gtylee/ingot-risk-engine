@@ -12,6 +12,7 @@ from datetime import date
 from math import isfinite
 from typing import Generic, Mapping, TypeAlias, TypeVar
 
+from ingot.conventions.runtime import quantlib_runtime_identity
 from ingot.domain.analytics_request import AnalyticsRequest, Portfolio
 from ingot.domain.native_analytics import NativeCreditConfiguration
 from ingot.market.fx_spot import FxSpotQuote
@@ -30,6 +31,7 @@ class IncrementalSnapshot:
     request: IncrementalRequest
     generation: int = 0
     source_digest: str = field(init=False)
+    runtime_identity: str = field(init=False)
 
     def __post_init__(self):
         if type(self.request) not in (AnalyticsRequest, CrossCurrencyLgmRequest):
@@ -37,6 +39,7 @@ class IncrementalSnapshot:
         if type(self.generation) is not int or self.generation < 0:
             raise ValueError("generation must be a nonnegative integer")
         object.__setattr__(self, "source_digest", source_identity(self.request))
+        object.__setattr__(self, "runtime_identity", quantlib_runtime_identity())
 
 
 @dataclass(frozen=True, slots=True)
