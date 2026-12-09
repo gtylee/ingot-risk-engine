@@ -173,7 +173,10 @@ def test_deposit_fra_term_swap_mixed_native_grid_matches_independent_quantlib(at
     index = ql.Euribor6M()
     previous = index.timeSeries()
     original = tuple(zip(previous.dates(), previous.values()))
+    settings = ql.Settings.instance()
+    previous_today_policy = settings.enforcesTodaysHistoricFixings
     try:
+        settings.enforcesTodaysHistoricFixings = True
         index.clearFixings(); index.addFixing(QDATE(ASOF), .45)
         with source_curve_ql_state(date(2025, 1, 2), at_par_coupons=not at_par):
             curve, receipt = build_yield_curve(ASOF, recipe, fixings={("EUR-EURIBOR-6M", ASOF): .30})
@@ -181,6 +184,8 @@ def test_deposit_fra_term_swap_mixed_native_grid_matches_independent_quantlib(at
             assert ql.Settings.instance().evaluationDate == QDATE(date(2025, 1, 2))
             assert ql.IborCoupon.usingAtParCoupons() == (not at_par)
             assert index.pastFixing(QDATE(ASOF)) == .45
+            assert settings.enforcesTodaysHistoricFixings
+        settings.enforcesTodaysHistoricFixings = False
         index.clearFixings()
         with source_curve_ql_state(ASOF, at_par_coupons=at_par):
             helpers = [ql.DepositRateHelper(.022, ql.Period("6M"), 2, ql.TARGET(),
@@ -196,6 +201,7 @@ def test_deposit_fra_term_swap_mixed_native_grid_matches_independent_quantlib(at
             oracle = _nodes(ql.PiecewiseLogLinearDiscount(QDATE(ASOF), helpers, ql.Actual365Fixed()))
         _match(curve, oracle)
     finally:
+        settings.enforcesTodaysHistoricFixings = previous_today_policy
         index.clearFixings()
         if original:
             index.addFixings([d for d, _ in original], [v for _, v in original])

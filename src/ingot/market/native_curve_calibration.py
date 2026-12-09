@@ -260,10 +260,18 @@ def _calibration_history(indices, fixings):
             raise ValueError("multiple selected index IDs share the same QuantLib fixing series")
         rows = {ql.Date.from_date(day): value for (idx, day), value in fixings.items() if idx == name}
         histories[index.name()] = (index, rows)
-    with ExitStack() as stack:
-        for index, rows in histories.values():
-            stack.enter_context(_exact_history(index, rows))
-        yield
+    settings = ql.Settings.instance()
+    previous_today_policy = settings.enforcesTodaysHistoricFixings
+    try:
+        # The caller's process-global policy cannot turn the source's
+        # forecast-asof convention into a missing-history failure.
+        settings.enforcesTodaysHistoricFixings = False
+        with ExitStack() as stack:
+            for index, rows in histories.values():
+                stack.enter_context(_exact_history(index, rows))
+            yield
+    finally:
+        settings.enforcesTodaysHistoricFixings = previous_today_policy
 
 
 def _dependencies(asof, recipe, dependency_curves):
