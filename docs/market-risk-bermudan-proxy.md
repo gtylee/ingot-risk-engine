@@ -69,3 +69,51 @@ rates-down. These are model diagnostics, not observed borrower/exerciser
 behaviour or real-world exercise forecasts.
 
 Raw 2k receipt: [benchmark-results/bermudan-proxy-2k.json](benchmark-results/bermudan-proxy-2k.json).
+
+## Independent 10,000-row holdout
+
+The same three predeclared candidates were evaluated on a larger, differently
+seeded holdout, with the same independent 256-row training and 256-row
+calibration folds. The exact cached comparator priced all 30,000 option
+marks in **203.658 s**. Repeat fit time for quadratic/cubic was **10.625 s**.
+The total budget was 655/10,000 (155 training-envelope exceptions plus 500
+ranked rows).
+
+| Candidate | RMSE (EUR) | VaR99 error | ES99 error | VaR99.9 error | ES99.9 error | Warm refinement |
+|---|---:|---:|---:|---:|---:|---:|
+| FD delta | 14,159 | 8,428 | 7,037 | 4,890 | 3,713 | 13.34 s |
+| Anchored quadratic | 2,235 | 0 | 0 | 0 | 0 | 13.58–13.63 s |
+| Anchored cubic | 1,148 | 0 | 0 | 0 | 0 | 13.54–13.67 s |
+
+Full empirical reference, 99% VaR / ES: EUR 20,692.86 / 23,068.45;
+99.9% VaR / ES: EUR 25,939.16 / 27,211.81. Both nonlinear candidates
+recovered all four risk values exactly, selected every actual tail row, and
+took around 15x less valuation wall time warm or 8.4x less including a cold
+fit. These ratios are per confidence level and exclude shared source setup.
+The delta-only model **fails** even when true tail recall is 100% at 99.9%:
+remaining falsely high proxy losses still contaminate global ranks.
+
+The quadratic residual band was contradicted by 24 exactly repriced rows
+at each confidence; cubic by 38/39. Neither result is certified: the exact
+reference proves agreement only on this specific holdout. A separate
+128-row independent full fallback priced every positive-weight row and
+returned the exact reference certificate (VaR / ES EUR 18,259.91 /
+23,378.77), demonstrating the default assurance boundary.
+
+**Recommendation:** quadratic is adequate for this synthetic fixed-model
+four-factor test; larger cubic complexity improves overall RMSE without
+improving the observed tail result. Do not carry this conclusion directly to
+a fresh product book, fitted raw-volatility calibration, correlated historical
+shocks, many tenors/factors or more complex notice/exercise terms. Re-run
+independent tail gates and compare against the fastest exact route for each.
+
+Raw 10k receipt: [benchmark-results/bermudan-proxy-10k.json](benchmark-results/bermudan-proxy-10k.json).
+The 10k receipt includes all source fold SHA-256 digests and full fallback
+probe. The 2k receipt predates these supplementary diagnostic fields; its
+pricing and fitting recipe is unchanged.
+
+Reproduce in a development environment with QuantLib and NumPy:
+
+```sh
+PYTHONPATH=src python scripts/benchmark_bermudan_proxy.py --sizes 2000 10000 --output /tmp/bermudan-proxy.json
+```
