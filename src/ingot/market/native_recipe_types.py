@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
 from math import isfinite
 
 import QuantLib as ql
@@ -115,6 +117,14 @@ class NativeCurveRecipe:
         object.__setattr__(self, "quotes", rows)
 
 
+def native_curve_recipe_provenance(
+    asof: date, recipe: NativeCurveRecipe, discount_dependency_identity: str | None,
+) -> str:
+    """Historical primal source receipt; not an authentication of mutable nodes."""
+    identity = sha256(repr((asof, recipe, discount_dependency_identity)).encode()).hexdigest()
+    return f"native-quotes:{identity}"
+
+
 @dataclass(frozen=True, slots=True)
 class NativeCurveCalibration:
     curve_id: str
@@ -123,4 +133,5 @@ class NativeCurveCalibration:
     dependency_identity: str | None
 
 
-__all__ = ["DepositQuote", "SwapRateQuote", "NativeCurveRecipe", "NativeCurveCalibration"]
+__all__ = ["DepositQuote", "SwapRateQuote", "NativeCurveRecipe", "NativeCurveCalibration",
+           "native_curve_recipe_provenance"]

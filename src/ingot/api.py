@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from math import isfinite
 from typing import overload
 
-from ingot.cashflows.ore_swap import SwapLegInput, evaluate_ore_swap_leg
-from ingot.cashflows.native_swaps import native_swap_schedule
+from ingot.cashflows.native_swap_pricing import price_native_swap
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.analytics_results import (
     AnalyticsResult, MarketResult, NativeCashflowValuation,
@@ -112,46 +110,13 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
             trade_results.append(NativeTradeValuation(
                 trade.trade_id, trade.currency, value.npv, "EquityOption"))
             continue
-        trade_rows = []
-        for leg_no, leg in enumerate(trade.legs):
-            try:
-                discount_id = request.market_configuration.discount_curves[leg.currency]
-                discount = curves[discount_id]
-                projections = {}
-                if leg.leg_type == "float":
-                    index = (leg.index or "").upper()
-                    projection_id = request.market_configuration.projection_curves[index]
-                    projections[index] = curves[projection_id]
-            except KeyError as exc:
-                raise ValueError(f"missing explicit market binding for swap leg: {exc.args[0]}") from exc
-            typed_leg = SwapLegInput(trade.trade_id, leg_no + 1, leg.currency, native_swap_schedule(leg, request.market.index_conventions))
-            values = evaluate_ore_swap_leg(
-                typed_leg, asof=request.context.asof,
-                global_fixings=fixing_history, discount_curve=discount,
-                projection_curves=projections,
-                today_fixing=request.settings.today_fixing,
-                include_settled_payment=request.settings.include_settlement_date_flows,
-                use_at_par_coupons_curves=request.settings.use_at_par_coupons_curves,
-                use_at_par_coupons_trades=request.settings.use_at_par_coupons_trades,
-            )
-            for value in values:
-                row = NativeCashflowValuation(
-                    value.trade_id, value.leg_number, value.coupon_number,
-                    value.accrual_start, value.accrual_end, value.payment_date,
-                    value.signed_amount, value.signed_accrued_amount, value.signed_npv,
-                    value.coupon_rate, value.accrual_fraction, value.currency,
-                    value.fixing_date, value.fixing_value, value.fixing_source,
-                    value.settled, value.flow_type, value.discount_source_identity,
-                    value.forward_source_identity,
-                )
-                trade_rows.append(row)
-                if cashflows_requested:
-                    cashflows.append(row)
-        npv = sum(row.signed_npv for row in trade_rows)
-        if not isfinite(npv):
-            raise ValueError(f"non-finite portfolio valuation for {trade.trade_id!r}")
-        trade_results.append(NativeTradeValuation(
-            trade.trade_id, request.context.base_currency, npv))
+        valuation, trade_rows = price_native_swap(
+            trade, context=request.context, settings=request.settings,
+            configuration=request.market_configuration, curves=curves,
+            index_conventions=request.market.index_conventions, fixing_history=fixing_history)
+        trade_results.append(valuation)
+        if cashflows_requested:
+            cashflows.extend(trade_rows)
     return NativePricingResult(
         context=request.context, trades=tuple(trade_results), cashflows=tuple(cashflows),
         bonds=tuple(bond_values), equity_options=tuple(equity_values),
