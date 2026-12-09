@@ -277,7 +277,7 @@ def test_fail_closed_wrong_market_roles_and_invalid_terms():
         price_bond(contract(reference_curve_id="unavailable"), market())
     with pytest.raises(ValueError, match="credit role"):
         price_bond(contract(credit_curve_id="missing-credit"), market())
-    with pytest.raises(ValueError, match="one constant-face receiver"):
+    with pytest.raises(ValueError, match="receiver coupons.*no leg principal exchanges"):
         contract(coupon_terms=coupon_terms(notional_initial_exchange=True))
     with pytest.raises(ValueError, match="index currency"):
         contract(currency="GBP", coupon_terms=coupon_terms(fixed_rate=None, index_name="EUR-EURIBOR-6M"))

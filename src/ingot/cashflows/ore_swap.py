@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from math import exp, isfinite, log
 from bisect import bisect_left
@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index
-from .schedules import ScheduleTerms, compile_schedule, notional_exchange_payment_dates
+from .schedules import ScheduleCoupon, ScheduleTerms, compile_schedule, notional_exchange_payment_dates
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
                             DatedDiscountCurveInput, HistoricalIborEvaluationRequest,
                             HistoricalOvernightEvaluationRequest, QuantLibCouponContext,
@@ -123,6 +123,35 @@ def _calendar_identity(terms: ScheduleTerms) -> tuple[str, ...]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedSwapLegGeometry:
+    """Schedule compiled once from immutable, fully specified terms.
+
+    Only the economic notional/rate/spread may vary at evaluation. All
+    dates, calendars, leg type, payer and exchange policy remain bound to
+    these source terms. The coupon tuple is not a caller-supplied argument.
+    """
+
+    terms: ScheduleTerms
+    coupons: tuple[ScheduleCoupon, ...] = field(init=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.terms, ScheduleTerms):
+            raise TypeError("prepared coupon geometry requires ScheduleTerms")
+        terms = self.terms
+        index = resolve_index(terms.index_name) if terms.index_name else None
+        if index is not None and index.overnight:
+            terms = replace(terms, index_name=None, fixed_rate=0.0)
+        object.__setattr__(self, "coupons", compile_schedule(terms))
+
+    def require_matching_terms(self, terms: ScheduleTerms) -> None:
+        original = self.terms
+        if (terms.index_name != original.index_name or
+                replace(terms, notional=original.notional, fixed_rate=original.fixed_rate,
+                        spread=original.spread) != original):
+            raise ValueError("prepared coupon geometry does not match leg schedule terms")
+
+
 def evaluate_ore_swap_leg(
     leg: SwapLegInput, *, asof: date,
     global_fixings: Mapping[tuple[str, date], float],
@@ -132,6 +161,7 @@ def evaluate_ore_swap_leg(
     include_settled_payment: bool = False,
     use_at_par_coupons_curves: bool,
     use_at_par_coupons_trades: bool,
+    prepared_geometry: PreparedSwapLegGeometry | None = None,
 ) -> tuple[DatedSwapCouponValue, ...]:
     """Value one resolved swap leg against explicit dated curves and fixings."""
     if not isinstance(leg, SwapLegInput):
@@ -153,20 +183,22 @@ def evaluate_ore_swap_leg(
         if (not isinstance(projection_curve, DatedDiscountCurveInput)
                 or projection_curve.reference_date != asof or not projection_curve.source_identity):
             raise ValueError(f"configured {terms.index_name} projection curve at valuation date is required")
-    if index is not None and index.overnight:
-        schedule_terms = replace(terms, index_name=None, fixed_rate=0.0)
+    if prepared_geometry is None:
+        prepared_geometry = PreparedSwapLegGeometry(terms)
+    elif not isinstance(prepared_geometry, PreparedSwapLegGeometry):
+        raise TypeError("prepared geometry must be resolved from schedule terms")
     else:
-        schedule_terms = terms
-    coupons = compile_schedule(schedule_terms)
+        prepared_geometry.require_matching_terms(terms)
+    coupons = prepared_geometry.coupons
     selected = set(range(1, len(coupons) + 1)) if coupon_numbers is None else set(coupon_numbers)
-    if any(not isinstance(n, int) or n < 1 or n > len(coupons) for n in selected):
+    if any(type(n) is not int or n < 1 or n > len(coupons) for n in selected):
         raise ValueError("coupon number outside schedule")
     override = dict(leg.historical_overrides)
     index_name = terms.index_name
     history = {day: rate for (name, day), rate in global_fixings.items() if name == index_name}
     history.update(override)
     sign = -1 if terms.payer else 1
-    selected_coupons = tuple(coupon for coupon in coupons if coupon.number in selected)
+    selected_coupons = tuple(coupons[n - 1] for n in sorted(selected))
     evaluation_values = ()
     if index is not None:
         context = QuantLibCouponContext(
@@ -203,9 +235,7 @@ def evaluate_ore_swap_leg(
             evaluation_values = evaluate_historical_ibor_batch(requests)
     evaluated = iter(evaluation_values)
     result = []
-    for coupon in coupons:
-        if coupon.number not in selected:
-            continue
+    for coupon in selected_coupons:
         start, end, payment = coupon.accrual_start, coupon.accrual_end, coupon.payment_date
         settled = payment < asof or (payment == asof and not include_settled_payment)
         if index_name is None:

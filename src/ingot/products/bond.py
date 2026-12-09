@@ -8,18 +8,21 @@ This is a bounded deterministic valuation, not stochastic credit dynamics.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, timedelta
 from math import fsum, isfinite
 
 import QuantLib as ql
 
 from ingot.cashflows.amounts import discounted_cashflow_value
-from ingot.cashflows.ore_swap import SwapLegInput, evaluate_ore_swap_leg
-from ingot.cashflows.schedules import compile_schedule, _calendar, _convention, _ql_date, _pydate
+from ingot.cashflows.schedules import _calendar, _ql_date, _pydate
 from ingot.conventions.daycounts import day_counter
 from ingot.domain.validation import _finite
 from ingot.market.native_inputs import MarketInputs
 from ingot.products.bond_terms import BondContract, BondCreditTerms, BondCashflowValue, BondPrice
+from ingot.products.bond_cashflows import (
+    compile_bond_cashflows, value_bond_coupons, accrued_bond_interest,
+)
 
 
 def _selected_curve(market: MarketInputs, curve_id: str, currency: str):
@@ -55,49 +58,6 @@ def _df(curve, day: date) -> float:
     return value
 
 
-def _coupon_values(contract, market, discount, projection, today_fixing,
-                   include_reference_date_flows, use_at_par_coupons_curves,
-                   use_at_par_coupons_trades):
-    terms = contract.coupon_terms
-    if terms is None:
-        return (), _pydate(_calendar(contract.settlement_calendar).adjust(
-            _ql_date(contract.maturity_date), _convention(contract.redemption_convention)))
-    coupons = compile_schedule(terms)
-    # Do not ask a historical coupon evaluator for paid coupons. A past bond
-    # settlement does not require old fixings merely to mark remaining value.
-    numbers = tuple(coupon.number for coupon in coupons if
-                    coupon.payment_date > market.asof or (
-                        include_reference_date_flows and coupon.payment_date == market.asof))
-    rows = () if not numbers else evaluate_ore_swap_leg(
-        SwapLegInput(contract.trade_id, 1, contract.currency, terms),
-        asof=market.asof, global_fixings=market.fixings, discount_curve=discount,
-        projection_curves={terms.index_name: projection} if projection is not None else {},
-        today_fixing=today_fixing, coupon_numbers=numbers,
-        include_settled_payment=include_reference_date_flows,
-        use_at_par_coupons_curves=use_at_par_coupons_curves,
-        use_at_par_coupons_trades=use_at_par_coupons_trades,
-    )
-    return rows, coupons[-1].payment_date
-
-
-def _accrued(contract, coupon_rows, settlement: date) -> float:
-    """ORE accrued interest uses elapsed accrual at the resolved full coupon rate.
-
-    No new historical fixing is demanded at a future settlement date. The
-    previously evaluated full-rate coupon also matches ORE's overnight coupon
-    accrued convention (distinct from QuantLib's partial compounded coupon).
-    """
-    eligible = [row for row in coupon_rows if row.payment_date > settlement]
-    if not eligible:
-        return 0.0
-    next_payment = min(row.payment_date for row in eligible)
-    dc = day_counter(contract.coupon_terms.coupon_day_count)
-    return fsum(float(ql.FixedRateCoupon(
-        _ql_date(row.payment_date), row.notional, row.coupon_rate, dc,
-        _ql_date(row.accrual_start), _ql_date(row.accrual_end),
-    ).accruedAmount(_ql_date(settlement))) for row in eligible if row.payment_date == next_payment)
-
-
 def _survival(credit, day: date) -> float:
     value = 1.0 if credit is None else float(credit.survival_curve.survival(day))
     if not isfinite(value) or not 0 <= value <= 1:
@@ -105,14 +65,15 @@ def _survival(credit, day: date) -> float:
     return value
 
 
-def _recovery_intervals(contract, coupon_rows, asof, maturity, timestep):
-    if contract.coupon_terms is not None:
-        for coupon in coupon_rows:
+def _recovery_intervals(compiled, coupon_rows, asof, maturity, timestep):
+    if compiled.coupons:
+        for row in coupon_rows:
+            coupon = row.value
             yield max(asof, coupon.accrual_start), coupon.accrual_end, coupon.notional
     else:
         # ORE's redemption-only branch uses the redemption payment as nominal
         # (equal to face on a source ZeroCouponBond, which redeems at par).
-        redemption = contract.face_amount * contract.redemption_per100 / 100.0
+        redemption = compiled.principal.repayments[-1].cash_amount
         start = asof
         while start < maturity:
             end = min(_pydate(_ql_date(start) + timestep), maturity)
@@ -125,6 +86,7 @@ def price_bond(
     market: MarketInputs,
     *,
     projection_curve_id: str | None = None,
+    projection_curve_ids: Mapping[str, str] | None = None,
     credit: BondCreditTerms | None = None,
     security_spread: float = 0.0,
     spread_on_income_curve: bool = True,
@@ -141,6 +103,11 @@ def price_bond(
     when no income role was specified. ``security_spread`` is a continuous
     zero-rate spread, not a hazard shock. Floating coupons always require a
     separately selected projection curve, even when supplied with the same ID.
+    A single index accepts ``projection_curve_id``; multiple indexes require an
+    exact ``projection_curve_ids`` mapping. Explicit repayments retire face on
+    their payment dates, so clean/dirty quotes use remaining rather than
+    original face. Ex-coupon entitlement follows QuantLib for non-credit
+    fixed and IBOR bonds, and is evaluated separately at asof and settlement.
     """
     if not isinstance(contract, BondContract) or not isinstance(market, MarketInputs):
         raise TypeError("resolved BondContract and MarketInputs are required")
@@ -165,42 +132,68 @@ def price_bond(
     reference = _selected_curve(market, contract.reference_curve_id, contract.currency)
     income = _selected_curve(market, contract.income_curve_id or contract.reference_curve_id,
                              contract.currency)
-    floating = contract.coupon_terms is not None and contract.coupon_terms.index_name is not None
-    if floating != (projection_curve_id is not None):
-        raise ValueError("floating bonds require an explicit projection curve role")
-    projection = (_selected_curve(market, projection_curve_id, contract.currency)
-                  if floating else None)
+    floating = set(contract.floating_indices)
+    if projection_curve_ids is not None and projection_curve_id is not None:
+        raise ValueError("choose one projection curve input")
+    if projection_curve_ids is None:
+        ids = ({next(iter(floating)): projection_curve_id}
+               if len(floating) == 1 and projection_curve_id is not None else {})
+        if projection_curve_id is not None and len(floating) != 1:
+            raise ValueError("one projection curve ID requires exactly one floating index")
+    else:
+        if not isinstance(projection_curve_ids, Mapping):
+            raise TypeError("projection curve IDs must be an index-to-curve mapping")
+        ids = dict(projection_curve_ids)
+        if any(not isinstance(key, str) or not isinstance(value, str) or not value.strip()
+               for key, value in ids.items()):
+            raise ValueError("projection mapping requires named indexes and curve IDs")
+    if ids.keys() != floating:
+        raise ValueError("floating bonds require an explicit projection curve role for every index")
+    projections = {index: _selected_curve(market, curve_id, contract.currency)
+                   for index, curve_id in ids.items()}
     discount = _discount_curve(reference, security_spread)
     income_discount = _discount_curve(income, security_spread if spread_on_income_curve else 0.0)
-    rows, maturity = _coupon_values(contract, market, reference, projection, today_fixing,
-                                    include_reference_date_flows, use_at_par_coupons_curves,
-                                    use_at_par_coupons_trades)
+    compiled = compile_bond_cashflows(contract)
+    maturity = compiled.maturity
+    rows = value_bond_coupons(
+        contract, compiled, market, reference, projections, today_fixing,
+        include_reference_date_flows, use_at_par_coupons_curves, use_at_par_coupons_trades)
     settlement = max(contract.issue_date, _pydate(_calendar(contract.settlement_calendar).advance(
         _ql_date(asof), contract.settlement_days, ql.Days)))
     holding = contract.holdings
     cashflows: list[BondCashflowValue] = []
-    before = []
+    valuation_pvs = []
     after = []
     recovery_pvs = []
 
-    def contractual(payment, amount, kind, coupon=None):
+    def contractual(payment, amount, kind, coupon=None, ex_date=None):
         if payment < asof or (payment == asof and not include_reference_date_flows):
             return
         df, survival = _df(discount, payment), _survival(credit, payment)
         pv = discounted_cashflow_value(amount, df) * survival
         precedes = payment < settlement or (payment == settlement and not include_reference_date_flows)
-        (before if precedes else after).append(pv)
+        ex_asof = ex_date is not None and ex_date <= asof
+        ex_settlement = ex_date is not None and ex_date <= settlement and not precedes
+        if not ex_asof:
+            valuation_pvs.append(pv)
+        if not precedes and not ex_settlement:
+            after.append(pv)
         cashflows.append(BondCashflowValue(
-            payment, kind, holding * amount, holding * pv, df, survival, precedes,
+            payment, kind, holding * amount, holding * (0.0 if ex_asof else pv), df, survival, precedes,
             coupon.accrual_start if coupon else None, coupon.accrual_end if coupon else None,
             coupon.coupon_rate if coupon else None, coupon.fixing_date if coupon else None,
-            coupon.fixing_value if coupon else None, coupon.fixing_source if coupon else None))
+            coupon.fixing_value if coupon else None, coupon.fixing_source if coupon else None,
+            ex_date, ex_asof, ex_settlement))
 
-    for coupon in rows:
-        contractual(coupon.payment_date, coupon.signed_amount, coupon.flow_type, coupon)
-    contractual(maturity, contract.face_amount * contract.redemption_per100 / 100.0, "Redemption")
+    for row in rows:
+        coupon = row.value
+        contractual(coupon.payment_date, coupon.signed_amount, coupon.flow_type, coupon,
+                    row.plan.ex_coupon_date)
+    for i, repayment in enumerate(compiled.principal.repayments):
+        kind = "Redemption" if i == len(compiled.principal.repayments) - 1 else "AmortizingPayment"
+        contractual(repayment.payment_date, repayment.cash_amount, kind)
     if credit is not None and credit.recovery_rate:
-        for start, end, nominal in _recovery_intervals(contract, rows, asof, maturity, timestep):
+        for start, end, nominal in _recovery_intervals(compiled, rows, asof, maturity, timestep):
             if start >= end:
                 continue
             probability = _survival(credit, start) - _survival(credit, end)
@@ -216,9 +209,10 @@ def price_bond(
             # Native ORE includes the recovery contribution in settlement NPV,
             # even for an interval starting before the settlement date.
             after.append(pv)
+            valuation_pvs.append(pv)
             cashflows.append(BondCashflowValue(midpoint, "ExpectedRecovery", holding * amount,
                 holding * pv, df, None, False, start, end))
-    npv = fsum((*before, *after))
+    npv = fsum(valuation_pvs)
     if not after:
         settlement_value = 0.0
     else:
@@ -226,13 +220,14 @@ def price_bond(
         if survival_at_settlement <= 0:
             raise ValueError("conditional bond settlement requires positive survival")
         settlement_value = fsum(after) / (_df(income_discount, settlement) * survival_at_settlement)
-    accrued = _accrued(contract, rows, settlement)
-    # Price quotes are per 100 of face, independent of holding quantity.
+    accrued = accrued_bond_interest(rows, settlement)
+    # Price quotes are per 100 of outstanding face, independent of holdings.
     # QuantLib regards principal as retired on the redemption date itself.
     # Even an explicitly included same-day payment stays a monetary value,
     # not a price quotation on a now-retired face amount.
-    dirty = 100.0 * settlement_value / contract.face_amount if settlement < maturity else 0.0
-    accrued_per100 = 100.0 * accrued / contract.face_amount if settlement < maturity else 0.0
+    outstanding = compiled.principal.outstanding_balance(settlement)
+    dirty = 100.0 * settlement_value / outstanding if outstanding else 0.0
+    accrued_per100 = 100.0 * accrued / outstanding if outstanding else 0.0
     if not all(isfinite(value) for value in (holding * npv, holding * settlement_value,
             holding * accrued, dirty, accrued_per100, holding * fsum(recovery_pvs))):
         raise ValueError("bond valuation and holdings must produce finite monetary values")
@@ -243,8 +238,9 @@ def price_bond(
         settlement, maturity, holding * npv, holding * settlement_value, holding * accrued,
         dirty, dirty - accrued_per100, accrued_per100, holding * fsum(recovery_pvs), tuple(cashflows),
         reference.source_identity, income.source_identity,
-        projection.source_identity if projection else None, contract.credit_curve_id,
-        credit.survival_curve.provenance if credit else None, security_spread)
+        next(iter(projections.values())).source_identity if len(projections) == 1 else None,
+        contract.credit_curve_id, credit.survival_curve.provenance if credit else None, security_spread,
+        outstanding, tuple(sorted((index, curve.source_identity) for index, curve in projections.items())))
 
 
 __all__ = ["BondContract", "BondCreditTerms", "BondCashflowValue", "BondPrice", "price_bond"]
