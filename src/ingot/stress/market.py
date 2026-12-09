@@ -10,7 +10,7 @@ from ingot.domain.risk_objective import RiskAxis
 from ingot.market_graph.cache import stable_digest
 from ingot.risk_factors import RiskFactorKey, RiskFactorRegistry
 
-from .limits import StressFactorMetadata, currency, finite_number, text
+from .limits import StressFactorMetadata, currency, family_for, finite_number, text
 
 
 _MARKET_TOKEN = object()
@@ -20,6 +20,36 @@ def portfolio_identity(portfolio: Portfolio) -> str:
     if type(portfolio) is not Portfolio:
         raise TypeError("stress requires a typed INGOT Portfolio")
     return stable_digest(portfolio)
+
+
+def _validate_independent_fx_axis(axis: RiskAxis) -> None:
+    """Use one independently shockable FX edge per currency-tree connection.
+
+    A reciprocal/same pair or redundant cross creates a cycle whose edges
+    cannot be shocked independently while preserving spot identities.
+    Deriving dependent FX levels belongs to the exact repricing adapter.
+    """
+    components: dict[str, str] = {}
+
+    def root(ccy: str) -> str:
+        while components.setdefault(ccy, ccy) != ccy:
+            ccy = components[ccy]
+        return ccy
+
+    edges = set()
+    for definition in axis.definitions:
+        if definition.key.kind != "FX_SPOT":
+            continue
+        family_for(definition)  # enforce an oriented quote-per-base physical unit
+        base, quote = definition.key.qualifier.split("/")
+        undirected = frozenset((base, quote))
+        if undirected in edges:
+            raise ValueError("duplicate or reciprocal FX spot edge in active stress axis")
+        left, right = root(base), root(quote)
+        if left == right:
+            raise ValueError("redundant cross creates a cycle in active FX stress axis")
+        edges.add(undirected)
+        components[left] = right
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +85,7 @@ class StressMarket:
             raise ValueError("stress market must bind the full selected physical axis")
         if any(type(key) is not RiskFactorKey for key in (*self.base_values, *self.metadata)):
             raise TypeError("stress market requires exact RiskFactorKey mapping keys")
+        _validate_independent_fx_axis(self.risk_axis)
         key_order = self.risk_axis.keys
         levels = MappingProxyType({
             key: finite_number(self.base_values[key], "base physical level") for key in key_order

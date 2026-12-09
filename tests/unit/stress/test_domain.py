@@ -340,3 +340,49 @@ def test_mixed_unit_covariance_psd_checks_small_variance_blocks_independently():
     assert valid.rank == 3
     assert valid.severity([1e6, 1e-4, 1e-4]) == pytest.approx(np.sqrt(3.))
     assert valid.contains([1e6, 1e-4, 1e-4])
+
+
+def test_stress_market_fx_axis_must_be_an_independent_oriented_forest():
+    book = Portfolio((FXForward("fx", "cp", "net", END, "USD", 10_000., "EUR", 9_000.),))
+
+    def spot(pair_text, identifier, level, *, coordinate=None, unit=None):
+        key = RiskFactorKey("FX_SPOT", pair_text, coordinate or {})
+        base, quote = key.qualifier.split("/")
+        return (RiskFactorDefinition(
+            key, "spot", unit or f"{quote}_per_{base}", quote, "fx",
+            QuoteKey(identifier),
+        ), level)
+
+    def build(*rows):
+        definitions, levels = zip(*rows, strict=True)
+        return StressMarket.from_registry(
+            portfolio=book, registry=RiskFactorRegistry(definitions),
+            base_values={d.key: value for d, value in rows},
+            trade_factors={"fx": tuple(d.key for d in definitions)},
+            reporting_currency="USD", provenance="explicit FX tree fixture",
+        )
+
+    usd_eur = spot("USDEUR", "usd-eur", .9)
+    eur_usd = spot("EURUSD", "eur-usd", 1/.9)
+    duplicate = spot("USDEUR", "alternate-usd-eur", .9, coordinate={"venue": "second"})
+    eur_jpy = spot("EURJPY", "eur-jpy", 160.)
+    usd_jpy = spot("USDJPY", "usd-jpy", 144.)
+    for invalid in ((usd_eur, eur_usd), (usd_eur, duplicate)):
+        with pytest.raises(ValueError, match="duplicate or reciprocal"):
+            build(*invalid)
+    # Even a numerically consistent base cross cannot subsequently be
+    # independently shocked without breaking triangular consistency.
+    with pytest.raises(ValueError, match="cycle"):
+        build(usd_eur, eur_jpy, usd_jpy)
+    with pytest.raises(ValueError, match="unsupported stress factor kind/unit"):
+        build(spot("USDEUR", "wrong-orientation", .9, unit="USD_per_EUR"))
+
+    tree = build(usd_eur, eur_jpy)
+    domain = StressDomain.from_portfolio(portfolio=book, market=tree,
+        limits=[FxLimit(move=Percent(-10, 10))])
+    levels = domain.scenario_values({usd_eur[0].key: 10., eur_jpy[0].key: -5.})
+    # The adapter must derive the dependent USD/JPY as the product.
+    assert levels[usd_eur[0].key] * levels[eur_jpy[0].key] == pytest.approx(150.48)
+    # Disconnected independent components are also acceptable.
+    forest = build(usd_eur, spot("CHFJPY", "chf-jpy", 170.))
+    assert len(forest.risk_axis.keys) == 2

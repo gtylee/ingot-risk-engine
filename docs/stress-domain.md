@@ -86,7 +86,13 @@ is an absolute volatility change, not a relative increase or a vega P&L.
 A dated zero node is not a calibration quote. The existing factor definition
 retains that distinction so a valuation policy cannot silently substitute
 node risk for market-quote/rebootstrap risk. An oriented USD/JPY quote is
-not JPY/USD; there is no automatic inverse selector or percentage conversion.
+not JPY/USD; there is no automatic inverse selector or percentage conversion. Active physical
+FX spot edges must form an acyclic undirected currency forest. Reciprocal
+pairs, duplicate edges, and redundant triangular crosses reject even if
+their base levels happen to be consistent. The exact pricing adapter
+derives inverses and crosses from the independently shocked oriented edges.
+The generic callback is responsible for that derivation and for coherent
+conversion among currencies.
 
 ## Bind the actual source axes
 
