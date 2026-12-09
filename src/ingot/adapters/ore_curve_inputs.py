@@ -12,12 +12,13 @@ from ingot.adapters.ore_term_curve_inputs import _swap_convention, _tenor_basis_
 from ingot.adapters.ore_helper_policy import helper_policy_fields
 from ingot.adapters.ore_future_inputs import decode_future_quote_key, resolve_future_convention
 from ingot.adapters.ore_market_fixings import read_selected_fixings
+from ingot.adapters.ore_ois_inputs import resolve_ois_convention
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from ingot.domain import RunRequest
 from ingot.market_types import (CurveHelperSegmentSpec, CurveQuoteSpec,
                                 IndexOverrideSpec, ResolvedDepositConventionSpec,
-                                ResolvedFraConventionSpec, ResolvedOisConventionSpec,
+                                ResolvedFraConventionSpec,
                                 ResolvedSwapConventionSpec,
                                 ResolvedTenorBasisConventionSpec,
                                 SelectedCurveSpec, ZeroRateConventionSpec)
@@ -49,33 +50,6 @@ def _deposit_convention(root: ET.Element, identifier: str) -> ResolvedDepositCon
         end_of_month=eom,
         day_counter=_source_required(node, "DayCounter", identifier),
         settlement_days=settlement_days)
-
-
-def _ois_convention(root: ET.Element, identifier: str) -> ResolvedOisConventionSpec:
-    node = _source_convention(root, "OIS", identifier)
-    spot_lag_text = _source_required(node, "SpotLag", identifier)
-    _source_required(node, "EOM", identifier)
-    payment_lag_text = (node.findtext("./PaymentLag") or "0").strip()
-    try:
-        spot_lag = int(spot_lag_text)
-        payment_lag = int(payment_lag_text)
-    except ValueError as exc:
-        raise UnsupportedInputError(f"invalid OIS lag in convention {identifier!r}") from exc
-    if spot_lag < 0 or payment_lag < 0:
-        raise UnsupportedInputError(f"invalid OIS lag in convention {identifier!r}")
-    return ResolvedOisConventionSpec(
-        identifier=identifier,
-        index_name=_source_required(node, "Index", identifier),
-        spot_lag=spot_lag,
-        payment_lag=payment_lag,
-        payment_frequency=(node.findtext("./FixedFrequency") or "Annual").strip(),
-        payment_convention=(node.findtext("./FixedPaymentConvention") or "Following").strip(),
-        fixed_convention=(node.findtext("./FixedConvention") or "Following").strip(),
-        fixed_day_counter=_source_required(node, "FixedDayCounter", identifier),
-        fixed_calendar=(node.findtext("./FixedCalendar") or "").strip() or None,
-        payment_calendar=(node.findtext("./PaymentCalendar") or "").strip() or None,
-        rule=(node.findtext("./Rule") or "Backward").strip(),
-        end_of_month=_source_bool(node, "EOM", False, f"OIS convention {identifier}"))
 
 
 def _fra_convention(root: ET.Element, identifier: str) -> ResolvedFraConventionSpec:
@@ -186,7 +160,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
                     **helper_policy_fields(segment)))
             elif segment_type == "OIS":
-                terms = _ois_convention(conventions, convention_id)
+                terms = resolve_ois_convention(conventions, convention_id)
                 index_name = terms.index_name
                 try:
                     index_id = resolve_index(index_name).name

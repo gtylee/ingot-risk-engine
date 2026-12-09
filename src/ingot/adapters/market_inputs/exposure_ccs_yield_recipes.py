@@ -256,7 +256,11 @@ def _build_ccs_source_yield_curve_impl(
                         index_hint, _, _ = _deposit_index_and_terms(
                             segment, conventions, quote_id, value, forward)
                 elif segment_type == "OIS":
-                    helper = _ois_helper(segment, conventions, quote_id, value, forward)
+                    helper = _ois_helper(
+                        segment, conventions, quote_id, value, asof=asof,
+                        curve_id=curve_id, currency=currency, discount_id=discount_id,
+                        available_curves=available_curves,
+                    )
                 elif segment_type == "FRA":
                     helper = _fra_helper(segment, conventions, quote_id, value, forward)
                     if capture_cashflows:

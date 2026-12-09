@@ -150,7 +150,7 @@ def test_helper_curve_restores_quantlib_evaluation_date(tmp_path: Path) -> None:
         settings.evaluationDate = previous
 
 
-@pytest.mark.parametrize("missing_field", ["Index", "SpotLag", "FixedDayCounter", "EOM"])
+@pytest.mark.parametrize("missing_field", ["Index", "SpotLag", "FixedDayCounter"])
 def test_ois_helper_requires_source_conventions_instead_of_quote_currency_fallback(
     tmp_path: Path, missing_field: str,
 ) -> None:

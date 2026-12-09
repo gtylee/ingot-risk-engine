@@ -56,9 +56,14 @@ def resolve_quote_key_fields(
     if segment_type == "OIS":
         if (len(parts) != 6 or parts[0].upper() != "IR_SWAP" or parts[1].upper() != "RATE"
                 or parts[2].upper() != currency):
-            raise UnsupportedInputError(f"OIS quote {quote_id!r} has an invalid ORE key")
-        return (parts[-1], None, None, None, int(parts[-3].removesuffix("D")),
-                parts[-2], None)
+            raise UnsupportedInputError(f"OIS quote {quote_id!r} has an invalid or dated ORE key")
+        start = re.fullmatch(r"(\d+)D", parts[-3].strip().upper())
+        tenor = parts[-1].strip().upper()
+        if (start is None or parts[-2].strip().upper() != "1D"
+                or re.fullmatch(r"(?:\d+[DWMY])+", tenor) is None):
+            raise UnsupportedInputError(
+                f"OIS quote {quote_id!r} must be a standard tenor-based overnight swap, not dated OIS")
+        return (parts[-1], None, None, None, int(start.group(1)), parts[-2], None)
     raise UnsupportedInputError(
         f"selected quote {quote_id!r} has unsupported segment {segment_type!r}")
 

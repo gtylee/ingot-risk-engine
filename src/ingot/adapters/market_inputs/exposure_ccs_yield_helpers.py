@@ -11,8 +11,11 @@ from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_helper_policy import source_helper_policy
 from ingot.adapters.ore_index_inputs import index_override
 from ingot.adapters.ore_term_curve_inputs import _swap_convention
+from ingot.adapters.ore_ois_inputs import resolve_ois_convention
+from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.market_builders.term_helper import build_term_swap_helper, build_term_fra_helper
+from ingot.market_builders.ois_helper import build_ois_rate_helper
 from ingot.market.ql_conventions import _bday, _day_counter, _period, _source_calendar
 
 
@@ -168,35 +171,29 @@ def _deposit_helper(
 
 def _ois_helper(
     segment: ET.Element, conventions: ET.Element, quote_id: str, value: float,
-    forwarding: ql.YieldTermStructureHandle,
+    *, asof: date, curve_id: str, currency: str, discount_id: str | None,
+    available_curves: Mapping[str, ql.YieldTermStructure],
 ) -> ql.RateHelper:
-    convention = _convention(conventions, "OIS", _one(segment, "Conventions"))
-    index = _overnight_index(_one(convention, "Index"), forwarding)
-    fields = quote_id.split("/")
-    if len(fields) != 6 or fields[0] != "IR_SWAP":
-        raise UnsupportedInputError(f"unsupported selected OIS quote {quote_id!r}")
-    fixed_calendar = _curve_calendar(
-        _one(convention, "FixedCalendar", optional=True), fallback=index.fixingCalendar())
-    payment_calendar = _curve_calendar(_one(convention, "PaymentCalendar", optional=True))
-    arguments = {
-        "paymentLag": int(_one(convention, "PaymentLag", optional=True) or "0"),
-        "paymentConvention": _bday(_one(convention, "FixedPaymentConvention", optional=True) or "Following"),
-        "paymentFrequency": _frequency(_one(convention, "FixedFrequency", optional=True) or "Annual"),
-        "endOfMonth": (_one(convention, "EOM", optional=True) or "false").casefold()
-        in {"true", "yes", "1", "y"},
-        "fixedCalendar": fixed_calendar,
-        "convention": _bday(_one(convention, "FixedConvention", optional=True) or "Following"),
-        "fixedDayCount": _day_counter(_one(convention, "FixedDayCounter")),
-        "rule": {"backward": ql.DateGeneration.Backward,
-                 "forward": ql.DateGeneration.Forward}.get(
-                     (_one(convention, "Rule", optional=True) or "Backward").casefold()),
-    }
-    if arguments["rule"] is None:
-        raise UnsupportedInputError("unsupported selected OIS schedule rule")
-    if payment_calendar is not None:
-        arguments["paymentCalendar"] = payment_calendar
-    return ql.OISRateHelper(
-        int(_one(convention, "SpotLag")), _period(fields[-1]), value, index, **arguments)
+    terms = resolve_ois_convention(conventions, _one(segment, "Conventions"))
+    tenor, *_ = resolve_quote_key_fields(quote_id, "OIS", curve_id, currency)
+    dependencies = {}
+    if discount_id and discount_id != curve_id:
+        dependency = available_curves.get(_curve_reference(currency, discount_id))
+        if dependency is not None:
+            dependencies[discount_id] = dependency
+    try:
+        index_id = resolve_index(terms.index_name).name
+    except ValueError as exc:
+        raise UnsupportedInputError(f"unsupported selected overnight index {terms.index_name!r}") from exc
+    override = index_override(conventions,index_id)
+    helper, _ = build_ois_rate_helper(
+        terms, tenor, value, asof=asof, curve_id=curve_id, currency=currency,
+        projection_curve_id=_one(segment,"ProjectionCurve",optional=True),
+        discount_curve_id=discount_id, dependency_curves=dependencies,
+        index_overrides={index_id:override} if override is not None else {},
+        pillar_choice=source_helper_policy(segment).pillar_choice,
+    )
+    return helper
 
 
 def _fra_helper(

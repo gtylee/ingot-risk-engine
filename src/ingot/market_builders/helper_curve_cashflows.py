@@ -8,7 +8,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.conventions.indices import make_index, make_overnight_index, resolve_index
+from ingot.conventions.indices import make_index, resolve_index
 from ingot.market.ql_conventions import (
     _bday,
     _date,
@@ -25,6 +25,7 @@ from ingot.market_builders.subperiod_swap_curve import build_subperiod_swap_curv
 from ingot.market_builders.future_helper import (
     build_source_future_helper, source_future_history, verify_source_future_prices,
 )
+from ingot.market_builders.ois_helper import build_ois_rate_helper
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflowGroup,
     rate_helper_cashflows,
@@ -123,7 +124,6 @@ def _build(
         discount_handle = ql.YieldTermStructureHandle()
 
     helpers: list[tuple[str, float, ql.RateHelper, ql.IborIndex | None]] = []
-    index_cache: dict[str, ql.IborIndex] = {}
     for segment in spec.helper_segments:
         for quote_id in segment.quote_ids:
             quote_spec = quote_specs[quote_id]
@@ -190,43 +190,15 @@ def _build(
                     pillar_choice=segment.pillar_choice, at_par_coupons=spec.at_par_coupons,
                 )
             elif segment.segment_type == "OIS" and segment.ois is not None:
-                terms = segment.ois
-                index_key = resolve_index(terms.index_name).name
-                if index_key not in index_cache:
-                    index_cache[index_key] = make_overnight_index(
-                        terms.index_name, override=spec.index_overrides.get(index_key),
-                    )
-                index_hint = index_cache[index_key]
-                payment_frequency = {
-                    "annual": ql.Annual,
-                    "semiannual": ql.Semiannual,
-                    "quarterly": ql.Quarterly,
-                    "monthly": ql.Monthly,
-                }.get(terms.payment_frequency.strip().lower())
-                rule = {
-                    "backward": ql.DateGeneration.Backward,
-                    "forward": ql.DateGeneration.Forward,
-                }.get(terms.rule.strip().lower())
-                if payment_frequency is None or rule is None:
-                    raise ValueError(f"{quote_id} OIS schedule is unsupported")
-                fixed_calendar = _source_calendar(
-                    terms.fixed_calendar, fallback=index_hint.fixingCalendar(),
+                helper, index_hint = build_ois_rate_helper(
+                    segment.ois, period, quote, asof=asof,
+                    curve_id=spec.curve_id, currency=spec.currency,
+                    projection_curve_id=segment.projection_curve,
+                    discount_curve_id=spec.discount_curve_id,
+                    dependency_curves=dependencies,
+                    index_overrides=spec.index_overrides,
+                    pillar_choice=getattr(segment,"pillar_choice","LastRelevantDate"),
                 )
-                payment_calendar = _source_calendar(terms.payment_calendar)
-                helper_arguments = {
-                    "paymentLag": terms.payment_lag,
-                    "paymentConvention": _bday(terms.payment_convention),
-                    "paymentFrequency": payment_frequency,
-                    "endOfMonth": terms.end_of_month,
-                    "fixedCalendar": fixed_calendar,
-                    "convention": _bday(terms.fixed_convention),
-                    "fixedDayCount": _day_counter(terms.fixed_day_counter),
-                    "rule": rule,
-                }
-                if payment_calendar is not None:
-                    helper_arguments["paymentCalendar"] = payment_calendar
-                helper = ql.OISRateHelper(terms.spot_lag, period, quote, index_hint,
-                                          **helper_arguments)
             else:
                 raise ValueError(f"{spec.curve_id} has an unsupported helper segment")
             helpers.append((quote_id, quote_value, helper, index_hint))

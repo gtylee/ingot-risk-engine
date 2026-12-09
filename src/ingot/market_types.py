@@ -168,6 +168,7 @@ class ResolvedOisConventionSpec:
     payment_calendar: str | None
     rule: str
     end_of_month: bool
+    rate_cutoff: int = 0
 
 
 @dataclass(frozen=True, slots=True)
