@@ -162,3 +162,20 @@ def test_index_and_yield_name_overlap_in_same_section_id_fails(tmp_path):
       </TodaysMarket>""")
     with pytest.raises(MarketSelectionError, match="name overlap"):
         resolve_pricing_configuration(file, "default")
+
+
+def test_nested_swap_index_selector_retains_explicit_discounting(tmp_path):
+    file=tmp_path/"todaysmarket.xml"
+    source="""<TodaysMarket>
+       <Configuration id="default"><SwapIndexCurvesId>cms-a</SwapIndexCurvesId></Configuration>
+       <Configuration id="other"><SwapIndexCurvesId>cms-b</SwapIndexCurvesId></Configuration>
+       <SwapIndexCurves id="cms-a"><SwapIndex name="CAD-CMS-1Y"><Discounting>CAD-CORRA</Discounting></SwapIndex></SwapIndexCurves>
+       <SwapIndexCurves id="cms-b"><SwapIndex name="CAD-CMS-30Y"><Discounting>CAD-CDOR-3M</Discounting></SwapIndex></SwapIndexCurves>
+       </TodaysMarket>"""
+    file.write_text(source)
+    selected=resolve_pricing_configuration(file,"other").objects["SwapIndexCurves"]
+    assert selected.selected_id=="cms-b"
+    assert dict(selected.values)=={"CAD-CMS-1Y":"CAD-CORRA","CAD-CMS-30Y":"CAD-CDOR-3M"}
+    file.write_text(source.replace("<Discounting>CAD-CORRA</Discounting>","<Unexpected>CAD-CORRA</Unexpected>"))
+    with pytest.raises(MarketSelectionError,match="unsupported SwapIndexCurves discounting binding"):
+        resolve_pricing_configuration(file,"other")
