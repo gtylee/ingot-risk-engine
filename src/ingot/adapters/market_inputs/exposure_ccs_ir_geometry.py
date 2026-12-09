@@ -1,7 +1,6 @@
 """Source-resolved swaption helper coordinates and underlying conventions."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from xml.etree import ElementTree as ET
 
@@ -11,16 +10,9 @@ from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMa
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationDateSpec
 from ingot.adapters.ore_index_inputs import index_override
 from ingot.conventions.indices import make_index, resolve_index
-
-
-@dataclass(frozen=True, slots=True)
-class SwapIndexTerms:
-    index: ql.IborIndex
-    name: str
-    fixed_frequency: str
-    fixed_day_counter: str
-    settlement_days: int | None = None
-    averaging_method: str | None = None
+from ingot.calibration.swaption_targets import (
+    HelperCoordinates, SwapIndexTerms, resolve_helper_geometry,
+)
 
 
 def _one(node: ET.Element, tag: str, *, optional: bool = False) -> str:
@@ -77,76 +69,21 @@ def resolve_swap_index_terms(name: str, conventions: ET.Element, asof: date) -> 
                           settlement, "compound" if node.tag == "OIS" else "simple_telescopic")
 
 
-def _tenor_years(value: ql.Period) -> float:
-    if value.units() == ql.Years:
-        return float(value.length())
-    if value.units() == ql.Months:
-        return value.length() / 12.0
-    raise ExposureCcsMarketError("unsupported day/week swaption helper term; use months or years")
-
-
-@dataclass(frozen=True, slots=True)
-class HelperCoordinates:
-    surface_expiry: ql.Date
-    surface_term_years: float
-    helper_expiry: ql.Date
-    helper_start: ql.Date
-    helper_end: ql.Date
-    swap_index_name: str
-    terms: SwapIndexTerms
-    dated_term: bool
-
-
 def resolve_helper_coordinates(target, surface, conventions: ET.Element, asof: date) -> HelperCoordinates:
-    """Replicate ORE IrModelBuilder date/period branches and index selection.
+    """Adapt ORE target coordinates to the shared post-source geometry resolver."""
+    expiry = getattr(target, "expiry_date", None) or target.expiry.source
+    term = target.term.date if isinstance(target.term, CalibrationDateSpec) else target.term.source
+    try:
+        long_name = surface.swap_index_base
+        long_terms = resolve_swap_index_terms(long_name, conventions, asof)
 
-    QL's Date/Date swapLength is calendar-day distance/365.25 rounded to a
-    whole month, independent of the surface day counter. For date terms ORE
-    obtains this from the *long* swap-index value date and clamps the raw
-    end date to at least one month. The selected short/long index then
-    determines actual schedule geometry.
-    """
-    short_name, long_name = surface.short_swap_index_base, surface.swap_index_base
-    short_threshold = _tenor_years(ql.Period(short_name.rsplit("-", 1)[-1]))
-    long_terms = resolve_swap_index_terms(long_name, conventions, asof)
-    explicit_expiry = getattr(target, "expiry_date", None)
-    dated_term = isinstance(target.term, CalibrationDateSpec)
-    surface_expiry = (ql.Date.from_date(explicit_expiry) if explicit_expiry is not None
-                      else surface.surface.optionDateFromTenor(ql.Period(target.expiry.source)))
+        def selected_terms(name):
+            return long_terms if name == long_name else resolve_swap_index_terms(name, conventions, asof)
 
-    if dated_term:
-        index = long_terms.index
-        tmp_start = index.valueDate(index.fixingCalendar().adjust(surface_expiry))
-        source_end = max(ql.Date.from_date(target.term.date), tmp_start + ql.Period("1M"))
-        # QuantLib's ClosestRounding(0) on this strictly positive month count.
-        term_years = int((source_end - tmp_start) / 365.25 * 12.0 + 0.5) / 12.0
-        if term_years <= 0:
-            raise ExposureCcsMarketError("dated swaption term must resolve to a positive swap length")
-        term_period = None
-    else:
-        source_end = None
-        term_period = ql.Period(target.term.source)
-        term_years = _tenor_years(term_period)
-
-    selected_name = long_name if int(term_years + 0.5) > short_threshold else short_name
-    terms = long_terms if selected_name == long_name else resolve_swap_index_terms(selected_name, conventions, asof)
-    if (terms.averaging_method is None) != (long_terms.averaging_method is None):
-        raise ExposureCcsMarketError("mixed overnight/term swap-index bases are unsupported")
-    if terms.averaging_method != long_terms.averaging_method:
-        raise ExposureCcsMarketError("mixed overnight swap-index averaging modes are unsupported")
-    # The native builder obtains settlementDays/averaging from the long swap
-    # index even when the short swap index supplies the underlying coupon.
-    index = terms.index
-    calendar = index.fixingCalendar()
-    bdc = index.businessDayConvention()
-    expiry = (surface_expiry if dated_term or explicit_expiry is not None
-              else calendar.advance(ql.Date.from_date(asof), ql.Period(target.expiry.source), bdc))
-    if long_terms.settlement_days is None:
-        start = index.valueDate(calendar.adjust(expiry))
-    else:
-        start = calendar.advance(expiry, long_terms.settlement_days, ql.Days, bdc)
-    end = (calendar.adjust(source_end, bdc) if dated_term
-           else calendar.advance(start, term_period, bdc))
-    if start >= end:
-        raise ExposureCcsMarketError("selected swaption helper has nonpositive swap length")
-    return HelperCoordinates(surface_expiry, term_years, expiry, start, end, selected_name, terms, dated_term)
+        return resolve_helper_geometry(
+            asof=asof, expiry=expiry, term=term, surface=surface.surface,
+            short_name=surface.short_swap_index_base, long_name=long_name,
+            resolve_terms=selected_terms, use_long_overnight_settlement=True,
+        )
+    except ValueError as exc:
+        raise ExposureCcsMarketError(str(exc)) from exc

@@ -11,6 +11,7 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsSwaption
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_helper_coordinates
 from ingot.market.ql_conventions import _period
+from ingot.calibration.swaption_targets import surface_target_volatility
 
 
 def target_volatility(
@@ -25,16 +26,11 @@ def target_volatility(
             if target.term is None or target.strike_kind != "ATM":
                 raise ExposureCcsMarketError(f"unsupported IR calibration target {request.factor}")
             helper = resolve_helper_coordinates(target, selected, conventions, asof)
-            # QL Python exposes (Time, Time) and (Date, Period) overloads.
-            # The former preserves ORE's dated term rounding and the
-            # surface's own option-date clock rather than the helper clock.
-            if helper.dated_term:
-                value = float(selected.surface.volatility(
-                    selected.surface.timeFromReference(helper.surface_expiry),
-                    helper.surface_term_years, 0.0))
-            else:
-                value = float(selected.surface.volatility(
-                    helper.surface_expiry, _period(target.term.source), 0.0))
+            term = target.term.date if helper.dated_term else target.term.source
+            try:
+                value = surface_target_volatility(selected.surface, helper, term=term)
+            except ValueError as exc:
+                raise ExposureCcsMarketError(str(exc)) from exc
         else:
             selected = fxvols[reference]
             if target.term is not None or target.strike_kind != "ATMF":
