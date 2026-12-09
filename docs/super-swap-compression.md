@@ -99,8 +99,8 @@ Measured on Apple Silicon (Python 3.13.3, QuantLib 1.44, NumPy 2.1.1, optional T
 | 100 | 1,720 | 798 | 777 | 0.108 | 2.160 | 0.332 |
 | 1,000 | 17,200 | 1,347 | 1,196 | 0.160 | 2.478 | 0.328 |
 | 10,000 | 172,000 | 1,500 | 1,250 | 0.330 | 2.602 | 0.353 |
-| 100,000 | 1,720,000 | 1,500 | 1,250 | 2.075 | 2.596 | 0.586 |
-| 100,000 (Torch CPU) | 1,720,000 | 1,500 | 1,250 | 2.040 | 3.461 | 0.710 |
+| 100,000 | 1,720,000 | 1,500 | 1,250 | 2.004 | 2.473 | 0.555 |
+| 100,000 (Torch CPU) | 1,720,000 | 1,500 | 1,250 | 1.988 | 3.569 | 0.729 |
 
 Synthetic request construction is separate (100k: about 2.09 seconds). At the 100k scale, 1,720,000 contractual contributions become 1,250 pricing shapes (1,376:1). The audit retains approximately 49 MB of numeric arrays. The calculation stores 2,488,320 legal-net coordinates (five nets × 2,048 paths × 243 dates) per cube, rather than the hypothetical 49,766,400,000 trade coordinates. The latter cube was **not** generated, so no 100k uncompressed runtime or speed ratio is claimed.
 
@@ -115,3 +115,16 @@ python scripts/benchmark_super_swaps.py --trades 100 --paths 128 --diverse --com
 This remains a native source benchmark; its effective event grid may exceed 243 dates. Its purpose is to measure reduced compression, not to extrapolate the aligned 100k result to every portfolio.
 
 The measured diverse case had 100 trades, five currencies, 20 distinct legal nets and 534 effective dates (128 paths). All 1,792 original contributions were separate pricing shapes: no duplicate contractual shape was required. Compressed compile + evaluation was 4.259s (0.161 GiB peak) versus 13.783s for the full native-trade cube. Across all 1,367,040 net marks, maximum raw and deflated errors were 1.31e-9 and 1.30e-9, maximum profile error 8.15e-10, and XVA error 1.36e-12. This is a separate reduced-sharing stress, not a 100k arbitrary-book extrapolation.
+
+## Independent native ORE multi-leg comparator
+
+A separate optional validation harness, `scripts/validate_super_swap_ore.py`, takes an explicitly supplied synthetic ORE Examples source tree and its native executable. It stages two fresh books with identical original market, calibration, scenario, credit and netting inputs: the selected local IRS trades in one legal set, then a single multi-leg swap containing all original LegData. It rejects different currencies, counterparties, unsupported swap-level fields, duplicate report keys and unmatched reports. This checks native ORE's own economic linearity independently of INGOT's typed compression implementation; it is not an ORE XML compression integration.
+
+```bash
+python scripts/validate_super_swap_ore.py \
+  --source /path/to/synthetic/Examples --case Case \
+  --netting-set A-EUR-CSA --currency EUR --samples 32 \
+  --ore /path/to/native/ore --workspace /tmp/super-swap-ore-check
+```
+
+On the prior 84-trade synthetic mixed-rates/FX source stress, the selected local swap IDs were IRS-00-0, IRS-00-1, IRS-05-1, IRS-25-0 and IRS-25-1. One native 10-leg swap produced identical summed NPV and net CVA/DVA at reporting precision. Across the 7,745 common native net-cube keys (32 paths, 243 dates including T0), the maximum absolute mark difference was EUR 0.25. Maximum EPE/ENE/PFE differences across 243 report rows were EUR 0.07/0.03/0.25 respectively. These are consistent with per-trade versus aggregated float32 mark rounding. The two native processes returned zero; the pinned native executable SHA-256 was `4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4`. No performance extrapolation is based on this small comparator.
