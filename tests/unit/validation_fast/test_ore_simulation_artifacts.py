@@ -13,6 +13,7 @@ from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.reports.minimal_setup_simulation import (
     AggregationScenarioReportValues, NpvCubeReportValues, ReportMatrix,
     render_aggregation_scenario_data_report, render_npv_cube_report,
+    stream_aggregation_scenario_data_report,
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_joint import render_minimal_setup_joint_cubes
 from ingot.scenario_identity import ScenarioIdentity
@@ -208,6 +209,47 @@ def test_array_backed_aggregation_report_matches_nested_tuple_payload():
     assert gzip.decompress(render_aggregation_scenario_data_report(array_values)) == (
         gzip.decompress(render_aggregation_scenario_data_report(tuple_values)))
 
+
+
+def test_aggregation_stream_matches_eager_bytes_on_odd_blocks_and_captures_source():
+    dates = tuple(date(2025, 7, 2) + timedelta(days=i) for i in range(3))
+    paths = tuple(range(2057, 0, -2))  # non-contiguous, non-sorted source path order
+    keys = ((0, "index α"), (1, "index α"), (2, ""))  # shared qualifier, distinct kinds
+    rng = np.random.default_rng(25)
+    rates = rng.normal(0.01, 0.02, size=(len(dates), len(paths)))
+    rates[0, :6] = (-0.0, 0.0, np.nextafter(0., 1.), -np.nextafter(0., 1.),
+                   np.finfo(float).max, np.finfo(float).tiny)
+    nums = rng.uniform(0.9, 1.5, size=rates.shape)
+    source = {"index α": rates, "": nums}
+    for matrix in source.values():
+        matrix.setflags(write=False)
+    report = AggregationScenarioReportValues(dates, paths, keys, tuple(source.items()))
+    expected = [f"# dimDates   : {len(dates)}", f"# dimSamples : {len(paths)}",
+                f"# keys       : {len(keys)}", *(f"# {k},{q}" for k,q in keys),
+                "#date,sample,key,value"]
+    for d in range(len(dates)):
+        for i, path in enumerate(paths):
+            for k, (_, qualifier) in enumerate(keys):
+                value = source[qualifier][d, i]
+                expected.append(f"{d + 1},{path},{k},{format(value, '.17g')}")
+    payload = ("\n".join(expected) + "\n").encode()
+    # Keep the old one-shot compression contract even at level 0, where
+    # continuous zlib feeds may choose different stored-block boundaries.
+    for level in (0, 1, 9):
+        assert render_aggregation_scenario_data_report(report, compression_level=level) == (
+            gzip.compress(payload, compresslevel=level, mtime=0))
+    stream = stream_aggregation_scenario_data_report(report)
+    rates.setflags(write=True)
+    rates.fill(99.0)
+    nums.setflags(write=True)
+    nums.fill(4.0)
+    assert len(tuple(stream.iter_bytes())) > 2
+    expected_gzip = gzip.compress(payload, compresslevel=1, mtime=0)
+    assert b"".join(stream.iter_bytes()) == expected_gzip
+    assert b"".join(stream.iter_bytes()) == expected_gzip
+    rates[0, 0] = np.nan
+    with pytest.raises(ValueError, match="finite values"):
+        stream_aggregation_scenario_data_report(report)
 
 def test_rawcube_and_netcube_match_float_npvcube_units_once_deflated():
     asof = date(2016, 2, 5)

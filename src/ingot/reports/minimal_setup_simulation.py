@@ -9,6 +9,8 @@ from typing import TypeAlias
 
 import numpy as np
 
+from ingot.reports.chunks import ReportChunks, gzip_report, text_chunks
+
 
 @dataclass(frozen=True, slots=True)
 class ReportMatrix:
@@ -161,23 +163,68 @@ def render_npv_cube_report(
     return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=compression_level, mtime=0)
 
 
-def render_aggregation_scenario_data_report(
-    values: AggregationScenarioReportValues, *, compression_level: int = DEFAULT_REPORT_COMPRESSION_LEVEL
-) -> bytes:
-    """Serialize generic factor matrices in ORE aggregation-data order."""
+def _aggregation_lines(dates, paths, keys, matrices):
+    yield "\n".join((
+        f"# dimDates   : {len(dates)}",
+        f"# dimSamples : {len(paths)}",
+        f"# keys       : {len(keys)}",
+        *(f"# {kind},{qualifier}" for kind, qualifier in keys),
+        "#date,sample,key,value",
+    )) + "\n"
+    # Retain date -> sample -> key order, even for multiple kinds with the
+    # same qualifier. Convert bounded pieces of the selected date row once
+    # instead of doing NumPy scalar indexing for every output field.
+    path_block = max(1, 2048 // len(keys))
+    for d in range(len(dates)):
+        prefix = f"{d + 1},"
+        for start in range(0, len(paths), path_block):
+            stop = min(start + path_block, len(paths))
+            blocks = tuple(matrix[d, start:stop].tolist() for matrix in matrices)
+            for path_id, row in zip(paths[start:stop], zip(*blocks, strict=True), strict=True):
+                sample_prefix = f"{prefix}{path_id},"
+                for key_index, value in enumerate(row):
+                    yield f"{sample_prefix}{key_index},{value:.17g}\n"
+
+
+def _aggregation_inputs(values: AggregationScenarioReportValues):
     if not isinstance(values, AggregationScenarioReportValues):
         raise TypeError("typed aggregation scenario report values are required")
     value_map = {key: matrix.values for key, matrix in values.values}
-    lines = [
-        f"# dimDates   : {len(values.observation_dates)}",
-        f"# dimSamples : {len(values.path_ids)}",
-        f"# keys       : {len(values.keys)}",
-        *(f"# {kind},{qualifier}" for kind, qualifier in values.keys),
-        "#date,sample,key,value",
-    ]
-    for date_index in range(len(values.observation_dates)):
-        for sample_index, path_id in enumerate(values.path_ids):
-            for key_index, (_, qualifier) in enumerate(values.keys):
-                value = value_map[qualifier][date_index, sample_index]
-                lines.append(f"{date_index + 1},{path_id},{key_index},{format(value, '.17g')}")
-    return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=compression_level, mtime=0)
+    return values.observation_dates, values.path_ids, values.keys, value_map
+
+
+def stream_aggregation_scenario_data_report(values: AggregationScenarioReportValues) -> ReportChunks:
+    """Capture immutable report matrices and stream native default gzip bytes.
+
+    The stream owns numeric snapshots; rereading it cannot observe caller
+    mutation, even if a caller supplied a read-only view of mutable storage.
+    Neither uncompressed text nor compressed output is accumulated in memory.
+    """
+    dates, paths, keys, value_map = _aggregation_inputs(values)
+    snapshots = {}
+    shape = len(dates), len(paths)
+    for qualifier, matrix in value_map.items():
+        if matrix.shape != shape:
+            raise ValueError("aggregation scenario report matrix shape changed")
+        snapshot = np.frombuffer(matrix.tobytes(order="C"), dtype=np.float64).reshape(shape)
+        if not np.isfinite(snapshot).all():
+            raise ValueError("aggregation scenario report matrix must contain finite values")
+        snapshots[qualifier] = snapshot
+    matrices = tuple(snapshots[qualifier] for _, qualifier in keys)
+    return gzip_report(ReportChunks(lambda: text_chunks(_aggregation_lines(
+        dates, paths, keys, matrices))), compresslevel=DEFAULT_REPORT_COMPRESSION_LEVEL)
+
+
+def render_aggregation_scenario_data_report(
+    values: AggregationScenarioReportValues, *, compression_level: int = DEFAULT_REPORT_COMPRESSION_LEVEL
+) -> bytes:
+    """Materialize aggregation data in the existing gzip byte API.
+
+    Preserve one-shot gzip semantics at caller-selected compression levels
+    (including level zero, where stored-block boundaries can differ from
+    continuous chunk compression).
+    """
+    dates, paths, keys, value_map = _aggregation_inputs(values)
+    matrices = tuple(value_map[qualifier] for _, qualifier in keys)
+    text = "".join(_aggregation_lines(dates, paths, keys, matrices))
+    return gzip.compress(text.encode("utf-8"), compresslevel=compression_level, mtime=0)

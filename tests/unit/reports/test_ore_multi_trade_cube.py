@@ -86,18 +86,19 @@ def test_native_depth_three_cube_signed_flow_roundtrip(tmp_path):
         render_ore_cube_with_flows(cube, flows, scenario_generator_xml="<Simulation/>")
 
 
-def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable_values():
+@pytest.mark.parametrize(("path_count", "date_count"), [(19, 83), (2051, 4)])
+def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable_values(path_count, date_count):
     """Multiple output batches, cancellation, signs, sparse zeros and CSV quoting."""
     from datetime import timedelta
     from ingot.reports.chunks import gzip_report
     from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_serialized_cube
 
-    dates = tuple(date(2026, 1, 1) + timedelta(days=i) for i in range(83))
-    ids = ('quoted,"α"', "near cancellation", "Ω")
-    labels = ('N,1', 'N,1', "N2")
-    paths = tuple(range(19))
+    dates = tuple(date(2026, 1, 1) + timedelta(days=i) for i in range(date_count))
+    ids = ('quoted,"α"\r\nsecond', "near cancellation", "Ω\r")
+    labels = ('N,1"\n', 'N,1"\n', "N2")
+    paths = tuple(range(path_count))
     rng = np.random.default_rng(19)
-    values = (rng.standard_normal((3, 19, 83)) * 1e6).astype(np.float32).astype(float)
+    values = (rng.standard_normal((3, path_count, date_count)) * 1e6).astype(np.float32).astype(float)
     values[0, :, 0] = -0.0
     values[1, :, 0] = 0.0
     values[2, :, 0] = 15.
@@ -105,6 +106,8 @@ def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable
     values[1, :, 1] = np.float32(-1e20)
     values[0, :, 2] = -0.0
     values[1, :, 2] = 0.0
+    values[2, :6, 1] = np.array([np.nextafter(np.float32(0), np.float32(1)),
+                                  -0.00005, 0.00005, -0.00015, 0.00015, -0.0], dtype=np.float32)
     expected_values = values.copy()
     identity = ScenarioIdentity("stream", "GBP", "GBP", "LGM", dates[0], "ACT/365F", paths)
     cube = DiscountedMarkCube(ids, dates, values, "GBP", "ACT/365F", paths, identity)
@@ -128,11 +131,11 @@ def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable
     net_values = np.stack([np.sum(expected_values[[0,1]], axis=0, dtype=float).astype(np.float32),
                            np.sum(expected_values[[2]], axis=0, dtype=float).astype(np.float32)])
     assert b"".join(raws.iter_bytes()) == eager_csv(ids, labels, expected_values)
-    assert b"".join(nets.iter_bytes()) == eager_csv(("N,1", "N2"), ("", ""), net_values)
+    assert b"".join(nets.iter_bytes()) == eager_csv((labels[0], labels[2]), ("", ""), net_values)
     assert len(tuple(raws.iter_bytes())) > 1
     header = "\n".join((
-        "# asof       : 2026-01-01", "# numIds     : 3", "# numDates   : 82",
-        "# samples    : 19", "# depth      : 1", "# usesDblPrc : false",
+        "# asof       : 2026-01-01", "# numIds     : 3", f"# numDates   : {date_count - 1}",
+        f"# samples    : {path_count}", "# depth      : 1", "# usesDblPrc : false",
         "# dates      : ", *(f"# {d.isoformat()}" for d in dates[1:]),
         "# ids        : ", *(f"# {trade}" for trade in ids),
         "# scenGenDta : <Simulation/>", "# storeFlows : false",
@@ -156,7 +159,7 @@ def test_streaming_cube_bytes_match_independent_eager_rows_and_capture_immutable
         expected_values.astype(np.float32), expected_values.shape, name="native marks"))
     compact_raw, compact_net = stream_ore_cube_reports(compact, NettingAssignments(ids, labels))
     assert b"".join(compact_raw.iter_bytes()) == eager_csv(ids, labels, expected_values)
-    assert b"".join(compact_net.iter_bytes()) == eager_csv(("N,1", "N2"), ("", ""), net_values)
+    assert b"".join(compact_net.iter_bytes()) == eager_csv((labels[0], labels[2]), ("", ""), net_values)
     assert b"".join(stream_ore_serialized_cube(compact, scenario_generator_xml="<Simulation/>").iter_bytes()) == expected
     compressed = gzip_report(sparse)
     assert b"".join(compressed.iter_bytes()) == gzip.compress(expected, compresslevel=1, mtime=0)
