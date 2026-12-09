@@ -44,12 +44,15 @@ def resolve_swap_index_terms(name: str, conventions: ET.Element, asof: date) -> 
     node = matches[0]
     index_name = _one(node, "Index")
     override = index_override(conventions, index_name)
+    if override is not None:
+        # Schedule resolution and LGM instrument reconstruction must consume
+        # the same index geometry. A native term override is not yet preserved
+        # through the latter, so reject it before building any helper.
+        raise ExposureCcsMarketError(f"selected IborIndex override {index_name!r} is unsupported in swap-index calibration")
     try:
-        resolved = resolve_index(index_name)
-        if resolved.overnight and override is not None:
-            raise ValueError("selected overnight swap index override is unsupported")
+        resolve_index(index_name)
         index = make_index(index_name, forwarding_curve=ql.FlatForward(
-            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()), override=override)
+            ql.Date.from_date(asof), 0.0, ql.Actual365Fixed()))
     except (ValueError, RuntimeError) as exc:
         raise ExposureCcsMarketError(f"unsupported selected ORE floating index {index_name!r}") from exc
     if node.tag == "Swap":

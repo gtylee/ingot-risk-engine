@@ -9,15 +9,17 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
-    _TargetSchedule, _curve_view, _instrument_for_target, _period_years, _pydate,
-    _select_swap_index_curve_group, _swap_index_discount_reference, _swap_terms,
+    _TargetSchedule, _curve_view, _instrument_for_target, _pydate,
+    _select_swap_index_curve_group, _swap_index_discount_reference,
     _target_curve_query_dates,
+)
+from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import (
+    _tenor_years, resolve_swap_index_terms,
 )
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm, ProRataFitResult
 from ingot.calibration.lgm.swaption import source_curve_digest
-from ingot.conventions.indices import make_index
 from ingot.ore_definitions._xml_common import parse_period
 from ingot.products.multileg_swaption import _year_month_length
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
@@ -124,7 +126,7 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
     discount_index = discount_indices[0]
     hashes = tuple(sorted(assembly.source_sha256.items()))
     qend = ql.Date.from_date(maturity)
-    short_tenor = _period_years(ql.Period(surface.short_swap_index_base.rsplit("-",1)[-1]))
+    short_tenor = _tenor_years(ql.Period(surface.short_swap_index_base.rsplit("-",1)[-1]))
     qdates = ([ql.Date.from_date(d) for d in market.conditional_curve_grid.node_dates(asof)]
               if market_role == "simulation" else ())
 
@@ -150,19 +152,24 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
         discount_curve, clock = selected_curve(discount_index)
         instruments, projections, references, schedules = [], {}, [], []
         long_name = surface.swap_index_base
-        long_index_name, _, _ = _swap_terms(long_name, conventions)
-        long_index = make_index(long_index_name)
+        long_terms = resolve_swap_index_terms(long_name, conventions, asof)
+        if long_terms.averaging_method is not None:
+            raise ValueError("trade-specific coterminal exercise requires a term swap index")
+        long_index = long_terms.index
         for ordinal, expiry in enumerate(notices):
             qexpiry = ql.Date.from_date(expiry)
             long_start = long_index.valueDate(long_index.fixingCalendar().adjust(qexpiry))
             calibration_end = max(qend, long_start + ql.Period(1, ql.Months))
             length, period = _year_month_length(long_start, calibration_end)
             name = long_name if int(length+.5) > short_tenor else surface.short_swap_index_base
-            index_name, frequency, fixed_dc = _swap_terms(name, conventions)
-            index = make_index(index_name)
+            terms = resolve_swap_index_terms(name, conventions, asof)
+            if terms.averaging_method is not None:
+                raise ValueError("trade-specific coterminal exercise requires a term swap index")
+            index = terms.index
             start = index.valueDate(index.fixingCalendar().adjust(qexpiry))
             end = index.fixingCalendar().adjust(calibration_end, index.businessDayConvention())
-            schedule = _TargetSchedule(name, index_name, frequency, fixed_dc,index,qexpiry,start,end)
+            schedule = _TargetSchedule(name, terms.name, terms.fixed_frequency,
+                                       terms.fixed_day_counter, index, qexpiry, start, end)
             schedules.append((ordinal, expiry, period, schedule, _target_curve_query_dates(schedule)))
         discount = _curve_view(discount_curve, long_reference, hashes, role="discount",
             through_date=max(_pydate(discount_curve.maxDate()), *(max(dates) for *_, dates in schedules)))

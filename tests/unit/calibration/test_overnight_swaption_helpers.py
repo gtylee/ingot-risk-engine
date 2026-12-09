@@ -10,6 +10,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
     _curve_view, _instrument_for_target, _target_schedule,
 )
 from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_swap_index_terms
+from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.calibration.lgm import OvernightFloatingCoupon, OvernightSwaptionConvention, price_swaption
 from ingot.calibration.lgm.coupon_projection import projected_coupon_amount
@@ -35,6 +36,20 @@ def test_selected_native_overnight_swap_index_override_is_not_ignored():
     )
     with pytest.raises(UnsupportedInputError, match="selected OvernightIndex override"):
         resolve_swap_index_terms("ON-SWAP", conventions, ASOF)
+
+
+def test_selected_term_swap_index_calendar_override_is_not_silently_reconstructed():
+    conventions = ET.fromstring(
+        "<Root><SwapIndex><Id>TERM-SWAP</Id><Conventions>TERM</Conventions></SwapIndex>"
+        "<Swap><Id>TERM</Id><Index>EUR-EURIBOR-6M</Index>"
+        "<FixedFrequency>Annual</FixedFrequency><FixedDayCounter>30/360</FixedDayCounter></Swap>"
+        "<IborIndex><Id>EUR-EURIBOR-6M</Id><FixingCalendar>US</FixingCalendar>"
+        "<DayCounter>ACT/360</DayCounter><SettlementDays>2</SettlementDays>"
+        "<BusinessDayConvention>ModifiedFollowing</BusinessDayConvention>"
+        "<EndOfMonth>true</EndOfMonth></IborIndex></Root>"
+    )
+    with pytest.raises(ExposureCcsMarketError, match="selected IborIndex override"):
+        resolve_swap_index_terms("TERM-SWAP", conventions, ASOF)
 
 
 @pytest.mark.parametrize(("tag", "averaging", "mode"), [
