@@ -3,13 +3,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from math import isfinite
 from numbers import Real
 
 import numpy as np
 
 from ingot.market_risk.empirical_tail import EmpiricalWeights, finite_vector, validate_confidence
-from ingot.market_risk.shocks import MarketShockBatch, _currency, _finite_array, _identifier, _validated_weights
+from ingot.exposure.array_storage import Float64Array
+from ingot.market_risk.shocks import (
+    MarketShockBatch, _currency, _finite_storage, _identifier, _reject_masked,
+    _validated_weights,
+)
 from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.repricing import ScenarioValuation
 
@@ -48,9 +53,10 @@ def weighted_var_es(losses, weights, confidence: float) -> TailRisk:
     distributional precision or statistical confidence in an extreme quantile.
     """
     level = validate_confidence(confidence)
+    _reject_masked(losses, label="scenario losses")
     values = finite_vector(losses, "scenario losses")
     raw_weights = _validated_weights(weights, count=len(values))
-    tail = EmpiricalWeights.from_weights(len(values), raw_weights).ordered(values).tail(level)
+    tail = EmpiricalWeights.from_weights(len(values), raw_weights.array).ordered(values).tail(level)
     return TailRisk(tail.confidence, tail.var, tail.expected_shortfall)
 
 
@@ -83,9 +89,9 @@ class ExactMarketRiskResult:
     scenarios: tuple[ExactScenarioReceipt, ...]
     confidence_levels: tuple[float, ...]
     tail_risk: tuple[TailRisk, ...] = field(init=False)
-    npvs: np.ndarray = field(init=False, repr=False)
-    losses: np.ndarray = field(init=False, repr=False)
-    weights: np.ndarray = field(init=False, repr=False)
+    _npv_storage: Float64Array = field(init=False, repr=False)
+    _loss_storage: Float64Array = field(init=False, repr=False)
+    _weight_storage: Float64Array = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if (not isinstance(self.batch_digest, str) or len(self.batch_digest) != 64
@@ -98,24 +104,38 @@ class ExactMarketRiskResult:
                 or any(not isinstance(row, ExactScenarioReceipt) for row in scenarios)
                 or len({row.scenario_id for row in scenarios}) != len(scenarios)):
             raise ValueError("exact risk requires a base and unique ordered valuation receipts")
+        if self.base_id in {row.scenario_id for row in scenarios}:
+            raise ValueError("scenario and explicit base IDs must be distinct")
         count = len(scenarios)
-        npvs = _finite_array([row.valuation.npv for row in scenarios],
-                             label="scenario NPVs", shape=(count,))
+        npvs = _finite_storage([row.valuation.npv for row in scenarios],
+                               label="scenario NPVs", shape=(count,))
         with np.errstate(over="ignore", invalid="ignore"):
-            losses = _finite_array(self.base.npv - npvs, label="scenario losses", shape=(count,))
+            losses = _finite_storage(self.base.npv - npvs.array, label="scenario losses", shape=(count,))
         levels = tuple(validate_confidence(level) for level in self.confidence_levels)
         if not levels or len(levels) != len(set(levels)):
             raise ValueError("exact risk requires unique confidence levels")
         weights = _validated_weights([row.weight for row in scenarios], count=count)
-        distribution = EmpiricalWeights.from_weights(count, weights).ordered(losses)
+        distribution = EmpiricalWeights.from_weights(count, weights.array).ordered(losses.array)
         tails = tuple(distribution.tail(level) for level in levels)
         object.__setattr__(self, "confidence_levels", levels)
         object.__setattr__(self, "scenarios", scenarios)
         object.__setattr__(self, "tail_risk", tuple(
             TailRisk(tail.confidence, tail.var, tail.expected_shortfall) for tail in tails))
-        object.__setattr__(self, "npvs", npvs)
-        object.__setattr__(self, "losses", losses)
-        object.__setattr__(self, "weights", weights)
+        object.__setattr__(self, "_npv_storage", npvs)
+        object.__setattr__(self, "_loss_storage", losses)
+        object.__setattr__(self, "_weight_storage", weights)
+
+    @property
+    def npvs(self) -> np.ndarray:
+        return self._npv_storage.array
+
+    @property
+    def losses(self) -> np.ndarray:
+        return self._loss_storage.array
+
+    @property
+    def weights(self) -> np.ndarray:
+        return self._weight_storage.array
 
     @property
     def scenario_ids(self) -> tuple[str, ...]:
@@ -129,16 +149,27 @@ def run_exact_market_risk(
 ) -> ExactMarketRiskResult:
     """Reprice the explicit base and each scenario via the injected evaluator.
 
-    The evaluator is bound by its caller to the portfolio, unchanged market
-    inputs, source dependencies and reporting currency of the batch, and must
+    External evaluators are bound by their caller to the portfolio, unchanged
+    market inputs, source dependencies and reporting currency of the batch,
+    and must
     return a real valuation receipt for each absolute target-level mapping.
     The callback owns market rebuilding, pricing, caching and FX conversion;
     this function never assumes the first row is base or approximates any
     price. A failed valuation aborts the complete result. All rows are priced
-    in input order, even those with zero statistical weight.
+    in input order, even those with zero statistical weight. Built-in
+    prepared plans require the separately checked typed batch bridge, not
+    this generic callback lane.
     """
     if not isinstance(batch, MarketShockBatch) or not callable(evaluate):
         raise TypeError("exact market risk requires MarketShockBatch and a callable evaluator")
+    # Built-in prepared pricing plans carry a marker because a value-only
+    # callback cannot verify the shock axis, currency and base identity.
+    # Do not import a concrete plan or create a dependency cycle.
+    bound = evaluate
+    while isinstance(bound, partial):
+        bound = bound.func
+    if getattr(bound, "_ingot_requires_typed_market_risk_bridge", False) is True:
+        raise ValueError("prepared exact plan requires run_batched_market_risk for typed batch binding")
     levels = tuple(validate_confidence(level) for level in confidence_levels)
     if not levels or len(levels) != len(set(levels)):
         raise ValueError("confidence levels must be nonempty and unique")

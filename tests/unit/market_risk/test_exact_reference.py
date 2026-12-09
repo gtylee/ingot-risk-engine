@@ -229,3 +229,64 @@ def test_raw_joint_shocks_rebuild_selected_curves_and_match_quantlib_primal(curr
     assert all(row.valuation.rebuilt == 2 for row in result.scenarios)
     assert len({row.valuation.fingerprint for row in result.scenarios}) == len(batch.scenario_ids)
     assert result.base.fingerprint == result.scenarios[-1].valuation.fingerprint
+
+
+@pytest.mark.filterwarnings("ignore:Setting the dtype on a NumPy array:DeprecationWarning")
+@pytest.mark.filterwarnings("ignore:Setting the shape on a NumPy array:DeprecationWarning")
+def test_exact_result_public_arrays_cannot_mutate_receipts_or_tail():
+    from dataclasses import replace
+
+    batch = _batch()
+    result = run_exact_market_risk(batch, lambda levels: ScenarioValuation(
+        npv=1000.*levels[batch.factor_keys[0]], fingerprint="realized"),
+        confidence_levels=(.5,.99))
+    expected_tail = result.tail_risk
+    for attribute in ("npvs", "losses", "weights"):
+        view = getattr(result, attribute)
+        before = view.copy()
+        view.dtype = np.uint64
+        view.shape = (1, view.size)
+        if isinstance(view.base, np.ndarray):
+            view.base.dtype = np.uint64
+            view.base.shape = (1,view.base.size)
+        fresh = getattr(result, attribute)
+        assert fresh.dtype == np.dtype(np.float64)
+        np.testing.assert_array_equal(fresh, before)
+        assert fresh is not view
+    assert expected_tail == result.tail_risk
+    for tail in expected_tail:
+        assert tail == weighted_var_es(result.losses, result.weights, tail.confidence)
+    with pytest.raises(ValueError, match="base IDs must be distinct"):
+        replace(result, base_id=result.scenario_ids[0])
+
+
+@pytest.mark.parametrize("losses,weights", [
+    (np.ma.array([1.,2.,3.], mask=[0,1,0]), [1.,1.,1.]),
+    (np.ma.array([1.,2.,3.], mask=False), [1.,1.,1.]),
+    ([1., np.ma.masked, 3.], [1.,1.,1.]),
+    ([1.,2.,3.], np.ma.array([1.,1.,1.], mask=[0,1,0])),
+    ([1.,2.,3.], np.ma.array([1.,1.,1.], mask=False)),
+    ([1.,2.,3.], [1., np.ma.masked, 1.]),
+])
+def test_exact_tail_rejects_masked_inputs_before_numpy_coercion(losses, weights):
+    with pytest.raises(ValueError, match="masked"):
+        weighted_var_es(losses, weights, .99)
+
+
+def test_direct_prepared_plan_marker_requires_typed_batch_binding():
+    from functools import partial
+
+    batch = _batch()
+    calls = []
+
+    class PreparedPlan:
+        def evaluate_absolute(self, values, *, workspace=1024):
+            calls.append(values)
+            return ScenarioValuation(npv=1., fingerprint="must not price")
+        evaluate_absolute._ingot_requires_typed_market_risk_bridge = True
+
+    plan = PreparedPlan()
+    for callback in (plan.evaluate_absolute, partial(plan.evaluate_absolute, workspace=512)):
+        with pytest.raises(ValueError, match="run_batched_market_risk"):
+            run_exact_market_risk(batch, callback)
+    assert not calls

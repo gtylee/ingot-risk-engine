@@ -156,3 +156,59 @@ def test_vol_nonnegative_and_index_selection():
             batch.scenario_values(i)
     with pytest.raises(ValueError, match="duplicate"):
         batch.scenario_value_matrix([1, 1])
+
+
+@pytest.mark.filterwarnings("ignore:Setting the dtype on a NumPy array:DeprecationWarning")
+@pytest.mark.filterwarnings("ignore:Setting the shape on a NumPy array:DeprecationWarning")
+def test_public_shock_arrays_cannot_mutate_stored_dtype_or_shape():
+    batch = _batch()
+    before_digest = batch.digest
+    before_shocks = batch.shocks.copy()
+    before_levels = batch.scenario_value_matrix().copy()
+    before_weights = batch.weights.copy()
+    before_base = batch.base_array.copy()
+
+    # Immutable bytes alone were insufficient: an exposed ndarray's dtype
+    # and shape properties remain mutable despite its read-only data flag.
+    # Corrupt only the returned metadata view, never the persistent contract.
+    for attribute in ("shocks", "weights", "base_array"):
+        view = getattr(batch, attribute)
+        view.dtype = np.uint64
+        view.shape = (1, view.size)
+        if isinstance(view.base, np.ndarray):
+            view.base.dtype = np.uint64
+            view.base.shape = (1, view.base.size)
+        fresh = getattr(batch, attribute)
+        assert fresh.dtype == np.dtype(np.float64)
+        assert fresh is not view
+
+    assert batch.digest == before_digest
+    np.testing.assert_array_equal(batch.shocks, before_shocks)
+    np.testing.assert_array_equal(batch.weights, before_weights)
+    np.testing.assert_array_equal(batch.base_array, before_base)
+    np.testing.assert_array_equal(batch.scenario_value_matrix(), before_levels)
+    for i in range(len(batch.scenario_ids)):
+        assert tuple(batch.scenario_values(i).values()) == tuple(before_levels[i])
+    # Constructing a changed batch from fresh views retains their semantics.
+    changed = replace(batch, base_id="other-explicit-base")
+    assert changed.digest != batch.digest
+    np.testing.assert_array_equal(changed.scenario_value_matrix(), before_levels)
+
+
+@pytest.mark.parametrize("updates", [
+    {"shocks": np.ma.array(np.zeros((3,3)), mask=np.eye(3,dtype=bool))},
+    {"shocks": np.ma.array(np.zeros((3,3)), mask=False)},
+    {"shocks": [[0.,0.,0.], np.ma.array([0.,1.,0.], mask=[0,1,0]), [0.,0.,0.]]},
+    {"weights": np.ma.array([3.,7.,0.], mask=[1,0,0])},
+    {"weights": np.ma.array([3.,7.,0.], mask=False)},
+    {"weights": [3., np.ma.masked, 0.]},
+    {"base_values": {RAW.key: -.02, NODE.key: np.ma.masked, SPOT.key: 1.25}},
+])
+def test_masked_market_values_are_never_unwrapped_as_live_shocks(updates):
+    with pytest.raises(ValueError, match="masked"):
+        _batch(**updates)
+
+
+def test_explicit_base_id_cannot_alias_a_scenario_id():
+    with pytest.raises(ValueError, match="base IDs must be distinct"):
+        _batch(base_id="loss")

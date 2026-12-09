@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from hashlib import sha256
 import json
 from numbers import Real
@@ -12,6 +12,7 @@ from typing import Literal
 import numpy as np
 
 from ingot.domain.risk_objective import RiskAxis
+from ingot.exposure.array_storage import Float64Array
 from ingot.risk_factors import BuiltNodeKey, QuoteKey, RiskFactorDefinition, RiskFactorKey
 
 ShiftKind = Literal["absolute", "relative"]
@@ -30,11 +31,26 @@ def _currency(value: str) -> str:
     return value.upper()
 
 
-def _finite_array(value, *, label: str, shape: tuple[int, ...]) -> np.ndarray:
-    """Make a truly immutable, owned float64 snapshot, not a writable view.
+def _contains_masked(values) -> bool:
+    if np.ma.isMaskedArray(values):
+        return True
+    if isinstance(values, np.ndarray):
+        return False
+    return (isinstance(values, Sequence) and not isinstance(values, (str, bytes))
+            and any(_contains_masked(item) for item in values))
 
-    A bytes backing prevents recipients from re-enabling NumPy write flags.
-    """
+
+def _reject_masked(values, *, label: str) -> None:
+    # np.asarray(masked_array) discards its mask and may resurrect missing
+    # shock/weight values; reject the wrapped input before that conversion.
+    if _contains_masked(values):
+        raise ValueError(f"{label} cannot contain masked arrays")
+
+
+def _numeric_array(value, *, label: str, shape: tuple[int, ...]) -> np.ndarray:
+    """Validate a numeric input before taking an immutable owned snapshot."""
+    _reject_masked(value, label=label)
+
     def contains_bool(item) -> bool:
         if isinstance(item, (bool, np.bool_)):
             return True
@@ -48,19 +64,36 @@ def _finite_array(value, *, label: str, shape: tuple[int, ...]) -> np.ndarray:
         if raw.dtype.kind not in "fiu" or raw.shape != shape or contains_bool(value):
             raise ValueError(f"{label} must be a real numeric array of shape {shape}")
         with np.errstate(over="ignore", invalid="ignore"):
-            array = np.ascontiguousarray(raw, dtype="<f8")
+            array = np.ascontiguousarray(raw, dtype=np.float64)
     except (TypeError, OverflowError, ValueError) as exc:
         raise ValueError(f"{label} must be a real numeric array of shape {shape}") from exc
     if not np.isfinite(array).all():
         raise ValueError(f"{label} must be finite float64 values")
-    return np.frombuffer(array.tobytes(order="C"), dtype="<f8").reshape(shape)
+    return array
 
 
-def _validated_weights(values, *, count: int) -> np.ndarray:
-    weights = _finite_array(values, label="scenario weights", shape=(count,))
+def _finite_storage(value, *, label: str, shape: tuple[int, ...]) -> Float64Array:
+    """Immutable bytes and dimensions, never an exposed ndarray owner."""
+    if type(value) is Float64Array:
+        return Float64Array.from_values(value, shape, name=label)
+    array = _numeric_array(value, label=label, shape=shape)
+    return Float64Array.from_values(array, shape, name=label)
+
+
+def _finite_array(value, *, label: str, shape: tuple[int, ...]) -> np.ndarray:
+    """Fresh read-only view for computed values, including an empty selection."""
+    if any(n == 0 for n in shape):
+        array = _numeric_array(value, label=label, shape=shape)
+        return np.frombuffer(array.tobytes(order="C"), dtype=np.float64).reshape(shape)
+    return _finite_storage(value, label=label, shape=shape).array
+
+
+def _validated_weights(values, *, count: int) -> Float64Array:
+    storage = _finite_storage(values, label="scenario weights", shape=(count,))
+    weights = storage.array
     if np.any(weights < 0) or not np.any(weights > 0):
         raise ValueError("scenario weights must be nonnegative with positive total mass")
-    return weights
+    return storage
 
 
 def _validate_factor_values(key: RiskFactorKey, values: np.ndarray) -> None:
@@ -109,13 +142,15 @@ class ShockAxis:
         return "raw_quote" if isinstance(self.definition.source_key, QuoteKey) else "built_node"
 
 
-@dataclass(frozen=True, slots=True, eq=False)
+@dataclass(frozen=True, slots=True, eq=False, init=False)
 class MarketShockBatch:
     """A labelled, weighted set of joint market shocks under the P measure.
 
     Every row is a scenario (including zero-shock rows if explicitly provided).
     The separate base values and base_id describe the reference market, never
-    inferred from row zero. Factor order is caller-owned and preserved. Base
+    inferred from row zero. The base ID is distinct from every scenario ID.
+    Factor order is caller-owned and preserved. Public arrays are fresh
+    metadata views over immutable storage. Base
     values cover exactly these shocked physical factors; the valuation adapter
     owns all unchanged market inputs and source dependency reconstruction.
     Mixed quote/node axes are allowed for independent inputs; adapters must
@@ -128,30 +163,39 @@ class MarketShockBatch:
 
     scenario_ids: tuple[str, ...]
     axes: tuple[ShockAxis, ...]
-    shocks: np.ndarray
-    weights: np.ndarray
+    # Constructor-only array values; dataclasses.replace retrieves fresh
+    # property views while persistent state is the private bytes owner.
+    shocks: InitVar[np.ndarray]
+    weights: InitVar[np.ndarray]
     base_values: Mapping[RiskFactorKey, float]
     base_id: str
     reporting_currency: str
     provenance: str
     measure: Literal["P"] = "P"
     risk_axis: RiskAxis = field(init=False)
-    base_array: np.ndarray = field(init=False, repr=False)
+    _base_storage: Float64Array = field(init=False, repr=False)
+    _shock_storage: Float64Array = field(init=False, repr=False)
+    _weight_storage: Float64Array = field(init=False, repr=False)
     digest: str = field(init=False)
 
-    def __post_init__(self) -> None:
-        if self.measure != "P":
+    def __init__(self, scenario_ids: Sequence[str], axes: Sequence[ShockAxis],
+                 shocks, weights, base_values: Mapping[RiskFactorKey, float],
+                 base_id: str, reporting_currency: str, provenance: str,
+                 measure: Literal["P"] = "P") -> None:
+        if measure != "P":
             raise ValueError("market shock batches require P measure (not Q-measure XVA paths)")
-        if isinstance(self.scenario_ids, str):
+        if isinstance(scenario_ids, str):
             raise ValueError("scenario_ids must be an ordered sequence of IDs")
-        ids = tuple(_identifier(v, "scenario ID") for v in self.scenario_ids)
+        ids = tuple(_identifier(v, "scenario ID") for v in scenario_ids)
         if not ids or len(set(ids)) != len(ids):
             raise ValueError("scenario IDs must be nonempty and unique")
-        base_id = _identifier(self.base_id, "base market ID")
-        provenance = _identifier(self.provenance, "scenario provenance")
-        currency = _currency(self.reporting_currency)
+        base_id = _identifier(base_id, "base market ID")
+        if base_id in ids:
+            raise ValueError("scenario and explicit base IDs must be distinct")
+        provenance = _identifier(provenance, "scenario provenance")
+        currency = _currency(reporting_currency)
 
-        axes = tuple(self.axes)
+        axes = tuple(axes)
         if not axes or any(not isinstance(axis, ShockAxis) for axis in axes):
             raise ValueError("market shock batch requires ordered ShockAxis objects")
         risk_axis = RiskAxis(definitions=tuple(axis.definition for axis in axes))
@@ -167,20 +211,24 @@ class MarketShockBatch:
         if raw_curves & node_curves:
             raise ValueError("one native curve cannot be shocked in both raw quotes and built nodes")
 
-        if not isinstance(self.base_values, Mapping) or set(self.base_values) != set(keys):
+        if not isinstance(base_values, Mapping) or set(base_values) != set(keys):
             raise ValueError("base_values must cover exactly the ordered shock factors")
-        base_values: dict[RiskFactorKey, float] = {}
+        base_snapshot: dict[RiskFactorKey, float] = {}
         for key in keys:
-            value = self.base_values[key]
+            value = base_values[key]
+            _reject_masked(value, label="base factor values")
             if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
                 raise ValueError("base factor values must be finite real numbers")
             try:
-                base_values[key] = float(value)
+                base_snapshot[key] = float(value)
             except (OverflowError, TypeError) as exc:
                 raise ValueError("base factor values must be finite float64 numbers") from exc
-        base = _finite_array(tuple(base_values.values()), label="base factors", shape=(len(axes),))
-        shocks = _finite_array(self.shocks, label="market shocks", shape=(len(ids), len(axes)))
-        weights = _validated_weights(self.weights, count=len(ids))
+        base_storage = _finite_storage(tuple(base_snapshot.values()), label="base factors", shape=(len(axes),))
+        shock_storage = _finite_storage(shocks, label="market shocks", shape=(len(ids), len(axes)))
+        weight_storage = _validated_weights(weights, count=len(ids))
+        base = base_storage.array
+        shocks = shock_storage.array
+        weights = weight_storage.array
 
         # Validate actual target levels before the pricing adapter sees any row.
         # Work column-wise to avoid materializing a second full shock matrix.
@@ -192,26 +240,39 @@ class MarketShockBatch:
         # little-endian float64 bytes preserve order, shape and source lineage.
         header = json.dumps(
             ("ingot-market-shock-batch-v1", ids, risk_axis.identity,
-             tuple(axis.shift_kind for axis in axes), base_id, currency, provenance, self.measure),
+             tuple(axis.shift_kind for axis in axes), base_id, currency, provenance, measure),
             ensure_ascii=True, separators=(",", ":"),
         ).encode("utf-8")
         digest = sha256()
         digest.update(len(header).to_bytes(8, "little"))
         digest.update(header)
         for array in (base, shocks, weights):
-            digest.update(memoryview(array).cast("B"))
+            digest.update(memoryview(array.astype("<f8", copy=False)).cast("B"))
 
+        object.__setattr__(self, "measure", measure)
         object.__setattr__(self, "scenario_ids", ids)
         object.__setattr__(self, "axes", axes)
         object.__setattr__(self, "base_id", base_id)
         object.__setattr__(self, "reporting_currency", currency)
         object.__setattr__(self, "provenance", provenance)
         object.__setattr__(self, "risk_axis", risk_axis)
-        object.__setattr__(self, "base_values", MappingProxyType(base_values))
-        object.__setattr__(self, "base_array", base)
-        object.__setattr__(self, "shocks", shocks)
-        object.__setattr__(self, "weights", weights)
+        object.__setattr__(self, "base_values", MappingProxyType(base_snapshot))
+        object.__setattr__(self, "_base_storage", base_storage)
+        object.__setattr__(self, "_shock_storage", shock_storage)
+        object.__setattr__(self, "_weight_storage", weight_storage)
         object.__setattr__(self, "digest", digest.hexdigest())
+
+    @property
+    def shocks(self) -> np.ndarray:
+        return self._shock_storage.array
+
+    @property
+    def weights(self) -> np.ndarray:
+        return self._weight_storage.array
+
+    @property
+    def base_array(self) -> np.ndarray:
+        return self._base_storage.array
 
     @staticmethod
     def _shift_column(base: float, shocks: np.ndarray, kind: ShiftKind) -> np.ndarray:
@@ -254,8 +315,9 @@ class MarketShockBatch:
                 raise ValueError("scenario selection has duplicate positions")
             shocks = self.shocks[np.asarray(positions, dtype=np.intp)]
         values = np.empty(shocks.shape, dtype=np.float64)
+        base = self.base_array
         for j, axis in enumerate(self.axes):
-            values[:, j] = self._shift_column(self.base_array[j], shocks[:, j], axis.shift_kind)
+            values[:, j] = self._shift_column(base[j], shocks[:, j], axis.shift_kind)
         return _finite_array(values, label="scenario values", shape=values.shape)
 
     def scenario_values(self, index: int) -> Mapping[RiskFactorKey, float]:
