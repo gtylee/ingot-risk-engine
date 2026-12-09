@@ -106,7 +106,8 @@ def run_fixed_linear_ore_xva(entrypoint: str | Path, *, quantile: float = .95) -
     if path.is_symlink() or not path.is_file():
         raise UnsupportedInputError("fixed-linear XVA requires a regular ORE entrypoint")
     path = path.resolve()
-    root = ET.parse(path).getroot()
+    entry_bytes = path.read_bytes()
+    root = ET.fromstring(entry_bytes)
     reports = read_ore_report_request(root)
     active = reports.active_by_name
     if not {"npv", "simulation", "xva"} <= active.keys() or set(active) - {"npv", "cashflow", "simulation", "xva"}:
@@ -125,6 +126,10 @@ def run_fixed_linear_ore_xva(entrypoint: str | Path, *, quantile: float = .95) -
         raise UnsupportedInputError("fixed-linear XVA has unsupported XVA analytic parameters")
     asof, paths, simulation = resolve_exposure_source_files(path, root, reports)
     simulation.require_supported_rates_fx_path_model()
+    files = {**paths, "oreXml": path}
+    hashes = {name: sha256(obj.read_bytes()).hexdigest() for name, obj in files.items()}
+    if hashes["oreXml"] != sha256(entry_bytes).hexdigest() or hashes["simulationFile"] != simulation.source_sha256:
+        raise UnsupportedInputError("fixed-linear XVA source changed during resolution")
     request = read_request(path, analytic_scope=frozenset({"npv"}))
     if asof != request.context.asof:
         raise UnsupportedInputError("fixed-linear XVA source asof differs")
@@ -140,11 +145,21 @@ def run_fixed_linear_ore_xva(entrypoint: str | Path, *, quantile: float = .95) -
     csa = request.input_dir / csa_name
     if csa.is_symlink() or not csa.is_file():
         raise UnsupportedInputError("fixed-linear XVA requires a regular CSA file")
-    files = {**paths, "oreXml": path, "csaFile": csa}
-    hashes = {name: sha256(obj.read_bytes()).hexdigest() for name, obj in files.items()}
-    counterparts = _inactive_netting_sets(csa.read_bytes(), request.portfolio)
+    csa_bytes = csa.read_bytes()
+    files["csaFile"] = csa
+    hashes["csaFile"] = sha256(csa_bytes).hexdigest()
+    counterparts = _inactive_netting_sets(csa_bytes, request.portfolio)
     model = load_ore_exposure_model(path)
     snapshot = load_market_snapshot(request)
+    model_hashes = dict(model.source_sha256)
+    if any(model_hashes.get(key) != hashes[raw_key] for key, raw_key in (
+            ("ore_xml", "oreXml"), ("simulation_xml", "simulationFile"), ("market_config_xml", "marketConfigFile"))):
+        raise UnsupportedInputError("fixed-linear XVA model source changed during resolution")
+    if any(snapshot.source_sha256.get(key) != hashes[raw_key] for key, raw_key in (
+            ("curve_config_file", "curveConfigFile"), ("market_config_file", "marketConfigFile"),
+            ("conventions_file", "conventionsFile"), ("market_data_file", "marketDataFile"),
+            ("fixing_data_file", "fixingDataFile"))):
+        raise UnsupportedInputError("fixed-linear XVA market source changed during resolution")
     built = build_source_bound_market(request, snapshot)
     generated, market = build_fixed_linear_market(model, snapshot, built,
         simulation_bytes=paths["simulationFile"].read_bytes(), source_hashes=hashes)

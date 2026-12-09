@@ -97,6 +97,24 @@ def test_fixed_source_and_unsupported_active_calibration(tmp_path):
         run_fixed_linear_ore_xva(path)
 
 
+def test_fixed_source_detects_mid_resolution_portfolio_change(tmp_path, monkeypatch):
+    from ingot.adapters.scenario_inputs import ore_fixed_linear_xva as adapter
+
+    case = prepare_case(FIXTURE, tmp_path / 'candidate')
+    initial_read = adapter.read_request
+
+    def changed_read(*args, **kwargs):
+        portfolio = case / 'Input/portfolio.xml'
+        # Preserve the economics but change the frozen source receipt after
+        # the initial file hashes were captured.
+        portfolio.write_bytes(portfolio.read_bytes() + b'\n')
+        return initial_read(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, 'read_request', changed_read)
+    with pytest.raises(UnsupportedInputError, match='source changed during valuation'):
+        adapter.run_fixed_linear_ore_xva(case / 'Input/ore.xml')
+
+
 @pytest.mark.skipif(os.environ.get('INGOT_NATIVE_ORACLE') != '1', reason='fresh native ORE comparison is opt-in')
 @pytest.mark.parametrize('path_count', [64, 2048])
 def test_generated_pathwise_xva_parity(tmp_path, path_count):
