@@ -12,7 +12,7 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | [17_market_risk_and_adaptive_tail.ipynb](17_market_risk_and_adaptive_tail.ipynb) | How do physical rates/FX shocks become signed losses, weighted VaR/ES, adaptive exact repricing and importance-sampled tails? | Synthetic three-currency exact scalar/slab comparison, hard-interval toy, statistical fallback and likelihood-ratio-weighted Gaussian sampling at equal pricing budget. No ORE MarketRisk parity or estimated-bound certification. |
 | [18_proxy_stratified_pfe.ipynb](18_proxy_stratified_pfe.ipynb) | How can cheap frozen/dynamic delta rankings guide exact exposure sampling, and how do probability weights and CDF uncertainty affect PFE? | Synthetic four-option idealized frozen-VM closeout; independent QuantLib full-pool comparison, exact selected IDs, measured 100/250/500-price error and cost. No full CSA or ORE nearest-rank replacement. |
 | [19_ten_currency_native_xva.ipynb](19_ten_currency_native_xva.ipynb) | Ten currencies, one future: a visual journey through exposure, 95%/99% PFE, XVA and proxy-stratified tail sampling. | Synthetic 19-factor, 2,048-path native API demonstration; independent QuantLib t0 values, exposure and credit integration, a separately seeded 256-path proxy pilot and repeated finite-pool sampling comparison, exact seeded replay and zero-volatility carry checks. No native ORE parity or broader floating-convention claim. |
-| [20_incremental_analytics.ipynb](20_incremental_analytics.ipynb) | Can we amend one of 100 swaps without repricing the other 99, and change static credit without recomputing paths? | Executed native quote-built swap benchmark with exact fresh full-result comparisons, actual rebuild/reuse stage counts, sequential edit rollback, bounded cache and QuantLib runtime guard; a separate two-currency static-credit book compares every mark and profile. This recorded phase-one lesson predates same-grid trade updates; see the current [incremental-session contract](../docs/incremental-session.md). |
+| [20_incremental_analytics.ipynb](20_incremental_analytics.ipynb) | Can we amend one of 100 swaps without repricing the other 99, and change static credit without recomputing paths? | Executed native quote-built swap benchmark with exact fresh full-result comparisons, actual rebuild/reuse stage counts, sequential edit rollback, bounded cache and QuantLib runtime guard; a separate two-currency static-credit book compares every mark and profile. Includes the actual market dependency graph and selective same-grid block-backed marks; see the current [incremental-session contract](../docs/incremental-session.md). |
 | `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
 | `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Bounded curve and EUR cap/floor evidence; not every market configuration is accepted. |
 | `06_xml_sensitivity_and_streams.ipynb` | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
@@ -166,20 +166,20 @@ Lesson 18 was independently executed from a fresh kernel on 9 December 2026: 12 
 
 Lesson 19 was first independently executed on 9 December 2026 (15 code cells, eight charts). The expanded version now contains 20 executed code cells and 14 charts, including the weighted proxy-stratification demonstration. All assertions passed. The synthetic CAD-reporting book has 26 trades, 19 factors, 21 exact event dates and 2,048 paths (1,118,208 marks). Native calculation took 0.473 s, excluding charts and independent validation. All 26 initial values agreed with independent QuantLib within CAD 3.5e-10; independently calculated exposure profiles agreed within CAD 5.11e-9, and CVA/DVA within CAD 4.55e-13. The separate zero-volatility calculation matched analytical marks within CAD 4.66e-10. Timing is illustrative; this is not a native ORE speed or general floating-index parity claim.
 
-Lesson 20 was independently executed in a fresh in-process Jupyter kernel on
-9 December 2026 against the reviewed incremental source checkpoint
-f1bb0b3adfb9cb5dd7081b9dd3d437a950f03567: **14 executable cells, three embedded
-figures, all assertions passed**. In the synthetic 100-swap quote-built book,
-the first ordinary complete valuation took 32.967 s and session opening
-33.156 s. One fixed-rate amendment took 0.409 s versus 33.781 s for a fresh
-full valuation (82.6× in this run, complete typed result exact); zero curve
-bootstraps, zero schedule compilations and one local trade reprice were
-required. The no-op took 1.869 ms. Six smaller sequential edits matched fresh
-complete results, including curve-dependency invalidation. In the separate
-four-trade, 512-path two-currency static-credit book, the recovery-only update
-took 12.215 ms versus 59.501 ms for fresh full valuation; every mark/profile
-and CVA/DVA matched, with zero path/mark/exposure recomputations and one of two
-netting credit rows reintegrated. An FX spot edit correctly ran full fallback.
-Stale generations, invalid quotes, zero retained budget and runtime calendar
-mutation were explicitly exercised. Timing is illustrative, not a claim of
-general incremental XVA or ORE parity.
+Lesson 20 was independently executed in a fresh Jupyter kernel on
+9 December 2026 against reviewed incremental source checkpoint
+8a748188660253f63b6d5e15835543dde9db1b8e: **20 executed code cells, three embedded
+figures, all assertions passed**. The opening example shows the typed update
+API and an actual market dependency graph: a 3M projection quote change
+rebuilds just one of three curves and reprices one of two swaps. The complete
+edited valuation matches a fresh run exactly. In the 100-swap book a fixed-rate
+amendment took 0.422 s versus 31.528 s for a fresh valuation (74.7×), with
+99 prices reused and zero curve bootstraps or schedule recompilations. The
+no-op took 1.803 ms. Six smaller sequential edits matched fresh valuations.
+A separate four-trade, 512-path two-currency static-credit update took
+14.700 ms versus 51.431 ms fresh, with all marks, profiles and credit results
+exact. A same-grid trade amendment took 31.65 ms, retaining three of four
+mark owners, using block-backed raw storage, and matching a fresh run exactly.
+An FX spot edit ran full fallback; invalid quotes, stale generations,
+zero retention budget and calendar mutation were explicitly exercised.
+Timing is illustrative, not a claim of general incremental XVA or ORE parity.
