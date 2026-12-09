@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ingot.cashflows.native_path_book import compile_native_swap_path_book
+from ingot.cashflows.native_path_book import NativeSwapPathBook, compile_native_swap_path_book
 from ingot.domain.analytics_request import ModelConfiguration, Portfolio, ValuationSettings
 from ingot.domain.context import ValuationContext
 from ingot.domain.native_analytics import NativeCreditConfiguration, NativeScenarioConfiguration
@@ -63,9 +63,24 @@ def prepare_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_ove
     if not isinstance(request,CrossCurrencyLgmRequest):
         raise TypeError("typed CrossCurrencyLgmRequest required")
     swaps=tuple(t for t in request.portfolio.trades if isinstance(t,Swap))
-    forwards=tuple(t for t in request.portfolio.trades if isinstance(t,FXForward))
     book=compile_native_swap_path_book(swaps,request.settings,request.market.index_conventions,
                                       allow_overnight=allow_overnight)
+    prepared,forwards=_prepare_cross_currency_market_from_book(request,book)
+    return prepared,book,forwards
+
+
+def _prepare_cross_currency_market_from_book(request: CrossCurrencyLgmRequest, book: NativeSwapPathBook):
+    """Shared source plan from a complete, producer-compiled native ledger.
+
+    Incremental callers must first prove unchanged contractual terms, source
+    conventions and runtime. The cold route supplies freshly compiled rows.
+    """
+    if not isinstance(request,CrossCurrencyLgmRequest) or not isinstance(book,NativeSwapPathBook):
+        raise TypeError("typed native cross-currency source and compiled swap book required")
+    forwards=tuple(t for t in request.portfolio.trades if isinstance(t,FXForward))
+    swap_ids={t.trade_id for t in request.portfolio.trades if isinstance(t,Swap)}
+    if {row.trade_id for row in (*book.term_cashflows,*book.overnight_coupons)} != swap_ids:
+        raise ValueError("compiled native swap book must cover the complete current swap source")
     flows=book.term_cashflows
     asof=request.context.asof
     if (not any(f.pay_date>asof for f in (*flows,*book.overnight_coupons))
@@ -80,7 +95,7 @@ def prepare_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_ove
                           zip(request.model.fx_factors,request.spots,strict=True)},
         additional_payment_dates=tuple(t.maturity for t in forwards),
         overnight_coupons=book.overnight_coupons)
-    return prepared,book,forwards
+    return prepared,forwards
 
 
 def resolve_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_overnight: bool = False):
