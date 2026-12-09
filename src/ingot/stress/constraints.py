@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from hashlib import sha256
-from math import fsum, isfinite
+from math import fsum, hypot, isfinite
 from types import MappingProxyType
 from typing import Mapping, Sequence
 
@@ -304,20 +304,25 @@ class HistoricalDependence:
             if self._zero_indices and np.any(x[list(self._zero_indices)] != 0.0):
                 return float("inf")
             active = list(self._active_indices)
-            scale = np.linalg.norm(x[active] / np.asarray(self._scales)[active])
+            scale = hypot(*(x[active] / np.asarray(self._scales)[active]))
             if not isfinite(scale):
                 return float("inf")
             if self._nullspace is not None:
-                residual = np.linalg.norm(self._nullspace.array @ x)
+                residual = hypot(*(self._nullspace.array @ x))
                 # Permit only scale-relative floating-point residuals when
                 # projecting a mathematically valid covariance-range vector.
-                tolerance = 64 * np.finfo(np.float64).eps * len(x) * max(1.0, scale)
+                tolerance = 64 * np.finfo(np.float64).eps * len(x) * scale
                 if not isfinite(residual) or residual > tolerance:
                     return float("inf")
-            value = 0.0 if self._whitening is None else float(np.linalg.norm(self._whitening.array @ x))
+            value = 0.0 if self._whitening is None else hypot(*(self._whitening.array @ x))
         return value if isfinite(value) else float("inf")
 
     def contains(self, coordinates) -> bool:
+        if self.radius == 0.0:
+            # A zero-radius domain contains the exact unchanged origin
+            # only, irrespective of floating-point projection tolerances.
+            x = numeric_array(coordinates, shape=(len(self.risk_axis.keys),), label="stress coordinates")
+            return bool(np.all(x == 0.0))
         severity = self.severity(coordinates)
         return severity <= self.radius
 

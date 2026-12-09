@@ -85,7 +85,11 @@ is an absolute volatility change, not a relative increase or a vega P&L.
 
 A dated zero node is not a calibration quote. The existing factor definition
 retains that distinction so a valuation policy cannot silently substitute
-node risk for market-quote/rebootstrap risk. An oriented USD/JPY quote is
+node risk for market-quote/rebootstrap risk. A canonical native curve's
+calibration quote axes and its own built zero-node axes cannot both be
+independently shocked. A generic repricer must provide coherent dependency
+handling for any other adapter identities or cross-curve dependencies.
+An oriented USD/JPY quote is
 not JPY/USD; there is no automatic inverse selector or percentage conversion. Active physical
 FX spot edges must form an acyclic undirected currency forest. Reciprocal
 pairs, duplicate edges, and redundant triangular crosses reject even if
@@ -195,6 +199,7 @@ The original covariance, rank, eigenvalue threshold and source history
 digest are available in the receipt.
 
 The ellipsoid uses a user-chosen severity radius, not a confidence level.
+Radius zero contains exactly the unchanged origin.
 An explicit feasible anchor proves the intersection is nonempty. The
 default zero anchor is sufficient for ordinary stress limits; when
 legitimate policy excludes zero, pass an actual feasible coordinate vector

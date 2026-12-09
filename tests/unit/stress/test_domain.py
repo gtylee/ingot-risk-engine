@@ -386,3 +386,43 @@ def test_stress_market_fx_axis_must_be_an_independent_oriented_forest():
     # Disconnected independent components are also acceptable.
     forest = build(usd_eur, spot("CHFJPY", "chf-jpy", 170.))
     assert len(forest.risk_axis.keys) == 2
+
+
+def test_native_curve_quote_and_own_zero_node_cannot_both_be_active():
+    from ingot.risk_factors.native_keys import native_quote_definition
+
+    book = Portfolio((_rate("USD", "swap"),))
+    node = native_zero_node_definition("usd-disc", "USD", END)
+    raw = native_quote_definition("usd-disc", "USD", "10Y-swap")
+    projection = native_quote_definition("usd-proj", "USD", "10Y-swap")
+
+    def build(*definitions):
+        return StressMarket.from_registry(
+            portfolio=book, registry=RiskFactorRegistry(definitions),
+            base_values={d.key: .04 for d in definitions},
+            trade_factors={"swap": tuple(d.key for d in definitions)},
+            reporting_currency="USD", provenance="explicit curve representations",
+        )
+
+    with pytest.raises(ValueError, match="quotes and built zero nodes for the same curve"):
+        build(node, raw)
+    # The explicit identity, not currency or tenor alone, defines a
+    # duplicate representation. Dependency handling across different
+    # curves still belongs to the caller's exact joint repricer.
+    mixed = build(node, projection)
+    assert len(mixed.risk_axis.keys) == 2
+
+
+def test_zero_radius_origin_and_tiny_covariance_range_moves_are_not_free():
+    _, market, _ = _market()
+    axis = RiskAxis(market.risk_axis.definitions[:2])
+    common = dict(risk_axis=axis, coordinate_units=("basis_points",)*2,
+                  covariance=[[1., 1.], [1., 1.]], provenance="singular covariance fixture")
+    zero = HistoricalDependence(radius=0., **common)
+    assert zero.contains([0., -0.])
+    for tiny in ([1e-300, -1e-300], [1e-300, 1e-300], [1e-15, -1e-15]):
+        assert not zero.contains(tiny)
+    positive = HistoricalDependence(radius=1., **common)
+    assert positive.severity([1e-300, 1e-300]) == pytest.approx(1e-300, rel=1e-12, abs=0.)
+    assert positive.severity([1e-300, -1e-300]) == float("inf")
+    assert not positive.contains([1e-15, -1e-15])

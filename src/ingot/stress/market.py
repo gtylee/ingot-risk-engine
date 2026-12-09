@@ -52,6 +52,23 @@ def _validate_independent_fx_axis(axis: RiskAxis) -> None:
         components[left] = right
 
 
+def _validate_curve_representations(axis: RiskAxis) -> None:
+    """Do not independently shock a native curve recipe and its own output.
+
+    Foreign adapter identities other than these canonical native keys are
+    interpreted by their exact callback, not guessed from a curve name.
+    """
+    quote_curves = {item.key.qualifier for item in axis.definitions
+                    if item.key.kind == "CURVE_QUOTE"}
+    node_curves = {item.key.qualifier for item in axis.definitions
+                   if item.key.kind == "ZERO_RATE"}
+    overlap = quote_curves & node_curves
+    if overlap:
+        raise ValueError(
+            f"cannot independently stress calibration quotes and built zero nodes for the same curve: "
+            f"{tuple(sorted(overlap))!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class StressMarket:
     """Explicit factor universe and base market selected for one portfolio.
@@ -86,6 +103,7 @@ class StressMarket:
         if any(type(key) is not RiskFactorKey for key in (*self.base_values, *self.metadata)):
             raise TypeError("stress market requires exact RiskFactorKey mapping keys")
         _validate_independent_fx_axis(self.risk_axis)
+        _validate_curve_representations(self.risk_axis)
         key_order = self.risk_axis.keys
         levels = MappingProxyType({
             key: finite_number(self.base_values[key], "base physical level") for key in key_order
