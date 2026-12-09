@@ -16,7 +16,7 @@ import numpy as np
 
 from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity, canonical_day_counter
-from ingot.exposure.aggregation import exposure_profile_block
+from ingot.exposure.aggregation import exposure_profile_block, native_float32_date_batch
 from ingot.exposure.pfe import native_pfe_order_statistic
 
 
@@ -305,10 +305,10 @@ def _aggregate_profile_values(
     npaths, ndates = values.shape[1:]
     # Work in small date blocks: vectorized clipping/order statistics need
     # only one netting set's current [path,date] marks, never a second cube.
-    date_batch = 16
     result = {}
     for ns in dict.fromkeys(assignments.netting_sets):
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
+        date_batch = native_float32_date_batch(len(inds), npaths) if values.dtype == np.float32 else 16
         epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
         for start in range(0, ndates, date_batch):
             stop = min(ndates, start + date_batch)
@@ -316,6 +316,7 @@ def _aggregate_profile_values(
                 block = (values[inds[0]:inds[0]+1, :, start:stop] if len(inds) == 1
                          else values[inds, :, start:stop])
                 epe[start:stop], ene[start:stop], pfe[start:stop] = exposure_profile_block(block, quantile)
+                del block  # avoid retaining one block while allocating the next
                 continue
             # Arbitrary double marks retain the original per-date ordered
             # reduction, without allocating a block of copied trade marks.

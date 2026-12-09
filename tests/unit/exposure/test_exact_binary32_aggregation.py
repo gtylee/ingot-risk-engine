@@ -7,6 +7,7 @@ import pytest
 
 from ingot.exposure import DiscountedMarkCube, NettingAssignments, aggregate_exposures
 from ingot.exposure.aggregation import exact_binary32_dates
+from ingot.exposure import aggregation as aggregation_module, kernels as kernels_module
 from ingot.exposure.array_storage import NativeStoredFloat32Array
 from ingot.scenario_identity import ScenarioIdentity
 
@@ -52,6 +53,42 @@ def test_exact_dyadic_bound_includes_subnormal_and_zero_but_rejects_wide_span():
         assert not exact_binary32_dates(nonfinite)[0]
         with pytest.raises(ValueError, match="finite"):
             _cube(nonfinite)
+
+
+def test_batch_budget_is_per_net_and_output_does_not_depend_on_block_width(monkeypatch):
+    batch = aggregation_module.native_float32_date_batch
+    assert batch(84, 2048) == 16 and batch(1000, 128) == 16
+    # 100k-path nets no longer imply a fixed 16-date cube copy.
+    assert batch(1, 100_000) == 13
+    assert batch(10, 100_000) == 3
+    assert batch(100, 100_000) == 1  # even a single date exceeds the budget
+
+    rng = np.random.default_rng(155)
+    values = rng.normal(size=(6, 19, 35)).astype(np.float32)
+    values[0, 0, 17] = 2.**100  # preserve an uncertifiable date under rechunking
+    cube = _cube(values)
+    labels = ("a", "b", "a", "c", "a", "c")
+    assignments = NettingAssignments(cube.trade_ids, labels)
+    normal = aggregate_exposures(cube, assignments)
+    monkeypatch.setattr(aggregation_module, "_TEMPORARY_BUDGET_BYTES", 4000)
+    seen = []
+    original = kernels_module.exposure_profile_block
+
+    def record(block, quantile):
+        seen.append(block.shape)
+        return original(block, quantile)
+
+    monkeypatch.setattr(kernels_module, "exposure_profile_block", record)
+    reduced = aggregate_exposures(cube, assignments)
+    assert set(size for size, _, _ in seen) == {1, 2, 3}
+    assert all(width <= batch(trades, paths) for trades, paths, width in seen)
+    assert max(width for trades, _, width in seen if trades == 1) == 4
+    assert max(width for trades, _, width in seen if trades == 2) == 3
+    assert max(width for trades, _, width in seen if trades == 3) == 2
+    for net, profile in normal.items():
+        for field in ("epe", "ene", "pfe"):
+            assert tuple(x.hex() for x in getattr(profile, field)) == tuple(
+                x.hex() for x in getattr(reduced[net], field))
 
 
 @pytest.mark.parametrize("quantile", [0., .1, .5, .95, 1.])

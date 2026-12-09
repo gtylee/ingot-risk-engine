@@ -6,6 +6,23 @@ import numpy as np
 from ingot.exposure.pfe import native_pfe_order_statistic
 
 
+_TEMPORARY_BUDGET_BYTES = 64 * 1024**2
+
+
+def native_float32_date_batch(ntrades: int, npaths: int) -> int:
+    """Limit per-net NumPy scratch to roughly 64 MiB, with one date minimum.
+
+    Conservatively count the indexed float32 block, absolute values, mask,
+    possible float64 widening scratch (17 bytes per mark), and net/reduction/
+    rank temporaries (32 bytes per path/date). The immutable input and
+    one-date Python fallback boxing are separate from this scratch budget.
+    """
+    bytes_per_date = int(npaths) * (17 * int(ntrades) + 32)
+    if bytes_per_date <= 0 or ntrades <= 0 or npaths <= 0:
+        raise ValueError("aggregation requires nonempty trade and path axes")
+    return max(1, min(16, _TEMPORARY_BUDGET_BYTES // bytes_per_date))
+
+
 def exact_binary32_dates(values: np.ndarray) -> np.ndarray:
     """Certify each [trade,path,date] block date independently.
 
