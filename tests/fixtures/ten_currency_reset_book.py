@@ -33,4 +33,3 @@ def _ccs(req, *, start=date(2024,6,3), mid=date(2024,7,3), end=date(2024,8,5), c
         contracts.append(CCSContract(trade_id,counterparty,netting_set,tuple(coupons),tuple(principal),(a,b)))
     book=CCSContractBook(tuple(contracts),sha256(repr(contracts).encode()).hexdigest(),"b"*64)
     return NativeCcsComposition(req,book,keys,{})
-
