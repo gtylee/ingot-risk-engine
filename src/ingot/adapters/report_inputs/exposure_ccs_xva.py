@@ -217,7 +217,8 @@ def build_original_exposure_ccs_xva(
             source_hashes=tuple(sorted(assembly.source_sha256.items())))
         maturity = max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
         active = build_active_csa_mpor_netting_result(stored, assignments, terms, ledger,
-            credit_by_netting[net], maturity=maturity, quantile=quantile).exposure
+            credit_by_netting[net], maturity=maturity, quantile=quantile,
+            calculation_type=xva_params["calculationType"]).exposure
         active_exposures[net] = active
         net_profiles[net] = active.profiles
     adjustment_by_netting = {net: compute_cva_dva(profile, credit_by_netting[net])

@@ -74,7 +74,7 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
     if (len(params)!=len(nodes) or None in params or params.get("active")!="Y"
             or not params.get("baseCurrency") or params.get("cva")!="Y"
             or params.get("allocationMethod","None")!="None"
-            or params.get("calculationType","Symmetric")!="Symmetric"):
+            or params.get("calculationType","Symmetric") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}):
         raise UnsupportedInputError("unsupported source static credit analytic")
     # Native oreapp.cpp parses these independently. Reject active mechanisms
     # whose economic/report semantics are not represented by static credit.

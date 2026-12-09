@@ -86,6 +86,7 @@ def build_active_csa_mpor_netting_result(
     *,
     maturity,
     quantile: float,
+    calculation_type: str = "Symmetric",
 ) -> ActiveCsaMporNettingResult:
     """Apply source Symmetric default-cube/lagged-VM semantics to one net.
 
@@ -116,7 +117,7 @@ def build_active_csa_mpor_netting_result(
 
     exposure = ore_symmetric_default_exposure(
         cube, assignments, terms, remuneration,
-        maturity=maturity, quantile=quantile,
+        maturity=maturity, quantile=quantile, calculation_type=calculation_type,
     )
     # The stored symmetric exposure is already deflated at each default date.
     # Use the common credit kernel without applying another numeraire factor.
@@ -142,8 +143,8 @@ def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
         raise UnsupportedInputError("active CSA route requires writeIndividualExposureReports enabled")
     if params.get("firstMporCollateralAdjustment", "N").strip().casefold() not in {"n", "no", "false", "0"}:
         raise UnsupportedInputError("active CSA firstMporCollateralAdjustment is unsupported")
-    if params.get("calculationType") != "Symmetric" or params.get("cva") != "Y":
-        raise UnsupportedInputError("active CSA route requires requested CVA and calculationType=Symmetric")
+    if params.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"} or params.get("cva") != "Y":
+        raise UnsupportedInputError("active CSA route requires requested CVA and calculationType=Symmetric, AsymmetricCVA or AsymmetricDVA")
     if (params.get("MporMode", "ActualDate") != "ActualDate" or params.get("MporCashFlowMode", "BothPay") != "BothPay"
             or params.get("mporCashFlowMode", "BothPay") != "BothPay"):
         raise UnsupportedInputError("active CSA route supports ORE ActualDate/BothPay conventions only")
@@ -313,6 +314,7 @@ def build_active_csa_mpor_source_run(
     result = build_active_csa_mpor_netting_result(
         stored, assignments, terms, remuneration, credit,
         maturity=maturity, quantile=float(params.get("quantile", "0.95")),
+        calculation_type=params["calculationType"],
     )
     assembly.assert_sources_unchanged()
     return ActiveCsaMporSourceRun(

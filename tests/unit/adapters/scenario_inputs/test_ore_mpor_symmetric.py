@@ -58,6 +58,65 @@ def test_native_account_closes_after_maturity_plus_lag_without_future_marks():
     assert result.settled_collateral[-1] == (0., 0.)
     assert result.stored_exposure[-1] == (0., 0.)
     assert result.default_dates[-1] == cube.dates[-1]
-    with pytest.raises(UnsupportedInputError, match="daily call and post"):
-        ore_symmetric_default_exposure(cube, assignments,
-            replace(terms, call_frequency="1W"), ledger, maturity=cube.dates[2], quantile=.95)
+
+def test_zero_parity_for_all_default_cube_modes():
+    cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
+    terms = replace(terms, margin_period_days=0, margin_period_of_risk="0D")
+    for mode in ("Symmetric", "AsymmetricCVA", "AsymmetricDVA"):
+        result = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+            maturity=maturity, quantile=.95, calculation_type=mode)
+        # Same-day call is recorded after the next event; the final event
+        # has no following update when zero MPOR and maturity coincide.
+        assert result.settled_collateral == ((160., 40.), (200., -50.))
+        assert result.stored_exposure == ((0., 0.), (0., 0.))
+
+
+def test_directional_asymmetry_and_fixed_independent_amount():
+    cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
+    terms = replace(terms, independent_amount_held=10.)
+    cva = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+        maturity=maturity, quantile=.95, calculation_type="AsymmetricCVA")
+    dva = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+        maturity=maturity, quantile=.95, calculation_type="AsymmetricDVA")
+    assert cva.settled_collateral == ((110., 50.), (170., -40.))
+    assert dva.settled_collateral == ((170., 110.), (210., 50.))
+    assert cva.stored_exposure == ((50., -10.), (30., -10.))
+    assert dva.stored_exposure == ((-10., -70.), (-10., -100.))
+
+
+def test_separate_call_and_post_schedules_and_native_next_account_date():
+    cube, assignments, terms, ledger, maturity = _fixture(
+        ((100., 160., 200.), (100., 40., -50.)))
+    terms = replace(terms, call_frequency="2D", post_frequency="3D")
+    result = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+        maturity=maturity, quantile=.95)
+    assert result.settled_collateral == ((100., 100.), (160., 100.))
+
+def test_negative_fixed_independent_amount_reduces_receivable_target():
+    cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
+    result = ore_symmetric_default_exposure(
+        cube, assignments, replace(terms, independent_amount_held=-10.), ledger,
+        maturity=maturity, quantile=.95, calculation_type="AsymmetricDVA")
+    assert result.settled_collateral == ((150., 90.), (190., 30.))
+
+
+def test_next_account_date_is_path_specific_between_non_daily_calls():
+    cube, assignments, terms, ledger, maturity = _fixture(
+        ((100., 110., 160., 200.), (100., 90., 40., -50.)),
+        offsets=(0, 1, 4, 5),
+    )
+    terms = replace(terms, call_frequency="3D", post_frequency="4D")
+    result = ore_symmetric_default_exposure(
+        cube, assignments, terms, ledger, maturity=maturity, quantile=.95)
+    # Path 0 has a receipt due on day 5; path 1 has no account update on
+    # that date and uses the day-6 settled posting instead (native lower bound).
+    assert result.settled_collateral == ((100., 100.), (100., 100.), (160., 40.))
+
+
+@pytest.mark.parametrize("mode", ("NoLag", "Unknown"))
+def test_missing_closeout_or_unknown_mode_fails_closed(mode):
+    cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
+    with pytest.raises(UnsupportedInputError, match="unsupported stored-default-cube"):
+        ore_symmetric_default_exposure(
+            cube, assignments, terms, ledger, maturity=maturity, quantile=.95,
+            calculation_type=mode)

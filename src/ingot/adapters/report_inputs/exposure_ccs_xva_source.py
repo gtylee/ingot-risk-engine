@@ -137,17 +137,15 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                     nodes = details.findall(flag)
                     if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
                         raise UnsupportedInputError(f"active CCS CSA {flag} is unsupported")
-                if params.get("calculationType") != "Symmetric":
-                    raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric")
+                if params.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}:
+                    raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric, AsymmetricCVA or AsymmetricDVA")
                 wrapper = ET.Element("NettingSetDefinitions")
                 wrapper.append(definition)
                 terms, = _parse_netting_sets(wrapper)
                 if terms.eligible_collateral_currencies != (terms.currency,):
                     raise UnsupportedInputError("active CCS CSA requires cash collateral in the CSA currency")
-                if terms.independent_amount_held != 0 or terms.call_frequency != "1D" or terms.post_frequency != "1D":
-                    raise UnsupportedInputError("active CCS CSA requires zero independent amount and daily margin")
-                if terms.margin_period_days <= 0 or not terms.bilateral:
-                    raise UnsupportedInputError("active CCS CSA requires bilateral positive MPOR")
+                if terms.independent_amount_type != "FIXED" or not terms.bilateral:
+                    raise UnsupportedInputError("active CCS CSA requires bilateral fixed-amount collateral")
                 active_terms[net] = terms
             elif active_csa.casefold() != "false" or mpor != "0W":
                 raise UnsupportedInputError("inactive CCS CSA requires zero MPOR")

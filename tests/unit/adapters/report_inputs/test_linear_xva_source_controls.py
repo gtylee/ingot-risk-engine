@@ -134,7 +134,6 @@ def test_active_source_uses_explicit_symmetric_csa_and_bothpay(tmp_path):
     ({"params":{"calculationType":""}},"unsupported source static credit"),
     ({"params":{"dva":"Y","dvaName":"BANK"}},"CVA only"),
     ({"params":{"collateralBalancesFile":"opening.csv"}},"opening collateral"),
-    ({"mpor":"0W"},"positive calendar-day"),
     ({"aggregation_index":"USD-SOFR"},"missing the selected CSA index or FX"),
     ({"agg_currency":"EUR"},"missing the selected CSA index or FX"),
     ({"sim_mpor":"CloseOutDate"},"ActualDate depth-one"),
@@ -156,3 +155,10 @@ def test_active_linear_terms_bind_captured_csa_and_simulation_digests(tmp_path):
     controls.csa_path.write_text(controls.csa_path.read_text()+"\n")
     with pytest.raises(UnsupportedInputError,match="CSA source changed"):
         select_linear_active_terms(assembly,controls,{"NS":"CPTY"})
+
+@pytest.mark.parametrize("mode", ("Symmetric", "AsymmetricCVA", "AsymmetricDVA"))
+def test_active_linear_zero_mpor_and_default_cube_modes(tmp_path, mode):
+    from ingot.adapters.report_inputs.exposure_linear_active_csa import select_linear_active_terms
+    assembly, controls = _active_source(tmp_path, mpor="0W", params={"calculationType": mode})
+    terms = select_linear_active_terms(assembly, controls, {"NS": "CPTY"})
+    assert terms["NS"].margin_period_days == 0

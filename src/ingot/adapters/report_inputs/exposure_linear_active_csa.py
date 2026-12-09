@@ -16,7 +16,8 @@ def select_linear_active_terms(assembly, controls, counterparties):
     """Apply the existing bounded Symmetric ledger only to selected legal nets."""
     active = tuple(net for net in counterparties if controls.csa_active_flags[net] == "true")
     if not active:
-        if controls.params.get("mporCashFlowMode") == "BothPay":
+        if (controls.params.get("mporCashFlowMode") == "BothPay"
+                or controls.params.get("calculationType", "Symmetric") != "Symmetric"):
             raise UnsupportedInputError("nondefault source XVA MPOR control requires selected active CSA")
         return {}
     # Apply the same active source contract as CCS. Named funding or own
@@ -45,10 +46,9 @@ def select_linear_active_terms(assembly, controls, counterparties):
     indices = {(node.text or "").strip() for node in simulation.findall(".//AggregationScenarioDataIndices/Index")}
     currencies = {(node.text or "").strip() for node in simulation.findall(".//AggregationScenarioDataCurrencies/Currency")}
     for term in terms.values():
-        if (not term.active or not term.bilateral or term.margin_period_days <= 0
-                or term.independent_amount_held != 0 or term.call_frequency != "1D"
-                or term.post_frequency != "1D" or term.eligible_collateral_currencies != (term.currency,)):
-            raise UnsupportedInputError("active linear CSA requires bilateral positive MPOR, daily margin and cash collateral")
+        if (not term.active or not term.bilateral or term.independent_amount_type != "FIXED"
+                or term.eligible_collateral_currencies != (term.currency,)):
+            raise UnsupportedInputError("active linear CSA requires bilateral fixed-amount cash collateral")
         if (term.remuneration_index not in indices
                 or (term.currency != assembly.report_request.base_currency and term.currency not in currencies)):
             raise UnsupportedInputError("source aggregation is missing the selected CSA index or FX")
@@ -56,7 +56,7 @@ def select_linear_active_terms(assembly, controls, counterparties):
 
 
 def build_linear_active_exposures(assembly, market, stored, assignments, terms,
-                                   credit_by_net, maturities, *, quantile):
+                                   credit_by_net, maturities, *, quantile, calculation_type="Symmetric"):
     """Collateralize already-netted native stored marks once per agreement."""
     if not terms:
         return {}
@@ -68,5 +68,5 @@ def build_linear_active_exposures(assembly, market, stored, assignments, terms,
                                               asof=assembly.asof, source_hashes=hashes)
         result[net] = build_active_csa_mpor_netting_result(
             stored, assignments, term, ledger, credit_by_net[net],
-            maturity=maturities[net], quantile=quantile).exposure
+            maturity=maturities[net], quantile=quantile, calculation_type=calculation_type).exposure
     return result

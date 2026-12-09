@@ -206,7 +206,8 @@ def build_original_exposure_linear_lgm_xva(
                       for net in net_profiles}
     active_exposures = build_linear_active_exposures(
         assembly, source.calibrated_run.pricing_market, stored, assignments,
-        active_terms, credit_by_net, net_maturities, quantile=quantile)
+        active_terms, credit_by_net, net_maturities, quantile=quantile,
+        calculation_type=params.get("calculationType", "Symmetric"))
     net_profiles = {net: active_exposures[net].profiles if net in active_exposures else profile
                     for net, profile in net_profiles.items()}
     net_xva = {net: compute_cva_dva(profile, credit_by_net[net])
