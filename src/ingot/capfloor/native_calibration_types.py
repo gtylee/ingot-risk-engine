@@ -166,6 +166,10 @@ class CapFloorVolRecipe:
         points={}
         identities={}
         for row in rows:
+            for model, displacement in ((self.input_model, self.input_displacement),
+                                        (self.output_model, self.output_displacement)):
+                if model != "Normal" and row.strike + displacement < 0:
+                    raise ValueError("Black volatility requires nonnegative shifted strike")
             key=_expiry_key(row.expiry)
             previous=identities.setdefault(key,row.expiry)
             if previous!=row.expiry:

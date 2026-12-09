@@ -300,3 +300,12 @@ def test_native_term_recipe_matches_notebook16_raw_source_fixture_and_independen
     assert result.surface.term_quote_ids==source.term_quote_ids
     assert len(result.quote_receipts)==9
     assert_independent_premiums(result,native_curves)
+
+@pytest.mark.parametrize("model,shift,strike", [
+    ("Lognormal",0.,-.01),("ShiftedLognormal",.02,-.03),
+])
+def test_native_direct_black_rejects_negative_shifted_strike(model,shift,strike):
+    with pytest.raises(ValueError,match="nonnegative shifted strike"):
+        recipe(quote_kind="OptionletVolatilities",input_model=model,output_model=model,
+               input_displacement=shift,output_displacement=shift,
+               quotes=(CapFloorVolQuote(quote_id="bad",expiry="1Y",strike=strike,volatility=.007),))
