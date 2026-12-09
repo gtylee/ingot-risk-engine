@@ -161,9 +161,9 @@ source grid. At 1,024 paths, the complete NPV/CVA/DVA 22-leaf sparse
 adjoint took **1.112 sec**, plus .312 sec source preparation. Total peak
 RSS 341 MiB; 114 MiB above Torch import, 38 independently released graphs,
 largest estimated saved working shape 88.65 MB. This is a one-run objective
-measurement, not forward-only speed or native C++ comparison. The all-bump
-fresh native comparator is separately verified on the smaller 3/5ccy books
-above; the larger same-source comparator is not part of this receipt.
+measurement, not forward-only speed or native C++ comparison. The larger same-source native FD comparator and subsequent ordered-net
+performance improvement are documented in
+[multicurrency sparse adjoint performance](aad-multicurrency-performance.md).
 A larger path/date stress uses explicit source observation dates merged
 with all native QL-resolved fixing and payment events, not arbitrary axes
 or an ORE example file.
