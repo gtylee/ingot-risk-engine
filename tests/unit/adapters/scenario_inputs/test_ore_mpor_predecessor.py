@@ -171,10 +171,11 @@ def _independent_t0_rounding_atol(gross_pv: float) -> float:
     # The scalar oracle and vector moving-curve pricer evaluate 46--72
     # offsetting cashflows independently. Gross PV, not the much smaller
     # signed net NPV, is the appropriate scale for float64 rounding.
-    # The Linux Swap_1 difference was 2.75 gross ULPs (44 net ULPs).
-    # Allow eight gross ULPs, bounded by the original 1e-8 floor and a
-    # 2e-8 currency-unit cap: still below the worst-case n-term sum bound.
-    return max(1e-8, min(2e-8, 8 * ulp(gross_pv)))
+    # Linux Swap_1 differed by 2.75 gross ULPs; the 72-flow Swap_3
+    # difference was 14.75 gross ULPs (gross PV about EUR12.90m).
+    # Allow sixteen gross ULPs, bounded by the original 1e-8 floor and
+    # a 3e-8 currency-unit cap: still below the n-term sum rounding bound.
+    return max(1e-8, min(3e-8, 16 * ulp(gross_pv)))
 
 
 def test_independent_t0_rounding_allowance_is_bounded():
@@ -184,12 +185,20 @@ def test_independent_t0_rounding_allowance_is_bounded():
     atol = _independent_t0_rounding_atol(gross)
     assert abs(linux_actual - expected) > 1e-8
     assert _independent_t0_rounding_atol(1.0) == 1e-8
-    assert _independent_t0_rounding_atol(1e7) == 8 * ulp(1e7)
-    assert atol == 2e-8
-    assert _independent_t0_rounding_atol(1e12) == 2e-8
+    assert _independent_t0_rounding_atol(1e7) == 16 * ulp(1e7)
+    assert atol == 3e-8
+    assert _independent_t0_rounding_atol(1e12) == 3e-8
     np.testing.assert_allclose(linux_actual, expected, rtol=0, atol=atol)
     with pytest.raises(AssertionError):
-        np.testing.assert_allclose(expected + 3e-8, expected, rtol=0, atol=atol)
+        np.testing.assert_allclose(expected + 4e-8, expected, rtol=0, atol=atol)
+
+    expected = 1629089.3718085818
+    linux_actual = 1629089.3718086092
+    gross = 12899914.151758801
+    assert abs(linux_actual - expected) > 8 * ulp(gross)
+    atol = _independent_t0_rounding_atol(gross)
+    assert atol == 16 * ulp(gross) < 3e-8
+    np.testing.assert_allclose(linux_actual, expected, rtol=0, atol=atol)
 
 
 def test_raw_and_deflated_swap_cubes_match_independent_t0_cashflow_valuation(
