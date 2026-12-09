@@ -1,5 +1,7 @@
 # Optional proxy-stratified PFE
 
+**Walkthrough:** [notebook 18 — proxy-stratified PFE](../notebooks/18_proxy_stratified_pfe.ipynb) derives the probability design, explains Black deltas and idealized frozen-VM closeout, demonstrates the typed exact callback, independently prices every nominal path and visualizes the measured error/cost trade-offs.
+
 **Purpose:** reduce the number of expensive path revaluations required to
 estimate a high exposure quantile. First score a large pool of cheap scenario
 paths, then perform exact netting-set valuation on a random sample in *every*
@@ -261,3 +263,7 @@ records the source digests and clock, all methods, budgets, exact source
 accuracy, RMSE and bias against both references, fixed-threshold CDF design
 diagnostics, separate costs and complete first-draw selected IDs. There is
 no new default CLI switch or exact oracle-cube dependency.
+
+## Notebook execution evidence
+
+Notebook 18 was executed from a fresh Jupyter in-process kernel on 9 December 2026 (Python 3.14.6, QuantLib 1.44, NumPy 2.5.5): all 12 code cells passed, four charts rendered, approximately 2.5 seconds of cell execution. The live 50,000-path source digest matched the archived source exactly; all independently priced closeout marks agreed within 7.46e-14 USD. The live 99% finite-pool PFE was 5.797408 USD versus 5.711916 USD in the larger independently seeded pool. One 250-price dynamic draw produced 5.7929 USD (−0.0774% vs pool); the 100-replicate error assessment in the benchmark is more informative than this one draw. Archived figures are used only in the comparative charts, never as pricing inputs.
