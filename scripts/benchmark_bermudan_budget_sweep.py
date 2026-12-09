@@ -122,7 +122,10 @@ def sweep(original,memo):
     result={"scope":"retrospective replay on original fixed 10k holdout; selection never sees unrevealed exact rows",
         "source_holdout_digest":digest(hold),"memo_sha256":sha256(Path(memo).read_bytes()).hexdigest(),
         "full_reference_seconds":float(wall),"mandatory_count":len(seed),"stress_count":len(STRESS),
-        "reference":{str(q):[r.var,r.expected_shortfall] for q,r in reference.items()},"results":{}}
+        "reference":{str(q):[r.var,r.expected_shortfall] for q,r in reference.items()},
+        "mandatory_tail_overlap":{str(q):len(set(mandatory)&tail) for q,tail in true_tail.items()},
+        "oracle_minimum_total_for_all_true_tail":{str(q):len(set(mandatory)|tail) for q,tail in true_tail.items()},
+        "results":{}}
     for degree,pred,radius in zip((2,3),proxies,radii,strict=True):
         budgets={}
         for budget in SIZES:
