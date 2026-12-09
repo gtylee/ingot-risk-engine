@@ -25,6 +25,7 @@ from ingot.market.native_scenario_curves import NativeScenarioCurve, process_tim
 from ingot.native_scenario_roles import (
     additional_role_bindings, validate_materialized_curve_roles, curve_query_horizons,
 )
+from ingot.native_lgm_generation import PreparedNativeLgmMarket
 from ingot.native_coupon_bindings import (
     bind_native_swap_paths, native_swap_fixing_days,
 )
@@ -35,10 +36,9 @@ from ingot.scenario_pricing.lgm_swap_paths import (
     LgmSwapPathBindings, price_lgm_swap_path_marks,
 )
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
-from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
 from ingot.simulation.grid import SimulationGrid
-from ingot.simulation.lgm import LGM1F, parameter_fingerprint
-from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
+from ingot.simulation.lgm import parameter_fingerprint
+from ingot.simulation.paths import ScenarioPaths
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
@@ -67,14 +67,14 @@ def _market(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
     return market
 
 
-def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
+def prepare_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                             curves: Mapping[str, DatedDiscountCurveInput], *,
                             initial_fx_spots: Mapping[str, float],
                             additional_payment_dates=(),
                             additional_curve_query_dates=(),
                             additional_yield_curves: Mapping[str, str] | None = None,
                             overnight_coupons=()):
-    """Exact native event grid, dated curves, ordered stream and LGM state.
+    """Resolve exact native event grid and source bindings without drawing paths.
 
     Existing routes retain the original identity when no extra yield roles
     or query horizons are needed. Actual payment/reset/expiry events enter
@@ -176,13 +176,6 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                              model.fx_factors, model.correlation, "LGM", model.process_clock)
     path_ids = tuple(range(config.path_count))
     stream = SobolBridgeStream(config.seed, grid.model_times, spec.factor_order, path_ids, "lgm")
-    samples = simulate_cross_asset_paths(spec, grid, stream, config.path_count,
-        initial_rate_states={code:0.0 for code in currencies}, initial_fx_spots=initial_fx_spots)
-    states = {code:samples.rate(code) for code in currencies}
-    models = {code:LGM1F(p) for code,p in params}
-    numeraires = {code:np.vstack([models[code].numeraire(t,states[code][i],views[discount_ids[code]])
-                        for i,t in enumerate(grid.model_times)]) for code in currencies}
-    fx = {factor.pair:np.exp(samples.fx_log_spot(factor.pair)) for factor in model.fx_factors}
     fps = {ref: curve_fingerprint(curve, grid_dates, grid.model_times)
            for ref, curve in views.items()}
     for code,ref in discount_ids.items():
@@ -216,15 +209,32 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
     model_identity = sha256(repr(fingerprints).encode()).hexdigest()
     identity = ScenarioIdentity(f"native-lgm:{model_identity}", ccy, ccy, "LGM",
                                 asof, grid.model_clock, path_ids)
-    paths = ScenarioPaths(states, fx, numeraires, grid, path_ids,
-                          ccy, ccy, "LGM", identity, param_fps,
-                          model_identity, fps, _grid_fingerprint(grid),
-                          index_convention_identity=request.market.index_conventions.identity)
-    market = LgmScenarioMarket(paths, spec,
-        {code:LgmCurveBinding(code,ref,views[ref]) for code,ref in discount_ids.items()},
-        {index:LgmCurveBinding(index_ccys[index],ref,views[ref]) for index,ref in projection_ids.items()},
+    return PreparedNativeLgmMarket(
+        spec=spec, grid=grid, stream=stream, initial_fx_spots=initial_fx_spots,
+        paths_identity=identity, model_spec_fingerprint=model_identity,
+        model_fingerprints=param_fps, curve_fingerprints=fps,
+        index_convention_identity=request.market.index_conventions.identity,
+        discount_curves={code:LgmCurveBinding(code,ref,views[ref]) for code,ref in discount_ids.items()},
+        projection_curves={index:LgmCurveBinding(index_ccys[index],ref,views[ref])
+                           for index,ref in projection_ids.items()},
         additional_yield_curves={ref:LgmCurveBinding(code,ref,views[ref]) for ref,code in additional.items()})
-    return market,samples
+
+
+def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
+                            curves: Mapping[str, DatedDiscountCurveInput], *,
+                            initial_fx_spots: Mapping[str, float],
+                            additional_payment_dates=(),
+                            additional_curve_query_dates=(),
+                            additional_yield_curves: Mapping[str, str] | None = None,
+                            overnight_coupons=()):
+    """Generate the ordinary native market through the shared exact source plan."""
+    prepared = prepare_native_lgm_market(
+        request, flows, curves, initial_fx_spots=initial_fx_spots,
+        additional_payment_dates=additional_payment_dates,
+        additional_curve_query_dates=additional_curve_query_dates,
+        additional_yield_curves=additional_yield_curves,
+        overnight_coupons=overnight_coupons)
+    return prepared.generate()
 
 
 def _bindings(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
