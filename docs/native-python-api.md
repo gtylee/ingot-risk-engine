@@ -80,10 +80,13 @@ Resolved schedules, coupon evaluation and valuation receipts bind the selected
 declaration; isolated QuantLib workers preserve fixing identity between
 requests. Deterministic native fixed/term and compounded overnight swaps,
 ordinary XML-to-native term swaps, native local term-swap/FX-forward LGM paths
-and their frozen-model initial-node/spot AAD are the verified paths. The
-stochastic overnight daily fixing/compounding graph, specialized ORE Exposure
-adapters, compression, cap/floor/bond and quote/model-calibration adjoints with
-custom conventions are not yet enabled. A configured index still requires an
+and their frozen-model initial-node/spot AAD are the verified paths.
+The native NumPy exact-event route also supports simple compounded
+overnight swaps with source-declared fixing lag, adjusted endpoints,
+additive spread and explicit history. See the [overnight path contract](native-overnight-paths.md).
+The overnight AAD graph, specialized ORE Exposure adapters, compression,
+cap/floor/bond and quote/model-calibration adjoints with custom conventions
+are not yet enabled. A configured index still requires an
 implemented QuantLib currency, calendar and day-count convention; this is not
 an arbitrary new QuantExt calendar implementation.
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ingot.cashflows.native_path_book import compile_native_swap_path_book
 from ingot.domain.analytics_request import ModelConfiguration, Portfolio, ValuationSettings
 from ingot.domain.context import ValuationContext
 from ingot.domain.native_analytics import NativeCreditConfiguration, NativeScenarioConfiguration
@@ -17,7 +18,7 @@ from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.fx_spot import FxSpotQuote
 from ingot.market.native_inputs import MarketConfiguration, MarketInputs
 from ingot.native_scenarios import (
-    _bindings, _xva, build_native_lgm_market, compile_native_swap_cashflows, native_exposure_from_marks,
+    _bindings, _xva, build_native_lgm_market, native_exposure_from_marks,
 )
 from ingot.scenario_pricing.lgm_fx import price_lgm_fx_forward
 from ingot.scenario_pricing.lgm_swap_paths import price_lgm_swap_path_marks
@@ -57,15 +58,18 @@ class CrossCurrencyLgmRequest:
             projection_curves=self.market_configuration.projection_curves)
 
 
-def resolve_cross_currency_source(request: CrossCurrencyLgmRequest):
+def resolve_cross_currency_source(request: CrossCurrencyLgmRequest, *, allow_overnight: bool = False):
     """Generate native exact paths from the typed source; no oracle input."""
     if not isinstance(request,CrossCurrencyLgmRequest):
         raise TypeError("typed CrossCurrencyLgmRequest required")
     swaps=tuple(t for t in request.portfolio.trades if isinstance(t,Swap))
     forwards=tuple(t for t in request.portfolio.trades if isinstance(t,FXForward))
-    flows=compile_native_swap_cashflows(swaps, request.settings, request.market.index_conventions)
+    book=compile_native_swap_path_book(swaps,request.settings,request.market.index_conventions,
+                                      allow_overnight=allow_overnight)
+    flows=book.term_cashflows
     asof=request.context.asof
-    if (not any(f.pay_date>asof for f in flows) and not any(t.maturity>asof for t in forwards)):
+    if (not any(f.pay_date>asof for f in (*flows,*book.overnight_coupons))
+            and not any(t.maturity>asof for t in forwards)):
         raise UnsupportedAnalyticsError("cross-currency LGM requires live contractual payments")
     if request.settings.today_fixing=="projected" and any(
             f.index is not None and f.fixing_date==asof and f.pay_date>asof for f in flows):
@@ -74,14 +78,16 @@ def resolve_cross_currency_source(request: CrossCurrencyLgmRequest):
     market,samples=build_native_lgm_market(request,flows,curves,
         initial_fx_spots={factor.pair:spot.rate for factor,spot in
                           zip(request.model.fx_factors,request.spots,strict=True)},
-        additional_payment_dates=tuple(t.maturity for t in forwards))
-    bindings=_bindings(request,flows,market) if flows else None
+        additional_payment_dates=tuple(t.maturity for t in forwards),
+        overnight_coupons=book.overnight_coupons)
+    bindings=(_bindings(request,flows,market,overnight_coupons=book.overnight_coupons)
+              if flows or book.overnight_coupons else None)
     return market,samples,bindings,forwards
 
 
 def run_cross_currency_lgm(request: CrossCurrencyLgmRequest):
     """Independent NumPy native swap/FX kernel and static-credit oracle."""
-    market,_samples,bindings,forwards=resolve_cross_currency_source(request)
+    market,_samples,bindings,forwards=resolve_cross_currency_source(request,allow_overnight=True)
     marks=dict(price_lgm_swap_path_marks(bindings).marks) if bindings is not None else {}
     for trade in forwards:
         marks[trade.trade_id]=price_lgm_fx_forward(trade,trade.maturity,market)

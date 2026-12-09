@@ -149,11 +149,13 @@ USD known-family override, with actual QuantLib cashflow/history checks,
 NumPy/Torch path and exposure comparisons, and fresh common-random-number
 central bumps. A custom ZAR ordinary XML fixture also passes the typed
 native adapter and then the native term-swap scenario path with an explicitly
-supplied model. This is not direct specialized ORE Exposure XML or custom
-stochastic overnight parity.
+supplied model. This is not direct specialized ORE Exposure XML parity.
 
-Custom stochastic overnight coupons still require their daily fixing and
-compounding path semantics. Specialized exercise/CSA/capfloor/bond and
+Simple compounded native overnight coupons now have independent QuantLib
+conditional repricing tests on their exact daily fixing grid (both historical
+and projected asof, distinct coupon/index clocks and mixed-currency FX
+conversion). The overnight AAD graph and broader raw ORE Exposure policies
+remain separate. Specialized exercise/CSA/capfloor/bond and
 quote/model-calibration AAD routes are not automatically generalized by the
 registry. Unsupported combinations reject the new registry rather than
 silently using a default index. See [the native API guide](native-python-api.md)

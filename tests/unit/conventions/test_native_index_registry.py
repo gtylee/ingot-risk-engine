@@ -217,7 +217,7 @@ def test_custom_term_cross_asset_real_torch_gradients_against_fresh_native_bumps
             pytest.fail(f"no stable sign central bump for {key}")
 
 
-def test_custom_overnight_stochastic_is_explicitly_not_enabled():
+def test_custom_overnight_aad_not_enabled_until_exact_graph_is_proven():
     req = lgm_request("GBP")
     spec = IndexOverrideSpec("GBP-LOCALON", "UK", "A365F", 0, overnight=True)
     trade = req.portfolio.trades[0]
@@ -225,8 +225,9 @@ def test_custom_overnight_stochastic_is_explicitly_not_enabled():
     req = replace(req, portfolio=Portfolio((trade,)),
                   market=replace(req.market,index_conventions=IndexConventionRegistry({spec.identifier: spec})),
                   market_configuration=replace(req.market_configuration,projection_curves={spec.identifier:"projection"}))
+    from ingot.aad_lgm import prepare_lgm_xva
     with pytest.raises(UnsupportedAnalyticsError, match="overnight path coupons"):
-        run(req)
+        prepare_lgm_xva(req)
 
 
 def test_request_scoped_registry_calibration_matches_curve_receipt_and_native_transport():
