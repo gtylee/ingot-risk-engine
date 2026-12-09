@@ -251,3 +251,41 @@ def test_declared_index_quote_layout_is_authoritative(tmp_path):
     snapshot,_,_,surface=_read_surface(request)
     keys=[k for k in snapshot.quote_values if k.startswith("CAPFLOOR/")]
     assert len(keys)==9 and all("EUR-EURIBOR-6M" in k for k in keys)
+
+
+def test_three_distinct_selected_curves_match_native_and_source_provenance(tmp_path):
+    request=staged(tmp_path)
+    tree=ET.parse(request.curve_config_file)
+    root=tree.getroot()
+    node=root.find("./CapFloorVolatilities/CapFloorVolatility")
+    node.find("DiscountCurve").text="Yield/EUR/IR-STRIPPING"
+    existing=next(n for n in root.findall("./YieldCurves/YieldCurve") if n.findtext("CurveId")=="EUR1D")
+    separate=ET.fromstring(ET.tostring(existing))
+    separate.find("CurveId").text="IR-STRIPPING"
+    quote="ZERO/RATE/EUR/IR-STRIPPING/A360/1Y"
+    separate.find("./Segments/Direct/Quotes/Quote").text=quote
+    root.find("YieldCurves").append(separate)
+    tree.write(request.curve_config_file)
+    request.market_data_file.write_text(request.market_data_file.read_text()+f"\n20160205 {quote} .045\n")
+    # Native ORE won't build the third curve until the selected TodayMarket
+    # supplies it (a raw yield definition alone isn't a loaded market role).
+    with pytest.raises(UnsupportedInputError,match="not selected in the source market"):
+        load_market_snapshot(request)
+    market_tree=ET.parse(request.market_config_file)
+    section=ET.SubElement(market_tree.getroot(),"YieldCurves",{"id":"default"})
+    ET.SubElement(section,"YieldCurve",{"name":"IR-STRIPPING"}).text="Yield/EUR/IR-STRIPPING"
+    market_tree.write(request.market_config_file)
+    snapshot,market,spec,_=_read_surface(request)
+    index=spec.index
+    assert snapshot.currency_discount_curves["EUR"]=="EUR1D"
+    assert snapshot.index_forward_curves[index]=="EUR6M"
+    assert snapshot.capfloor_stripping_curves[index]=="IR-STRIPPING"
+    assert quote in snapshot.quote_values
+    assert market.capfloor_stripping_curves[index] is not market.discount_curves["EUR"]
+    assert market.capfloor_stripping_curves[index] is not market.forwarding_curves[index]
+    assert market.provenance[f"capfloor-stripping:{index}"]["object_reference"]==spec.stripping_discount_reference
+    assert market.provenance[f"capfloor-stripping:{index}"]["quote_ids"]==(quote,)
+    assert market.provenance[f"capfloor-stripping:{index}"]["source_roles"]==(("YieldCurves","IR-STRIPPING","default"),)
+    np.testing.assert_allclose(_npvs(request),(53315.710940,33028.528027),rtol=0.,atol=2e-6)
+    with pytest.raises(UnsupportedInputError,match="does not bind"):
+        strip_normal_optionlets(snapshot,market,replace(spec,stripping_discount_reference="Yield/EUR/EUR1D"))

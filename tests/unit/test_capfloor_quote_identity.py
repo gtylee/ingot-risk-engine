@@ -125,7 +125,6 @@ def test_source_capfloor_original_strip_binding_preserves_actual_report(tmp_path
     ("Yield/EUR/NO_SUCH_CURVE","missing or ambiguous"),
     ("Yield/GBP/EUR1D","invalid role or currency"),
     ("Index/EUR/EUR1D","invalid role or currency"),
-    ("Yield/EUR/EUR6M","distinct cap/floor stripping"),
     ("duplicate_definition","missing or ambiguous"),
     ("wrong_definition_currency","currency differs"),
 ))

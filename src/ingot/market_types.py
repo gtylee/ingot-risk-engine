@@ -56,6 +56,7 @@ class MarketSnapshot:
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     fx_spot_conventions: Mapping[tuple[str, str], FXSpotConventionSpec] = field(default_factory=dict)
     fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
+    capfloor_stripping_curves: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
@@ -63,7 +64,7 @@ class MarketSnapshot:
         for field in ("quote_values", "curve_quotes", "currency_discount_curves",
                       "index_forward_curves", "fx_spots", "curve_specs",
                       "fx_spot_references", "source_sha256", "index_overrides",
-                      "fx_spot_conventions", "fixings"):
+                      "fx_spot_conventions", "fixings", "capfloor_stripping_curves"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
@@ -78,12 +79,13 @@ class BuiltMarket:
     fixings: Mapping[tuple[str, date], float]
     provenance: Mapping[str, Mapping[str, Any]]
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
+    capfloor_stripping_curves: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("built market asof must be a date")
         for field in ("discount_curves", "forwarding_curves", "fx_spots_asof", "fixings",
-                      "index_overrides"):
+                      "index_overrides", "capfloor_stripping_curves"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
         provenance = {key: MappingProxyType(dict(value))
                       for key, value in self.provenance.items()}

@@ -147,12 +147,18 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
     if spec.stripping_discount_reference is not None:
         ccy=index_convention.currency
         curve_id=spec.stripping_discount_reference.rsplit("/",1)[-1]
-        selected=getattr(snapshot,"currency_discount_curves",{}).get(ccy)
-        evidence=getattr(built_market,"provenance",{}).get(f"discount:{ccy}",{})
-        if (selected!=curve_id or evidence.get("curve_id")!=curve_id
+        pricing_id=getattr(snapshot,"currency_discount_curves",{}).get(ccy)
+        pricing_evidence=getattr(built_market,"provenance",{}).get(f"discount:{ccy}",{})
+        selected=getattr(snapshot,"capfloor_stripping_curves",{}).get(index_key)
+        evidence=getattr(built_market,"provenance",{}).get(f"capfloor-stripping:{index_key}",{})
+        if (pricing_evidence.get("curve_id")!=pricing_id
+                or pricing_evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)
+                or selected!=curve_id or evidence.get("curve_id")!=curve_id
                 or evidence.get("object_reference")!=spec.stripping_discount_reference
-                or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)):
-            raise UnsupportedInputError("cap/floor stripping DiscountCurve does not bind the built source pricing discount")
+                or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)
+                or index_key not in getattr(built_market,"capfloor_stripping_curves",{})):
+            raise UnsupportedInputError("cap/floor stripping DiscountCurve does not bind the built source stripping/pricing roles")
+        discount_curve=built_market.capfloor_stripping_curves[index_key]
     if spec.projection_reference is not None:
         curve_id=spec.projection_reference.rsplit("/",1)[-1]
         selected=getattr(snapshot,"index_forward_curves",{}).get(index_key)

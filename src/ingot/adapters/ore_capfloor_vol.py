@@ -44,14 +44,10 @@ def _selected_nodes(request: RunRequest) -> tuple[tuple[str,str,ET.Element,str,s
         if len(nodes)!=1 or _configured_index(nodes[0])!=index:
             raise UnsupportedInputError(f"selected cap/floor volatility {reference} does not bind index {index}")
         stripping_ref=capfloor_stripping_discount_reference(root,nodes[0],currency)
-        pricing_ref=role.objects["DiscountingCurves"].values.get(currency)
-        # The ordinary bounded market contains only the selected pricing
-        # discount and index projection handles. A separate stripping curve
-        # requires a separate source dependency path, not a currency alias.
-        if stripping_ref!=pricing_ref:
-            raise UnsupportedInputError(
-                f"distinct cap/floor stripping DiscountCurve {stripping_ref!r} is outside the ordinary "
-                f"same-curve scope; selected pricing discount is {pricing_ref!r}")
+        selected_yields={ref for role_name in ("DiscountingCurves","IndexForwardingCurves","YieldCurves")
+                         for ref in role.objects[role_name].values.values()}
+        if stripping_ref not in selected_yields:
+            raise UnsupportedInputError("cap/floor stripping DiscountCurve is not selected in the source market")
         projection_ref=role.objects["IndexForwardingCurves"].values.get(index, "")
         projection_parts=projection_ref.split("/")
         if len(projection_parts)!=3 or projection_parts[:2]!=["Yield",currency] or not projection_parts[-1]:
