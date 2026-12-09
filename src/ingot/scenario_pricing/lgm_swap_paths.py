@@ -53,8 +53,8 @@ class IndexBackfill:
 
 
 @dataclass(frozen=True, slots=True)
-class LgmSwapPathBindings:
-    """Resolved coupon periods, historical fixings, and ORE update backfills."""
+class LgmCouponPathBindings:
+    """Resolved dated coupon bindings shared by single-leg bonds and swaps."""
 
     market: LgmScenarioMarket
     cashflows: tuple[CashflowSpec, ...]
@@ -68,13 +68,12 @@ class LgmSwapPathBindings:
     def __post_init__(self) -> None:
         flows = tuple(self.cashflows)
         if not flows or any(not isinstance(item, CashflowSpec) for item in flows):
-            raise ValueError("LGM swap path bindings require compiled cashflows")
+            raise ValueError("LGM coupon path bindings require compiled cashflows")
         trade_legs: dict[str, dict[int, set[str]]] = {}
         for flow in flows:
             trade_legs.setdefault(flow.trade_id, {}).setdefault(flow.leg_no, set()).add(flow.currency)
-        if (any(len(currencies) != 1 for legs in trade_legs.values() for currencies in legs.values())
-                or any(len(legs) < 2 for legs in trade_legs.values())):
-            raise ValueError("pathwise swap contracts require at least two legs in one currency per trade")
+        if any(len(currencies) != 1 for legs in trade_legs.values() for currencies in legs.values()):
+            raise ValueError("pathwise coupon bindings require one currency per leg")
         asof = self.market.paths.identity.clock_reference_date
         needed_indices = {
             flow.index for flow in flows
@@ -119,6 +118,22 @@ class LgmSwapPathBindings:
                             ("observed_fixings", observed), ("index_periods", periods),
                             ("index_backfills", backfills)):
             object.__setattr__(self, name, MappingProxyType(value))
+
+
+@dataclass(frozen=True, slots=True)
+class LgmSwapPathBindings(LgmCouponPathBindings):
+    """Original swap-only binding, retaining the two-or-more-leg invariant."""
+
+    def __post_init__(self) -> None:
+        flows = tuple(self.cashflows)
+        if flows and all(isinstance(flow, CashflowSpec) for flow in flows):
+            legs: dict[str, set[int]] = {}
+            for flow in flows:
+                legs.setdefault(flow.trade_id, set()).add(flow.leg_no)
+            if any(len(numbers) < 2 for numbers in legs.values()):
+                raise ValueError("pathwise swap contracts require at least two legs in one currency per trade")
+        object.__setattr__(self, "cashflows", flows)
+        LgmCouponPathBindings.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,7 +242,9 @@ def build_lgm_swap_path_bindings(
 
 
 def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
-    """Revalue future fixed and floating coupons in the domestic LGM measure."""
+    """Revalue complete swap coupons in the domestic LGM measure."""
+    if not isinstance(bindings, LgmSwapPathBindings):
+        raise TypeError("swap path pricing requires LgmSwapPathBindings; generic bond coupons omit principal")
     with bindings.market.reuse_bonds_by_row():
         return _price_lgm_swap_path_marks(bindings)
 
@@ -344,7 +361,7 @@ def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMark
 
 
 __all__ = [
-    "IndexPeriod", "IndexBackfill", "LgmSwapPathBindings", "LgmSwapPathMarks",
+    "IndexPeriod", "IndexBackfill", "LgmCouponPathBindings", "LgmSwapPathBindings", "LgmSwapPathMarks",
     "build_lgm_swap_path_bindings", "price_lgm_swap_path_marks",
     "ResolvedForwardSource", "ResolvedCouponTerm", "iter_resolved_swap_terms",
 ]

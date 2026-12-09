@@ -26,7 +26,7 @@ of a large carry PV from an almost equal bond PV. A coupon or repayment
 on the forward maturity belongs to carry, not the forward buyer.
 Importantly, native ORE selects remaining flows using `T`, **not** `S`.
 A payment strictly between those dates remains in the source forward
-amount; accrued interest uses `S). This is an explicit source pricing
+amount; accrued interest uses `S`. This is an explicit source pricing
 convention rather than a claim about every secondary-market delivery rule.
 
 The strike unit is either an absolute currency amount (ORE `Amount`) or
@@ -167,7 +167,9 @@ overnight forward-delivery accrued interest, post-maturity forward
 settlement, a forward-starting unfunded repo or an accrued-only repo
 engine. The native dispatcher rejects same-day-flow inclusion, unsupported
 credit-grid controls and advanced non-swap analytics. There is no stochastic
-repo/XVA, AAD or sensitivity coverage through this route.
+repo/XVA, AAD or sensitivity coverage through this deterministic dispatcher.
+For separately scoped LGM fixed/zero-security forwards and established repos
+with static credit, see [mixed financing XVA](native-mixed-bond-exposure.md).
 
 ## Verification
 

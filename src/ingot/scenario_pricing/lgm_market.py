@@ -25,6 +25,9 @@ from ingot.scenario_pricing.curve_grid_validation import validate_conditional_cu
 from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
 from ingot.scenario_pricing.lgm_conditional_bonds import RowBondCache, RowVectorCache
 from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
+from ingot.scenario_pricing.lgm_yield_roles import (
+    validate_additional_yield_roles, selected_yield_curve, local_cashflow_mark, local_to_reporting, raw_cashflow_mark,
+)
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F, DiscountCurve, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths
@@ -67,6 +70,7 @@ class LgmScenarioMarket:
     conditional_discount_curves: Mapping[str, DiscountCurve] | None = None
     conditional_projection_curves: Mapping[str, DiscountCurve] | None = None
     conditional_curve_grid: ScenarioCurveGrid | None = None
+    additional_yield_curves: Mapping[str, LgmCurveBinding] | None = None
     _clock: LgmMarketClock = field(init=False, repr=False, compare=False)
     _moving_curve: MovingLgmCurveGrid = field(init=False, repr=False, compare=False)
     _row_bonds: RowBondCache = field(init=False, repr=False, compare=False)
@@ -141,6 +145,10 @@ class LgmScenarioMarket:
                     or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
                         binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
                 raise ValueError(f"selected scenario discount curve differs from generated paths: {currency}")
+        additional = validate_additional_yield_roles(
+            paths, spec, discounts, projections, self.additional_yield_curves,
+            self.conditional_curve_grid, binding_type=LgmCurveBinding)
+        object.__setattr__(self, "additional_yield_curves", MappingProxyType(additional))
         object.__setattr__(self, "discount_curves", MappingProxyType(discounts))
         object.__setattr__(self, "projection_curves", MappingProxyType(projections))
         object.__setattr__(self, "conditional_discount_curves",
@@ -297,30 +305,33 @@ class LgmScenarioMarket:
         result.setflags(write=False)
         return result
 
+    def yield_curve(self, currency: str, *, curve_id: str) -> LgmCurveBinding:
+        """Resolve a physical source yield role on the existing local LGM factor."""
+        return selected_yield_curve(self, currency, curve_id=curve_id)
+
+    def conditional_yield_bond(self, currency: str, valuation_date: date,
+                               maturity_date: date, *, curve_id: str) -> np.ndarray:
+        """Local P(t,T) using an explicitly selected deterministic-basis yield role."""
+        binding = self.yield_curve(currency, curve_id=curve_id)
+        return self.conditional_bond(
+            currency, valuation_date, maturity_date, curve=binding.curve)
+
+    def local_cashflow_mark(self, currency: str, amount: np.ndarray | float,
+                            valuation_date: date, payment_date: date, *,
+                            curve_id: str | None = None) -> np.ndarray:
+        """Ex-payment local PV, without FX conversion or numeraire deflation."""
+        return local_cashflow_mark(
+            self, currency, amount, valuation_date, payment_date, curve_id=curve_id)
+
+    def local_to_reporting(self, currency: str, amount: np.ndarray | float,
+                           valuation_date: date) -> np.ndarray:
+        """Convert the completed local PV to raw reporting money once."""
+        return local_to_reporting(self, currency, amount, valuation_date)
+
     def cashflow_mark(self, currency: str, amount: np.ndarray | float,
                       valuation_date: date, payment_date: date) -> np.ndarray:
         """Revalue a known local cashflow in raw measure-currency units."""
-        code = currency.upper()
-        if code not in self.spec.currencies:
-            raise ValueError(f"no configured LGM rate factor for {code}")
-        self._clock.row(valuation_date)
-        local = np.asarray(amount, dtype=float)
-        if local.ndim == 0:
-            local = np.full(len(self.paths.path_ids), float(local))
-        if local.shape != (len(self.paths.path_ids),) or not np.isfinite(local).all():
-            raise ValueError("known cashflow amount must be a finite path vector")
-        if payment_date <= valuation_date:
-            result = np.zeros(len(self.paths.path_ids), dtype=float)
-            result.setflags(write=False)
-            return result
-        discount = self.conditional_bond(code, valuation_date, payment_date)
-        result = local * discount
-        if code != self.measure_currency:
-            result = result * self.fx_spot(code, self.measure_currency, valuation_date)
-        if not np.isfinite(result).all():
-            raise ValueError("raw conditional cashflow marks must be finite")
-        result.setflags(write=False)
-        return result
+        return raw_cashflow_mark(self, currency, amount, valuation_date, payment_date)
 
     def deflate(self, raw_measure_currency_mark: np.ndarray,
                 valuation_date: date) -> np.ndarray:
