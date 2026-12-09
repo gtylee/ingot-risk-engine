@@ -225,7 +225,7 @@ class BlockFloat64Array(_ImmutableArrayViews):
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
         if copy is False:
             raise ValueError("a blocked cube cannot provide a no-copy dense array")
-        return super().__array__(dtype=dtype, copy=copy)
+        return _ImmutableArrayViews.__array__(self, dtype=dtype, copy=copy)
 
     def __iter__(self) -> Iterator[np.ndarray]:
         for i in range(len(self.rows)):
@@ -240,7 +240,7 @@ class BlockFloat64Array(_ImmutableArrayViews):
             value = row[index[1:]] if isinstance(index, tuple) and len(index) > 1 else row
             return float(value) if np.isscalar(value) else value
         # Non-row-local NumPy indexing explicitly requests a dense value.
-        return super().__getitem__(index)
+        return _ImmutableArrayViews.__getitem__(self, index)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
