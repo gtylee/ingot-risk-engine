@@ -173,10 +173,12 @@ class ResolvedSwapConventionSpec:
     """Fixed-leg schedule terms and projection index selected by an ORE swap."""
     identifier: str
     index_name: str
-    fixed_calendar: str
+    fixed_calendar: str | None
     fixed_frequency: str
-    fixed_convention: str
+    fixed_convention: str | None
     fixed_day_counter: str
+    float_frequency: str | None = None
+    subperiod_coupon_type: str = "Compounding"
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +208,10 @@ class CurveHelperSegmentSpec:
     projection_curve: str | None = None
     projection_curve_pay: str | None = None
     projection_curve_receive: str | None = None
+    pillar_choice: str = "LastRelevantDate"
+    duplicate_pillar_policy: str = "KeepLast"
+    priority: int = 0
+    min_distance: int = 1
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quote_ids", tuple(self.quote_ids))
@@ -262,7 +268,10 @@ class SelectedCurveSpec:
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     helper_segments: tuple[CurveHelperSegmentSpec, ...] = ()
     discount_curve_id: str | None = None
+    at_par_coupons: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.at_par_coupons) is not bool:
+            raise ValueError("curve coupon policy must be an explicit boolean")
         object.__setattr__(self, "index_overrides", MappingProxyType(dict(self.index_overrides)))
         object.__setattr__(self, "helper_segments", tuple(self.helper_segments))

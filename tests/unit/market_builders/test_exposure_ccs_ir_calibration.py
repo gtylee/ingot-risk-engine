@@ -33,7 +33,7 @@ from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import (
 from ingot.adapters.product_inputs.ore_ccs import _index, compile_exposure_ccs
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.conventions.indices import make_index
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import source_netting_contract

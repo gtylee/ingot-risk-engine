@@ -1,37 +1,19 @@
 """Configured QuantLib helper construction for selected CCS curves."""
 from __future__ import annotations
 
-from contextlib import contextmanager
-from datetime import date, datetime
 import re
-from typing import Iterator, Mapping
+from typing import Mapping
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_helper_policy import source_helper_policy
+from ingot.adapters.ore_index_inputs import index_override
+from ingot.adapters.ore_term_curve_inputs import _swap_convention
+from ingot.conventions.indices import make_index, resolve_index
+from ingot.market_builders.term_helper import build_term_swap_helper, build_term_fra_helper
 from ingot.market.ql_conventions import _bday, _day_counter, _period, _source_calendar
-
-
-@contextmanager
-def source_curve_ql_state(asof: date, *, at_par_coupons: bool = True) -> Iterator[None]:
-    """Apply ORE curve-build QL settings and restore the caller's process state."""
-    if isinstance(asof, datetime) or not isinstance(asof, date):
-        raise ValueError("source curve as-of must be a calendar date")
-    settings = ql.Settings.instance()
-    previous_date = settings.evaluationDate
-    previous_coupon_policy = ql.IborCoupon.usingAtParCoupons()
-    try:
-        settings.evaluationDate = ql.Date.from_date(asof)
-        (ql.IborCoupon.createAtParCoupons if at_par_coupons
-         else ql.IborCoupon.createIndexedCoupons)()
-        yield
-    finally:
-        try:
-            (ql.IborCoupon.createAtParCoupons if previous_coupon_policy
-             else ql.IborCoupon.createIndexedCoupons)()
-        finally:
-            settings.evaluationDate = previous_date
 
 
 def _one(node: ET.Element, tag: str, *, optional: bool = False) -> str | None:
@@ -85,7 +67,16 @@ def _curve_calendar(name: str | None, *, fallback: ql.Calendar | None = None) ->
 
 
 def _term_index(name: str, handle: ql.YieldTermStructureHandle,
-                tenor: str | None = None) -> ql.IborIndex:
+                tenor: str | None = None, *, conventions: ET.Element | None = None) -> ql.IborIndex:
+    if conventions is not None:
+        try:
+            resolved = resolve_index(name, tenor=tenor)
+            if resolved.overnight:
+                raise ValueError("expected term index")
+            return make_index(resolved.name, forwarding_curve=handle,
+                              override=index_override(conventions, resolved.name))
+        except ValueError as exc:
+            raise UnsupportedInputError(f"unsupported selected term index {name!r}") from exc
     parts = name.strip().upper().split("-")
     configured_tenor = parts[-1] if parts and re.fullmatch(r"\d+[DWMY]", parts[-1]) else None
     family = "-".join(parts[:-1]) if configured_tenor else "-".join(parts)
@@ -159,7 +150,7 @@ def _deposit_index_and_terms(
     if index_name.strip().upper().endswith(("-TOIS", "-TONAR")):
         index = _overnight_index(index_name, forwarding)
     else:
-        index = _term_index(index_name, forwarding, tenor)
+        index = _term_index(index_name, forwarding, tenor, conventions=conventions)
     return index, tenor, start_days
 
 
@@ -216,31 +207,31 @@ def _fra_helper(
     fields = quote_id.split("/")
     if len(fields) != 5 or fields[0] != "FRA":
         raise UnsupportedInputError(f"unsupported selected FRA quote {quote_id!r}")
-    index = _term_index(_one(convention, "Index"), forwarding)
-    if index.tenor() != _period(fields[-1]):
+    index = _term_index(_one(convention, "Index"), forwarding, conventions=conventions)
+    if (index.tenor() != _period(fields[-1]) or fields[1] != "RATE"
+            or fields[2] != index.currency().code()):
         raise UnsupportedInputError(f"selected FRA index tenor differs from quote {quote_id!r}")
-    return ql.FraRateHelper(value, _period(fields[-2]), index)
+    return build_term_fra_helper(value, _period(fields[-2]), index,
+                                 pillar_choice=source_helper_policy(segment).pillar_choice)
 
 
 def _swap_helper(
     segment: ET.Element, conventions: ET.Element, quote_id: str, value: float,
     forwarding: ql.YieldTermStructureHandle, discount: ql.YieldTermStructureHandle,
+    *, at_par_coupons: bool = True,
 ) -> ql.RateHelper:
-    convention = _convention(conventions, "Swap", _one(segment, "Conventions"))
+    terms = _swap_convention(conventions, _one(segment, "Conventions"))
     fields = quote_id.split("/")
-    if len(fields) != 6 or fields[0] != "IR_SWAP":
+    if len(fields) != 6 or fields[:2] != ["IR_SWAP", "RATE"]:
         raise UnsupportedInputError(f"unsupported selected swap quote {quote_id!r}")
-    index = _term_index(_one(convention, "Index"), forwarding)
-    if index.tenor() != _period(fields[-2]):
-        raise UnsupportedInputError(f"selected swap index tenor differs from quote {quote_id!r}")
-    calendar = _curve_calendar(_one(convention, "FixedCalendar"))
-    return ql.SwapRateHelper(
-        value, _period(fields[-1]), calendar,
-        _frequency(_one(convention, "FixedFrequency")),
-        _bday(_one(convention, "FixedConvention")),
-        _day_counter(_one(convention, "FixedDayCounter")), index,
-        ql.QuoteHandle(), ql.Period(0, ql.Days), discount,
-        _day_token(fields[3]),
+    _day_token(fields[3])  # Source quote label, not the term helper's effective lag.
+    index = _term_index(terms.index_name, forwarding, conventions=conventions)
+    if index.tenor() != _period(fields[-2]) or index.currency().code() != fields[2]:
+        raise UnsupportedInputError(f"selected swap index role differs from quote {quote_id!r}")
+    return build_term_swap_helper(
+        value, _period(fields[-1]), index, discount, terms,
+        pillar_choice=source_helper_policy(segment).pillar_choice,
+        at_par_coupons=at_par_coupons,
     )
 
 
@@ -249,12 +240,13 @@ def _basis_helper(
     curve_id: str, currency: str, forward: ql.YieldTermStructureHandle,
     available_curves: Mapping[str, ql.YieldTermStructure],
     discount: ql.YieldTermStructureHandle,
+    *, at_par_coupons: bool = True,
 ) -> ql.RateHelper:
     convention = _convention(conventions, "TenorBasisSwap", _one(segment, "Conventions"))
     pay_name, receive_name = _one(convention, "PayIndex"), _one(convention, "ReceiveIndex")
     pay_curve_id = _one(segment, "ProjectionCurvePay", optional=True) or ""
     receive_curve_id = _one(segment, "ProjectionCurveReceive", optional=True) or ""
-    if pay_curve_id == curve_id:
+    if pay_curve_id == curve_id or not pay_curve_id:
         pay_forward = forward
         pay_unknown = True
     elif pay_curve_id:
@@ -277,8 +269,10 @@ def _basis_helper(
     if pay_unknown == receive_unknown:
         raise UnsupportedInputError("tenor-basis recipe must select exactly one bootstrap curve")
 
-    pay_index = _term_index(pay_name, pay_forward)
-    receive_index = _term_index(receive_name, receive_forward)
+    pay_index = _term_index(pay_name, pay_forward, conventions=conventions)
+    receive_index = _term_index(receive_name, receive_forward, conventions=conventions)
+    if pay_index.currency().code() != currency or receive_index.currency().code() != currency:
+        raise UnsupportedInputError("tenor-basis selected index currency differs from curve")
     pay_frequency = _one(convention, "PayFrequency", optional=True)
     receive_frequency = _one(convention, "ReceiveFrequency", optional=True)
     if (pay_frequency and _period(pay_frequency) != pay_index.tenor()) or (
@@ -298,21 +292,26 @@ def _basis_helper(
     spread_index = receive_index if spread_on_receive else pay_index
     other_index = pay_index if spread_on_receive else receive_index
     spread_unknown = receive_unknown if spread_on_receive else pay_unknown
-    other_unknown = pay_unknown if spread_on_receive else receive_unknown
     fields = quote_id.split("/")
-    if len(fields) != 6 or fields[0] != "BASIS_SWAP":
+    if (len(fields) != 6 or fields[:2] != ["BASIS_SWAP", "BASIS_SPREAD"]
+            or fields[-2] != currency
+            or tuple(_period(f) for f in fields[2:4]) not in (
+                (pay_index.tenor(), receive_index.tenor()), (receive_index.tenor(), pay_index.tenor()))):
         raise UnsupportedInputError(f"unsupported selected tenor-basis quote {quote_id!r}")
     fixing_index = pay_index
-    return ql.IborIborBasisSwapRateHelper(
+    helper = ql.IborIborBasisSwapRateHelper(
         ql.QuoteHandle(ql.SimpleQuote(value)), _period(fields[-1]),
         fixing_index.fixingDays(), fixing_index.fixingCalendar(),
         fixing_index.businessDayConvention(), fixing_index.endOfMonth(),
-        spread_index, other_index, discount, spread_unknown,
+        spread_index, other_index, discount, spread_unknown, not at_par_coupons,
     )
+    if (source_helper_policy(segment).pillar_choice == "MaturityDate"
+            and helper.pillarDate() != helper.maturityDate()):
+        raise UnsupportedInputError("QL tenor-basis helper cannot select requested MaturityDate pillar")
+    return helper
 
 
 __all__ = [
     "_basis_helper", "_convention", "_curve_reference", "_day_token",
     "_deposit_helper", "_fra_helper", "_one", "_ois_helper", "_swap_helper",
-    "source_curve_ql_state",
 ]

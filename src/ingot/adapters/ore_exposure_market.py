@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.ore_trade_input import _use_at_par_coupons_curves
 from ingot.adapters.ore_exposure_source import (
     ExposureSimulationSource, ExposureSourceError, resolve_exposure_source_files,
 )
@@ -82,6 +83,14 @@ def assemble_exposure_market(
     root = ET.fromstring(ore_bytes)
     if root.tag != "ORE":
         raise ExposureMarketAssemblyError("ORE root is required")
+    setup = root.find("Setup")
+    if setup is None:
+        raise ExposureMarketAssemblyError("ORE Setup is required")
+    if not _use_at_par_coupons_curves(setup):
+        raise ExposureMarketAssemblyError(
+            "composite Exposure calibration does not represent useAtParCouponsCurves=N; "
+            "indexed-coupon mode is supported by the standard term helper curve API only"
+        )
     try:
         report_request = read_ore_report_request(root)
         asof, source_files, simulation_source = resolve_exposure_source_files(

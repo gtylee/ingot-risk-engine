@@ -9,6 +9,8 @@ import QuantLib as ql
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.market.ql_conventions import _bday, _date, _day_counter, _period, _source_calendar
 from ingot.market_builders.helper_curve import HelperPillar, bootstrap_helper_curve
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
+from ingot.market_builders.helper_pillars import select_typed_helper_rows
 from ingot.market_builders.helper_curve_cashflows import _deposit_index
 from ingot.market_types import SelectedCurveSpec
 from ingot.sensitivity.types import UnsupportedSensitivityError
@@ -54,9 +56,7 @@ def build_plain_tenor_basis_curve(
         raise UnsupportedSensitivityError("plain basis selected curve roles disagree")
     definitions = {quote.quote_id: quote for quote in spec.quote_specs}
     rows = []
-    old_date = ql.Settings.instance().evaluationDate
-    try:
-        ql.Settings.instance().evaluationDate = _date(asof)
+    with source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons):
 
         def index(name: str, curve_id: str) -> ql.IborIndex:
             convention = resolve_index(name)
@@ -94,9 +94,12 @@ def build_plain_tenor_basis_curve(
                 else:
                     helper = ql.IborIborBasisSwapRateHelper(
                         quote, period, pay.fixingDays(), pay.fixingCalendar(), pay.businessDayConvention(),
-                        pay.endOfMonth(), spread, other, discount, spread_unknown)
+                        pay.endOfMonth(), spread, other, discount, spread_unknown,
+                        not spec.at_par_coupons)
+                    if (seg.pillar_choice == "MaturityDate"
+                            and helper.pillarDate() != helper.maturityDate()):
+                        raise UnsupportedSensitivityError("QL tenor basis helper cannot select MaturityDate pillar")
                 rows.append((key, value, helper, 1.))
+        rows = select_typed_helper_rows(spec.helper_segments, rows)
         return bootstrap_helper_curve(spec.curve_id, rows, asof=_date(asof),
             day_counter=_day_counter(spec.day_counter), extrapolate=spec.extrapolate)
-    finally:
-        ql.Settings.instance().evaluationDate = old_date

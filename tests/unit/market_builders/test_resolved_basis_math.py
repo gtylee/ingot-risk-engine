@@ -68,7 +68,7 @@ def test_prepared_tenor_basis_relinks_trial_and_preserves_quote_order():
         fair_tenor_basis_quote, prepare_tenor_basis_quote,
     )
     from ingot.market_types import ResolvedTenorBasisConventionSpec
-    from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+    from ingot.market_builders.helper_ql_state import source_curve_ql_state
     from datetime import date
     asof = ql.Date(5, 2, 2016)
     def curve(rate):
@@ -103,7 +103,7 @@ def test_prepared_resettable_basis_matches_direct_resolved_kernel():
     import QuantLib as ql
     from datetime import date
     from ingot.market_builders.prepared_resettable_basis import prepare_resettable_basis_quote
-    from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+    from ingot.market_builders.helper_ql_state import source_curve_ql_state
     asof = ql.Date(5, 2, 2016)
     def curve(rate):
         return ql.FlatForward(asof, rate, ql.Actual365Fixed())

@@ -18,7 +18,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying

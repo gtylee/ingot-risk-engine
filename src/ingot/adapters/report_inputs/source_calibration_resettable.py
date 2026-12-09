@@ -8,8 +8,9 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import _source_curve, _bool
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _convention, _curve_calendar, _one, _term_index, source_curve_ql_state,
+    _convention, _curve_calendar, _one, _term_index,
 )
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market.ql_conventions import _bday, _period
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import _read_quotes
 from ingot.adapters.report_inputs.source_calibration_yield import match_built_curve

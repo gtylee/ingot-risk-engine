@@ -18,7 +18,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.calibration.lgm.swaption import source_curve_digest

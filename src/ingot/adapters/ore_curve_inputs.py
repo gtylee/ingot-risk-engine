@@ -6,6 +6,9 @@ import xml.etree.ElementTree as ET
 from ingot.adapters.ore_index_inputs import (index_override, resolved_index_id,
                                              validate_term_index)
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
+from ingot.adapters.ore_curve_conventions import _source_bool, _source_convention, _source_required
+from ingot.adapters.ore_term_curve_inputs import _swap_convention, _tenor_basis_convention
+from ingot.adapters.ore_helper_policy import helper_policy_fields
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from ingot.domain import RunRequest
@@ -15,34 +18,6 @@ from ingot.market_types import (CurveHelperSegmentSpec, CurveQuoteSpec,
                                 ResolvedSwapConventionSpec,
                                 ResolvedTenorBasisConventionSpec,
                                 SelectedCurveSpec, ZeroRateConventionSpec)
-
-
-def _source_bool(node: ET.Element, name: str, default: bool, label: str) -> bool:
-    value = node.findtext(f"./{name}")
-    if value is None:
-        return default
-    normalized = value.strip().lower()
-    if normalized in {"true", "yes", "1", "y"}:
-        return True
-    if normalized in {"false", "no", "0", "n"}:
-        return False
-    raise UnsupportedInputError(f"invalid {label} boolean {value!r}")
-
-
-def _source_required(node: ET.Element, name: str, identifier: str) -> str:
-    value = (node.findtext(f"./{name}") or "").strip()
-    if not value:
-        raise UnsupportedInputError(f"convention {identifier!r} requires explicit {name}")
-    return value
-
-
-def _source_convention(root: ET.Element, tag: str, identifier: str) -> ET.Element:
-    matches = [node for node in root.findall(f"./{tag}")
-               if (node.findtext("./Id") or "").strip() == identifier]
-    if len(matches) != 1:
-        raise UnsupportedInputError(
-            f"selected {tag} convention {identifier!r} is missing or duplicated")
-    return matches[0]
 
 
 def _deposit_convention(root: ET.Element, identifier: str) -> ResolvedDepositConventionSpec:
@@ -104,43 +79,6 @@ def _fra_convention(root: ET.Element, identifier: str) -> ResolvedFraConventionS
     node = _source_convention(root, "FRA", identifier)
     return ResolvedFraConventionSpec(
         identifier, _source_required(node, "Index", identifier))
-
-
-def _swap_convention(root: ET.Element, identifier: str) -> ResolvedSwapConventionSpec:
-    node = _source_convention(root, "Swap", identifier)
-    return ResolvedSwapConventionSpec(
-        identifier=identifier,
-        index_name=_source_required(node, "Index", identifier),
-        fixed_calendar=_source_required(node, "FixedCalendar", identifier),
-        fixed_frequency=_source_required(node, "FixedFrequency", identifier),
-        fixed_convention=_source_required(node, "FixedConvention", identifier),
-        fixed_day_counter=_source_required(node, "FixedDayCounter", identifier))
-
-
-def _tenor_basis_convention(
-    root: ET.Element, identifier: str,
-) -> ResolvedTenorBasisConventionSpec:
-    node = _source_convention(root, "TenorBasisSwap", identifier)
-    pay = _source_required(node, "PayIndex", identifier)
-    receive = _source_required(node, "ReceiveIndex", identifier)
-    receive_terms = resolve_index(receive)
-    pay_terms = resolve_index(pay)
-    pay_default = "1Y" if pay_terms.overnight else pay_terms.tenor
-    pay_frequency = (node.findtext("PayFrequency") or "").strip()
-    if pay_frequency and pay_frequency != pay_default:
-        raise UnsupportedInputError("nonstandard tenor basis PayFrequency is outside the resolved recipe")
-    # Native TenorBasisSwapConvention::build defaults flags and frequency
-    # when omitted; the convention, not the quote label, determines the legs.
-    frequency = (node.findtext("ReceiveFrequency") or "").strip() or (
-        "1Y" if receive_terms.overnight else receive_terms.tenor)
-    return ResolvedTenorBasisConventionSpec(
-        identifier=identifier, pay_index=pay, receive_index=receive,
-        receive_frequency=frequency,
-        spread_on_receive=(_source_bool(node, "SpreadOnRec", True, identifier)
-                           if (node.findtext("SpreadOnRec") or "").strip() else True),
-        include_spread=(_source_bool(node, "IncludeSpread", False, identifier)
-                        if (node.findtext("IncludeSpread") or "").strip() else False),
-        subperiod_coupon_type=(node.findtext("SubPeriodsCouponType") or "").strip() or "Compounding")
 
 
 def _zero_convention(root: ET.Element, identifier: str) -> ZeroRateConventionSpec:
@@ -240,7 +178,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     segment_type, convention_id,
                     tuple(item.quote_id for item in segment_quote_specs),
                     segment_tag=segment.tag, deposit=terms,
-                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None))
+                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
+                    **helper_policy_fields(segment)))
             elif segment_type == "OIS":
                 terms = _ois_convention(conventions, convention_id)
                 index_name = terms.index_name
@@ -256,7 +195,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     segment_type, convention_id,
                     tuple(item.quote_id for item in segment_quote_specs),
                     segment_tag=segment.tag, ois=terms,
-                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None))
+                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
+                    **helper_policy_fields(segment)))
             elif segment_type == "FRA" and segment.tag == "Simple":
                 terms = _fra_convention(conventions, convention_id)
                 index_name = validate_term_index(
@@ -270,7 +210,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     segment_type, convention_id,
                     tuple(item.quote_id for item in segment_quote_specs),
                     segment_tag=segment.tag, fra=terms,
-                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None))
+                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
+                    **helper_policy_fields(segment)))
             elif segment_type == "Swap" and segment.tag == "Simple":
                 terms = _swap_convention(conventions, convention_id)
                 index_name = validate_term_index(
@@ -278,7 +219,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                 terms = ResolvedSwapConventionSpec(
                     terms.identifier, index_name, terms.fixed_calendar,
                     terms.fixed_frequency, terms.fixed_convention,
-                    terms.fixed_day_counter)
+                    terms.fixed_day_counter, terms.float_frequency, terms.subperiod_coupon_type)
                 for quote_spec in segment_quote_specs:
                     if quote_spec.index_tenor != resolve_index(index_name).tenor:
                         raise UnsupportedInputError(
@@ -287,7 +228,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     segment_type, convention_id,
                     tuple(item.quote_id for item in segment_quote_specs),
                     segment_tag=segment.tag, swap=terms,
-                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None))
+                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
+                    **helper_policy_fields(segment)))
             elif segment_type == "Tenor Basis Swap" and segment.tag == "TenorBasis":
                 terms = _tenor_basis_convention(conventions, convention_id)
                 pay_index = validate_term_index(
@@ -310,7 +252,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     tuple(item.quote_id for item in segment_quote_specs),
                     segment_tag=segment.tag, tenor_basis=terms,
                     projection_curve_pay=(segment.findtext("./ProjectionCurvePay") or "").strip() or None,
-                    projection_curve_receive=(segment.findtext("./ProjectionCurveReceive") or "").strip() or None))
+                    projection_curve_receive=(segment.findtext("./ProjectionCurveReceive") or "").strip() or None,
+                    **helper_policy_fields(segment)))
             elif segment.tag == "Direct" and segment_type.lower() == "zero":
                 if len(segments) != 1 or zero_convention is not None:
                     raise UnsupportedInputError("ORE direct zero curves require exactly one zero segment")
@@ -339,7 +282,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
             _source_bool(node, "Extrapolation", True, f"curve {curve_id}"),
             (node.findtext("./ExtrapolationMethod") or "ContinuousForward").strip(),
             tuple(quote_specs), zero_convention, index_overrides,
-            tuple(helper_segments), discount_id)
+            tuple(helper_segments), discount_id,
+            getattr(request, "use_at_par_coupons_curves", True))
     missing = selected_curve_ids - selected.keys()
     if missing:
         raise UnsupportedInputError(f"selected yield curve definition(s) missing: {sorted(missing)}")

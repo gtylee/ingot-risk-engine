@@ -12,7 +12,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import _read_quotes
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs

@@ -49,9 +49,9 @@ def bootstrap_helper_curve(
         if (not identity or not math.isfinite(quote) or not math.isfinite(scale)
                 or scale <= 0 or not isinstance(helper, ql.RateHelper)):
             raise ValueError("helper curve input is invalid")
-        if helper.latestDate() <= asof:
+        if helper.pillarDate() <= asof:
             raise ValueError("helper pillar must be after the explicit as-of date")
-        dates.append(helper.latestDate())
+        dates.append(helper.pillarDate())
     curve = ql.PiecewiseLogLinearDiscount(
         asof,
         [helper for _, _, helper, _ in rows],
@@ -67,10 +67,9 @@ def bootstrap_helper_curve(
                 or abs(residual) > residual_limit):
             raise ValueError(f"{curve_id} helper failed quote repricing at {identity}")
         pillars.append(HelperPillar(
-            identity, quote, date(helper.latestDate().year(), helper.latestDate().month(),
-                                  helper.latestDate().dayOfMonth()),
+            identity, quote, helper.pillarDate().to_date(),
             implied, residual))
-    node_dates = sorted(set(dates))
+    node_dates = tuple(curve.dates())
     frozen = DiscountCurveNodes.from_quantlib(
         node_dates, [curve.discount(day) for day in node_dates]
     ).to_quantlib(day_counter, extrapolate=extrapolate)

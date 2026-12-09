@@ -13,7 +13,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
     _select_swap_index_curve_group, _swap_index_discount_reference, _swap_terms,
     _target_curve_query_dates,
 )
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm, ProRataFitResult
 from ingot.calibration.lgm.swaption import source_curve_digest

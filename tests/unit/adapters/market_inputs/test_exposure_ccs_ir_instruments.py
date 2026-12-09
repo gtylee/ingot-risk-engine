@@ -9,7 +9,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
     _curve_view, _target_curve_query_dates, _target_schedule,
 )
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
-from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import source_curve_ql_state
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
 
 
 ASOF = ql.Date(5, 2, 2016)

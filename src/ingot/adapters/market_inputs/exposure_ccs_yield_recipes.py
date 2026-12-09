@@ -15,8 +15,12 @@ from ingot.market.ql_conventions import _day_counter
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
     _basis_helper, _curve_reference, _deposit_helper, _deposit_index_and_terms, _fra_helper, _ois_helper,
     _convention, _one, _term_index,
-    _swap_helper, source_curve_ql_state,
+    _swap_helper,
 )
+from ingot.market_builders.helper_ql_state import source_curve_ql_state
+from ingot.adapters.ore_helper_policy import source_helper_policy
+from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
+from ingot.market_builders.helper_pillars import HelperPillarPolicy, select_helper_groups
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import (
     build_ccs_cross_currency_curve,
@@ -73,6 +77,7 @@ def _build_ccs_source_yield_curve_impl(
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
     capture_cashflows: bool = False,
+    at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
     """Build supported selected raw Deposit/OIS/FRA/Swap/TenorBasis curves.
 
@@ -136,6 +141,13 @@ def _build_ccs_source_yield_curve_impl(
         raise UnsupportedInputError(f"selected curve {curve_id!r} has no available helper quotes")
 
     segment_types = {(segment.findtext("./Type") or "").strip() for segment in segments}
+    policies = tuple(source_helper_policy(segment) for segment in segments)
+    if segment_types & {"Tenor Basis Two Swaps", "BMA Basis Swap", "FX Forward",
+                        "Cross Currency Basis Swap"}:
+        if any(policy != HelperPillarPolicy() for policy in policies):
+            raise UnsupportedInputError("specialized curve recipe has unsupported explicit pillar policy")
+        if not at_par_coupons:
+            raise UnsupportedInputError("specialized source curve requires at-par coupon mode")
     if "Tenor Basis Two Swaps" in segment_types:
         if segment_types != {"Deposit", "Tenor Basis Two Swaps"}:
             raise UnsupportedInputError(
@@ -204,14 +216,20 @@ def _build_ccs_source_yield_curve_impl(
     settings.evaluationDate = ql.Date.from_date(asof)
     try:
         forward = ql.RelinkableYieldTermStructureHandle()
-        helpers: list[tuple[str, float, ql.RateHelper, ql.IborIndex | None]] = []
-        for segment in segments:
+        groups = []
+        for segment, policy in zip(segments, policies, strict=True):
+            helpers: list[tuple[str, float, ql.RateHelper, ql.IborIndex | None]] = []
             segment_type = (segment.findtext("./Type") or "").strip()
+            projection = (segment.findtext("./ProjectionCurve") or "").strip()
+            if segment_type == "Swap" and projection not in {"", curve_id}:
+                raise UnsupportedInputError("term swap helper cannot solve an external projection role")
             for quote_node in segment.findall("./Quotes/Quote"):
                 quote_id = (quote_node.text or "").strip()
                 if quote_id not in quote_values:
                     continue
                 value = quote_values[quote_id]
+                if segment_type in {"Deposit", "FRA", "Swap", "Tenor Basis Swap"}:
+                    resolve_quote_key_fields(quote_id, segment_type, curve_id, currency)
                 index_hint = None
                 if segment_type == "Deposit":
                     helper = _deposit_helper(segment, conventions, quote_id, value, forward)
@@ -225,25 +243,28 @@ def _build_ccs_source_yield_curve_impl(
                     if capture_cashflows:
                         index_hint = _term_index(_one(
                             _convention(conventions, "FRA", _one(segment, "Conventions")), "Index"),
-                            forward)
+                            forward, conventions=conventions)
                 elif segment_type == "Swap":
                     if discount_curve is None:
-                        if discount_id == curve_id:
-                            discount_curve = ql.YieldTermStructureHandle(forward)
+                        if discount_id in {"", curve_id}:
+                            discount_curve = ql.YieldTermStructureHandle()
                         else:
                             raise UnsupportedInputError(
                                 f"selected swap curve {curve_id!r} has no discount curve binding")
                     helper = _swap_helper(
-                        segment, conventions, quote_id, value, forward, discount_curve)
+                        segment, conventions, quote_id, value, forward, discount_curve,
+                        at_par_coupons=at_par_coupons)
                 else:
                     if discount_curve is None:
                         raise UnsupportedInputError(
                             f"selected tenor-basis curve {curve_id!r} has no discount curve binding")
                     helper = _basis_helper(
                         segment, conventions, quote_id, value, curve_id, currency,
-                        forward, available_curves, discount_curve,
+                        forward, available_curves, discount_curve, at_par_coupons=at_par_coupons,
                     )
                 helpers.append((quote_id, value, helper, index_hint))
+            groups.append((policy, helpers))
+        helpers = select_helper_groups(groups)
         if not helpers:
             raise UnsupportedInputError(f"selected curve {curve_id!r} has no available helper quotes")
         day_counter = _day_counter(
@@ -261,7 +282,7 @@ def _build_ccs_source_yield_curve_impl(
         cashflows = []
         for quote_id, value, helper, index_hint in helpers:
             implied = float(helper.impliedQuote())
-            maturity = helper.latestDate()
+            maturity = helper.pillarDate()
             pillars.append(HelperPillar(
                 quote_id, value,
                 date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
@@ -297,14 +318,16 @@ def build_ccs_source_yield_curve(
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot] | None = None,
     capture_cashflows: bool = False,
+    at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
-    with source_curve_ql_state(asof, at_par_coupons=True):
+    with source_curve_ql_state(asof, at_par_coupons=at_par_coupons):
         return _build_ccs_source_yield_curve_impl(
             reference=reference, asof=asof, curve_config_file=curve_config_file,
             conventions_file=conventions_file, market_file=market_file,
             fixings_file=fixings_file,
             available_curves=available_curves,
             selected_spots=selected_spots or {}, capture_cashflows=capture_cashflows,
+            at_par_coupons=at_par_coupons,
         )
 
 

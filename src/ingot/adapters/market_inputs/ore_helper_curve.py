@@ -40,6 +40,7 @@ def build_ore_helper_curve(
     dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None,
     segment_types: Sequence[str] | None = None,
     capture_cashflows: bool = False,
+    at_par_coupons: bool = True,
 ) -> OreHelperCurveClosure:
     """Resolve one role-selected curve and build its configured helper segments.
 
@@ -59,7 +60,8 @@ def build_ore_helper_curve(
     }
     source_request = SimpleNamespace(
         curve_config_file=sources["curve_config_file"].path,
-        conventions_file=sources["conventions_file"].path)
+        conventions_file=sources["conventions_file"].path,
+        use_at_par_coupons_curves=at_par_coupons)
     specs = resolve_curve_specs(source_request, {curve_id})
     spec = specs[curve_id]
     available_types = {"Deposit", "OIS", "FRA", "Swap"}
