@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from shutil import copytree
 import subprocess
+import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 import pytest
@@ -31,6 +32,13 @@ def test_ten_currency_calibration_pillars_and_payment_discounts_match_native(tmp
     market = build_source_bound_market(request, snapshot)
     candidate_curves = {snapshot.currency_discount_curves[k]: v for k, v in market.discount_curves.items()}
     candidate_curves.update({snapshot.index_forward_curves[k]: v for k, v in market.forwarding_curves.items()})
+    # Native-only diagnostics change report selection, not economic inputs.
+    native_entry = native / "Input/ore.xml"
+    native_xml = ET.parse(native_entry)
+    npv = native_xml.find("./Analytics/Analytic[@type='npv']")
+    ET.SubElement(npv, "Parameter", name="additionalResults").text = "Y"
+    ET.SubElement(npv, "Parameter", name="additionalResultsReportPrecision").text = "12"
+    native_xml.write(native_entry)
     # Candidate is built solely from its own copy of the original inputs;
     # native outputs are produced independently after candidate compilation.
     proc = subprocess.run([str(ORACLE.resolve()), "Input/ore.xml"], cwd=native,
@@ -60,3 +68,15 @@ def test_ten_currency_calibration_pillars_and_payment_discounts_match_native(tmp
                  else market.discount_curves[row["Currency"]])
         day = ql.DateParser.parseISO(row["PayDate"])
         assert curve.discount(day) == pytest.approx(float(row["DiscountFactor"]), abs=5.1e-11, rel=0)
+
+    # Native forwards expose the as-of FX spot after settlement date roll.
+    # Compare every configured orientation at the 12-digit native resolution.
+    fx_pairs = {trade.trade_id: (trade.bought_currency, trade.sold_currency)
+                for trade in request.portfolio if trade.trade_id.startswith("FX-")}
+    with (results / "additional_results.csv").open() as stream:
+        fx_rows = [row for row in csv.DictReader(stream) if row["ResultId"] == "fxSpot"]
+    assert len(fx_rows) == len(market.fx_spots_asof) == 9
+    assert {row["#TradeId"] for row in fx_rows} == set(fx_pairs)
+    for row in fx_rows:
+        assert market.fx_spots_asof[fx_pairs[row["#TradeId"]]] == pytest.approx(
+            float(row["ResultValue"]), abs=5.1e-13, rel=0)

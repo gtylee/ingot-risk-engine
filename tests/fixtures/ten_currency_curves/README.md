@@ -43,6 +43,8 @@ copy): all 20 curve identities and all 170 pillar dates and discount
 factors agreed at the native report's 8-digit resolution (max absolute
 difference 4.993e-9). All 2,418 calibration payment discount factors
 agreed at the 10-digit native report resolution (max 5.0e-11).
+All nine oriented spot settlement adjustments agreed at the native
+12-digit additional-result resolution (max 4.71e-13 CAD/foreign unit).
 Candidate portable calibration re-prices all 170 configured instruments
 within 1e-8 rate units, and exactly reproduces its own frozen curve nodes.
 These are calibration gates, not a claim of ORE model calibration or
