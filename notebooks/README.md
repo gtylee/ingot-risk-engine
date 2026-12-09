@@ -48,9 +48,13 @@ the same ideas also have separately runnable command-line examples:
   data, not an example of universal ORE-portability.
 - [Exact and adaptive market risk](../docs/market-risk-tail.md): lesson 17
   separates P-measure shocks and empirical VaR/ES from Q-measure XVA.
-  The optional research benchmark `python scripts/benchmark_market_risk_surrogate.py --sizes 2000 10000`
-  compares AAD-informed statistical loss proxies with exact prices; install `.[aad,test]`
-  for that benchmark. Lesson 17 itself does not require Torch.
+  Lesson 17's executable book stays linear. The later exact flat-normal optionlet
+  [matched benchmark](../docs/market-risk-tail.md#exact-normal-optionlet-slab-baseline)
+  shows why batching is preferable to the historical AAD-informed proxy for that scope.
+  Separate [bond lattice](../docs/market-risk-cached-bond-benchmarks.md) and
+  [Bermudan GSR](../docs/market-risk-bermudan-proxy.md) studies test statistical
+  selection for more expensive products; none certifies unpriced scenario losses.
+  Lesson 17 itself does not require Torch.
 
 Only lesson 10 requires its historical companion reference inputs; the
 ordinary native Python and XML workflows do not require that old project.

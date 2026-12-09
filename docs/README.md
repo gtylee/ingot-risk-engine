@@ -155,7 +155,9 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 Risk-factor identities and transformation, scenario revaluation, report coverage and source digests.
 Physical P-measure loss-tail risk is a separate native workflow from Q-measure XVA and the ORE XML MarketRisk sensitivity reports.
 
-- [Exact physical-market VaR/ES, adaptive tail repricing and research surrogate](market-risk-tail.md)
+- [Exact physical-market VaR/ES, including flat normal optionlets, and adaptive tail repricing](market-risk-tail.md)
+- [Cached exact callable and convertible benchmark versus a statistical loss proxy](market-risk-cached-bond-benchmarks.md)
+- [Physical Bermudan GSR statistical loss-proxy benchmark and exact fallback](market-risk-bermudan-proxy.md)
 - [Bounded sensitivity repricing](bounded-sensitivity.md)
 - [Sensitivity arithmetic](sensitivity-arithmetic.md)
 - [Sensitivity and stress XML definitions](sensitivity-stress-xml.md)

@@ -1,0 +1,157 @@
+{
+  "scope": "same prior-close USD IRS/FX/normal cap/floor P shock source; actual finite float64",
+  "trade_ids": [
+    "swap",
+    "fx",
+    "cap",
+    "floor"
+  ],
+  "optionlets": 16,
+  "factors": 11,
+  "source_seconds": 0.007459163665771484,
+  "compile_seconds": 0.003581749275326729,
+  "plan_identity": "13fc53e1875331b8549a32c62dae77073c161056543179dd631455afd1caeb76",
+  "axis_identity": "8fcd8a519f26eeff73a5c3d27eeaf11fb26fe6a0c3de27f5ea95e7196054858b",
+  "numpy": "2.1.1",
+  "quantlib": "1.44",
+  "cases": {
+    "2000": {
+      "digest": "39c8102cee8a37ae071a56331587e6b0b278b579b5e12e002f51a4900f1cedf3",
+      "native_seconds": 0.07561362348496914,
+      "scalar_resolved_seconds": 1.2731860429048538,
+      "scalar_max_npv_difference": 1.3067619875073433e-08,
+      "native_tail": {
+        "0.99": [
+          540564.4446932486,
+          626496.5741137683
+        ],
+        "0.999": [
+          820251.6119375416,
+          939397.8835586638
+        ]
+      },
+      "backends": {
+        "numpy": {
+          "typed_risk_seconds": 0.01664525270462036,
+          "raw_with_trade_seconds": 0.008982500061392784,
+          "slab_rows": 2000,
+          "max_trade_difference": 8.934875950217247e-09,
+          "max_npv_difference": 1.3096723705530167e-08,
+          "max_loss_difference": 1.3096723705530167e-08,
+          "max_base_trade_difference": 1.4551915228366852e-11,
+          "tail": {
+            "0.99": {
+              "var": 540564.4446932531,
+              "es": 626496.5741137671,
+              "var_abs_error": 4.540197551250458e-09,
+              "es_abs_error": 1.1641532182693481e-09
+            },
+            "0.999": {
+              "var": 820251.6119375463,
+              "es": 939397.883558664,
+              "var_abs_error": 4.6566128730773926e-09,
+              "es_abs_error": 2.3283064365386963e-10
+            }
+          }
+        },
+        "torch": {
+          "typed_risk_seconds": 0.019213957712054253,
+          "raw_with_trade_seconds": 0.009760206565260887,
+          "slab_rows": 2000,
+          "max_trade_difference": 8.934875950217247e-09,
+          "max_npv_difference": 1.3096723705530167e-08,
+          "max_loss_difference": 1.3096723705530167e-08,
+          "max_base_trade_difference": 1.4551915228366852e-11,
+          "tail": {
+            "0.99": {
+              "var": 540564.4446932531,
+              "es": 626496.5741137671,
+              "var_abs_error": 4.540197551250458e-09,
+              "es_abs_error": 1.1641532182693481e-09
+            },
+            "0.999": {
+              "var": 820251.6119375463,
+              "es": 939397.883558664,
+              "var_abs_error": 4.6566128730773926e-09,
+              "es_abs_error": 2.3283064365386963e-10
+            }
+          }
+        }
+      }
+    },
+    "10000": {
+      "digest": "eaec8189fb405dc60fbfde055a25fdb45b876d323d735175d83c9e7f1f62deb3",
+      "native_seconds": 0.3705523367971182,
+      "scalar_resolved_seconds": 6.209284456446767,
+      "scalar_max_npv_difference": 1.8801074475049973e-08,
+      "native_tail": {
+        "0.99": [
+          537055.1302236577,
+          620406.0575332176
+        ],
+        "0.999": [
+          731181.4737301556,
+          804459.8152298715
+        ]
+      },
+      "backends": {
+        "numpy": {
+          "typed_risk_seconds": 0.07813616469502449,
+          "raw_with_trade_seconds": 0.042158376425504684,
+          "slab_rows": 2304,
+          "max_trade_difference": 1.2165401130914688e-08,
+          "max_npv_difference": 1.8742866814136505e-08,
+          "max_loss_difference": 1.871376298367977e-08,
+          "max_base_trade_difference": 1.4551915228366852e-11,
+          "tail": {
+            "0.99": {
+              "var": 537055.130223653,
+              "es": 620406.0575332169,
+              "var_abs_error": 4.6566128730773926e-09,
+              "es_abs_error": 6.984919309616089e-10
+            },
+            "0.999": {
+              "var": 731181.4737301507,
+              "es": 804459.8152298704,
+              "var_abs_error": 4.889443516731262e-09,
+              "es_abs_error": 1.1641532182693481e-09
+            }
+          }
+        },
+        "torch": {
+          "typed_risk_seconds": 0.08227579109370708,
+          "raw_with_trade_seconds": 0.04411391541361809,
+          "slab_rows": 2304,
+          "max_trade_difference": 1.2165401130914688e-08,
+          "max_npv_difference": 1.8742866814136505e-08,
+          "max_loss_difference": 1.871376298367977e-08,
+          "max_base_trade_difference": 1.4551915228366852e-11,
+          "tail": {
+            "0.99": {
+              "var": 537055.130223653,
+              "es": 620406.0575332169,
+              "var_abs_error": 4.6566128730773926e-09,
+              "es_abs_error": 6.984919309616089e-10
+            },
+            "0.999": {
+              "var": 731181.4737301507,
+              "es": 804459.8152298704,
+              "var_abs_error": 4.889443516731262e-09,
+              "es_abs_error": 1.1641532182693481e-09
+            }
+          }
+        }
+      }
+    }
+  },
+  "torch_initialization_seconds": 0.5988450404256582,
+  "torch": "2.7.1",
+  "torch_threads": 1,
+  "native_compile_seconds": 0.0006906688213348389,
+  "native_base": [
+    -21900.762636420666,
+    30431.28769375081,
+    151704.24208951092,
+    -54842.33211357938
+  ]
+}

@@ -11,6 +11,7 @@ interface to match the calculation:
 | Run an existing supported ORE input with its configured reports | [ORE XML CLI](cli-compatibility.md) |
 | Compute derivatives on explicit resolved inputs, with optional CPU Torch | [AAD APIs](aad-architecture.md) |
 | Run net-only XVA on a large eligible linear portfolio without constructing each trade's full cube | [`ingot.run(CompressedAnalyticsRequest)`](super-swap-compression.md) |
+| Compute native same-as-of physical P-scenario VaR and ES | [Exact and adaptive market risk](market-risk-tail.md): later risk-wave source and benchmark scopes, separate from the ORE acceptance matrix below. |
 
 These share financial components but have different validated capability
 boundaries. The optional tensor and compressed paths do not silently replace

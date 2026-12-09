@@ -104,7 +104,7 @@ standard route remains deliberately available as an independent reference.
 | --- | --- |
 | Calculate PyTorch/AAD derivatives | Install the `aad` extra. Use the [typed AAD APIs](docs/aad-architecture.md) for the represented NPV, frozen-model XVA, curve-quote and model-risk chains. Separate frozen collateral/exercise and source CCS graph components exist; no unified XML calibration/CSA/exercise AAD engine. |
 | Use CPU Torch on ORE XML | `ingot Input/ore.xml --scenario-backend torch-cpu` selects forward conditional pricing for eligible CCS-containing swaps with inactive CSA; it is not full-workflow AAD. |
-| Compute weighted physical market VaR/ES | `MarketShockBatch`, `run_exact_market_risk`, and `prepare_batched_exact` / `run_batched_market_risk` for local fixed/term-index IRS and direct-reporting deliverable FX on built zero nodes. Adaptive rank refinement requires real hard loss bounds for conditional certification or full weighted exact fallback; learned proxy intervals are not certified. [Scope and benchmarks](docs/market-risk-tail.md). |
+| Compute weighted physical market VaR/ES | `MarketShockBatch`, `run_exact_market_risk`, and `prepare_batched_exact` / `run_batched_market_risk` for local fixed/term-index IRS, direct-reporting deliverable FX and explicit flat-normal caps/floors on dated built zero nodes. Adaptive rank refinement requires real hard loss bounds for conditional certification or full weighted exact fallback; learned proxy intervals are not certified. [Scope and benchmarks](docs/market-risk-tail.md). |
 | Value a large linear netted book | `prepare_compressed_portfolio` resolves reusable, auditable contractual cashflow coefficients; `ingot.run(CompressedAnalyticsRequest(...))` selects market/model/scenarios/credit/backend separately. [Compressed portfolio API](docs/super-swap-compression.md): local term IRS and deliverable FX forwards, native multicurrency LGM/static credit, net-only float64 economic exposure, with original-trade drilldown. Not per-trade ORE float32 cube/report equality. |
 
 ```sh
@@ -118,9 +118,13 @@ python examples/native_python_aad.py --numpy-only
 The default installation and ordinary import do not load Torch.
 
 For deterministic physical (P) market-risk scenarios, the [market-risk guide](docs/market-risk-tail.md)
-and [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) demonstrate exact rates/FX scenario values,
-weighted VaR/ES and adaptive tail selection. This native P-risk workflow is distinct from XVA and ORE MarketRisk
-sensitivity reports. Statistical loss surrogates remain an optional research prototype, not certified bounds.
+and [notebook 17](notebooks/17_market_risk_and_adaptive_tail.ipynb) demonstrate exact scenario values,
+weighted VaR/ES and adaptive tail selection, distinct from XVA and ORE MarketRisk sensitivity reports.
+Use exact batching first: the matched-source 10,000-scenario IRS/FX/normal cap/floor book took 0.078 s
+including both 99% and 99.9% risk reductions. The corresponding historical surrogate is slower than exact.
+Separate [callable/convertible](docs/market-risk-cached-bond-benchmarks.md) and
+[Bermudan swaption](docs/market-risk-bermudan-proxy.md) research explores selective pricing for costly
+lattices/integration engines. Learned loss envelopes are statistical, not certified bounds.
 
 ## Measured performance
 

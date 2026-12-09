@@ -118,7 +118,7 @@ python -m pytest tests/unit/market_risk/test_cached_bond_research.py -q
 
 The complete measured receipts carry actual raw-source identities, scenario digests, fit coefficients, calibration diagnostics, exact and statistical tail values, timing decomposition and cache parity checks:
 
-- [Callable (96) receipt](market-risk-research-receipts/cached-callable.json)
-- [Convertible (128) receipt](market-risk-research-receipts/cached-convertible.json)
-- [3 convertibles (256) receipt](market-risk-research-receipts/cached-convertible-multi.json)
-- [3 callables (256) receipt](market-risk-research-receipts/cached-callable-multi.json)
+- [Callable (96) receipt](benchmark-results/cached-callable.json)
+- [Convertible (128) receipt](benchmark-results/cached-convertible.json)
+- [3 convertibles (256) receipt](benchmark-results/cached-convertible-multi.json)
+- [3 callables (256) receipt](benchmark-results/cached-callable-multi.json)
